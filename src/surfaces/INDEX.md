@@ -121,13 +121,13 @@ Teams:
 - Recent-message windows with match and paging: `src/surfaces/context-window.ts#buildContextWindow`; ambient-detection input: `src/surfaces/context-window.ts#detectInputs`.
 - Asking the person's open client for something and waiting for the answer (pending row, UI signal, run signal): `src/surfaces/client-relay.ts#relayToClient`.
 - Start, stop and restart on a version change, with rollback to the previous config: `src/surfaces/slack-runtime.ts#createSlackRuntimeReconciler`.
-- Approval and keychain card ids, values, decision mapping and wording shared by Slack and the chat hosts: `src/surfaces/approval-cards.ts#APPROVAL_ACTION_IDS`, `src/surfaces/approval-cards.ts#approvalDecision`, `src/surfaces/approval-cards.ts#toolCallView`, `src/surfaces/approval-cards.ts#keychainCardWording`. The button builders `approvalButtons` and `src/surfaces/approval-cards.ts#keychainButtons` are used only by `src/surfaces/generic-chat/approvals.ts#approvalButtons`. Slack builds its own buttons in `src/slack/approval-cards.ts#hilo_allow_always` and never renders `hilo_allow_session`.
+- Approval and keychain card ids, values, decision mapping and wording shared by Slack and the chat hosts: `src/surfaces/approval-cards.ts#APPROVAL_ACTION_IDS`, `src/surfaces/approval-cards.ts#approvalDecision`, `src/surfaces/approval-cards.ts#toolCallView`, `src/surfaces/approval-cards.ts#keychainCardWording`. The button builders `approvalButtons` and `src/surfaces/approval-cards.ts#keychainButtons` are used only by `src/surfaces/generic-chat/approvals.ts#approvalButtons`. Slack builds its own buttons (see `src/slack/INDEX.md`).
 - Lookalikes:
   - `src/slack/lib.ts` only re-exports; the refusal, attachment, reaction and presenter helpers it exports live here.
   - `src/slack/approval-cards.ts` and `src/slack/reactions.ts` share file names with files here and import them.
   - `src/core/attachments.ts` is a different module (collection of outbound files, called from `src/surfaces/surface-tools.ts#collectNamedOutbound`) with its own `src/core/attachments.ts#MAX_ATTACHMENT_BYTES` and `src/core/attachments.ts#MAX_INBOUND_FILES`; a third size cap is `plugins/web-ui/src/core-bridge.ts#MAX_ATTACHMENT_BYTES`.
   - `src/surfaces/slack/adapter.ts` is only the Slack `Surface` object; the Slack plugin lives in `src/slack`.
-  - Two Slack manifests: this code reads `cli/templates/slack-manifest.json`; `src/slack/manifest.json` is read only by tests, and `cli/test/manifest-template.test.ts` asserts that their bot scopes and events match.
+  - Two Slack manifests: this code reads `cli/templates/slack-manifest.json`; the test-only copy is described in `src/slack/INDEX.md`.
   - The reach directory adapter built inline in `src/surfaces/surface-tools.ts#resolveReachTarget(` repeats `src/api/app-helpers.ts#const reachDir`; target resolution itself is `src/reach/reach.ts#resolveReachTarget`.
 
 ## Files
@@ -180,11 +180,10 @@ Teams:
 - Contract and prompt text: `test/surfaces-contract.test.ts`, `test/surface-prompt-hints.test.ts`.
 - Helpers tested under Slack names: `test/slack-presenters.test.ts`, `test/slack-reactions.test.ts`, `test/slack-refusals.test.ts` and `test/slack-attachments.test.ts` import this directory's code through `src/slack/lib.ts`. `test/context-window.test.ts` is about the session context window, not `src/surfaces/context-window.ts`.
 - Wording is asserted for the stall message (`test/slack-index.integration.test.ts`) and for the unread-files notice and issue text (`test/generic-chat-files.test.ts`).
-- `test/slack-manifest.test.ts` checks the member events in `src/slack/manifest.json`, not in the template `buildSlackAppManifest` reads.
 
 ## Traps
 
-- Nothing under `src`, `plugins`, `cli` or `scripts` calls `Surface.post`, `Surface.native`, `Surface.mention`, `Surface.principalFor` or `SurfaceRegistry.list` (grep); only `test/surfaces-contract.test.ts` and `test/generic-chat-surface.test.ts` do. The surface tools enqueue deliveries themselves (`src/surfaces/surface-tools.ts#reachEnqueue`).
+- Nothing under `src`, `plugins`, `cli` or `scripts` calls `Surface.post`, `Surface.native`, `Surface.mention`, `Surface.principalFor` or `SurfaceRegistry.list`; only `test/surfaces-contract.test.ts` and `test/generic-chat-surface.test.ts` do. The surface tools enqueue deliveries themselves (`src/surfaces/surface-tools.ts#reachEnqueue`).
 - The registry holds no `web` surface (`src/wiring.ts#createSurfaceRegistry`). For a destination type without a registered surface, the capability helpers see `undefined`: not text-only, not mirrored, and editable only when the type is `group`.
 - `src/surfaces/turn-flow.ts#turnSurface` returns `"slack"` when the body has no `surface`.
 - Once the shutdown signal aborts, `waitRun` returns a promise that never settles (`src/surfaces/run-wait.ts#new Promise<never>`).

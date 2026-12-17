@@ -79,7 +79,7 @@ The storage layer under every store in `src/`. It owns the shared Postgres conne
 
 ## Tests
 
-- `npm test` runs `scripts/run-pg-tests.mjs`, which needs a Postgres 16+ server it may create databases on, clones a migrated template per test file and sets `DATABASE_URL` (`scripts/run-pg-tests.mjs#QM_TEST_TEMPLATE_DATABASE`). One file: `node scripts/run-pg-tests.mjs test/<name>.test.ts`.
+- Run with `npm test` (runner: `test/INDEX.md`).
 - Run with plain `node --test` and no `DATABASE_URL`, most Postgres tests here skip instead of failing, for example `test/advisory-lock.test.ts` and `test/postgres-migrations.test.ts`.
 - `test/pg-pool-routing.test.ts` also needs `DATABASE_POOL_URL` on a transaction-mode PgBouncer; `npm test` skips it. It runs through `scripts/test-pgbouncer.sh` (Docker), from `.github/workflows/pgbouncer.yml`.
 - No database: `test/pg-pool.test.ts`, `test/pg-transaction-rollback.test.ts`, `test/pg-ca-options.test.ts`, `test/blob-transfer.test.ts` (in-file S3 fake), and `test/postgres-notify-order.test.ts` and `test/postgres-listener-race.test.ts`, which replace `src/persistence/pg-pool.ts` with `mock.module`.
@@ -89,7 +89,7 @@ The storage layer under every store in `src/`. It owns the shared Postgres conne
 - `test/postgres-map.test.ts`, `test/batch-paths.test.ts`, `test/tenant-claim.test.ts`: map operations, case-folded `select`, `mutateMany` atomicity, claims.
 - `test/advisory-lock.test.ts`, `test/leader-lease.test.ts`: lock semantics. The lease test repeats the lock-key expression `hashtextextended('leader-lease:…', 0)` to find and kill the holder's backend, so changing the key scheme breaks it.
 - `test/postgres-listener.test.ts`, `test/postgres-run-stream.test.ts`, `test/run-stream-events.test.ts`: shared `LISTEN` backend and recovery; stream frames are sized against `MAX_NOTIFY_PAYLOAD_BYTES`.
-- `test/migration-policy.test.ts` does not compare checksums, whatever its test names say: each test only asserts that a store constructor does not throw on an unreachable URL. The comparison exists only at `src/persistence/pg-pool.ts#checksum mismatch`, against a database's ledger.
+- `test/migration-policy.test.ts`: store constructors do not throw on an unreachable URL.
 
 ## Traps
 
@@ -108,4 +108,4 @@ The storage layer under every store in `src/`. It owns the shared Postgres conne
 - The S3 blob store checks `expectedSha256` after the upload and deletes the object on mismatch (`src/persistence/blob-transfer.ts#hash-mismatch cleanup`). Uploads above 16 MiB switch to multipart (`src/persistence/blob-transfer.ts#S3_PART_BYTES`).
 - The local `sweep` deletes every old file in the directory, including `.part` files; `ensureExpiry` exists only on the S3 store.
 - `isNoSuchKey` and `isNoSuchLifecycleConfiguration` treat any HTTP 404 as a match (`src/persistence/s3.ts#httpStatusCode === 404`).
-- `src/persistence/blob-transfer.ts#createMemoryBlobTransferStore` has no caller outside `test/`. `definePgMigration`, `connectionShare`, `concurrentIndexName` and `pgMigrationChecksum` are exported from `src/persistence/pg-pool.ts` but used outside it only by tests (grep of the whole checkout except `node_modules`).
+- `src/persistence/blob-transfer.ts#createMemoryBlobTransferStore` has no caller outside `test/`. `definePgMigration`, `connectionShare`, `concurrentIndexName` and `pgMigrationChecksum` are exported from `src/persistence/pg-pool.ts` but used outside it only by tests.

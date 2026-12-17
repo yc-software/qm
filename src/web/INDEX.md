@@ -7,10 +7,10 @@ Core serves the browser app from here. A web UI release is one built bundle of `
 ## Entry points
 
 - `src/web/shell.ts#createWebShell`: called once, by `src/start.ts#shell: createWebShell(`, and only when `config.publicPort` is set (`PUBLIC_PORT`; config loading throws without it when `NODE_ENV=production`, `src/config.ts#PUBLIC_PORT is required in production`). Without it there is no shell and no front door, and the share-page routes answer 404 (`src/api/routes/session-sharing.ts#const shell = ctx.deps.web?.shell`). With the default `releases` argument, creating the shell starts publishing this build's bundle.
-- `WebShell.serve` (`src/web/shell.ts#async serve(req, res, tenant)`): reached only through `src/web/front-door.ts#shell.serve` (no other caller outside tests; grep of `src`, `plugins`, `cli`, `scripts`).
+- `WebShell.serve` (`src/web/shell.ts#async serve(req, res, tenant)`): reached only through `src/web/front-door.ts#shell.serve` (no other caller outside tests).
 - `WebShell.sharePage` (`src/web/shell.ts#async sharePage(res, status, transcript)`): called by core's share-page routes (`src/api/routes/session-sharing.ts#shell.sharePage`), with status 403 or 404 and a `null` transcript when the share cannot be opened.
 - `WebShell.release` (`src/web/shell.ts#release: () =>`): called by `src/api/server.ts#x-qm-release`, which sets that header on API responses to signed-in browser sessions. The web UI compares it with the document's stamp (`plugins/web-ui/src/core-fetch.ts#servedReleaseChanged`).
-- `src/web/front-door.ts#startFrontDoor`: called by `src/start.ts#startFrontDoor(` after core is listening. It is the only caller of the portal's `startServer` outside tests (grep of `src`, `plugins`, `cli`, `scripts`). It passes the portal `serves` (true when `src/api/browser-session.ts#apiAlias` maps the request to a core route), `handle` (re-emits the request on core's HTTP server) and `shell` (runs `serve` inside the tenant named by the `portal_session` cookie, else the boot tenant, else with no tenant). It returns `close()`, called from `src/start.ts#frontDoor?.close()`.
+- `src/web/front-door.ts#startFrontDoor`: called by `src/start.ts#startFrontDoor(` after core is listening. It is the only caller of the portal's `startServer` outside tests. It passes the portal `serves` (true when `src/api/browser-session.ts#apiAlias` maps the request to a core route), `handle` (re-emits the request on core's HTTP server) and `shell` (runs `serve` inside the tenant named by the `portal_session` cookie, else the boot tenant, else with no tenant). It returns `close()`, called from `src/start.ts#frontDoor?.close()`.
 - `src/web/releases.ts#deployBundledRelease`: called by `src/web/shell.ts#bundledReleases` when the shell is created. After a failure it runs again on a later pointer read once a jittered backoff has passed (`src/util/async.ts#jitteredBackoffMs`); there is no timer.
 - `src/web/releases.ts#createWebReleaseReader`: builds the `WebReleases` object (`live`, `document`, `file`) the shell reads through.
 
@@ -37,7 +37,7 @@ Core serves the browser app from here. A web UI release is one built bundle of `
 - This build's bundle: the `dist-web` directory of `plugins/web-ui` (`src/web/shell.ts#BUNDLED_WEB_UI`), written by the web UI build (`plugins/web-ui/vite.config.ts#outDir: "dist-web"`) and copied into the core image (`deploy/core/Dockerfile#plugins/web-ui/dist-web`). It is absent from a checkout that has not built the web UI.
 - Local disk, not durable, S3 store only: asset cache `qm-web-ui-assets` in the OS temp directory (`src/web/shell.ts#qm-web-ui-assets`), filled on first read of an `assets/` key and never refreshed or pruned (`src/web/releases.ts#withLocalAssetCache`).
 - In memory, per process: the pointer cache; an LRU of up to 512 non-asset release files held as buffers, keyed by release and name; with the S3 store, an LRU of up to 512 asset fetch results; the bundled-publish retry state.
-- Env read: `PORTAL_SESSION_SECRET`, `PORTAL_SESSION_TTL_S` and `PORTAL_SESSION_MAX_TTL_S` (`plugins/portal/src/session.ts#sessionLifetime`), `WEB_UI_ANALYTICS`, `SENTRY_BROWSER_DSN`, `QM_SLACK_SERVICE_URL`, `PORTAL_FAVICON_SVG`. Env written by `startFrontDoor`: `CORE_API_URL`, `CORE_ORG_ID`, `PUBLIC_WEB_URL` (the configured URL, else `http://localhost:<publicPort>`), and `PORTAL_APPS_DOMAIN` when it is empty and `config.deployAppsDomain` is set.
+- Env read: `PORTAL_SESSION_SECRET`, `WEB_UI_ANALYTICS`, `SENTRY_BROWSER_DSN`, `QM_SLACK_SERVICE_URL`, `PORTAL_FAVICON_SVG`. Env written by `startFrontDoor`: `CORE_API_URL`, `CORE_ORG_ID`, `PUBLIC_WEB_URL` (the configured URL, else `http://localhost:<publicPort>`), and `PORTAL_APPS_DOMAIN` when it is empty and `config.deployAppsDomain` is set.
 
 ## Already here, don't rebuild
 
@@ -57,13 +57,12 @@ Core serves the browser app from here. A web UI release is one built bundle of `
 
 ## Tests
 
-- `npm test` runs every `test/*.test.ts` through `scripts/run-pg-tests.mjs`, one process and one database per file; it needs a Postgres it may create databases on (`scripts/run-pg-tests.mjs#QM_TEST_TEMPLATE_DATABASE`). Pass file paths to that script to run a subset.
 - `test/web-releases.test.ts` (temp directories, injected clock): a deploy makes its bundle live once and a restart keeps a later publish; the reader switches after the pointer TTL, still serves old assets, and keeps the last release when the pointer read fails; a core of another build keeps its own bundle; the asset cache fetches each key once, misses included.
 - `test/web-shell.test.ts` (fixture `WebReleases`, real core server, Postgres): branding, CSP and frame headers on documents; the release stamp and `x-qm-release`; `/files` routing; app-edit framing limited to the tenant's own app hosts; path safety; share pages escaped and audience-bound.
 - `startFrontDoor` has no test file of its own. It runs inside `startQm` in `test/browser-api-aliases.test.ts` and `test/shutdown-sequencing.test.ts`; both set `process.env.PORTAL_SESSION_SECRET` and pass `env: process.env`.
 - `test/web-ui-release-publish.test.ts` spawns a real core and the CLI with a fake `aws` binary that writes into core's data directory: each publish is served without a restart, old assets stay, `--release` rolls back.
 - `scripts/smoke-core-image.sh` builds the core image and checks the front door: signed-out `/` redirects, an asset and an external share page are served.
-- No test constructs `createS3WebReleaseStore`, and none makes the bundled publish fail, so its retry is untested (grep of the checkout for `createS3WebReleaseStore` and `web.bundled_release_publish`).
+- No test constructs `createS3WebReleaseStore`, and none makes the bundled publish fail, so its retry is untested.
 
 ## Traps
 

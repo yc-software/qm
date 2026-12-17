@@ -56,7 +56,7 @@ A file artifact (a "Files record") is a row in `file_artifacts`: id, owner scope
 - Newest file with a given name in a scope, as text: `src/files/file-artifact-store.ts#latestOwnedFile`.
 - `If-Match` parsing and matching: `src/files/file-artifact-store.ts#parseIfMatch`, `src/files/file-artifact-store.ts#matchesEditPrecondition`.
 - S3 composite checksum of part checksums: `src/files/direct-file-upload.ts#multipartChecksum`.
-- A byte store for tests: `src/files/durable-byte-store.ts#createMemoryDurableByteStore` (no importer outside `test/`; grep of the whole checkout).
+- A byte store for tests: `src/files/durable-byte-store.ts#createMemoryDurableByteStore` (no importer outside `test/`).
 - The byte store factories are reused with other prefixes for tool output, deploy-git archives and session shares (`src/wiring.ts#bytesFor`, `src/wiring.ts#archiveBytes`, `src/wiring.ts#sessionShareBytes`).
 - Lookalikes inside: `put` (bytes and row) / `publish` (row for bytes already stored). `open(id)` (re-reads the row) / `openArtifact(artifact)` (trusts the row passed in). `listOwnedByScopes` / `listDocuments` (adds shared refs and collapses copies of the same content per scope, `src/files/postgres-file-artifact-store.ts#SELECT DISTINCT ON`). `FileUploadStore` (rows and quota) / `DirectFileUploads` (the protocol against S3). `FileUploadError` (carries an HTTP status) / `ByteSourceTooLargeError`.
 - Lookalikes outside: `DurableByteStore` keeps bytes for good; `src/persistence/blob-transfer.ts#BlobTransferStore` is the temporary staging store that wiring sweeps (`src/wiring.ts#BLOB_TTL_MS`). `POST /v1/files/upload` (`src/api/routes/blobs.ts#/v1/files/upload`) sends bytes through the server into `put`; `POST /v1/files/uploads` starts a direct upload.
@@ -75,7 +75,7 @@ A file artifact (a "Files record") is a row in `file_artifacts`: id, owner scope
 
 ## Tests
 
-- `npm test` runs `package.json#run-pg-tests.mjs test/*.test.ts` and needs a Postgres 16+ server it may create databases on (`scripts/run-pg-tests.mjs#DATABASE_URL`). One file: `node scripts/run-pg-tests.mjs test/<name>.test.ts`.
+- Run as described in `INDEX.md` (root Tests).
 - The four test files that build the S3 byte store or direct uploads use a stub or fake S3 client; none needs a real bucket.
 - `test/postgres-file-artifact-store.test.ts`: `put` idempotent by id, keyset listing and filters, delete fences `publish`, `replaceContent` outcomes, edit-blob reclaim, documents grouped by content hash.
 - `test/file-artifact-store.test.ts`: `files/<sha256>` keys dedupe; delete removes the row, not shared bytes.
@@ -88,9 +88,9 @@ A file artifact (a "Files record") is a row in `file_artifacts`: id, owner scope
 
 ## Traps
 
-- No production code disables an artifact: `src/files/postgres-file-artifact-store.ts#async setEnabled` has no caller outside tests (grep of the whole checkout; the other `setEnabled` hits are crons, monitors, webhooks, loop ingress, feature flags and client code).
-- `publish` with `reuseExistingPath` returns the newest enabled artifact with the same owner scope and path instead of inserting (`src/files/postgres-file-artifact-store.ts#input.reuseExistingPath`), but only `test/postgres-file-artifact-store.test.ts` passes it (grep of the whole checkout).
-- `begin` always stores the tenant-less key `files/uploads/<id>` (`src/files/direct-file-upload.ts#blobKey: legacyKey(id)`). The tenant-prefixed form is accepted by `blobKeyFor` and by the sweep, but only tests call `src/files/durable-byte-store.ts#uploadBlobKey` (grep of the whole checkout).
+- No production code disables an artifact: `src/files/postgres-file-artifact-store.ts#async setEnabled` has no caller outside tests (other methods named `setEnabled` belong to crons, monitors, webhooks, loop ingress, feature flags and client code).
+- `publish` with `reuseExistingPath` returns the newest enabled artifact with the same owner scope and path instead of inserting (`src/files/postgres-file-artifact-store.ts#input.reuseExistingPath`), but only `test/postgres-file-artifact-store.test.ts` passes it.
+- `begin` always stores the tenant-less key `files/uploads/<id>` (`src/files/direct-file-upload.ts#blobKey: legacyKey(id)`). The tenant-prefixed form is accepted by `blobKeyFor` and by the sweep, but only tests call `src/files/durable-byte-store.ts#uploadBlobKey`.
 - Directly uploaded artifacts have `sha256: null` (`src/files/direct-file-upload.ts#sha256: null`) and `createdAt` set to when the upload began. Image replay and inline document loading skip artifacts without a sha256 (`src/agent/replay-images.ts#!artifact.sha256`, `src/core/documents.ts#!artifact.sha256`), and `listDocuments` falls back to the id when collapsing copies.
 - Two database triggers act on `file_artifacts` writes, outside this code: `db/schema.sql#complete_published_file_upload` marks a `completing` upload `complete` when its artifact row is inserted, before the code's own transition; `db/schema.sql#retire_file_edit_blob` queues a replaced or deleted edit blob for reclaim.
 - `replaceContent` uploads the new bytes before it checks the precondition. A stale or aborted edit leaves a blob behind that is queued for reclaim, not deleted inline (`src/files/postgres-file-artifact-store.ts#const expedite`).

@@ -7,13 +7,13 @@ Primitives that prove who is calling core. Nothing here decides which route acce
 ## Entry points
 
 - `src/auth/capability-token.ts#mintCapabilityToken`. Minters: per-turn tokens in `src/core/orchestrator/capability-tokens.ts#mintTurnCapabilities`; the credential-broker token in `src/core/orchestrator/credential-catalog.ts#resolveBrokerToken`; a published app's token (`src/wiring.ts#exp: Date.now() + APP_CREDENTIAL_TTL_MS`) and a sandbox-creation egress token (`src/wiring.ts#system:sandbox-create`); blob transfer tokens in `src/sandbox/exec-file-ops.ts#createBackendBlobStaging` and `src/api/routes/context.ts#awaitFileFulfillment`.
-- `src/auth/capability-token.ts#verifyCapabilityToken`. Three callers outside tests (grep of the checkout outside `node_modules`): `src/api/request-tenant.ts#requestCapability` (every API request that carries a token), `src/egress-authz-main.ts#claimsFor` (the egress proxy authorizer, a separate process) and `src/api/routes/secret-drop.ts#dropLinkClaims` (token in the `t` query parameter).
+- `src/auth/capability-token.ts#verifyCapabilityToken`. Three callers outside tests: `src/api/request-tenant.ts#requestCapability` (every API request that carries a token), `src/egress-authz-main.ts#claimsFor` (the egress proxy authorizer, a separate process) and `src/api/routes/secret-drop.ts#dropLinkClaims` (token in the `t` query parameter).
 - `src/auth/capability-token.ts#verifyBlobTransferCapability`: called from `src/api/routes/blobs.ts#authorizeBlob`.
 - `src/auth/signed-token.ts#mintSignedPayload` and `verifySignedPayload`: the signing layer under every token here; other directories use them directly for their own tokens (`src/deploy/access-token.ts#mintDeployGitAccess`, `src/api/routes/auth-broker.ts#trustedAssertion`).
 - `src/auth/source-auth.ts#createSourceAuth`: built once in `src/api/server.ts#buildServer`; requests are checked in `src/api/http.ts#verifyOrReject`.
 - `src/auth/portal-identity.ts#verifyPortalIdentity`: reads the `x-portal-identity` token; called from `src/api/server.ts#gate` and `src/api/request-tenant.ts#identityTenant`. `mintPortalIdentity` is used in core by the app proxy, which signs a 60-second viewer identity with a per-app key (`src/api/routes/apps.ts#viewerIdentityKey`).
 - `src/auth/replay-dedupe.ts#createPostgresReplayDedupe`: built once in the wiring (`src/wiring.ts#createPostgresReplayDedupe(databaseUrl)`); the server and its routes reach it as `deps.replayDedupe`.
-- `src/auth/possession-proof.ts#verifyPossessionProof`: one caller (same grep), `src/surfaces/desktop-calls.ts#desktopInstallationIdOf`. The desktop app produces the proofs (`desktop/installation.mjs#installationProver`).
+- `src/auth/possession-proof.ts#verifyPossessionProof`: one caller, `src/surfaces/desktop-calls.ts#desktopInstallationIdOf`. The desktop app produces the proofs (`desktop/installation.mjs#installationProver`).
 - `src/auth/broker-sessions.ts#createPostgresBrokerSessions`: built once (`src/wiring.ts#createPostgresBrokerSessions(databaseUrl)`); served by `src/api/routes/auth-broker.ts#brokerSession`; revoked on offboarding in `src/api/routes/admin/offboard.ts#deactivateAndSignOut`.
 - `src/auth/aws-role-broker.ts#createAwsRoleBroker`: built per brokered tool in `src/wiring.ts#layerBrokerFor`; `credsForActor` is called from `src/core/orchestrator/credential-catalog.ts#registerBrokeredTools`.
 - `src/auth/self-read-audience.ts#selfReadAudience`: classifies a caller as in their own private conversation or in a room; called from API routes and services (for example `src/api/control-service.ts#selfReadAudience`).
@@ -45,13 +45,13 @@ Primitives that prove who is calling core. Nothing here decides which route acce
 
 ## Already here, don't rebuild
 
-- Signing a small JSON payload with rotation support: `src/auth/signed-token.ts#mintSignedPayload` and `verifySignedPayload` (HS256 compact JWS with a key id). They do not check expiry; put `exp` in the payload and check it.
+- Signing a small JSON payload with rotation support: `src/auth/signed-token.ts#mintSignedPayload` and `verifySignedPayload` (HS256 compact JWS with a key id). They do not check expiry; callers that put `exp` in the payload check it themselves.
 - One-time use of an id until a deadline: `ReplayDedupe.claim(id, expiresAtMs)` (`src/auth/replay-dedupe.ts#async claim`).
 - Shared-secret checks at config time: `src/auth/source-auth.ts#isStrongSigningSecret` and `src/auth/source-auth.ts#isBearerSecret` (non-empty, no surrounding whitespace).
 - Trimming capability claims to what scope authorization needs: `src/auth/capability-token.ts#scopeAuthorizationClaims`. Restoring a room token's `members` from its run record: `src/auth/capability-token.ts#hydrateCapabilityMembers`.
 - IANA timezone validation: `src/auth/capability-token.ts#isValidCapabilityTimezone`.
 - Audience names are constants in `src/auth/capability-token.ts`: `CONTROL_PLANE_AUD`, `OAUTH_CONSENT_AUD`, `CREDENTIAL_BROKER_AUD`, `EGRESS_PROXY_AUD`, `AUTO_PILOT_REVIEW_AUD`, `BLOB_TRANSFER_AUD`, `SECRET_DROP_AUD`, `MEMORY_BRAIN_DROP_AUD`, `BROWSER_MODEL_AUD`, `SANDBOX_MODEL_AUD`.
-- Two portal identity implementations. `src/auth/portal-identity.ts` (async, JWS) is the one core verifies with. `plugins/chassis/src/portal-identity.ts#mintPortalIdentity` is a synchronous copy that mints the two-part `payload.signature` form; the portal plugin uses it (`plugins/portal/src/proxy.ts#mintPortalIdentity`). Core accepts those tokens through `src/auth/signed-token.ts#verifyLegacyPayload`. The chassis `verifyPortalIdentity` is imported only by portal tests (grep of the checkout outside `node_modules`).
+- Two portal identity implementations; see `plugins/chassis/INDEX.md`. Core verifies with `src/auth/portal-identity.ts`.
 - Two `signRequest`. `src/auth/source-auth.ts#signRequest` delegates to `plugins/chassis/src/source-auth-sign.ts#signRequest`, which holds the format.
 
 ## Files
@@ -65,16 +65,15 @@ Primitives that prove who is calling core. Nothing here decides which route acce
 | `src/auth/possession-proof.ts`   | `verifyPossessionProof`: one-time EdDSA proof bound to a method and URL.                                                                                  |
 | `src/auth/replay-dedupe.ts`      | `ReplayDedupe` interface and `createPostgresReplayDedupe` on `source_auth_replay`.                                                                        |
 | `src/auth/self-read-audience.ts` | `selfReadAudience`: own-private versus room classification from a capability.                                                                             |
-| `src/auth/signed-token.ts`       | HS256 JWS mint and verify, the retired HMAC formats, key ids, `verificationKeys`, embedded-key `verifyKeyHolderPayload`.                                  |
+| `src/auth/signed-token.ts`       | HS256 JWS mint and verify, verification of the two-part HMAC formats, key ids, `verificationKeys`, embedded-key `verifyKeyHolderPayload`.                 |
 | `src/auth/source-auth.ts`        | Request signature verification, the replay window, `createSourceAuth`, secret strength predicates.                                                        |
 
 ## Tests
 
-- `npm test` runs `test/*.test.ts` through `scripts/run-pg-tests.mjs`, which needs a Postgres 16+ server it may create databases on and gives each file its own database (`scripts/run-pg-tests.mjs#QM_TEST_TEMPLATE_DATABASE`). Pass one file to the script to run it alone.
 - No database used by the test itself: `test/capability-token.test.ts` (round trip, a 120-member room token fits an 8 KiB header when compressed, malformed, tampered or expired tokens verify to null, blob grants, TTL parsing), `test/signed-token.test.ts`, `test/source-auth-sign.test.ts`, `test/aws-role-broker.test.ts`.
 - Postgres: `test/source-auth.test.ts` (a replay is refused for the whole acceptance window and across instances sharing the store), `test/postgres-replay-dedupe.test.ts` and `test/postgres-broker-sessions.test.ts`; the last two skip when `DATABASE_URL` is unset.
 - Through the HTTP server: `test/capability-secret-isolation.test.ts` (with split secrets, capability tokens verify under the capability secret, current or previous, never the source-auth secret), `test/app-token-gate.test.ts` (a published app's token works only while that app runs), `test/blob-capability-auth.test.ts`, `test/portal-identity-gate.test.ts`.
-- `test/signed-token.test.ts` verifies literal tokens in the two retired HMAC formats; removing `verifyLegacyPayload` fails it. `test/source-auth-sign.test.ts` pins the wire format and that both `signRequest` return the same value.
+- `test/signed-token.test.ts` verifies literal tokens in both two-part HMAC formats; removing `verifyLegacyPayload` fails it. `test/source-auth-sign.test.ts` pins the wire format and that both `signRequest` return the same value.
 - HTTP tests across the repo authenticate with a token from `mintCapabilityToken` signed with the server's capability secret, or with source-auth headers from `signRequest` or `plugins/chassis/src/source-auth-sign.ts#signedRequestHeaders`; a change to either format reaches far beyond the files above.
 - `src/auth/possession-proof.ts` has no test file of its own; `test/desktop-calls.test.ts` covers it through `desktopInstallationIdOf`.
 - The no-expiry test in `test/capability-token.test.ts` asserts four of the six accepted audiences; `sandbox-model` and `auto-pilot-review` are not asserted.
@@ -86,7 +85,7 @@ Primitives that prove who is calling core. Nothing here decides which route acce
 - Units differ. `exp` in capability and portal identity claims is epoch milliseconds. The source-auth timestamp and a possession proof's `iat` are seconds.
 - The `body` parameter of `signRequest` and `verifySignature` is the whole signed string, not the raw request body. The API server passes the canonical `METHOD\npath?query\nbody` (`plugins/chassis/src/source-auth-sign.ts#canonicalPayload`).
 - The key id in a token only orders the candidate secrets. A token with an unknown or missing `kid` still verifies if any secret matches (`src/auth/signed-token.ts#signingKeyId(b) === kid`).
-- `verifySignedPayload` treats any token that is not three dot-separated parts as the retired `payload.signature` form, with a base64url or hex HMAC (`src/auth/signed-token.ts#verifyLegacyPayload`). The portal's identity header depends on this branch.
+- `verifySignedPayload` treats any token that is not three dot-separated parts as the two-part `payload.signature` form, with a base64url or hex HMAC (`src/auth/signed-token.ts#verifyLegacyPayload`). The portal's identity header depends on this branch.
 - `verifyKeyHolderPayload` trusts the key embedded in the token: it proves possession of that key and nothing about who holds it. The caller turns the key thumbprint into an installation id (`src/surfaces/desktop-calls.ts#desktopInstallationIdOf`).
 - `possession-proof.ts` takes its window from `src/auth/source-auth.ts#SOURCE_AUTH_REPLAY_WINDOW_MS`; changing that constant changes both checks.
 - The replay store enforces expiry only by pruning, on a claim, at most once a minute per process, by the real clock (`src/auth/replay-dedupe.ts#PRUNE_INTERVAL_MS`). An id past its expiry is still refused until some process prunes it. The `now` option of `createSourceAuth` does not reach the store.

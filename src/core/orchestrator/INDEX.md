@@ -29,11 +29,7 @@ In the order `handleTurn` calls them, unless another caller is named.
 - Callbacks handed to `deps.agent.runTurn`: `src/core/orchestrator/approvals.ts#resolveLiveApproval` as `resolveSteeredApproval`, `src/core/orchestrator/intake.ts#createSteerPreparer` as `prepareSteer`, `src/core/orchestrator/security-screen.ts#createToolResultScreen` as `screenToolResult`, `src/core/orchestrator/reply-check.ts#interimReplyDelivery` as `onInterimReply`.
 - End of turn: `src/core/orchestrator/reply-check.ts#deliverAddressedReply`, `src/core/orchestrator/settle.ts#startMemoryCapture`, `src/core/orchestrator/settle.ts#selectTurnResult`. On a model-budget error: `src/core/orchestrator/model-budget.ts#handleModelBudgetCap`.
 - Outside `handleTurn`: `src/core/orchestrator/next-prompt.ts#createNextPromptSuggester` serves `Orchestrator.suggestNextPrompt`; `src/core/orchestrator/security-screen.ts#createSecurityClassifier` also serves `src/core/orchestrator.ts#screenSecuritySteer`.
-- Callers in other directories:
-  - From `src/core/orchestrator/approvals.ts`: `newApprovalRecord` and `approvedCallRunning` by `src/api/action-approval.ts#newApprovalRecord`; `approvalView` by `src/api/session-approval-cards.ts#approvalView`; `approvalGrantsOf` by `src/api/routes/approval-grants.ts#approvalGrantsOf`; `declinedByReply` by `src/api/app-helpers.ts#declinedByReply`; `releasesQuarantinedContent` by `src/triggers/run-trigger.ts#releasesQuarantinedContent`.
-  - `src/core/orchestrator/security-screen.ts#screenChunks` and `src/core/orchestrator/security-screen.ts#cleanVerdict`: `src/cron/script.ts#screenChunks`. `src/core/orchestrator/admit.ts#rosterChanged`: `src/api/app-turn.ts#rosterChanged`.
-  - `src/core/orchestrator/turn-helpers.ts#replayableRequest`: `src/api/app-turn.ts#replayableRequest`, `src/api/app-helpers.ts#replayableRequest`, `src/api/slack-core-client.ts#replayableRequest`, `src/sessions/session-syscalls.ts#replayableRequest`.
-  - `src/core/orchestrator/turn-helpers.ts#turnPostKeys`, `src/core/orchestrator/turn-helpers.ts#surfaceEnqueues`, `src/core/orchestrator/turn-helpers.ts#itemsForRun`: `src/surfaces/surface-tools.ts#surfaceEnqueues`. `src/core/orchestrator/turn-helpers.ts#deliveryCandidatesFor`: `src/sessions/subagent-mail.ts#deliveryCandidatesFor`. `src/core/orchestrator/turn-helpers.ts#loadActiveBundles`: `src/skills/turn-skills.ts#loadActiveBundles`.
+- Used from other directories: `replayableRequest`, `turnPostKeys`, `surfaceEnqueues`, `deliveryCandidatesFor`, `loadActiveBundles`, `screenChunks`, `rosterChanged`, and the approval helpers `newApprovalRecord`, `approvalView`, `approvalGrantsOf`, `declinedByReply`, `releasesQuarantinedContent`.
 
 ## Can and can't
 
@@ -92,7 +88,6 @@ Model, history, replies:
 
 - A turn on a personal model account does not fall back to company access: with no usable personal credential it throws a non-retryable error (`src/core/orchestrator/turn-runtime.ts#loadRuntimeAuth`, awaited at `src/core/orchestrator.ts#initialRuntimeAuth`). Without `deps.userModelCredentials` every turn uses company access.
 - Pre-turn compaction starts above 90% of the history budget, background compaction above 70% (`src/agent/context-compaction.ts#COMPACT_HARD_FRACTION`, `src/agent/context-compaction.ts#COMPACT_SOFT_FRACTION`). The budget comes from `deps.agent.contextTokenBudget`, else at most 120,000 tokens (`src/core/orchestrator/compaction.ts#MAX_CONTEXT_TOKENS`). Managed-group scopes are never summarized by a model call (`src/core/orchestrator/compaction.ts#isManagedGroupScope`).
-- A turn is aborted after 50 minutes without an emitted item (`src/core/orchestrator.ts#TURN_STALL_MS`, `src/core/orchestrator.ts#stall.progress`).
 - Interim replies are not enqueued on web, in `strictReadOnly`, or without a destination. On a surface-tools turn they go out only if the turn was addressed and nothing is posted yet (`src/core/orchestrator/reply-check.ts#interimReplyDelivery`).
 - Next-prompt suggestions require `deps.agent.suggestNextPrompt` and a transcript whose last visible entry is an assistant reply (`src/core/orchestrator/turn-helpers.ts#renderNextPromptTranscript`).
 
@@ -161,7 +156,7 @@ Model, history, replies:
 
 ## Tests
 
-- Run with `npm test` (`package.json#run-pg-tests.mjs`). It needs a Postgres 16+ server at `DATABASE_URL` that the tests may create databases on (`scripts/run-pg-tests.mjs#QM_TEST_TEMPLATE_DATABASE`). CI runs the same root test files in shards (`.github/workflows/cicd.yml#test:root:shard`).
+- Runner and database: see the root `INDEX.md` (Tests).
 - Pure unit, no database: `test/stall-watchdog.test.ts`, `test/security-screen-chunks.test.ts`, `test/security-screener.test.ts`, `test/environment-events.test.ts`, `test/prompt-inventory-order.test.ts`, `test/turn-sandbox-pool.test.ts`, `test/sandbox-open-continuity.test.ts`, `test/model-budget-ux.test.ts`. Most others need Postgres, with a mock or scripted agent and fake sandboxes.
 - Approvals: `test/approval-execute-on-click.test.ts`: an approved call runs once with its stored arguments before the model sees the approval turn; a live decision is resolved once; a withdraw racing a click audits nothing.
 - Compaction: `test/context-recovery.test.ts`, `test/goal-compaction.test.ts`: a failed, empty or oversized summary falls back to a `recent` trim; cancellation commits nothing; background compaction does not overwrite a goal closed meanwhile.
@@ -186,5 +181,5 @@ Model, history, replies:
 - A new property on the tool context reads as `undefined`, or throws when called, on external turns until it is added to `src/core/orchestrator/external-tools.ts#allowed`.
 - The heading "Crons scheduled here" also lists webhooks and job watches (`src/core/orchestrator/prompt-blocks.ts#renderStandingObligations`).
 - Skill gating (`src/core/orchestrator/turn-helpers.ts#filterAvailableSkills`) is a fixed table keyed by skill name, whatever scope the skill came from: `src/core/orchestrator/turn-helpers.ts#GATED_SKILLS`.
-- `src/core/orchestrator/prompt-snapshot.ts#promptChanges` has no production caller: only `test/environment-events.test.ts` and `test/system-prompt-order.test.ts` import it (grep of the whole checkout outside `node_modules`).
-- `src/core/orchestrator/turn-runtime.ts#BROWSE_LAB_MODEL_PROVIDER` is set, but nothing reads it except tests and the list in `src/security/secret-masking.ts#BROWSE_LAB_MODEL_PROVIDER` (grep of the whole checkout outside `node_modules`).
+- `src/core/orchestrator/prompt-snapshot.ts#promptChanges` has no production caller: only `test/environment-events.test.ts` and `test/system-prompt-order.test.ts` import it.
+- `src/core/orchestrator/turn-runtime.ts#BROWSE_LAB_MODEL_PROVIDER` is set, but nothing reads it except tests and the list in `src/security/secret-masking.ts#BROWSE_LAB_MODEL_PROVIDER`.

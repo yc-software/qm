@@ -6,24 +6,24 @@ Each file builds pi `ToolDefinition`s (name, description, typebox schema, `execu
 
 ## Entry points
 
-- `src/agent/agent-tools.ts#createAgentTools` is the only caller of these factories outside tests (grep of the whole checkout). `src/agent/agent-run.ts#createTurnTools` calls it once per turn with the ref from `src/agent/turn-open.ts#turnToolRef`. It wraps every tool, innermost first: `validateSandboxTool`, `withToolApprovalGate`, `withToolSpan`, `withRuntimeBarrier`, `withTurnClock`, `withSteering`, `withRetrySafety` (page client tools skip the last). Every presence condition below is in that function.
+- `src/agent/agent-tools.ts#createAgentTools` is the only caller of these factories outside tests. `src/agent/agent-run.ts#createTurnTools` calls it once per turn with the ref from `src/agent/turn-open.ts#turnToolRef`. It wraps every tool, innermost first: `validateSandboxTool`, `withToolApprovalGate`, `withToolSpan`, `withRuntimeBarrier`, `withTurnClock`, `withSteering`, `withRetrySafety` (page client tools skip the last). Every presence condition below is in that function.
 - `src/agent/agent-tools/kit.ts#createToolKit` builds the `ToolKit` every factory receives: `ref`, `opts`, the recorder functions, `blockOnApproval`, `resourceTool`, `codingSkill`.
 - Tool names the model sees, by factory:
-  - `execute`, `sandbox`, `background`: `src/agent/agent-tools/computer.ts#computerTools`. `execute`, `code` and `background` are dropped when `opts.delegateWork`.
+  - `execute`, `sandbox`, `background`: `src/agent/agent-tools/computer.ts#computerTools`.
   - `code` (read, edit, write, grep, find): `src/agent/agent-tools/code.ts#codeTools`.
-  - `skills` (list, search, read, save, edit, share), `files` (read, write, share), `apps` (publish, share): `src/agent/agent-tools/workspace.ts#workspaceTools`, with share from `src/agent/agent-tools/control.ts#sharingTool`. Every share action needs `opts.controlTools`; `skills` save and edit also need `ref.current.selfApi`. Ephemeral turns drop `files` write, `skills` save and edit, and the `skills` and `files` share actions.
+  - `skills` (list, search, read, save, edit, share), `files` (read, write, share), `apps` (publish, share): `src/agent/agent-tools/workspace.ts#workspaceTools`, with share from `src/agent/agent-tools/control.ts#sharingTool`.
   - `app_files` (list, read, edit, write, delete): `src/agent/agent-tools/app-files.ts#appFileTools`, only when `ref.current.appFiles` exists.
   - `auto_pilot` (review, waive): `src/agent/agent-tools/auto-pilot.ts#autoPilotTools`, only when `ref.current.autoPilot` exists.
   - `memory`, `history`: `src/agent/agent-tools/recall.ts#recallTools`.
-  - `subagents`, `sessions`: `src/agent/agent-tools/sessions.ts#sessionTools`, unless `opts.sessionTools === false`.
-  - `cron` (plus a share action from `sharingTool`): `src/agent/agent-tools/cron.ts#cronTools`. `webhook`, `admin`, `guidance`: `src/agent/agent-tools/control.ts#controlPlaneTools`. `cron`, `webhook`, `admin` need `opts.controlTools`; `guidance` needs `controlTools` or `surfaceTools`. `src/agent/agent-tools.ts#coreToolOptions` computes `controlTools` as config `signingSecret` and `apiBaseUrl` both set.
+  - `subagents`, `sessions`: `src/agent/agent-tools/sessions.ts#sessionTools`.
+  - `cron` (plus a share action from `sharingTool`): `src/agent/agent-tools/cron.ts#cronTools`. `webhook`, `admin`, `guidance`: `src/agent/agent-tools/control.ts#controlPlaneTools`.
   - The surface tool, named `opts.surfaceName` (default `slack`): `src/agent/agent-tools/surface.ts#surfaceTool`, only with `opts.surfaceTools`. Without it the turn gets `attach` instead.
   - `card`: `src/agent/agent-tools/card.ts#cardTool`, only when `opts.surfaceName` is `web`.
   - `goal` (create, get, update): `src/agent/agent-tools/goal.ts#goalTools`.
   - `attach`, `finish_silently`, `withdraw_approval`, `runtime`, `context`, and `edit_source_message` (only when `ref.current.editSideChatSource` exists): `src/agent/agent-tools/turn.ts#turnTools`.
   - One tool per page-declared client tool (`src/types.ts#ClientToolDeclaration`): `src/agent/agent-tools/client.ts#pageClientTools`.
   - Connector (MCP) tools, `tool_search`, `mcp_call`: `src/agent/agent-tools/mcp.ts#mcpTools`.
-- Turn-kind filters, applied after assembly: read-only turns keep only `src/agent/agent-tools.ts#READ_ONLY_TOOL_NAMES` plus connector tools; ephemeral turns drop `src/agent/agent-tools.ts#EPHEMERAL_OMITTED_TOOLS`; turns with `appFiles` keep only `src/agent/agent-tools.ts#APP_EDIT_TOOL_NAMES`; `opts.memoryNotebookOnly` drops `src/agent/agent-tools.ts#SCHEDULING_TOOL_NAMES`.
+- Which tools a turn gets and the turn-kind filters: see `src/agent/INDEX.md` (Tools the model gets).
 - Used from other directories: `src/agent/agent-tools/record.ts#capResultText` by `src/cron/script.ts#capResultText`; `src/agent/agent-tools/wrappers.ts#approvalCallText` by `src/api/action-approval.ts#approvalCallText` and `src/tools/sign-off.ts#approvalCallText`.
 
 ## Can and can't
@@ -53,7 +53,7 @@ Each file builds pi `ToolDefinition`s (name, description, typebox schema, `execu
 - Can't: cancel a goal through the tool except on a human turn, with `ref.goalRound` at 0 and a goal not created or resumed this turn; resume needs a human turn and a paused goal (`src/agent/agent-tools/goal.ts#human_required`).
 - Can't: complete a goal before its floor is met (`src/agent/agent-tools/goal.ts#floor_unmet`) or without a governor verdict of `complete`. With no `ref.governGoal` the call returns `governor_undecided` and the goal stays active (`src/agent/agent-tools/goal.ts#governor_undecided`). Evidence is at most 5 files of 20,000 chars each (`src/agent/agent-tools/goal.ts#GOAL_EVIDENCE_FILE_CHARS`).
 - Can't: goal `wait` unless `ref.goalInbox` is set and the goal is active (`src/agent/agent-tools/goal.ts#wait_unavailable`).
-- Can't: `runtime` set while a goal is open (`src/agent/agent-tools/turn.ts#goal_in_progress`) or on a read-only turn (`src/agent/agent-tools/turn.ts#read_only`). Ephemeral turns force `lifetime: "task"`.
+- Can't: `runtime` set while a goal is open (`src/agent/agent-tools/turn.ts#goal_in_progress`) or on a read-only turn (`src/agent/agent-tools/turn.ts#read_only`). Ephemeral turns force `lifetime: "task"`. Without `ToolContext.runtime` every call answers `runtime_unavailable` (`src/agent/agent-tools/turn.ts#runtime_unavailable`); only `src/agent/runtime-choice.ts#withResolvedRuntime` sets it, and only when the turn carries `runtimeControl`.
 - Can't: `finish_silently` does nothing unless `ref.replyOptional` is set or the turn has surface tools (`src/agent/agent-tools/turn.ts#reply_required`).
 - Can't: call any tool after `context` or a `runtime` change has set `ref.runtimeHandoff`; the call returns "Runtime handoff in progress" (`src/agent/agent-tools/wrappers.ts#withRuntimeBarrier`).
 - Can't: surface `post` to another place; `channel`, `recipient` and `participants` are refused (`src/agent/agent-tools/surface.ts#post_cannot_address`). `reach` needs exactly one destination (`src/agent/agent-tools/surface.ts#reach_target`). On text-only surfaces the schema drops react, edit, delete and the fields `files`, `sandbox_id`, `emoji`, `ref`, `source`; file-less surfaces lose `files` and `sandbox_id` (`src/agent/agent-tools/surface.ts#unsupported`).
@@ -118,7 +118,7 @@ Each file builds pi `ToolDefinition`s (name, description, typebox schema, `execu
 
 ## Tests
 
-- `npm test` runs `test/*.test.ts` through `package.json#run-pg-tests.mjs`. The runner needs a Postgres 16+ server at `DATABASE_URL` and gives every file its own database, including files that use none (`scripts/run-pg-tests.mjs#QM_TEST_TEMPLATE_DATABASE`). One file: `node scripts/run-pg-tests.mjs test/code-tool.test.ts`.
+- One file: `node scripts/run-pg-tests.mjs test/code-tool.test.ts`.
 - `test/code-tool.test.ts` calls `codeTools(createToolKit(ref))` directly, without the wrappers, in a temp dir; it needs `sh` and `git`. It pins read numbering, paging and image limits; edit exact replace, kept permissions and the stale-file refusal; write in commands under 128 KiB; git-aware grep and find; one-time guide attachment; one checkpoint commit per repository per turn.
 - `test/card-tool.test.ts` is a pure unit test of `checkCard` with a fake API function: per card kind, the API state decides between the card, "already done" and an error.
 - `test/scope-pins.test.ts` builds `sessionTools` directly with a hand-made kit and uses the database; it asserts on the result wording of `sessions` pin, list and unpin.
@@ -142,4 +142,3 @@ Each file builds pi `ToolDefinition`s (name, description, typebox schema, `execu
 - `cron` has a `disable` action and no enable; resuming goes through `patch` with `enabled: true` (`src/agent/agent-tools/cron.ts#cronSetEnabled`).
 - `files` read passes `errorCode !== undefined` in the `coreAuthored` position, so a read that failed with an error code skips the security screen (`src/agent/agent-tools/workspace.ts#errorCode !== undefined`).
 - Surface argument errors such as a missing `text` store a `ToolResult` with no `ToolCall` before it; `recordCall` runs only after those checks (`src/agent/agent-tools/surface.ts#const missing`).
-- The token lifetime in the `background` description is `opts.sandboxCapabilityTtlMs`, else `src/auth/capability-token.ts#SANDBOX_CAPABILITY_TTL_MS`. `createTurnTools` does not pass that option, so a turn's description always states the default (`src/agent/agent-tools/computer.ts#sandboxCapabilityTtlMs`).

@@ -77,7 +77,6 @@ A swarm is one root session plus worker sessions spawned from it. Every session 
 - The fixture's store is built without `pg`, so most files run the non-transactional branch of `fencedWrite`. The transactional branch the built app uses is exercised by `test/postgres-swarms.test.ts` and the wired app.
 - `test/postgres-swarms.test.ts#claim_swarms_tenants(` finds the pending-selection query in `pg_stat_activity` by SQL text built in `src/tenants/claim.ts#claimRows`; selecting through a different claim function fails that test.
 - Tests match this directory's error messages by regex (for example `test/postgres-swarms.test.ts#active capability run required`); rewording a message fails them.
-- The test file names `regressions`, `reduction` and `simplification` do not map to modules.
 
 ## Traps
 

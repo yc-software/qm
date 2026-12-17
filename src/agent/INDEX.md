@@ -33,7 +33,6 @@ Tools the model gets (`src/agent/agent-tools.ts#createAgentTools`, decided once 
 - A `readOnly` turn keeps only `memory`, `history`, `finish_silently`, `runtime`, `sessions`, `subagents` and MCP tools (`src/agent/agent-tools.ts#READ_ONLY_TOOL_NAMES`), and of the MCP descriptors only those marked `readOnly` (`src/agent/deferred-tools.ts#visibleMcpTools`).
 - An `ephemeral` turn loses the tools in `src/agent/agent-tools.ts#EPHEMERAL_OMITTED_TOOLS` and the write actions of `skills` and `files`. A `memoryNotebookOnly` turn loses `cron`, `webhook`, `goal` (`src/agent/agent-tools.ts#SCHEDULING_TOOL_NAMES`). `delegateWork` removes `execute`, `code`, `background`. When `tools.appFiles` is set only `src/agent/agent-tools.ts#APP_EDIT_TOOL_NAMES` remain.
 - `subagents` and `sessions` exist in a turn only when `turn.tools.sessionSyscalls` is set (`src/agent/agent-run.ts#sessionTools: Boolean(turn.tools.sessionSyscalls)`). `surfaceTools` swaps `attach` for the surface tool; the card tool needs `surfaceName === "web"`; `auto_pilot` needs `tools.autoPilot`, and its `waive` action is marked as needing approval (`src/agent/agent-tools.ts#needsApproval`).
-- The `runtime` tool answers `runtime_unavailable` unless `ToolContext.runtime` is set (`src/agent/agent-tools/turn.ts#runtime_unavailable`). Only `withResolvedRuntime` sets it, and only when the turn carries `runtimeControl`.
 - No pi built-in tools, extensions, skills, prompt templates or context files are loaded (`src/agent/agent-run.ts#createIsolatedResources`, `noTools: "builtin"`).
 
 The turn loop (`src/agent/agent-run.ts#async runTurn`):
@@ -154,7 +153,7 @@ Utilities (`src/agent/agent-run.ts#createAgent`):
 
 ## Tests
 
-- `npm test` runs `test/*.test.ts` through `scripts/run-pg-tests.mjs#QM_TEST_TEMPLATE_DATABASE`: one database per file, on a Postgres 16+ server at `DATABASE_URL`. One file: `node scripts/run-pg-tests.mjs test/<name>.test.ts`.
+- One test file: `node scripts/run-pg-tests.mjs test/<name>.test.ts`.
 - The model is faked at two levels. App-level tests use `test/support/mock-agent.ts#createMockAgent` (scripted bang commands; its `compactHistory` returns `deterministicCompactSummary`, so no summarizer runs). `test/agent-run-*.test.ts` and `test/agent-reply-check.test.ts` run the real `createAgent` loop with `globalThis.fetch` replaced or a loopback gateway server, dummy keys and no network.
 - Pure unit, no database use: `test/replay.test.ts`, `test/goal.test.ts`, `test/agent-run-wall-clock.test.ts`, `test/agent-run-empty-ending.test.ts`, `test/provider-payload.test.ts`, `test/document-inputs.test.ts`, `test/turn-detection.test.ts`, `test/step-recorder-stop.test.ts`.
 - `test/agent-run-replay-fidelity.test.ts`: the next turn's Anthropic or OpenAI Responses request starts with the previous request byte for byte (thinking, tool calls, steers, images, day markers), also after a Postgres round trip. Changes to replay or step recording must keep this.
@@ -162,7 +161,7 @@ Utilities (`src/agent/agent-run.ts#createAgent`):
 - Tool list filters: `test/agent-tools-surface.test.ts` pins the exact read-only set, `test/ephemeral-session.test.ts` the ephemeral set, `test/agent-tools-runtime.test.ts` the handoff barrier.
 - Runtime on a Postgres config store: `test/runtime-purpose.test.ts`, `test/runtime-selection.test.ts`, `test/runtime-tool.test.ts`, `test/cron-runtime-tier.test.ts`. Compaction: `test/context-compaction.test.ts`, `test/compact-transcript.test.ts`, `test/history-summary.test.ts`.
 - Wording is asserted; rewording fails the test: `test/agent-reply-check.test.ts#stopped early` (`replyCheckPrompt`), `test/agent-run-replay-fidelity.test.ts#14 min left before it is stopped` (clock note) and `test/agent-run-replay-fidelity.test.ts#[image could not be loaded for replay]`, `test/agent-run-cancel-exit.test.ts#because the run was cancelled`, `test/agent-run-oneshot.test.ts#reply_opener`, `test/agent-run-fast-mode.test.ts#[pi] input_transformations session=` (a log line).
-- `test/agent-run-oneshot.test.ts#Create a structured context checkpoint summary` asserts on summary-prompt text that does not occur under `src/` or `plugins/` (grep); it comes from pi's `generateSummary`.
+- `test/agent-run-oneshot.test.ts#Create a structured context checkpoint summary` asserts on summary-prompt text that does not occur under `src/` or `plugins/`; it comes from pi's `generateSummary`.
 - `test/replay.test.ts#Wednesday, December 31, 1969`: items stamped just after the epoch carry the previous day's marker, because day markers use `America/Los_Angeles`.
 
 ## Traps
@@ -174,11 +173,11 @@ Utilities (`src/agent/agent-run.ts#createAgent`):
 - `governGoal` is attached only by `withResolvedRuntime`, and only when the agent has `judge`. A bare `createAgent` agent enforces goals with no governor.
 - A work floor binds only while the goal is `active` (`src/agent/goal.ts#goalFloorApplies`). The floor-prompt branch of `enforceGoal` needs a non-active goal with an unmet floor, which `src/agent/goal.ts#goalFloorUnmet` never reports, so `goalFloorPrompt` is never selected.
 - Work floors mix scopes: `minTurns` and `minUsd` count the current `runTurn` call, `minTokens` uses the persisted `goal.tokensUsed`, `minMs` uses banked `activeMs` (`src/agent/goal.ts#goalFloorMeter`). `AgentTurnInput.goalMeter` is declared but never read; `runTurn` always makes a fresh meter (`src/agent/agent-run.ts#const grindMeter = createGrindMeter()`).
-- `AgentTurnInput.timezone` and `overheard` are passed by the orchestrator and `onProgress` is declared, but nothing under `src/agent/` reads them (grep); in the whole checkout `onProgress` is called only by `test/support/mock-agent.ts`.
+- `AgentTurnInput.timezone` and `overheard` are passed by the orchestrator and `onProgress` is declared, but nothing under `src/agent/` reads them; `onProgress` is called only by `test/support/mock-agent.ts`.
 - `coreToolOptions` returns `sandboxCapabilityTtlMs`, but `AgentOptions` has no such field and `src/agent/agent-run.ts#createTurnTools` does not forward it. In a real turn the tool text built from it (`src/agent/agent-tools/computer.ts#capabilityTtlMs`) uses the built-in default.
 - `summarizeApproval` takes its model from the `titleModelId` option, so `PI_TITLE_MODEL` also changes approval summaries; without it they use the default utility model, not `TITLE_MODEL_ID`.
 - Day markers in replayed user messages are formatted in `America/Los_Angeles`, not the turn's timezone (`src/agent/replay.ts#DAY_MARKER_FORMAT`, `src/cron/schedule.ts#DEFAULT_CRON_TIMEZONE`).
-- The stored tool result can differ from what the model saw in the live turn: a tool may return a `replayText` value, which is recorded instead (`src/agent/step-recorder.ts#recordingTools`, `src/agent/replay.ts#toolReplayText`). `memory` search and shared brain lookups use it to store a reduced or placeholder text (`src/agent/agent-tools/recall.ts#replayHits`, `src/agent/agent-tools/mcp.ts#replayText`).
+- The stored tool result can differ from what the model saw in the live turn: a tool may return a `replayText` value, which is recorded instead (`src/agent/step-recorder.ts#recordingTools`, `src/agent/replay.ts#toolReplayText`).
 - `recordingTools` records a result when the tool returns, before pi emits its tool-result message. `StepRecorder.emit` holds a tool's own `ToolResult` item until then and returns `undefined` for it (`src/agent/step-recorder.ts#executing`).
 - An artifact stored without a `sha256` is never reloaded for replay (`src/agent/replay-images.ts#!artifact.sha256`); direct uploads pass `sha256: null` when they publish (`src/files/direct-file-upload.ts#sha256: null`).
 - Effort `adaptive` and `default` set pi's thinking level to `off`; the real mode is applied by rewriting the request (`src/agent/turn-effort.ts#applyTurnEffort`).
@@ -186,5 +185,5 @@ Utilities (`src/agent/agent-run.ts#createAgent`):
 - An agent reply with `body.via` replays as a user message tagged `from="agent"`, and `seedPriorTurns` returns user-role messages only, assistant turns included. `priorTurns` are used only when no history item reconstructs (`src/agent/agent-run.ts#seedPriorTurns(priorTurns`).
 - `src/agent/goal.ts#supersedeGoal` replaces a goal by mutating the same object, so every holder sees the new goal.
 - `src/agent/turn-support.ts#recordStoppedTurn` writes nothing when `turn.shutdown` is aborted and the stop was not a user stop.
-- `src/agent/context-compaction.ts#deterministicCompactSummary` has no caller outside tests (grep of the whole checkout: only `test/context-compaction.test.ts` and `test/support/mock-agent.ts`). When the summary call fails, `src/core/orchestrator/compaction.ts#compactRecent` writes a recent-only marker instead.
+- `src/agent/context-compaction.ts#deterministicCompactSummary` has no caller outside tests (`test/context-compaction.test.ts`, `test/support/mock-agent.ts`). When the summary call fails, `src/core/orchestrator/compaction.ts#compactRecent` writes a recent-only marker instead.
 - `src/agent/provider-payload.ts#guardOutputBudget` changes the payload in place; `src/agent/context-compaction.ts#INTERRUPTED_TOOL_RESULT` is also re-exported by `src/agent/replay.ts`.

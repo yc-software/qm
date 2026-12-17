@@ -89,8 +89,8 @@ Three things the operator of a deployment touches. First, the deployment layer: 
 - The content hash is `sha256(JSON.stringify(bundle))` of the normalized bundle. The CLI recomputes it from the bundle that `GET` returns and fails on a mismatch (`cli/src/deployment-layer.ts#does not match its contentHash`), so key order and normalization here are part of the wire contract.
 - Fallback skills from the layer directory are dropped when a stored layer is applied; the stored layer's skills replace them.
 - `skills()` must return a new array when the catalog changes: the skill store rebuilds its copy only when the array identity changes (`src/skills/skill-store.ts#built?.source !== source`).
-- The core image copies a fixed list of `cli/src` files (`deploy/core/Dockerfile#COPY cli/src/canonical-json.ts`). `cli/src/tool-descriptor.ts` and `cli/src/deployment-files.ts` are on it. An import from here to any other `cli/src` file is missing from the image until it is added to that line.
-- No command, script, workflow or package script in the repo runs `postdeploy-smoke.ts` without `session` (grep of the whole checkout for `postdeploy-smoke`, excluding `node_modules`). `runPostdeploySmoke` and `checkApi` are not exported.
+- Imports from `cli/src` (here: `cli/src/tool-descriptor.ts`, `cli/src/deployment-files.ts`) must be on the core image's copy list (see `cli/src/INDEX.md`).
+- No command, script, workflow or package script in the repo runs `postdeploy-smoke.ts` without `session`. `runPostdeploySmoke` and `checkApi` are not exported.
 - The smoke's error messages say "staging" whatever deployment it runs against.
 - The `aws-deploy-gate` gate holds when `AWS_DEPLOY_APPS_DOMAIN` or `DEPLOY_APPS_DOMAIN` is set, whatever `DEPLOY_PROVIDER` is. The `render` gate holds for `SANDBOX_BACKEND=render` or `DEPLOY_PROVIDER=render`. The `email-auth` gate holds when `AUTH_ALLOWED_EMAILS` is defined at all, so an empty value fails boot.
 - `loadConfig` rejects a weak `DEPLOYMENT_CONTROL_SECRET`, or one equal to `CORE_SIGNING_SECRET`, before it calls the validator (`src/config.ts#BACKGROUND_DEPLOYMENT_ID requires a distinct DEPLOYMENT_CONTROL_SECRET`).

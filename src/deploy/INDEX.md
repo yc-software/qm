@@ -141,7 +141,7 @@ Providers
 
 ## Traps
 
-- `src/deploy/deploy-service.ts#reachAllowed` does not run in production: the only caller of the service's `reachApp` outside tests passes `bypassAcl: true` after its own check (`src/api/app-published-apps.ts#async reachApp`; grep of every `.ts` and `.mjs` outside test directories).
+- `src/deploy/deploy-service.ts#reachAllowed` does not run in production: the only caller of the service's `reachApp` outside tests passes `bypassAcl: true` after its own check (`src/api/app-published-apps.ts#async reachApp`).
 - A `stopped` app is `not_found` to `reachApp`, and `restoreApp` refuses it (`src/deploy/deploy-service.ts#app is not archived`). A visit does not wake it; only a redeploy, a rollback, a git push or a source edit that publishes a version sets `running` again.
 - A first publish whose apply throws leaves the `stopped` record and its name (`src/deploy/deploy-service.ts#async function deploy(` has no cleanup); the next publish under that name is an update and needs `expected`.
 - For a plain update, `deployOrUpdate` calls `canManage` only when `input.ownerScopeId` differs from the app's owner scope (`src/deploy/deploy-service.ts#app name taken`); a caller that passes the app's own owner scope is trusted. The one caller passes the publisher's personal scope (`src/tools/primitives.ts#ownerScopeId: owner`).
@@ -151,7 +151,7 @@ Providers
 - A git commit without `deletedPaths` replaces the whole tree; with `deletedPaths` it patches the parent (`src/deploy/deploy-git-store.ts#keepParentFiles`).
 - Audit rows for redeploy, rollback, always-on, display name, embed ancestors, `renameApp` and git push name the publisher (`createdBy`) as principal, not the caller (`src/deploy/deploy-service.ts#redeployLocked`).
 - A failed draft publish stores `failure`, clears `publishAt` and is not retried until the next save (`src/deploy/live-edits.ts#publish`).
-- No provider here returns `DeployEndpoint.image` (all six read), so `src/deploy/deploy-store.ts#setVersionImage` runs only in tests. `src/deploy/deploy-store.ts#setDefaultAudience` has no caller at all, tests included, and the by-version `treeOf` is called only by tests (grep of the whole checkout).
+- No provider here returns `DeployEndpoint.image` (all six read), so `src/deploy/deploy-store.ts#setVersionImage` runs only in tests. `src/deploy/deploy-store.ts#setDefaultAudience` has no caller at all, tests included, and the by-version `treeOf` is called only by tests.
 - Settings are checked at different times. render and porter requirements fail in `deploySettings` when config is parsed. fly settings default to empty strings and are rejected only by the provider's `ensureConfigured` on first use; aws rejects a data role without a bucket the same way. e2b has no block in `deploySettings`; wiring uses the sandbox's e2b config.
 - Env precedence differs. aws exports declared env after `HOME`, `PORT` and `DATA_DIR` (`src/deploy/aws-deploy-provider.ts#startApp`) and docker passes it after `PORT`, so a declared value wins there; e2b, porter, fly and render apply the platform values last.
 - `src/deploy/e2b-deploy-provider.ts#setAlwaysOn` only extends the timeout when turned on; turning it off changes nothing on the sandbox.
@@ -160,4 +160,4 @@ Providers
 - `pin` has a side effect: when the pinner can manage the app, it adds the web UI origins to the app's embed ancestors (`src/deploy/app-pins.ts#allowEmbedding`). Seed default pins are offered only when `src/api/routes/app-pins.ts#inboxPreviewEnabled` says so.
 - `record` drops a page view when 32 inserts are in flight and throws at most once a minute to report the count (`src/deploy/page-views.ts#MAX_IN_FLIGHT`).
 - `NAME_INDEX`, the app-name unique constraint, is exported from `src/deploy/page-views.ts#NAME_INDEX`.
-- Two files here import from `cli/src` (`src/deploy/deploy-settings.ts#render-source.ts`, `src/deploy/render-app-storage.ts#render-job-command.ts`). The core image copies a fixed list of `cli/src` files (`deploy/core/Dockerfile#cli/src/render-job-command.ts`); importing one that is not on the list breaks the image.
+- Two files here import from `cli/src` (`src/deploy/deploy-settings.ts#render-source.ts`, `src/deploy/render-app-storage.ts#render-job-command.ts`); see `cli/src/INDEX.md` (Traps) for the core image's copy list.

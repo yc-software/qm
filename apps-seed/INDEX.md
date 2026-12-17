@@ -67,7 +67,7 @@ Example: the Calendar page requests `api/events`. `apps-seed/calendar/server.mjs
 - `test/calendar-app.test.ts` is a pure unit test: it imports `layout.js`, `google.mjs` and `server.mjs` directly and passes a fake `fetchImpl`. It runs alone with `node --test test/calendar-app.test.ts`, and with the rest of the root tests under `npm test` (`package.json#node scripts/run-pg-tests.mjs test/*.test.ts`).
 - It pins: overlapping events sit in side-by-side columns and multi-day bars clip to the week; events and RSVPs go through the broker, with the exact PATCH path and attendee body; a Google 401 asks to reconnect and `connector_unavailable` asks to connect; `viewerOf` needs a valid HMAC and an unexpired `exp`.
 - `test/seeded-apps.test.ts` installs the real `calendar` seed and asserts that `server.mjs` and `public/app.js` are among its files; renaming either fails it. It needs Postgres.
-- No test imports the to-dos seed or either page script, and no test calls the `/api/events` route handler itself (grep of the whole checkout for `apps-seed`).
+- No test imports the to-dos seed or either page script, and no test calls the `/api/events` route handler itself.
 
 ## Traps
 

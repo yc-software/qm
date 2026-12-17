@@ -38,7 +38,7 @@ A grant is one row saying "scope G holds `read` or `write` on resource R owned b
 - Table `acl_grants` (`src/acl/postgres-grant-store.ts#acl_grants`), durable: one row per grant, columns `tenant_id`, `owner_scope_id`, `path` (the ref), `grantee_scope_id`, `permission`, `granted_by`. Primary key: tenant, owner, path, grantee, permission (`db/schema.sql#acl_grants_pkey`). In `src`, `plugins`, `cli` and `scripts` only `src/acl/postgres-grant-store.ts` runs SQL on it, apart from the manual re-keying script `scripts/migrate-principals-to-email.mjs#acl_grants`; migrations also write it (`db/migrations/0056-meeting-attendees-to-grants.sql#acl_grants`).
 - Tenant: every statement carries `tenant_id = $1` and runs under the `tenant` argument (`src/acl/postgres-grant-store.ts#forTenant`). The table also has row-level security (`db/schema.sql#CREATE POLICY tenant_isolation ON public.acl_grants`).
 - Secondary index on grantee and `path` with `text_pattern_ops`, the shape of a `find` by grantees and `kind` (`db/schema.sql#acl_grants_by_grantee`).
-- A statement-level trigger bumps a per-tenant counter in `acl_grants_version` on every insert, update, delete or truncate (`db/schema.sql#acl_grants_bump_version`). Nothing reads the counter: a grep of the whole checkout outside `node_modules` finds it only in `db/schema.sql` and `test/projects-to-bots-migration.test.ts`.
+- A statement-level trigger bumps a per-tenant counter in `acl_grants_version` on every insert, update, delete or truncate (`db/schema.sql#acl_grants_bump_version`). No product code reads the counter; outside `db/schema.sql` only `test/projects-to-bots-migration.test.ts` names it.
 - Writes to one resource are serialized by a transaction-scoped advisory lock keyed on owner scope and ref, not tenant (`src/acl/postgres-grant-store.ts#pg_advisory_xact_lock`). A `grant` batch takes the locks of all its resources in sorted order.
 - No in-process cache and no timer. Every read is a query.
 
@@ -62,14 +62,14 @@ A grant is one row saying "scope G holds `read` or `write` on resource R owned b
 
 ## Tests
 
-- `npm test` runs `node scripts/run-pg-tests.mjs test/*.test.ts` (`package.json#scripts/run-pg-tests.mjs`). The runner needs a Postgres it may create databases on, at `DATABASE_URL` (`scripts/run-pg-tests.mjs#DATABASE_URL`); pass it one test file to run only that file.
+- Root tests run through `scripts/run-pg-tests.mjs` (see `scripts/INDEX.md`).
 - The tests named here run against a real Postgres, except `test/resource-ref.test.ts`, a pure unit test: refs round-trip, `deploy` keeps the `deployment:` prefix, an unknown prefix parses as a file.
 - `test/acl-resource-prefix.test.ts`: the `grantsOfKind` rule for org, personal, team and channel grantees; empty audience; `service-cred` grants owned by a non-org scope are ignored; only file grants become handles.
 - `test/acl-file-grants.test.ts`: file-grant validation, a store with no resolver rejects, handles vanish when the file is disabled or deleted. It matches the wording of the file-grant error (`src/acl/acl-store.ts#file grants require an enabled Files record ID`); rewording it fails the test.
 - `test/postgres-grant-store.test.ts`: upsert and permission swap, kind filter, two competing conditional replaces admit one writer. Its tests skip when `DATABASE_URL` is unset.
 - `test/acl-conditional-replace.test.ts`: a grant that lands in between makes `replaceGrantsIfCurrent` return `false` and change nothing. `test/acl-regrant-attribution.test.ts`: re-granting keeps one row with the latest `grantedBy`.
 - `test/skill-grant-autoload.test.ts`: a person-to-person skill grant applies only where the whole audience may see it.
-- `test/support/acl-grants.ts#allGrants` reads the table directly. It is the only importer of `rowToGrant` outside this directory (grep of the whole checkout outside `node_modules`).
+- `test/support/acl-grants.ts#allGrants` reads the table directly. It is the only importer of `rowToGrant` outside this directory.
 
 ## Traps
 
@@ -78,7 +78,7 @@ A grant is one row saying "scope G holds `read` or `write` on resource R owned b
 - `parseRef` never fails: any string without a known prefix is a file id (`src/acl/resource-ref.ts#parseRef`). A misspelled prefix therefore reaches `grant` as a file grant and fails with the file-grant error.
 - `handlesFor(scopeIds)` applies no audience rule: it returns handles for every file grant to any listed scope (`src/acl/acl-store.ts#async handlesFor`).
 - Handles are one per grant row and their path is `shared/<file name>` (`src/acl/acl-store.ts#handlePath`). A file granted to two of the audience's scopes yields two handles, and two files with the same name share a path. `src/resolution/context-files.ts#readContextFile` collapses handles of the same file and returns `shared_handle_ambiguous` when different files share a path.
-- Grant rows outlive their resource. `acl_grants` has no foreign key to files, skills, apps, crons or meetings (`db/schema.sql#acl_grants_tenant` is its only one), and the only callers of `revoke` are the unshare path and the deploy service's share and owner transfer (grep of `src`, `plugins`, `cli`, `scripts`). A file grant whose Files record is missing, disabled or owned by another scope stays in the table and yields no handle (`src/acl/acl-store.ts#resolveGrantedFiles`).
+- Grant rows outlive their resource. `acl_grants` has no foreign key to files, skills, apps, crons or meetings (`db/schema.sql#acl_grants_tenant` is its only one), and the only callers of `revoke` are the unshare path and the deploy service's share and owner transfer. A file grant whose Files record is missing, disabled or owned by another scope stays in the table and yields no handle (`src/acl/acl-store.ts#resolveGrantedFiles`).
 - `resolveFiles` receives no tenant (`src/acl/acl-store.ts#AclStoreOptions`). Grant rows are read under the `tenant` argument, but the wired resolver `src/files/postgres-file-artifact-store.ts#resolveByIds` queries under the pool's ambient tenant binding (`src/persistence/pg-pool.ts#boundTenant()`).
 - `rehome` first deletes the grants held by the new owner scope, then rewrites `owner_scope_id` on the rest. It locks only the old owner's resource key (`src/acl/postgres-grant-store.ts#async rehome`).
 - The rule that a `find` query names an owner, grantees or resources exists only in the type (`src/acl/acl-store.ts#type GrantQuery`); the SQL filters by tenant and whatever fields are set. An empty `granteeScopeIds` array matches nothing.

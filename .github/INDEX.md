@@ -57,7 +57,7 @@ Example of the reuse path: a pull request passes `cicd.yml`, and its `certify` j
 
 ## State
 
-- Job-log receipts: `QM_CI_TREE={sha, tree, runId, attempt, pr}` printed by `certify`; `scripts/reuse-ci.ts#readReceipt` requires exactly one such line in the log. `reuse` prints `QM_CI_REUSE=…` (`scripts/reuse-ci.ts#QM_CI_REUSE=`), which nothing in the repository parses (grep of the whole checkout).
+- Job-log receipts: `QM_CI_TREE={sha, tree, runId, attempt, pr}` printed by `certify`; `scripts/reuse-ci.ts#readReceipt` requires exactly one such line in the log. `reuse` prints `QM_CI_REUSE=…` (`scripts/reuse-ci.ts#QM_CI_REUSE=`), which nothing in the repository parses.
 - Container images `ghcr.io/yc-software/qm/core`, `…/egress-proxy` and `…/sandbox-base`, tagged with the commit SHA (`.github/workflows/release-package.yml#ghcr.io/yc-software/qm/`). Each build also uploads an artifact `qm-<name>-<sha>` holding the digest reference, kept 30 days; no workflow downloads it.
 - `cli/manifest.json`: overwritten in the publish job's checkout with the digests of the images for `images_ref`. The service list is `cli/src/services.ts#SERVICE_NAMES` plus `sandbox-base` (`.github/workflows/publish-cli.yml#cli/manifest.json`). The checked-in file stays a placeholder (`cli/manifest.json#registry.invalid`).
 - Git tag `v<version>` and a GitHub prerelease with the asset `images.json` (`.github/workflows/release.yml#images.json`); npm package `@yc-software/qm` at dist-tag `next`.
@@ -72,7 +72,7 @@ Example of the reuse path: a pull request passes `cicd.yml`, and its `certify` j
 - Skipping CI for a tree that already passed: the `reuse` and `certify` jobs with `scripts/reuse-ci.ts`.
 - A full, never-reused run on `main`: `full-suite.yml` calls `cicd.yml` through `workflow_call`, so a job added to `cicd.yml` is covered by it.
 - One result for a matrix: `core` wraps `core-tests`, and `web-ui-plugin` wraps `web-ui-checks`.
-- Telling a deployment that `main` is green: `notify-deployments` sends `{event, repository, sha, run_id, attempt}` with an `x-hub-signature-256` HMAC (`.github/workflows/cicd.yml#x-hub-signature-256`) and the header `x-github-event: push`. No other file in the repository mentions `main_green` or the two webhook secrets (grep of the whole checkout).
+- Telling a deployment that `main` is green: `notify-deployments` sends `{event, repository, sha, run_id, attempt}` with an `x-hub-signature-256` HMAC (`.github/workflows/cicd.yml#x-hub-signature-256`) and the header `x-github-event: push`. No other file in the repository mentions `main_green` or the two webhook secrets.
 - Image build, signing and digest pinning: `release-package.yml` and `publish-cli.yml`, chained by `release.yml`.
 - Choosing the release version: `preflight` takes `cli/package.json` when it is higher than both the highest `vX.Y.Z` tag and the version `npm view @yc-software/qm version` returns, and otherwise bumps the patch of the higher of those two (`.github/workflows/release.yml#patch + 1`).
 
@@ -93,13 +93,13 @@ Example of the reuse path: a pull request passes `cicd.yml`, and its `certify` j
 
 ## Tests
 
-- Four root test files read these workflows as text. CI runs them in the `core-tests` shards. Locally `npm test` (`package.json#scripts/run-pg-tests.mjs test/*.test.ts`) needs a Postgres it may create databases on (`scripts/run-pg-tests.mjs#set DATABASE_URL to a Postgres 16+ server`).
+- Four root test files read these workflows as text. CI runs them in the `core-tests` shards (root runner: see `INDEX.md` Tests).
 - `test/ci-reuse.test.ts`, `test/release-workflows.test.ts` and `test/deploy-core-image.test.ts` use no database and no installed package; `node --test <file>` from the repository root runs them. `test/deployment-skill.test.ts` needs a git checkout (`git ls-files`).
 - `test/ci-reuse.test.ts`: the reuse rules over in-memory API responses, and literal lines of `cicd.yml`: job names, `needs:` lists, `if:` expressions, permissions and step counts of `certify` and `notify-deployments`. It cuts the inline `Validate receipt eligibility` script out of the YAML and runs it under `bash`.
 - `test/release-workflows.test.ts`: source-text assertions on `release.yml`, `release-package.yml` and `publish-cli.yml`: dispatch-only, main-only, the CI gate before the version step, cosign sign and verify, digests pinned before `npm publish`, one job with `contents: write`, and `cli/manifest.json` staying a `registry.invalid/` placeholder.
 - `test/deployment-skill.test.ts` fails if `.github/workflows/deploy.yml` is tracked or `cicd.yml` contains `aws-actions/configure-aws-credentials`, `flyctl deploy` or `qm up` (`test/deployment-skill.test.ts#flyctl deploy`). `test/deploy-core-image.test.ts` requires `run: npm run audit:prod` in `cicd.yml`.
 - One ordering assertion in `test/release-workflows.test.ts#already released` searches `release.yml` for text it does not contain, so it passes whatever the order of the tag check and `gh release create`.
-- No test reads `full-suite.yml`, `pgbouncer.yml`, `wall-of-shame.yml`, `desk-native.yml`, `ios-native.yml` or `ios-testflight.yml` (grep of the checkout for those file names).
+- No test reads `full-suite.yml`, `pgbouncer.yml`, `wall-of-shame.yml`, `desk-native.yml`, `ios-native.yml` or `ios-testflight.yml`.
 
 ## Traps
 
@@ -110,12 +110,12 @@ Example of the reuse path: a pull request passes `cicd.yml`, and its `certify` j
 - The `select` job installs only the `typescript` package (`.github/workflows/cicd.yml#Install the TypeScript parser alone`). `scripts/select-ci.ts` and what it imports (`scripts/select-ci.ts#../src/util/errors.ts`) can't load another npm package there, and a failed `select` fails `core`.
 - Two root tests skip in the shards and run for real in one job each. `test/model-overlay-postgres.test.ts#skip: !databaseUrl` needs `MODEL_OVERLAY_TEST_DATABASE_URL`, which in CI only `core-postgres` sets. `test/pg-pool-routing.test.ts#requires direct Postgres and transaction PgBouncer URLs` needs `DATABASE_POOL_URL`, which in CI only `scripts/test-pgbouncer.sh#DATABASE_POOL_URL` exports, so only `pgbouncer.yml` runs it.
 - `core-postgres` fails when `npm run db:schema` changes `db/schema.sql` (`.github/workflows/cicd.yml#db/schema.sql is stale`). It also installs `memorable-cli@0.5.15` at job time with the release-age guard off (`.github/workflows/cicd.yml#memorable-cli@0.5.15`).
-- The `cli` job sets `QM_TERRAFORM_BIN` (`.github/workflows/cicd.yml#QM_TERRAFORM_BIN`), which nothing in the repository reads (grep of the whole checkout). The tests read `cli/test/e2e/aws-terraform.e2e.test.ts#QM_TEST_TERRAFORM`.
+- The `cli` job sets `QM_TERRAFORM_BIN` (`.github/workflows/cicd.yml#QM_TERRAFORM_BIN`), which nothing in the repository reads. The tests read `cli/test/e2e/aws-terraform.e2e.test.ts#QM_TEST_TERRAFORM`.
 - The tag `v<version>` is created at the released commit, whose `cli/package.json` can hold another version: `publish-cli.yml` applies the version with `npm version … --no-git-tag-version` in the job's checkout and commits nothing (`.github/workflows/publish-cli.yml#--no-git-tag-version`).
 - `release.yml` reads only the first `cicd.yml` run the API returns for the commit (`.github/workflows/release.yml#workflow_runs[0]`). Nothing in it reads the result of `full-suite.yml`.
 - `publish-cli.yml` runs `npm run test:pack` before it rewrites `cli/manifest.json` (`.github/workflows/publish-cli.yml#Pin published image digests`), so that test sees the checked-in placeholder. It asserts a digest of 64 `a` characters in the output of `qm sandbox build --dry-run` (`cli/test/package.test.ts#qm-sandbox-base@sha256:a{64}`).
 - `publish-cli.yml` carries a one-off: when the version is `0.1.5` it deprecates `1.0.5` (`.github/workflows/publish-cli.yml#npm deprecate`).
 - The iOS build number is the UTC timestamp of the archive step (`.github/workflows/ios-testflight.yml#CURRENT_PROJECT_VERSION`), and the TestFlight changelog is the subject of the last commit.
 - `wall-of-shame.yml` re-runs when the PR description is edited, because `edited` is one of its trigger types. It diffs `HEAD^1..HEAD` of the merge commit with a fetch depth of 2.
-- `cicd.yml` only checks the co-author trailers of commits that are not already on `main`: it fetches `main` from `https://github.com/yc-software/qm.git` and excludes it (`.github/workflows/cicd.yml#--not FETCH_HEAD`).
+- `cicd.yml` only checks the co-author trailers of commits that are not already on `main`: it fetches `main` and excludes it (`.github/workflows/cicd.yml#--not FETCH_HEAD`).
 - The repository name is written out, not taken from `github.repository`, in the image tags, the digest lookup (`.github/workflows/publish-cli.yml#repo="yc-software/qm/$service"`), the co-author fetch and the webhook body (`.github/workflows/cicd.yml#repository: "yc-software/qm"`). A fork's runs still point at `yc-software/qm`.

@@ -8,7 +8,7 @@ Two unrelated helpers. Neither decides who may see what. `core-search.ts` runs o
 
 - `src/search/core-search.ts#createCoreSearch`: built on every search call by `src/api/app-search.ts#createSearchMethods`, which picks the backends. `app.search` is reached from `src/api/routes/search.ts#/v1/search`; `app.searchConversations` from the sessions tool (`src/wiring.ts#app.searchConversations`, `src/agent/agent-tools/sessions.ts#syscalls.search`).
 - `src/search/backends.ts#createIntersectionBackend`: used once, inside `src/api/app-search.ts#conversationBackend`.
-- `src/search/resource-search.ts#createPostgresResourceSearch`: built once in `src/wiring.ts#createPostgresResourceSearch` as `deps.resourceSearch`. Its only reader is `src/api/app-resource-search.ts#createResourceSearchMethods` (whole-checkout grep for `resourceSearch`), behind `src/api/routes/surface.ts#/v1/resources/search`.
+- `src/search/resource-search.ts#createPostgresResourceSearch`: built once in `src/wiring.ts#createPostgresResourceSearch` as `deps.resourceSearch`. Its only reader is `src/api/app-resource-search.ts#createResourceSearchMethods`, behind `src/api/routes/surface.ts#/v1/resources/search`.
 - `src/search/resource-search.ts#resourceHit`: turns a candidate row, or one of the caller's own `contexts` rows, into an `{ id, kind, title, snippet }` hit.
 
 ## Can and can't
@@ -21,7 +21,7 @@ Two unrelated helpers. Neither decides who may see what. `core-search.ts` runs o
 - Before backends see them, principal ids are trimmed, deduplicated by `src/directory/person.ts#personKey` (first occurrence wins) and sorted by id (`src/search/core-search.ts#canonicalPrincipals`). `botActor`, `ownScopeBotWork` and `capability` are passed to backends unread.
 - The intersection backend calls `searchForPrincipal` once per principal with the same request, and returns the first principal's hits whose key is in every other principal's result, cut to the limit. With one principal it returns that principal's hits; with none, `[]` (`src/search/backends.ts#searchForPrincipal`).
 - Resource search has four kinds, each a table plus a title and a description SQL expression (`src/search/resource-search.ts#sources`): `skills`, `crons`, `apps` (table `deployments`), `webhooks`. It matches `to_tsvector('simple', title || ' ' || description)` against a `to_tsquery`, orders by `ts_rank` then `id`, and applies the caller's `LIMIT`.
-- The query text becomes at most 8 lowercase letter-or-digit terms, all required; terms of 3 or more characters match as prefixes, shorter ones exactly (`src/sessions/entry-search.ts#tsPrefixQuery`). A query with no letter or digit returns `[]` without touching the database.
+- The query text is turned into a tsquery by `src/sessions/entry-search.ts#tsPrefixQuery`; a query with no letter or digit returns `[]` without touching the database.
 - Resource search SQL has no scope, permission, status or `tenant_id` predicate. Permission filtering and the 8-hits-per-kind cap are the caller's (`src/api/app-resource-search.ts#canSee`, `src/api/app-resource-search.ts#appPermissions`, `src/api/app-resource-search.ts#hits.length === 8`). The only tenant filter is outside this file: `pg.q` runs the statement under the bound tenant (`src/persistence/pg-pool.ts#boundTenant`) and the four tables carry `tenant_isolation` row policies (`db/schema.sql#tenant_isolation ON public.skills`).
 - Only the two expressions are searched and only eleven named columns are selected (`id`, title, description and eight JSON keys). Skill bodies and files, cron fire logs, app versions and webhook secrets are neither matched nor returned.
 
@@ -46,14 +46,13 @@ Two unrelated helpers. Neither decides who may see what. `core-search.ts` runs o
 
 ## Tests
 
-- Run with `npm test` (`package.json#run-pg-tests.mjs`), which needs a Postgres server and gives each test file its own database (`scripts/run-pg-tests.mjs#QM_TEST_TEMPLATE_DATABASE`).
 - `test/core-search.test.ts`: the first two tests are pure (principals deduplicated and sorted, a failing backend isolated, intersection keeps only hits every principal sees). The rest build the full app on Postgres; one calls `POST /v1/search` over loopback with minted capability tokens, the others call `app.search`. It also pins that ids `U1a` and `U1A` stay two principals.
 - `test/postgres-resource-search.test.ts`: skipped when `DATABASE_URL` is unset. It finds the search statement by the substring `@@ to_tsquery` and asserts that its plan uses a `resource_search_gin` index for each kind, that rows stay small and carry no secrets, that bodies are not searched, and that results follow updates. Changing an expression in `sources` without a matching index change, or rewording that operator, fails it.
 - `test/resource-search.test.ts`: `app.searchResources` on the full app. Pins the hit shape (keys `id`, `kind`, `snippet`, `title`), the title and snippet length bounds, and the caller's permission filtering and 8-hit cap.
 
 ## Traps
 
-- No backend sets `score`, and none returns `page` or `external` hits: the only `SearchBackend` implementations outside tests are the three in `src/api/app-search.ts` (grep of `src`, `plugins`, `cli`, `scripts`, `test`). Merged hits are therefore ordered by `createdAt` alone.
+- No backend sets `score`, and none returns `page` or `external` hits: the only `SearchBackend` implementations outside tests are the three in `src/api/app-search.ts`. Merged hits are therefore ordered by `createdAt` alone.
 - The intersection is taken over what each per-principal search returned. A hit that all principals can see is still dropped when it is missing from any one principal's returned list, for example because that list was cut at the limit. Order and snippets are the first principal's, after the sort by id.
 - `search` returns rows cast, not mapped (`src/search/resource-search.ts#rows as unknown as ResourceCandidate[]`). The same keys are selected for every table, so keys a table's JSON lacks are `null` although `ResourceCandidate` declares them required: `Skill` has `scopeId` but no `ownerScopeId` or `owner` (`src/skills/skill-store.ts#export interface Skill`); crons and webhooks have `ownerScopeId` and `owner` but no `scopeId` (`src/triggers/types.ts#export interface TriggerBase`).
 - `search` also selects `members` (`src/search/resource-search.ts#json->'members' AS members`), which `ResourceCandidate` does not declare.

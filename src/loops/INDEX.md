@@ -95,7 +95,6 @@ Sources and sending
 - Ledger and inbox ordering with groups: `src/loops/ledger-view.ts#triageKeys`, `src/loops/ledger-view.ts#compareKeys`, `src/loops/ledger-view.ts#sortLedgerItems`.
 - Slack conversation key and reply thread: `src/loops/sources/slack.ts#slackConversationRef`, `src/loops/sources/slack.ts#slackReplyThreadTs`. Gmail reply MIME: `src/loops/sources/gmail.ts#buildGmailReplyMime`.
 - Bounded field parsing for item payloads and drafts: `src/loops/sources/adapter.ts#parseCommonFields`, `src/loops/sources/adapter.ts#parseReplyDraft`, `src/loops/sources/adapter.ts#addressList`, `src/loops/sources/adapter.ts#clip`.
-- A person's connector token, personal then default then company: `src/loops/sources/adapter.ts#tokenFor`. Code outside loops uses it too (`src/api/connector-broker.ts#tokenFor`, `src/api/routes/meetings.ts#tokenFor`).
 - Conversation reading: `src/loops/verdict/fetch.ts#createConversationFetcher`; transcript window (last 30 messages, extended back to the owner's last message, plus the thread root) and rendering: `src/loops/verdict/transcript.ts#transcriptWindow`, `src/loops/verdict/transcript.ts#renderTranscript`.
 - Per-owner, per-source rate-limit pause: `src/loops/verdict/fetch.ts#limitFor` throws `SourceRateLimited`, a transient failure.
 - Lookalikes:
@@ -104,7 +103,7 @@ Sources and sending
   - `LoopItemStatus` is the stored value; `LedgerState` (`pending`, `processed`, `held`, `actioned`, `dismissed`, `failed`) is its API name (`src/loops/ledger-view.ts#STATE_BY_STATUS`).
   - `queuedItems` includes `in_progress` items whose claim is stale; `queueStats().queued` counts status `queued` only and leaves out held group members.
   - `slackUserClientFactory` builds the client that sends as the user; `createSourceClients` builds the read clients with a 10 s timeout (`src/loops/verdict/fetch.ts#SOURCE_TIMEOUT_MS`).
-  - Three token pickers: `tokenFor` (above), `gmailToken` (the item's account type first), and the Gmail push client (personal only, `src/loops/gmail-push.ts#createGmailPushClient`).
+  - Three token pickers: `src/loops/sources/adapter.ts#tokenFor` (personal, default, company; also used by `src/api/connector-broker.ts#tokenFor` and `src/api/routes/meetings.ts#tokenFor`), `gmailToken` (the item's account type first), and the Gmail push client (personal only, `src/loops/gmail-push.ts#createGmailPushClient`).
 
 ## Files
 
@@ -142,7 +141,7 @@ Sources and sending
 
 ## Tests
 
-- Run with `npm test` (`node scripts/run-pg-tests.mjs test/*.test.ts`). The runner needs a Postgres at `DATABASE_URL` on which it may create databases and gives each file its own (`scripts/run-pg-tests.mjs#QM_TEST_TEMPLATE_DATABASE`). One file: `node scripts/run-pg-tests.mjs test/loop-fire.test.ts`.
+- Run with `npm test` (runner: `test/INDEX.md`). One file: `node scripts/run-pg-tests.mjs test/loop-fire.test.ts`.
 - No database use: `test/loop-source-send.test.ts`, `test/loop-success-evaluation.test.ts`, `test/slack-adapter-conversation-keys.test.ts`.
 - `test/loop-runner.test.ts`: stage order, retry to the attempt cap then park, the three caps. `test/loop-fire.test.ts`: the service with scripted turns (hold, ship, return, unconfirmed ships never rerun, duplicate keys, grants, quarantine, inbox pass, triage, item chat).
 - `test/loop-ledger.test.ts`, `test/loop-output-store.test.ts`, `test/loop-store.test.ts`: the three stores' state machines and leases. `test/loop-governor.test.ts`, `test/loop-ship-gate.test.ts`, `test/loop-triage.test.ts`: the governor, ship gate and triage rules.
@@ -171,5 +170,5 @@ Sources and sending
 - `slackAdapter.parse` requires a `sourceKey` but ignores its value; the dedupe key is always computed from the channel, thread and `isDirectMessage` (`src/loops/sources/slack.ts#rawKey`). A Slack channel message without a thread is its own conversation keyed by its `ts`; a direct message channel is one conversation (`src/loops/sources/slack.ts#slackConversationRef`).
 - When Gmail rejects the stored history cursor with 404, `changes` re-imports every message in the inbox (`src/loops/gmail-push.ts#labelIds: "INBOX"`).
 - The inbox pass re-reads an item when it has no verdict and is not `skipped`, is `queued`, or was found by discovery. Slack channel threads, and every item when discovery failed, are also re-read on a staggered 2 h schedule (`src/loops/verdict/pass.ts#mustRead`, `src/loops/verdict/pass.ts#sweepDue`). A rate limit stops the pass and leaves `lastScanAt` unchanged (`src/loops/verdict/pass.ts#verdict_deferred`).
-- Called only from tests (grep of the whole checkout, `node_modules` excluded): `expireOlderThan`, `awaitingReview` and `classify` on the output store, `editPlaybook` on the loop store, `src/loops/item-ledger.ts#agentDraftOf`. So no production code sets an output to `expired`, and `capturedBy` is always `agent` (`src/loops/loop-stages.ts#capturedBy`).
+- Called only from tests: `expireOlderThan`, `awaitingReview` and `classify` on the output store, `editPlaybook` on the loop store, `src/loops/item-ledger.ts#agentDraftOf`. So no production code sets an output to `expired`, and `capturedBy` is always `agent` (`src/loops/loop-stages.ts#capturedBy`).
 - `ConversationEvent.text` and `senderEmail` are sent by the Slack side but not read here (`src/loops/inbox-realtime.ts#event.conversationRef`).

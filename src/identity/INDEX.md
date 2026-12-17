@@ -39,7 +39,7 @@ Four jobs. The identity service answers whether a principal id (a sign-in id: an
 
 - Table `users` (`db/schema.sql#CREATE TABLE public.users`): `id` (UUID), `primary_alias`, `kind` (`person` or `app`), `first_seen_at` and `source` (`turn`, `invite`, `admin`), `offboarded_at`, `offboarded_by`, `display_name`. Durable.
 - Table `user_links` (`db/schema.sql#CREATE TABLE public.user_links`): one row per alias: `alias_id`, `user_id`, `evidence` (the literal `primary` for a primary alias), `linked_by`, `created_at`, `origin`. Durable. Every user's primary alias must have a row here by commit (`db/schema.sql#users_primary_alias_link`).
-- No SQL outside this directory writes `users` or `user_links` (grep of `src`, `plugins`, `cli`, `scripts`).
+- No SQL outside this directory writes `users` or `user_links`.
 - Durable maps wired at boot: `deactivated_principals`, keyed by folded principal id, and `external_members`, keyed by folded email (`src/wiring.ts#artifactMap<DeactivationRecord>("deactivated_principals")`, `src/wiring.ts#artifactMap<ExternalMember>("external_members")`).
 - In memory, per tenant, rebuilt from the database: the identity roster (`src/identity/identity-service.ts#const roster`) and the link index with its `claimed` map of users not yet persisted (`src/identity/principal-links.ts#const links`). Both use `src/tenants/cache.ts#perTenant` and a 10-second `src/util/async.ts#createTtlRefresh`.
 - Tenancy: only `activity`, `linksFor`, `linksWithOrigin` and `relink` take a `Tenant` and filter on `tenant_id`. Every other store query has no tenant predicate; it runs under the ambient tenant (`src/persistence/pg-pool.ts#withPgTransaction`) and the row-level policies (`db/schema.sql#tenant_isolation ON public.users`).
@@ -92,4 +92,4 @@ Four jobs. The identity service answers whether a principal id (a sign-in id: an
 - `canonical(key)` also accepts a user UUID and returns that user's primary alias (`src/identity/principal-links.ts#primaryOf.get(key)`); `src/types.ts#parseScopeId` relies on this to turn a personal scope back into a person.
 - A new link with `linkedBy` set creates a user row for the linker if none exists (`src/identity/user-store.ts#const linkedBy`). `markOffboarded` and `setDisplayName` also create missing users.
 - An expired external-member record still exempts its email from directory-sync deactivation, because `keptByDirectorySync` checks presence, not activity, while `classify` returns `guest` for it. Revocation leaves such records (`src/api/routes/admin/users.ts#tombstone`).
-- `src/identity/user-store.ts#export { fold }` re-exports `fold` for `test/user-store.test.ts` only; source files import it from `user-tenancy.ts` (grep of the whole checkout).
+- `src/identity/user-store.ts#export { fold }` re-exports `fold` for `test/user-store.test.ts` only; source files import it from `user-tenancy.ts`.

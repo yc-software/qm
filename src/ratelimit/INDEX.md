@@ -8,7 +8,7 @@ Two independent ways to stop model spend. The budget tracker (`BudgetTracker`) s
 
 - `src/ratelimit/postgres-budget.ts#createPostgresBudgetTracker`: built once in `src/wiring.ts#createPostgresBudgetTracker(databaseUrl`, only when `BUDGET_USD_PER_WINDOW` or `ORG_BUDGET_USD_PER_WINDOW` is set (`src/config.ts#ORG_BUDGET_USD_PER_WINDOW`). With neither set there is no tracker: nothing is checked or recorded.
 - `check` callers: turn admission (`src/core/orchestrator/admit.ts#admitAudienceAndBudget`, refusal "budget exceeded"); a steer under enforced security screening (`src/core/orchestrator.ts#over-budget`); every sandbox model route, which answers 429 (`src/api/routes/sandbox-model.ts#your model budget for this window is spent`).
-- `record` callers, each with `src/ratelimit/budget.ts#estimateCostUsd`: the agent turn and the ambient should-respond check (`src/core/orchestrator.ts#deps.budget?.record`), compaction (`src/core/orchestrator/compaction.ts#deps.budget?.record`), the model security screen in enforce mode (`src/core/orchestrator/security-screen.ts#deps.budget?.record`), and sandbox chat completions billed to an org key (`src/api/routes/sandbox-model.ts#route.billing === "org_key"`). There is no other call site (grep of `src`, `plugins`, `cli`, `scripts`).
+- `record` callers, each with `src/ratelimit/budget.ts#estimateCostUsd`: the agent turn and the ambient should-respond check (`src/core/orchestrator.ts#deps.budget?.record`), compaction (`src/core/orchestrator/compaction.ts#deps.budget?.record`), the model security screen in enforce mode (`src/core/orchestrator/security-screen.ts#deps.budget?.record`), and sandbox chat completions billed to an org key (`src/api/routes/sandbox-model.ts#route.billing === "org_key"`). There is no other call site.
 - `src/ratelimit/spend-limits.ts#createSpendLimits`: built in `src/core/orchestrator.ts#createSpendLimits({ orgId` when the session store has `spendReport`. Its `status(scope)` has one caller, `src/core/orchestrator/admit.ts#checkSpendLimit`, run in `handleTurn` with the turn's scope.
 - `src/ratelimit/spend-limits.ts#spendLimitRefusal`: refusal text. `src/ratelimit/spend-limits.ts#spendLimitNote`: a line added to the turn's context whenever a cap applies, over or not (`src/core/orchestrator.ts#spendLimitNote(spendLimit)`).
 - `src/ratelimit/spend-limits.ts#parseSpendLimit`: validates the body of the admin `spend-limit` resource (`src/api/routes/admin-resources.ts#id: "spend-limit"`).
@@ -16,8 +16,8 @@ Two independent ways to stop model spend. The budget tracker (`BudgetTracker`) s
 ## Can and can't
 
 - Budget `check` order (`src/ratelimit/postgres-budget.ts#async check`): the principal's sum in the window against `limitUsd`; only if under, the `@org` sum against `orgLimitUsd`. An unset limit is `Infinity`. Both comparisons refuse at equality, so a limit of 0 refuses everything (`src/ratelimit/postgres-budget.ts#spentUsd >= limitUsd`).
-- Budget limits and window come only from env at boot (`src/config.ts#BUDGET_WINDOW_MS`, default 86,400,000 ms). No admin setting or per-tenant value exists (grep of the checkout: only `src/config.ts` and `src/wiring.ts` read them). Sums are per tenant; every tenant gets the same limits.
-- Budget cost is an estimate from input tokens only: `inputTokens / 1,000,000 × 5` (`src/model/pi-models.ts#DEFAULT_AGENT_INPUT_USD_PER_MTOK`). Output tokens, cache use and the model's price do not enter it. `estimateCostUsd` takes a rate argument; no caller passes one (grep of `src`, `plugins`, `cli`, `scripts`, `test`).
+- Budget limits and window come only from env at boot (`src/config.ts#BUDGET_WINDOW_MS`, default 86,400,000 ms). No admin setting or per-tenant value exists; only `src/config.ts` and `src/wiring.ts` read them. Sums are per tenant; every tenant gets the same limits.
+- Budget cost is an estimate from input tokens only: `inputTokens / 1,000,000 × 5` (`src/model/pi-models.ts#DEFAULT_AGENT_INPUT_USD_PER_MTOK`). Output tokens, cache use and the model's price do not enter it. `estimateCostUsd` takes a rate argument; no caller passes one.
 - `record` never throws: a failed write is reported with `reportFailure` and dropped (`src/ratelimit/postgres-budget.ts#budget: persist spend`). `check` does not catch; a query error rejects.
 - Sandbox model requests relayed to the model gateway are checked against the budget but not recorded; only the org-key chat completion path records. Sandbox model routes do not consult spend limits (`src/api/routes/sandbox-model.ts#denied`).
 - Spend limit lookup (`src/ratelimit/spend-limits.ts#effectiveLimit`): the scope's own stored limit, taken whole (no per-field merge with the org's); if none and the scope is personal, the org scope's limit as a per-person default (`orgDefault: true`). A non-personal scope with nothing stored has no cap. The org scope's limit is never compared with the sum over scopes.
@@ -28,7 +28,7 @@ Two independent ways to stop model spend. The budget tracker (`BudgetTracker`) s
 
 ## State
 
-- Table `budget_spend` (`db/schema.sql#CREATE TABLE public.budget_spend`): `tenant_id`, `principal_id`, `at` (epoch ms), `usd`. Durable. Each `record` inserts one row for the principal and one for `@org`, and deletes that key's rows older than the window (`src/ratelimit/postgres-budget.ts#DELETE FROM budget_spend`). Nothing else prunes it (grep of `src`, `plugins`, `cli`, `scripts`), so rows of a principal who stops spending stay.
+- Table `budget_spend` (`db/schema.sql#CREATE TABLE public.budget_spend`): `tenant_id`, `principal_id`, `at` (epoch ms), `usd`. Durable. Each `record` inserts one row for the principal and one for `@org`, and deletes that key's rows older than the window (`src/ratelimit/postgres-budget.ts#DELETE FROM budget_spend`). Nothing else prunes it, so rows of a principal who stops spending stay.
 - Spend limits own no table. Limits come from `getSpendLimit`, wired to `src/resolution/config-store.ts#getSpendLimitDurable` (table `spend_limit_configs`); spend comes from `src/sessions/session-spend.ts#async spendReport` rows of `{ scopeId, day, costUsd }`.
 - In memory, per tenant, lost on restart: the month-to-date totals in `createSpendLimits`, reused for 60 s within the same UTC day and month (`src/ratelimit/spend-limits.ts#CACHE_MS`); concurrent callers share one in-flight report (`src/ratelimit/spend-limits.ts#state.inflight ??=`).
 
@@ -49,7 +49,7 @@ Two independent ways to stop model spend. The budget tracker (`BudgetTracker`) s
 
 ## Tests
 
-- `npm test` runs `scripts/run-pg-tests.mjs` (`package.json#run-pg-tests.mjs`). It needs a Postgres 16+ server it may create databases on (`DATABASE_URL`, default local) and gives each test file its own database (`scripts/run-pg-tests.mjs#QM_TEST_TEMPLATE_DATABASE`).
+- Run with `npm test` (runner: `test/INDEX.md`).
 - `test/postgres-budget.test.ts`: spend is shared across tracker instances, trips at `limitUsd`, ages out of the window; no limit allows everything. Skips itself when `DATABASE_URL` is unset.
 - `test/budget.test.ts`: the same tracker behaviours, the `@org` limit across principals, and a `buildApp` turn refused with "budget exceeded".
 - `test/spend-limits.test.ts`: org default, own override, `{}` lifts it, totals re-read after 60 s and when the day turns, `parseSpendLimit`; one `buildApp` turn refused as `model_budget` before the model runs. It matches the wording of `spendLimitRefusal` and `spendLimitNote`; rewording them fails it.

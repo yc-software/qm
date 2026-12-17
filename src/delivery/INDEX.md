@@ -15,7 +15,7 @@ A delivery (`src/types.ts#export interface Delivery {`) is one outbound message:
 - HTTP: `GET /v1/deliveries` calls `claimPending` when given `claimMs` and `pending` otherwise (`src/api/routes/turns.ts#/v1/deliveries`, `src/api/app-messaging.ts#pendingDeliveries(type, claimMs)`); acks are `src/api/routes/turns.ts#/v1/deliveries/:id/ack` and `src/api/routes/turns.ts#/v1/deliveries/ack-by-key`.
 - Acking a run's delivery by key: `src/api/slack-core-client.ts#ackRunDelivery` and `src/surfaces/generic-chat/turns.ts#ackRunDelivery`.
 - Helpers called from other directories: `src/delivery/delivery-store.ts#turnDeliveryProvenance` (`src/core/orchestrator.ts#turnDeliveryProvenance({`), `src/delivery/relay.ts#refusedStatus` (`src/surfaces/discord/client.ts#refusedStatus`, `src/surfaces/generic-chat/outbound.ts#refusedStatus`), `src/delivery/run-result-delivery.ts#replyEditNote` (`src/surfaces/surface-tools.ts#replyEditNote`, `src/surfaces/turn-driver.ts#replyEditNote`).
-- `src/delivery/delivery-store.ts#createDeliveryStore` (in memory): no importer in `src`; used by `scripts/monitor-smoke.ts#createDeliveryStore()` and by tests (grep of the whole checkout).
+- `src/delivery/delivery-store.ts#createDeliveryStore` (in memory): no importer in `src`; used by `scripts/monitor-smoke.ts#createDeliveryStore()` and by tests.
 
 ## Can and can't
 

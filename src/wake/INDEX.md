@@ -67,10 +67,9 @@ Sweep:
 
 ## Tests
 
-- `npm test` runs `node scripts/run-pg-tests.mjs test/*.test.ts` and needs a Postgres server it may create databases on (`scripts/run-pg-tests.mjs#DATABASE_URL`). The same script takes single files as arguments.
 - `test/route-incoming.test.ts`: no database. Pins the route and reason for each rule above, and what `isHalt` accepts.
 - `test/wake-envelope.test.ts`: no database. Compares the whole ambient and webhook envelope text, so a change to wording, attribute order or indentation fails it; also pins escaping and the trigger marker.
-- `test/wake-sweep.test.ts`: each engaged session is swept inside its own tenant; `{ swept, fresh }`; the registry. It calls only `sweep()`; `start()` and the leased `runPass` have no direct test (grep of `test/` for `createWakeSweep`). It needs the database only because `test/support/single-process.ts#singleProcessDeps` creates Postgres-backed maps.
+- `test/wake-sweep.test.ts`: each engaged session is swept inside its own tenant; `{ swept, fresh }`; the registry. It calls only `sweep()`; `start()` and the leased `runPass` have no direct test. It needs the database only because `test/support/single-process.ts#singleProcessDeps` creates Postgres-backed maps.
 - `test/tenant-caches.test.ts`: the registry keeps the same thread apart per tenant.
 - `test/wake-steering.test.ts`: the routing end to end through the app's `turn` and `signalRun` (`test/support/build-app.ts#buildApp`).
 - Envelope text is also asserted by the callers' tests: `test/webhook-receiver.test.ts`, `test/monitor-poller.test.ts`, `test/connection-wake.test.ts`, `test/surface-spine-routing.test.ts`.
@@ -86,7 +85,7 @@ Sweep:
 - In `addressedMessages` only the last message gets `trigger="true"`; the messages' own `trigger` flags are ignored there. Recent messages keep theirs.
 - The text of `recentMessagesBlock` is also part of the ambient judge's prompt, so editing its note changes that prompt.
 - `sweep()` has no per-session catch. One rejected `sweepSession`, or a `tenantId` that is not a lowercase uuid (`withTenant` throws), rejects the pass and skips the remaining sessions. On the timer path the sweeper reports it and the timer keeps running (`src/util/sweeper.ts#sweep failed`). `test/wake-sweep.test.ts` asserts the rejection under a title that says the error is caught.
-- `WakeSweep.sweep` is the bare pass without the lease. Only tests call it; `src/wiring.ts` calls only `start` and `stop` (grep of the whole checkout for `wakeSweep` and `createWakeSweep`).
+- `WakeSweep.sweep` is the bare pass without the lease. Only tests call it; `src/wiring.ts` calls only `start` and `stop`.
 - The lease is shared across processes but the registry is not. A process that does not win `wake:sweep` skips its pass over its own registry for that tick (`src/persistence/leader-lease.ts#if (!won) return null`).
 - `settle` on run end fires only in the process whose run store made the run terminal (`src/runs/postgres-run-store.ts#terminalListeners`). A session engaged by intake in another process leaves that process's registry only through that process's own sweep, which never starts where background work is off.
-- `isHalt` is exported, but its only callers are `stopsLiveWork` in the same file and `test/route-incoming.test.ts` (grep of the whole checkout).
+- `isHalt` is exported, but its only callers are `stopsLiveWork` in the same file and `test/route-incoming.test.ts`.

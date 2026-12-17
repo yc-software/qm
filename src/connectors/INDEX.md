@@ -31,28 +31,23 @@ OAuth:
 - Token endpoints: unless the caller passes `fetchImpl`, exchange and refresh go through `publicFetch` with a 15-second timeout (`src/connectors/oauth.ts#realFetch`). A token URL that resolves to a private network address is refused unless its exact origin is listed in `PRIVATE_NETWORK_ALLOWED_ORIGINS`; loopback, link-local and cloud metadata addresses are refused even then (`src/util/network.ts#createPublicFetch`).
 - OAuth state lasts ten minutes and is single use. A flow record is deleted by `finish` (`src/connectors/oauth-flow-store.ts#OAUTH_FLOW_TTL_MS`); a sealed blob is age-checked by `src/connectors/oauth.ts#openOAuthState`. For both, the callback claims the state nonce in the replay store (`src/api/routes/connectors.ts#replayDedupe.claim`).
 - Consent links last 24 hours (`src/connectors/consent-link.ts#CONSENT_LINK_TTL_MS`). `peek` leaves the link in place; `redeem` deletes it.
-- Who may start and finish a flow is decided in the routes, not here. The callback completes only for the signed-in person who started the flow and never under impersonation (`src/api/routes/connectors.ts#wrong_recipient`, `src/api/routes/connectors.ts#refuseImpersonated`). An agent can mint a consent link only for the person it acts for (`src/api/routes/connectors.ts#consent links are only mintable for yourself`). A redirect URI must be in the client's allowlist when the client has one (`src/api/routes/connectors.ts#redirect_not_allowed`).
+- Who may start and finish a flow, mint a consent link or use a redirect URI is decided in `src/api/routes/connectors.ts`; see `src/api/routes/INDEX.md`.
 
 Secret box:
 
-- `encryptSecret` always writes the `v2:` format (AES-256-GCM under an HKDF key per purpose). `decryptSecret` also reads the older three-part format with the `legacy` key, and on failure tries each key in `fallbacks` (`src/connectors/connector-client-store.ts#fallbacks`).
+- `encryptSecret` always writes the `v2:` format (AES-256-GCM under an HKDF key per purpose). `decryptSecret` also reads the three-part format with the `legacy` key, and on failure tries each key in `fallbacks` (`src/connectors/connector-client-store.ts#fallbacks`).
 
 Gmail:
 
 - `src/connectors/gmail-api.ts#gmailApi` sends a GET when there is no body and a POST with a JSON body otherwise; it has no other method. The default timeout is 20 seconds. A non-2xx response throws `GmailApiError` with `status`, `retryAfterSeconds` and up to 300 characters of the body in `detail`; the message holds only the path and status.
 - `listSentEmails` returns one page of 25, newest first, skipping messages that answer 404. `getSentEmail` throws a 404 `GmailApiError` for a message without the `SENT` label (`src/connectors/gmail-sent.ts#labelIds?.includes("SENT")`).
-- The sent-mail routes answer 403 `feature_disabled` unless the `inbox_loops` flag is on for the signed-in person (`src/api/routes/loops.ts#forInboxLoopsPeople`).
 
 Slack emoji:
 
 - An upload uses the caller's saved Slack browser session, or else the session of the principal named in env `SLACK_EMOJI_FALLBACK_PRINCIPAL`; with neither it returns an error result (`src/connectors/emoji-upload-service.ts#chooseEmojiPrincipal`).
 - The workspace is the request's `workspace`, or else the connector workspace passed in. It must be `slack.com` or a subdomain, over `https`, with no credentials, port, path, query or fragment (`src/connectors/emoji-upload-service.ts#normalizeWorkspace`). The name must match `src/connectors/emoji-upload-service.ts#EMOJI_NAME_RE`.
 - Failures, network errors included, come back as `{ ok: false, error }` results, not throws.
-- The routes need an agent capability token. They answer 404 `not_supported` only when the deps hold no `browserSessionStore` (`src/api/routes/emoji.ts#not_supported`); `buildApp` always creates one, because it throws without `CONNECTOR_SECRET_KEY` (`src/wiring.ts#CONNECTOR_SECRET_KEY is required`).
-
-Composio raw proxy:
-
-- `APP_CONNECTION_ROUTES` is the proxy's allowlist: a URL that matches no host and path prefix of any app is refused (`src/api/routes/composio-proxy.ts#url_not_allowed`).
+- The routes need an agent capability token.
 
 Background jobs (`src/connectors/background-exec-broker.ts#createBackgroundBroker`):
 
@@ -103,7 +98,7 @@ Background jobs (`src/connectors/background-exec-broker.ts#createBackgroundBroke
 
 ## Tests
 
-- All run under `npm test` (`package.json#run-pg-tests.mjs`): each test file gets its own database, cloned from a template on the Postgres at `DATABASE_URL` (`scripts/run-pg-tests.mjs#QM_TEST_TEMPLATE_DATABASE`). One file: `node scripts/run-pg-tests.mjs test/oauth.test.ts`.
+- One file: `node scripts/run-pg-tests.mjs test/oauth.test.ts`.
 - `test/oauth.test.ts`: authorize URL, exchange and refresh per provider with an injected fetch; sealed state expiry; flow ids are single use. It asserts that `x` is the only built-in provider with `pkce: true`; enabling PKCE on another one fails it.
 - `test/oauth-routes.test.ts`, `test/oauth-consent-bridge.test.ts`, `test/connector-invariants.test.ts`: full app over HTTP with the token endpoint stubbed. The callback works only for the signed-in starter; state is single use and stays within X's 500-character limit; foreign-org state and empty tokens are rejected; consent links name only the actor.
 - `test/mcp-oauth-user.test.ts`, `test/connector-status.test.ts`: public clients from `oauth-user` MCP servers; refresh matches exact hosts.
@@ -121,11 +116,11 @@ Background jobs (`src/connectors/background-exec-broker.ts#createBackgroundBroke
 - `finish` deletes the flow record before the callback has checked provider, org or person, so a callback by the wrong signed-in person uses the state up (`src/api/routes/connectors.ts#resumeOAuthFlow` runs before `src/api/routes/connectors.ts#wrong_recipient`).
 - Everything that consults public clients reads a per-tenant cache and throws `No tenant is bound to this work` without a bound tenant (`src/tenants/context.ts#currentTenant`): `exchangeCode`, the refresh function, `oauthProviderEntries`, `connectorHostLabel`, `setPublicOAuthClients`. `PROVIDERS`, `CONNECTOR_HOSTS` and `createSecretClientResolver` do not.
 - `createSecretClientResolver`, `createConnectorClientResolver` and `src/connectors/oauth.ts#CONNECTOR_HOSTS` know only the built-in providers (the latter is read by `src/core/orchestrator/credential-catalog.ts#CONNECTOR_HOSTS` and `src/deploy/deploy-service.ts#CONNECTOR_HOSTS`). The catalog route also lists built-ins only (`src/api/routes/connectors.ts#catalog`).
-- `egressRule` on each provider has no reader: it occurs only in `src/connectors/oauth.ts#egressRule` (grep of the whole checkout, tests and plugins included).
+- `egressRule` on each provider has no reader: it occurs only in `src/connectors/oauth.ts#egressRule`.
 - `redirectPath` builds no redirect URI. The catalog route returns it and the admin page displays it (`plugins/web-ui/src/admin/integrations.ts#redirectPath`); real redirect URIs come from `oauthCallbackUrl` and the start route.
 - The Google `hd` check decodes the id token without verifying its signature (`src/connectors/oauth.ts#decodeJwt`); the token comes straight from the token endpoint response.
 - `publicOAuthClientsReady` reports a failed load without throwing, keeps the previous client list and tries again on the next call (`src/connectors/oauth.ts#oauth: load public clients`).
-- `scopesFor` is exported, but its only caller outside `test/oauth.test.ts` is `authorizeUrl` in the same file (grep of the whole checkout).
+- `scopesFor` is exported, but its only caller outside `test/oauth.test.ts` is `authorizeUrl` in the same file.
 - `deriveConnectorKey` derives the `current` key per purpose, but the `legacy` key ignores the purpose (`src/connectors/connector-client-store.ts#legacy`): three-part ciphertexts decrypt under any purpose's key made from the same material.
 - `runEmojiUpload` treats Slack's `error_name_taken` as success (`src/connectors/emoji-upload-service.ts#error_name_taken`).
 - `saveSlackSession` stores only the Slack cookies from what it is given, and only after they yield a session token from the workspace page (`src/connectors/emoji-upload-service.ts#mintApiToken`).

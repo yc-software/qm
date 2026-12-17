@@ -87,7 +87,7 @@ Two things live here. First, the directory store: a Postgres copy of the chat wo
 
 ## Traps
 
-- Building a personal scope id can write to the database. `personUserId` claims a founding user id with the resolver when the person is unknown (`src/directory/person-refs.ts#links?.claim`), and the resolver then inserts the user in the background (`src/identity/principal-links.ts#claim(key, userId)`, `src/identity/user-store.ts#ensureUsersIn`). The stored user id is the founding UUID whenever that id is free (`src/identity/user-store.ts#insert(missing, foundingUserId)`).
+- Building a personal scope id for an unknown person creates a user (`src/directory/person-refs.ts#links?.claim`); see `src/identity/INDEX.md` (Traps).
 - With no resolver installed, `knownUserId` returns a founding id for any non-UUID id; with one installed it returns `undefined` for unknown ids (`src/directory/person-refs.ts#links ? undefined : foundingUserId(key)`).
 - `userPerson` maps a user UUID back to an alias only if the resolver knows it or this process computed that founding id earlier; otherwise it returns the UUID (`src/directory/person-refs.ts#founded.get(userId)`).
 - `src/types.ts` imports `person-refs.ts`, and `person.ts` imports `src/types.ts`. An import of either from `person-refs.ts` is a cycle.
@@ -101,4 +101,4 @@ Two things live here. First, the directory store: a Postgres copy of the chat wo
 - `rosterCoverage` treats a room as a channel only when its surface is the literal `"slack"`, and looks up every room whose kind is not `channel` as a group (`src/directory/postgres-directory-store.ts#r.surface === "slack"`).
 - `teammateName` returns the first other internal, non-bot member by display name; it is not a lookup of the given person (`src/directory/postgres-directory-store.ts#async teammateName`).
 - `getBySlackIds` keys its result by Slack id, or by principal id for rows without one (`src/directory/postgres-directory-store.ts#member.slackId ?? member.principalId`).
-- `tenantFrom` accepts `"qm_tenant_for_app_handle"` in its type, but only `qm_tenant_for_app_host` is ever passed; the name occurs nowhere else outside `db/schema.sql` (grep of the whole checkout) (`src/directory/postgres-directory-store.ts#async function tenantFrom`).
+- `tenantFrom` accepts `"qm_tenant_for_app_handle"` in its type, but only `qm_tenant_for_app_host` is ever passed (`src/directory/postgres-directory-store.ts#async function tenantFrom`).
