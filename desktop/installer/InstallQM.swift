@@ -292,6 +292,7 @@ func promote(_ incoming: URL) throws -> URL {
 
 @MainActor
 final class Installer: NSObject, NSApplicationDelegate {
+  let contentWidth: CGFloat = 384
   let window = NSWindow(
     contentRect: NSRect(x: 0, y: 0, width: 440, height: 150), styleMask: [.titled], backing: .buffered, defer: false)
   let title = NSTextField(labelWithString: "Installing \(appName)…")
@@ -310,6 +311,11 @@ final class Installer: NSObject, NSApplicationDelegate {
     title.font = .systemFont(ofSize: 15, weight: .semibold)
     detail.textColor = .secondaryLabelColor
     detail.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+    for label in [title, detail] {
+      label.lineBreakMode = .byWordWrapping
+      label.maximumNumberOfLines = 0
+      label.preferredMaxLayoutWidth = contentWidth
+    }
     bar.isIndeterminate = false
     bar.minValue = 0
     bar.maxValue = 1
@@ -322,7 +328,7 @@ final class Installer: NSObject, NSApplicationDelegate {
     stack.alignment = .leading
     stack.spacing = 12
     stack.edgeInsets = NSEdgeInsets(top: 28, left: 28, bottom: 28, right: 28)
-    bar.widthAnchor.constraint(equalToConstant: 384).isActive = true
+    bar.widthAnchor.constraint(equalToConstant: contentWidth).isActive = true
     window.contentView = stack
     window.center()
     window.makeKeyAndOrderFront(nil)
