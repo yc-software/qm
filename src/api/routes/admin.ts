@@ -83,6 +83,7 @@ import { spend } from "./admin/spend.ts";
 import { offboardUser, reactivateUser } from "./admin/offboard.ts";
 import { createPrincipalLink, deletePrincipalLink, listPrincipalLinks } from "./admin/principal-links.ts";
 import { deleteDiscordTenant, getDiscordTenant, putDiscordTenant } from "./admin/discord-tenant.ts";
+import { deleteTeams, getTeams, getTeamsAppPackage, putTeams } from "./admin/teams.ts";
 
 const timed =
   (handle: (ctx: ApiCtx) => void | Promise<void>) =>
@@ -170,6 +171,16 @@ const routes: Route<ApiCtx>[] = [
       auth: "either",
       admin: { owner: true },
       handle: deleteDiscordTenant,
+    },
+    { method: "GET", path: "/v1/admin/teams", auth: "either", admin: { owner: true }, handle: getTeams },
+    { method: "PUT", path: "/v1/admin/teams", auth: "either", admin: { owner: true }, handle: putTeams },
+    { method: "DELETE", path: "/v1/admin/teams", auth: "either", admin: { owner: true }, handle: deleteTeams },
+    {
+      method: "GET",
+      path: "/v1/admin/teams/app-package",
+      auth: "either",
+      admin: { owner: true },
+      handle: getTeamsAppPackage,
     },
     {
       method: "PUT",

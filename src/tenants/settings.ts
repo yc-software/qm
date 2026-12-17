@@ -30,6 +30,7 @@ export const tenantSettingsSchema = z
         senderKey: z.string().min(16, "expected a sender key of 16 or more characters"),
       })
       .strict(),
+    teams: z.object({ tenantId: z.uuid(), appId: z.uuid(), appSecret: text }).strict(),
     oidcClient: z.object({ clientId: text, clientSecret: text.optional() }).strict(),
     allowedEmails: z.array(emailOrDomain),
     brandName: z.string().trim().min(1),

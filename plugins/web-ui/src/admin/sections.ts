@@ -11,6 +11,7 @@ export const ADMIN_SECTIONS = [
       "connectors",
       "slack-settings",
       "discord-settings",
+      "teams-settings",
       "customize",
       "users",
       "spend",
@@ -57,6 +58,7 @@ export const VIEW_TITLE: Record<string, string> = {
   apps: "Apps",
   "slack-settings": "Slack workspace",
   "discord-settings": "Discord",
+  "teams-settings": "Microsoft Teams",
   judgments: "Judgments",
   ackemoji: "Ack emoji",
 };
@@ -118,6 +120,7 @@ const pages = {
   connectors: () => import("./integrations.ts"),
   "slack-settings": () => import("./integrations.ts"),
   "discord-settings": () => import("./discord.ts"),
+  "teams-settings": () => import("./teams.ts"),
   users: () => import("./users.ts"),
   user: () => import("./users.ts"),
   keychain: () => import("./users.ts"),

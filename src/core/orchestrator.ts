@@ -2029,6 +2029,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           blobTransfer,
           fileRegistration,
           ...(capabilities?.textOnly ? { textOnly: true } : {}),
+          ...(capabilities?.noFiles ? { noFiles: true } : {}),
         });
         if (input.surfaceTools && input.origin.kind === "automation" && input.origin.destination && !surfaceToolDeps)
           console.error(
@@ -2148,7 +2149,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           ...(deps.apiBaseUrl && connectorEnv.AGENT_API_TOKEN
             ? {
                 ...(securityPolicy.posture !== "strict"
-                  ? { selfApi: createSelfApiCall(deps.apiBaseUrl, connectorEnv.AGENT_API_TOKEN) }
+                  ? { selfApi: createSelfApiCall(deps.apiBaseUrl, connectorEnv.AGENT_API_TOKEN, deps.inProcessApi) }
                   : {}),
                 admin: {
                   call: createAdminCall(deps.apiBaseUrl, connectorEnv.AGENT_API_TOKEN),

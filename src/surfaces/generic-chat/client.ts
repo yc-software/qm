@@ -65,6 +65,7 @@ export interface GenericChatClient {
   readonly groupsAreExternal?: true;
   readonly cardsInDmsOnly?: true;
   readonly nativeFiles?: true;
+  readonly reactions?: readonly string[];
   post(account: string, message: GenericChatPost): Reply;
   update(account: string, message: GenericChatUpdate): Reply;
   delete(account: string, message: { chat_id: string; message_id: string; thread_id?: string }): Reply;

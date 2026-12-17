@@ -4,7 +4,7 @@ import { approvalCardId, commandApprovalId, toolCallApprovalKey } from "../core/
 import { approvalCallText } from "../agent/agent-tools/wrappers.ts";
 import { carriesPersonAuthority } from "./artifact-share.ts";
 import { answersPersonInChat } from "../core/turn-origin.ts";
-import { APPROVED_ACTION_HEADER, API_ACTION_TOOL } from "./contract.ts";
+import { API_ACTION_TOOL, approvedReplays } from "./contract.ts";
 import { sendJson } from "./http.ts";
 import type { ApiCtx } from "./routes/route.ts";
 
@@ -31,8 +31,8 @@ export async function actionApproved(ctx: ApiCtx, card: { summary: string; shown
   if (!claims) return true;
   const { deps, res } = ctx;
   const action = requestAction(ctx);
-  const presented = ctx.req.headers[APPROVED_ACTION_HEADER];
-  if (typeof presented === "string" && presented && claims.sessionId && claims.runId && deps.sessions) {
+  const presented = approvedReplays.get(ctx.req);
+  if (presented && claims.sessionId && claims.runId && deps.sessions) {
     const items = await deps.sessions.getItems(claims.sessionId, { turnId: claims.runId });
     if (sameAction(approvedCallRunning(items, presented, claims.actorId)?.input, action)) return true;
     sendJson(res, 403, { error: "approval_mismatch", message: "That approval does not cover this exact request." });

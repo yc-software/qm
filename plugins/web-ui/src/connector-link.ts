@@ -25,6 +25,10 @@ export const CONNECTOR_LABELS: Record<string, { name: string; hosts: string }> =
     name: "Dropbox",
     hosts: "Files & folders",
   },
+  microsoft: {
+    name: "Microsoft 365",
+    hosts: "Outlook mail & OneDrive",
+  },
   x: {
     name: "X (Twitter)",
     hosts: "Posts & profile",
