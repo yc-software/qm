@@ -69,17 +69,19 @@ const call = (base: string, method: string, path: string, auth: Record<string, s
 const req = (base: string, method: string, path: string, actor: string, body?: unknown) =>
   call(base, method, path, { "x-admin-actor": actor }, body);
 
-const ownerToken = (scope = scopeId("personal", "owner-pat")) =>
+const agentToken = (actorId: string, scope = scopeId("personal", actorId)) =>
   mintCapabilityToken(
     {
-      actorId: "owner-pat",
+      actorId,
       aud: CONTROL_PLANE_AUD,
       scopeId: scope,
       exp: Date.now() + 60_000,
-      ...liveRunClaims("owner-pat"),
+      ...liveRunClaims(actorId),
     },
     SECRET,
   );
+
+const ownerToken = (scope?: string) => agentToken("owner-pat", scope);
 
 test("an org admin can roll out a feature to a team's current members", async () => {
   const s = await start();
@@ -209,10 +211,19 @@ test("owner whoami, org management, private-read denial, and privilege-escalatio
       const r = await req(s.base, method, path, OWNER_ACTOR, body);
       assert.equal(r.status, 403, `owner denied ${method} ${path}`);
     }
+    const discord = "/v1/admin/discord-tenant";
+    const headers = { "x-agent-capability": await agentToken("admin-alice") };
+    for (const method of ["GET", "PUT", "DELETE"]) {
+      assert.equal((await req(s.base, method, discord, OWNER_ACTOR)).status, 403);
+      const denied = await call(s.base, method, discord, headers);
+      assert.equal(denied.status, 403);
+      assert.match(await denied.text(), /identity links are portal-only/);
+    }
     assert.equal(await s.built.featureFlags.enabled("ui_canvas", personalScope("rollout-user")), false);
 
     for (const path of [
       "/v1/admin/sessions?scope=personal:bob",
+      discord,
       "/v1/admin/scopes",
       "/v1/admin/keychain",
       "/v1/admin/users/bob",
