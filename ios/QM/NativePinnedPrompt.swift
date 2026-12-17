@@ -77,12 +77,12 @@ struct NativePinnedPrompt<Prompt: View, Reply: View>: View {
   }
 
   private func update() {
-    let available = visibleHeight - spacing * 2
-    let fit = positions.promptHeight <= available
+    let room = visibleHeight - spacing * 2 - (positions.promptHeight - positions.textHeight)
+    let fit = room > 0
     if fit != fits { fits = fit }
     let next = NativePromptPin(
       stuck: fit && positions.replyTop < positions.promptBottom + spacing / 2,
-      maxHeight: max(0, available - (positions.promptHeight - positions.textHeight)))
+      maxHeight: max(0, room))
     if next != pin { pin = next }
   }
 }
