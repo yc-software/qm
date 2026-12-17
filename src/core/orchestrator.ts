@@ -1,7 +1,7 @@
 import { messageSource } from "../../plugins/chassis/src/client-surface.ts";
 import { personaPrompt, routedPersonaTurn, threadPersona } from "../personas/persona-service.ts";
 import { botMemoryFor, botMemoryNote } from "../personas/bot-memory.ts";
-import { renderPageIndex } from "../memory/pages.ts";
+import { botPageIndexContext, startBotPageRecall } from "../personas/bot-recall.ts";
 import { personLabel } from "../identity/person-names.ts";
 import {
   isAgentReply,
@@ -1492,18 +1492,14 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       if (botNotebook && useMemory) turnContextBlocks["Bot memory"] = botMemoryNote(botName, botNotebook.writable);
       const recallFor = async (history: Item[]) => {
         if (appEdit) return { recalled: [], cards: [] };
-        if (botNotebook && deps.memoryPages) {
-          if (memoryPolicy.recall === "off") return { recalled: [], cards: [] };
-          const index = renderPageIndex(await deps.memoryPages.list(botNotebook.scope));
+        if (botNotebook)
           return {
-            recalled: index.lines.map(({ line }) => ({
-              scope: botNotebook.scope,
-              text: line,
-              source: { provider: "notebook", label: "MEMORY.md", turnLocal: true as const },
-            })),
+            recalled:
+              memoryPolicy.recall === "off"
+                ? []
+                : botPageIndexContext(botNotebook.scope, (await deps.memoryPages?.list(botNotebook.scope)) ?? []),
             cards: [],
           };
-        }
         const startedAt = Date.now();
         const [recalled, cards] = await Promise.all([
           context.recallMemory(
@@ -1525,6 +1521,38 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           ? undefined
           : contextWindow.then((window) => recallFor(filterHistory(forModelContext(window.items))));
       void earlyRecall?.catch(() => undefined);
+      const botRecall =
+        botNotebook &&
+        useMemory &&
+        memoryPolicy.recall !== "off" &&
+        deps.memoryPages &&
+        memberText &&
+        !input.approval &&
+        !appEdit
+          ? startBotPageRecall({
+              store: deps.memoryPages,
+              agent: deps.agent,
+              scope: botNotebook.scope,
+              label: botName,
+              query: contextWindow.then((window) =>
+                memoryRecallQuery(input.text, filterHistory(forModelContext(window.items))),
+              ),
+              history: contextWindow.then((window) => forModelContext(window.items)),
+              stillAllowed: async () =>
+                (
+                  await botMemoryFor(
+                    deps.featureFlags,
+                    deps.personas,
+                    actor.id,
+                    boundPersona,
+                    conversation.kind,
+                    scopeId,
+                  )
+                )?.scope === botNotebook.scope,
+              seen: botPagesSeen,
+              signal: AbortSignal.any([input.cancel, input.shutdown].filter((signal) => !!signal)),
+            })
+          : undefined;
 
       audit({
         action: "turn",
@@ -2834,6 +2862,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               if (typeof body.workStartedAt !== "number") body.workStartedAt = input.runStartedAt ?? coreReceivedAt;
               if (typeof body.workFinishedAt !== "number") body.workFinishedAt = Date.now();
               if (wornPersona && isAgentReply(entry)) body.personaId = wornPersona.id;
+              if (botRecall && isAgentReply(entry)) body.memoryPageRecall = botRecall.record();
               if (isAgentReply(entry) && !recordedCleanLabels && isObservedClean()) {
                 const observedLabels = screenedLabelsFor(true);
                 if (observedLabels) {
@@ -3065,6 +3094,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             ...(ephemeral ? { ephemeral: true } : {}),
             ...(input.botActor ? { botActor: true } : {}),
             ...(notebookOnly ? { memoryNotebookOnly: true } : {}),
+            ...(botRecall ? { pendingMemory: botRecall.take } : {}),
             surfaceName,
             ...(toolSurface ? { surfacePrompt: surfaceToolPrompt(toolSurface, input) } : {}),
             delegateWork,

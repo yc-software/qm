@@ -1,6 +1,5 @@
 import type { ModelUtilities } from "../agent/agent.ts";
 import type { FeatureFlagStore } from "../feature-flags.ts";
-import type { RecalledFact } from "../memory/cross-scope.ts";
 import { MemoryFactChanged, MemoryFactsMissing, parseFactId, type MemoryFact } from "../memory/facts.ts";
 import type { MemoryService } from "../memory/memory-service.ts";
 import { dateStr, RECALL_MAX_CHARS, TOPIC_BODY_MARK, topicHead, topicText } from "../memory/notebook.ts";
@@ -61,34 +60,6 @@ function indexed(facts: readonly MemoryFact[]): MemoryFact[] {
   return kept;
 }
 
-export function botMemoryIndex(scope: ScopeId, facts: readonly MemoryFact[]): RecalledFact[] {
-  const rows: RecalledFact[] = indexed(facts).map((fact) => ({
-    scope,
-    text: indexLine(fact),
-    source: { provider: "notebook", label: "index", turnLocal: true },
-  }));
-  const left = facts.length - rows.length;
-  if (left)
-    rows.push({
-      scope,
-      text: `${left} older topic${left === 1 ? " is" : "s are"} past the index limit of ${BOT_MEMORY_INDEX_LINES} lines or ${BOT_MEMORY_INDEX_BYTES} bytes; find them with memory search.`,
-      source: { provider: "notebook", label: "index", turnLocal: true },
-    });
-  return rows;
-}
-
-export function botMemoryTopics(scope: ScopeId, topics: readonly MemoryFact[]): RecalledFact[] {
-  let room = RECALL_MAX_CHARS;
-  return topics.flatMap((fact) => {
-    const full = `#${fact.id} (${dateStr(fact.updatedAt)}) ${fact.text}`;
-    if (full.length > room && room < 500) return [];
-    const text =
-      full.length <= room ? full : `${full.slice(0, room - 80)}… [cut; read the rest with memory search on its name]`;
-    room -= text.length;
-    return [{ scope, text, source: { provider: "topics", label: "relevant topics", turnLocal: true as const } }];
-  });
-}
-
 const SELECT_TOPICS_PROMPT = `You choose which of a Bot's memory topics it should read before answering. You see each topic's id, name and one-line description, not its contents, then the recent conversation. Return ONLY a JSON array of at most ${BOT_MEMORY_TOPICS_PER_TURN} topic ids, most useful first, e.g. ["12", "7"]. Choose a topic only when its description makes it likely to help with the latest message, including follow-ups to earlier messages; don't choose on a shared keyword alone. Return [] when none would help.`;
 
 function parseJsonArray(out: string | undefined): unknown[] {
@@ -99,7 +70,7 @@ function parseJsonArray(out: string | undefined): unknown[] {
   return parsed;
 }
 
-export async function selectBotTopics(
+async function selectBotTopics(
   agent: Pick<ModelUtilities, "oneShot">,
   facts: readonly MemoryFact[],
   conversation: string,

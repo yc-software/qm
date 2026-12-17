@@ -210,6 +210,8 @@ export function seedRawMessagesIntoSession(session: unknown, messages: readonly 
   }
 }
 
+const PAGE_SELECTOR_MODEL_ID = "claude-sonnet-5-5";
+
 const DOCUMENTS_DROPPED_RETRY_NOTE =
   "[system] The previous request failed while it carried inline attachments; they have been replaced with notes on how to read them from saved files. Continue with the request.";
 
@@ -431,6 +433,11 @@ export function createAgent(opts?: AgentOptions): Agent {
     }
 
     const applyDocumentInputs = createTurnDocumentInputs();
+    const shapeContext = session.agent.transformContext;
+    session.agent.transformContext = async (messages, signal) => {
+      await ref.beforeModelCall?.(messages);
+      return shapeContext ? shapeContext(messages, signal) : messages;
+    };
     session.agent.onPayload = async (payload, model) => {
       ref.modelCalls = (ref.modelCalls ?? 0) + 1;
       ref.onModelRequest?.();
@@ -581,6 +588,26 @@ export function createAgent(opts?: AgentOptions): Agent {
         const steps = createStepRecorder(turn, persist);
         activeSteps = steps;
         entry.ref.emit = steps.emit;
+        const pendingMemory = turn.pendingMemory;
+        entry.ref.beforeModelCall = pendingMemory
+          ? async (messages) => {
+              const recalled = await pendingMemory().catch(swallowAs("pi: memory pages", undefined));
+              if (!recalled) return;
+              const message = {
+                role: "user" as const,
+                content: [{ type: "text" as const, text: recalled.text }],
+                timestamp: Date.now(),
+              };
+              messages.push(message);
+              entry.agentSession.agent.state.messages = [...entry.agentSession.agent.state.messages, message];
+              steps.flush();
+              persist(() =>
+                turn.emit({ kind: "Wake", wakeCause: "system", body: { text: recalled.text, ...recalled.body } }),
+              );
+              await thinkTail;
+              if (persistError) throw persistError;
+            }
+          : undefined;
         const onMessageEnd = async (message: unknown): Promise<void> => {
           const role = (message as { role?: string }).role;
           if (role === "assistant") steps.assistant(message as AssistantMessage);
@@ -1035,6 +1062,7 @@ export function createAgent(opts?: AgentOptions): Agent {
           await thinkTail;
           await recordCapturedRequests({ entry, turn, callUsage, userEntry, effectiveModel });
           entry.ref.onModelRequest = undefined;
+          entry.ref.beforeModelCall = undefined;
           toolAbort.abort();
           entry.ref.abortSignal = undefined;
           entry.ref.steered = undefined;
@@ -1203,6 +1231,18 @@ export function createAgent(opts?: AgentOptions): Agent {
         signal,
         thinkingLevel: "low",
       });
+    },
+
+    async pickPages(systemPrompt: string, prompt: string, signal?: AbortSignal) {
+      const route = (await utilityRoute(PAGE_SELECTOR_MODEL_ID)) ?? (await utilityRoute());
+      if (!route) return undefined;
+      const reply = await oneShot("pi-memory-pages", route.model, route.keys, systemPrompt, prompt, {
+        modelGateway: route.gateway,
+        purpose: "memory_recall",
+        signal,
+        thinkingLevel: "low",
+      });
+      return { modelId: route.modelId, ...(reply !== undefined ? { reply } : {}) };
     },
 
     async screenSecurity({ payload, signal, recordModelCall, recordLlmRequest }) {

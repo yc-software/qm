@@ -11,8 +11,11 @@ const modelId = "gpt-5.4";
 
 test("Pi reports each model request to the turn before the reply streams, and only to that turn", async (t) => {
   const order: string[] = [];
+  const bodies: string[] = [];
   const server = createServer(async (req, res) => {
-    await new Promise((resolve) => req.resume().on("end", resolve));
+    let body = "";
+    await new Promise((resolve) => req.on("data", (chunk) => (body += chunk)).on("end", resolve));
+    bodies.push(body);
     order.push("served");
     const message = {
       id: "msg_test",
@@ -85,6 +88,18 @@ test("Pi reports each model request to the turn before the reply streams, and on
   assert.equal(first.reply, "ok");
   assert.deepEqual(order, ["request", "served", "delta"]);
   order.length = 0;
-  await turn({});
+  const emitted: unknown[] = [];
+  let polls = 0;
+  await turn({
+    pendingMemory: async () => (polls++ ? undefined : { text: "RECALLED PAGE", body: { memoryPages: ["p"] } }),
+    emit: async (entry) => (emitted.push(entry), { ...entry, seq: seq++, createdAt: Date.now() }) as never,
+  });
   assert.deepEqual(order, ["served"], "a later turn does not call the earlier turn's hook");
+  assert.ok(bodies.at(-1)!.includes("RECALLED PAGE"), "memory ready before the call rides on it");
+  assert.deepEqual(
+    emitted.find((entry) => (entry as { kind: string }).kind === "Wake"),
+    { kind: "Wake", wakeCause: "system", body: { text: "RECALLED PAGE", memoryPages: ["p"] } },
+  );
+  await turn({ pendingMemory: async () => undefined });
+  assert.ok(!bodies.at(-1)!.includes("RECALLED PAGE"), "a later turn does not reuse an earlier turn's recall");
 });

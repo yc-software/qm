@@ -73,6 +73,7 @@ export interface ToolContextRef {
   stepPhase?: Phase;
   firstTokenPhase?: Phase;
   onModelRequest?: () => void;
+  beforeModelCall?: (messages: unknown[]) => Promise<void>;
   fast?: boolean;
   abortSignal?: AbortSignal;
   steered?: AbortSignal;
