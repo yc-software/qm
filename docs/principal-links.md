@@ -107,12 +107,12 @@ org admin outranks owner, and a developer grant counts as owner.
 row in the member directory, whether it came from Slack sync or was added by an
 operator; linking a second member to them needs an administrator.
 
-A Slack member who already has connected services can connect this way, and
-they follow the person: connected accounts and credentials are read under every
-sign-in a person has. The web-started Slack connection
-(`POST /v1/composio/slack/complete`) links through the same step but keeps its
-own, older refusal for such a member and does not apply the admin-role rule;
-its behavior is unchanged here.
+Both self-service flows, this one and the web-started Slack connection
+(`POST /v1/composio/slack/complete`), link through the same step and refuse the
+same cases above, except that only this flow requires a trusted sign-in. A
+Slack member who already has connected services can connect either way: those
+connections follow the person, because connected accounts and credentials are
+read under every sign-in a person has.
 
 ## Admin API
 
