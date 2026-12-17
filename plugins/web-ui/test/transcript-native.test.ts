@@ -92,7 +92,7 @@ test("the iOS app ships the current web transcript builder, and it runs without 
     [rows[1].reactions, rows[6].setups, rows[6].connections],
     [
       [{ emoji: "👍", people: ["Ada"] }],
-      [{ kind: "link_slack", toolkit: "", callId: "d" }],
+      [{ kind: "link_slack", toolkit: "", name: "", callId: "d" }],
       [{ service: "", title: "Connect your account", url: "https://connect.composio.dev/link/lk_a" }],
     ],
   );

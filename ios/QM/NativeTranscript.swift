@@ -20,6 +20,7 @@ final class NativeTranscript: @unchecked Sendable {
     struct Setup: Decodable, Hashable {
       let kind: String
       let toolkit: String
+      let name: String
       let callId: String
     }
     let kind: String

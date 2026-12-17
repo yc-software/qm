@@ -61,7 +61,10 @@ extension NativeTranscript {
 
   func goalStrip(_ items: [Item], goal: Conversation.Goal, streaming: Bool) -> GoalStrip? {
     guard let goal = Self.encoded(goal) else { return nil }
-    return decoded(GoalStrip?.self, "goalStrip", Self.json(items), goal, streaming) ?? nil
+    let key = "goal\(streaming)\(goal)" + items.map { String($0.sourceHash) }.joined(separator: ",")
+    return memoized(key) {
+      decoded(GoalStrip?.self, "goalStrip", Self.json(items), goal, streaming)
+    } ?? nil
   }
 
   var resumePrompt: String { memoized("resumePrompt") { invoke("resumePrompt", []) } ?? "" }

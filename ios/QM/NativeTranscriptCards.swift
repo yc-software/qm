@@ -17,7 +17,7 @@ struct NativeTranscriptCards: View {
       case "apps":
         card(
           service: setup.toolkit,
-          name: setup.toolkit.isEmpty ? "Connect an app" : "Connect \(setup.toolkit)",
+          name: setup.name.isEmpty ? "Connect an app" : "Connect \(setup.name)",
           detail: "Authorize access"
         ) {
           NavigationLink("Connect") { NativeConnectedApps(client: client, query: setup.toolkit) }

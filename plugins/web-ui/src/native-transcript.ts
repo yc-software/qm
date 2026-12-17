@@ -24,6 +24,7 @@ import { membersChangedText, systemNoteText } from "./system-note-text.ts";
 import { brandName } from "./brand-name.ts";
 import { playgroundsIn } from "./playground.ts";
 import {
+  CONNECTOR_LABELS,
   connectorLinksIn,
   connectorService,
   connectorTitle,
@@ -90,8 +91,11 @@ function cards(links: ConnectorLink[], work: AssistantWork["work"]): Record<stri
       .filter((link) => !slackSetup(link))
       .map((link) => ({ service: connectorService(link), title: connectorTitle(link), url: link.url })),
     setups: [
-      ...links.filter(slackSetup).map((link) => ({ kind: "add_to_slack", toolkit: "", callId: link.url })),
-      ...setupCardsIn(work?.activity),
+      ...links.filter(slackSetup).map((link) => ({ kind: "add_to_slack", toolkit: "", name: "", callId: link.url })),
+      ...setupCardsIn(work?.activity).map((card) => ({
+        ...card,
+        name: CONNECTOR_LABELS[card.toolkit]?.name ?? card.toolkit,
+      })),
     ],
   };
 }
