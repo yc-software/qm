@@ -1,21 +1,157 @@
 import { LitElement, html, nothing, type TemplateResult } from "lit";
-import { Check } from "lucide";
+import {
+  Check,
+  Download,
+  FileText,
+  FolderGit2,
+  KeyRound,
+  Laptop,
+  LogIn,
+  Sparkles,
+  SquareTerminal,
+  type IconNode,
+} from "lucide";
 import { SLURP_GROUPS, type SlurpItem } from "../../chassis/src/slurp.ts";
+import { reportHandledError } from "./browser-errors";
+import { connectorLogo } from "./connector-logo";
+import { fetchUiState, putUiState } from "./core-bridge";
+import { desktopDownloadUrl } from "./core-fetch";
+import { onMacBrowser, onMacDesktop } from "./desktop-computer";
 import { icon } from "./icons";
 import { brandName, sheenLabel, workingWave } from "./ui";
 import "./onboarding-slurp.css";
 
-const GROUPS: Record<SlurpItem["group"], { title: string; note?: string }> = {
-  agents: { title: "AI tools" },
-  repos: { title: "Repos" },
-  shell: { title: "Shell history", note: "Summarized, commands never saved" },
-  env: { title: "Env files", note: "Variable names only, never values" },
-  files: { title: "Files" },
-  apps: { title: "Apps to sign in to" },
+type Group = SlurpItem["group"];
+
+const GROUPS: Record<Group, { title: string; glyph: IconNode; does: string }> = {
+  agents: {
+    title: "AI tools",
+    glyph: Sparkles,
+    does: "Saved as memory and skills. Past sessions are summarized, never copied.",
+  },
+  repos: {
+    title: "Repos",
+    glyph: FolderGit2,
+    does: "Notes what each repo is for, from its README. No code is copied.",
+  },
+  shell: { title: "Shell history", glyph: SquareTerminal, does: "Counts the tools you run most. No command is saved." },
+  env: {
+    title: "Env files",
+    glyph: KeyRound,
+    does: "Reads variable names to see which services you use, never values.",
+  },
+  files: { title: "Files", glyph: FileText, does: "Uploads a copy to your Files." },
+  apps: { title: "App sign-ins", glyph: LogIn, does: "Opens each sign-in page. You sign in; no password is read." },
 };
 
+const SETUP_ON_MAC = "setup-on-mac";
 const count = (n: number): string => `${n} ${n === 1 ? "item" : "items"}`;
 const unchecked = new Map<string, Set<string>>();
+const tile = (glyph: IconNode): TemplateResult => html`<span class="connector-logo">${icon(glyph, 18)}</span>`;
+
+export async function takeSetupOnMac(): Promise<boolean> {
+  if (!onMacDesktop()) return false;
+  try {
+    if ((await fetchUiState(SETUP_ON_MAC)).value !== true) return false;
+    await putUiState(SETUP_ON_MAC, false, Date.now());
+    return true;
+  } catch (error) {
+    reportHandledError("web:setup_on_mac", error);
+    return false;
+  }
+}
+
+export class OnboardingSlurpOffer extends LitElement {
+  static properties = {
+    onSetup: { attribute: false },
+    ready: { type: Boolean },
+    starting: { state: true },
+    downloaded: { state: true },
+  };
+  declare onSetup: (() => Promise<void>) | undefined;
+  declare ready: boolean;
+  private starting = false;
+  private downloaded = false;
+
+  protected createRenderRoot(): HTMLElement {
+    return this;
+  }
+  private async setUp(): Promise<void> {
+    this.starting = true;
+    try {
+      await this.onSetup?.();
+    } finally {
+      this.starting = false;
+    }
+  }
+  private download(): void {
+    this.downloaded = true;
+    void putUiState(SETUP_ON_MAC, true, Date.now()).catch((error: unknown) =>
+      reportHandledError("web:setup_on_mac", error),
+    );
+  }
+  private action(here: boolean): TemplateResult {
+    if (here)
+      return html`<button
+          type="button"
+          class="btn primary"
+          ?disabled=${this.starting || !this.ready}
+          @click=${() => void this.setUp()}
+        >
+          Set up everything for me
+        </button>
+        <small>It asks once before it looks at this Mac.</small>`;
+    return html`<a
+        class="btn ${this.downloaded ? "" : "primary"}"
+        href=${desktopDownloadUrl()}
+        target="_blank"
+        rel="noreferrer noopener"
+        @click=${() => this.download()}
+      >
+        ${icon(Download, 15)}<span>${this.downloaded ? "Download again" : "Get the Mac app"}</span>
+      </a>
+      <small role="status"
+        >${
+          this.downloaded
+            ? html`Open <b>Install QM</b> from your downloads. The app starts signed in, with this setup waiting.`
+            : "This runs in the Mac app, because it looks at your computer. Needs Apple Silicon and macOS 13 or later."
+        }</small
+      >`;
+  }
+  protected render() {
+    const here = onMacDesktop();
+    if (!this.onSetup || !(here || onMacBrowser())) return nothing;
+    const name = brandName();
+    return html`<section class="slurp-card" aria-label="Set up from this Mac">
+        <header class="slurp-head">
+          ${tile(Laptop)}
+          <div class="slurp-title">
+            <strong>Set up from this Mac</strong>
+            <small
+              >${name} finds the AI tools, repos, files and apps you already use, and brings over the ones you
+              pick.</small
+            >
+          </div>
+        </header>
+        <ol class="slurp-steps">
+          <li>
+            <span><b>It looks.</b> Lists what’s on this Mac by name. Nothing is opened.</span>
+          </li>
+          <li>
+            <span><b>You choose.</b> It shows a checklist. Untick anything to leave it alone.</span>
+          </li>
+          <li>
+            <span
+              ><b>It sets up.</b> Opens each app’s sign-in page and imports what stayed checked, minus passwords and
+              keys. Then it says how it can help.</span
+            >
+          </li>
+        </ol>
+        <footer class="slurp-foot">${this.action(here)}</footer>
+      </section>
+      <p class="slurp-or">Or connect things one at a time</p>`;
+  }
+}
 
 export class OnboardingSlurp extends LitElement {
   static properties = {
@@ -67,11 +203,11 @@ export class OnboardingSlurp extends LitElement {
       this.sending = false;
     }
   }
-  private group(group: SlurpItem["group"], checked: Set<string>): TemplateResult | typeof nothing {
+  private group(group: Group, checked: Set<string>): TemplateResult | typeof nothing {
     const items = this.items.filter((item) => item.group === group);
     if (!items.length) return nothing;
     const on = items.filter((item) => checked.has(item.id)).length;
-    const { title, note } = GROUPS[group];
+    const { title, glyph, does } = GROUPS[group];
     const toggle = (ids: string[]) => (event: Event) => this.set(ids, (event.target as HTMLInputElement).checked);
     return html`<div class="slurp-group" role="group" aria-label=${title}>
       <label class="slurp-row slurp-group-row">
@@ -81,13 +217,15 @@ export class OnboardingSlurp extends LitElement {
           .indeterminate=${on > 0 && on < items.length}
           @change=${toggle(items.map((item) => item.id))}
         />
-        <span class="slurp-text"><strong>${title}</strong>${note ? html`<small>${note}</small>` : nothing}</span>
+        ${icon(glyph, 15)}
+        <span class="slurp-text"><strong>${title}</strong><small>${does}</small></span>
         <small class="slurp-count">${on} of ${items.length}</small>
       </label>
       ${items.map(
         (item) =>
           html`<label class="slurp-row">
             <input type="checkbox" .checked=${checked.has(item.id)} @change=${toggle([item.id])} />
+            ${group === "apps" ? connectorLogo(item.label.toLowerCase().replaceAll(" ", "")) : nothing}
             <span class="slurp-text"
               ><span>${item.label}</span>${
                 item.detail ? html`<small title=${item.detail}>${item.detail}</small>` : nothing
@@ -97,36 +235,80 @@ export class OnboardingSlurp extends LitElement {
       )}
     </div>`;
   }
-  private status(chosen: number): TemplateResult {
-    const left = this.items.length - chosen;
-    let line = html`<span>Nothing set up</span>`;
-    if (chosen && (this.working || this.sending))
-      line = html`${workingWave()}${sheenLabel(`Setting up ${count(chosen)}`, true)}<small
-          >Sign-ins first, then the import</small
-        >`;
-    else if (chosen)
-      line = html`${icon(Check, 14)}<span>${count(chosen)} chosen</span>${
-          left ? html`<small>${left} left alone</small>` : nothing
-        }`;
-    return html`<p class="connector-widget slurp-card slurp-status" role="status">${line}</p>`;
+  private status(chosen: Set<string>): TemplateResult {
+    const left = this.items.length - chosen.size;
+    const busy = this.working || this.sending;
+    if (!chosen.size)
+      return html`<p class="slurp-card slurp-status" role="status">
+        <span class="slurp-status-line"><strong>Nothing set up</strong><small>This Mac was left alone.</small></span>
+      </p>`;
+    const signIns = this.items.some((item) => item.group === "apps" && chosen.has(item.id));
+    return html`<div class="slurp-card slurp-status" role="status">
+      <span class="slurp-status-line"
+        >${
+          busy
+            ? html`${workingWave()}${sheenLabel(`Setting up ${count(chosen.size)}`, true)}`
+            : html`${icon(Check, 15)}<strong>${count(chosen.size)} chosen</strong>`
+        }${left ? html`<small>${left} left alone</small>` : nothing}</span
+      >
+      ${
+        busy
+          ? html`<small
+              >${
+                signIns
+                  ? "Sign-in pages open in your browser one at a time. Finish each one; the import follows."
+                  : "The import is running."
+              }
+              One summary comes at the end.</small
+            >`
+          : nothing
+      }
+      <ul class="slurp-chosen">
+        ${SLURP_GROUPS.map((group) => {
+          const n = this.items.filter((item) => item.group === group && chosen.has(item.id)).length;
+          return n ? html`<li>${icon(GROUPS[group].glyph, 13)}${GROUPS[group].title}<b>${n}</b></li>` : nothing;
+        })}
+      </ul>
+    </div>`;
   }
   protected render() {
     const checked = this.checked();
-    if (this.chosen || this.sending) return this.status((this.chosen ?? checked).length);
+    if (this.chosen || this.sending) return this.status(new Set(this.chosen ?? checked));
     const on = new Set(checked);
-    return html`<section class="connector-widget slurp-card" aria-label="Found on this Mac">
+    const all = this.items.map((item) => item.id);
+    const left = all.length - checked.length;
+    return html`<section class="slurp-card" aria-label="Found on this Mac">
       <header class="slurp-head">
-        <strong>Found on this Mac</strong>
-        <small>Uncheck anything ${brandName()} should leave alone.</small>
+        ${tile(Laptop)}
+        <div class="slurp-title">
+          <strong>Found on this Mac</strong>
+          <small>Nothing has been opened yet. Untick anything ${brandName()} should leave alone.</small>
+        </div>
+        <button type="button" class="kc-text-action" @click=${() => this.set(all, left > 0)}>
+          ${left ? "Tick all" : "Untick all"}
+        </button>
       </header>
-      ${SLURP_GROUPS.map((group) => this.group(group, on))}
+      <div class="slurp-groups">${SLURP_GROUPS.map((group) => this.group(group, on))}</div>
       <footer class="slurp-foot">
-        <button type="button" class="btn primary" ?disabled=${!this.ready} @click=${() => void this.confirm()}>
+        <button
+          type="button"
+          class="btn ${checked.length ? "primary" : ""}"
+          ?disabled=${!this.ready}
+          @click=${() => void this.confirm()}
+        >
           ${checked.length ? `Set up ${count(checked.length)}` : "Skip setup"}
         </button>
-        <small>Nothing is read or imported until you confirm.</small>
+        <small
+          >${
+            checked.length
+              ? `${left ? `${left} left alone. ` : ""}Nothing is read or imported until you confirm.`
+              : "Nothing on this Mac will be read or imported."
+          }</small
+        >
       </footer>
     </section>`;
   }
 }
 if (!customElements.get("qm-onboarding-slurp")) customElements.define("qm-onboarding-slurp", OnboardingSlurp);
+if (!customElements.get("qm-onboarding-slurp-offer"))
+  customElements.define("qm-onboarding-slurp-offer", OnboardingSlurpOffer);

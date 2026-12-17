@@ -10,9 +10,8 @@ import {
   ACCOUNT_ID,
 } from "./connection-return";
 import { LitElement, html, nothing, type PropertyValues, type TemplateResult } from "lit";
-import { Check, Laptop, TriangleAlert } from "lucide";
+import { Check, TriangleAlert } from "lucide";
 import { icon } from "./icons";
-import { onMacDesktop } from "./desktop-computer";
 import { mountConnectionPicker, type ConnectionService } from "./connection-picker";
 import { connectorLogo } from "./connector-logo";
 import { connectionActions, connectionCard, type ConnectionOutcome } from "./connection-card";
@@ -57,7 +56,6 @@ export class OnboardingWelcome extends LitElement {
     onIdea: { attribute: false },
     onSetup: { attribute: false },
     setupReady: { type: Boolean },
-    settingUp: { state: true },
     animateWelcome: { type: Boolean },
     setupOnly: { type: Boolean },
     widget: {},
@@ -80,7 +78,6 @@ export class OnboardingWelcome extends LitElement {
   declare onIdea: ((prompt: string) => void) | undefined;
   declare onSetup: (() => Promise<void>) | undefined;
   declare setupReady: boolean;
-  private settingUp = false;
   declare animateWelcome: boolean;
   declare setupOnly: boolean;
   declare widget: "all" | "apps" | "slack" | "slack-account";
@@ -602,28 +599,6 @@ export class OnboardingWelcome extends LitElement {
       <p class="welcome-beat" style="--welcome-delay:400ms">Welcome to ${HARNESS} ${purpose}</p>
       <p class="welcome-beat" style="--welcome-delay:700ms">The easiest way to get up and running:</p>`;
   }
-  private async setUp(): Promise<void> {
-    this.settingUp = true;
-    try {
-      await this.onSetup?.();
-    } finally {
-      this.settingUp = false;
-    }
-  }
-  private slurp() {
-    if (!this.onSetup || !onMacDesktop()) return nothing;
-    return html`<div class="welcome-slurp welcome-beat" style="--welcome-delay:800ms">
-      <button
-        type="button"
-        class="btn primary"
-        ?disabled=${this.settingUp || !this.setupReady}
-        @click=${() => void this.setUp()}
-      >
-        ${icon(Laptop, 16)} Set up everything for me
-      </button>
-      <small>Finds your AI tools, repos and apps on this Mac. You pick what to import.</small>
-    </div>`;
-  }
   protected render() {
     if (this.preview && previewParameters().has("connectionConsent")) {
       return html`<section class="connection-consent-preview">
@@ -695,7 +670,17 @@ export class OnboardingWelcome extends LitElement {
     const card = this.card(outcome.brief, listed);
     return html`<section class="welcome-content ${seeds ? "welcome-seeded" : ""}">
       ${this.preview ? html`<div class="connection-preview-label">Connection preview · No accounts are linked <button @click=${() => resetPreview(this.previewUser())}>Reset</button></div>` : nothing}
-      ${this.setupOnly ? nothing : this.intro(name ? `Hi ${name}!` : "", connected)} ${this.slurp()}
+      ${this.setupOnly ? nothing : this.intro(name ? `Hi ${name}!` : "", connected)}
+      ${
+        this.onSetup
+          ? html`<qm-onboarding-slurp-offer
+              class="welcome-beat"
+              style="--welcome-delay:800ms"
+              .onSetup=${this.onSetup}
+              .ready=${this.setupReady}
+            ></qm-onboarding-slurp-offer>`
+          : nothing
+      }
       ${
         !["apps", "slack-account"].includes(this.widget) &&
         (this.me?.permissions?.includes("admin") || this.me?.permissions?.includes("owner"))

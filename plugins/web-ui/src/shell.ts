@@ -149,6 +149,7 @@ import {
   WEB_MESSAGE_SENT_EVENT,
   welcomeThreadRef,
 } from "./welcome-session";
+import { takeSetupOnMac } from "./onboarding-slurp";
 import { trapDialogFocus } from "./dialog-focus";
 import { activeSessionForDocumentTitle, updateDocumentTitle } from "./document-title";
 export { appState, can, type View } from "./shell-state";
@@ -1323,6 +1324,7 @@ export async function boot(): Promise<void> {
   const runtimeConfigFetch = fetchRuntimeConfig();
   const remoteSplitFetch = fetchRemoteSplit();
   const openNewChatFetch = loadOpenNewChat();
+  const setupOnMac = takeSetupOnMac();
   void loadChatPrefs();
 
   let r: Response;
@@ -1484,7 +1486,7 @@ export async function boot(): Promise<void> {
     const recent = [...sessionsState.list].sort((a, b) => activityOf(b) - activityOf(a))[0]!;
     exitSplitIfActive();
     await openSession(recent, undefined, undefined, "replace");
-  } else if (bareEntry && offersGetStarted(me, storedFlag)) {
+  } else if (bareEntry && (offersGetStarted(me, storedFlag) || (await setupOnMac))) {
     if (restoreLast) openNewChat(null, null, welcomeThreadRef(me.user));
     else mainConversation().newChat(undefined, welcomeThreadRef(me.user));
     renderSidebarTop();
