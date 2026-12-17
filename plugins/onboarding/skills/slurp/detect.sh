@@ -48,8 +48,9 @@ find . -xdev \( -name Library -o -name Downloads -o -name Pictures -o -name Musi
     esac
   done
 
-for history in .zsh_history .bash_history .local/share/fish/fish_history; do
-  [ -s "$history" ] && row shell "$history" "Shell history" "~/$history"
+for shell in zsh bash fish; do
+  case $shell in fish) history=.local/share/fish/fish_history ;; *) history=.${shell}_history ;; esac
+  [ -s "$history" ] && row shell "$history" "$shell history" "~/$history"
 done
 
 awk -F/ '{ entry = $1 "/" $2; n[entry]++; dir[entry] = NF > 2 } END { for (e in n) print e "\t" n[e] "\t" dir[e] }' "$documents" |

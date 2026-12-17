@@ -27,6 +27,10 @@ const scanned = [
   item("AgentMessage", { seq: 4, createdAt: at, text: "Here is what I found." }),
 ];
 
+const button = (within: string, label: RegExp) =>
+  [...document.querySelectorAll<HTMLElement>(`${within} :is(button, a)`)].find((b) => label.test(b.textContent!));
+const macApp = { platform: "darwin", computer: { call: async () => ({ content: "" }) } };
+
 test("the Mac app sets everything up in one click, importing only what stays checked", async () => {
   const sent: string[] = [];
   const items = [...scanned];
@@ -44,23 +48,17 @@ test("the Mac app sets everything up in one click, importing only what stays che
       return undefined;
     },
   });
-  const welcome = () => document.querySelector<HTMLElement & { requestUpdate(): void }>("qm-onboarding-welcome");
-  const button = (within: string, label: RegExp) =>
-    [...document.querySelectorAll<HTMLButtonElement>(`${within} button`)].find((b) => label.test(b.textContent!));
   const card = () => document.querySelector("qm-onboarding-slurp")!;
   const boxes = () => [...card().querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
   const row = (label: string) =>
     [...card().querySelectorAll("label")].find((el) => el.textContent!.includes(label))!.querySelector("input")!;
   const idle = () => settle(() => h.visibleConversation().state.agent?.state.isStreaming === false);
   try {
+    Object.assign(window, { qmDesktop: macApp });
     h.releaseSessions();
     await h.boot();
-    await settle(() => Boolean(welcome()?.textContent?.includes("Connect your accounts")));
-    assert.equal(button("qm-onboarding-welcome", /Set up everything/), undefined, "a browser has no Mac to look at");
-    Object.assign(window, { qmDesktop: { platform: "darwin", computer: { call: async () => ({ content: "" }) } } });
-    welcome()!.requestUpdate();
-    await settle(() => Boolean(button("qm-onboarding-welcome", /Set up everything/)));
-    button("qm-onboarding-welcome", /Set up everything/)!.click();
+    await settle(() => Boolean(button("qm-onboarding-slurp-offer", /Set up everything/)));
+    button("qm-onboarding-slurp-offer", /Set up everything/)!.click();
     await settle(() => sent.length === 1);
     assert.deepEqual(sent, [SLURP_START_PROMPT]);
     await idle();
@@ -79,6 +77,58 @@ test("the Mac app sets everything up in one click, importing only what stays che
     await settle(() => /3 items chosen/.test(card().textContent!));
     assert.match(card().textContent!, /3 items chosen\s*2 left alone/);
     assert.equal(boxes().length, 0, "the confirmed checklist can no longer be changed");
+  } finally {
+    Reflect.deleteProperty(window, "qmDesktop");
+    await h.close();
+  }
+});
+
+const setupOnMac = (waiting: boolean, saved: unknown[]) => (path: string, init?: RequestInit) => {
+  if (path.startsWith("/api/runtime-config")) return Response.json(runtimeConfig);
+  if (path === "/api/ui-state?key=setup-on-mac") return Response.json({ value: waiting, updatedAt: 1 });
+  if (path !== "/api/ui-state") return undefined;
+  const { key, value } = JSON.parse(String(init!.body)) as { key: string; value: unknown };
+  if (key === "setup-on-mac") saved.push(value);
+  return undefined;
+};
+
+test("a Mac browser offers the Mac app and remembers the setup it was downloaded for", async () => {
+  const saved: unknown[] = [];
+  const platform = Object.getOwnPropertyDescriptor(Navigator.prototype, "platform")!;
+  const h = await harness({ path: "/onboard", welcome: true, api: setupOnMac(false, saved) });
+  try {
+    Object.defineProperty(navigator, "platform", { value: "MacIntel", configurable: true });
+    h.releaseSessions();
+    await h.boot();
+    await settle(() => Boolean(button("qm-onboarding-slurp-offer", /Get the Mac app/)));
+    const download = button("qm-onboarding-slurp-offer", /Get the Mac app/) as HTMLAnchorElement;
+    assert.equal(new URL(download.href).pathname, "/api/desktop/download");
+    assert.equal(
+      button("qm-onboarding-slurp-offer", /Set up everything/),
+      undefined,
+      "a browser cannot look at the Mac",
+    );
+    assert.match(document.body.textContent!, /Connect your accounts/, "the rest of onboarding is still there");
+    download.addEventListener("click", (event) => event.preventDefault());
+    download.click();
+    await settle(() => Boolean(button("qm-onboarding-slurp-offer", /Download again/)));
+    assert.deepEqual(saved, [true]);
+  } finally {
+    Object.defineProperty(navigator, "platform", platform);
+    await h.close();
+  }
+});
+
+test("the Mac app opens once on the setup it was downloaded for", async () => {
+  const saved: unknown[] = [];
+  const h = await harness({ path: "/", welcome: true, sentWebMessage: true, api: setupOnMac(true, saved) });
+  try {
+    Object.assign(window, { qmDesktop: macApp });
+    h.releaseSessions();
+    await h.boot();
+    await settle(() => Boolean(button("qm-onboarding-slurp-offer", /Set up everything/)));
+    assert.ok(button("qm-onboarding-slurp-offer", /Set up everything/));
+    assert.deepEqual(saved, [false]);
   } finally {
     Reflect.deleteProperty(window, "qmDesktop");
     await h.close();

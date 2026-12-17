@@ -6,7 +6,9 @@ description: Set up everything for a new person from their Mac in one pass — f
 # Slurp: set up everything from their Mac
 
 Their message asking for this is their consent to look. Work only through the `desktop` tool
-on their own message; if it reports no desktop app, say slurp needs the QM Mac app and stop.
+on their own message. If it reports no desktop app, say this setup runs in the QM Mac app
+because it looks at their computer, that Settings has the download, and offer the regular
+onboarding instead; then stop.
 
 ## 1. Look, don't read
 
