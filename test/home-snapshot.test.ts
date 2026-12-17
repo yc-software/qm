@@ -125,8 +125,8 @@ test("a home over 2 GiB reaches multipart signing with a size-scaled deadline wi
   assert.deepEqual(readdirSync(a.home), ["large"]);
 });
 
-for (const failure of ["part", "receipts", "complete", "deadline"] as const) {
-  test(`a failed ${failure} aborts the upload, cleans up and preserves the last good snapshot`, async () => {
+for (const failure of ["part", "interrupted", "receipts", "complete", "deadline"] as const) {
+  test(`snapshot failure (${failure}) aborts the upload, cleans up and preserves the last good snapshot`, async () => {
     const a = box();
     const store = testSnapshotStore();
     writeFileSync(join(a.home, "file"), "previous");
@@ -162,9 +162,20 @@ for (const failure of ["part", "receipts", "complete", "deadline"] as const) {
         return io.readFileBytes(b, path);
       },
     };
+    if (failure === "interrupted") writeFileSync(join(a.root, "curl"), "#!/bin/sh\nkill -KILL $$\n", { mode: 0o700 });
+    const expected = {
+      part: /S3 part 00002 failed \(curl exit 22, HTTP 403/,
+      interrupted: /S3 part 00001 failed \(curl exit 137\)/,
+      receipts: /ETags/,
+      complete: /completion failed/,
+      deadline: /timed out|exceeded/,
+    };
     await assert.rejects(
-      ops(a, failing, { io: broken, timeoutMs: 1000 }).snapshotHome("scope", a),
-      /403|ETags|completion failed|timed out|exceeded/,
+      ops(a, failing, { io: broken, timeoutMs: 1000, prepareNetwork: 'export PATH="$PWD:$PATH"' }).snapshotHome(
+        "scope",
+        a,
+      ),
+      expected[failure],
     );
     assert.ok(aborted);
     assert.deepEqual(readdirSync(a.home), ["file"]);

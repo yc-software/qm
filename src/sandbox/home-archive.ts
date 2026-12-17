@@ -17,8 +17,8 @@ export function uploadHomeArchive(homeDir: string, partBytes: number, partMs: nu
 cat > "$d/home.tar.part"
 IFS= read -r url <&3 || { echo "Archive grew past the signed part count at $FILE" >&2; exit 1; }
 status=$(printf 'url = "%s"\\n' "$url" | curl -q --fail-with-body -sS ${proxy ? '-K "$d/config"' : ""} -K - --max-time ${Math.ceil(partMs / 1000)} -T "$d/home.tar.part" -D "$d/headers" -o "$d/response" -w 'HTTP %{http_code}, CONNECT %{http_connect}') || {
-  printf 'S3 part %s failed (%s)\\n' "$FILE" "$status" >&2
-  awk -F '[<>]' '{for(i=1;i<NF;i++)if($i=="Code" || $i=="RequestId")print $i,$(i+1)}' "$d/response" >&2
+  printf 'S3 part %s failed (curl exit %s%s)\\n' "$FILE" "$?" "\${status:+, $status}" >&2
+  [ -s "$d/response" ] && awk -F '[<>]' '{for(i=1;i<NF;i++)if($i=="Code" || $i=="RequestId")print $i,$(i+1)}' "$d/response" >&2
   exit 1
 }
 LC_ALL=C awk 'tolower($1)=="etag:" {tag=$2} END{if(!tag){print "S3 part " ENVIRON["FILE"] " missing ETag" > "/dev/stderr";exit 1} print tag}' "$d/headers" >> "$d/tags"`;
