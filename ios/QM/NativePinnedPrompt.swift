@@ -5,15 +5,21 @@ struct NativePromptPin: Equatable {
   var maxHeight: CGFloat = .infinity
 }
 
+private struct PinnedTextHeight: PreferenceKey {
+  static let defaultValue: CGFloat = 0
+  static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+}
+
 struct NativePinnedPrompt<Prompt: View, Reply: View>: View {
   private final class Positions {
     var promptBottom: CGFloat = 0
     var promptHeight: CGFloat = 0
+    var textHeight: CGFloat = 0
     var replyTop: CGFloat = .infinity
-    var viewport: CGFloat = .infinity
   }
 
   let spacing: CGFloat
+  let visibleHeight: CGFloat
   @ViewBuilder let prompt: (NativePromptPin) -> Prompt
   @ViewBuilder let reply: Reply
 
@@ -24,45 +30,52 @@ struct NativePinnedPrompt<Prompt: View, Reply: View>: View {
   var body: some View {
     if fits {
       Section {
-        replyStack
+        marker
+        reply
       } header: {
-        measured(prompt(pin))
+        measured
       }
     } else {
-      measured(prompt(pin))
-      replyStack
+      measured
+      marker
+      reply
     }
   }
 
-  private var replyStack: some View {
-    VStack(alignment: .leading, spacing: spacing) { reply }
+  private var marker: some View {
+    Color.clear.frame(height: 0)
       .onGeometryChange(for: CGFloat.self) { proxy in
         proxy.frame(in: .scrollView).minY
       } action: {
         positions.replyTop = $0
         update()
       }
+      .padding(.bottom, -spacing)
   }
 
-  private func measured(_ view: some View) -> some View {
-    view.onGeometryChange(for: [CGFloat].self) { proxy in
-      let frame = proxy.frame(in: .scrollView)
-      return [frame.maxY, frame.height, proxy.bounds(of: .scrollView)?.height ?? .infinity]
-    } action: {
-      positions.promptBottom = $0[0]
-      positions.promptHeight = $0[1]
-      positions.viewport = $0[2]
-      update()
-    }
+  private var measured: some View {
+    prompt(pin)
+      .onChange(of: visibleHeight) { update() }
+      .onGeometryChange(for: CGRect.self) { proxy in
+        proxy.frame(in: .scrollView)
+      } action: {
+        positions.promptBottom = $0.maxY
+        positions.promptHeight = $0.height
+        update()
+      }
+      .onPreferenceChange(PinnedTextHeight.self) {
+        positions.textHeight = $0
+        update()
+      }
   }
 
   private func update() {
-    let available = positions.viewport - spacing * 2
+    let available = visibleHeight - spacing * 2
     let fit = positions.promptHeight <= available
     if fit != fits { fits = fit }
     let next = NativePromptPin(
       stuck: fit && positions.replyTop < positions.promptBottom + spacing / 2,
-      maxHeight: max(0, available))
+      maxHeight: max(0, available - (positions.promptHeight - positions.textHeight)))
     if next != pin { pin = next }
   }
 }
@@ -85,21 +98,26 @@ struct NativePinnedPromptText<Content: View>: View {
       } action: {
         natural = $0
       }
-    if expanded {
-      ScrollView { sized }
-        .frame(maxHeight: min(natural, pin.maxHeight))
-        .onTapGesture { expanded = false }
-    } else if overflows {
-      sized.frame(height: clamp, alignment: .top).clipped()
-        .mask(
-          LinearGradient(
-            stops: [.init(color: .black, location: 0.7), .init(color: .clear, location: 1)],
-            startPoint: .top, endPoint: .bottom)
-        )
-        .contentShape(Rectangle())
-        .onTapGesture { expanded = true }
-    } else {
-      sized
+    Group {
+      if expanded {
+        ScrollView { sized }
+          .frame(maxHeight: min(natural, pin.maxHeight))
+          .onTapGesture { expanded = false }
+      } else if overflows {
+        sized.frame(height: clamp, alignment: .top).clipped()
+          .mask(
+            LinearGradient(
+              stops: [.init(color: .black, location: 0.7), .init(color: .clear, location: 1)],
+              startPoint: .top, endPoint: .bottom)
+          )
+          .contentShape(Rectangle())
+          .onTapGesture { expanded = true }
+      } else {
+        sized
+      }
+    }
+    .background {
+      GeometryReader { Color.clear.preference(key: PinnedTextHeight.self, value: $0.size.height) }
     }
   }
 }

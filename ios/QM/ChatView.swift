@@ -21,6 +21,7 @@ struct ChatView: View {
   @State private var startingSideChat = false
   @State private var followsLatest = true
   @State private var transcriptLaidOut = false
+  @State private var visibleHeight: CGFloat = .infinity
   @State private var readerScrolling = false
   // The bottom bar's height with the dictation panel closed, and how far the open panel
   // rises above it. While dictating, the transcript's inset stays at the closed height and
@@ -106,11 +107,14 @@ struct ChatView: View {
     .scrollDismissesKeyboard(.interactively)
     .onScrollGeometryChange(for: TranscriptGeometry.self) { geometry in
       TranscriptGeometry(
-        contentHeight: geometry.contentSize.height, viewportHeight: geometry.containerSize.height,
+        contentHeight: geometry.contentSize.height,
+        viewportHeight: geometry.containerSize.height - geometry.contentInsets.top
+          - geometry.contentInsets.bottom,
         nearLatest: geometry.contentSize.height + geometry.contentInsets.bottom
           - geometry.visibleRect.maxY <= 44)
     } action: { previous, current in
       transcriptLaidOut = current.viewportHeight > 0
+      if visibleHeight != current.viewportHeight { visibleHeight = current.viewportHeight }
       guard transcriptLaidOut else { return }
       if followsLatest, !readerScrolling, !current.nearLatest,
         current.sizeChanged(since: previous)
@@ -573,7 +577,7 @@ struct ChatView: View {
         }
         if let prompt {
           if divides(sections[prompt]) { conversationDivider }
-          NativePinnedPrompt(spacing: 16) { pin in
+          NativePinnedPrompt(spacing: 16, visibleHeight: visibleHeight) { pin in
             row(sections[prompt], pin)
           } reply: {
             ForEach(sections[(prompt + 1)...]) { section in
