@@ -1,6 +1,5 @@
 import { appHandleSchema, appLabelLimitError } from "../../../tenants/app-handle.ts";
 import { noteTenantAppHandle, tenantAppHandle } from "../../../tenants/settings.ts";
-import { parseScopeId } from "../../../types.ts";
 import type { AdminResource } from "../admin-resources.ts";
 
 export const appHandleResource: AdminResource = {
@@ -9,8 +8,7 @@ export const appHandleResource: AdminResource = {
   target: "org",
   readKey: "appHandle",
   get: () => tenantAppHandle() ?? "",
-  apply: async (ctx, _actor, scope) => {
-    if (parseScopeId(scope).kind !== "org") return { error: "the app handle is org-wide; target an org scope" };
+  apply: async (ctx) => {
     const setAppHandle = ctx.deps.directory.setAppHandle;
     if (!setAppHandle) return { error: "app handles are not available on this install", status: 404 };
     const parsed = appHandleSchema.safeParse(String((ctx.body as { handle?: unknown })?.handle ?? "").trim());

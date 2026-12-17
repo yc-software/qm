@@ -1,6 +1,5 @@
 import { decisionCatalog, parseDecisionProvider, parseDecisionRule } from "../../decisions/decisions.ts";
 import { selectableBaseModels } from "../../model/pi-models.ts";
-import { parseScopeId } from "../../types.ts";
 import { errMessage } from "../../util/errors.ts";
 import type { AdminResource } from "./admin-resources.ts";
 import { tenantOf } from "./route.ts";
@@ -23,7 +22,6 @@ export const decisionsResource: AdminResource = {
     rules: await deps.decisions.rules(tenant),
   }),
   apply: async (ctx, actor, scope) => {
-    if (parseScopeId(scope).kind !== "org") return { error: "decisions are org-wide; target an org scope" };
     const store = ctx.deps.decisions;
     const tenant = tenantOf(ctx);
     const body = (ctx.body ?? {}) as Record<string, unknown>;

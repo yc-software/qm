@@ -149,8 +149,8 @@ test("/me carries the activity seeds set on the organization, and a rejected wri
     },
   };
   const resource = ADMIN_RESOURCES.find((entry) => entry.id === "activity-seeds")!;
-  const write = (body: unknown, scope: string = orgScope()) =>
-    resource.apply({ body, deps: { config: built.config } } as never, { id: "admin" }, scope);
+  const write = (body: unknown) =>
+    resource.apply({ body, deps: { config: built.config } } as never, { id: "admin" }, orgScope());
   assert.deepEqual(await write({ seeds }), { ok: true });
   const seeded = await me(cookie);
   assert.deepEqual(seeded.welcome, seeds);
@@ -163,7 +163,6 @@ test("/me carries the activity seeds set on the organization, and a rejected wri
     JSON.stringify(await write({ seeds: { activities: [{ ...idea, replaces: "crm" }] } })),
     /activities\.0: .*replaces/,
   );
-  assert.match(JSON.stringify(await write({ seeds }, personalScope("bob@example.com"))), /org-wide/);
   assert.deepEqual((await me(cookie)).welcome, seeds);
   assert.deepEqual(await write({ seeds: null }), { ok: true });
   assert.equal("welcome" in (await me(cookie)), false);
