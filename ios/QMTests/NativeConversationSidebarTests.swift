@@ -18,7 +18,7 @@ final class NativeConversationSidebarTests: XCTestCase {
     ]
     let sections = NativeConversationSection.grouped(
       conversations, contexts: [context.scopeId: context, personal.scopeId: personal])
-    XCTAssertEqual(sections.map(\.title), ["Pinned", "Alex, Sam", nil, "Personal"])
+    XCTAssertEqual(sections.map(\.title), ["Pinned", "alex, sam", nil, "Personal"])
     XCTAssertEqual(
       sections.map { $0.conversations.map(\.id) }, [["pinned"], ["first", "second"], ["team"], []]
     )

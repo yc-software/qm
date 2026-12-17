@@ -538,7 +538,9 @@ private struct ConversationDrawerEffects: ViewModifier {
   let model: AppModel
 
   private var syncURL: URL? {
-    guard phase == .active, model.client?.hasSession == true else { return nil }
+    guard phase == .active, model.identity != nil, model.client?.hasSession == true else {
+      return nil
+    }
     return model.client?.baseURL
   }
 
