@@ -186,6 +186,13 @@ async function record(
   );
 }
 
+async function retireLegacyFact({ db, tenant, scope }: Target, factId: string, at: number): Promise<void> {
+  await db.query(
+    "UPDATE memory_facts SET deleted_at = $4 WHERE tenant_id = $1 AND scope_id = $2 AND id = $3 AND deleted_at IS NULL",
+    [tenant, scope, factId, at],
+  );
+}
+
 async function put(
   target: Target,
   draft: PageDraft,
@@ -218,6 +225,7 @@ async function put(
     ],
   );
   await record(target, draft, version, version === 1 || !prior ? "create" : "edit", at, by);
+  if (prior?.legacyFactId) await retireLegacyFact(target, prior.legacyFactId, at);
   return pageFromRow(target.scope, rows[0] as Row);
 }
 
@@ -304,6 +312,8 @@ function tenantPages(pg: ReturnType<typeof createPgPool>, token: Tenant): PageSt
         const target = { db, tenant, scope, slug };
         if (by.ifVersion === null) {
           if (current) throw new PageChanged(`Page ${slug} already exists.`, current);
+          if (gone && (by.source === "extract" || by.source === "dream"))
+            throw new PageForgotten(`Page ${slug} was forgotten; only a person can bring it back.`, gone);
           return put(target, draft, (gone?.version ?? 0) + 1, by, undefined);
         }
         if (!current) {
@@ -348,9 +358,10 @@ function tenantPages(pg: ReturnType<typeof createPgPool>, token: Tenant): PageSt
           ],
         );
         await db.query(
-          `UPDATE memory_page_revisions SET body = '' WHERE tenant_id = $1 AND scope_id = $2 AND slug = $3`,
+          `UPDATE memory_page_revisions SET body = '', description = '' WHERE tenant_id = $1 AND scope_id = $2 AND slug = $3`,
           [tenant, scope, slug],
         );
+        if (current.legacyFactId) await retireLegacyFact({ db, tenant, scope, slug }, current.legacyFactId, at);
         const empty = { name: current.name, description: "", type: current.type, body: "" };
         await record({ db, tenant, scope, slug }, empty, version, "forget", at, by);
         return { slug, name: current.name, version, at, source: by.source };

@@ -49,6 +49,14 @@ test("pages version on every write, refuse stale edits and stay forgotten", asyn
     (await store.forgotten(bot)).map((f) => f.slug),
     [first.slug],
   );
+  await assert.rejects(
+    store.write(bot, first.slug, draft("Orientation schedule", "Wednesday"), {
+      ...by,
+      source: "extract",
+      ifVersion: null,
+    }),
+    PageForgotten,
+  );
   const again = await store.write(bot, first.slug, draft("Orientation schedule", "Wednesday"), {
     ...by,
     ifVersion: null,
@@ -60,7 +68,7 @@ test("pages version on every write, refuse stale edits and stay forgotten", asyn
   ]);
 });
 
-test("legacy notebook facts read as pages and stay untouched when a page shadows them", async () => {
+test("legacy notebook facts read as pages, untouched until an edit or forget hands them to a page", async () => {
   const url = testDatabaseUrl();
   const memory = createPostgresMemoryService(url);
   const store = createPostgresPageStore(url).forTenant(testTenant);
@@ -95,7 +103,7 @@ test("legacy notebook facts read as pages and stay untouched when a page shadows
     (await store.list(bot)).map((p) => [p.slug, p.body]),
     [["reminders", "Send them Thursday."]],
   );
-  assert.equal((await memory.facts!(bot)).length, 2);
+  assert.deepEqual(await memory.facts!(bot), [], "a page that took over or forgot a legacy fact retires it");
   assert.equal(
     renderPageIndex(await store.list(bot)).text,
     "- [Reminders](reminders.md) — when reminder emails go out",
