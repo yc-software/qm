@@ -23,6 +23,8 @@ import {
   type HomeSnapshotStore,
 } from "../src/sandbox/home-snapshot.ts";
 import { testSnapshotStore } from "./support/snapshot-stores.ts";
+import { CAPABILITY_TTL_MS, EGRESS_PROXY_AUD, verifyCapabilityToken } from "../src/auth/capability-token.ts";
+import { randomUUID } from "node:crypto";
 
 function box() {
   const root = mkdtempSync(join(tmpdir(), "home-snap-"));
@@ -168,6 +170,49 @@ for (const failure of ["part", "receipts", "complete", "deadline"] as const) {
     assert.equal(readFileSync(join(b.home, "file"), "utf8"), "previous");
   });
 }
+
+test("snapshot and hydrate authorize only the signed storage host through the configured proxy", async () => {
+  const store = testSnapshotStore();
+  const initial = await store.createUpload("scope", AbortSignal.timeout(5000));
+  const endpoint = new URL(await initial.sign(1, 60));
+  await initial.abort();
+  const network = { egressProxyUrl: endpoint.origin, capabilitySecret: randomUUID() };
+  let grants = 0;
+  const checked = {
+    ...io,
+    async writeFileBytes(b: Box, path: string, data: Uint8Array) {
+      const proxy = new URL(JSON.parse(Buffer.from(data).toString().split("\n")[0]!.slice("proxy = ".length)));
+      const claims = await verifyCapabilityToken(proxy.password, network.capabilitySecret);
+      assert.equal(claims?.aud, EGRESS_PROXY_AUD);
+      assert.equal(claims?.scopeId, "scope");
+      assert.deepEqual(claims?.egress, { allowedHosts: [endpoint.hostname], denyPrivateNetworks: true });
+      assert.ok(claims.exp <= Date.now() + CAPABILITY_TTL_MS);
+      grants++;
+      await io.writeFileBytes(b, path, data);
+    },
+  };
+  const a = box(),
+    b = box();
+  writeFileSync(join(a.home, "file"), "proxy");
+  await ops(a, store, { network, io: checked }).snapshotHome("scope", a);
+  await ops(b, store, { network, io: checked }).hydrateHome("scope", b);
+  assert.equal(readFileSync(join(b.home, "file"), "utf8"), "proxy");
+  assert.equal(grants, 2);
+});
+
+test("a guest cannot request more than S3 multipart capacity", async () => {
+  const b = box();
+  const oversized = {
+    ...io,
+    async runCommand() {
+      return { exitCode: 0, stdout: String(Number.MAX_SAFE_INTEGER), stderr: "" };
+    },
+  };
+  await assert.rejects(
+    ops(b, testSnapshotStore(), { io: oversized }).snapshotHome("scope", b),
+    /S3 multipart capacity/,
+  );
+});
 
 test("a missing snapshot hydrates nothing", async () => {
   const b = box();

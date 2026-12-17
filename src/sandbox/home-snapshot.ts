@@ -10,7 +10,7 @@ import {
   UploadPartCommand,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
-import { EGRESS_PROXY_AUD, mintCapabilityToken } from "../auth/capability-token.ts";
+import { CAPABILITY_TTL_MS, EGRESS_PROXY_AUD, mintCapabilityToken } from "../auth/capability-token.ts";
 import { shq } from "../util/shell.ts";
 import { errMessage, swallow, swallowAs } from "../util/errors.ts";
 import { withTimeout } from "../util/async.ts";
@@ -23,6 +23,7 @@ import { forceThroughProxyEnv } from "./sandbox-env.ts";
 
 const SNAPSHOT_PART_BYTES = 64 * 1024 * 1024;
 const S3_MAX_PARTS = 10_000;
+const S3_MAX_PART_BYTES = 5 * 1024 ** 3;
 const PART_TIMEOUT_MS = 10 * 60_000;
 const MIN_BYTES_PER_SECOND = 3 * 1024 * 1024;
 export const HOME_SNAPSHOT_PRUNE = [
@@ -183,8 +184,11 @@ interface HomeSnapshotOps<S> {
   hydrateHome(scope: string, session: S): Promise<boolean>;
 }
 
-function deadline(label: string, start: number, baseMs: number, bytes = 0) {
-  const end = start + baseMs + Math.ceil((bytes * 1000) / MIN_BYTES_PER_SECOND);
+function deadline(label: string, start: number, baseMs: number, bytes: number) {
+  if (!Number.isSafeInteger(bytes) || bytes <= 0) throw new Error(`${label}: invalid snapshot size ${bytes}`);
+  if (bytes > S3_MAX_PARTS * S3_MAX_PART_BYTES)
+    throw new Error(`${label}: ${bytes} bytes exceeds S3 multipart capacity`);
+  const end = start + Math.min(CAPABILITY_TTL_MS, baseMs + Math.ceil((bytes * 1000) / MIN_BYTES_PER_SECOND));
   return () => {
     const left = end - Date.now();
     if (left <= 0) throw new Error(`${label} exceeded ${end - start}ms`);
@@ -216,7 +220,7 @@ async function curlConfig(
 
 export function createHomeSnapshotOps<S>(opts: HomeSnapshotOpsOptions<S>): HomeSnapshotOps<S> {
   const { label, homeDir, homeTarPath, store, io } = opts;
-  const baseMs = opts.timeoutMs ?? PART_TIMEOUT_MS;
+  const baseMs = Math.min(opts.timeoutMs ?? PART_TIMEOUT_MS, PART_TIMEOUT_MS);
   const prunePaths = homeTarPath.startsWith(`${homeDir}/`)
     ? [...opts.prunePaths, `./${basename(homeTarPath)}*`]
     : opts.prunePaths;
@@ -255,12 +259,11 @@ export function createHomeSnapshotOps<S>(opts: HomeSnapshotOpsOptions<S>): HomeS
             `mkdir "$d"
 cd ${shq(homeDir)}
 find . ${prune}\\( -type d ! -readable -prune \\) -o -fprint0 "$d/list" -printf '%s %p %l\\0' |
-LC_ALL=C awk -v RS='\\0' '{n+=512+int(($1+511)/512)*512; if(length()>100)n+=1024+int((length()+1024)/512)*512} END{printf "%.0f\\n", n+10240}'`,
+LC_ALL=C awk -v RS='\\0' '{n+=512+int(($1+511)/512)*512; if(length()>100)n+=1024+int((length()+1024)/512)*512} END{printf "%.0f\\n", n+11264}'`,
             baseMs,
           ),
         );
-        if (!Number.isSafeInteger(size) || size <= 0) throw new Error(`${label} invalid home size`);
-        const left = deadline(label, start, baseMs, size);
+        const left = deadline(`${label} snapshot`, start, baseMs, size);
         const partBytes = Math.max(opts.partBytes ?? SNAPSHOT_PART_BYTES, Math.ceil(size / S3_MAX_PARTS));
         const count = Math.ceil(size / partBytes);
         const upload = await store.createUpload(scope, AbortSignal.timeout(Math.min(baseMs, left())));
@@ -319,9 +322,7 @@ wc -l < "$d/tags"`,
       const start = Date.now();
       const stored = await store.open(scope, AbortSignal.timeout(baseMs));
       if (!stored) return false;
-      if (!Number.isSafeInteger(stored.size) || stored.size <= 0)
-        throw new Error(`${label} hydrate: invalid snapshot size ${stored.size}`);
-      const left = deadline(label, start, baseMs, stored.size);
+      const left = deadline(`${label} hydrate`, start, baseMs, stored.size);
       return transfer(session, "hydrate", async (dir, run) => {
         await run('mkdir "$d"', left());
         const config = await curlConfig(opts.network, scope, stored.url, left());
