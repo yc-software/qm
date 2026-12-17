@@ -6,7 +6,6 @@ struct ChatView: View {
   var initialSequence: Int? = nil
   @State private var targetSequence: Int?
   @State private var pinsExpanded = false
-  @State private var promptStuck = false
   @State private var dictation: NativeDictationModel
   @State private var suggestions: NativeSuggestedActivitiesModel
   @State private var inheritedExpanded = false
@@ -502,7 +501,6 @@ struct ChatView: View {
 
   private var transcript: some View {
     let messages = model.messages
-    let liveTimeline = model.liveTimeline
     let forkable = model.forkableMessageIDs
     let timeline = model.timeline.items
     let inherited = timeline.filter { $0.isInherited(in: model.conversation) }
@@ -515,7 +513,7 @@ struct ChatView: View {
     let showSpeakers =
       model.conversation.isShared
       || Set(messages.filter { $0.role == "user" }.compactMap(\.speaker)).count > 1
-    let prompt = sections.lastIndex { $0.isLatestPrompt }
+    let prompt = sections.lastIndex { $0.isPrompt }
     let row = { (section: NativeChatTranscriptSection, stuck: Bool?) in
       sectionRow(
         section, inherited: inherited, current: current, showSpeakers: showSpeakers,
@@ -569,19 +567,12 @@ struct ChatView: View {
         }
         ForEach(sections[..<(prompt ?? sections.endIndex)]) { row($0, nil) }
         if let prompt {
-          Section {
+          NativePinnedPrompt { row(sections[prompt], $0) } reply: {
             ForEach(sections[(prompt + 1)...]) { row($0, nil) }
-          } header: {
-            row(sections[prompt], promptStuck)
-              .onGeometryChange(for: Bool.self) { $0.frame(in: .scrollView).minY < 1 } action: {
-                promptStuck = $0
-              }
+            streamingReply
           }
-        }
-        if liveTimeline == nil, !model.displayedPartial.isEmpty {
-          VStack(alignment: .leading, spacing: 8) {
-            MessageMarkdown(text: model.displayedPartial, client: model.client)
-          }.accessibilityIdentifier("streamingResponse")
+        } else {
+          streamingReply
         }
       }
       .padding(.horizontal, 16)
@@ -591,13 +582,23 @@ struct ChatView: View {
     .id("transcript")
   }
 
+  @ViewBuilder private var streamingReply: some View {
+    if model.liveTimeline == nil, !model.displayedPartial.isEmpty {
+      VStack(alignment: .leading, spacing: 8) {
+        MessageMarkdown(text: model.displayedPartial, client: model.client)
+      }.accessibilityIdentifier("streamingResponse")
+    }
+  }
+
   private func sectionRow(
     _ section: NativeChatTranscriptSection, inherited: [NativeChatTimelineItem],
     current: [NativeChatTimelineItem], showSpeakers: Bool, forkable: Set<String>,
     slack: NativeSlackThreadLayout?, stuck: Bool?
   ) -> some View {
     VStack(alignment: .leading, spacing: 16) {
-      if inheritedExpanded, !inherited.isEmpty, section.items.first?.id == current.first?.id {
+      if stuck == nil, inheritedExpanded, !inherited.isEmpty,
+        section.items.first?.id == current.first?.id
+      {
         HStack {
           Rectangle().frame(height: 1)
           Text("This conversation").font(.caption).fixedSize()

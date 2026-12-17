@@ -246,7 +246,7 @@ struct NativeChatTranscriptSection: Identifiable {
   var status: NativeReadOnlyWorkStatus?
   var workDuration: Double? = nil
 
-  var isLatestPrompt: Bool {
+  var isPrompt: Bool {
     guard items.count == 1, case .message(let message) = items.first?.content else { return false }
     return message.role == "user" && !message.steered
   }

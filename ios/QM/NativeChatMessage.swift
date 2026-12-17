@@ -16,6 +16,8 @@ struct NativeChatMessageView: View {
 
   @Environment(\.horizontalSizeClass) private var horizontalSizeClass
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @ScaledMetric(relativeTo: .body) private var lineHeight: CGFloat = 25
+  @State private var promptExpanded = false
 
   private var isUser: Bool { message.role == "user" }
 
@@ -76,11 +78,23 @@ struct NativeChatMessageView: View {
     .contextMenu { if !streaming { messageActions } }
   }
 
+  private var text: some View {
+    MessageMarkdown(text: message.text, client: client, files: message.referencedFiles)
+      .lineSpacing(3)
+  }
+
   @ViewBuilder private var content: some View {
     if !message.text.isEmpty {
-      MessageMarkdown(text: message.text, client: client, files: message.referencedFiles)
-        .lineSpacing(3)
-        .lineLimit(stuck == nil ? nil : 6)
+      if stuck == nil {
+        text
+      } else if promptExpanded {
+        ScrollView { text }.frame(maxHeight: lineHeight * 18)
+          .onTapGesture { promptExpanded = false }
+      } else {
+        text.frame(maxHeight: lineHeight * 6, alignment: .top).clipped()
+          .contentShape(Rectangle())
+          .onTapGesture { promptExpanded = true }
+      }
     }
     if message.deleted || message.edited {
       Label(

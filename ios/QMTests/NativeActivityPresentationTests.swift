@@ -105,7 +105,7 @@ final class NativeActivityPresentationTests: XCTestCase {
     let timeline = NativeChatTimeline(messages: chatMessages(items), items: items)
     let sections = NativeChatTranscriptSection.grouped(
       timeline.items, activeRunID: nil, status: nil)
-    let prompt = try XCTUnwrap(sections.lastIndex { $0.isLatestPrompt })
+    let prompt = try XCTUnwrap(sections.lastIndex { $0.isPrompt })
     guard case .message(let message) = sections[prompt].items.first?.content else {
       return XCTFail("The pinned section is not a message")
     }
