@@ -165,12 +165,23 @@ final class NativeWorkspaceSearchModel {
   }
 
   func ask() -> ChatModel {
-    let model = ChatModel(
-      conversation: .draft(user: user, scopeId: personalScope), client: client, user: user,
-      knownSession: false)
-    model.draft =
-      "Find the chat, skill, cron, app, or other resource matching this search query and give me a link: \(term)"
-    return model
+    .prefilled(
+      "Find the chat, skill, cron, app, or other resource matching this search query and give me a link: \(term)",
+      client: client, user: user, scopeId: personalScope)
+  }
+}
+
+extension ChatModel {
+  static func prefilled(
+    _ draft: String, client: APIClient, user: String, scopeId: String,
+    channelName: String? = nil
+  ) -> ChatModel {
+    let chat = ChatModel(
+      conversation: .draft(user: user, scopeId: scopeId, channelName: channelName),
+      client: client, user: user, knownSession: false)
+    chat.draft = draft
+    chat.saveDraft()
+    return chat
   }
 }
 

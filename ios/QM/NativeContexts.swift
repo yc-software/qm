@@ -22,12 +22,11 @@ struct WorkspaceContext: Decodable, Identifiable, Hashable {
     if scopeKind == .channel { return "number" }
     return "folder"
   }
-  var section: String {
+  var section: String { isPersonal ? "Personal" : "Shared" }
+  var title: String {
     if isPersonal { return "Personal" }
-    if scopeKind == .channel { return "Channels" }
-    return "Shared spaces"
+    return name ?? (scopeKind == .group ? "Group DM" : "Channel")
   }
-  var title: String { name ?? (isPersonal ? "Personal" : "Shared workspace") }
 }
 
 struct WorkspaceContexts: Decodable { let contexts: [WorkspaceContext] }
@@ -96,6 +95,7 @@ struct ContextsView: View {
   let identity: Identity
   @State private var model: ContextsModel
   @State private var query = ""
+  @State private var everything = false
 
   init(client: APIClient, identity: Identity) {
     self.identity = identity
@@ -104,7 +104,7 @@ struct ContextsView: View {
 
   private var visibleContexts: [WorkspaceContext] {
     model.contexts.filter {
-      ($0.isPersonal || $0.sessionCount > 0)
+      (everything || $0.isPersonal || $0.sessionCount > 0)
         && (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query))
     }
   }
@@ -118,10 +118,14 @@ struct ContextsView: View {
           Button("Try again") { Task { await model.load() } }
         }
       }
-      ForEach(["Personal", "Channels", "Shared spaces"], id: \.self) { section in
+      Picker("Show", selection: $everything) {
+        Text("Active only").tag(false)
+        Text("Everything").tag(true)
+      }.pickerStyle(.segmented)
+      ForEach(["Personal", "Shared"], id: \.self) { section in
         let contexts = visibleContexts.filter { $0.section == section }
         if !contexts.isEmpty {
-          Section(section) {
+          Section("\(section) · \(contexts.count)") {
             ForEach(contexts) { context in
               NavigationLink {
                 ContextDetailView(model: model, original: context, identity: identity)
@@ -174,7 +178,7 @@ struct ContextsView: View {
 
 struct ContextDetailView: View {
   enum Resource: String, Identifiable {
-    case files, apps, skills, model
+    case files, apps, skills, crons, webhooks, model
     var id: String { rawValue }
   }
   @State private var selectedResource: Resource?
@@ -273,6 +277,16 @@ struct ContextDetailView: View {
         resource("Skills", icon: "shippingbox")
       }
       Button {
+        selectedResource = .crons
+      } label: {
+        resource("Crons", icon: "clock")
+      }
+      Button {
+        selectedResource = .webhooks
+      } label: {
+        resource("Webhooks", icon: "bolt.horizontal")
+      }
+      Button {
         selectedResource = .model
       } label: {
         resource("Model", icon: "slider.horizontal.3")
@@ -332,6 +346,10 @@ struct ContextDetailView: View {
     case .skills:
       NativeSkillsView(
         client: model.client, personalScope: identity.personalScope, scope: context.scopeId)
+    case .crons:
+      NativeCronsView(client: model.client, user: identity.user, scope: context.scopeId)
+    case .webhooks:
+      NativeWebhooksView(client: model.client, user: identity.user, scope: context.scopeId)
     case .model: RuntimeControlsView(client: model.client, scopeID: context.scopeId)
     }
   }
@@ -360,42 +378,27 @@ enum NativeTriState: String, CaseIterable, Identifiable {
   var label: String { rawValue.capitalized }
 }
 
-struct AmbientBotPolicy: Decodable, Hashable {
-  let mode: String
-  let rollupHours: Double?
+struct AmbientBot: Identifiable, Hashable, Decodable {
+  let id: String
+  let name: String?
+  var on = false
+  var label: String { name ?? "Unnamed bot" }
 
-  var label: String {
-    switch mode {
-    case "ignore": "Ignore"
-    case "rollup": "Batch every \((rollupHours ?? 24).formatted())h"
-    case "action": "Act immediately"
-    case "user": "Treat like a person"
-    default: mode
-    }
-  }
-
-  var body: [String: Any] {
-    var out: [String: Any] = ["mode": mode]
-    if mode == "rollup", let rollupHours { out["rollupHours"] = rollupHours }
-    return out
-  }
-}
-
-struct AmbientBot: Identifiable, Hashable {
-  let name: String
-  let policy: AmbientBotPolicy
-  var id: String { name }
+  private enum CodingKeys: String, CodingKey { case id, name }
 }
 
 struct AmbientPolicy: Decodable {
+  struct TriggerBot: Decodable { let name: String? }
   let orders: String
-  let bots: [String: AmbientBotPolicy]
+  let bots: [String: TriggerBot]
+  let otherBots: [AmbientBot]?
   let ambientEnabled: Bool?
   let updatedAt: Double
 
   var ledger: [AmbientBot] {
-    bots.map { AmbientBot(name: $0.key, policy: $0.value) }
-      .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    bots.map { AmbientBot(id: $0.key, name: $0.value.name, on: true) }
+      .sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }
+      + (otherBots ?? [])
   }
 }
 
@@ -413,7 +416,8 @@ final class ChannelPolicyModel {
   let supportsHeaderPin: Bool
   var orders = "" { didSet { if orders != oldValue { justSaved = false } } }
   var ambient = NativeTriState.default { didSet { if ambient != oldValue { justSaved = false } } }
-  private(set) var bots: [AmbientBot] = []
+  var bots: [AmbientBot] = [] { didSet { if bots != oldValue { justSaved = false } } }
+  var newBotId = ""
   private(set) var saved: AmbientPolicy?
   private(set) var saving = false
   private(set) var error: String?
@@ -483,9 +487,15 @@ final class ChannelPolicyModel {
     saved = policy
   }
 
-  func removeBot(_ bot: AmbientBot) {
-    bots.removeAll { $0.id == bot.id }
-    justSaved = false
+  func addBot() {
+    let id = newBotId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !id.isEmpty else { return }
+    if let index = bots.firstIndex(where: { $0.id == id }) {
+      bots[index].on = true
+    } else {
+      bots.append(AmbientBot(id: id, name: nil, on: true))
+    }
+    newBotId = ""
   }
 
   func save() async {
@@ -497,7 +507,9 @@ final class ChannelPolicyModel {
     defer { saving = false }
     let body: [String: Any] = [
       "orders": orders,
-      "bots": Dictionary(uniqueKeysWithValues: bots.map { ($0.name, $0.policy.body) }),
+      "bots": Dictionary(
+        uniqueKeysWithValues: bots.filter(\.on).map { ($0.id, $0.name.map { ["name": $0] } ?? [:]) }
+      ),
       "ambientEnabled": ambient.body,
       "baseUpdatedAt": saved.updatedAt,
     ]
@@ -530,23 +542,51 @@ struct ChannelPolicySection: View {
   var body: some View {
     Section("Agent behavior") {
       Group {
-        Picker("Ambient behavior", selection: $model.ambient) {
-          ForEach(NativeTriState.allCases) { Text($0.label).tag($0) }
+        VStack(alignment: .leading, spacing: 6) {
+          Picker("Ambient behavior", selection: $model.ambient) {
+            ForEach(NativeTriState.allCases) { state in
+              Text(state == .default ? "Default (on when standing orders are set)" : state.label)
+                .tag(state)
+            }
+          }
+          Text(
+            "When off, the agent never acts on overheard messages here; it only responds to direct @mentions. Default: on only when standing orders (or a trigger bot) are set below, otherwise mention-only."
+          ).font(.caption).foregroundStyle(.secondary)
         }
         VStack(alignment: .leading, spacing: 6) {
           Text("Standing orders").font(.caption).foregroundStyle(.secondary)
-          TextField("None", text: $model.orders, axis: .vertical).lineLimit(3...10)
+          TextField(
+            "For example: Flag anything that could delay the launch.", text: $model.orders,
+            axis: .vertical
+          ).lineLimit(3...10)
+          Text(
+            "Plain-language guidance for proactive work. Leave empty to respond only when addressed."
+          )
+          .font(.caption).foregroundStyle(.secondary)
         }
-        ForEach(model.bots) { bot in
-          HStack {
-            VStack(alignment: .leading, spacing: 4) {
-              Text(bot.name)
-              Text(bot.policy.label).font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button("Remove", role: .destructive) { model.removeBot(bot) }
-              .font(.caption).buttonStyle(.borderless)
+        VStack(alignment: .leading, spacing: 6) {
+          Text("Automated posters").font(.caption).foregroundStyle(.secondary)
+          Text(
+            "Bot posts are context when a person speaks. Turn a bot on to let its posts wake the agent on their own."
+          ).font(.caption).foregroundStyle(.secondary)
+          if model.bots.isEmpty {
+            Text("No bots have posted here recently.").foregroundStyle(.secondary)
           }
+        }
+        ForEach($model.bots) { $bot in
+          Toggle(isOn: $bot.on) {
+            VStack(alignment: .leading, spacing: 4) {
+              Text(bot.label)
+              Text(bot.id).font(.caption.monospaced()).foregroundStyle(.secondary)
+            }
+          }.accessibilityLabel("Let \(bot.label)'s posts wake the agent")
+        }
+        HStack {
+          TextField("Slack bot ID, e.g. B0123456789", text: $model.newBotId)
+            .textInputAutocapitalization(.never).autocorrectionDisabled()
+            .onSubmit { model.addBot() }
+          Button("Add bot by ID") { model.addBot() }.buttonStyle(.borderless)
+            .disabled(model.newBotId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
       }.disabled(!model.loaded || model.saving)
       if model.loaded || model.error == nil {

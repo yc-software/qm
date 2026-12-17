@@ -126,7 +126,7 @@ final class NativeConversationDrawerTests: XCTestCase {
       user: "test", personalScope: "personal:test", companyName: nil, displayName: "Test",
       permissions: ["inbox", "loops"])
     XCTAssertEqual(
-      WorkspaceDestination.sections(for: identity).map(\.destinations.count), [5, 3, 5])
+      WorkspaceDestination.sections(for: identity).map(\.destinations.count), [4, 3, 5])
   }
 
   private func withWindow<Content: View>(

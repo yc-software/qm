@@ -114,6 +114,11 @@ struct NativeSettingsView: View {
       Section("Workspace") {
         LabeledContent("Signed in as", value: identity.displayName ?? identity.user)
         LabeledContent("Workspace", value: identity.companyName ?? client.baseURL.host ?? "QM")
+        NavigationLink {
+          NativeSpendView(client: client)
+        } label: {
+          Label("My spend", systemImage: "dollarsign.circle")
+        }
       }
       Section("Appearance") {
         Picker("Theme", selection: $appearance) {
