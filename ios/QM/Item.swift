@@ -74,7 +74,9 @@ struct Item: Decodable, Identifiable {
       return String(
         decoding: try JSONEncoder().encode(NativeActivityValue.object(values)), as: UTF8.self)
     } catch {
-      Log.decoding.error("Transcript item encode: \(String(describing: error), privacy: .public)")
+      Log.decoding.error(
+        "Transcript item \(String(describing: values["kind"]), privacy: .public) \(String(describing: values["seq"]), privacy: .public) encode: \(String(describing: error), privacy: .public)"
+      )
       return nil
     }
   }

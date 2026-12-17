@@ -8,7 +8,7 @@ import {
   type HistorySystemNote,
   type SubagentMailRef,
 } from "./core-bridge.ts";
-import { activityItems, isHidden, isNarration, retractedReason, type Item } from "./items.ts";
+import { activityItems, EMPTY_COLUMNS, isHidden, isNarration, retractedReason, type Item } from "./items.ts";
 import { replyVersions } from "./reply-versions.ts";
 import { collectReactions } from "./slack-view.ts";
 import { slackWireToMarkdown, slackWireToPlain, stripSlackDirectives } from "./slack-text.ts";
@@ -20,7 +20,7 @@ import { activityDescription, activityGroupSummary, sessionPresentation } from "
 import { rowArgs, rowTool, toolBody, toolCategory, toolRowKind, type ToolRowModel } from "./timeline.ts";
 import { TOOL_VERBS, toolRowText } from "./tool-row-text.ts";
 import { approvalRecordText } from "./approval-call.ts";
-import { systemNoteText } from "./system-note-text.ts";
+import { membersChangedText, systemNoteText } from "./system-note-text.ts";
 import { brandName } from "./brand-name.ts";
 
 interface UserRow {
@@ -100,31 +100,10 @@ function noteRow(note: HistorySystemNote): Row {
       return { kind: "revision", action: note.action, ts: note.ts, label, text: preview };
     return { kind: "status", text: [label, preview].filter(Boolean).join(" ") };
   }
-  const names = new Intl.ListFormat("en", { type: "conjunction" }).format(note.members.map((member) => member.name));
-  return { kind: "status", text: `${note.by.name} ${note.action} ${names}` };
+  return { kind: "status", text: membersChangedText(note, undefined) };
 }
 
-const COLUMNS = {
-  turnId: null,
-  author: null,
-  callId: null,
-  elicitId: null,
-  wakeCause: null,
-  errorCode: null,
-  text: null,
-  tool: null,
-  step: null,
-  variant: null,
-  isError: null,
-  hidden: null,
-  externalId: null,
-  throughSeq: null,
-  targetSeq: null,
-  approved: null,
-  blobSha: null,
-};
-
-const columns = (item: Partial<Item>): Item => ({ ...COLUMNS, ...item, body: item.body ?? {} }) as Item;
+const columns = (item: Partial<Item>): Item => ({ ...EMPTY_COLUMNS, ...item, body: item.body ?? {} }) as Item;
 
 type WireRow = { call: Partial<Item> | null; result: Partial<Item> | null; pending?: boolean };
 type Status = NonNullable<AssistantWork["work"]>["status"];

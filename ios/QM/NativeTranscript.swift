@@ -50,6 +50,7 @@ final class NativeTranscript: @unchecked Sendable {
   }
 
   static let shared = NativeTranscript()
+  private static let concurrentTranscripts = 8
   private static let log = Logger(subsystem: "org.qm", category: "transcript")
   private final class Memo: NSObject {
     let value: Any
@@ -61,27 +62,9 @@ final class NativeTranscript: @unchecked Sendable {
   private let labels = NSCache<NSString, Memo>()
 
   private init() {
-    rowsMemo.countLimit = 8
-    labels.countLimit = 4_096
-    let context = JSContext()!
-    context.exceptionHandler = { _, exception in
-      let stack = exception?.objectForKeyedSubscript("stack")?.toString() ?? ""
-      NativeTranscript.log.error(
-        "Transcript bridge: \(exception?.toString() ?? "unknown", privacy: .public) \(stack, privacy: .public)"
-      )
-    }
-    if let url = Bundle(for: NativeTranscript.self).url(
-      forResource: "transcript", withExtension: "js")
-    {
-      do {
-        context.evaluateScript(try String(contentsOf: url, encoding: .utf8), withSourceURL: url)
-      } catch {
-        Self.log.error("transcript.js: \(String(describing: error), privacy: .public)")
-      }
-    } else {
-      Self.log.error("transcript.js is missing from the app bundle")
-    }
-    transcript = context.objectForKeyedSubscript("transcript")
+    rowsMemo.countLimit = Self.concurrentTranscripts
+    transcript = JSContext.bundled("transcript", log: Self.log).objectForKeyedSubscript(
+      "transcript")
   }
 
   func rows(_ items: [Item], slack: Bool) -> [Row] {
@@ -155,5 +138,29 @@ final class NativeTranscript: @unchecked Sendable {
       return nil
     }
     return value.toString()
+  }
+}
+
+extension JSContext {
+  static func bundled(
+    _ name: String, log: Logger, prepare: (JSContext) -> Void = { _ in }
+  ) -> JSContext {
+    let context = JSContext()!
+    context.exceptionHandler = { _, exception in
+      let stack = exception?.objectForKeyedSubscript("stack")?.toString() ?? ""
+      log.error(
+        "\(name, privacy: .public).js: \(exception?.toString() ?? "unknown", privacy: .public) \(stack, privacy: .public)"
+      )
+    }
+    prepare(context)
+    do {
+      guard let url = Bundle(for: NativeTranscript.self).url(forResource: name, withExtension: "js")
+      else { throw QMError.message("\(name).js is missing from the app bundle") }
+      context.evaluateScript(try String(contentsOf: url, encoding: .utf8), withSourceURL: url)
+    } catch {
+      log.error(
+        "\(name, privacy: .public).js did not load: \(String(describing: error), privacy: .public)")
+    }
+    return context
   }
 }

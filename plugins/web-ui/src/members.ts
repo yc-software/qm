@@ -24,6 +24,7 @@ import { appState } from "./shell-state";
 import { samePrincipal } from "./speaker-layout";
 import { speakerAvatar } from "./speaker-avatars";
 import { tip } from "./tooltip";
+import { membersChangedText } from "./system-note-text";
 import { avatarTpl } from "./ui";
 
 export interface ChatMember {
@@ -127,13 +128,7 @@ export function membersChangedNoteTpl(
   note: Extract<HistorySystemNote, { note: "members_changed" }>,
   sessionId: string | null,
 ): TemplateResult {
-  const viewer = appState.me?.user;
-  const mine = (person: { id: string }) => samePrincipal(person.id, viewer);
   const left = note.action === "removed" && note.members.every((member) => samePrincipal(member.id, note.by.id));
-  const actor = mine(note.by) ? "You" : note.by.name;
-  const named = note.members
-    .toSorted((a, b) => Number(mine(b)) - Number(mine(a)))
-    .map((member) => ({ displayName: mine(member) ? "you" : member.name }));
   const people = left ? [note.by] : note.members;
   const roster = (sessionId && rosters.get(sessionId)?.members) || [];
   const drawn = new Set(facesShown(people));
@@ -148,9 +143,7 @@ export function membersChangedNoteTpl(
     avatarUrl: faceOf(person),
   }));
   return html`<div class="system-note members-note">
-    ${groupAvatarStackTpl(faces)}<span dir="auto"
-      >${left ? `${actor} left` : `${actor} ${note.action} ${peopleNames(named)}`}</span
-    >
+    ${groupAvatarStackTpl(faces)}<span dir="auto">${membersChangedText(note, appState.me?.user)}</span>
   </div>`;
 }
 
