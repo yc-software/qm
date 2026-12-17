@@ -34,7 +34,7 @@ for (const file of [
   ".zsh_history",
 ]) {
   mkdirSync(path.join(home, path.dirname(file)), { recursive: true });
-  writeFileSync(path.join(home, file), file === "code/.env" ? env : "x");
+  writeFileSync(path.join(home, file), file.endsWith(".env") ? env : "x");
 }
 chmodSync(path.join(home, "Documents/Locked"), 0);
 const locked = process.getuid?.() === 0 ? "" : "~/Documents/Locked: could not be read\n";
@@ -90,7 +90,9 @@ test("the upload list never carries a key file, an env file, a repo or anything 
   const names = detect(["envs", "code/.env", "cloudflare_worker.env", ...rows]);
   assert.deepEqual(
     names.lines,
-    ["API_URL", "PEM", "STRIPE_KEY", "last"].map((name) => `code/.env\t${name}`),
+    ["cloudflare_worker.env", "code/.env"].flatMap((file) =>
+      ["API_URL", "PEM", "STRIPE_KEY", "last"].map((name) => `${file}\t${name}`),
+    ),
   );
   for (const id of rows) assert.ok(names.stderr.includes(`${id}: not an env file`));
 });
