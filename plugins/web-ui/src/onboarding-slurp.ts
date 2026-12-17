@@ -122,8 +122,8 @@ export class OnboardingSlurpOffer extends LitElement {
           </li>
           <li>
             <span
-              ><b>It sets up.</b> Opens each app’s sign-in page and imports what stayed checked, minus passwords and
-              keys. Then it says how it can help.</span
+              ><b>It sets up.</b> Opens each app’s sign-in page and imports what stayed checked: memory and skills
+              without passwords or keys, files as they are. Then it says how it can help.</span
             >
           </li>
         </ol>
