@@ -634,7 +634,7 @@ for (const approved of [true, false]) {
 
 test("a tool that declares approval runs once for the exact approved arguments", async () => {
   const { app, sessions } = freshApp();
-  const call = '!declared {"to":"a@example.com","body":"hi"}';
+  const call = '!declared {"to":"a@example.com","body":"hi","token":"s3cret"}';
   const first = await app.turn(dm(call));
   assert.equal(first.status, "pending_approval");
   const pending = first.pendingApprovals![0]!;
@@ -647,7 +647,7 @@ test("a tool that declares approval runs once for the exact approved arguments",
 
   const approved = await app.turn(dm(call, { approval: { requestId: pending.requestId, approved: true } }));
   assert.equal(approved.status, "ok");
-  assert.equal(approved.reply, 'sent {"to":"a@example.com","body":"hi"}');
+  assert.equal(approved.reply, 'sent {"to":"a@example.com","body":"hi","token":"s3cret"}');
 
   const again = await app.turn(dm(call));
   assert.equal(again.status, "pending_approval", "the approval was consumed by the one call");
@@ -658,9 +658,13 @@ test("a tool that declares approval runs once for the exact approved arguments",
     dm(call, { approval: { requestId: again.pendingApprovals![0]!.requestId, approved: false } }),
   );
   assert.equal(denied.status, "refused");
-  const notes = (await sessions.getItems(denied.sessionId!)).filter(
-    (item) => item.kind === "UserMessage" && item.hidden,
-  );
+  const items = await sessions.getItems(denied.sessionId!);
+  const decline = items.find((item) => item.kind === "ElicitationResponse" && item.approved === false);
+  assert.deepEqual(decline?.body.call, {
+    tool: "example_send",
+    input: { to: "a@example.com", body: "hi", token: "[redacted]" },
+  });
+  const notes = items.filter((item) => item.kind === "UserMessage" && item.hidden);
   assert.ok(
     notes.some((item) => /declined this pending operation, so it did not run: example_send/.test(item.text ?? "")),
   );

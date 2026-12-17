@@ -33,7 +33,7 @@ import { isHostDenied } from "../../../resolution/egress-policy.ts";
 import { discoverScopes } from "./common.ts";
 import { actionApproved } from "../../action-approval.ts";
 import { scopeActivity } from "./scope-activity.ts";
-import { reportFailure } from "../../../util/errors.ts";
+import { reportFailure, swallowAs } from "../../../util/errors.ts";
 
 export async function putScopeConfig(ctx: ApiCtx): Promise<void> {
   const { res, deps, params, body } = ctx;
@@ -85,7 +85,10 @@ export async function putScopeConfig(ctx: ApiCtx): Promise<void> {
   if (!desc) return sendJson(res, 404, { error: "not_found", message: `unknown admin resource: ${resource}` });
   if (desc.authz === "org-admin" && actor.role !== "org_admin")
     return sendJson(res, 403, { error: "forbidden", message: "org admin access required" });
-  if (!(await actionApproved(ctx, { summary: `Change ${resource} for ${targetScope}` }))) return;
+  const said = ctx.capability
+    ? await desc.signOffSummary?.(ctx).catch(swallowAs(`admin: ${resource} sign-off summary`, undefined))
+    : undefined;
+  if (!(await actionApproved(ctx, { summary: said ?? `Change ${resource} for ${targetScope}` }))) return;
   if (desc.refreshesModels) await deps.refreshModels();
   const lockScope = resource === "teams" ? orgScope(deps) : targetScope;
   return deps.advisoryLock.withLock(`admin-governance:${lockScope}`, async () => {

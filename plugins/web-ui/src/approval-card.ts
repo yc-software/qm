@@ -5,6 +5,7 @@ import { animateDetailsToggle } from "./details-motion";
 import { icon } from "./icons";
 import type { ApprovalDecision, PendingApproval } from "./core-bridge";
 import {
+  approvalAsk,
   approvalBatch,
   approvalCall,
   approvalHeading,
@@ -192,7 +193,9 @@ function singleCard(a: PendingApproval, o: ApprovalCardOptions): TemplateResult 
 function previewOf(view: ArgView): string {
   const texts = view.fields.flatMap((f) => (f.node.kind === "text" ? [f.node.text] : []));
   const scalars = view.fields.flatMap((f) => (f.node.kind === "scalar" && !f.node.literal ? [f.node.text] : []));
-  return (texts.length ? texts : scalars).join(" · ");
+  const said = texts.length ? texts : scalars;
+  const literals = view.fields.flatMap((f) => (f.node.kind === "scalar" ? [`${f.label}: ${f.node.text}`] : []));
+  return (said.length ? said : literals).join(" · ");
 }
 
 interface Row {
@@ -233,7 +236,7 @@ function rowView(row: Row, i: number, o: ApprovalCardOptions, titled: boolean, a
                 >`
               : nothing
           }
-          <span class="ac-preview" dir="auto">${row.preview}</span>
+          ${row.preview ? html`<span class="ac-preview" dir="auto">${row.preview}</span>` : nothing}
         </span>
       </summary>
       <div class="ac-item-body">${approvalBody(row.approval)}</div>
@@ -257,17 +260,19 @@ function batchCard(approvals: PendingApproval[], o: ApprovalCardOptions): Templa
   const batch = approvalBatch(approvals);
   const rows = approvals.map((a, i): Row => {
     const call = approvalCall(a);
-    const own = batch ? previewOf(batch.differing[i]!) : "";
+    let preview = a.command;
+    if (batch) preview = previewOf(batch.differing[i]!);
+    else if (call) preview = previewOf(argView(call.args));
     return {
       approval: a,
       heading: approvalHeading(a, call),
-      preview: own || (call ? previewOf(argView(call.args)) : a.command),
+      preview,
       ...(batch || !call ? {} : { tool: call.tool }),
     };
   });
   const mixed = askers(approvals).size > 1;
-  const purpose = approvals[0]!.purpose?.trim();
-  const common = !mixed && purpose && rows.every((r) => r.heading === purpose) ? purpose : null;
+  const ask = approvalAsk(approvals[0]!);
+  const common = !mixed && ask && approvals.every((a) => approvalAsk(a) === ask) ? ask : null;
   return card(
     o,
     "ac-batch",
@@ -327,7 +332,7 @@ export function approvalRecord(d: ApprovalRecord): TemplateResult {
   const expired = d.declined === "expired";
   let verdict = expired ? "Expired" : "Declined";
   if (d.approved) verdict = APPROVED_LABEL[d.scope ?? "once"] ?? "Approved";
-  const what = call || a.purpose ? approvalHeading(a, call) : d.command;
+  const what = call || approvalAsk(a) ? approvalHeading(a, call) : d.command;
   let mark = X;
   if (d.approved) mark = Check;
   else if (expired) mark = Clock3;
@@ -340,7 +345,7 @@ export function approvalRecord(d: ApprovalRecord): TemplateResult {
       <span class="activity-chevron">${icon(ChevronRight, 14)}</span>
     </summary>
     <div class="tool-disclosure approval-record-detail">
-      ${approvalBody(a)}
+      ${call ? html`<div class="ac-note">${toolLine(call)}</div>` : nothing} ${approvalBody(a)}
       ${
         d.approved && d.grantCovers && d.scope !== "once"
           ? html`<div class="ac-note">

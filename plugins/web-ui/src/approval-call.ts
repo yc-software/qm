@@ -43,8 +43,39 @@ function unwrapCatalog(tool: string, input: Record<string, unknown>): ApprovalCa
   return { tool, via: null, args: input };
 }
 
+const API_REQUEST_TOOL = "api_request";
+
+const PATH_DELIMITERS = "/?#%";
+
+function plainPathChar(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return code > 0x20 && code < 0x7f && !PATH_DELIMITERS.includes(ch);
+}
+
+function readableSegment(segment: string): string {
+  try {
+    const decoded = decodeURIComponent(segment);
+    return Array.from(decoded).every(plainPathChar) ? decoded : segment;
+  } catch {
+    return segment;
+  }
+}
+
+function apiRequest(input: Record<string, unknown>): ApprovalCall | null {
+  const { method, path, body } = input;
+  if (typeof method !== "string" || typeof path !== "string") return null;
+  const [pathname = "", ...query] = path.split("?");
+  const shown = [pathname.split("/").map(readableSegment).join("/"), ...query].join("?");
+  let args: Record<string, unknown> = {};
+  if (isRecord(body)) args = body;
+  else if (body !== undefined) args = { body };
+  return { tool: `${method} ${shown}`, via: null, args };
+}
+
 export function approvalCall(a: Pick<PendingApproval, "call">): ApprovalCall | null {
-  return a.call && isRecord(a.call.input) ? unwrapCatalog(a.call.tool, a.call.input) : null;
+  if (!a.call || !isRecord(a.call.input)) return null;
+  const request = a.call.tool === API_REQUEST_TOOL ? apiRequest(a.call.input) : null;
+  return request ?? unwrapCatalog(a.call.tool, a.call.input);
 }
 
 function keyLabel(key: string): string {
@@ -125,12 +156,16 @@ function toolWords(call: ApprovalCall): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-export function approvalHeading(a: PendingApproval, call: ApprovalCall | null): string {
+export function approvalAsk(a: PendingApproval): string | null {
   const summary = a.summary?.trim();
-  if (a.purpose?.trim()) return a.purpose.trim();
-  if (summary && summary !== a.call?.tool) return summary;
+  return a.purpose?.trim() || (summary && summary !== a.call?.tool ? summary : null);
+}
+
+export function approvalHeading(a: PendingApproval, call: ApprovalCall | null): string {
+  const ask = approvalAsk(a);
+  if (ask) return ask;
   if (call) return toolWords(call);
-  return summary || "Run a command";
+  return a.summary?.trim() || "Run a command";
 }
 
 type Leaf = { path: string[]; value: unknown };

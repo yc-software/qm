@@ -1,7 +1,8 @@
 import { recordAuditInBinding, type AuditEvent } from "../audit/audit-log.ts";
 import { recordErrorInBinding, type ErrorEvent } from "../admin/error-log.ts";
 import { type Tenant, ambientTenant } from "../tenants/context.ts";
-import { declinedByReply, executesOnApprove, visibleCall } from "../core/orchestrator/approvals.ts";
+import { declinedByReply, executesOnApprove } from "../core/orchestrator/approvals.ts";
+import { visibleCall } from "../core/approval-requester.ts";
 import { replayableRequest } from "../core/orchestrator/turn-helpers.ts";
 import { isSubagentThreadRef } from "../sessions/session-syscalls.ts";
 import type {
