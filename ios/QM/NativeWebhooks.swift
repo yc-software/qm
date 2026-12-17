@@ -72,7 +72,7 @@ struct NativeWebhookScheme: Identifiable {
 
 @MainActor @Observable
 final class WebhooksModel {
-  static let verificationSchemes = [
+  nonisolated static let verificationSchemes = [
     NativeWebhookScheme(
       id: "hmac-sha256", label: "Generic HMAC-SHA256",
       guidance: "Send the digest in X-Signature as hex or sha256=<hex>."),
