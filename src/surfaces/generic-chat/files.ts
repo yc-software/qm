@@ -71,9 +71,11 @@ async function uploadFiles(
 ): Promise<string[]> {
   const send = deps.storageFetch ?? publicFetch;
   const fileIds: string[] = [];
+  const { upload: uploadTo } = deps.client;
+  if (!uploadTo) throw new Error(`${deps.client.surface} can't carry file attachments`);
   for (const { name, mimetype, file } of await readOutgoingFiles(attachments, deps.blobs)) {
     const { file_id, upload } = uploadSchema.parse(
-      await deps.client.upload!(where.account, {
+      await uploadTo(where.account, {
         chat_id: where.chat,
         name,
         content_type: mimetype,
