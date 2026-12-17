@@ -13,6 +13,7 @@ import {
   type PendingApproval,
   type ToolCallView,
   approvalButtons,
+  grantCoverageNote,
   replayableTurn,
   argText,
   toolCallView,
@@ -140,11 +141,13 @@ export function approvalMessage(approvals: readonly PendingApproval[]): SlackApp
       );
     else if (p.kind !== "input") lines.push(`*Command:* ${inlineCode(p.command)}`);
     lines.push(`*Flagged as:* ${clip(p.reason, 200)}`);
+    const coverage = grantCoverageNote(p, inlineCode);
     blocks.push({
       type: "section",
       text: { type: "mrkdwn", text: clip(lines.join("\n"), 2900) },
     });
     if (longCommand && shown) blocks.push(...sections);
+    if (coverage) blocks.push({ type: "section", text: { type: "mrkdwn", text: escapeSlackText(coverage) } });
     blocks.push({
       type: "actions",
       block_id: `${APPROVAL_BLOCK_PREFIX}${p.requestId || "unknown"}`.slice(0, 255),
@@ -210,6 +213,8 @@ export interface StoredApproval {
   summary?: string;
   kind?: "approval" | "input";
   grantModes?: { session: boolean; always: boolean };
+  grantCovers?: string;
+  grantCaution?: string;
   request?: Record<string, unknown>;
 }
 
@@ -225,11 +230,16 @@ export interface RecoveredApprovalContext {
   summary?: string;
   kind?: "approval" | "input";
   grantModes?: { session: boolean; always: boolean };
+  grantCovers?: string;
+  grantCaution?: string;
   turn: Record<string, unknown>;
 }
 
 export function recoveredApprovalContext(
-  stored: Pick<StoredApproval, "command" | "reason" | "purpose" | "summary" | "kind" | "grantModes" | "request">,
+  stored: Pick<
+    StoredApproval,
+    "command" | "reason" | "purpose" | "summary" | "kind" | "grantModes" | "grantCovers" | "grantCaution" | "request"
+  >,
   click: { channel: string; threadTs?: string },
 ): RecoveredApprovalContext | null {
   const req = stored.request as
@@ -260,6 +270,8 @@ export function recoveredApprovalContext(
     ...(stored.summary ? { summary: stored.summary } : {}),
     ...(stored.kind ? { kind: stored.kind } : {}),
     ...(stored.grantModes ? { grantModes: stored.grantModes } : {}),
+    ...(stored.grantCovers ? { grantCovers: stored.grantCovers } : {}),
+    ...(stored.grantCaution ? { grantCaution: stored.grantCaution } : {}),
     turn,
   };
 }

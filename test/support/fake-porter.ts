@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { NotFoundError } from "porter-sandbox";
 import type { PorterClientLike, PorterSandboxLike, PorterSandboxSpec } from "../../src/sandbox/porter-client.ts";
+import { escapeRegExp } from "./host-shell.ts";
 
 export interface FakePorterBody {
   name: string;
@@ -54,8 +55,7 @@ interface BodyRecord {
   memory?: string;
 }
 
-const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const pathRe = (guestPath: string): RegExp => new RegExp(`${escapeRe(guestPath)}(?![A-Za-z0-9._-])`, "g");
+const pathRe = (guestPath: string): RegExp => new RegExp(`${escapeRegExp(guestPath)}(?![A-Za-z0-9._-])`, "g");
 
 export function installFakePorter(opts: FakePorterOptions = {}): FakePorter {
   const root = mkdtempSync(join(tmpdir(), "fake-porter-"));
@@ -81,7 +81,7 @@ export function installFakePorter(opts: FakePorterOptions = {}): FakePorter {
   const bodyById = (id: string): [string, BodyRecord] | undefined => [...bodies.entries()].find(([, b]) => b.id === id);
 
   const remap = (b: BodyRecord, script: string): string => {
-    const remapTmp = new RegExp(`${escapeRe(GUEST_HOME)}/tmp/|/tmp/`, "g");
+    const remapTmp = new RegExp(`${escapeRegExp(GUEST_HOME)}/tmp/|/tmp/`, "g");
     let out = script
       .replace(/\btimeout (?:-k \d+ )?\d+ /g, "")
       .replace(remapTmp, `${b.tmp}/`)
@@ -176,10 +176,10 @@ export function installFakePorter(opts: FakePorterOptions = {}): FakePorter {
           tmp: join(root, `${spec.name}-tmp`),
           mounts,
           host,
-          ...(spec.egress ? { egress: spec.egress.allowed_destinations } : {}),
-          ...(spec.env ? { env: spec.env } : {}),
-          ...(spec.networking ? { networking: spec.networking } : {}),
-          ...(spec.resources?.memory ? { memory: spec.resources.memory } : {}),
+          egress: spec.egress?.allowed_destinations,
+          env: spec.env,
+          networking: spec.networking,
+          memory: spec.resources?.memory,
         });
         return sandboxOf(spec.name!, false);
       },
@@ -274,15 +274,15 @@ export function installFakePorter(opts: FakePorterOptions = {}): FakePorter {
   return {
     client,
     bodies: () =>
-      [...bodies.entries()].map(([name, b]) => ({
+      [...bodies.entries()].map(([name, { phase, tags, host, egress, env, networking, memory }]) => ({
         name,
-        phase: b.phase,
-        tags: b.tags,
-        host: b.host,
-        ...(b.egress ? { egress: b.egress } : {}),
-        ...(b.env ? { env: b.env } : {}),
-        ...(b.networking ? { networking: b.networking } : {}),
-        ...(b.memory ? { memory: b.memory } : {}),
+        phase,
+        tags,
+        host,
+        egress,
+        env,
+        networking,
+        memory,
       })),
     hostOf: (name) => bodies.get(name)?.host ?? "",
     statusReads: () => statusReads,

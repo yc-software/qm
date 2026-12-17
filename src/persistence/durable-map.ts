@@ -1,13 +1,21 @@
 import { randomUUID } from "node:crypto";
 import { perTenant } from "../tenants/cache.ts";
 import { createPgPool, withPgTransaction, type PgPool, type PoolClient } from "./pg-pool.ts";
+import type { Tenant } from "../tenants/context.ts";
 import { jsonbStringify } from "../util/text.ts";
 import { claimRows, type ClaimedRow } from "../tenants/claim.ts";
+
+interface FoldMatch<T> {
+  field: Extract<keyof T, string>;
+  anyOfFold: readonly string[];
+  orAbsent?: boolean;
+  and?: FoldMatch<T>;
+}
 
 export interface DurableMapSelect<T, K extends Extract<keyof T, string>> {
   omit?: readonly K[];
   pickNested?: Partial<Record<Extract<keyof T, string>, readonly string[]>>;
-  where?: { field: Extract<keyof T, string>; anyOfFold: readonly string[] };
+  where?: FoldMatch<T>;
   limit?: number;
   afterId?: string;
 }
@@ -27,7 +35,7 @@ export interface DurableMap<T> {
   merge(id: string, patch: Partial<T>): Promise<T | null>;
   update(id: string, fn: (value: T) => T): Promise<T | null>;
   mutateMany(updates: readonly { id: string; apply: (value: T | null) => T | null }[]): Promise<T[]>;
-  deleteIf(id: string, predicate: (value: T) => boolean): Promise<boolean>;
+  deleteIf(id: string, predicate: (value: T) => boolean, client?: PoolClient): Promise<boolean>;
   delete(id: string): Promise<void>;
   deleteMany(ids: readonly string[]): Promise<void>;
   take(id: string): Promise<T | null>;
@@ -36,6 +44,7 @@ export interface DurableMap<T> {
   deleteBefore(field: Extract<keyof T, string>, cutoff: number): Promise<void>;
   claimTenantsWhere(field: Extract<keyof T, string>, value: string): Promise<ClaimedRow[]>;
   version(): Promise<string>;
+  transaction<R>(tenant: Tenant, fn: (client: PoolClient) => Promise<R>): Promise<R>;
 }
 
 const VERSIONS_TABLE = "durable_map_versions";
@@ -52,18 +61,28 @@ export function createPostgresMap<T>(
   pg: PgPool,
   table: string,
   indexedFields: readonly Extract<keyof T, string>[] = [],
-  { tenanted = true, versioned = true }: { tenanted?: boolean; versioned?: boolean } = {},
+  {
+    tenanted = true,
+    versioned = true,
+    foldColumns = {},
+  }: {
+    tenanted?: boolean;
+    versioned?: boolean;
+    foldColumns?: Partial<Record<Extract<keyof T, string>, string>>;
+  } = {},
 ): DurableMap<T> {
   assertTableName(table);
+  Object.values<string | undefined>(foldColumns).forEach((column) => assertTableName(column ?? ""));
   const key = tenanted ? "tenant_id, id" : "id";
   const trackVersion = tenanted && versioned;
   const bumpSql = `INSERT INTO ${VERSIONS_TABLE} (tbl, v) VALUES ('${table}', 1)
      ON CONFLICT (tenant_id, tbl) DO UPDATE SET v = ${VERSIONS_TABLE}.v + 1`;
-  async function withBump<R>(fn: (client: PoolClient) => Promise<R>): Promise<R> {
-    return withPgTransaction(await pg.pool(), async (client) => {
+  async function withBump<R>(fn: (client: PoolClient) => Promise<R>, joined?: PoolClient): Promise<R> {
+    const bumped = async (client: PoolClient) => {
       if (trackVersion) await client.query(bumpSql);
       return fn(client);
-    });
+    };
+    return joined ? bumped(joined) : withPgTransaction(await pg.pool(), bumped);
   }
   const CACHE_MAX_AGE_MS = 15_000;
   const caches = perTenant<{ last?: { v: string; fetchedAt: number; entries: Array<[string, T]> } }>(() => ({}));
@@ -101,19 +120,27 @@ export function createPostgresMap<T>(
           jsonb_build_object(${fieldParam}::text, ${nested}) ELSE '{}'::jsonb END)`;
     }
     let sql = `SELECT id, ${projection} - $1::text[] AS json FROM ${table}`;
-    if (query.where) {
-      const field = query.where.field;
+    const conditions: string[] = [];
+    for (let match = query.where; match; match = match.and) {
+      const { field, anyOfFold, orAbsent } = match;
       if (!/^[a-z_][a-z0-9_]*$/i.test(field)) throw new Error(`invalid select field: ${field}`);
-      params.push(query.where.anyOfFold.map((v) => v.toLowerCase()));
-      sql += ` WHERE id IN (
+      const foldColumn = foldColumns[field];
+      params.push(anyOfFold.map((v) => v.toLowerCase()));
+      const absent = orAbsent ? ` UNION SELECT id FROM ${table} WHERE NOT json ? '${field}'` : "";
+      conditions.push(
+        foldColumn
+          ? `(${foldColumn} = ANY($${params.length}::text[]) OR ${foldColumn} IS NULL)`
+          : `id IN (
           SELECT id FROM ${table} WHERE lower(json->>'${field}') = ANY($${params.length}::text[])
           UNION
-          SELECT id FROM ${table} WHERE json->>'${field}' ~ '[^\\x01-\\x7f]')`;
+          SELECT id FROM ${table} WHERE json->>'${field}' ~ '[^\\x01-\\x7f]'${absent})`,
+      );
     }
     if (query.afterId !== undefined) {
       params.push(query.afterId);
-      sql += `${query.where ? " AND" : " WHERE"} id > $${params.length}`;
+      conditions.push(`id > $${params.length}`);
     }
+    if (conditions.length) sql += ` WHERE ${conditions.join(" AND ")}`;
     sql += " ORDER BY id";
     if (query.limit !== undefined) {
       params.push(query.limit);
@@ -241,13 +268,13 @@ export function createPostgresMap<T>(
         return results;
       });
     },
-    async deleteIf(id, predicate) {
-      return withBump(async (client) => {
-        const current = await client.query(`SELECT json FROM ${table} WHERE id = $1 FOR UPDATE`, [id]);
+    async deleteIf(id, predicate, client) {
+      return withBump(async (tx) => {
+        const current = await tx.query(`SELECT json FROM ${table} WHERE id = $1 FOR UPDATE`, [id]);
         if (!current.rows[0] || !predicate(current.rows[0].json as T)) return false;
-        await client.query(`DELETE FROM ${table} WHERE id = $1`, [id]);
+        await tx.query(`DELETE FROM ${table} WHERE id = $1`, [id]);
         return true;
-      });
+      }, client);
     },
     async delete(id) {
       await deleteMany([id]);
@@ -257,6 +284,7 @@ export function createPostgresMap<T>(
       const res = await withBump((client) => client.query(`DELETE FROM ${table} WHERE id = $1 RETURNING json`, [id]));
       return res.rows.length ? (res.rows[0]!.json as T) : null;
     },
+    transaction: (tenant, fn) => pg.forTenant(tenant).transaction(fn),
   };
 }
 

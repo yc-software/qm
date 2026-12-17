@@ -241,7 +241,7 @@ test("embedding models register through the model registry without a chat lookup
     "/api/model-registry/text-embedding-3-small",
     { kind: "embedding", name: "Small", provider: "openai", verify: true },
   ]);
-  assert.match($("st-model-registry").textContent!, /Recall runtime/);
+  assert.match($("st-model-registry").textContent!, /Models → Recall\./);
   await controller.loadRegistry();
   assert.match($("model-registry-rows").textContent!, /Small \(text-embedding-3-small\)[\s\S]*Embedding/);
   dom.window.close();

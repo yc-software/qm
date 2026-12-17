@@ -143,7 +143,7 @@ test("a catalog tool asks per call and forwards the approval only on the approve
   const ref: ToolContextRef = {
     current: {
       ...fakeToolContext(),
-      mcpToolNeedsApproval: async (_name, args) => args.operation === "invoke" && args.tool === "send-message",
+      mcpToolNeedsApproval: async (_name, args) => args.operation === "invoke" && args.tool !== "find",
       callMcpTool: async (_name, args, approval) => {
         calls.push([args, approval]);
         return "ok";
@@ -169,6 +169,20 @@ test("a catalog tool asks per call and forwards the approval only on the approve
   await call(catalog, send);
   assert.equal(calls.length, 2, "the next identical call needs its own approval");
   assert.equal(ref.pendingApprovals!.length, 2);
+  assert.deepEqual(
+    [card.grant, card.grantModes],
+    [
+      { key: "tool-grant:mcp:records/send-message", covers: "Records / send-message" },
+      { session: true, always: true },
+    ],
+    "a standing grant names the invoked tool, not the whole catalog",
+  );
+  ref.toolApprovalGate = (_tool, _callKey, grant) => grant?.key === card.grant!.key;
+  const other = { ...send, arguments: { to: "y" } };
+  await call(catalog, other);
+  assert.deepEqual(calls.at(-1)?.[0], other, "the grant covers new arguments to that tool");
+  await call(catalog, { ...send, tool: "delete-message" });
+  assert.equal(calls.length, 3, "but not another tool in the catalog");
 });
 
 test("a failing approval check returns its error to the model and offers no card", async () => {

@@ -2,9 +2,10 @@ import { createHash } from "node:crypto";
 import type { MessageSource } from "../../plugins/chassis/src/client-surface.ts";
 import type { TenantLookup } from "../tenants/lookup.ts";
 import type { Tenant } from "../tenants/context.ts";
+import type { PoolClient } from "../persistence/pg-pool.ts";
 import type { ScopeId, Session, SessionType, SpawnMeta } from "../types.ts";
 import type { GoalRecord } from "../agent/goal.ts";
-import type { Meeting, NewMeeting } from "./session-meetings.ts";
+import type { FoundMeeting, Meeting, MeetingSearch, NewMeeting } from "./session-meetings.ts";
 import { isUserItem, placedSeq, ROOM_SOURCES_FIELD, type Item, type NewItem } from "./items.ts";
 import { plainMentions } from "./mention-text.ts";
 
@@ -68,7 +69,8 @@ export const isWebThread = (threadRef: string): boolean => threadRef.startsWith(
 export interface GetItemsOptions {
   seqs?: readonly number[];
   targetSeqs?: readonly number[];
-  messagesOnly?: boolean;
+  messagesOnly?: boolean | "user" | "chat";
+  resultsFor?: readonly string[];
   transcript?: boolean;
   turnId?: string;
   sinceSeq?: number;
@@ -226,6 +228,7 @@ export interface SessionDescendant {
   id: string;
   rootId: string;
   threadRef: string;
+  parentId: string;
 }
 
 export interface ParticipantScope {
@@ -464,6 +467,7 @@ export interface SessionStore {
   claimCheckIn(tenant: Tenant, id: string, slot: number): Promise<boolean>;
   endMeeting(tenant: Tenant, id: string, endedAt: number): Promise<number>;
   saveMeetingNotes(tenant: Tenant, id: string, person: string, notes: string): Promise<void>;
+  searchMeetings(tenant: Tenant, person: string, search: MeetingSearch): Promise<FoundMeeting[]>;
   getOrCreateByThread(
     threadRef: string,
     type: SessionType,
@@ -502,7 +506,7 @@ export interface SessionStore {
     },
   ): Promise<void>;
 
-  append(writer: SessionWriter, item: NewItem): Promise<Item>;
+  append(writer: SessionWriter, item: NewItem, client?: PoolClient): Promise<Item>;
   appendMany(writer: SessionWriter, items: readonly NewItem[]): Promise<Item[]>;
   appendEdit(writer: SessionWriter, edit: NewItem<"Retraction">, replaces: number): Promise<Item | null>;
   appendCopies(writer: SessionWriter, items: readonly Item[]): Promise<Item[]>;
@@ -536,7 +540,7 @@ export interface SessionStore {
   listParticipantPage(principalId: string, query: ParticipantPageQuery): Promise<ParticipantPage>;
   descendantsOf(rootIds: readonly string[]): Promise<SessionDescendant[]>;
   inheritedOrigin(session: Pick<Session, "id" | "parentSessionId">): Promise<SessionOrigin>;
-  listDescendantsForParticipant(rootId: string, principalId: string, limit: number): Promise<Session[]>;
+  listDescendantsForParticipant(principalId: string, ids: readonly string[]): Promise<Session[]>;
   getForParticipant(sessionId: string, principalId: string, opts?: { shared?: boolean }): Promise<Session | null>;
   getForParticipants(pairs: readonly { principalId: string; sessionId: string }[]): Promise<Array<Session | null>>;
   sameScopeAncestors(threadRefs: readonly string[]): Promise<Session[]>;

@@ -5,7 +5,7 @@ import { AWAITING_APPROVAL } from "./approval-cards.ts";
 import { unreadFilesNotice, type SurfaceFile } from "./attachments.ts";
 import type { ReplyReaction } from "./reactions.ts";
 import { postThenAckRunDelivery, refusalDelivery, refusalNote } from "./refusals.ts";
-import { turnFailureText, type CoreTurnBody, type TurnFlow } from "./turn-flow.ts";
+import { turnFailureText, typedOffDesktop, type CoreTurnBody, type TurnFlow } from "./turn-flow.ts";
 import {
   createAckPresenter,
   createGoalNoticePresenter,
@@ -132,8 +132,14 @@ export async function runSurfaceTurn(
 
   let result: TurnResult;
   try {
+    const origin = turnOrigin(turn);
     result = await callCore(
-      { ...body, origin: turnOrigin(turn), ...(turn.synthetic ? { midTurn: "queue" as const } : {}) },
+      {
+        ...body,
+        origin,
+        ...(turn.fromBot ? {} : typedOffDesktop(origin)),
+        ...(turn.synthetic ? { midTurn: "queue" as const } : {}),
+      },
       {
         deferDeliveryAck: true,
         ...(turn.synthetic

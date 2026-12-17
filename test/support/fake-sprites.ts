@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   cpSync,
@@ -12,6 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { hostScript, runOnHost } from "./host-shell.ts";
 import { SCRIPT_RUNNER } from "../../src/sandbox/sprites-sandbox.ts";
 
 export interface NetworkRule {
@@ -88,9 +88,8 @@ class FakeWebSocket extends EventTarget {
 
   private readonly exec: FakeExec;
 
-  constructor(url: string, exec: FakeExec) {
+  constructor(exec: FakeExec) {
     super();
-    void url;
     this.exec = exec;
     setImmediate(() => {
       if (this.closed) return;
@@ -155,7 +154,7 @@ function installRouter(): void {
     const parsed = new URL(String(url));
     const origin = parsed.origin.replace(/^ws/, "http");
     const exec = engines.get(origin)?.exec(parsed);
-    if (exec) return new FakeWebSocket(parsed.href, exec);
+    if (exec) return new FakeWebSocket(exec);
     return new RealWebSocket(url, options as never);
   } as unknown as typeof WebSocket;
   Object.assign(Patched, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
@@ -174,7 +173,6 @@ export function installFakeSprites(origin = `https://fake-sprites-${++nextOrigin
   const gateway502 = new Set<string>();
   const stallAfterRun = new Set<string>();
   const refusedRestart = new Set<string>();
-  const unhealthy = new Map<string, string>();
   const checkpointFailure = new Map<string, string>();
   const health = new Map<string, { status: string; reason: string }>();
   const brokenReadback = new Set<string>();
@@ -205,17 +203,10 @@ export function installFakeSprites(origin = `https://fake-sprites-${++nextOrigin
 
   const remap = (name: string, script: string): string => {
     const home = ensureDir(name);
-    const homeRe = home.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const remapPath = new RegExp(`${homeRe}/tmp/|${homeRe}(?![A-Za-z0-9._-])|/tmp/`, "g");
-    return (
-      `export HOME=${JSON.stringify(home)}; ` +
-      script
-        .replace(/\btimeout \d+ /g, "")
-        .replace(/\bsha256sum -c --status\b/g, "shasum -a 256 -c --status")
-        .replace(/\/usr\/local/g, `${home}/.usr-local`)
-        .replace(/\/home\/sprite/g, home)
-        .replace(remapPath, (m) => (m.startsWith(home) ? m : `${home}/tmp/`))
-    );
+    const local = script
+      .replace(/\bsha256sum -c --status\b/g, "shasum -a 256 -c --status")
+      .replace(/\/usr\/local/g, `${home}/.usr-local`);
+    return hostScript(local, home, /\/home\/sprite/g);
   };
 
   const toBuf = (body: unknown): Buffer => {
@@ -226,30 +217,14 @@ export function installFakeSprites(origin = `https://fake-sprites-${++nextOrigin
   };
 
   const runExec = (name: string, argv: string[], stdin: Buffer): Buffer[] => {
-    mkdirSync(join(ensureDir(name), "tmp"), { recursive: true });
     const viaBody = argv[argv.length - 1] === SCRIPT_RUNNER;
     const script = viaBody ? stdin.toString("utf8") : (argv[argv.length - 1] ?? "");
     execScripts.push(script);
-    const r = viaBody
-      ? spawnSync("sh", ["-c", SCRIPT_RUNNER], {
-          encoding: "buffer",
-          maxBuffer: 128 * 1024 * 1024,
-          env: { ...process.env, COPYFILE_DISABLE: "1" },
-          input: Buffer.from(remap(name, script), "utf8"),
-        })
-      : spawnSync("sh", ["-c", remap(name, script)], {
-          encoding: "buffer",
-          maxBuffer: 128 * 1024 * 1024,
-          env: { ...process.env, COPYFILE_DISABLE: "1" },
-          input: stdin,
-        });
-    const code = r.status ?? (r.signal ? 137 : -1);
+    const remapped = remap(name, script);
+    const [run, input] = viaBody ? [SCRIPT_RUNNER, Buffer.from(remapped, "utf8")] : [remapped, stdin];
+    const r = runOnHost(ensureDir(name), run, { input });
     const frame = (id: number, payload: Buffer): Buffer => Buffer.concat([Buffer.from([id]), payload]);
-    return [
-      frame(1, r.stdout ?? Buffer.alloc(0)),
-      frame(2, r.stderr ?? Buffer.alloc(0)),
-      Buffer.from([3, code & 0xff]),
-    ];
+    return [frame(1, r.stdout), frame(2, r.stderr), Buffer.from([3, r.exitCode & 0xff])];
   };
 
   const deleteSprite = (name: string): void => {
@@ -327,12 +302,11 @@ export function installFakeSprites(origin = `https://fake-sprites-${++nextOrigin
     }
     if (!sprites.has(name)) return notFound("sprite");
     if (sub === "check") {
-      const reason = unhealthy.get(name);
       return Response.json({
         sprite_name: name,
         sprite_id: `id-${name}`,
-        status: health.get(name)?.status ?? (reason ? "unhealthy" : "healthy"),
-        reason: health.get(name)?.reason ?? reason ?? null,
+        status: health.get(name)?.status ?? "healthy",
+        reason: health.get(name)?.reason ?? null,
         checked_at: new Date().toISOString(),
         elapsed: 0.01,
       });
@@ -365,14 +339,12 @@ export function installFakeSprites(origin = `https://fake-sprites-${++nextOrigin
     if (sub === "checkpoint" && method === "POST") {
       const failure = checkpointFailure.get(name);
       if (failure) return ndjson([{ type: "error", error: failure }]);
-      const body = JSON.parse(toBuf(init?.body).toString() || "{}") as { comment?: string };
       const id = `v${++checkpointSeq}`;
       const dir = join(root, ".checkpoints", name, id);
       cpSync(ensureDir(name), dir, { recursive: true });
       const list = checkpoints.get(name) ?? [];
       list.push({ id, createTime: new Date(Date.now() + list.length).toISOString(), dir });
       checkpoints.set(name, list);
-      void body;
       return ndjson([
         { type: "info", data: `checkpoint ${id}` },
         { type: "complete", data: id },
@@ -468,7 +440,7 @@ export function installFakeSprites(origin = `https://fake-sprites-${++nextOrigin
       health.set(name, { status, reason });
     },
     unhealthy: (name, reason) => {
-      unhealthy.set(name, reason);
+      health.set(name, { status: "unhealthy", reason });
     },
     failCheckpoints: (name, reason) => {
       if (reason) checkpointFailure.set(name, reason);
@@ -491,7 +463,6 @@ export function installFakeSprites(origin = `https://fake-sprites-${++nextOrigin
       stallAfterRun.clear();
       gateway502.clear();
       refusedRestart.clear();
-      unhealthy.clear();
       health.clear();
       brokenReadback.clear();
       restarts.length = 0;

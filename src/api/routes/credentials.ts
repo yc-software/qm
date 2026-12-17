@@ -3,7 +3,6 @@ import {
   realBrokerFetch,
   type BrokerAudit,
   type BrokerRequest,
-  type BrokerResult,
   upstreamStatus,
 } from "../credential-broker.ts";
 import { personalScope, scopeId as makeScopeId } from "../../types.ts";
@@ -14,7 +13,7 @@ import { orgId as configOrgId } from "../../config.ts";
 import { appCredentialGrants } from "../../deploy/app-credentials.ts";
 import type { BaseCtx } from "./route.ts";
 import { brokerCredentialReader, personalCredentialId } from "../../credentials/personal-git.ts";
-import { chatMergeConsent } from "../../auto-pilot/merge-consent.ts";
+import { chatMergeConsent, type ConsentCheck } from "../../auto-pilot/merge-consent.ts";
 
 export function appBorrows(ctx: BaseCtx): (deployment: string, slug: string) => Promise<boolean> {
   return async (deployment, slug) => {
@@ -49,7 +48,7 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
   const slug = (body as { credential?: unknown }).credential;
   const reader = brokerCredentialReader(typeof slug === "string" ? slug : "", deps, capability!.actorId, "api");
   if (!reader) return sendJson(res, 404, { error: "not_found" });
-  const call = (approvedMerge?: true) =>
+  const call = (approvedMerge?: ConsentCheck) =>
     brokerCredentialCall({
       tenant: tenantOf(ctx),
       claims: capability!,
@@ -64,7 +63,7 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       ...(approvedMerge ? { approvedMerge } : {}),
     });
   const result = await call();
-  const target = result.mergeConsent;
+  const target = result.mergeQuestion ?? result.mergeConsent;
   if (!target || !deps.mergeQuestions || typeof slug !== "string" || !personalCredentialId(slug) || !capability)
     return sendJson(res, result.status, result.json);
   const decision = await chatMergeConsent(
@@ -73,12 +72,16 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       runs: deps.runs,
       sessions: deps.sessions,
       questions: deps.mergeQuestions,
+      signals: deps.signals,
+      changesAt: result.changesAt,
+      questionOnly: !!result.mergeQuestion,
       ...(deps.autoPilotAsk ? { ask: deps.autoPilotAsk } : {}),
     },
     capability,
     target,
   );
   if ("refusal" in decision) return sendJson(res, 403, decision.refusal);
+  if (!result.mergeConsent) return sendJson(res, result.status, result.json);
   const personal = personalScope(capability.actorId);
   if (
     capability.scopeId !== personal &&
@@ -88,18 +91,7 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       error: "private_connections",
       message: "Use your GitHub connection in your own conversation, or open sharing to this conversation.",
     });
-  let merged: BrokerResult | undefined;
-  await deps.idempotency.once(
-    `chat-merge:${capability.chatReplyRunId}:${target.owner}/${target.repo}#${target.number}`,
-    async () => {
-      merged = await call(true);
-    },
-  );
-  if (!merged)
-    return sendJson(res, 409, {
-      error: "consent_used",
-      message: "This reply already approved a merge. Ask again for another one.",
-    });
+  const merged = await call(decision.consent);
   const upstream = upstreamStatus(merged);
   if (merged.status === 200 && (upstream < 200 || upstream >= 300))
     return sendJson(res, upstream >= 400 ? upstream : 502, merged.json);

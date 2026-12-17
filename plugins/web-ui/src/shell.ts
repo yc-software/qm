@@ -3,6 +3,7 @@ import { initializeBrowserErrors, reportHandledError, stopBrowserErrors } from "
 import { showAppShare } from "./embedder";
 import { initializeAnalytics, capturePageview, stopAnalytics } from "./product-analytics";
 import { captureSlackReturn } from "./slack-account";
+import { captureHostReturn } from "./host-return";
 import { clearTranscriptCache } from "./transcript-cache";
 import { captureConnectionReturn } from "./connection-return";
 import "./model-connect";
@@ -1236,6 +1237,7 @@ document.addEventListener("click", (e) => {
 
 export async function boot(): Promise<void> {
   if (new URLSearchParams(location.search).get("themeOnly") === "1") return;
+  captureHostReturn(location.href);
   captureConnectionReturn(location.href);
   captureSlackReturn(location.href);
   const params = new URLSearchParams(location.search);
@@ -1258,7 +1260,11 @@ export async function boot(): Promise<void> {
   document.body.classList.toggle("app-edit-embed", appEditEmbed);
   markDesktopEmbed(appEditEmbed);
   let wantedSession = sessionFromUrl;
-  const linkedThread = wanted === "chats" && !wantedSession ? params.get("threadRef") : null;
+  const surfaceMessageId = params.get("surfaceMessageId") ?? undefined;
+  const linkedThread =
+    wanted === "chats" && !wantedSession
+      ? params.get(surfaceMessageId === undefined ? "threadRef" : "surfaceThreadRef")
+      : null;
   const prefillRoute = wanted === null || wanted === "new";
   const prefill = prefillRoute && !wantedSession ? params.get("q") : null;
   const onboard = wanted === "onboard" && !wantedSession;
@@ -1321,8 +1327,11 @@ export async function boot(): Promise<void> {
   const sessions = refreshSessions({ showLoading: true });
   const fallbackThread = params.get("fallbackThreadRef");
   const linkedSession = linkedThread
-    ? fetchSessionRow({ threadRef: linkedThread })
-        .then((session) => session ?? (fallbackThread ? fetchSessionRow({ threadRef: fallbackThread }) : null))
+    ? fetchSessionRow({ threadRef: linkedThread, surfaceMessageId })
+        .then(
+          (session) =>
+            session ?? (fallbackThread ? fetchSessionRow({ threadRef: fallbackThread, surfaceMessageId }) : null),
+        )
         .catch((error: unknown) => reportHandledError("web-ui: resolve linked thread", error))
     : null;
   const personalScope = appState.me.personalScope;

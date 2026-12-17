@@ -81,6 +81,7 @@ export interface Surface<Native = unknown> {
   readonly kind: string;
   readonly label: string;
   readonly mark?: string;
+  readonly url?: string;
   readonly capabilities: SurfaceCapabilities;
   readonly promptHints: SurfacePromptHints;
   post(ref: SurfaceRef, message: OutboundMessage, idempotencyKey: string): Promise<void>;

@@ -1,7 +1,6 @@
 import type { ProcessSandbox, ProcessState, SandboxHandle } from "../sandbox/sandbox.ts";
 import type { JobStarter, ProcessRecord, ProcessRegistry, ProcessStatus } from "../processes/process-registry.ts";
 import type { ProcessCredentialFiles } from "../credentials/execute-files.ts";
-import { awaitProcessExit } from "../sandbox/await-process-exit.ts";
 import { pollProcess } from "../sandbox/process-poll.ts";
 import { ProcessSessionGoneError, redactCommand } from "../sandbox/exec-process-session.ts";
 import { CONFIG_DEFAULTS } from "../config.ts";
@@ -273,10 +272,10 @@ export function createBackgroundBroker(deps: BackgroundExecBrokerDeps): Backgrou
         handle = await deps.provisionSandbox(rec.sandboxId);
       }
       await deps.sandbox.signalProcess(handle, processId, signal);
-      let status = await awaitProcessExit(deps.sandbox, handle, processId, termGraceMs);
+      let { status } = await pollProcess(deps.sandbox, handle, processId, { deadlineMs: termGraceMs, collect: false });
       if (status.state !== "exited" && signal !== "KILL") {
         await deps.sandbox.signalProcess(handle, processId, "KILL");
-        status = await awaitProcessExit(deps.sandbox, handle, processId, killGraceMs);
+        ({ status } = await pollProcess(deps.sandbox, handle, processId, { deadlineMs: killGraceMs, collect: false }));
       }
       if (status.state === "exited") await exited(handle, processId);
       return { processId, status, stopped: status.state === "exited" };

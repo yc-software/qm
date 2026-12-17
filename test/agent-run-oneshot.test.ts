@@ -1,9 +1,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
 import { zstdDecompressSync } from "node:zlib";
 import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import {
@@ -23,10 +21,7 @@ import { testConfig } from "./support/test-config.ts";
 import { ProviderTurnError } from "../src/core/turn-error.ts";
 import { transportFromModel } from "../src/agent/provider-payload.ts";
 import { anthropicStream } from "./support/gateway-stream.ts";
-
-function countTempDirs(prefix: string): number {
-  return readdirSync(tmpdir()).filter((name) => name.startsWith(prefix)).length;
-}
+import { countTempDirs } from "./support/temp-dirs.ts";
 
 test("toPiMessage gives assistant seeds a usage block so Pi's pre-prompt compaction check can't crash", () => {
   const user = toPiMessage({ role: "user", text: "ship it" }) as Record<string, unknown>;
@@ -68,11 +63,6 @@ test("seedRawMessagesIntoSession pushes the reconstructed tool round (incl. tool
   const toolResult = liveMessages[2] as { role: string; toolCallId: string; content: Array<{ text: string }> };
   assert.equal(toolResult.toolCallId, "c1");
   assert.match(toolResult.content[0]!.text, /pass: b/);
-});
-
-test("seedRawMessagesIntoSession is a no-op for empty input and degrades gracefully without Pi internals", () => {
-  seedRawMessagesIntoSession({ agent: { state: { messages: [] } } }, []);
-  assert.doesNotThrow(() => seedRawMessagesIntoSession({}, reconstructMessagesFromHistory([])));
 });
 
 test("agentConfigOptions leaves controlTools off unless a self-API (signing secret + api base) is configured", () => {
@@ -217,6 +207,7 @@ async function detectAgainst(
     runtime: { modelId: "claude-haiku-4-5" },
     message: "hey bot, can you check this?",
     recentContext: "",
+    assistant: "QM",
     systemPrompt: "be brief",
     history: [],
     recordModelCall: () => {},

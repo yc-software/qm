@@ -151,11 +151,7 @@ interface ComposerState {
 export type SteeringRun = QueuedRun & { attachments?: Attachment[] };
 
 export interface ComposerSurface {
-  composerApprovalPanel(
-    approvals: PendingApproval[],
-    resolve?: (decision: ApprovalDecision) => void | Promise<void>,
-    docked?: boolean,
-  ): TemplateResult;
+  composerApprovalPanel(approvals: PendingApproval[], docked?: boolean): TemplateResult;
   submit(instruction?: string): Promise<void>;
   restageAttachments(attachments: Attachment[], note: string): void;
   state: ComposerState;

@@ -420,3 +420,18 @@ test("the decision card says what was decided and quotes what it was, with the a
   const screened = approvalDecisionMessage({ command: "x", kind: "input" }, { decision: "once", state: "done" });
   assert.deepEqual(receipt(screened), ["rich_text_section: ✅ Allowed once · flagged message"]);
 });
+
+test("a card that offers standing grants says what they cover", () => {
+  const card = { requestId: "r", command: "c", reason: "r", grantCovers: "Example / mail" };
+  const text = (p: Parameters<typeof approvalMessage>[0][number]) =>
+    (approvalMessage([p]).blocks.at(-2) as { text: { text: string } }).text.text;
+  const session = "Allow session stops asking in this conversation";
+  const always = "Allow always stops asking in any conversation";
+  assert.equal(text(card), `\`Example / mail\`: ${session}; ${always}.`, "in a block of its own above the buttons");
+  assert.ok(text({ ...card, grantModes: { session: true, always: false } }).endsWith(`: ${session}.`));
+  assert.ok(text({ ...card, grantModes: { session: false, always: true } }).endsWith(`: ${always}.`));
+  assert.doesNotMatch(text({ ...card, grantModes: { session: false, always: false } }), /stops asking/);
+  const risky = { ...card, grantCaution: "Full access." };
+  assert.ok(text(risky).endsWith(`${always}. ⚠️ Full access.`), "with the grant's caution when Always is offered");
+  assert.ok(text({ ...risky, grantModes: { session: true, always: false } }).endsWith(`: ${session}.`));
+});

@@ -52,7 +52,7 @@ test(
     try {
       const firstSweep = fixture.service.sweep();
       await readyWritten.promise;
-      assert.equal(await fixture.serviceOptions.lock.tryWithLock!(resourceLock, async () => true), null);
+      assert.equal(await fixture.serviceOptions.lock.tryWithLock(resourceLock, async () => true), null);
       await second.sweep();
       const delivered = (await fixture.store.get(fixture.root.id))!;
       const notification = delivered.messages[0]!.notifications[worker!.id]!;
@@ -62,7 +62,7 @@ test(
       assert.ok(await second.binding(testTenant, { ...run.request, runId: run.id }));
       context.mock.timers.tick(SWARM_LIMITS.reconcileMs + 1);
       await firstSweep;
-      assert.equal(await fixture.serviceOptions.lock.tryWithLock!(resourceLock, async () => true), null);
+      assert.equal(await fixture.serviceOptions.lock.tryWithLock(resourceLock, async () => true), null);
       acknowledgment.resolve();
       context.mock.timers.reset();
       await fixture.serviceOptions.lock.withLock(resourceLock, async () => undefined);

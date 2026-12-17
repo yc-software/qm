@@ -300,8 +300,7 @@ export function createCompaction(deps: OrchestratorDeps): CompactionContext {
           settings,
         );
         if (!summarized) return;
-        if (deps.runs && !(await waitForNoRunningRun(deps.runs, session.threadRef, WRITE_WAIT_MS, input.runLeaseToken)))
-          return;
+        if (!(await waitForNoRunningRun(deps.runs, session.threadRef, WRITE_WAIT_MS, input.runLeaseToken))) return;
         const since = await deps.sessions.getItems(input.sessionId, { sinceSeq: snapshotSeq + 1 });
         if (!since.some((item) => item.kind === "ContextCompaction" && item.throughSeq !== null)) {
           await writeCompaction({ session, writer: { sessionId: input.sessionId }, summarized });

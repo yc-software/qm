@@ -160,7 +160,7 @@ export function createPrincipalLinkService(store: UserLinkStore, lock: AdvisoryL
       return userOf.get(key) ?? (primaryOf.has(key) ? key : undefined);
     },
     claim(key, userId) {
-      const { userOf, primaryOf, claimed, ensure } = links();
+      const { userOf, primaryOf, claimed, ensure, refresh } = links();
       if (isSystemActor(key) || claimed.has(key)) return;
       claimed.set(key, userId);
       userOf.set(key, userId);
@@ -168,6 +168,7 @@ export function createPrincipalLinkService(store: UserLinkStore, lock: AdvisoryL
       void ensure
         .load(key)
         .catch(reportFailureAs(`principal links: could not record the user for ${key}`, undefined))
+        .then((recorded) => (recorded ? refresh.inFlight()?.catch(() => undefined) : undefined))
         .finally(() => claimed.delete(key));
     },
     aliases(key) {

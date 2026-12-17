@@ -590,7 +590,7 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
           unknownMentions = [...new Set(mentionedUserIds(postText).filter((id) => !roster.ids.has(id)))];
       }
       const footer = buildDebugFooter();
-      const run = input.runId ? await deps.runs?.get(input.runId) : null;
+      const run = input.runId ? await deps.runs.get(input.runId) : null;
       const editRef =
         !editRefConsumed && destination.target === currentDestination.target ? run?.deliveryState?.editRef : undefined;
       if (editRef) editRefConsumed = true;

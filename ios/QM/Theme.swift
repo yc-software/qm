@@ -193,13 +193,7 @@ struct WelcomeView: View {
             }
             if model.client != nil {
               Button {
-                Task {
-                  if model.client?.hasSession == true {
-                    await model.restore()
-                  } else {
-                    await model.authenticate()
-                  }
-                }
+                Task { await model.signInOrRestore() }
               } label: {
                 HStack(spacing: 14) {
                   Image(systemName: "person.crop.circle")
@@ -327,5 +321,11 @@ struct NativeWave: View {
     .frame(maxWidth: 25, maxHeight: 16)
     .clipped()
     .accessibilityLabel("Working")
+  }
+}
+
+struct NativeWorkingMark: View {
+  var body: some View {
+    NativeWave().frame(width: 19, height: 12).foregroundStyle(.blue).accessibilityHidden(true)
   }
 }

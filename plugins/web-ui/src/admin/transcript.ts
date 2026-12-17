@@ -5,7 +5,7 @@ import { formatMessageTime } from "../message-time.ts";
 import { relTime } from "../ui.ts";
 import { empty, pageHeader, skeleton, skeletonCard } from "./shared.ts";
 import type { AdminPage } from "./sections.ts";
-import { loadScopes, lockedSessions, shortName } from "./history.ts";
+import { loadScopeLabels, lockedSessions, shortName } from "./history.ts";
 import { isUserMessage, type Item, type ItemKind } from "../items.ts";
 
 type Row = Record<string, any>;
@@ -166,7 +166,7 @@ export async function mount(page: AdminPage) {
   const [result, errors] = await Promise.all([
     page.api("GET", "/api/sessions/" + encodeURIComponent(id) + "?" + query + "&limit=" + limit),
     page.fullAdmin ? page.api("GET", "/api/errors?" + query + "&sessionId=" + encodeURIComponent(id)) : null,
-    loadScopes(page),
+    loadScopeLabels(page, [page.scope]),
   ]);
   if (!page.current()) return;
   if (!result.ok)
@@ -185,6 +185,8 @@ export async function mount(page: AdminPage) {
   const session = { ...data.session, origin: data.hasMore ? null : data.origin };
   session.first = (data.items || []).find(isUserMessage);
   const scope = within ?? (session.scopeId || page.scope);
+  await loadScopeLabels(page, [scope]);
+  if (!page.current()) return;
   const list = units(data);
   const errorRows: Row[] = errors?.ok ? errors.data?.errors || [] : [];
   render(

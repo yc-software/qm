@@ -18,6 +18,7 @@ import {
   wantsFastMode,
 } from "../src/model/model-runtime.ts";
 import { personalScope } from "../src/types.ts";
+import { sse } from "./support/gateway-stream.ts";
 
 test("modelSupportsFastMode allows only the documented direct Opus ids", () => {
   for (const id of ["claude-opus-5-5", "claude-opus-5"]) {
@@ -255,11 +256,6 @@ test("normalization handles absent usage, missing token fields and an unknown mo
   assert.equal(piUsageToCallUsage({}, undefined, undefined, undefined)!.costUsd, 0);
 });
 
-function sse(events: Array<Record<string, unknown>>): Response {
-  const body = events.map((e) => `event: ${e.type as string}\ndata: ${JSON.stringify(e)}\n\n`).join("");
-  return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
-}
-
 function responsesReply(text: string, usage: Record<string, unknown>, serviceTier?: string): Response {
   const item = {
     id: "msg_astra",
@@ -428,6 +424,18 @@ for (const [name, gateway, fastMode, expected, echoedTier] of [
     assert.deepEqual(tokens, ASTRA_TOKENS);
   });
 }
+
+test("an OpenRouter turn records the cost OpenRouter reports", async () => {
+  const chunks = [
+    { choices: [{ index: 0, delta: { content: "priced" }, finish_reason: "stop" }] },
+    { choices: [], usage: { prompt_tokens: 1_000, completion_tokens: 200, cost: 0.0123 } },
+  ];
+  const body = chunks.map((c) => `data: ${JSON.stringify({ id: "gen-1", ...c })}\n\n`).join("") + "data: [DONE]\n\n";
+  const { rows } = await runTurn("openrouter-billed", "openrouter/auto", false, () => new Response(body), false, {
+    openrouterApiKey: "sk-openrouter-test",
+  });
+  assert.equal(rows[0]!.usage!.costUsd, 0.0123);
+});
 
 test("an unsupported fast-mode request records the standard price", async () => {
   const { rows, payloads, betas } = await runTurn("sonnet-fast-ineligible", "claude-sonnet-5", true, () =>

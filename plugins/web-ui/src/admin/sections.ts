@@ -24,6 +24,7 @@ export const OWNER_VIEWS = new Set([...ADMIN_SECTIONS[0]!.views, "onboarding"]);
 
 const ADMIN_VIEWS = new Set([
   ...ADMIN_SECTIONS.flatMap((section) => section.views),
+  "connections",
   "my-spend",
   "onboarding",
   "user",
@@ -33,6 +34,7 @@ const ADMIN_VIEWS = new Set([
 
 export const VIEW_TITLE: Record<string, string> = {
   general: "General",
+  connections: "My connections",
   "my-spend": "My spend",
   onboarding: "Onboarding",
   governance: "Governance",
@@ -53,7 +55,7 @@ export const VIEW_TITLE: Record<string, string> = {
   skills: "Skills",
   crons: "Crons",
   apps: "Apps",
-  "slack-settings": "Slack",
+  "slack-settings": "Slack workspace",
   "discord-settings": "Discord",
   judgments: "Judgments",
   ackemoji: "Ack emoji",
