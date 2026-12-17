@@ -376,7 +376,7 @@ final class ChatModel {
         }
         earlierItems = max(0, (transcript.earlierItems ?? 0) - retained.count)
         guard current == generation, revision == transcriptRevision else { return false }
-        if !conversation.isSubagent, let pending = try await pendingApprovals() {
+        if conversation.canReply, let pending = try await pendingApprovals() {
           guard current == generation, revision == transcriptRevision else { return false }
           approvals = pending
         }
@@ -402,7 +402,7 @@ final class ChatModel {
     if seededTranscript {
       seededTranscript = false
       restored = true
-      if !conversation.isSubagent {
+      if conversation.canReply {
         do {
           let pending = try await pendingApprovals()
           guard current == generation, !Task.isCancelled else { return }
@@ -487,7 +487,7 @@ final class ChatModel {
   }
 
   func loadApprovals() async {
-    guard !conversation.isSubagent, knownSession else { return }
+    guard conversation.canReply, knownSession else { return }
     let current = generation
     do {
       var pending = try await pendingApprovals()

@@ -33,8 +33,10 @@ final class NativeTranscript: @unchecked Sendable {
     var seconds: Double? = nil
     var timestamp: Double? = nil
     var approved: Bool? = nil
-    var command: String? = nil
-    var scope: String? = nil
+    var verdict: String? = nil
+    var what: String? = nil
+    var expired: Bool? = nil
+    var covers: String? = nil
     var action: String? = nil
     var label: String? = nil
     var reason: String? = nil
@@ -51,6 +53,7 @@ final class NativeTranscript: @unchecked Sendable {
   private let lock = NSLock()
   private let transcript: JSValue?
   private var tools: [String: Tool] = [:]
+  private var recent: [(key: String, rows: [Row])] = []
 
   private init() {
     let context = JSContext()!
@@ -71,9 +74,13 @@ final class NativeTranscript: @unchecked Sendable {
 
   func rows(_ items: [Item], slack: Bool) -> [Row] {
     let json = "[" + items.compactMap(\.source).joined(separator: ",") + "]"
+    let key = "\(slack)" + json
+    if let cached = lock.withLock({ recent.first { $0.key == key } }) { return cached.rows }
     let output = call("rows", json, slack)
     do {
-      return try JSONDecoder().decode([Row].self, from: Data((output ?? "[]").utf8))
+      let rows = try JSONDecoder().decode([Row].self, from: Data((output ?? "[]").utf8))
+      lock.withLock { recent = [(key, rows)] + recent.prefix(3) }
+      return rows
     } catch {
       Self.log.error("Transcript rows: \(error.localizedDescription, privacy: .public)")
       return []

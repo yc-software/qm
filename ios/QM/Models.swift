@@ -449,7 +449,7 @@ struct SubagentMail {
 }
 
 enum ChatNotice {
-  case approval(approved: Bool, command: String, scope: String?)
+  case approval(verdict: String, what: String, approved: Bool, expired: Bool, covers: String?)
   case revision(action: String, label: String, text: String)
   case retracted(reason: String, text: String)
   case subagent(SubagentMail)
@@ -535,7 +535,9 @@ func chatMessages(_ items: [Item], runID: String? = nil, surface: String? = nil)
       activity = carried + activity
       carried = []
     }
-    let id = workOnly ? activity.first.map { "activity:\($0.id)" } ?? anchor.id : anchor.id
+    let id =
+      source == nil || workOnly
+      ? activity.first.map { "activity:\($0.id)" } ?? anchor.id : anchor.id
     let files = (row.files ?? []).map { DeliveredFile(name: $0.name, artifactId: $0.artifactId) }
     func message(_ role: String, notice: ChatNotice? = nil) -> ChatMessage {
       var message = ChatMessage(
@@ -581,11 +583,13 @@ func chatMessages(_ items: [Item], runID: String? = nil, surface: String? = nil)
       failure.activity = activity
       messages.append(failure)
     case "approval":
-      if let approved = row.approved, let command = row.command {
+      if let approved = row.approved, let verdict = row.verdict, let what = row.what {
         messages.append(
           message(
-            "notice", notice: .approval(approved: approved, command: command, scope: row.scope))
-        )
+            "notice",
+            notice: .approval(
+              verdict: verdict, what: what, approved: approved, expired: row.expired == true,
+              covers: row.covers)))
       }
     case "revision":
       messages.append(

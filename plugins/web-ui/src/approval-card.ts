@@ -8,10 +8,13 @@ import {
   approvalBatch,
   approvalCall,
   approvalHeading,
+  approvalRecordText,
+  APPROVED_LABEL,
   approveLabel,
   argView,
   offeredScopes,
   type ApprovalCall,
+  type ApprovalRecord,
   type ArgField,
   type ArgNode,
   type ArgView,
@@ -297,37 +300,8 @@ export function approvalReceipt(r: ApprovalReceipt): TemplateResult {
   </div>`;
 }
 
-export interface ApprovalRecord {
-  approved: boolean;
-  command: string;
-  requestId?: string;
-  scope?: string;
-  declined?: string;
-  purpose?: string;
-  summary?: string;
-  grantCovers?: string;
-  call?: { tool: string; input: Record<string, unknown> };
-}
-
-const APPROVED_LABEL: Record<string, string> = {
-  once: "Approved",
-  session: "Approved for this session",
-  always: "Always approved",
-};
-
 export function approvalRecord(d: ApprovalRecord): TemplateResult {
-  const a: PendingApproval = {
-    requestId: d.requestId ?? "",
-    command: d.command,
-    ...(d.purpose ? { purpose: d.purpose } : {}),
-    ...(d.summary ? { summary: d.summary } : {}),
-    ...(d.call ? { call: d.call } : {}),
-  };
-  const call = approvalCall(a);
-  const expired = d.declined === "expired";
-  let verdict = expired ? "Expired" : "Declined";
-  if (d.approved) verdict = APPROVED_LABEL[d.scope ?? "once"] ?? "Approved";
-  const what = call || a.purpose ? approvalHeading(a, call) : d.command;
+  const { approval: a, verdict, what, expired, covers } = approvalRecordText(d);
   let mark = X;
   if (d.approved) mark = Check;
   else if (expired) mark = Clock3;
@@ -340,14 +314,7 @@ export function approvalRecord(d: ApprovalRecord): TemplateResult {
       <span class="activity-chevron">${icon(ChevronRight, 14)}</span>
     </summary>
     <div class="tool-disclosure approval-record-detail">
-      ${approvalBody(a)}
-      ${
-        d.approved && d.grantCovers && d.scope !== "once"
-          ? html`<div class="ac-note">
-              Covers ${d.grantCovers} ${d.scope === "session" ? "in this session" : "in every session"}.
-            </div>`
-          : nothing
-      }
+      ${approvalBody(a)} ${covers ? html`<div class="ac-note">${covers}</div>` : nothing}
     </div>
   </details>`;
 }

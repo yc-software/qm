@@ -66,7 +66,7 @@ struct ChatView: View {
     hasDraft && !dictation.busy && !model.sending && !model.uploading
   }
 
-  private var approvals: [Approval] { model.conversation.isSubagent ? [] : model.approvals }
+  private var approvals: [Approval] { model.conversation.canReply ? model.approvals : [] }
 
   private var approvalsDocked: Bool {
     !approvals.isEmpty && model.activeRunID == nil && !model.settling
@@ -771,7 +771,6 @@ struct ChatView: View {
       if model.conversation.canReply {
         composer(proxy, viewport: viewport)
       } else if !model.conversation.isSubagent {
-        composerApprovals(viewport: viewport)
         NativeSlackReplyBar(client: model.client, conversation: model.conversation) {
           if let url = model.conversation.slackURL(workspaceURL: identity?.slackWorkspaceUrl) {
             Link(destination: url) {

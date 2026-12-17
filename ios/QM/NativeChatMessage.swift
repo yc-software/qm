@@ -129,14 +129,15 @@ struct NativeChatMessageView: View {
 
   @ViewBuilder private func noticeView(_ notice: ChatNotice) -> some View {
     switch notice {
-    case .approval(let approved, let command, let scope):
+    case .approval(let verdict, let what, let approved, let expired, let covers):
       VStack(alignment: .leading, spacing: 6) {
         Label(
-          Approval.verdict(approved: approved, scope: scope),
-          systemImage: approved ? "checkmark.shield" : "xmark.shield"
+          verdict,
+          systemImage: approved ? "checkmark.shield" : expired ? "clock" : "xmark.shield"
         )
         .font(.caption.weight(.medium))
-        Text(command).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
+        Text(what).font(.footnote).textSelection(.enabled)
+        if let covers { Text(covers).font(.caption) }
       }
       .foregroundStyle(.secondary)
       .padding(.vertical, 4)

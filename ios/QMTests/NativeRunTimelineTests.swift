@@ -167,7 +167,7 @@ final class NativeRunTimelineTests: XCTestCase {
       activity: activity, partial: "Private terminal summary", startOffset: 0, runID: "run",
       recorded: [], finalReply: true)
     XCTAssertEqual(timeline.messages.map(\.text), ["Still checking", "Delivered", ""])
-    XCTAssertEqual(timeline.messages.first?.activity.compactMap(\.seq), [1, 3])
+    XCTAssertEqual(timeline.messages.first?.activity.isEmpty, true)
     let recorded = NativeRunTimeline(
       activity: [], partial: "Private terminal summary", startOffset: 0, runID: "run",
       recorded: chatMessages(activity, runID: "run"), finalReply: true)

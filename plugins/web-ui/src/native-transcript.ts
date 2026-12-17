@@ -18,6 +18,7 @@ import { workSeconds, workedLabel } from "./work-duration.ts";
 import { activityDescription, activityGroupSummary, sessionPresentation } from "./activity-presentation.ts";
 import { rowArgs, rowTool, toolBody, toolCategory, toolRowKind, type ToolRowModel } from "./timeline.ts";
 import { toolRowText } from "./tool-row-text.ts";
+import { approvalRecordText } from "./approval-call.ts";
 
 interface UserRow {
   role: "user" | "user-with-attachments";
@@ -250,12 +251,15 @@ function transcriptRows(wire: Array<Partial<Item>>, slack: boolean): Row[] {
       });
     } else if (role === "approval-decision") {
       const decision = message as unknown as HistoryApprovalDecision;
+      const { verdict, what, expired, covers } = approvalRecordText(decision);
       rows.push({
         kind: "approval",
         seq: decision.entrySeq,
         approved: decision.approved,
-        command: decision.command,
-        scope: decision.scope,
+        verdict,
+        what,
+        expired,
+        covers,
         timestamp,
       });
     } else if (role === "system-note") {
