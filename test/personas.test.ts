@@ -406,10 +406,7 @@ test("with bot_memory, notebook-only turns in a Bot DM never fall back to the sp
     assert.doesNotMatch(await child("!memorysearch dentist"), /Friday/);
     await child("!memoryremember Alice parks in lot C");
     assert.doesNotMatch(await built.memory.read(scopeId("personal", ALICE)), /lot C/);
-    assert.equal(
-      (await say(ALICE, dm, "!turnmemory")).includes("[Orientation](orientation.md)"),
-      memoryRecall !== "off",
-    );
+    assert.equal((await say(ALICE, dm, "!turnmemory")).includes("[Orientation](orientation-"), memoryRecall !== "off");
   }
 });
 

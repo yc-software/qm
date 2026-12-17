@@ -81,8 +81,11 @@ function pagesRoute(access: (ctx: ApiCtx) => Promise<PageAccess | undefined>) {
       if (method === "POST") return sendJson(res, 201, { page: await store.create(who.scope, draft, writer) });
       if (!slug) return sendJson(res, 404, { error: "not_found" });
       if (method === "GET") {
-        const version = url.searchParams.get("version");
-        const page = await store.get(who.scope, slug, version ? Number(version) : undefined);
+        const asked = url.searchParams.get("version");
+        const version = asked === null ? undefined : Number(asked);
+        if (version !== undefined && !(Number.isInteger(version) && version >= 1))
+          return sendJson(res, 400, { error: "bad_request", message: "version must be a whole number from 1" });
+        const page = await store.get(who.scope, slug, version);
         if (!page) return sendJson(res, 404, { error: "not_found" });
         const linkedFrom = (await store.list(who.scope)).filter((p) => p.links.includes(slug)).map((p) => p.slug);
         return sendJson(res, 200, { page, linkedFrom, revisions: await store.revisions(who.scope, slug) });

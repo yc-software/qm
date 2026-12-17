@@ -802,14 +802,18 @@ async function listNotebooks(ctx: ApiCtx): Promise<void> {
   const principalId = url.searchParams.get("principalId");
   if (!principalId) return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
   const personal = makeScopeId("personal", principalId);
-  const [bots, sizes] = await Promise.all([ctx.app.personas?.list(principalId), deps.memory.metadata?.()]);
+  const [bots, sizes, pages] = await Promise.all([
+    ctx.app.personas?.list(principalId),
+    deps.memory.metadata?.(),
+    deps.memoryPages.forTenant(tenantOf(ctx)).updated(),
+  ]);
   const updated = (scope: ScopeId) => {
-    const at = sizes?.get(scope)?.updatedAt;
+    const at = Math.max(sizes?.get(scope)?.updatedAt ?? 0, pages.get(scope) ?? 0);
     return at ? { updatedAt: at } : {};
   };
   const shared = (bots?.status === "ok" ? bots.value : [])
     .map((bot) => ({ bot, scope: makeScopeId("persona", bot.id) }))
-    .filter(({ scope }) => !sizes || sizes.get(scope)?.bytes)
+    .filter(({ scope }) => !sizes || sizes.get(scope)?.bytes || pages.has(scope))
     .map(({ bot, scope }) => ({
       scopeId: scope,
       bot: { id: bot.id, name: bot.name, ...(bot.icon ? { icon: bot.icon } : {}) },

@@ -52,13 +52,14 @@ test("pages version on every write, refuse stale edits and stay forgotten", asyn
   await assert.rejects(
     store.write(bot, first.slug, draft("Orientation schedule", "Wednesday"), {
       ...by,
-      source: "extract",
+      source: "tool",
       ifVersion: null,
     }),
     PageForgotten,
   );
   const again = await store.write(bot, first.slug, draft("Orientation schedule", "Wednesday"), {
     ...by,
+    source: "web",
     ifVersion: null,
   });
   assert.equal(again.version, 4);
@@ -87,26 +88,26 @@ test("legacy notebook facts read as pages, untouched until an edit or forget han
   assert.deepEqual(
     legacy.map((p) => [p.slug, p.version, p.description, p.body]),
     [
-      ["reminders", 0, "when reminder emails go out", "Send them Friday at noon."],
-      ["use-the-blue-deck", 0, "Use the blue deck", "Use the blue deck"],
+      ["reminders-1", 0, "when reminder emails go out", "Send them Friday at noon."],
+      ["use-the-blue-deck-2", 0, "Use the blue deck", "Use the blue deck"],
     ],
   );
   const edited = await store.write(
     bot,
-    "reminders",
+    "reminders-1",
     { ...legacy[0]!, body: "Send them Thursday." },
     { ...by, ifVersion: 0 },
   );
   assert.equal(edited.version, 1);
-  await store.forget(bot, "use-the-blue-deck", by);
+  await store.forget(bot, "use-the-blue-deck-2", by);
   assert.deepEqual(
     (await store.list(bot)).map((p) => [p.slug, p.body]),
-    [["reminders", "Send them Thursday."]],
+    [["reminders-1", "Send them Thursday."]],
   );
   assert.deepEqual(await memory.facts!(bot), [], "a page that took over or forgot a legacy fact retires it");
   assert.equal(
     renderPageIndex(await store.list(bot)).text,
-    "- [Reminders](reminders.md) — when reminder emails go out",
+    "- [Reminders](reminders-1.md) — when reminder emails go out",
   );
 });
 

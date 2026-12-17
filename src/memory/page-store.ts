@@ -51,6 +51,7 @@ export interface PageStore {
   revisions(scope: ScopeId, slug: string): Promise<PageRevision[]>;
   changedSince(scope: ScopeId, since: number): Promise<PageChange[]>;
   forgotten(scope: ScopeId): Promise<ForgottenPage[]>;
+  updated(): Promise<Map<ScopeId, number>>;
   create(scope: ScopeId, draft: Partial<PageDraft>, by: PageWriter): Promise<MemoryPage>;
   write(
     scope: ScopeId,
@@ -126,8 +127,8 @@ async function readNotebook(db: Db, tenant: string, scope: ScopeId): Promise<Not
   }
   for (const row of legacy.rows as Row[]) {
     const draft = legacyFactDraft(String(row.text));
-    const base = pageSlug(draft.name);
-    const slug = live.has(base) || forgotten.has(base) ? `${base}-${String(row.id)}` : base;
+    const stable = `${pageSlug(draft.name)}-${String(row.id)}`;
+    const slug = live.has(stable) || forgotten.has(stable) ? `${stable}-legacy` : stable;
     live.set(slug, {
       scope,
       slug,
@@ -291,6 +292,14 @@ function tenantPages(pg: ReturnType<typeof createPgPool>, token: Tenant): PageSt
         sessionId: (row.session_id as string | null) ?? null,
       }));
     },
+    async updated() {
+      const rows = await tdb.q(
+        `SELECT scope_id, max(updated_at) AS at FROM memory_pages
+          WHERE tenant_id = $1 AND forgotten_at IS NULL GROUP BY scope_id`,
+        [tenant],
+      );
+      return new Map(rows.map((row) => [row.scope_id as ScopeId, Number(row.at)]));
+    },
     async forgotten(scope) {
       return [...(await readNotebook(query, tenant, scope)).forgotten.values()];
     },
@@ -312,8 +321,11 @@ function tenantPages(pg: ReturnType<typeof createPgPool>, token: Tenant): PageSt
         const target = { db, tenant, scope, slug };
         if (by.ifVersion === null) {
           if (current) throw new PageChanged(`Page ${slug} already exists.`, current);
-          if (gone && (by.source === "extract" || by.source === "dream"))
-            throw new PageForgotten(`Page ${slug} was forgotten; only a person can bring it back.`, gone);
+          if (gone && by.source !== "web")
+            throw new PageForgotten(
+              `Page ${slug} was forgotten; save it under a new name only if someone asks for it again.`,
+              gone,
+            );
           return put(target, draft, (gone?.version ?? 0) + 1, by, undefined);
         }
         if (!current) {

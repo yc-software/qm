@@ -2224,7 +2224,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           memory: context.memory,
           memoryScopeId: notebookScopeId,
           ...(memoryAccess ? { memoryAccess } : {}),
-          ...(botNotebook && botPages
+          ...(botNotebook && botPages && useMemory && memoryPolicy.recall !== "off"
             ? {
                 memoryPages: {
                   store: botPages,
