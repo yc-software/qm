@@ -320,10 +320,11 @@ final class NativeWorkDisclosureState {
 }
 
 enum NativeReadOnlyWorkStatus: String {
-  case pending = "Pending"
   case working = "Working"
   case awaitingInput = "Needs attention"
   case reconnecting = "Reconnecting"
+  case stopping = "Stopping…"
+  case interrupted = "Interrupted, resuming…"
 
   init?(conversation: Conversation) {
     guard !conversation.canReply else { return nil }
@@ -427,14 +428,7 @@ private struct NativeTimelineWorkDetails: View {
       if let result = item.result, result.id != item.entry.id {
         NativeActivityDetails(entry: result, client: client, onInspect: onInspect)
       }
-      if let sessionID = item.agentSessionID {
-        NavigationLink {
-          NativeConversationDestination(client: client, user: user, sessionID: sessionID)
-        } label: {
-          Label("Open agent conversation", systemImage: "arrow.triangle.branch")
-        }
-        .font(.footnote).frame(minHeight: 44, alignment: .leading)
-      } else if item.opensAgents, let onShowAgents {
+      if item.agentSessionID == nil, item.opensAgents, let onShowAgents {
         Button("View subagents", systemImage: "arrow.triangle.branch", action: onShowAgents)
           .font(.footnote).frame(minHeight: 44, alignment: .leading)
       }
@@ -456,12 +450,25 @@ struct NativeTimelineWorkRow: View {
   var body: some View {
     let open = expanded.wrappedValue
     VStack(alignment: .leading, spacing: 0) {
-      Button {
-        expanded.wrappedValue = !open
-      } label: {
-        NativeTimelineWorkLabel(item: item, active: active, turnFailed: turnFailed, expanded: open)
+      HStack(spacing: 6) {
+        Button {
+          expanded.wrappedValue = !open
+        } label: {
+          NativeTimelineWorkLabel(
+            item: item, active: active, turnFailed: turnFailed, expanded: open)
+        }
+        .buttonStyle(.plain)
+        if let sessionID = item.agentSessionID {
+          NavigationLink {
+            NativeConversationDestination(client: client, user: user, sessionID: sessionID)
+          } label: {
+            Image(systemName: "arrow.up.right").font(.caption.weight(.semibold))
+              .frame(width: 44, height: 44).contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel("Open agent conversation")
+        }
       }
-      .buttonStyle(.plain)
       if open {
         NativeTimelineWorkDetails(
           item: item, client: client, user: user, onShowAgents: onShowAgents, onInspect: onInspect
@@ -482,11 +489,14 @@ struct NativeTimelineActivityGroup: View {
   let user: String
   let disclosure: NativeWorkDisclosureState
   var reasoningText: (RunReasoning) -> String = { $0.text }
+  var startedAt: Double? = nil
   var onShowAgents: (() -> Void)? = nil
   var onInspect: () -> Void = {}
   var expanded: Binding<Bool> {
     disclosure.binding(
-      for: section.id, initiallyExpanded: section.workState == .approval, onInspect: onInspect)
+      for: section.id,
+      initiallyExpanded: section.workState == .approval || section.workState == .failed,
+      onInspect: onInspect)
   }
 
   private var presentation: NativeActivitySummary {
@@ -572,7 +582,16 @@ struct NativeTimelineActivityGroup: View {
         Text(presentation.title).font(.footnote).fixedSize(horizontal: false, vertical: true)
       }
       Spacer(minLength: 0)
-      if let duration = presentation.duration {
+      if presentation.animating, let startedAt {
+        TimelineView(.periodic(from: Date(timeIntervalSince1970: startedAt / 1000), by: 1)) {
+          context in
+          Text(
+            Duration.seconds(max(0, context.date.timeIntervalSince1970 - startedAt / 1000))
+              .elapsedText)
+        }
+        .font(.caption.monospacedDigit()).opacity(0.7).fixedSize()
+        .accessibilityIdentifier("workElapsed")
+      } else if let duration = presentation.duration {
         Text(duration).font(.caption).opacity(0.7).fixedSize()
       }
       if expandable { NativeDisclosureChevron(expanded: open) }

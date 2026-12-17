@@ -198,6 +198,7 @@ struct NativeBackground: Decodable {
   struct Job: Decodable, Identifiable {
     let processId: String
     let command: String
+    let purpose: String?
     let startedAt: Double
     let expiresAt: Double
     var id: String { processId }
@@ -208,16 +209,56 @@ struct NativeBackground: Decodable {
     let command: String
     let pattern: String?
     let instructions: String?
+    let createdAt: Double
     let expiresAt: Double
+    let lastFiredAt: Double?
+
+    var title: String {
+      let what = pattern.map { "output matching /\($0)/" } ?? "any new output"
+      let note = instructions?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      return "Watch: wakes on \(what)" + (note.isEmpty ? "" : " · “\(note)”")
+    }
+
+    var meta: String {
+      let activity = lastFiredAt.map { "still watching · last check \(NativeBackground.when($0))" }
+      return "armed \(NativeBackground.when(createdAt)) · \(activity ?? "still watching") · "
+        + "ends \(NativeBackground.when(expiresAt))"
+    }
   }
   struct Cron: Decodable, Identifiable {
+    struct Fire: Decodable {
+      let firedAt: Double
+      let status: String?
+    }
     let id: String
     let title: String?
     let nextFireAt: Double?
+    let lastFire: Fire?
+
+    var meta: String {
+      let next = nextFireAt.map { "next fire \(NativeBackground.when($0))" } ?? "paused"
+      guard let lastFire else { return next }
+      if lastFire.status == "running" { return "\(next) · running now" }
+      return
+        "\(next) · last \(lastFire.status ?? "fired") \(NativeBackground.when(lastFire.firedAt))"
+    }
   }
   let jobs: [Job]
   let watches: [Watch]
   let crons: [Cron]
+
+  var label: String? {
+    let parts = [
+      jobs.isEmpty ? nil : "\(jobs.count) background job\(jobs.count == 1 ? "" : "s") running",
+      watches.isEmpty ? nil : "\(watches.count) watch\(watches.count == 1 ? "" : "es") armed",
+      crons.isEmpty ? nil : "\(crons.count) cron\(crons.count == 1 ? "" : "s") scheduled here",
+    ].compactMap { $0 }
+    return parts.isEmpty ? nil : parts.joined(separator: " · ")
+  }
+
+  static func when(_ time: Double) -> String {
+    Date(timeIntervalSince1970: time / 1000).formatted(.relative(presentation: .named))
+  }
 }
 struct NativeBackgroundOutput: Decodable {
   let chunk: String
@@ -248,8 +289,15 @@ struct NativeBackgroundView: View {
               command: job.command)
           } label: {
             VStack(alignment: .leading, spacing: 6) {
-              Text(job.command).font(.body.monospaced())
-              Text(Date(timeIntervalSince1970: job.startedAt / 1000), style: .time).font(.caption)
+              if let purpose = job.purpose {
+                Text(purpose)
+              } else {
+                Text(job.command).font(.body.monospaced())
+              }
+              Text(
+                "started \(NativeBackground.when(job.startedAt)) · ends \(NativeBackground.when(job.expiresAt))"
+              )
+              .font(.caption).foregroundStyle(.secondary)
             }
           }
         }
@@ -258,19 +306,16 @@ struct NativeBackgroundView: View {
       Section("Watches") {
         ForEach(work?.watches ?? []) { watch in
           VStack(alignment: .leading, spacing: 6) {
-            Text(watch.command).font(.headline)
-            if let pattern = watch.pattern { Text(pattern).font(.caption.monospaced()) }
-            if let instructions = watch.instructions { Text(instructions) }
+            Text(watch.title)
+            Text(watch.meta).font(.caption).foregroundStyle(.secondary)
           }
         }
       }
       Section("Scheduled tasks") {
         ForEach(work?.crons ?? []) { cron in
           VStack(alignment: .leading, spacing: 6) {
-            Text(cron.title ?? cron.id)
-            if let next = cron.nextFireAt {
-              Text(Date(timeIntervalSince1970: next / 1000), style: .date).font(.caption)
-            }
+            Text("Cron: \(cron.title ?? "scheduled task")")
+            Text(cron.meta).font(.caption).foregroundStyle(.secondary)
           }
         }
       }

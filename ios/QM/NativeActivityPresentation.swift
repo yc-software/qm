@@ -28,7 +28,7 @@ struct NativeActivitySummary {
     duration = section.workDuration.map(NativeTranscript.shared.worked)
     if let status = section.status, status != .working {
       title = status.rawValue
-      icon = "wrench"
+      icon = status == .interrupted ? "refresh-cw" : "wrench"
       return
     }
     if animating {

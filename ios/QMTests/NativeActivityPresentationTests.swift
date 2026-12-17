@@ -70,6 +70,12 @@ final class NativeActivityPresentationTests: XCTestCase {
         $0.isActivity
       })
     XCTAssertEqual(NativeActivitySummary(section: section).duration, "Worked for 4s")
+    XCTAssertEqual(
+      [5, 65, 3725].map { Duration.seconds($0).elapsedText }, ["5s", "1m 5s", "1h 2m"])
+    let stale = NativeChatTranscriptSection(
+      id: "live", items: [], runID: "run", status: .interrupted)
+    XCTAssertEqual(NativeActivitySummary(section: stale).title, "Interrupted, resuming…")
+    XCTAssertEqual(NativeActivitySummary(section: stale).icon, "refresh-cw")
   }
 
   func testLiveHeadingResolvesLatestTextWithoutRebuildingSection() {

@@ -13,17 +13,32 @@ struct SwarmMember: Decodable, Identifiable, Equatable {
 }
 
 struct SwarmView: Decodable {
+  struct Board: Decodable { let sandboxId: String }
   let id: String
   let member: SwarmMember
   let peers: [SwarmMember]
+  let board: Board?
 
   enum CodingKeys: String, CodingKey {
-    case id, peers
+    case id, peers, board
     case member = "self"
   }
 
   var workers: [SwarmMember] { peers.filter { $0.depth > 0 } }
   var canControlAll: Bool { member.depth == 0 }
+
+  var summary: String {
+    let counts = Dictionary(grouping: workers) { status(of: $0) }
+    return "Swarm · "
+      + ["active", "starting", "paused", "stopped", "failed"]
+      .filter { $0 == "active" || counts[$0] != nil }
+      .map { "\(counts[$0]?.count ?? 0) \($0)" }
+      .joined(separator: " · ")
+  }
+
+  var running: Bool {
+    peers.contains { $0.id != id && ["active", "starting"].contains(status(of: $0)) }
+  }
 
   var ordered: [SwarmMember] {
     guard let root = peers.first(where: { $0.id == id }) ?? peers.first else { return [] }
@@ -126,6 +141,7 @@ final class SwarmModel {
 
 struct NativeSwarmWorkers: View {
   let model: SwarmModel
+  let user: String
   @Environment(\.dismiss) private var dismiss
   @State private var confirmingStopAll = false
 
@@ -147,12 +163,20 @@ struct NativeSwarmWorkers: View {
             .buttonStyle(.borderless).font(.footnote)
           }
         }
-        Section("Workers") {
+        Section {
           ForEach(swarm.ordered) { member in
             HStack(spacing: 12) {
-              VStack(alignment: .leading, spacing: 2) {
-                Text(member.label)
-                Text(swarm.status(of: member)).font(.caption).foregroundStyle(.secondary)
+              Group {
+                if let sessionID = member.sessionId {
+                  NavigationLink {
+                    NativeConversationDestination(
+                      client: model.client, user: user, sessionID: sessionID)
+                  } label: {
+                    label(member, in: swarm)
+                  }
+                } else {
+                  label(member, in: swarm)
+                }
               }
               .padding(.leading, CGFloat(min(member.depth, 6)) * 12)
               Spacer(minLength: 0)
@@ -165,6 +189,10 @@ struct NativeSwarmWorkers: View {
             }
             .buttonStyle(.borderless).font(.footnote)
           }
+        } header: {
+          Text("Workers")
+        } footer: {
+          if let board = swarm.board { Text("Shared board computer: \(board.sandboxId)") }
         }
         if let error = model.error { Text(error).font(.footnote).foregroundStyle(.red) }
       } else {
@@ -187,6 +215,13 @@ struct NativeSwarmWorkers: View {
       Text("Stopped workers cannot be resumed.")
     }
     .task { await model.load() }
+  }
+
+  private func label(_ member: SwarmMember, in swarm: SwarmView) -> some View {
+    VStack(alignment: .leading, spacing: 2) {
+      Text(member.label)
+      Text(swarm.status(of: member)).font(.caption).foregroundStyle(.secondary)
+    }
   }
 
   private func control(_ memberIDs: [String], _ state: String) {
