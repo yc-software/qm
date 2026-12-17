@@ -17,6 +17,7 @@ test("the slurp card carries the found items and refuses an empty or ambiguous l
   });
   assert.ok("error" in (await checkCard(noApi, "slurp", undefined, [])));
   assert.ok("error" in (await checkCard(noApi, "slurp", undefined, [items[0]!, items[0]!])));
+  assert.ok("error" in (await checkCard(noApi, "slurp", undefined, [{ ...items[0]!, label: "a\nb" }])));
 });
 
 test("a confirm message round-trips to the ids that stayed checked", () => {
