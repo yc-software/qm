@@ -23,9 +23,6 @@ export const DENIED_CODES: ReadonlySet<string> = new Set([
   "permission_denied",
 ]);
 export const MAX_FACTS_PER_WRITE = 20;
-const TROUBLESHOOTING = "docs/memory-providers.md#troubleshooting";
-const FORGET_DOCS = "docs/memory-providers.md#forgetting-a-brain-fact";
-const LOOKUP_DOCS = "docs/memory-providers.md#looking-things-up-in-a-brain";
 
 const envelopes = new AsyncLocalStorage<(envelope: McpEnvelope) => void>();
 
@@ -93,14 +90,14 @@ function deniedFix(provider: string, code: string | undefined): string {
   if (code === "private_only")
     return `Save it from the member's own private conversation with QM, the only place ${provider} acts as them.`;
   if (code === "actor_unlinked") return `Link this member's QM principal id to their member in ${provider}.`;
-  return `Check ${provider}'s OAuth client and its grant, including the attest right when attestActor is set (${TROUBLESHOOTING}).`;
+  return `Check ${provider}'s OAuth client and its grant, including the attest right when attestActor is set.`;
 }
 
-function failedFix(provider: string, code: string | undefined, docs: string): string {
-  if (code === "unreachable") return `Check that ${provider}'s host is up and reachable from QM (${docs}).`;
+function failedFix(provider: string, code: string | undefined): string {
+  if (code === "unreachable") return `Check that ${provider}'s host is up and reachable from QM.`;
   if (code === "fact_not_found")
     return `${provider} forgets only facts on the person's own member page. If the ref came from an older search, search memory again for its current ref; a fact on another page can be forgotten only by that page's member, or by the brain's operator on its host.`;
-  return `Check ${provider}'s logs, URL and tool names (${docs}).`;
+  return `Check ${provider}'s logs, URL and tool names.`;
 }
 
 type ProblemGroup = MemoryProviderOutcome & { refs: string[] };
@@ -115,7 +112,6 @@ export function problemOf(
   const it = group.refs.length > 1 ? "them" : "it";
   const reason = code ? ` (${code})` : "";
   const forget = operation === "forget";
-  const docs = { search: TROUBLESHOOTING, write: TROUBLESHOOTING, forget: FORGET_DOCS, lookup: LOOKUP_DOCS }[operation];
   const asked = { search: "the request", write: "the request", forget: `to forget ${refs}`, lookup: refs }[operation];
   const attested = { search: undefined, write: undefined, forget: "forgetting", lookup: refs }[operation];
   const effect = {
@@ -132,7 +128,7 @@ export function problemOf(
         detail: `Memory provider ${provider} refused ${asked}${reason}${operation === "search" ? "" : `, so ${effect}`}.`,
         fix:
           attested && code === "actor_not_attested"
-            ? `On ${provider}'s host, let QM's client attest ${attested} with --attest-ops (${docs}).`
+            ? `On ${provider}'s host, let QM's client attest ${attested} with --attest-ops.`
             : deniedFix(provider, code),
       };
     case "timed_out":
@@ -147,7 +143,7 @@ export function problemOf(
         code: "memory_provider_unknown",
         provider,
         detail: `Memory provider ${provider} didn't confirm ${forget ? `that it forgot ${refs}` : "the write"}${reason}, so whether it ${forget ? "did" : "stored the facts"} is unknown; QM did not retry.`,
-        fix: `Check ${provider}'s logs before ${forget ? `deleting ${it}` : "sending the facts"} again (${docs}).`,
+        fix: `Check ${provider}'s logs before ${forget ? `deleting ${it}` : "sending the facts"} again.`,
       };
     case "failed":
       return {
@@ -156,15 +152,15 @@ export function problemOf(
         detail: `Memory provider ${provider} failed${forget ? ` to forget ${refs}` : ""}${reason}, so ${effect}.`,
         fix:
           operation === "lookup"
-            ? `${answerQuoted ? `Read ${provider}'s answer below: if it names the arguments` : "If the code names the arguments"}, correct the call (tool_search shows ${refs}'s parameters); otherwise check ${provider}'s logs and URL (${docs}).`
-            : failedFix(provider, code, docs),
+            ? `${answerQuoted ? `Read ${provider}'s answer below: if it names the arguments` : "If the code names the arguments"}, correct the call (tool_search shows ${refs}'s parameters); otherwise check ${provider}'s logs and URL.`
+            : failedFix(provider, code),
       };
     case "disabled":
       return {
         code: "memory_provider_disabled",
         provider,
         detail: `Memory provider ${provider} is registered for this scope but not serving it${reason}, so QM didn't call it.`,
-        fix: `Look up ${code ?? "the code"} in docs/memory-providers.md#memory-registry; GET /v1/admin/memory-registry shows the entry.`,
+        fix: "GET /v1/admin/memory-registry shows the entry.",
       };
     default:
       return undefined;

@@ -9,7 +9,7 @@ on the underlying implementation.
 
 Please do not have AI artificially expand what you'd like to do into a formal proposal.
 
-Submit changes as a PR adding a `.txt` or `.md` file to the [`adrs/`](./adrs/) folder.
+Submit changes by opening a GitHub issue with that text.
 
 For bugs, just open an issue. We appreciate this a lot, and will credit you as co-author on the commit if we merge a fix.
 
