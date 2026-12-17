@@ -15,7 +15,6 @@ Four jobs. The identity service answers whether a principal id (a sign-in id: an
 - User store: `record` and `markApps` on turn intake (`src/core/orchestrator/intake.ts#recordUser`); `record` for invites (`src/api/routes/admin/users.ts#source: "invite"`) and admin grants (`src/admin/admin-service.ts#source: "admin"`); `markOffboarded`, `markReactivated` from `src/api/routes/admin/offboard.ts#markOffboarded`; `setDisplayName` from `src/api/routes/directory.ts#recordProfile`; `botSignIns` from the turn entry (`src/api/app-turn.ts#linked_bot`).
 - `src/identity/user-store.ts#ensureUserIn`: also called by `src/personas/persona-store.ts#ensureUserIn` inside its own transactions.
 - Names: `src/identity/person-names.ts#createPersonNames`, `src/identity/person-names.ts#resolvePersonalScopes`, `src/identity/person-names.ts#personLabel`.
-- SQL fragment `src/identity/user-tenancy.ts#fold`: imported by `src/triggers/trigger-store.ts`, `src/loops/loop-store.ts`, `src/surface-cache/surface-cache.ts` and `src/directory/member-recall-rooms.ts`.
 
 ## Can and can't
 
@@ -39,10 +38,10 @@ Four jobs. The identity service answers whether a principal id (a sign-in id: an
 
 - Table `users` (`db/schema.sql#CREATE TABLE public.users`): `id` (UUID), `primary_alias`, `kind` (`person` or `app`), `first_seen_at` and `source` (`turn`, `invite`, `admin`), `offboarded_at`, `offboarded_by`, `display_name`. Durable.
 - Table `user_links` (`db/schema.sql#CREATE TABLE public.user_links`): one row per alias: `alias_id`, `user_id`, `evidence` (the literal `primary` for a primary alias), `linked_by`, `created_at`, `origin`. Durable. Every user's primary alias must have a row here by commit (`db/schema.sql#users_primary_alias_link`).
-- No SQL outside this directory writes `users` or `user_links` (grep of `src`, `plugins`, `cli`, `scripts`).
+- No SQL outside this directory writes `users` or `user_links`.
 - Durable maps wired at boot: `deactivated_principals`, keyed by folded principal id, and `external_members`, keyed by folded email (`src/wiring.ts#artifactMap<DeactivationRecord>("deactivated_principals")`, `src/wiring.ts#artifactMap<ExternalMember>("external_members")`).
 - In memory, per tenant, rebuilt from the database: the identity roster (`src/identity/identity-service.ts#const roster`) and the link index with its `claimed` map of users not yet persisted (`src/identity/principal-links.ts#const links`). Both use `src/tenants/cache.ts#perTenant` and a 10-second `src/util/async.ts#createTtlRefresh`.
-- Tenancy: only `activity`, `linksFor`, `linksWithOrigin` and `relink` take a `Tenant` and filter on `tenant_id`. Every other store query has no tenant predicate; it runs under the ambient tenant (`src/persistence/pg-pool.ts#withPgTransaction`) and the row-level policies (`db/schema.sql#tenant_isolation ON public.users`).
+- Tenancy: only `activity`, `linksFor`, `linksWithOrigin` and `relink` take a `Tenant` and filter on `tenant_id`. Every other store query has no tenant predicate; see tenant scoping in `src/persistence/INDEX.md` (Can and can't).
 - Locks: advisory lock `principal-links` around `link`, `relink` and `unlink`; `LOCK TABLE user_links` inside user creation and linking. Identity writes and reloads are serialized per tenant in process (`src/identity/identity-service.ts#const exclusive`).
 - Side writes: a merge repoints `personas`, `persona_access` and `persona_versions` to the surviving user and rewrites the merged user's personal scope everywhere through `db/schema.sql#qm_move_exact_personal_scopes` (`src/identity/personal-scopes.ts#movePersonalScope`). `applyDirectoryBots` writes `audit_log` rows with actions `user_sign_in_split` and `user_sign_in_review`.
 - Reads from other owners: `participants` and `items` for `activity`; `directory_members` for the bot check.
@@ -71,7 +70,7 @@ Four jobs. The identity service answers whether a principal id (a sign-in id: an
 
 ## Tests
 
-- Run with `npm test`, which is `node scripts/run-pg-tests.mjs test/*.test.ts`: each file gets its own database cloned from a migrated template on the Postgres server at `DATABASE_URL` (`scripts/run-pg-tests.mjs#QM_TEST_TEMPLATE_DATABASE`). Pass one file to the script to run it alone.
+- Runner and Postgres needs: root `INDEX.md` (Tests).
 - `test/identity.test.ts`: deactivated ids classify as guest with email case folded; another instance's writes arrive on `refresh(true)`; a manual deactivation survives directory sync; an empty audience is not all-internal.
 - `test/principal-links.test.ts`: link validation, admin-only management, and a linked id acting as the person in identity, keychain, secret drops and the portal gate. In-process HTTP servers on Postgres.
 - `test/user-store.test.ts`: one user per person across linked sign-ins, per-tenant users, offboarding, activity counts, display names, marking an app holds its loops' auto ship actions and revokes grants. It also pins that the SQL `fold` matches `foldPrincipalId`.
@@ -83,13 +82,13 @@ Four jobs. The identity service answers whether a principal id (a sign-in id: an
 
 - Every method that reads the roster or the link index throws `No tenant is bound to this work` outside a bound tenant (`src/tenants/context.ts#No tenant is bound to this work`). Once the resolver is installed this includes `samePerson` and `personKey` in `src/directory/person.ts`.
 - Building a personal scope id for an id the link index has no user for creates one: `src/types.ts#export function scopeId` calls `personUserId`, which calls `claim` (ids that are UUIDs or system actors are skipped). `claim` updates the in-memory index at once and persists the user in the background through a batching loader; a failed write is reported, not thrown (`src/identity/principal-links.ts#could not record the user for`).
-- `user-tenancy.ts` has nothing to do with tenants; it holds the `fold` and `ts` SQL helpers.
+- `user-tenancy.ts` has nothing to do with tenants (see Files).
 - `ensure` gives a new user the UUID derived from its primary alias (`src/directory/person-refs.ts#foundingUserId`); only when that insert conflicts does it fall back to a random UUID (`src/identity/user-store.ts#insert(retry, () => null)`). Users created by the `applyDirectoryBots` split get a random UUID.
-- `markApps`, and any link onto a user of kind `app`, also rewrite other tables in the same transaction: the statement from `src/triggers/trigger-store.ts#markBotWork` stamps `botActor` on crons, loops, monitors and keychain asks created by that user's sign-ins, except sign-ins the directory lists as not a bot; the statement from `src/loops/loop-store.ts#holdBotLoopShips` then holds those loops' `auto` ship actions and revokes ship grants (`src/identity/user-store.ts#const BOT_WORK`).
+- `markApps`, and any link onto a user of kind `app`, also rewrite other tables in the same transaction (`src/identity/user-store.ts#const BOT_WORK`): see `src/triggers/INDEX.md` (`markBotWork`) and `src/loops/INDEX.md` (`holdBotLoopShips`).
 - `applyDirectoryBots` does three things: moves bot sign-ins that were secondary aliases onto users of their own, marks bots as apps, and turns an app user back into a person when every one of its sign-ins is a directory non-bot. Its return value counts the users that lost sign-ins, not the sign-ins (`src/identity/user-store.ts#async applyDirectoryBots`).
 - When several deactivation records fold to the same person, a manual one wins the cache; otherwise the last one read does (`src/identity/identity-service.ts#source !== "manual") state.deactivated.set`).
 - `list` on the link service returns only non-primary links; primary rows are indexed separately (`src/identity/principal-links.ts#row.principalId === row.canonicalId`).
 - `canonical(key)` also accepts a user UUID and returns that user's primary alias (`src/identity/principal-links.ts#primaryOf.get(key)`); `src/types.ts#parseScopeId` relies on this to turn a personal scope back into a person.
 - A new link with `linkedBy` set creates a user row for the linker if none exists (`src/identity/user-store.ts#const linkedBy`). `markOffboarded` and `setDisplayName` also create missing users.
 - An expired external-member record still exempts its email from directory-sync deactivation, because `keptByDirectorySync` checks presence, not activity, while `classify` returns `guest` for it. Revocation leaves such records (`src/api/routes/admin/users.ts#tombstone`).
-- `src/identity/user-store.ts#export { fold }` re-exports `fold` for `test/user-store.test.ts` only; source files import it from `user-tenancy.ts` (grep of the whole checkout).
+- `src/identity/user-store.ts#export { fold }` re-exports `fold` for `test/user-store.test.ts` only; source files import it from `user-tenancy.ts`.

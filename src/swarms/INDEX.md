@@ -33,7 +33,7 @@ A swarm is one root session plus worker sessions spawned from it. Every session 
 - `spawn` and `send` are idempotent on `requestId` per member, actor and caller kind; the same id with different content is an error (`src/swarms/swarm-service.ts#requestId reused with different content`).
 - The participant list is frozen at creation. If the root's or the caller's session participants change, calls fail and dispatched turns are refused (`src/swarms/swarm-service.ts#swarm roster changed`, `src/swarms/swarm-service.ts#swarm authorization changed`).
 - A swarm-dispatched turn must match the request `dispatchRequest` builds and run under the run with the message's dedup key, with origin `automation`, surface `swarm`, the owner as actor and no delivery target (`src/swarms/swarm-service.ts#matchesDispatch`, `src/swarms/swarm-service.ts#forged swarm provenance`).
-- Enforced elsewhere: a swarm-dispatched turn and any turn in a `swarm:` session cannot open subagents or write to sessions, and no session can write to a `swarm:` session (`src/sessions/session-syscalls.ts#swarm workers coordinate through the swarm API`, `src/sessions/session-syscalls.ts#send messages to swarm workers through the swarm API`). The result of a swarm-dispatched run is not delivered to chat (`src/delivery/run-result-delivery.ts#run.request.swarm`). Such a run fails after more than 3 counted claims (`src/runs/worker.ts#swarm claim budget exhausted`).
+- Enforced elsewhere: swarm sessions are barred from opening subagents and from session writes (see `src/sessions/INDEX.md`, Can and can't). The result of a swarm-dispatched run is not delivered to chat (`src/delivery/run-result-delivery.ts#run.request.swarm`). Such a run fails after more than 3 counted claims (`src/runs/worker.ts#swarm claim budget exhausted`).
 
 ## State
 
@@ -67,7 +67,7 @@ A swarm is one root session plus worker sessions spawned from it. Every session 
 
 ## Tests
 
-- `npm test` runs every `test/*.test.ts` through `scripts/run-pg-tests.mjs`, which takes test file paths and gives each file its own database; it needs a Postgres server it may create databases on (`scripts/run-pg-tests.mjs#DATABASE_URL`). `test/support/swarm-fixture.ts#swarmFixture` builds the service on real Postgres session and run stores with a fake sandbox backend, so it needs no network or provider.
+- Runner and Postgres needs: root `INDEX.md` (Tests). `test/support/swarm-fixture.ts#swarmFixture` builds the service on real Postgres session and run stores with a fake sandbox backend, so it needs no network or provider.
 - `test/swarms.test.ts`: sweep paging, per-swarm locks, provisioning deadline, cleanup, budgets, idempotent spawn and send, expiry.
 - `test/swarm-provenance.test.ts`: `binding` accepts a dispatched run and rejects single-field forgeries.
 - `test/swarm-reduction.test.ts`, `test/postgres-swarms.test.ts`: a done, replaced or lease-expired run cannot change a swarm; two service instances do not double-create members, messages or runs.
@@ -77,7 +77,6 @@ A swarm is one root session plus worker sessions spawned from it. Every session 
 - The fixture's store is built without `pg`, so most files run the non-transactional branch of `fencedWrite`. The transactional branch the built app uses is exercised by `test/postgres-swarms.test.ts` and the wired app.
 - `test/postgres-swarms.test.ts#claim_swarms_tenants(` finds the pending-selection query in `pg_stat_activity` by SQL text built in `src/tenants/claim.ts#claimRows`; selecting through a different claim function fails that test.
 - Tests match this directory's error messages by regex (for example `test/postgres-swarms.test.ts#active capability run required`); rewording a message fails them.
-- The test file names `regressions`, `reduction` and `simplification` do not map to modules.
 
 ## Traps
 

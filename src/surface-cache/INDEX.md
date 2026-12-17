@@ -17,11 +17,11 @@ This directory keeps a copy of what QM has seen in chat "containers" (a Slack ch
 
 ## Can and can't
 
-- Any surface can be mirrored: every row carries `surface` and `account`. A call or event that omits them reads or writes `"slack"` with account `""` (`src/surface-cache/surface-cache.ts#keyOf`), so a non-Slack caller must pass `surface` on every method and every event.
+- Any surface can be mirrored: every row carries `surface` and `account`. A call or event that omits them reads or writes `"slack"` with account `""` (`src/surface-cache/surface-cache.ts#keyOf`), so a call or event from another surface that omits `surface` is read or written as Slack.
 - `ts` must be numeric text. Reads order and compare `ts` as text, and from the second event in a container on, `ingest` casts it (`src/surface-cache/surface-cache.ts#oldest_ts::numeric`); a non-numeric `ts` fails the whole `ingest` transaction. Events without `container` or `ts` are skipped silently.
 - At most 500 rows per read: `src/surface-cache/surface-cache.ts#clampLimit` caps `readMessages`, `search`, `activeThreads`, `listContainers`; `revisedSince` stops at `REVISION_SCAN_LIMIT`; `recallRoomMessages` returns at most 500 matches plus the `prior` rows asked for; more than 500 `timestamps` throws (`src/surface-cache/surface-cache.ts#At most 500 message timestamps are allowed`). `bots` and the policy store's `list` have no limit.
 - `readMessages` returns oldest first whatever `oldestFirst` says (that flag only picks which end the limit keeps), and hides deleted rows unless `includeDeleted`. Only `readMessages` rows carry `replyCount` and `files`; rows from `search`, `revisedSince` and the passive-memory reads do not.
-- `readMessages` asks the live fallback only when the cache has no hit and neither `noFallback` nor `before` is set (`src/surface-cache/surface-cache.ts#liveFallback`). It returns the fallback's rows without storing them. The fallback wired in production answers for Slack only and uses only `limit` from the options (`src/wiring.ts#liveFallback`), so a filtered read (`sub`, `self`, `tsSuffix`, …) has to pass `noFallback` or it can be answered with unfiltered recent messages. Every current caller does (see Traps).
+- `readMessages` asks the live fallback only when the cache has no hit and neither `noFallback` nor `before` is set (`src/surface-cache/surface-cache.ts#liveFallback`). It returns the fallback's rows without storing them. The fallback wired in production answers for Slack only and uses only `limit` from the options (`src/wiring.ts#liveFallback`); every non-test caller passes `noFallback` (see Traps).
 - `ingest` merge rules (`src/surface-cache/surface-cache.ts#ON CONFLICT (tenant_id, org_id, surface, account, container, ts) DO UPDATE SET`): a delete is permanent and freezes the stored content; an event with a lower `editedAt` than the stored row (absent counts as 0) does not change content; `sub` changes only when the event has the key; `self`, `bot`, `mentionsSelf`, `handled`, `ambientClaimed` only ever turn on; with `backfill: true` an ingest leaves `handled` and `ambientClaimed` of an existing row alone and new rows are born memory-claimed; the file list is replaced only when the event's content was accepted and `files` is present (`src/surface-cache/surface-cache.ts#content_accepted`).
 - Container state from events: `name` and `kind` change only when the event carries them; `members` is replaced only by a non-empty list, so an event cannot empty it; `source` is set once and later events never replace it.
 - `claimForAmbient` gives each `ts` to one caller only (`src/surface-cache/surface-cache.ts#AND NOT ambient_claimed`).
@@ -37,11 +37,11 @@ This directory keeps a copy of what QM has seen in chat "containers" (a Slack ch
 
 ## State
 
-- `channel_messages` (`src/surface-cache/surface-cache.ts#INSERT INTO channel_messages`): one row per message. Flags: `handled` (a turn was started for it; the judge caller and passive memory skip it), `ambient_claimed` (a judge pass has taken it), `memory_claimed` (passive memory has taken it or must not), `deleted`. `raw` is written at ingest and read by no code (grep of `src`, `plugins`, `cli`, `scripts`); only tests query it.
+- `channel_messages` (`src/surface-cache/surface-cache.ts#INSERT INTO channel_messages`): one row per message. Flags: `handled` (a turn was started for it; the judge caller and passive memory skip it), `ambient_claimed` (a judge pass has taken it), `memory_claimed` (passive memory has taken it or must not), `deleted`. `raw` is written at ingest and read by no code; only tests query it.
 - `channel_files` (`src/surface-cache/surface-cache.ts#INSERT INTO channel_files`): file metadata per message.
 - `channel_state` (`src/surface-cache/surface-cache.ts#INSERT INTO channel_state`): per container `last_ts`, `oldest_ts`, `name`, `kind`, `members`, `source`, `updated_at`. Also read in SQL by `src/directory/member-recall-rooms.ts#channel_state`.
 - `channel_policy` and `channel_policy_history` (`src/surface-cache/channel-policy-store.ts#channel_policy_history`): current policy per container, and one history row per successful `set`.
-- `ambient_judgments` (`src/surface-cache/ambient-judgment-store.ts#INSERT INTO ambient_judgments`) and `ack_emoji_picks` (`src/surface-cache/ack-emoji-pick-store.ts#INSERT INTO ack_emoji_picks`): insert-only. No code or trigger deletes their rows (grep of `src`, `plugins`, `cli`, `scripts`, `db`).
+- `ambient_judgments` (`src/surface-cache/ambient-judgment-store.ts#INSERT INTO ambient_judgments`) and `ack_emoji_picks` (`src/surface-cache/ack-emoji-pick-store.ts#INSERT INTO ack_emoji_picks`): insert-only. No code or trigger deletes their rows.
 - All durable, in Postgres, filtered by the org id from `src/config.ts#orgId` (env `ORG_ID`). Each factory calls `createPgPool`; the underlying connection pool is shared per connection string (`src/persistence/pg-pool.ts#sharedPools`). Nothing here is cached in memory and nothing runs on a timer.
 
 ## Already here, don't rebuild
@@ -50,7 +50,7 @@ This directory keeps a copy of what QM has seen in chat "containers" (a Slack ch
 - Edits and deletes since a time: `revisedSince`. Distinct bots seen in a container: `bots`, merged with the policy by `src/surface-cache/channel-policy-store.ts#policyView`. Container kind, source and oldest mirrored `ts`: `containerState`.
 - The context window shown to the judge (10 messages before the first trigger plus missing thread anchors): `src/surface-cache/ambient-judge.ts#ambientWindow`.
 - Three flags that look alike: `handled`, `ambientClaimed`, `memoryClaimed` (see State). Two result shapes that look alike: `AmbientDecision` is the in-memory verdict; a stored judgment has decision `act`, `ignore` or `fastlane`, the last written by the caller when a new message mentions the assistant (`src/api/app-ambient.ts#fastlane`).
-- `src/surface-cache/surface-cache.ts` re-exports nine of the types of `src/surface-cache/types.ts`, and both import paths are in use. The passive-memory and recall types are exported from `types.ts` only.
+- `src/surface-cache/surface-cache.ts` re-exports most types of `src/surface-cache/types.ts`, and both import paths are in use. The passive-memory and recall types are exported from `types.ts` only.
 
 ## Files
 
@@ -65,22 +65,21 @@ This directory keeps a copy of what QM has seen in chat "containers" (a Slack ch
 
 ## Tests
 
-- Run with `npm test` (`node scripts/run-pg-tests.mjs test/*.test.ts`) against a real Postgres (`scripts/run-pg-tests.mjs#DATABASE_URL`). Only `test/ambient-judge.test.ts` and the judge cases in `test/surface-cache.test.ts` are pure unit.
+- Runner and Postgres needs: root `INDEX.md` (Tests). Only `test/ambient-judge.test.ts` and the judge cases in `test/surface-cache.test.ts` are pure unit.
 - `test/surface-cache.test.ts` and `test/postgres-surface-cache.test.ts`: idempotent ingest, newest-edit-wins, permanent deletes, sticky `handled`, live fallback, read filters, room holding, `recallRoomMessages` isolation, policy history, tri-state `ambientEnabled`, compare-and-set edits. Run directly, the second file skips every test when `DATABASE_URL` is unset.
 - `test/slack-mirror-fidelity.test.ts`: stale, partial and post-delete ingests do not overwrite newer rows; reads the `raw` column with its own SQL.
 - `test/passive-channel-memory.test.ts`: each message is claimed once and survives edits, rollback and lease loss, per tenant.
 - `test/trigger-bots.test.ts`: trigger bots are keyed by bot id; re-runs `db/migrations/0009-trigger-bots-by-id.sql`.
 - `test/ambient-judge.test.ts` and `test/surface-cache-ambient.test.ts` assert on the rendered judge prompt (`trigger="true"`, `from="agent"`, `you are "qm"`, `scheduled check-in`); changing `renderAmbientPrompt` or `src/wake/wake-envelope.ts#recentMessagesBlock` fails them.
-- `test/ambient-judgment-store.test.ts` and `test/ack-emoji-pick-store.test.ts` each have a test titled "bounded at 5000 rows". No such bound exists; the assertions hold because `list` caps at 1000.
 
 ## Traps
 
 - `markHandled` inserts a row with empty text when the `ts` is not in the cache yet (`src/surface-cache/surface-cache.ts#DO UPDATE SET handled = TRUE`); the column defaults make that row ambient-claimed and memory-claimed (`db/schema.sql#ambient_claimed boolean DEFAULT true`).
 - The `rooms` option of `ingest` writes only `channel_state.source`, always under the default Slack key. It fills a missing source, and replaces an existing one only when that source's `assistant` equals the room's `left` (`src/surface-cache/surface-cache.ts#channel_state.source->>'assistant'`).
-- `claimPassiveMemoryTenants` claims nothing: it lists the tenants that have at least one pending row. Its SQL function repeats `PASSIVE_MEMORY_PREDICATE` (`db/schema.sql#claim_passive_memory_tenants`), as do two partial indexes (`db/migrations/0033-channel-messages-unclaimed-memory-index.sql#channel_messages_unclaimed_memory`); a change to the predicate must change those too.
+- `claimPassiveMemoryTenants` claims nothing: it lists the tenants that have at least one pending row. Its SQL function and two partial indexes repeat `PASSIVE_MEMORY_PREDICATE` (see `db/INDEX.md` (Traps)); a change to the predicate must change those too.
 - `readPendingPassiveMemoryMessages` and `claimPendingMemoryRooms` take the 50 oldest pending messages per room; the bound is `DEFAULT_SEARCH_LIMIT`, despite its name.
 - With `expectedOrders`, `set` is an UPDATE only: on a container that has no policy row yet it throws the "changed" error instead of creating one (`src/surface-cache/channel-policy-store.ts#expectedOrders`).
 - Every caller of `readMessages` in `src` and `plugins` passes `noFallback: true`, directly or through `src/api/slack-core-client.ts#noFallback: true`, `src/surfaces/generic-chat/protocol.ts#findMessage` or `src/slack/delivery.ts#personaContinues`. The live-fallback branch is reached only from tests (`test/surface-cache.test.ts`).
 - `listContainers` defaults to the maximum (500), not to 100. `last_ts` is the greatest `ts` compared as text; `oldest_ts` is compared as a number.
 - `record` in the two audit stores reads the org id at call time; `list`, `get` and `counts` use the value captured when the store was built (`src/surface-cache/ambient-judgment-store.ts#configOrgId()`).
-- No caller outside tests for `SurfaceCache.members`, `SurfaceCache.isMember`, `ChannelPolicyStore.history` or `ChannelPolicyStore.list` (grep of `src`, `plugins`, `cli`, `scripts`, `desktop`). `activeThreads` is reached only through `src/api/app-messaging.ts#activeSurfaceThreads`, which only tests call.
+- No caller outside tests for `SurfaceCache.members`, `SurfaceCache.isMember`, `ChannelPolicyStore.history` or `ChannelPolicyStore.list`. `activeThreads` is reached only through `src/api/app-messaging.ts#activeSurfaceThreads`, which only tests call.

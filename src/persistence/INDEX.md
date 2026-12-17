@@ -2,7 +2,7 @@
 
 Covers: `src/persistence/`
 
-The storage layer under every store in `src/`. It owns the shared Postgres connection pools and the tenant setting each query runs with, applies the schema migrations in `db/`, and offers four building blocks: a JSON document table (`DurableMap`), cross-process mutual exclusion (advisory lock and leader lease), cross-process events over `LISTEN`/`NOTIFY`, and a staging store for blobs in transit. A tenant is the customer whose rows a query may see; the bound tenant is what `src/tenants/context.ts#boundTenant` returns in the current async context. Example: `monitors.put(id, row)` on a `DurableMap` opens a transaction, sets `qm.tenant_id` to the bound tenant, bumps that table's counter in `durable_map_versions` and upserts `(id, json)`; the row's `tenant_id` comes from the column default `db/schema.sql#qm_bound_tenant`.
+The storage layer under every store in `src/`. It owns the shared Postgres connection pools and the tenant setting each query runs with, applies the schema migrations in `db/`, and offers four building blocks: a JSON document table (`DurableMap`), cross-process mutual exclusion (advisory lock and leader lease), cross-process events over `LISTEN`/`NOTIFY`, and a staging store for blobs in transit. Tenant and binding: `src/tenants/INDEX.md`; the bound tenant is what `src/tenants/context.ts#boundTenant` returns. Example: `monitors.put(id, row)` on a `DurableMap` opens a transaction, sets `qm.tenant_id` to the bound tenant, bumps that table's counter in `durable_map_versions` and upserts `(id, json)`; the row's `tenant_id` comes from the column default `db/schema.sql#qm_bound_tenant`.
 
 ## Entry points
 
@@ -23,7 +23,7 @@ The storage layer under every store in `src/`. It owns the shared Postgres conne
 - Can't: bind another tenant inside `withPgTransaction` or `forTenant(...).transaction` (`plugins/chassis/src/tenant.ts#A transaction is already open for another tenant`).
 - Can: cancel or time-limit one query with `PgQueryOptions`. An aborted `signal` sends a Postgres cancel request and destroys the connection (`src/persistence/pg-pool.ts#cancelThenClose`); `timeoutMs` (finite, at least 1) sets `statement_timeout` for that statement only (`src/persistence/pg-pool.ts#querySettings`).
 - The pooler URL is used only for the query pool, and only by a `createPgPool` whose URL equals the configured `databaseUrl` (`src/persistence/pg-pool.ts#pooledDatabaseUrl`). It must keep the same user, password and database, or `createPgPool` throws (`src/persistence/pg-pool.ts#DATABASE_POOL_URL must preserve`). The session pool (advisory locks, leases, `LISTEN`) and migrations always connect to the URL given to `createPgPool`. Session locks and `LISTEN` need a direct connection there; when an unlock reports not-held the lease logs `src/persistence/leader-lease.ts#transaction-pooling proxy`.
-- Pool sizes are read from the server unless fixed: share = (`max_connections` − reserved) / processes / 2, at least 1, with `processes` defaulting to 2 (`src/persistence/pg-pool.ts#connectionShare`). The query pool gets min(2 × `workers`, share), the session pool min(64, share) (`src/persistence/pg-pool.ts#sizeFromServer`). Through the pooler the query pool stays at 20; if the sizing query fails the pools stay at 20 and 64 (`src/persistence/pg-pool.ts#unsizedMax`). `configurePgPooling` also accepts fixed `queryMax` and `sessionMax`; wiring passes neither.
+- Pool sizes are read from the server unless fixed (`src/persistence/pg-pool.ts#connectionShare`, `src/persistence/pg-pool.ts#sizeFromServer`). Through the pooler the query pool stays at 20; if sizing fails the pools stay at 20 and 64 (`src/persistence/pg-pool.ts#unsizedMax`). `configurePgPooling` also accepts fixed `queryMax` and `sessionMax`; wiring passes neither.
 - Each advisory lock being held occupies one session-pool connection until its callback returns; locks nested in the same async context share that connection, and a waiter holds none while it sleeps (`src/persistence/advisory-lock.ts#withClient`). A lease instance holds one more while it has any key, and the listener one per database URL while anything is subscribed.
 - Migrations need a login that is a member of the schema owner role, or has CREATE on the schema and, if the ledger table exists, is a member of its owner role; otherwise the first unapplied migration throws (`src/persistence/pg-pool.ts#lacks migration authority`). Applied migrations only have their checksum compared, so a login without that authority can still run `migrateDatabase` against an up-to-date database.
 - An applied migration whose checksum differs from the source throws (`src/persistence/pg-pool.ts#checksum mismatch`), except id `schema`, whose checksum is the literal `current` (`src/persistence/pg-pool.ts#checksum: "current"`).
@@ -51,7 +51,7 @@ The storage layer under every store in `src/`. It owns the shared Postgres conne
 ## Already here, don't rebuild
 
 - A small record store: a table with `id`, `json`, `tenant_id` plus `src/persistence/durable-map.ts#createPostgresMap` gives get, put, insert-if-absent, shallow `merge`, row-locked `update` and `mutateMany`, conditional delete, `take`, `deleteBefore` and filtered, paged `select`.
-- Finding work across tenants from a sweeper with no bound tenant: `claimTenants` and `claimIds` call the SQL functions `claim_<table>_tenants` and `claim_<table>` (for example `db/schema.sql#claim_monitors_tenants`); `src/tenants/claim.ts#claimThenBind` then runs the work inside each tenant.
+- Finding work across tenants from a sweeper with no bound tenant: `claimTenants` and `claimIds` call the SQL functions `claim_<table>_tenants` and `claim_<table>` (for example `db/schema.sql#claim_monitors_tenants`); to then run the work inside each tenant, see `src/tenants/INDEX.md` (Already here).
 - Cross-process events: `src/persistence/postgres-notify-bus.ts#createPostgresNotifyBus`. For a raw channel with a catch-up hook after every (re)connect: `src/persistence/postgres-listener.ts#subscribePostgresChannel` and its `resync` callback.
 - Mutual exclusion, two kinds. `src/persistence/advisory-lock.ts#AdvisoryLock`: exclusive or shared, waiting or try, several keys at once with `tryWithLocks`. `src/persistence/leader-lease.ts#LeaderLease`: try-only, for a periodic job that one process should run; its callback gets a `lost` promise.
 - No-op twins: `src/persistence/advisory-lock.ts#createNoopAdvisoryLock` (scripts, tests, and the default of `src/deploy/render-deploy-provider.ts#createNoopAdvisoryLock` when no lock is passed) and `src/persistence/leader-lease.ts#createNoopLeaderLease` (scripts and tests only).
@@ -79,8 +79,8 @@ The storage layer under every store in `src/`. It owns the shared Postgres conne
 
 ## Tests
 
-- `npm test` runs `scripts/run-pg-tests.mjs`, which needs a Postgres 16+ server it may create databases on, clones a migrated template per test file and sets `DATABASE_URL` (`scripts/run-pg-tests.mjs#QM_TEST_TEMPLATE_DATABASE`). One file: `node scripts/run-pg-tests.mjs test/<name>.test.ts`.
-- Run with plain `node --test` and no `DATABASE_URL`, most Postgres tests here skip instead of failing, for example `test/advisory-lock.test.ts` and `test/postgres-migrations.test.ts`.
+- Runner and Postgres needs: root `INDEX.md` (Tests).
+- Without `DATABASE_URL`, most Postgres tests here skip instead of failing, for example `test/advisory-lock.test.ts` and `test/postgres-migrations.test.ts`.
 - `test/pg-pool-routing.test.ts` also needs `DATABASE_POOL_URL` on a transaction-mode PgBouncer; `npm test` skips it. It runs through `scripts/test-pgbouncer.sh` (Docker), from `.github/workflows/pgbouncer.yml`.
 - No database: `test/pg-pool.test.ts`, `test/pg-transaction-rollback.test.ts`, `test/pg-ca-options.test.ts`, `test/blob-transfer.test.ts` (in-file S3 fake), and `test/postgres-notify-order.test.ts` and `test/postgres-listener-race.test.ts`, which replace `src/persistence/pg-pool.ts` with `mock.module`.
 - `test/postgres-migrations.test.ts`: concurrent migrators apply an id once, checksum drift rejects, failures roll back unrecorded, concurrent-index and `replaces` rules. `test/app-login-migrations.test.ts`: the migration authority rule.
@@ -89,7 +89,7 @@ The storage layer under every store in `src/`. It owns the shared Postgres conne
 - `test/postgres-map.test.ts`, `test/batch-paths.test.ts`, `test/tenant-claim.test.ts`: map operations, case-folded `select`, `mutateMany` atomicity, claims.
 - `test/advisory-lock.test.ts`, `test/leader-lease.test.ts`: lock semantics. The lease test repeats the lock-key expression `hashtextextended('leader-lease:…', 0)` to find and kill the holder's backend, so changing the key scheme breaks it.
 - `test/postgres-listener.test.ts`, `test/postgres-run-stream.test.ts`, `test/run-stream-events.test.ts`: shared `LISTEN` backend and recovery; stream frames are sized against `MAX_NOTIFY_PAYLOAD_BYTES`.
-- `test/migration-policy.test.ts` does not compare checksums, whatever its test names say: each test only asserts that a store constructor does not throw on an unreachable URL. The comparison exists only at `src/persistence/pg-pool.ts#checksum mismatch`, against a database's ledger.
+- `test/migration-policy.test.ts`: store constructors do not throw on an unreachable URL.
 
 ## Traps
 
@@ -108,4 +108,4 @@ The storage layer under every store in `src/`. It owns the shared Postgres conne
 - The S3 blob store checks `expectedSha256` after the upload and deletes the object on mismatch (`src/persistence/blob-transfer.ts#hash-mismatch cleanup`). Uploads above 16 MiB switch to multipart (`src/persistence/blob-transfer.ts#S3_PART_BYTES`).
 - The local `sweep` deletes every old file in the directory, including `.part` files; `ensureExpiry` exists only on the S3 store.
 - `isNoSuchKey` and `isNoSuchLifecycleConfiguration` treat any HTTP 404 as a match (`src/persistence/s3.ts#httpStatusCode === 404`).
-- `src/persistence/blob-transfer.ts#createMemoryBlobTransferStore` has no caller outside `test/`. `definePgMigration`, `connectionShare`, `concurrentIndexName` and `pgMigrationChecksum` are exported from `src/persistence/pg-pool.ts` but used outside it only by tests (grep of the whole checkout except `node_modules`).
+- `src/persistence/blob-transfer.ts#createMemoryBlobTransferStore` has no caller outside `test/`. `definePgMigration`, `connectionShare`, `concurrentIndexName` and `pgMigrationChecksum` are exported from `src/persistence/pg-pool.ts` but used outside it only by tests.

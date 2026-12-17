@@ -30,7 +30,7 @@ Who the turn runs as:
 
 Running and delivering:
 
-- One fire, one run: the body runs inside `deps.idempotency.once(spec.fireKey, …)`. A repeat with the same fire key returns `ran: false`, plus `inFlight: true` while the first is still running (`src/triggers/run-trigger.ts#inFlight`). A committed key blocks repeats for the store's retention, 14 days by default (`src/idempotency/idempotency-store.ts#DEFAULT_RETENTION_MS`). If the body throws, the claim is released and the fire can run again (`src/idempotency/idempotency-store.ts#release claim`).
+- One fire, one run: the body runs inside `deps.idempotency.once(spec.fireKey, …)`. A repeat with the same fire key returns `ran: false`, plus `inFlight: true` while the first is still running (`src/triggers/run-trigger.ts#inFlight`). Retention and release on throw: see `src/INDEX.md` (idempotency `once`).
 - Can: deliver the reply to `spec.destination` when it is the home room and home access passed, or when `src/triggers/run-trigger.ts#export async function destinationVisible` says the owner can see it. Otherwise the turn still runs, the reply is dropped and the outcome becomes `refused` (`src/triggers/run-trigger.ts#notVisibleNote`).
 - `destinationVisible` for a person: when a directory and `deps.resolveRecipient` are wired, a `principal` target must be the owner or resolve to exactly one member with that principal or Slack id (`src/triggers/run-trigger.ts#principalDestinationVisible`); a `web` thread is checked against the scope of its session (`src/triggers/run-trigger.ts#webScopeVisible`); every other target is mapped to a DM, group or channel by `src/triggers/run-trigger.ts#function destinationRoom` and checked with `src/directory/visibility.ts#isVisible`. A target that maps to nothing is not visible.
 - `destinationVisible` for a scope actor: only its home channel or group, or, from a channel or group scope, a `principal` that resolves to exactly one member under the same rule; in both cases the room must pass `resolveScopeActor`. A scope actor of any other scope kind has no visible destination.
@@ -83,7 +83,7 @@ Stores, resumes and notices:
 
 ## Tests
 
-- Run with `npm test`, which is `node scripts/run-pg-tests.mjs test/*.test.ts` and needs a Postgres it may create databases on (`scripts/run-pg-tests.mjs#DATABASE_URL`). The runner takes test file paths as arguments. The `runTrigger` tests use Postgres-backed maps for idempotency and identity, with a stub `run`, stub directory and sessions, and an in-memory delivery store; `test/keychain-ask.test.ts` and `test/secret-drop.test.ts` build the whole app.
+- Runner and Postgres needs: root `INDEX.md` (Tests). The `runTrigger` tests use Postgres-backed maps for idempotency and identity, with a stub `run`, stub directory and sessions, and an in-memory delivery store; `test/keychain-ask.test.ts` and `test/secret-drop.test.ts` build the whole app.
 - `test/run-trigger.test.ts`: a monitor with a visible destination gets `surfaceTools` and enqueues nothing; a cron enqueues its reply; a `queued` result throws with the fire key unspent; a concurrent fire reports `inFlight`.
 - `test/run-trigger-home-scope.test.ts`: the home-scope gate when the directory does not know the room; scope-run triggers are refused on unknown, empty or non-internal rosters.
 - `test/cron-scope-shared.test.ts`: owner-left and persona-role checks come before any side effect; a hidden destination gets neither reply nor error notice; edit-notice text and self-edit suppression.
@@ -95,11 +95,11 @@ Stores, resumes and notices:
 
 ## Traps
 
-- The outcome flags have side effects in callers. The cron scheduler deletes the cron on `ownerLeft` and disables it on any other `authzFailed` (`src/cron/scheduler.ts#outcome.ownerLeft`); the webhook receiver and the monitor poller disable their row on `authzFailed` (`src/webhooks/webhook-receiver.ts#fail-closed`, `src/monitors/monitor-poller.ts#outcome.authzFailed`).
+- The outcome flags have side effects in callers: the cron scheduler, webhook receiver and monitor poller delete or disable their row (see `src/cron/INDEX.md`, `src/webhooks/INDEX.md` and `src/monitors/INDEX.md`).
 - A fire skipped for failed home membership returns `ran: true` with a `note` and no `status`, and its fire key is committed (`src/triggers/run-trigger.ts#if (!homeAccess.ok)`). The cron scheduler records such a fire as `ok` (`src/cron/scheduler.ts#outcome.status ?? (outcome.authzFailed`).
 - The "delivery skipped" note says "cron owner" on every surface (`src/triggers/run-trigger.ts#notVisibleNote`).
 - With no directory wired and a person as owner, `destinationVisible` returns true for channel and group rooms and for `principal` targets. `web` threads and DMs are still checked.
-- `TriggerSpec.shadow` and `TriggerSpec.turnWallClockMs` are read by `runTrigger`, but no caller sets them (grep of every file in the checkout that mentions `runTrigger`, tests included).
+- `TriggerSpec.shadow` and `TriggerSpec.turnWallClockMs` are read by `runTrigger`, but no caller sets them, tests included.
 - A `personaId` on the spec is dropped by the turn unless the surface is `cron`, `webhook` or `loop` (`src/api/app-turn.ts#["cron", "webhook", "loop"].includes(req.surface)`).
 - With no `spec.threadRef`, the fire key is the thread ref. Both are parsed by prefix elsewhere: `src/triggers/provenance.ts#parseWakeFireKey`, `src/sessions/session-store.ts#sessionOrigin`, `src/monitors/monitor-store.ts#finalWakeMonitorId`.
 - The approval continuation returns `{ status: "queued" }` before the trigger has run; a failure is reported, not returned (`src/triggers/approval-continuation.ts#void runTrigger`).
@@ -107,6 +107,6 @@ Stores, resumes and notices:
 - `fireAskResolution` throws when the same resolution is already in flight (`src/triggers/keychain-ask.ts#credential approval resume is already running for this request`). The sweep catches any throw and leaves the ask unmarked, so the next tick retries.
 - The sweep records the `keychain.ask.expire` audit event before it fires; an expired ask whose fire throws is recorded again on the next tick (`src/triggers/keychain-ask.ts#keychain.ask.expire`).
 - `createDeduped` returns the row already stored under the content id and discards the new one.
-- `markBotWork` lists `crons`, `loops`, `monitors` and `keychain_asks`; `webhooks` is not in the list.
+- `markBotWork` does not touch `webhooks`.
 - The cron edit notice builds its idempotency key from a random UUID, so two calls for one edit are not deduplicated (`src/triggers/edit-notice.ts#cron-edit-notice:`).
 - `composeCronEditNotice` reads change tokens of the form `key` or `key=value`. Tokens it has no clause for, such as `runtime` and `script`, add nothing; `owner` adds the takeover sentence (`src/triggers/edit-notice.ts#LIFECYCLE_VERB`).

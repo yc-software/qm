@@ -48,7 +48,6 @@ Sign-off, admin and self-API:
 
 - A sign-off is asked under the key `signoff:` plus a hash of the step key, matched exactly, with no session or always grant (`src/tools/sign-off.ts#inTurnSignOff`).
 - `createAdminCall` accepts only an action that is a key of `adminOperations`, with arguments that match that operation's schema; extra properties fail (`src/tools/admin.ts#Invalid admin action or arguments`). `configure` refuses the `service-credentials` and `connectors` resources (`src/tools/admin.ts#Secret-bearing configuration`). It makes no authority check: it sends an HTTP request to `/v1/admin/...` with the turn's capability token. The routes are declared in `src/api/routes/admin.ts#/v1/admin/`.
-- Which admin actions the model is offered is decided in `src/agent/agent-tools/control.ts#exposedAdminOps`: all of them when `admin.operationsAvailable` is set and the role is not `owner`, or when no context is bound yet; those in `OWNER_ADMIN_ACTIONS` when it is set and the role is `owner`; only `whoami` otherwise. The orchestrator sets `operationsAvailable` to `actorIsOrgAdmin`.
 - `createSelfApiCall` refuses paths with a `.` or `..` segment and does not follow redirects. A call with `approvedRequestId` runs in-process through `InProcessApi.listener` and throws when there is none (`src/tools/self-api.ts#approved requests run only inside core`). `createAdminCall` builds its client without a listener and never passes an approved id.
 
 ## State
@@ -79,7 +78,7 @@ Sign-off, admin and self-API:
 
 ## Tests
 
-- `npm test` runs `node scripts/run-pg-tests.mjs test/*.test.ts`. The runner needs a Postgres 16+ server at `DATABASE_URL` on which it may create databases (`scripts/run-pg-tests.mjs#DATABASE_URL`). One file: `node scripts/run-pg-tests.mjs test/exec-timeout.test.ts`.
+- Runner and Postgres needs: root `INDEX.md` (Tests).
 - Command path, with stub sandboxes: `test/execute-credential-preparation.test.ts` (order is policy, provision, resolve, commit, run; conflicts and two single-use grants fail before any commit), `test/execute-approval-provision-retry.test.ts` (a spent approval is restored when provisioning fails), `test/sandbox-open-continuity.test.ts` (cross-scope: both policies, exact one-use approvals, source credentials refused), `test/execute-scratch.test.ts`, `test/exec-timeout.test.ts`, `test/background-tool-context.test.ts`.
 - Files: `test/selected-sandbox-files.test.ts` (`sandboxId` routing, another scope's computer is read-only), `test/memory-file-routing.test.ts`, `test/tool-output-readback.test.ts`, `test/read-cancellation.test.ts`.
 - Publish and app source, on Postgres: `test/publish-primitive.test.ts`, `test/publish-default-audience.test.ts`, `test/app-files.test.ts`.

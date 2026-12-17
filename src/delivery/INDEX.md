@@ -10,12 +10,12 @@ A delivery (`src/types.ts#export interface Delivery {`) is one outbound message:
 - `src/delivery/relay.ts#createDeliveryRelay`: one relay per chat client, made at `src/wiring.ts#createDeliveryRelay(deliveries` (generic chat when configured, Ando, Teams, Discord). Wiring's background start starts them; the Discord one is started by its integration (`src/surfaces/discord/integration.ts#runtime.relay.start()`).
 - `src/delivery/run-result-delivery.ts#wireRunResultDeliveries`: called once at `src/wiring.ts#const runResultRecovery = wireRunResultDeliveries(`. It subscribes to `runs.onTerminal` when called. Its `sweep` runs every 60 s under the advisory lock `src/wiring.ts#run-result-sweep`.
 - `transcribeUndelivered("web")`: timer every 5 s (`src/wiring.ts#deliveries.transcribeUndelivered("web")`).
-- The relays and both timers start only when background work is enabled (`src/wiring.ts#if (!config.backgroundWorkEnabled) return;`, env `src/config.ts#BACKGROUND_WORK_ENABLED`). The `onTerminal` listener does not depend on it.
+- The relays and both timers are background work (see `src/INDEX.md`, `BACKGROUND_WORK_ENABLED`). The `onTerminal` listener is not.
 - Senders outside this directory: Slack (`src/slack/delivery-jobs.ts#createSlackDeliveryJobs`, types in `src/types.ts#SLACK_DELIVERY_TYPES`, using `claimHead`, `defer`, `pendingHeads`, `onEnqueue`) and the web event stream (`src/api/routes/web-events.ts#app.pendingDeliveries("web")`).
 - HTTP: `GET /v1/deliveries` calls `claimPending` when given `claimMs` and `pending` otherwise (`src/api/routes/turns.ts#/v1/deliveries`, `src/api/app-messaging.ts#pendingDeliveries(type, claimMs)`); acks are `src/api/routes/turns.ts#/v1/deliveries/:id/ack` and `src/api/routes/turns.ts#/v1/deliveries/ack-by-key`.
 - Acking a run's delivery by key: `src/api/slack-core-client.ts#ackRunDelivery` and `src/surfaces/generic-chat/turns.ts#ackRunDelivery`.
 - Helpers called from other directories: `src/delivery/delivery-store.ts#turnDeliveryProvenance` (`src/core/orchestrator.ts#turnDeliveryProvenance({`), `src/delivery/relay.ts#refusedStatus` (`src/surfaces/discord/client.ts#refusedStatus`, `src/surfaces/generic-chat/outbound.ts#refusedStatus`), `src/delivery/run-result-delivery.ts#replyEditNote` (`src/surfaces/surface-tools.ts#replyEditNote`, `src/surfaces/turn-driver.ts#replyEditNote`).
-- `src/delivery/delivery-store.ts#createDeliveryStore` (in memory): no importer in `src`; used by `scripts/monitor-smoke.ts#createDeliveryStore()` and by tests (grep of the whole checkout).
+- `src/delivery/delivery-store.ts#createDeliveryStore` (in memory): no importer in `src`; used by `scripts/monitor-smoke.ts#createDeliveryStore()` and by tests.
 
 ## Can and can't
 
@@ -39,18 +39,18 @@ A delivery (`src/types.ts#export interface Delivery {`) is one outbound message:
 - Table `deliveries` (`db/schema.sql#CREATE TABLE public.deliveries`, written at `src/delivery/postgres-delivery-store.ts#INSERT INTO deliveries`). A row is pending while `delivered_at` and `expired_at` are null and `shadow` is false; `claim_expires_at` is the claim. Durable.
 - Tenant scope: most queries run under the bound tenant with no `tenant_id` predicate and rely on the table's policy (`db/schema.sql#CREATE POLICY tenant_isolation ON public.deliveries`). Only `claimHead`, `defer` and `posted` take a `Tenant` and filter by it.
 - SQL functions that work across tenants, called through `src/tenants/claim.ts#claimRows`: `claim_deliveries`, `pending_delivery_heads` and `undelivered_delivery_tenants` return rows of serving tenants only (`db/schema.sql#qm_serving_tenants`); `db/schema.sql#CREATE FUNCTION public.expire_deliveries` has no such filter.
-- Session transcript items: `withWebTranscriptDeliveries` appends through `sessions.appendDelivery`, which inserts at most once per session, turn id (the delivery id, or the run id for a failure note) and kind (`src/sessions/session-items.ts#async appendDelivery`). `src/delivery/run-result-delivery.ts#recordRunFailureEntry` appends a `turn_failure` item for a failed non-swarm run after waiting up to 10 min for the thread to have no running run (`src/delivery/run-result-delivery.ts#FAILURE_RECORD_WAIT_MS`).
+- Session transcript items: `withWebTranscriptDeliveries` appends through `sessions.appendDelivery` (dedupe rule: `src/sessions/INDEX.md`); the turn id is the delivery id, or the run id for a failure note. `src/delivery/run-result-delivery.ts#recordRunFailureEntry` appends a `turn_failure` item for a failed non-swarm run after waiting up to 10 min for the thread to have no running run (`src/delivery/run-result-delivery.ts#FAILURE_RECORD_WAIT_MS`).
 - In memory only: enqueue listeners (`src/delivery/postgres-delivery-store.ts#enqueueListeners`), which fire only in the process that enqueued, so relays in other processes find the row on their poll; the set of idempotency keys already written to a transcript (cleared when it reaches 1000, `src/delivery/web-transcript-delivery.ts#RECORDED_CACHE_CAP`); a relay's in-flight set; everything in `createDeliveryStore`.
 - The run-result sweep looks at runs that finished between 60 min and 60 s ago and enqueues those whose `run:<id>` key has no row (`src/delivery/run-result-delivery.ts#RUN_RESULT_SWEEP_LOOKBACK_MS`, `src/delivery/run-result-delivery.ts#RUN_RESULT_SWEEP_GRACE_MS`).
 
 ## Already here, don't rebuild
 
 - A sender loop for a new destination type: `src/delivery/relay.ts#createDeliveryRelay`. It claims with `claimDue`, polls every quarter of the claim time, wakes on enqueue, runs each send under the row's tenant, and drains in-flight sends on stop.
-- Three ways to take work: `claimDue` (relays; all serving tenants, head of each target), `claimHead` with `defer` (Slack jobs; one target, `defer` moves the claim expiry), `claimPending` (HTTP poll; current tenant, every row). `pending` reads without claiming.
+- Three ways to take work: `claimDue` (relays), `claimHead` with `defer` (Slack jobs; `defer` moves the claim expiry), `claimPending` (HTTP poll); ordering rules in Can and can't. `pending` reads without claiming.
 - Provenance for a turn's deliveries: `src/delivery/delivery-store.ts#turnDeliveryProvenance`.
 - "Did this run already get a failure entry": `src/delivery/web-transcript-delivery.ts#turnRecordedFailure`. Both the `turn_failure` transcript delivery and `recordRunFailureEntry` use it, so one failed run yields one entry.
 - The "Edited after a reply check" note: `src/delivery/run-result-delivery.ts#replyEditNote`.
-- Failing a delivery from a surface: `src/api/app-messaging.ts#async failDelivery` declines an approval card the delivery carried, then calls the store's `fail`. The relays in wiring are given that function as their `fail`.
+- Failing a delivery from a surface: `src/api/app-messaging.ts#async failDelivery` (behavior: `src/api/INDEX.md`); the relays in wiring are given it as their `fail`.
 
 ## Files
 
@@ -65,7 +65,7 @@ A delivery (`src/types.ts#export interface Delivery {`) is one outbound message:
 
 ## Tests
 
-- `npm test` runs `node scripts/run-pg-tests.mjs test/*.test.ts` and needs a Postgres it may create databases on (`scripts/run-pg-tests.mjs#DATABASE_URL`).
+- Runner and Postgres needs: root `INDEX.md` (Tests).
 - `test/delivery-store-contract.ts` is one contract run against both stores, by `test/delivery-store.test.ts` (in memory) and `test/postgres-delivery-store.test.ts` (Postgres): idempotent enqueue, claims, expiry, revival of an expired key, terminal `fail`, lookup by posted message. A change in store behavior has to be made in both implementations.
 - `test/postgres-delivery-store.test.ts` also pins: two instances never claim the same row, rows for one target go out in creation order, NULs and lone surrogates are cleaned from text.
 - `test/run-result-delivery.test.ts`: which terminal runs get a `run:<id>` delivery and which stay silent; the sweep re-enqueues missed rows after the grace window; one `turn_failure` entry per failed run. It asserts on the exact failure text and on the `Edited after a reply check: …` wording.

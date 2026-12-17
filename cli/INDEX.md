@@ -9,9 +9,9 @@ Covers: `cli/`
 - `cli/bin/qm.ts`: the executable. Passes `process.argv.slice(2)` to `cli/src/cli.ts#main`. Published as `dist/bin/qm.js` (`cli/package.json#dist/bin/qm.js`); in a checkout `npm run qm` runs the TypeScript file with `node` (`cli/package.json#node -- bin/qm.ts`).
 - `@yc-software/qm/contract`: the only import subpath (`cli/package.json#"exports"`). It resolves to the build of `cli/src/contract.ts` under `dist/`, which is not checked in, so `npm run build` must run first. The repository root depends on this package as `package.json#file:./cli`.
 - Package scripts (`cli/package.json#"scripts"`): `build` (delete `dist`, then `tsc -p tsconfig.build.json`), `prepack` (runs `build`), `typecheck` (`tsrs`), `test`, `test:e2e`, `test:all`, `test:pack`.
-- Who reads each template. Outside tests there is no other reader (grep of the checkout's code, Dockerfiles, scripts and workflows for `templates/`):
+- Who reads each template. Outside tests there is no other reader:
   - `cli/templates/aws/*.tf`: `cli/src/provider-scaffold.ts#awsScaffold`, whose `files` is called only from `qm init`.
-  - `cli/templates/aws/microvm-agent/Dockerfile` and `agent.mjs`: `cli/src/commands/infra.ts#microvmBuildArchive` zips both for `qm infra build-image`; `scripts/aws-build-sandbox-image.ts#AGENT_DIR` zips the same two files; `cli/src/backends/docker.ts#localAgentSource` and `local/Dockerfile#agent.mjs` copy `agent.mjs` into local Docker sandbox images.
+  - `cli/templates/aws/microvm-agent/Dockerfile` and `agent.mjs`: `cli/src/commands/infra.ts#microvmBuildArchive` zips both for `qm infra build-image`; `cli/src/backends/docker.ts#localAgentSource` and `local/Dockerfile#agent.mjs` copy `agent.mjs` into local Docker sandbox images. The second MicroVM zip builder is under Already here.
   - `cli/templates/fly/<service>.toml`: `cli/src/backends/fly.ts#deriveToml`.
   - `cli/templates/slack-manifest.json` and `cli/templates/slack-sso-manifest.json`: `cli/src/slack-manifests.ts#renderSlackManifests`, called by `qm init`, by `qm slack render` (`cli/src/commands/outputs.ts#renderSlackFiles`) and by `qm outputs` (`cli/src/commands/outputs.ts#deploymentOutputs`). `cli/src/backends/doctor.ts#requiredSlackScopes` reads the bot manifest's scopes. Core reads the bot manifest at run time (`src/surfaces/slack-manifest.ts#loadTemplate`), and `deploy/core/Dockerfile#cli/templates/slack-manifest.json` copies it into the core image.
   - `cli/templates/deployment/`: `cli/src/commands/init.ts#scaffoldDeploymentSkill`.
@@ -44,15 +44,15 @@ AWS Terraform scaffold (`cli/templates/aws/`):
 - Terraform writes the `DATABASE_URL` secret value only when `DATABASE_URL` is in `secret_names`, with `sslmode=no-verify` (`cli/templates/aws/main.tf#aws_secretsmanager_secret_version`).
 - Destructive defaults are off: `db_skip_final_snapshot`, `ecr_force_delete`, `object_store_force_destroy` default to false and `secret_recovery_window_days` to 7 (`cli/templates/aws/variables.tf#secret_recovery_window_days`). The ALB log bucket is always `force_destroy` (`cli/templates/aws/main.tf#alb_logs`).
 - Provider pins: Terraform `>= 1.7`, AWS provider `>= 6.6, < 7.0`; the provider refuses any account other than `account_id` (`cli/templates/aws/versions.tf#allowed_account_ids`).
-- The CLI never rewrites `infra/*.tf` after `qm init`. The only writer is `cli/src/commands/init.ts#writeIfAbsent`, and `runInit` stops when a config already exists (`cli/src/commands/init.ts#refusing to overwrite`).
+- The CLI never rewrites `infra/*.tf` after `qm init`. The only writer is `cli/src/commands/init.ts#writeIfAbsent`; init refusal rules: `cli/src/commands/INDEX.md`.
 - `qm infra render` rewrites only `infra/terraform.tfvars` (`cli/src/terraform.ts#renderTerraformVars`), and regenerates it whole: variables in `cli/src/terraform.ts#DERIVED_VARS` come from the config (`db_instance_class` keeps the operator's value when `aws.dbInstanceClass` is unset); other variables keep the operator's value only if `infra/variables.tf` declares them or they are in `OPERATOR_DEFAULTS`; anything else in the file, comments included, is dropped (`cli/src/terraform.ts#terraformVars`).
-- The CLI refuses AWS work on an old scaffold: when `infra/terraform.tfvars` exists and `infra/main.tf` has `qm_scaffold_version` below 4, `cli/src/terraform.ts#assertTerraformScaffoldSupportsConfig` throws. It is called from `renderTerraformVars` and `cli/src/backends/aws.ts#awsTopology`. The current value is `cli/templates/aws/main.tf#qm_scaffold_version`.
+- The current scaffold version is `cli/templates/aws/main.tf#qm_scaffold_version`; the CLI's minimum-version rule is in `cli/src/INDEX.md` (AWS).
 
 MicroVM guest image (`cli/templates/aws/microvm-agent/`):
 
 - The daemon checks no credential and runs commands and file reads and writes as its own user on any path (`cli/templates/aws/microvm-agent/agent.mjs#createServer`). Access control sits in front of it: the AWS client sends a per-MicroVM token in `X-aws-proxy-auth` to the MicroVM endpoint (`src/sandbox/aws-microvm-api.ts#vmFetch`); the local client sends none (`src/sandbox/local-sandbox.ts#async function daemon`).
 - Limits in the daemon: request body, stdout and stderr are each capped at 256 MiB (`cli/templates/aws/microvm-agent/agent.mjs#MAX_BUFFER`); `timeoutSec` defaults to 60; a timeout kills with SIGKILL and reports `code: 124, timedOut: true`; `/read` and `/write` move a whole file as base64 in one JSON body. The AWS client splits writes above 32 MiB into parts and joins them with a command (`src/sandbox/aws-microvm-api.ts#writeChunkBytes`).
-- It listens on `0.0.0.0`, port `AGENT_PORT` or 8080 (`cli/templates/aws/microvm-agent/agent.mjs#AGENT_PORT`). No image sets `AGENT_PORT`; only `test/local-sandbox.test.ts#AGENT_PORT` does (grep of the checkout).
+- It listens on `0.0.0.0`, port `AGENT_PORT` or 8080 (`cli/templates/aws/microvm-agent/agent.mjs#AGENT_PORT`). No image sets `AGENT_PORT`; only `test/local-sandbox.test.ts#AGENT_PORT` does.
 - The image installs `gh` and the AWS CLI from arm64 archives only; only Litestream has an architecture switch (`cli/templates/aws/microvm-agent/Dockerfile#linux_arm64`, `cli/templates/aws/microvm-agent/Dockerfile#awscli-exe-linux-aarch64`, `cli/templates/aws/microvm-agent/Dockerfile#LS_ARCH`). Downloads are checked against pinned SHA-256 values and the base image is digest-pinned.
 
 Fly templates (`cli/templates/fly/`):
@@ -64,38 +64,35 @@ Fly templates (`cli/templates/fly/`):
 Slack manifests:
 
 - `cli/src/slack-manifests.ts#renderSlackManifests` changes only the display name, description and bot display name (from `config.botName`, default `qm`, and `orgId`) and the SSO redirect URL (`<publicUrl>/auth/callback`). Scopes, events and Socket Mode come from the templates. Output is YAML.
-- The SSO manifest is written only when `cli/src/slack-manifests.ts#usesSlackOidc` finds a `slack.com` host in one of four `env.core` OIDC keys; otherwise `qm slack render` deletes a stale `slack-sso-manifest.yml` (`cli/src/commands/outputs.ts#renderSlackFiles`).
-- `qm outputs` fails unless `services` includes `slack` and the manifests on disk equal a fresh render (`cli/src/commands/outputs.ts#outputs requires the slack service`).
-- `qm doctor`, when `services` includes `slack` and a bot token is available, compares the token's granted scopes with the deployment's `slack-app-manifest.yml` if it exists, else with `cli/templates/slack-manifest.json`, and warns when the local manifest lacks scopes the template has (`cli/src/backends/doctor.ts#requiredSlackScopes`).
+- The SSO manifest is written only when `cli/src/slack-manifests.ts#usesSlackOidc` finds a `slack.com` host in one of four `env.core` OIDC keys.
+- `qm outputs` rules: `cli/src/commands/INDEX.md`.
 
 Deployment skill (`cli/templates/deployment/`):
 
-- `qm init`, for every target, copies `deployment.md` to the deployment root, and `SKILL.md`, `agents/openai.yaml` and the references `fly`, `aws`, `render`, `slack`, `email` to `.codex/skills/deploy-qm/` (`cli/src/commands/init.ts#scaffoldDeploymentSkill`). Existing files are left untouched. Because `runInit` refuses a directory that already has a config, the CLI never updates a deployment's copies later.
-- Can't: get `references/porter.md` from `qm init`; it is not in that list. The file is still packed into the npm package with the rest of `templates`.
+- `qm init`, for every target, copies `deployment.md` to the deployment root, and `SKILL.md`, `agents/openai.yaml` and the references `fly`, `aws`, `render`, `slack`, `email` to `.codex/skills/deploy-qm/` (`cli/src/commands/init.ts#scaffoldDeploymentSkill`). Existing files are left untouched, and the CLI never updates a deployment's copies later.
 
 Package and image manifest:
 
 - Requires Node 24 or later (`cli/package.json#"engines"`). The package ships `dist`, `templates` and `manifest.json` (`cli/package.json#"files"`).
-- `cli/src/manifest.ts#manifestRef` and `sandboxBaseRef` throw unless the reference ends in `@sha256:` plus 64 hex digits. On the docker target a config's `imageOverrides[service]` takes precedence over the manifest (`cli/src/backends/docker.ts#imageRef`).
+- `cli/src/manifest.ts#manifestRef` and `sandboxBaseRef` throw unless the reference ends in `@sha256:` plus 64 hex digits.
 - There is no template directory for the `docker` or `render` target: their scaffolds are inline strings in `cli/src/provider-scaffold.ts#dockerScaffold` and `cli/src/provider-scaffold.ts#renderScaffold`.
 
 ## State
 
-- `cli/manifest.json`: image references for `core`, `egress-proxy` and the sandbox base. In the repository they are placeholders. `.github/workflows/publish-cli.yml#Pin published image digests` overwrites the file with registry digests in the CI workspace before `npm publish`.
+- `cli/manifest.json`: image references for `core`, `egress-proxy` and the sandbox base; how CI pins it at publish: `.github/INDEX.md` (State).
 - `cli/dist/`: build output, ignored by `cli/.gitignore`.
 - Files these templates become in a deployment directory: `infra/main.tf`, `infra/outputs.tf`, `infra/variables.tf`, `infra/versions.tf`, `infra/terraform.tfvars`; `deployment.md`; `.codex/skills/deploy-qm/...`; `slack-app-manifest.yml`, `slack-sso-manifest.yml`; `.generated/fly/<appPrefix>/<service>.fly.toml` (`cli/src/backends/fly.ts#writeDerived`).
-- Durable AWS resources the scaffold declares: RDS instance `<cluster>-core`; the object bucket (versioned; prefixes `deployment/layers/`, `deployment/microvm-images/`, the transfer prefix); Secrets Manager secrets `<secrets_prefix><name>`; DynamoDB table `<cluster>-deploy-locks` with hash key `lockKey` and TTL attribute `expiresAt`, which `cli/src/aws-lease.ts#acquireAwsLease` uses as a one-hour deploy lease; CloudWatch log groups `/ecs/<ecs_service>` and `/aws/lambda/microvms/<image>` with 30-day retention.
-- Terraform outputs (`cli/templates/aws/outputs.tf`) are not read by code (grep of `cli/src`, `src`, `scripts`, `plugins`, `deploy` and the workflows for the output names and `terraform output`); the operator copies them into the config.
+- Durable AWS resources the scaffold declares: RDS instance `<cluster>-core`; the object bucket (versioned; prefixes `deployment/layers/`, `deployment/microvm-images/`, the transfer prefix); Secrets Manager secrets `<secrets_prefix><name>`; DynamoDB table `<cluster>-deploy-locks` (lease rules: `cli/src/INDEX.md` State); CloudWatch log groups `/ecs/<ecs_service>` and `/aws/lambda/microvms/<image>` with 30-day retention.
+- Terraform outputs (`cli/templates/aws/outputs.tf`) are not read by code; the operator copies them into the config.
 - Env: the daemon reads `AGENT_PORT`. The fixtures set `FLY_BIN` (read by `cli/src/util.ts#flyBin`) and `FAKE_FLY_LOG`, and prepend a fake `git` to `PATH` (`cli/test/render-fixture.ts#process.env.PATH`).
 - In memory only, per test: the fake Render cloud in `cli/test/render-fixture.ts#renderState` (services, env vars, deploys, projects, custom domains, one database).
 
 ## Already here, don't rebuild
 
-- Exec daemon: one file, `cli/templates/aws/microvm-agent/agent.mjs`, serves both the AWS MicroVM image and the local Docker sandbox images.
-- Two builders of the MicroVM image zip: `cli/src/commands/infra.ts#microvmBuildArchive` (used by `qm infra build-image`; in-process zip writer; key `deployment/microvm-images/<sha256>.zip`; records the image version and execution role in the config through `cli/src/commands/infra.ts#recordImagePin`) and `scripts/aws-build-sandbox-image.ts` (shells out to `zip`; configured by `AWS_SANDBOX_*` env; key `deployment/microvm-images/<imageName>.zip`).
-- Two builders of the local sandbox image: `cli/src/backends/docker.ts#ensureLocalSandboxImage` (docker target; builds from the manifest's sandbox base unless `sandbox.image` is set; daemon at `/opt/qm/agent.mjs`) and `scripts/local-sandbox-build.sh#local/Dockerfile` (repository script; daemon at `/opt/microvm-agent/agent.mjs`; labels the image with `src/sandbox/local-sandbox.ts#computeSandboxImageFingerprint`, which hashes `agent.mjs`).
-- Two Slack bot manifests: `cli/templates/slack-manifest.json` is the one the CLI and core use. `src/slack/manifest.json` is read only by tests (grep of the checkout for `slack/manifest.json`).
-- Template lookup: each reader has its own two-path resolver, source layout first and built `dist/` layout second (`cli/src/provider-scaffold.ts#template`, `cli/src/commands/init.ts#template`, `cli/src/slack-manifests.ts#template`, `cli/src/commands/infra.ts#asset`, `cli/src/backends/fly.ts#flyTemplateRoot`, `cli/src/manifest.ts#readSibling`). A new template needs the same pair because `dist/` nests one directory deeper.
+- Two builders of the MicroVM image zip: `cli/src/commands/infra.ts#microvmBuildArchive` (used by `qm infra build-image`; in-process zip writer; key `deployment/microvm-images/<sha256>.zip`) and `scripts/aws-build-sandbox-image.ts` (shells out to `zip`; configured by `AWS_SANDBOX_*` env; key `deployment/microvm-images/<imageName>.zip`).
+- Two builders of the local sandbox image: `cli/src/backends/docker.ts#ensureLocalSandboxImage` (docker target; daemon at `/opt/qm/agent.mjs`) and the repository script (see root `INDEX.md`, Entry points, Sandbox images).
+- Two Slack bot manifests: `cli/templates/slack-manifest.json` is the one the CLI and core use. `src/slack/manifest.json` is read only by tests.
+- Template lookup: each reader has its own two-path resolver, source layout first and built `dist/` layout second (`cli/src/provider-scaffold.ts#template`, `cli/src/commands/init.ts#template`, `cli/src/slack-manifests.ts#template`, `cli/src/commands/infra.ts#asset`, `cli/src/backends/fly.ts#flyTemplateRoot`, `cli/src/manifest.ts#readSibling`, `cli/src/preflight.ts#cliPackagePath`). The `dist/` layout nests one directory deeper; there is no shared helper.
 - Blue/green for AWS is already declared in Terraform: target-group pairs, production listener rules, 5xx alarms and rollback (`cli/templates/aws/main.tf#advanced_configuration`).
 - Slack app creation link from a manifest: `cli/src/slack-manifests.ts#slackManifestCreationUrl`.
 - Fake Render API for tests: `cli/test/render-fixture.ts#fakeRender` (not yet deployed) and `cli/test/render-fixture.ts#deployedRender` (after one `backend.up`). `c.calls` records every request, `c.intercept` overrides one, `cli/test/render-fixture.ts#writes` and `cli/test/render-fixture.ts#deployedCommits` summarize them.
@@ -112,7 +109,7 @@ Package and image manifest:
 | `cli/.gitignore`                                | Ignores `dist/`.                                                                                                                                                                                      |
 | `cli/LICENSE`                                   | MIT license text for the package.                                                                                                                                                                     |
 | `cli/bin/qm.ts`                                 | Executable entry; calls `main` from `cli/src/cli.ts`.                                                                                                                                                 |
-| `cli/manifest.json`                             | Image references the CLI deploys: `sandboxBase`, `services.core`, `services.egress-proxy`. Placeholder values in the repository.                                                                      |
+| `cli/manifest.json`                             | Image references the CLI deploys: `sandboxBase`, `services.core`, `services.egress-proxy`.                                                                                                            |
 | `cli/package.json`                              | Package `@yc-software/qm`: bin `qm`, export `./contract`, Node >= 24, shipped files, build and test scripts, dependencies `nodemailer` and `yaml`.                                                    |
 | `cli/templates/aws/main.tf`                     | The AWS stack: network, ALB, CloudFront, ECS services, ECR, RDS, object bucket, secrets, lock table, IAM roles, alarms. Carries `qm_scaffold_version`.                                                |
 | `cli/templates/aws/microvm-agent/Dockerfile`    | Guest image for agent computers on Lambda MicroVMs: Node 24, Python venv, git, `gh`, AWS CLI, Litestream; starts `agent.mjs`.                                                                         |
@@ -126,7 +123,7 @@ Package and image manifest:
 | `cli/templates/deployment/references/aws.md`    | AWS steps: preflight, Terraform apply, image build, deploy order, scaffold upgrade and the manual move from `web-ui`/`portal` services to core.                                                       |
 | `cli/templates/deployment/references/email.md`  | Sign-in email setup: Resend or SMTP, Gmail and SES recipes, invitation emails, who may sign in.                                                                                                       |
 | `cli/templates/deployment/references/fly.md`    | Fly.io steps: preflight, deploy order, upgrade from separate web UI, portal and auth apps, `qm ui publish`, proof and routine commands.                                                               |
-| `cli/templates/deployment/references/porter.md` | Porter steps driven by the Porter CLI and dashboard instead of `qm` commands. Not copied by `qm init`.                                                                                                |
+| `cli/templates/deployment/references/porter.md` | Porter steps driven by the Porter CLI and dashboard instead of `qm` commands.                                                                                                                         |
 | `cli/templates/deployment/references/render.md` | Render steps: config keys, deploy order, published-app storage, upgrade from separate services, rollback and purge.                                                                                   |
 | `cli/templates/deployment/references/slack.md`  | The two Slack apps (bot and SSO): how to create each and the `env.core` values for Slack sign-in.                                                                                                     |
 | `cli/templates/fly/core.toml`                   | Base Fly config for core: front door on 8000, health checks on 8080 and 8000, blue/green deploys, `performance-2x` with 4 GB.                                                                         |
@@ -145,23 +142,22 @@ Package and image manifest:
 
 ## Tests
 
-- Run in `cli/`: `npm test` is `node --test test/*.test.ts` (Node runs the `.ts` files directly); `npm run test:e2e` runs `test/e2e/*.e2e.test.ts`. CI's `cli` job runs `npm ci`, `npm run typecheck`, `npm test`, `npm run test:e2e` with `QM_TEST_TERRAFORM: terraform`; the steps are skipped when the select job says the change cannot reach the CLI or the same tree was already tested (`.github/workflows/cicd.yml#npm run test:e2e`).
+- Run in `cli/`: `npm test` is `node --test test/*.test.ts` (Node runs the `.ts` files directly); `npm run test:e2e` runs `test/e2e/*.e2e.test.ts`. CI runs them in the `cli` job (see `.github/INDEX.md`).
 - The tests under `cli/test/` need no model or browser, and no Postgres except the container the Docker lifecycle e2e starts. External CLIs are fakes chosen by `AWS_BIN` and `FLY_BIN` or put first on `PATH`. `cli/test/e2e/docker-lifecycle.e2e.test.ts` needs a real Docker daemon and skips without one. `cli/test/e2e/aws-terraform.e2e.test.ts` runs real `terraform` on the scaffold; it skips only when `QM_TEST_TERRAFORM` is unset and `terraform` is absent, and fails when the variable names something that does not run.
 - `cli/test/terraform.test.ts`: tfvars re-render keeps operator values; most of the rest is regexes over `main.tf`, `variables.tf` and `versions.tf` by IAM `Sid` and resource name, so renaming either fails it.
 - `cli/test/microvm-dockerfile.test.ts` is source-text regexes over the guest `Dockerfile` (digest pin, checksums, package names).
-- `cli/test/fly-derive.test.ts#byte-for-byte`: deriving `deploy/stacks/acme/qm.config.jsonc` must reproduce each Fly template exactly.
 - `cli/test/manifest-template.test.ts`: the bot template's scopes and events must equal those in `src/slack/manifest.json`.
 - `cli/test/package.test.ts` packs and installs the tarball (it runs under `npm test` and `test:pack`; needs `npm` and the build): pins the packed file list including `references/porter.md`, the placeholder digests, the `./contract` export, and wording in `deployment.md`.
 - `cli/test/init.test.ts` and `cli/test/render-init.test.ts` require the scaffolded Markdown to exist and contain given wording.
 - `test/local-sandbox.test.ts` spawns the real `agent.mjs` on a free port and runs commands through it on the host.
-- `test/deployment-skill.test.ts` requires `SKILL.md` and all six references, `porter` included, under `cli/templates/deployment/`. `test/release-workflows.test.ts` requires `cli/manifest.json` to stay a `registry.invalid/` placeholder.
+- `test/deployment-skill.test.ts` requires `SKILL.md` and all six references, `porter` included, under `cli/templates/deployment/`.
 - The deployment stack tests import `@yc-software/qm/contract`; CI builds the CLI before running them (`.github/workflows/cicd.yml#Deployment stack contracts`).
 - `cli/test/fixtures/imagefrom-stack.json` is a config used only by `cli/test/fly-derive.test.ts`.
 
 ## Traps
 
-- `cli/manifest.json` in the repository is not usable: registry `registry.invalid`, digests of 64 `a`. Real pins exist only in a published package. From a checkout, the docker target tries to pull that reference unless `--build-from` or `imageOverrides` is set (`cli/src/backends/docker.ts#resolveImage`). `cli/src/manifest.ts#isPlaceholderRef` is how code detects the placeholder.
-- `agent.mjs` sits under `templates/aws/` but is also the daemon of local Docker sandboxes. A change to its protocol affects both sandbox backends, and `src/sandbox/local-sandbox.ts#FINGERPRINT_FIXED_SOURCES` hashes it to warn about a stale local image.
+- `cli/manifest.json` in the repository is not usable: registry `registry.invalid`, digests of 64 `a`. Real pins exist only in a published package. From a checkout the docker target pulls this placeholder (image rules: `cli/src/backends/INDEX.md`). `cli/src/manifest.ts#isPlaceholderRef` is how code detects the placeholder.
+- `agent.mjs` sits under `templates/aws/` but is also the daemon of local Docker sandboxes. A change to its protocol affects both sandbox backends.
 - The Fly templates are not free-form samples: their `acme` values are what the `acme` stack derives, and `cli/test/fly-derive.test.ts#byte-for-byte` holds template, stack config and `deriveToml` together.
 - In both Fly templates `kill_signal` and `kill_timeout` are written after the `[[vm]]` header with no table header between (`cli/templates/fly/core.toml#kill_timeout`, `cli/templates/fly/egress-proxy.toml#kill_timeout`).
 - `cli/templates/slack-manifest.json` is part of core's runtime: moving or renaming it breaks `src/surfaces/slack-manifest.ts#loadTemplate` and the `COPY` in `deploy/core/Dockerfile`.
@@ -169,11 +165,9 @@ Package and image manifest:
 - `cli/templates/aws/main.tf#aws_lb_listener_rule` ignores changes to `action`; the rule is handed to ECS as `production_listener_rule`.
 - `cli/templates/deployment/deployment.md#references/porter.md` sends a Porter operator to a file that `qm init` does not copy. `porter.md` and `email.md` also name paths that exist in the QM source repository, not in a deployment directory (`cli/templates/deployment/references/porter.md#porter/apps/`, `cli/templates/deployment/references/email.md#plugins/auth/src/hash-password.ts`).
 - The upgrade script in `cli/templates/deployment/references/aws.md#renderTaskDefinition` imports `loadConfigAt` and `renderTaskDefinition` from `@yc-software/qm/contract`; renaming either export in `cli/src/contract.ts` breaks that text.
-- The repository's own `.codex/skills/deploy-qm/references/*.md` are short pointers to the references here (`.codex/skills/deploy-qm/references/aws.md#cli/templates/deployment/references/aws.md`), so an edit here also changes what that skill reads. Its `SKILL.md` is a separate text.
 - `cli/test/render-fixture.ts` asserts inside its fake handlers (for example Postgres version `18`, `autoDeploy` `no`, the bearer token). A change to the request shape fails inside the fixture, with the stack pointing here rather than at the test.
 - `cli/test/render-fixture.ts#deployment` puts a fake `git` first on `process.env.PATH` for the whole test process and restores it in `t.after`; `cloud` replaces `globalThis.fetch` through the test's `t.mock`.
 - `cli/test/e2e/harness.ts#runCli` merges the repository root `.env` into the child environment unless the call passes `withRepoEnv: false`, so a developer's `.env` can change e2e results.
 - `cli/test/e2e/harness.ts#dockerCleanup` also deletes the CLI's state directory for that org, `cli/src/state.ts#deploymentDir`, under `XDG_CONFIG_HOME` or `~/.config`.
 - `cli/test/e2e/harness.ts#FakeFlyOpts` declares `logPath` and `fakeFlyEnv` passes it, but `fakeFly` never reads it; the fake logs to the path in `FAKE_FLY_LOG`.
 - `cli/test/config-fixture.ts#writeConfig` adds `env.core.AWS_DEPLOY_IMAGE` and an `https` `publicUrl` whenever `target` is `aws`; a test's own value for either still wins.
-- `npm test` matches only `test/*.test.ts`; files in `cli/test/e2e/` run only under `test:e2e` or `test:all` (`cli/package.json#test:e2e`).

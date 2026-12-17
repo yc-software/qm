@@ -8,7 +8,7 @@ Two hand-run Node scripts and their shared helpers. A template is the base image
 
 - `superserve/templates/qm-agent.ts#main`: builder CLI, `--release R [--wait] [--force] [--base-url U] [--vcpu N] [--memory-mib N] [--disk-mib N]`. Looks the template up by name, then reuses, waits for or replaces it, or creates the build. Exits 1 on any error.
 - `superserve/templates/verify-qm-agent.ts#main`: verifier CLI, `[--release R | --template NAME] [--keep] [--base-url U]`. Exits 1 when any check fails.
-- No code runs them. The only references are `knip.json#superserve/templates/qm-agent.ts` (both scripts are listed as entry files) and `test/superserve-template.test.ts`, which spawns the builder (grep for `superserve/templates` and `verify-qm-agent` across the checkout, including `package.json` scripts, `.github/workflows`, `cli`, `scripts` and the Dockerfiles).
+- No code runs them. The only references are `knip.json#superserve/templates/qm-agent.ts` (both scripts are listed as entry files) and `test/superserve-template.test.ts`, which spawns the builder by path. No `package.json` script, workflow or Dockerfile names them.
 
 ## Can and can't
 
@@ -37,9 +37,9 @@ Two hand-run Node scripts and their shared helpers. A template is the base image
 ## Already here, don't rebuild
 
 - Release to template name: `superserve/templates/common.ts#templateNameForRelease`. Exact-name lookup on top of the SDK's prefix listing: `superserve/templates/common.ts#findTemplateByName`.
-- These scripts are the only code in the repo that uses the SDK's `Template` class (grep for `Template.create`, `Template.list`, `Template.connect` and for `@superserve/sdk` imports). They call `@superserve/sdk` directly. Core's wrapper, which only handles sandboxes, is separate: `src/sandbox/superserve-client.ts#createSdkSuperserveClient`.
+- These scripts are the only code in the repo that uses the SDK's `Template` class. They call `@superserve/sdk` directly. Core's wrapper, which only handles sandboxes, is separate: `src/sandbox/superserve-client.ts#createSdkSuperserveClient`.
 - Three tool lists, none derived from another: what the template installs (`superserve/templates/qm-agent.ts#buildSteps`), what the verifier checks (`superserve/templates/verify-qm-agent.ts#EXPECTED_TOOLS`), and what core reports for a superserve sandbox (`src/sandbox/superserve-sandbox.ts#const profile: AgentComputerProfile`).
-- The toolchain pins (`superserve/templates/qm-agent.ts#CLAUDE_CODE_VERSION`) are repeated in other sandbox images: Claude Code and Codex in `deploy/e2b/e2b.Dockerfile#claude-code@2.1.210` and `fly/Dockerfile#claude-code@2.1.210`; `gh` and the AWS CLI in those two and in `porter/Dockerfile#GH_VERSION`.
+- The toolchain pins (`superserve/templates/qm-agent.ts#CLAUDE_CODE_VERSION`) are kept by hand alongside the other sandbox images' pins (root `INDEX.md`).
 
 ## Files
 
@@ -52,7 +52,6 @@ Two hand-run Node scripts and their shared helpers. A template is the base image
 ## Tests
 
 - `test/superserve-template.test.ts` is the only test. It spawns the builder as a child Node process against a local HTTP server that answers the template API. It uses no database and no outside network, and passes alone under `node --test test/superserve-template.test.ts` once dependencies are installed.
-- `npm test` (`package.json#run-pg-tests.mjs test/*.test.ts`) runs it with every root test and needs a Postgres it may create databases on (`scripts/run-pg-tests.mjs#set DATABASE_URL to a Postgres 16+ server`).
 - Pinned: the 8 / 16384 / 32768 defaults; each size flag changes only its own field; `0`, `-1`, `1.5` and `invalid` are rejected with no API request; a ready template is reused with only GET requests even when size flags are passed.
 - Not covered: the verifier, `--force`, `--wait`, in-flight and failed templates, and the contents of `buildSteps`.
 
@@ -60,8 +59,7 @@ Two hand-run Node scripts and their shared helpers. A template is the base image
 
 - Replacing a template deletes the old one before the new build is created (`superserve/templates/qm-agent.ts#await existing.delete()`). `buildSteps` runs after that delete, so a local failure in it (an unreadable `fly/tools/x-api`, the delimiter clash below) leaves no template of that name.
 - `x-api` is read from `fly/tools/x-api` when a build is requested and inlined through a heredoc; the builder throws when the script contains the delimiter line (`superserve/templates/qm-agent.ts#x-api contains the heredoc delimiter`).
-- Node in the template is 24.22.1 (`superserve/templates/qm-agent.ts#NODE_VERSION`). The E2B, fly and porter sandbox images start from Node 24.24.0 (`deploy/e2b/e2b.Dockerfile#node:24.24.0-bookworm-slim`).
+- Node in the template is pinned by `superserve/templates/qm-agent.ts#NODE_VERSION` and differs from the other sandbox images (root `INDEX.md` Traps).
 - `/root/workspace` is hard-coded as the template's working directory and in the verifier's check. Core computes its own home and workspace from `src/sandbox/superserve-sandbox.ts#DEFAULT_HOME_DIR`.
 - A sandbox the verifier fails to kill counts as a verification failure (`superserve/templates/verify-qm-agent.ts#could not kill sandbox`).
 - The scripts are TypeScript run with plain `node`. They import `@superserve/sdk` and reach into `src/util`, so they run only from a repo checkout with dependencies installed.
-- The builder is named by path string in `knip.json` and in `test/superserve-template.test.ts`; a rename must update both.

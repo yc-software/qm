@@ -25,14 +25,13 @@ A monitor (the model calls it a watch) ties one running background job to one co
 - Watching the same job again from the same thread, by the same owner and the same person-or-bot status, updates the existing enabled monitor with only the options passed and returns `reattached: true`; `expiresAt` is not extended (`src/monitors/monitor-broker.ts#reattached: true`). Another person, or a bot versus a person, gets a separate monitor, and each wakes the thread.
 - `unwatch` answers `removed: false` for an unknown monitor or one in another owner scope. Inside the scope, a person's turn removes a monitor they own or one owned by a system actor (`src/types.ts#isSystemActor`); a bot actor's turn removes only a bot-armed monitor with the same owner; anything else is `notYours` (`src/monitors/monitor-broker.ts#notYours`, `src/auth/capability-token.ts#personOrOwningBot`).
 - A watch expires 5 minutes after the job's `expiresAt` at the time it was armed (`src/monitors/monitor-broker.ts#EXPIRY_GRACE_MS`). Exit, expiry and loss each send one last wake and disable the monitor.
-- Polling runs only in a process with background work on (`BACKGROUND_WORK_ENABLED`, default on, `src/wiring.ts#backgroundWorkEnabled`), and a tick does nothing unless it wins the lease `monitor:poller:tick` (`src/monitors/monitor-poller.ts#TICK_LEASE_KEY`, `src/persistence/leader-lease.ts#pg_try_advisory_lock`). A tick that starts while the previous one still runs in the same process is also a no-op (`src/persistence/leader-lease.ts#held.has(key)`). The broker does not check that a poller is running.
+- Polling runs only when background work is enabled (`src/wiring.ts#backgroundWorkEnabled`; see `src/INDEX.md` for the switch), and a tick does nothing unless it wins the lease `monitor:poller:tick` (`src/monitors/monitor-poller.ts#TICK_LEASE_KEY`, `src/persistence/leader-lease.ts#pg_try_advisory_lock`). The broker does not check that a poller is running.
 - Output wakes come at most once per 60 s per monitor; output held back stays behind the cursor and rides the next wake. Exit and expiry wakes are not delayed (`src/monitors/monitor-poller.ts#DEFAULT_MIN_FIRE_INTERVAL_MS`).
 - One tick fires at most 20 wakes across all tenants, oldest monitor first; the rest are not polled until the next tick (`src/monitors/monitor-poller.ts#maxFiresPerTick`).
 - Each poll is one read of at most 64 KiB (`src/monitors/monitor-poller.ts#MAX_READ_BYTES`). The output in a wake is the tail that fits 16,000 characters after XML escaping, marked `…[truncated]` when cut (`src/monitors/monitor-poller.ts#MAX_EVENT_CHARS`, `src/wake/wake-envelope.ts#capForEscaping`).
 - With nothing to report for `MONITOR_HEARTBEAT_SEC` (default 180, `src/config.ts#MONITOR_HEARTBEAT_SEC`) since the last wake or since arming, the poller sends a `quiet` wake that tells the model to finish silently unless something matters. It carries the last 4,096 characters read in that poll, unfiltered by the pattern. A value of 0 or less turns it off (`src/monitors/monitor-poller.ts#heartbeatMs > 0`).
 - A bot-armed monitor is polled only while that bot may still use the job's computer; otherwise it is disabled with the reason in `lastError` (`src/monitors/monitor-poller.ts#assertBotMayUseComputer`).
 - No wake runs when `runTrigger` refuses the owner, for example `src/triggers/run-trigger.ts#owner is no longer an internal principal`; the monitor is disabled and `lastError` is not written (`src/monitors/monitor-poller.ts#authzFailed`).
-- The tests are the only callers that set `graceMs` and `minFireIntervalMs`, and nothing sets `maxFiresPerTick` or `now` (grep of `src`, `scripts`, `test`, `plugins`, `cli`): a built app always uses 5 min, 60 s and 20.
 
 ## State
 
@@ -61,14 +60,14 @@ A monitor (the model calls it a watch) ties one running background job to one co
 
 ## Tests
 
-- Run with `npm test`, or one file with `node scripts/run-pg-tests.mjs test/monitor-poller.test.ts`. They need a real Postgres (`scripts/run-pg-tests.mjs#QM_TEST_TEMPLATE_DATABASE`) and nothing else: the sandbox is a fake, `run` is stubbed, and time is passed as `tick(now)`.
+- Runner and Postgres needs: root `INDEX.md` (Tests). Beyond Postgres these tests need nothing: the sandbox is a fake, `run` is stubbed, and time is passed as `tick(now)`.
 - `test/monitor-poller.test.ts`: one `monitor` turn per output, exit, expiry or loss; pattern filtering and held-back lines; heartbeat; debounce; dedupe by fire key; unwatch races; a non-leader does not poll; a deactivated owner disarms the watch.
 - `test/monitor-broker.test.ts`: a watch inherits owner, scope, thread and destination; reattach; separate monitors for other people and bots; exited jobs return a tail unarmed; unsafe patterns are rejected; who may unwatch.
 - `test/monitor-store.test.ts`: `advance`, `setEnabled`, `recordError`; `deleteDefunct` removes only disabled monitors past seven days and spares one re-enabled mid-scan.
 - `test/tenant-background-loops.test.ts`: with two tenants, claims, polls and sandbox teardown bind the owning tenant.
 - `test/bot-trigger-turns.test.ts` and `test/swarm-bot-computers.test.ts`: a watch armed in a bot's turn fires as bot work, and the bot loses a swarm's watches once a person uses its computers.
 - `test/monitor-poller.test.ts` asserts on wake wording (`watching background job`, `exited with code`, `watch on it expired`, `no longer on your computer`, the `<wake reason="monitor" surface="monitor" process-id=` opening) and on fire-key strings. Rewording `src/monitors/monitor-poller.ts#describeEvent` or changing the key format fails it.
-- `scripts/monitor-smoke.ts` (`npm run smoke:monitor`) drives a real job on a Sprites sandbox and needs `DATABASE_URL` and `SPRITES_TOKEN`. No workflow runs it (grep of `.github`).
+- `scripts/monitor-smoke.ts` (`npm run smoke:monitor`) drives a real job on a Sprites sandbox and needs `DATABASE_URL` and `SPRITES_TOKEN`. No workflow runs it.
 - Every test that builds a poller uses a no-op or stubbed lease (`test/support/single-process.ts#createNoopLeaderLease`), so `tick` under the Postgres lease has no test; the lease itself is covered by `test/leader-lease.test.ts`.
 
 ## Traps
@@ -80,8 +79,8 @@ A monitor (the model calls it a watch) ties one running background job to one co
 - An expired watch says nothing about the job, which may still be running (`src/monitors/monitor-poller.ts#the job may still be running`).
 - The exit path does more than wake: it marks the process registry `exited` and calls `onProcessExit` (`src/monitors/monitor-poller.ts#markStatus`), which the app wires to `src/wiring.ts#onProcessExit: finishCredentials`. It does so even if the watch was removed during the wake turn.
 - A monitor whose process record is missing or has no sandbox id, or whose process session is gone from the computer, is reported as lost and disabled (`src/monitors/monitor-poller.ts#reportLost`).
-- The monitor stores the turn's destination only when the watch does not return to a parent session (`src/monitors/monitor-broker.ts#returnsToParent`). With a destination the owner can still reach, `runTrigger` runs the wake turn with `surfaceTools` and `addressed` set and enqueues no reply of its own (`src/triggers/run-trigger.ts#liveDelivery`).
+- The monitor stores the turn's destination only when the watch does not return to a parent session (`src/monitors/monitor-broker.ts#returnsToParent`). How `runTrigger` delivers a wake that has a destination: `src/triggers/INDEX.md` (Can and can't).
 - Authority for the wake comes from `src/cron/authority.ts#cronTriggerAuthority`, despite the name; it copies `owner`, `ownerScopeId` and `botActor` from the monitor.
 - The store is not the only writer of the table: `src/triggers/trigger-store.ts#markBotWork` sets `botActor` on monitor rows with raw SQL.
 - `finalWakeMonitorId` parses fire keys by splitting on `:`; the key format in the poller and that parser must change together.
-- `start` is ignored while an earlier `stop` is still draining (`src/util/sweeper.ts#if (timer || stopping) return`); the app starts the poller again after the drain (`src/wiring.ts#monitorDrained`).
+- The app starts the poller again after a stop drains (`src/wiring.ts#monitorDrained`); for why, see the Traps in `src/util/INDEX.md`.

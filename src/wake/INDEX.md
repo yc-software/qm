@@ -13,22 +13,17 @@ Three independent pieces. (1) `routeIncoming` is a pure decision for a message t
 - `src/wake/wake-envelope.ts#buildWebhookWakeEnvelope`: called by `src/webhooks/webhook-receiver.ts#buildEvent`.
 - `src/wake/wake-envelope.ts#recentMessagesBlock`: used inside `buildWakeEnvelope`, and in the ambient judge's prompt (`src/surface-cache/ambient-judge.ts#renderAmbientPrompt`).
 - `src/wake/sweep.ts#createWakeSweep`: built at `src/wiring.ts#createWakeSweep(`, started in `src/wiring.ts#startBackground`.
-- `src/wake/engaged-registry.ts#createEngagedRegistry`: built at `src/wiring.ts#createEngagedRegistry()` and handed to the app as the optional dependency `src/api/app-types.ts#engaged?: EngagedRegistry`. `engage` runs at `src/api/app-turn.ts#deps.engaged?.engage`, after a run is enqueued for a turn that is `src/api/app-turn.ts#const spineRouted`: not an approval, not an external-audience request, and accepted by `src/api/app-ambient.ts#shouldRouteToSpine` (surface other than `web`, not a DM, origin `human` or `ambient`). `settle` runs when a run ends and its thread has no other pending or running run (`src/wiring.ts#wake: settle on terminal`), and in the sweep.
+- `src/wake/engaged-registry.ts#createEngagedRegistry`: built at `src/wiring.ts#createEngagedRegistry()` and handed to the app as the optional dependency `src/api/app-types.ts#engaged?: EngagedRegistry`. `engage` runs at `src/api/app-turn.ts#deps.engaged?.engage`, after a run is enqueued for a turn that is spine-routed (`src/api/app-turn.ts#const spineRouted`; conditions in `src/api/INDEX.md`). `settle` runs when a run ends and its thread has no other pending or running run (`src/wiring.ts#wake: settle on terminal`), and in the sweep.
 
 ## Can and can't
 
-`src/wake/route-incoming.ts#routeIncoming` applies these in order; the first match wins:
+`src/wake/route-incoming.ts#routeIncoming` applies its rules in order; the first match wins. Three of them:
 
-1. `routed`, or an origin other than `human` or `ambient`: own turn, `not-mid-turn` (`src/wake/route-incoming.ts#mayMeetLiveTurn`). Intake sets `routed` for approvals, spawned requests and replays (`src/api/app-turn.ts#routed: Boolean(req.approval || req.spawned || replay)`).
-2. No live turn: own turn, `nothing-live`. Same non-empty `dedupKey` as the live run: own turn, `duplicate`.
-3. Stop: `abort`. A stop is the whole text `stop`, any case, optionally ending in `.` or `!`, optionally after `@<selfHandle>` and whitespace (`src/wake/route-incoming.ts#isHalt`). A `human` stop always aborts. An `ambient` (overheard) stop aborts only when its sender started the live work, compared with `samePerson` (`src/wake/route-incoming.ts#stopsLiveWork`). A bot's stop aborts only a live run that is itself a bot's (`src/wake/route-incoming.ts#botIntoPersonsWork`).
-4. Only descendants live: own turn, `only-subagents-live`.
-5. Blank text and no files: `drop`.
-6. A person's message into a bot's run: own turn, `bot-turn`, unless that run already handles this message.
-7. Different model account: own turn, `account`. Steering needs a defined `modelAccount` equal to the live run's, and either that account is `company` or the sender's `actorId` equals the run's (`src/wake/route-incoming.ts#sameAccount`). `liveTurnOf` reads a run with no `modelAccount` as `company`.
-8. A bot's message into a run that is not a bot's: own turn, `bot-message`.
-9. Unless the live run already handles this message (`handlesThisMessage`): a person's message into a live `automation` run is its own turn unless `prefs.midTurn` is `"steer"` (`automation-live`); a `human` message into a live run of origin `ambient` is its own turn whatever `midTurn` says (`unprompted-live`); `midTurn: "queue"` is its own turn (`queue-preference`).
-10. Otherwise `steer`.
+- First: `routed`, or an origin other than `human` or `ambient`: own turn, `not-mid-turn` (`src/wake/route-incoming.ts#mayMeetLiveTurn`). Intake sets `routed` for approvals, spawned requests and replays (`src/api/app-turn.ts#routed: Boolean(req.approval || req.spawned || replay)`).
+- After the no-live-turn and duplicate checks: stop gives `abort`. A stop is the whole text `stop`, any case, optionally ending in `.` or `!`, optionally after `@<selfHandle>` and whitespace (`src/wake/route-incoming.ts#isHalt`). A `human` stop always aborts. An `ambient` (overheard) stop aborts only when its sender started the live work, compared with `samePerson` (`src/wake/route-incoming.ts#stopsLiveWork`). A bot's stop aborts only a live run that is itself a bot's (`src/wake/route-incoming.ts#botIntoPersonsWork`).
+- Later, different model account: own turn, `account`. Steering needs a defined `modelAccount` equal to the live run's, and either that account is `company` or the sender's `actorId` equals the run's (`src/wake/route-incoming.ts#sameAccount`). `liveTurnOf` reads a run with no `modelAccount` as `company`.
+
+The other rules and their reasons are pinned in `test/route-incoming.test.ts`.
 
 Envelope:
 
@@ -58,19 +53,18 @@ Sweep:
 
 ## Files
 
-| File                           | What it is                                                                                                                                                                               |
-| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/wake/engaged-registry.ts` | In-memory set of engaged (tenant, thread) pairs. Exports `createEngagedRegistry`, types `EngagedRegistry`, `EngagedSession`.                                                             |
-| `src/wake/route-incoming.ts`   | The mid-turn routing decision. Exports `routeIncoming`, `liveTurnOf`, `mayMeetLiveTurn`, `stopsLiveWork`, `isHalt`, types `Incoming`, `LiveTurn`, `IncomingPrefs`, `IncomingRoute`.      |
-| `src/wake/sweep.ts`            | Leased periodic pass over engaged sessions. Exports `createWakeSweep`, types `SweepSource`, `WakeSweep`, `WakeSweepOptions`.                                                             |
-| `src/wake/wake-envelope.ts`    | Builders for the `<wake>` turn input. Exports `buildEventWakeEnvelope`, `buildWakeEnvelope`, `buildWebhookWakeEnvelope`, `recentMessagesBlock`, `capForEscaping` and their option types. |
+| File                           | What it is                                                   |
+| ------------------------------ | ------------------------------------------------------------ |
+| `src/wake/engaged-registry.ts` | In-memory set of engaged (tenant, thread) pairs.             |
+| `src/wake/route-incoming.ts`   | The mid-turn routing decision.                               |
+| `src/wake/sweep.ts`            | Leased periodic pass over engaged sessions.                  |
+| `src/wake/wake-envelope.ts`    | Builders for the `<wake>` turn input, plus `capForEscaping`. |
 
 ## Tests
 
-- `npm test` runs `node scripts/run-pg-tests.mjs test/*.test.ts` and needs a Postgres server it may create databases on (`scripts/run-pg-tests.mjs#DATABASE_URL`). The same script takes single files as arguments.
-- `test/route-incoming.test.ts`: no database. Pins the route and reason for each rule above, and what `isHalt` accepts.
+- `test/route-incoming.test.ts`: no database. Pins the route and reason for each rule, and what `isHalt` accepts.
 - `test/wake-envelope.test.ts`: no database. Compares the whole ambient and webhook envelope text, so a change to wording, attribute order or indentation fails it; also pins escaping and the trigger marker.
-- `test/wake-sweep.test.ts`: each engaged session is swept inside its own tenant; `{ swept, fresh }`; the registry. It calls only `sweep()`; `start()` and the leased `runPass` have no direct test (grep of `test/` for `createWakeSweep`). It needs the database only because `test/support/single-process.ts#singleProcessDeps` creates Postgres-backed maps.
+- `test/wake-sweep.test.ts`: each engaged session is swept inside its own tenant; `{ swept, fresh }`; the registry. It calls only `sweep()`; `start()` and the leased `runPass` have no direct test. It needs the database only because `test/support/single-process.ts#singleProcessDeps` creates Postgres-backed maps.
 - `test/tenant-caches.test.ts`: the registry keeps the same thread apart per tenant.
 - `test/wake-steering.test.ts`: the routing end to end through the app's `turn` and `signalRun` (`test/support/build-app.ts#buildApp`).
 - Envelope text is also asserted by the callers' tests: `test/webhook-receiver.test.ts`, `test/monitor-poller.test.ts`, `test/connection-wake.test.ts`, `test/surface-spine-routing.test.ts`.
@@ -78,15 +72,13 @@ Sweep:
 ## Traps
 
 - `routeIncoming` does not deduplicate. For a repeated `dedupKey` it answers own turn with reason `duplicate`, and the enqueue does the dedup.
-- The stop check runs after rule 1 and before the empty, bot and account rules. A stop from another model account still aborts; a `routed` stop, or one with origin `automation` or `direct`, is an ordinary own turn.
 - Intake builds the `descendants` candidate only for a stop-shaped message when no run is live in the thread (`src/api/app-turn.ts#liveTurnsFor`), so there `only-subagents-live` is reached only by a stop that did not qualify to abort.
 - Only intake passes `selfHandle` (from `gatewayContext.botHandle`); `signalRun` and the ambient caller do not, so `@name stop` is not a stop there.
 - The starter test for an overheard stop uses `samePerson` (folded, link-aware ids). The owner test for a personal model account in `sameAccount` is a plain `===` on `actorId`.
 - The ambient judge's worker run has origin `automation`, not `ambient` (`src/api/app-ambient.ts#kind: "automation"`). Origin `ambient` is an unprompted surface turn (`src/surfaces/turn-driver.ts#turnOrigin`). A person's message into the worker therefore meets `automation-live`, not `unprompted-live`.
 - In `addressedMessages` only the last message gets `trigger="true"`; the messages' own `trigger` flags are ignored there. Recent messages keep theirs.
 - The text of `recentMessagesBlock` is also part of the ambient judge's prompt, so editing its note changes that prompt.
-- `sweep()` has no per-session catch. One rejected `sweepSession`, or a `tenantId` that is not a lowercase uuid (`withTenant` throws), rejects the pass and skips the remaining sessions. On the timer path the sweeper reports it and the timer keeps running (`src/util/sweeper.ts#sweep failed`). `test/wake-sweep.test.ts` asserts the rejection under a title that says the error is caught.
-- `WakeSweep.sweep` is the bare pass without the lease. Only tests call it; `src/wiring.ts` calls only `start` and `stop` (grep of the whole checkout for `wakeSweep` and `createWakeSweep`).
+- `sweep()` has no per-session catch. One rejected `sweepSession`, or a `tenantId` that is not a lowercase uuid (`withTenant` throws), rejects the pass and skips the remaining sessions. On the timer path the sweeper reports it and the timer keeps running (`src/util/sweeper.ts#sweep failed`). `test/wake-sweep.test.ts` asserts that the pass rejects.
+- `WakeSweep.sweep` is the bare pass without the lease; `src/wiring.ts` calls only `start` and `stop`.
 - The lease is shared across processes but the registry is not. A process that does not win `wake:sweep` skips its pass over its own registry for that tick (`src/persistence/leader-lease.ts#if (!won) return null`).
 - `settle` on run end fires only in the process whose run store made the run terminal (`src/runs/postgres-run-store.ts#terminalListeners`). A session engaged by intake in another process leaves that process's registry only through that process's own sweep, which never starts where background work is off.
-- `isHalt` is exported, but its only callers are `stopsLiveWork` in the same file and `test/route-incoming.test.ts` (grep of the whole checkout).
