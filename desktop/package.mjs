@@ -157,6 +157,8 @@ async function diskImage(installer) {
   await rm(root, { recursive: true, force: true });
   await mkdir(root);
   await execFile("ditto", [installer, path.join(root, "Install QM.app")]);
+  await copyFile(path.join(directory, "installer", "DS_Store"), path.join(root, ".DS_Store"));
+  await copyFile(path.join(directory, "installer", "background.jpg"), path.join(root, ".background.jpg"));
   await execFile("hdiutil", [
     "create",
     "-volname",
