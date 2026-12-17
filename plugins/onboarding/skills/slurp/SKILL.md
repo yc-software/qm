@@ -24,12 +24,12 @@ and Desktop, and files named like a key or password, which land in `env` and nev
 `files`. Read nothing else yet, not even a file's first line.
 
 A `desktop` call ends after 60 seconds and its commands get about 45 of them, so the script
-works outward from the home folder, nearest folders first, never goes inside a repo, and
-stops itself after 30 seconds. When its stderr says `not reached:`, run it again on those
-folders in a new call (`sh "$TMPDIR/slurp-detect.sh" from go src`) and add the rows, until
-nothing is left or a folder still does not finish. Tell them only about a folder that would
-not finish or that macOS would not let it look into, so a short or empty group isn't
-mistaken for nothing there.
+works outward from the home folder, nearest folders first, and stops itself after 30
+seconds. At a repo it stops walking and looks only for env files, at the repo's root and two
+folders below it. When its stderr says `not reached:`, run it again on those folders in a
+new call (`sh "$TMPDIR/slurp-detect.sh" from go src`) and add the rows, until nothing is
+left or a folder still does not finish. Tell them only about a folder that would not finish
+or that could not be read, so a short or empty group isn't mistaken for nothing there.
 
 Then, from your own computer, check each `apps` row with `GET /v1/composio/toolkits?toolkit=`,
 `GET /v1/composio/connections` and the configured providers in `GET /v1/connectors/catalog`.
