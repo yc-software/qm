@@ -1,23 +1,13 @@
-import type { DirectoryStore } from "../directory/directory-store.ts";
+import type { DirectoryMember, DirectoryStore } from "../directory/directory-store.ts";
 import { parseScopeId, type ScopeId } from "../types.ts";
 import { swallowAs } from "../util/errors.ts";
 
-type LabelDirectory = Pick<DirectoryStore, "get" | "getMany" | "resolveChannel" | "rosterPrincipalIds">;
-
-async function groupMembersLabel(directory: LabelDirectory, ref: string): Promise<string | undefined> {
-  const ids = await directory.rosterPrincipalIds("group", ref).catch(swallowAs("memory label: group roster", []));
-  if (!ids.length) return undefined;
-  const people = await directory.getMany(ids).catch(swallowAs("memory label: group members", new Map()));
-  const names = ids.map((id) => people.get(id)?.displayName ?? id);
-  return `Group DM with ${names.join(", ")}`;
-}
-
 export async function memoryRecallLabels(
   scopes: readonly ScopeId[],
-  directory?: LabelDirectory,
+  directory?: Pick<DirectoryStore, "get" | "resolveChannel" | "groupRosters">,
 ): Promise<Map<string, string>> {
   const labels = await Promise.all(
-    scopes.map(async (scope): Promise<[string, string]> => {
+    scopes.map(async (scope): Promise<[string, string | undefined]> => {
       const { kind, ref } = parseScopeId(scope);
       let label: string | undefined;
       if (kind === "personal" && ref) {
@@ -28,10 +18,25 @@ export async function memoryRecallLabels(
         const resolved = await directory?.resolveChannel(ref).catch(swallowAs("memory label: channel", null));
         if (resolved?.kind === "one" && resolved.channel.channelId.toLowerCase() === ref.toLowerCase())
           label = kind === "channel" ? `#${resolved.channel.name}` : resolved.channel.name;
-        else if (kind === "group" && directory) label = await groupMembersLabel(directory, ref);
       }
-      return [scope, label?.replace(/\s+/g, " ").trim() || scope];
+      return [scope, label?.replace(/\s+/g, " ").trim() || undefined];
     }),
   );
-  return new Map(labels);
+  const unnamedGroups = labels.flatMap(([scope, label]) =>
+    !label && parseScopeId(scope).kind === "group" ? [parseScopeId(scope).ref] : [],
+  );
+  const rosters = unnamedGroups.length
+    ? await directory
+        ?.groupRosters(unnamedGroups)
+        .catch(swallowAs("memory label: group rosters", new Map<string, DirectoryMember[]>()))
+    : undefined;
+  return new Map(
+    labels.map(([scope, label]) => {
+      const members = rosters?.get(parseScopeId(scope).ref);
+      const groupLabel = members?.length
+        ? `Group DM with ${members.map((member) => member.displayName).join(", ")}`
+        : undefined;
+      return [scope, label ?? groupLabel ?? scope];
+    }),
+  );
 }
