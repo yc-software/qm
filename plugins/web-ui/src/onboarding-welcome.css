@@ -378,15 +378,9 @@ qm-onboarding-welcome.inline-setup + .streaming-text {
   gap: 8px;
   margin-bottom: 20px;
 }
-.welcome-slurp .btn {
-  padding: 9px 16px;
-  border-radius: 10px;
-  font-size: 14px;
-  font-weight: 550;
-}
 .welcome-slurp small {
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(--font-12-5);
   line-height: 1.5;
 }
 .welcome-seeded > .welcome-slurp {
