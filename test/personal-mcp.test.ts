@@ -103,10 +103,13 @@ test("a personal MCP client reads the viewer's resources and calls connected too
   const connectors = await read("list_connectors");
   assert.deepEqual(connectors?.providers, ["github"]);
   assert.match(JSON.stringify(connectors?.tools), /crm_lookup/);
-  assert.deepEqual(await read("call_connector", { name: "crm_lookup", arguments: { id: 42 } }), {
-    name: "lookup",
-    input: { id: 42 },
-  });
+  assert.deepEqual(
+    await read("call_connector", { name: "crm_lookup", arguments: { id: 42, scope: "personal:external" } }),
+    {
+      name: "lookup",
+      input: { id: 42, scope: "personal:external" },
+    },
+  );
   await assert.rejects(read("call_connector", { name: "crm_remove", arguments: {} }), /Approval required/);
   assert.equal(upstream.requests.filter((r) => r.rpc === "tools/call").length, 1);
   assert.deepEqual(await read("list_composio_connections"), {

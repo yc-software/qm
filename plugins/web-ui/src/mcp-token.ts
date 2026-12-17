@@ -93,4 +93,4 @@ class McpToken extends LitElement {
   }
 }
 
-customElements.define("qm-mcp-token", McpToken);
+if (!customElements.get("qm-mcp-token")) customElements.define("qm-mcp-token", McpToken);

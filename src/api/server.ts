@@ -22,7 +22,12 @@ import {
   SOURCE_AUTH_REPLAY_WINDOW_MS,
   type SourceAuth,
 } from "../auth/source-auth.ts";
-import { CONTROL_PLANE_AUD, scopeAuthorizationClaims, type CapabilityClaims } from "../auth/capability-token.ts";
+import {
+  CONTROL_PLANE_AUD,
+  MCP_AUD,
+  scopeAuthorizationClaims,
+  type CapabilityClaims,
+} from "../auth/capability-token.ts";
 import { bootTenant } from "../tenants/boot.ts";
 import { capabilityToken, identityTenant, requestCapability, withRequestTenant } from "./request-tenant.ts";
 import type { Tenant } from "../tenants/context.ts";
@@ -273,7 +278,8 @@ async function gate(
   let body: unknown = {};
   if (raw) {
     try {
-      body = canonicalScopes(JSON.parse(raw));
+      body = JSON.parse(raw);
+      if (requiredAud !== MCP_AUD) body = canonicalScopes(body);
     } catch {
       sendJson(res, 400, {
         error: "bad_request",
