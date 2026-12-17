@@ -36,6 +36,8 @@ export class MemoryFactsMissing extends Error {
   }
 }
 
+export class MemoryFactChanged extends Error {}
+
 export class MemoryForgetRefused extends Error {}
 
 const sensitivityOrder: MemorySensitivity[] = ["ordinary", "unknown", "sensitive", "restricted"];

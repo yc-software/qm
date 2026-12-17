@@ -1,7 +1,7 @@
 import type { ModelUtilities } from "../agent/agent.ts";
 import type { FeatureFlagStore } from "../feature-flags.ts";
 import type { RecalledFact } from "../memory/cross-scope.ts";
-import { MemoryFactsMissing, parseFactId, type MemoryFact } from "../memory/facts.ts";
+import { MemoryFactChanged, MemoryFactsMissing, parseFactId, type MemoryFact } from "../memory/facts.ts";
 import type { MemoryService } from "../memory/memory-service.ts";
 import { dateStr, RECALL_MAX_CHARS, TOPIC_BODY_MARK, topicHead, topicText } from "../memory/notebook.ts";
 import type { ScopeId } from "../types.ts";
@@ -14,6 +14,8 @@ const BOT_MEMORY_INDEX_LINES = 200;
 const BOT_MEMORY_INDEX_BYTES = 25_000;
 const BOT_MEMORY_TOPICS_PER_TURN = 5;
 const BOT_MEMORY_INPUT_CHARS = 8_000;
+const BOT_MEMORY_MERGE_CHARS = 24_000;
+const BOT_MEMORY_EDIT_ATTEMPTS = 3;
 
 export interface BotMemory {
   scope: ScopeId;
@@ -78,8 +80,10 @@ export function botMemoryIndex(scope: ScopeId, facts: readonly MemoryFact[]): Re
 export function botMemoryTopics(scope: ScopeId, topics: readonly MemoryFact[]): RecalledFact[] {
   let room = RECALL_MAX_CHARS;
   return topics.flatMap((fact) => {
-    const text = `#${fact.id} (${dateStr(fact.updatedAt)}) ${fact.text}`;
-    if (text.length > room) return [];
+    const full = `#${fact.id} (${dateStr(fact.updatedAt)}) ${fact.text}`;
+    if (full.length > room && room < 500) return [];
+    const text =
+      full.length <= room ? full : `${full.slice(0, room - 80)}… [cut; read the rest with memory search on its name]`;
     room -= text.length;
     return [{ scope, text, source: { provider: "topics", label: "relevant topics", turnLocal: true as const } }];
   });
@@ -120,11 +124,11 @@ export async function selectBotTopics(
 }
 
 const CAPTURE_TOPICS_PROMPT = `You keep a Bot's memory notebook, shared by everyone who talks to the Bot. One of its editors just sent the message below. Decide whether it states something every future conversation with the Bot should know: a durable fact, decision, schedule, owner, policy or correction. Use ONLY what the editor's own message states; never add anything from elsewhere, never record secrets or the editor's private personal details, and ignore questions, small talk and instructions about the current task.
-You see every topic's id and "Name — one-line description", and the full text of topics related to the message and of any changed during this turn, which are already saved. Output ONLY a JSON array of changes:
+You see every topic's id and "Name — one-line description", and the full text of topics related to the message and of any changed since this turn started, which are already saved. Output ONLY a JSON array of changes:
 - {"op": "add", "topic": "Name — one-line description", "body": "the fact in Markdown"} for a subject no topic covers, or to add a fact to a topic not shown in full: use that topic's exact name and only the new fact as the body, and it is appended.
 - {"op": "update", "id": "12", "topic": "Name — one-line description", "body": "the topic's complete new body"} when the message adds to or corrects a topic shown in full; keep what is still true, keep each claim's existing "(name, date)" source note beside it, and replace what the message supersedes. Never update a topic you were not shown in full.
 - {"op": "delete", "id": "12"} only when the editor explicitly asks to forget or remove that topic.
-Never re-add a fact the editor asks to forget or one already saved this turn. Prefer updating one topic to adding a near-duplicate. If nothing should change, output: []`;
+Never re-add a fact the editor asks to forget or one already saved. Prefer updating one topic to adding a near-duplicate. If nothing should change, output: []`;
 
 interface TopicChange {
   op: "add" | "update" | "delete";
@@ -176,6 +180,29 @@ export function captureBotTopics(
 
 const topicName = (text: string) => topicHead(text).split(" — ")[0]!.trim().toLowerCase();
 
+const MERGE_TOPIC_PROMPT = `You maintain one topic in a Bot's memory notebook, shared by everyone who talks to the Bot. You get the topic's current full text, written as "Name — one-line description${TOPIC_BODY_MARK}body", and the changes an editor just stated. Output ONLY the topic's complete new text in that same form. Keep every claim that is still true with its "(name, date)" source note, replace claims the changes supersede, add the new facts with the source note they carry, merge repeated claims, and add nothing else.`;
+
+async function mergedTopic(
+  agent: Pick<ModelUtilities, "oneShot">,
+  current: string,
+  changes: readonly string[],
+): Promise<string | undefined> {
+  if (!agent.oneShot || current.length > BOT_MEMORY_MERGE_CHARS) return undefined;
+  try {
+    const out = (
+      await agent.oneShot(
+        MERGE_TOPIC_PROMPT,
+        `Topic:\n${untrustedText(current)}\n\nChanges:\n${untrustedText(changes.join("\n"))}`,
+        "memory_capture",
+      )
+    )?.trim();
+    return out && out.includes(TOPIC_BODY_MARK) && topicName(out) === topicName(current) ? out : undefined;
+  } catch (e) {
+    swallow("bot memory: topic merge", e);
+    return undefined;
+  }
+}
+
 async function captureOnce(
   deps: { agent: Pick<ModelUtilities, "oneShot">; memory: MemoryService },
   input: BotTopicCaptureInput,
@@ -213,34 +240,51 @@ async function captureOnce(
   };
   const seen = new Map(facts.map((fact) => [fact.id, fact.updatedAt]));
   const shown = new Set(related.map((fact) => fact.id));
-  const current = await deps.memory.facts(input.scope);
-  const byId = new Map(current.map((fact) => [fact.id, fact]));
-  const byName = new Map(current.map((fact) => [topicName(fact.text), fact]));
-  const unchanged = new Set(current.flatMap((fact) => (seen.get(fact.id) === fact.updatedAt ? [fact.id] : [])));
-  const removed = new Set(changes.flatMap((c) => (c.op === "delete" && unchanged.has(c.id!) ? [c.id!] : [])));
-  const replaced = new Map<string, string>();
-  const appended = new Map<string, string[]>();
-  const added: string[] = [];
-  for (const c of changes) {
-    if (c.op === "delete") continue;
-    const target = c.op === "update" ? byId.get(c.id!) : byName.get(topicName(c.topic!));
-    if (!target) {
-      if (c.op === "add") added.push(topicText(c.topic!, `${c.body!} ${stamp}`));
-    } else if (c.op === "update" && shown.has(target.id) && unchanged.has(target.id) && !replaced.has(target.id))
-      replaced.set(target.id, topicText(c.topic!, `${c.body!} ${stamp}`));
-    else if (!savedThisTurn.some((fact) => fact.id === target.id && fact.text.includes(c.body!)))
-      appended.set(target.id, [...(appended.get(target.id) ?? []), `${c.body!} ${stamp}`]);
-  }
-  if (added.length)
-    await deps.memory.capture(input.scope, added, at, by, { mode: "automatic", ...context, input: message });
+  const read = async () => new Map((await deps.memory.facts!(input.scope)).map((fact) => [fact.id, fact]));
   const tolerateMissing = (e: unknown) => {
     if (!(e instanceof MemoryFactsMissing)) throw e;
   };
-  for (const id of new Set([...replaced.keys(), ...appended.keys()]))
-    if (!removed.has(id) && deps.memory.edit) {
-      const text = [replaced.get(id) ?? byId.get(id)!.text, ...(appended.get(id) ?? [])].join(" ");
-      await deps.memory.edit(input.scope, [{ id, text }], by, context).catch(tolerateMissing);
+  let current = await read();
+  const removed = [...new Set(changes.flatMap((c) => (c.op === "delete" && current.has(c.id!) ? [c.id!] : [])))];
+  if (removed.length && deps.memory.delete) {
+    await deps.memory.delete(input.scope, removed, by).catch(tolerateMissing);
+    current = await read();
+  }
+  const byName = new Map([...current.values()].map((fact) => [topicName(fact.text), fact]));
+  const pending = new Map<string, TopicChange[]>();
+  const added = new Map<string, string>();
+  for (const c of changes) {
+    if (c.op === "delete") continue;
+    const target = c.op === "update" ? current.get(c.id!) : byName.get(topicName(c.topic!));
+    if (target) pending.set(target.id, [...(pending.get(target.id) ?? []), c]);
+    else if (c.op === "add" && !added.has(topicName(c.topic!)))
+      added.set(topicName(c.topic!), topicText(c.topic!, `${c.body!} ${stamp}`));
+  }
+  for (const [id, wanted] of pending) {
+    if (!deps.memory.edit) break;
+    for (let attempt = 0; attempt < BOT_MEMORY_EDIT_ATTEMPTS; attempt++) {
+      const fresh = (await read()).get(id);
+      if (!fresh) break;
+      const only = wanted.length === 1 && wanted[0]!.op === "update" ? wanted[0]! : undefined;
+      const replace = only && shown.has(id) && seen.get(id) === fresh.updatedAt ? only : undefined;
+      const bodies = wanted.flatMap((c) => (fresh.text.includes(c.body!) ? [] : [`${c.body!} ${stamp}`]));
+      if (!replace && !bodies.length) break;
+      const text = replace
+        ? topicText(replace.topic!, `${replace.body!} ${stamp}`)
+        : ((await mergedTopic(deps.agent, fresh.text, bodies)) ?? [fresh.text, ...bodies].join(" "));
+      try {
+        await deps.memory.edit(input.scope, [{ id, text, ifUpdatedAt: fresh.updatedAt }], by, context);
+        break;
+      } catch (e) {
+        if (e instanceof MemoryFactsMissing) break;
+        if (!(e instanceof MemoryFactChanged)) throw e;
+      }
     }
-  if (removed.size && deps.memory.delete)
-    await deps.memory.delete(input.scope, [...removed], by).catch(tolerateMissing);
+  }
+  if (added.size)
+    await deps.memory.capture(input.scope, [...added.values()], at, by, {
+      mode: "automatic",
+      ...context,
+      input: message,
+    });
 }
