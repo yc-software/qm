@@ -1,6 +1,6 @@
 #!/bin/sh
 cd "$HOME" || exit 1
-limit=${SLURP_SECONDS:-40}
+limit=30
 deadline=$(($(date +%s) + limit))
 tab=$(printf '\t')
 work=$(mktemp -d "${TMPDIR:-/tmp}/slurp.XXXXXX") || exit 1
@@ -149,7 +149,7 @@ look() {
       detail[$2] = home($2) ($3 == "" ? "" : " ·" $3)
     }
     $1 == "env" && holds_key(name($3)) {
-      if (list) print $3
+      if (list == "envs") print $3
       else envs[$2]++
     }
     $1 == "file" {
@@ -188,20 +188,48 @@ look() {
   ' "$work/found" "$work/env" unreached=1 "$work/queue" "$work/next"
 }
 
-if [ "$1" = list ]; then
-  shift
-  for id in "$@"; do
-    if [ -d "$id" ]; then
-      printf 'documents\t%s/\n' "$id" >>"$work/queue"
-    elif [ "$id" != "${id%/.env}" ] && [ -e "${id%/.env}/.git" ]; then
-      repo "${id%/.env}" >>"$work/found"
-    else
-      printf 'file\t%s\n' "$id" >>"$work/found"
-    fi
-  done
-  look 1
-  exit 0
-fi
+case $1 in
+  documents)
+    shift
+    for id in "$@"; do
+      case "$id" in
+        Documents/* | Desktop/*) ;;
+        *)
+          echo "$id: not a Files row" >&2
+          continue
+          ;;
+      esac
+      if [ -e "$id/.git" ]; then
+        echo "$id: not a Files row" >&2
+      elif [ -d "$id" ]; then
+        printf 'documents\t%s/\n' "$id" >>"$work/queue"
+      else
+        printf 'file\t%s\n' "$id" >>"$work/found"
+      fi
+    done
+    look documents
+    exit 0
+    ;;
+  envs)
+    shift
+    for id in "$@"; do
+      [ "$id" != "${id%/.env}" ] && [ -e "${id%/.env}/.git" ] && repo "${id%/.env}"
+    done >>"$work/found"
+    look envs
+    exit 0
+    ;;
+  from)
+    shift
+    for id in "$@"; do
+      case "$id" in
+        Documents | Documents/* | Desktop | Desktop/*) printf 'documents\t%s/\n' "$id" ;;
+        *) printf 'repos\t%s/\n' "$id" ;;
+      esac
+    done >"$work/queue"
+    look ""
+    exit 0
+    ;;
+esac
 
 [ -f .claude/CLAUDE.md ] && row agents .claude/CLAUDE.md "Claude Code memory" "~/.claude/CLAUDE.md"
 found .claude/projects/memory "$(count .claude/projects -mindepth 3 -maxdepth 3 -path '*/memory/*.md')" "Claude Code auto memory" "notes"
