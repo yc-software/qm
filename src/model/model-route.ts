@@ -1,5 +1,5 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { modelGatewayRequest, type ModelGatewayTransportConfig } from "./provider-endpoints.ts";
+import { modelGatewayRequest, setProviderBaseUrls, type ModelGatewayTransportConfig } from "./provider-endpoints.ts";
 import { isGatewayModelId } from "./gateway-models.ts";
 import type { ProviderKeys } from "./model-runtime.ts";
 import {
@@ -75,6 +75,11 @@ export function configRouteOptions(config: Config): ModelRouteOptions {
     ...(config.openrouterApiKey ? { openrouterApiKey: config.openrouterApiKey } : {}),
     ...(config.modelGateway ? { modelGateway: config.modelGateway } : {}),
   };
+}
+
+export function configModelRoutes(config: Config): ModelRoutes {
+  setProviderBaseUrls(config.providerBaseUrls);
+  return createModelRoutes(configRouteOptions(config));
 }
 
 export interface ModelRoutes {
