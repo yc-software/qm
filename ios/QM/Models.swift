@@ -239,6 +239,8 @@ struct NativeConversationPin: Decodable, Identifiable {
 struct DeliveredFile: Decodable {
   let name: String?
   let artifactId: String?
+  var mimetype: String? = nil
+  var sizeBytes: Int? = nil
 }
 
 struct Approval: Decodable, Identifiable {
