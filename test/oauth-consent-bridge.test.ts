@@ -10,7 +10,7 @@ import { PROVIDERS, type FetchLike } from "../src/connectors/oauth.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS, OAUTH_CONSENT_AUD } from "../src/auth/capability-token.ts";
 import { testConfig } from "./support/test-config.ts";
 import { selectDefaultSandbox } from "./support/default-sandbox.ts";
-import { signOffs } from "./support/signed-off-action.ts";
+import { sendApproved, signOffs } from "./support/signed-off-action.ts";
 import { liveRunClaims, liveRunStore } from "./support/live-run.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { personalScope } from "../src/types.ts";
@@ -344,14 +344,15 @@ test("removing a connection, a saved login or a persona needs a person's authori
         { ...run, actorId: "U1", scopeId: personalScope("U1"), audienceScopeId: personalScope("U1"), exp, ...claims },
         SECRET,
       );
-      const approval = signed
-        ? srv.signOff.approve({ actorId: "U1", ...run }, { method, path, body: body(method, principalId) ?? {} })
-        : {};
-      const res = await fetch(`${srv.base}${path}`, {
-        method,
-        headers: { "content-type": "application/json", "x-agent-capability": cap, ...approval },
-        body: method === "DELETE" ? null : JSON.stringify(body(method, principalId)),
-      });
+      const action = { method, path, body: body(method, principalId) };
+      const approved = () => srv.signOff.approve({ actorId: "U1", ...run }, { ...action, body: action.body ?? {} });
+      const res = signed
+        ? await sendApproved(srv.built.inProcessApi, cap, action, approved())
+        : await fetch(`${srv.base}${path}`, {
+            method,
+            headers: { "content-type": "application/json", "x-agent-capability": cap },
+            body: method === "DELETE" ? null : JSON.stringify(action.body),
+          });
       const json = (await res.json()) as { error?: string; principalId?: string; deleted?: boolean; access?: [] };
       return `${res.status} ${json.error ?? json.principalId ?? json.deleted ?? json.access?.length}`;
     };

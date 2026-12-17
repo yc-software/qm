@@ -20,7 +20,7 @@ import { createPostgresDirectoryStore } from "../src/directory/postgres-director
 import { testAdvisoryLock, testDatabaseUrl, testMap, testUserStore } from "./support/test-database.ts";
 import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
-import { signOffs } from "./support/signed-off-action.ts";
+import { approvedRequest, signOffs } from "./support/signed-off-action.ts";
 import { liveRun } from "./support/live-run.ts";
 import type { PendingApprovalRecord } from "../src/types.ts";
 import { createSecretClientResolver, sealOAuthState } from "../src/connectors/oauth.ts";
@@ -80,7 +80,7 @@ function fixture() {
     actor: string | null = "alice",
     capability?: CapabilityClaims,
     impersonating = false,
-    requestHeaders: Record<string, string> = {},
+    approvedId?: string,
   ) {
     let status = 0;
     let text = "";
@@ -101,7 +101,7 @@ function fixture() {
       },
     } as unknown as ServerResponse;
     const ctx = {
-      req: { headers: requestHeaders },
+      req: approvedRequest(approvedId),
       method: "POST",
       deps,
       signingKeys: deps.signingSecret ? [deps.signingSecret] : undefined,
