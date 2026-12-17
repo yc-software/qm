@@ -223,16 +223,13 @@ struct NativeChatTimeline {
       return $0.offset < $1.offset
     }.map(\.element.item)
     var durations: [String: Double] = [:]
-    for entry in orderedItems {
-      if let runID = entryRuns[entry.id], let duration = entry.workDuration {
-        durations[runID] = duration
-      }
+    for message in messages {
+      guard let seconds = message.workSeconds else { continue }
+      for entry in message.activity { durations[entry.id] = seconds }
     }
-    var timedRuns = Set<String>()
-    for index in items.indices.reversed() {
-      if case .message = items[index].content { continue }
-      if let runID = items[index].runID, timedRuns.insert(runID).inserted {
-        items[index].workDuration = durations[runID]
+    for index in items.indices {
+      if case .work(let work) = items[index].content, !items[index].active {
+        items[index].workDuration = durations[work.entry.id]
       }
     }
     self.items = items
@@ -297,15 +294,5 @@ struct NativeChatTranscriptSection: Identifiable {
       }
     }
     return sections
-  }
-}
-
-extension Item {
-  var workDuration: Double? {
-    guard case .number(let start) = details?["workStartedAt"],
-      case .number(let end) = details?["workFinishedAt"]
-    else { return nil }
-    let seconds = NSDecimalNumber(decimal: (end - start) / 1000).doubleValue
-    return seconds.isFinite && seconds >= 0 ? seconds : nil
   }
 }

@@ -19,6 +19,7 @@ struct Item: Decodable, Identifiable {
   let errorCode: String?
   let body: ItemBody?
   let details: NativeActivityValue?
+  let source: String?
   var id: String { "\(seq ?? -1):\(createdAt):\(kind)" }
 
   enum CodingKeys: String, CodingKey {
@@ -52,7 +53,24 @@ struct Item: Decodable, Identifiable {
     if kind == "Elicitation" || kind == "ElicitationResponse" {
       _ = try c.decode(String.self, forKey: .elicitId)
     }
-    details = Self.fields(try NativeActivityValue(from: decoder))
+    let raw = try NativeActivityValue(from: decoder)
+    details = Self.fields(raw)
+    source = Self.source(raw)
+  }
+
+  private static func source(_ item: NativeActivityValue) -> String? {
+    guard case .object(var values) = item, values["kind"] != nil else { return nil }
+    if case .object(var body) = values["body"], let message = body["wire"]?["message"] {
+      body["wire"] = .object([
+        "message": .object([
+          "id": message["id"] ?? .null, "stopReason": message["stopReason"] ?? .null,
+        ])
+      ])
+      values["body"] = .object(body)
+    }
+    return (try? JSONEncoder().encode(NativeActivityValue.object(values))).map {
+      String(decoding: $0, as: UTF8.self)
+    }
   }
 
   private static func fields(_ item: NativeActivityValue) -> NativeActivityValue? {

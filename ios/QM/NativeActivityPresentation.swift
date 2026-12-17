@@ -98,9 +98,7 @@ struct NativeActivitySummary {
   {
     animating = section.status == .working
     liveItemID = animating ? section.items.last?.id : nil
-    duration = section.workDuration.map {
-      "Worked for " + $0.formatted(.number.precision(.fractionLength(0))) + "s"
-    }
+    duration = section.workDuration.map(NativeTranscript.shared.worked)
     if let status = section.status, status != .working {
       title = status.rawValue
       icon = "wrench"
