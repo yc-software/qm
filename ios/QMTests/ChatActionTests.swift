@@ -390,16 +390,17 @@ final class ChatActionTests: XCTestCase {
       suggest: [.init(body: #"{"suggestion":"Draft the launch post"}"#)],
     ])
     defer { chat.client.signOut() }
-    XCTAssertNil(chat.nextPromptKey)
+    let composer = ComposerModel()
+    XCTAssertNil(ComposerModel.nextPromptKey(chat))
     await chat.refresh()
-    await chat.suggestNextPrompt()
-    await chat.suggestNextPrompt()
-    XCTAssertEqual(chat.suggestedPrompt, "Draft the launch post")
+    await composer.suggestNextPrompt(chat)
+    await composer.suggestNextPrompt(chat)
+    XCTAssertEqual(composer.suggestedPrompt(chat), "Draft the launch post")
     XCTAssertEqual(server.calls(to: suggest).count, 1)
     chat.attachments = [
       UploadAttachment(name: "a.txt", mimetype: "text/plain", sizeBytes: 1, blobId: "a")
     ]
-    XCTAssertNil(chat.suggestedPrompt)
+    XCTAssertNil(composer.suggestedPrompt(chat))
   }
 
   func testGoalWorkedTimeCountsTheRunningTurn() throws {

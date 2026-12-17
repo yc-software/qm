@@ -35,23 +35,45 @@ struct ModelEffortView: View {
           }
         }
       }
-      if configuration.supportsFastMode(model: configuration.presetModel(current.model)) {
+      let fastSupported = configuration.supportsFastMode(
+        model: configuration.presetModel(current.model))
+      let ultrafastOn = configuration.isUltrafast(current.model)
+      let ultrafastTarget = configuration.ultrafastChoice(current.model)
+      let ultrafastCost = configuration.ultrafastCost(
+        ultrafastOn ? current.model : ultrafastTarget ?? "")
+      if fastSupported || ultrafastOn || ultrafastTarget != nil {
         Section {
-          Toggle(
-            "Fast mode",
-            isOn: Binding(
-              get: { current.fast },
-              set: { _ in
-                var next = current
-                next.toggleFast(using: configuration)
-                update(next)
-              }))
-        } footer: {
-          if configuration.isUltrafast(current.model) {
-            HStack(spacing: 4) {
-              UltrafastBadge()
-              Text("· 6× cost")
+          if fastSupported {
+            Toggle(
+              "Fast mode",
+              isOn: Binding(
+                get: { current.fast },
+                set: { _ in
+                  var next = current
+                  next.toggleFast(using: configuration)
+                  update(next)
+                }))
+          }
+          if ultrafastOn || ultrafastTarget != nil {
+            Toggle(
+              isOn: Binding(
+                get: { ultrafastOn },
+                set: { _ in
+                  guard let ultrafastTarget else { return }
+                  var next = current
+                  next.model = ultrafastTarget
+                  next.fast = false
+                  update(next)
+                })
+            ) {
+              HStack(spacing: 4) {
+                UltrafastBadge()
+                Text("· \(ultrafastCost)").foregroundStyle(.secondary)
+              }
             }
+            .disabled(ultrafastTarget == nil)
+            .accessibilityLabel("Ultrafast")
+            .accessibilityHint("Turning on Ultrafast turns off Fast.")
           }
         }
       }
@@ -60,7 +82,7 @@ struct ModelEffortView: View {
           Label("My default", systemImage: "star.fill").foregroundStyle(.secondary)
         } else {
           Button("Make default", systemImage: "star") {
-            Task { await model.makeDefault(current) }
+            Task { await ScopeRuntimeStore.makeDefault(current, for: model) }
           }
         }
       }

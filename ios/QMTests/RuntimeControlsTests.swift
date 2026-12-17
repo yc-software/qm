@@ -7,7 +7,7 @@ final class RuntimeControlsTests: XCTestCase {
     try JSONDecoder().decode(
       RuntimeConfiguration.self,
       from: Data(
-        #"{"scopeId":"personal:alice","models":["dynamic","plain","claude","dynamic-ultrafast"],"modelCatalog":{"dynamic":{"id":"dynamic","label":"New server model","provider":"openai","reasoning":true,"efforts":[{"value":"auto","label":"Default"},{"value":"max","label":"Max"}],"nearestEffort":{"auto":"auto","max":"max"},"releaseOrder":1,"latest":true},"plain":{"id":"plain","label":"Plain","efforts":[{"value":"auto","label":"Default"},{"value":"low","label":"Low"}],"nearestEffort":{"auto":"auto","low":"low","xhigh":"low"},"releaseOrder":0,"latest":false},"claude":{"id":"claude","label":"Claude","provider":"anthropic","efforts":[{"value":"auto","label":"Default"},{"value":"adaptive","label":"Auto"},{"value":"low","label":"Low"},{"value":"high","label":"High"}],"nearestEffort":{"low":"low","high":"high","max":"high"},"defaultEffort":"low","releaseOrder":2,"latest":true},"dynamic-ultrafast":{"id":"dynamic-ultrafast","label":"Dynamic Ultrafast","efforts":[{"value":"auto","label":"Default"}],"ultrafastOf":"dynamic"}},"orgDefault":{"modelId":"dynamic","revision":3},"scopeOverride":null,"effective":{"modelId":"dynamic","effortLevel":"max","fastMode":true},"upgradeAvailable":false,"fastModeModelIds":["dynamic"]}"#
+        #"{"scopeId":"personal:alice","models":["dynamic","plain","claude","dynamic-ultrafast"],"modelCatalog":{"dynamic":{"id":"dynamic","label":"New server model","provider":"openai","reasoning":true,"efforts":[{"value":"auto","label":"Default"},{"value":"max","label":"Max"}],"nearestEffort":{"auto":"auto","max":"max"},"releaseOrder":1,"latest":true},"plain":{"id":"plain","label":"Plain","efforts":[{"value":"auto","label":"Default"},{"value":"low","label":"Low"}],"nearestEffort":{"auto":"auto","low":"low","xhigh":"low"},"releaseOrder":0,"latest":false},"claude":{"id":"claude","label":"Claude","provider":"anthropic","efforts":[{"value":"auto","label":"Default"},{"value":"adaptive","label":"Auto"},{"value":"low","label":"Low"},{"value":"high","label":"High"}],"nearestEffort":{"low":"low","high":"high","max":"high"},"defaultEffort":"low","releaseOrder":2,"latest":true},"dynamic-ultrafast":{"id":"dynamic-ultrafast","label":"Dynamic Ultrafast","efforts":[{"value":"auto","label":"Default"}],"ultrafastOf":"dynamic","ultrafastCost":"6× cost"}},"orgDefault":{"modelId":"dynamic","revision":3},"scopeOverride":null,"effective":{"modelId":"dynamic","effortLevel":"max","fastMode":true},"upgradeAvailable":false,"fastModeModelIds":["dynamic"]}"#
           .utf8))
   }
 
@@ -56,6 +56,14 @@ final class RuntimeControlsTests: XCTestCase {
     draft.toggleFast(using: config)
     XCTAssertEqual([draft.model, draft.effort], ["dynamic", "auto"])
     XCTAssertTrue(draft.fast)
+  }
+
+  func testUltrafastSwitchesBetweenTheVariantAndItsBase() throws {
+    let config = try configuration()
+    XCTAssertEqual(config.ultrafastChoice("dynamic"), "dynamic-ultrafast")
+    XCTAssertEqual(config.ultrafastChoice("dynamic-ultrafast"), "dynamic")
+    XCTAssertNil(config.ultrafastChoice("plain"))
+    XCTAssertEqual(config.ultrafastCost("dynamic-ultrafast"), "6× cost")
   }
 
   func testSavedSelectionCarriesScopeAndExplicitFalseFastMode() throws {

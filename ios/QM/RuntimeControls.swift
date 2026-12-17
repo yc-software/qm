@@ -28,6 +28,7 @@ struct RuntimeModelMetadata: Decodable {
   let nearestEffort: [String: String]?
   let defaultEffort: String?
   let ultrafastOf: String?
+  let ultrafastCost: String?
   let releaseOrder: Int?
   let latest: Bool?
 }
@@ -71,6 +72,17 @@ struct RuntimeConfiguration: Decodable {
     modelCatalog[model]?.ultrafastOf != nil
   }
 
+  func ultrafastCost(_ model: String) -> String {
+    modelCatalog[model]?.ultrafastCost ?? ""
+  }
+
+  func ultrafastChoice(_ model: String) -> String? {
+    let base = modelCatalog[model]?.ultrafastOf
+    return models.first { id in
+      base.map { id == $0 } ?? (modelCatalog[id]?.ultrafastOf == model)
+    }
+  }
+
   func isDefault(_ draft: RuntimeDraft) -> Bool {
     RuntimeDraft(effective, self) == draft
   }
@@ -105,6 +117,36 @@ struct RuntimeDraft: Equatable {
 
   func body(scopeID: String) -> [String: Any] {
     ["scopeId": scopeID, "modelId": model, "effortLevel": effort, "fastMode": fast]
+  }
+}
+
+@MainActor
+enum ScopeRuntimeStore {
+  static func load(_ scopeID: String, client: APIClient) async throws -> RuntimeConfiguration {
+    try await client.fetch("api/runtime-config", query: [.init(name: "scopeId", value: scopeID)])
+  }
+
+  static func save(_ change: [String: Any], scopeID: String, client: APIClient) async throws
+    -> RuntimeConfiguration
+  {
+    try await client.fetch(
+      "api/runtime-config", body: change.merging(["scopeId": scopeID]) { $1 }, method: "PUT")
+  }
+
+  static func save(_ change: [String: Any], for chat: ChatModel, keepingSelection: Bool = false)
+    async
+  {
+    do {
+      chat.runtimeConfiguration = try await save(
+        change, scopeID: chat.conversation.scopeId, client: chat.client)
+      if !keepingSelection { chat.selectRuntime(nil) }
+    } catch {
+      chat.error = "Could not update the default. \(error.localizedDescription)"
+    }
+  }
+
+  static func makeDefault(_ draft: RuntimeDraft, for chat: ChatModel) async {
+    await save(draft.body(scopeID: chat.conversation.scopeId), for: chat, keepingSelection: true)
   }
 }
 
@@ -233,8 +275,7 @@ struct RuntimeControlsView: View {
     error = nil
     defer { busy = false }
     do {
-      let loaded: RuntimeConfiguration = try await client.fetch(
-        "api/runtime-config", query: [.init(name: "scopeId", value: scopeID)])
+      let loaded = try await ScopeRuntimeStore.load(scopeID, client: client)
       configuration = loaded
       draft = RuntimeDraft(loaded.effective, loaded)
     } catch {
@@ -250,11 +291,8 @@ struct RuntimeControlsView: View {
     do {
       var normalized = draft
       normalized.normalize(using: configuration)
-      let body: [String: Any] =
-        inherit
-        ? ["scopeId": scopeID, "inherit": true] : normalized.body(scopeID: scopeID)
-      let _: RuntimeConfiguration = try await client.fetch(
-        "api/runtime-config", body: body, method: "PUT")
+      let change: [String: Any] = inherit ? ["inherit": true] : normalized.body(scopeID: scopeID)
+      _ = try await ScopeRuntimeStore.save(change, scopeID: scopeID, client: client)
       dismiss()
     } catch {
       self.error = "Model settings were not saved. \(error.localizedDescription)"

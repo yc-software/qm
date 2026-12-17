@@ -1,6 +1,70 @@
 import SwiftUI
 
-extension ChatView {
+struct ChatComposer: View {
+  @Bindable var model: ChatModel
+  let dictation: NativeDictationModel
+  let viewport: CGFloat
+  @Binding var composerFocused: Bool
+  @Binding var showingAgents: Bool
+  @Binding var showingRuntime: Bool
+  @Binding var openedConversation: Conversation?
+  let retryingHistory: Bool
+  let retryHistory: () async -> Void
+  let toLatest: () -> Void
+  let liftTranscript: () -> Void
+  @State var composerModel = ComposerModel()
+  @State var composerCursor: Int?
+  @State var micPressed = false
+  @State var talking = false
+  @State var mentionSend: MentionSend?
+  @State var previewingAttachment: UploadAttachment?
+  @State var stopping = false
+  @State var widenedApproval = "once"
+  @State var approvalReceipt: NativeApprovalReceipt?
+  @Environment(\.scenePhase) var phase
+  @Environment(\.dynamicTypeSize) var dynamicTypeSize
+  @Environment(\.verticalSizeClass) var verticalSizeClass
+  @Environment(\.accessibilityReduceMotion) var reduceMotion
+  @Environment(\.qmIdentity) var identity
+
+  var approvals: [Approval] { model.conversation.canReply ? model.approvals : [] }
+
+  var approvalsDocked: Bool {
+    !approvals.isEmpty && model.activeRunID == nil && !model.settling
+  }
+
+  var declinedByReply: [Approval] {
+    approvalsDocked ? approvals.filter { model.blocksThisChat($0) } : []
+  }
+
+  var composerApproves: Bool { approvalsDocked && !hasDraft && !dictation.busy }
+
+  var approvalScope: Binding<String> {
+    Binding {
+      Approval.offeredScopes(approvals).contains(widenedApproval) ? widenedApproval : "once"
+    } set: {
+      widenedApproval = $0
+    }
+  }
+
+  func decide(_ decided: [Approval], approved: Bool, scope: String) {
+    let whole = decided.count == approvals.count
+    let docked = approvalsDocked
+    Task {
+      guard await model.decide(decided, approved: approved, scope: scope), docked, whole else {
+        return
+      }
+      approvalReceipt = NativeApprovalReceipt(decided, approved: approved, scope: scope)
+    }
+  }
+
+  func stop() async {
+    guard !stopping else { return }
+    stopping = true
+    defer { stopping = false }
+    await model.stop()
+  }
+
   var hasDraft: Bool {
     !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       || !model.attachments.isEmpty
@@ -14,13 +78,13 @@ extension ChatView {
     model.activeRunID != nil && !model.conversation.isLinkedRootConversation && !stopping
   }
 
-  var willSteer: Bool { model.alwaysSteer && canSteer }
+  var willSteer: Bool { composerModel.alwaysSteer && canSteer }
 
   func sendLabel(steer: Bool) -> String {
     if model.activeRunID == nil { return "Send message" }
     return steer ? "Steer the running task" : "Queue for after this turn"
   }
-  func bottomControls(_ proxy: ScrollViewProxy, viewport: CGFloat) -> some View {
+  var body: some View {
     VStack(spacing: 0) {
       if let parent = model.conversation.parentSessionId, !parent.isEmpty {
         NavigationLink {
@@ -43,7 +107,8 @@ extension ChatView {
         .accessibilityIdentifier("agentReadOnlyNotice")
         .padding(.bottom, 10)
       }
-      if let suggestion = model.suggestedPrompt, model.draft.isEmpty, !dictation.busy {
+      if let suggestion = composerModel.suggestedPrompt(model), model.draft.isEmpty, !dictation.busy
+      {
         Button {
           model.draft = suggestion
           model.saveDraft()
@@ -179,7 +244,7 @@ extension ChatView {
         .disabled(dictation.busy)
       }
       if model.conversation.canReply {
-        composer(proxy, viewport: viewport)
+        composer
       } else if !model.conversation.isSubagent {
         NativeSlackReplyBar(client: model.client, conversation: model.conversation) {
           if let url = model.conversation.slackURL(workspaceURL: identity?.slackWorkspaceUrl) {
@@ -207,24 +272,70 @@ extension ChatView {
     // one transaction; animating only the composer let the bar snap and the buttons jump.
     // Closing settles without bounce.
     .animation(reduceMotion ? nil : barSpring, value: dictation.busy)
-    .task(id: model.nextPromptKey) { await model.suggestNextPrompt() }
+    .task(id: ComposerModel.nextPromptKey(model)) { await composerModel.suggestNextPrompt(model) }
+    .task {
+      if model.conversation.canReply { await composerModel.loadSteerPreference(model.client) }
+    }
+    .sheet(item: $previewingAttachment) { attachment in
+      if attachment.pastedCharacters == nil {
+        FilePreviewSheet(
+          attachment: attachment, account: model.attachmentAccount, client: model.client)
+      } else {
+        PastedTextSheet(attachment: attachment, account: model.attachmentAccount) { text in
+          let inserted = DraftInsertion.block(text, into: model.draft, at: composerCursor)
+          model.draft = inserted.draft
+          composerCursor = inserted.cursor
+          model.attachments.removeAll { $0.id == attachment.id }
+          composerFocused = true
+        } onRemove: {
+          model.attachments.removeAll { $0.id == attachment.id }
+        }
+      }
+    }
+    .navigationDestination(isPresented: $talking) {
+      VoiceView(client: model.client, conversation: model.conversation)
+    }
+    .confirmationDialog(
+      "Add \(NativeMentionText.names(mentionSend?.people ?? [])) to this chat?",
+      isPresented: Binding {
+        mentionSend != nil
+      } set: {
+        if !$0 { mentionSend = nil }
+      },
+      titleVisibility: .visible, presenting: mentionSend
+    ) { pending in
+      Button("Add and send") { deliver(pending, adding: pending.people) }
+      Button("Send without adding") {
+        model.mentions.decline(pending.people)
+        deliver(pending)
+      }
+      Button("Cancel", role: .cancel) {}
+    } message: { _ in
+      Text(
+        model.conversation.localOnly == true
+          ? "They will be able to read and reply in this chat."
+          : "They will be able to read the whole chat, including earlier messages.")
+    }
+    .onChange(of: phase) { _, phase in
+      if phase != .active {
+        micPressed = false
+        dictation.hold = nil
+      }
+    }
+    .onChange(of: model.approvals.map(\.id)) { widenedApproval = "once" }
+    .task(id: approvalReceipt?.id) {
+      do { try await Task.sleep(for: .milliseconds(2600)) } catch { return }
+      approvalReceipt = nil
+    }
   }
 
   var barSpring: Animation {
     .spring(duration: 0.42, bounce: dictation.busy ? 0.16 : 0)
   }
 
-  /// The text leads the panel up so the last lines are never under it, and trails it down.
-  var liftMotion: Animation {
-    dictation.busy ? .smooth(duration: 0.26) : .smooth(duration: 0.5)
-  }
-
-  func send(
-    _ proxy: ScrollViewProxy, steer: Bool? = nil, declining declined: [Approval] = []
-  ) {
+  func send(steer: Bool? = nil, declining declined: [Approval] = []) {
     let people = model.mentions.pending(model.draft)
-    let pending = MentionSend(
-      proxy: proxy, steer: steer ?? willSteer, declined: declined, people: people)
+    let pending = MentionSend(steer: steer ?? willSteer, declined: declined, people: people)
     if people.isEmpty {
       deliver(pending)
     } else {
@@ -235,8 +346,7 @@ extension ChatView {
   func deliver(_ pending: MentionSend, adding people: [ChatMember] = []) {
     showingAgents = false
     composerFocused = false
-    targetSequence = nil
-    pending.proxy.scrollTo("transcript", anchor: .bottom)
+    toLatest()
     let declined = pending.declined
     Task {
       guard
@@ -248,7 +358,7 @@ extension ChatView {
     }
   }
 
-  @ViewBuilder func composerApprovals(viewport: CGFloat) -> some View {
+  @ViewBuilder var composerApprovals: some View {
     if !approvals.isEmpty {
       NativeApprovalCard(
         approvals: approvals, scope: approvalScope, viewport: viewport,
@@ -281,10 +391,10 @@ extension ChatView {
     .disabled(model.sending || model.uploading)
   }
 
-  func sendButton(_ proxy: ScrollViewProxy) -> some View {
+  var sendButton: some View {
     let steer = willSteer
     return Button {
-      send(proxy, steer: steer)
+      send(steer: steer)
     } label: {
       ComposerSendLabel(
         enabled: canSend, sending: model.sending && !model.deciding,
@@ -301,7 +411,7 @@ extension ChatView {
           sendLabel(steer: !steer),
           systemImage: steer ? "text.append" : "arrow.turn.down.right"
         ) {
-          send(proxy, steer: !steer)
+          send(steer: !steer)
         }
       }
     }
@@ -322,10 +432,10 @@ extension ChatView {
     .disabled(stopping)
   }
 
-  func declineAndSendButton(_ proxy: ScrollViewProxy) -> some View {
+  var declineAndSendButton: some View {
     let declined = declinedByReply
     return Button {
-      send(proxy, declining: declined)
+      send(declining: declined)
     } label: {
       NativeApprovalPill(
         title: declined.count > 1
@@ -347,10 +457,10 @@ extension ChatView {
       : "Queue a message for after this turn… (hold send to steer)"
   }
 
-  func composer(_ proxy: ScrollViewProxy, viewport: CGFloat) -> some View {
+  var composer: some View {
     VStack(alignment: .leading, spacing: 6) {
       if !dictation.busy {
-        composerApprovals(viewport: viewport)
+        composerApprovals
         RuntimeNotice(model: model) { showingRuntime = true }
       }
       // Only the content above the button row swaps; bottom-aligned so the outgoing view
@@ -402,8 +512,7 @@ extension ChatView {
           if !dictation.unavailable {
             NativeDictationMicButton(model: dictation, pressed: $micPressed) {
               composerFocused = false
-              liftsTranscript = followsLatest
-              dictationLift = expectedDictationLift
+              liftTranscript()
               dictation.start()
             }
             .disabled(model.sending)
@@ -434,9 +543,9 @@ extension ChatView {
               stopButton.transition(.opacity)
             }
             if hasDraft, !declinedByReply.isEmpty {
-              declineAndSendButton(proxy).transition(.opacity)
+              declineAndSendButton.transition(.opacity)
             } else if hasDraft || model.sending {
-              sendButton(proxy).transition(.opacity)
+              sendButton.transition(.opacity)
             }
           }
         }
@@ -466,7 +575,7 @@ extension ChatView {
       composerCursor = inserted.cursor
       model.saveDraft()
       if dictation.sendsWhenDone, canSend, declinedByReply.isEmpty {
-        send(proxy)
+        send()
       } else {
         composerFocused = true
       }
@@ -528,8 +637,52 @@ extension ChatView {
 }
 
 struct MentionSend {
-  let proxy: ScrollViewProxy
   let steer: Bool
   let declined: [Approval]
   let people: [ChatMember]
+}
+
+@MainActor @Observable
+final class ComposerModel {
+  private(set) var alwaysSteer = false
+  private var nextPrompt: (key: String, text: String?)?
+
+  func loadSteerPreference(_ client: APIClient) async {
+    struct Preference: Decodable { let value: Bool? }
+    do {
+      let preference: Preference = try await client.fetch(
+        "api/ui-state", query: [.init(name: "key", value: "always-steer")])
+      alwaysSteer = preference.value == true
+    } catch {
+      Log.background.failure("Loading the steer preference", error)
+    }
+  }
+
+  static func nextPromptKey(_ chat: ChatModel) -> String? {
+    guard chat.conversation.canReply, chat.conversation.localOnly != true,
+      chat.activeRunID == nil, !chat.deciding, chat.approvals.isEmpty,
+      let last = chat.messages.last, last.role == "assistant"
+    else { return nil }
+    return last.runID ?? last.id
+  }
+
+  func suggestedPrompt(_ chat: ChatModel) -> String? {
+    guard chat.attachments.isEmpty, let nextPrompt, nextPrompt.key == Self.nextPromptKey(chat)
+    else { return nil }
+    return nextPrompt.text
+  }
+
+  func suggestNextPrompt(_ chat: ChatModel) async {
+    guard let key = Self.nextPromptKey(chat), nextPrompt?.key != key else { return }
+    do {
+      struct Suggestion: Decodable { let suggestion: String? }
+      let out: Suggestion = try await chat.client.fetch(
+        "api/sessions/\(chat.conversation.id)/next-prompt", body: [:])
+      nextPrompt = (key, out.suggestion)
+    } catch {
+      guard !Task.isCancelled else { return }
+      nextPrompt = (key, nil)
+      Log.background.failure("Next prompt suggestion", error)
+    }
+  }
 }

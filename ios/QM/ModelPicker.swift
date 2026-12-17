@@ -66,7 +66,7 @@ struct ModelPicker: View {
               let draft = pick.draft(configuration)
               if !configuration.isDefault(draft) {
                 Button {
-                  Task { await model.makeDefault(draft) }
+                  Task { await ScopeRuntimeStore.makeDefault(draft, for: model) }
                 } label: {
                   Label("Make default", systemImage: "star")
                 }
@@ -276,11 +276,8 @@ struct ModelCatalog: View {
                 VStack(alignment: .leading, spacing: 2) {
                   Text(ModelBrand.label(id, configuration)).lineLimit(1)
                   if configuration.isUltrafast(id) {
-                    HStack(spacing: 4) {
-                      UltrafastBadge()
-                      Text("· 6× cost").foregroundStyle(.secondary)
-                    }
-                    .font(.footnote)
+                    Text("Ultrafast · \(configuration.ultrafastCost(id))")
+                      .font(.footnote).foregroundStyle(.secondary)
                   }
                 }
                 Spacer(minLength: 8)
@@ -335,13 +332,18 @@ struct RuntimeNotice: View {
           "The org now recommends \(ModelBrand.label(configuration.orgDefault.modelId, configuration))."
         ) {
           Button("Upgrade") {
-            Task { await model.changeScopeRuntime(["modelId": configuration.orgDefault.modelId]) }
+            Task {
+              await ScopeRuntimeStore.save(
+                ["modelId": configuration.orgDefault.modelId], for: model)
+            }
           }
           Button("Keep mine") {
-            Task { await model.changeScopeRuntime(["keep": true], keepingSelection: true) }
+            Task {
+              await ScopeRuntimeStore.save(["keep": true], for: model, keepingSelection: true)
+            }
           }
           Button("Inherit future defaults") {
-            Task { await model.changeScopeRuntime(["inherit": true]) }
+            Task { await ScopeRuntimeStore.save(["inherit": true], for: model) }
           }
         }
       }

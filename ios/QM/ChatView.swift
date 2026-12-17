@@ -11,8 +11,6 @@ struct ChatView: View {
   @State var inheritedExpanded = false
   @State var heading: String?
   @Environment(\.scenePhase) var phase
-  @Environment(\.dynamicTypeSize) var dynamicTypeSize
-  @Environment(\.verticalSizeClass) var verticalSizeClass
   @Environment(\.accessibilityReduceMotion) var reduceMotion
   @Environment(\.qmIdentity) var identity
   @Environment(AppModel.self) var app: AppModel?
@@ -32,19 +30,11 @@ struct ChatView: View {
   // instead of a layout pass later. The first open uses a typical panel height.
   @State var expectedDictationLift: CGFloat = 120
   @State var liftsTranscript = false
-  @State var previewingAttachment: UploadAttachment?
-  @State var stopping = false
   @State var retryingHistory = false
   @State var forkingMessageID: String?
   @State var showingWorkers = false
   @State var swarm: SwarmModel?
   @State var composerFocused = false
-  @State var composerCursor: Int?
-  @State var micPressed = false
-  @State var talking = false
-  @State var widenedApproval = "once"
-  @State var approvalReceipt: NativeApprovalReceipt?
-  @State var mentionSend: MentionSend?
   @Environment(\.shellNavRoom) var navRoom
 
   init(
@@ -61,35 +51,8 @@ struct ChatView: View {
     _inheritedExpanded = State(initialValue: initialSequence != nil)
   }
 
-  var approvals: [Approval] { model.conversation.canReply ? model.approvals : [] }
-
-  var approvalsDocked: Bool {
-    !approvals.isEmpty && model.activeRunID == nil && !model.settling
-  }
-
-  var declinedByReply: [Approval] {
-    approvalsDocked ? approvals.filter { model.blocksThisChat($0) } : []
-  }
-
-  var composerApproves: Bool { approvalsDocked && !hasDraft && !dictation.busy }
-
-  var approvalScope: Binding<String> {
-    Binding {
-      Approval.offeredScopes(approvals).contains(widenedApproval) ? widenedApproval : "once"
-    } set: {
-      widenedApproval = $0
-    }
-  }
-
-  func decide(_ decided: [Approval], approved: Bool, scope: String) {
-    let whole = decided.count == approvals.count
-    let docked = approvalsDocked
-    Task {
-      guard await model.decide(decided, approved: approved, scope: scope), docked, whole else {
-        return
-      }
-      approvalReceipt = NativeApprovalReceipt(decided, approved: approved, scope: scope)
-    }
+  var liftMotion: Animation {
+    dictation.busy ? .smooth(duration: 0.26) : .smooth(duration: 0.5)
   }
 
   func transcriptScroll(width: CGFloat, proxy: ScrollViewProxy) -> some View {
@@ -215,31 +178,12 @@ struct ChatView: View {
         model: ChatModel(
           conversation: conversation, client: model.client, user: model.user, knownSession: true))
     }
-    .sheet(item: $previewingAttachment) { attachment in
-      if attachment.pastedCharacters == nil {
-        FilePreviewSheet(
-          attachment: attachment, account: model.attachmentAccount, client: model.client)
-      } else {
-        PastedTextSheet(attachment: attachment, account: model.attachmentAccount) { text in
-          let inserted = DraftInsertion.block(text, into: model.draft, at: composerCursor)
-          model.draft = inserted.draft
-          composerCursor = inserted.cursor
-          model.attachments.removeAll { $0.id == attachment.id }
-          composerFocused = true
-        } onRemove: {
-          model.attachments.removeAll { $0.id == attachment.id }
-        }
-      }
-    }
     .modifier(
       AttachmentDrop(
         enabled: model.conversation.canReply && model.conversation.canAttachFiles
           && model.acceptsAttachments,
         onSelect: model.addAttachments)
     )
-    .navigationDestination(isPresented: $talking) {
-      VoiceView(client: model.client, conversation: model.conversation)
-    }
     .onChange(of: model.client.generation) { model.cancelAttachmentUpload() }
     .sheet(isPresented: $showingWorkers) {
       if let swarm { NavigationStack { NativeSwarmWorkers(model: swarm) } }
@@ -253,29 +197,8 @@ struct ChatView: View {
     .task {
       guard model.conversation.canReply else { return }
       async let runtime: Void = model.loadRuntime()
-      await model.loadComposerContext()
+      await model.loadMembers()
       await runtime
-    }
-    .confirmationDialog(
-      "Add \(NativeMentionText.names(mentionSend?.people ?? [])) to this chat?",
-      isPresented: Binding {
-        mentionSend != nil
-      } set: {
-        if !$0 { mentionSend = nil }
-      },
-      titleVisibility: .visible, presenting: mentionSend
-    ) { pending in
-      Button("Add and send") { deliver(pending, adding: pending.people) }
-      Button("Send without adding") {
-        model.mentions.decline(pending.people)
-        deliver(pending)
-      }
-      Button("Cancel", role: .cancel) {}
-    } message: { _ in
-      Text(
-        model.conversation.localOnly == true
-          ? "They will be able to read and reply in this chat."
-          : "They will be able to read the whole chat, including earlier messages.")
     }
     .onChange(of: showingAgents) { _, expanded in
       if expanded, dictation.busy {
@@ -292,10 +215,6 @@ struct ChatView: View {
       }
     }
     .onChange(of: phase) { _, phase in
-      if phase != .active {
-        micPressed = false
-        dictation.hold = nil
-      }
       if phase == .background { showingAgents = false }
     }
     .task(id: phase == .active) {
@@ -320,11 +239,6 @@ struct ChatView: View {
     }
     .onChange(of: model.draft) { _, _ in model.saveDraft() }
     .onChange(of: model.attachments) { _, _ in model.saveDraft() }
-    .onChange(of: model.approvals.map(\.id)) { widenedApproval = "once" }
-    .task(id: approvalReceipt?.id) {
-      do { try await Task.sleep(for: .milliseconds(2600)) } catch { return }
-      approvalReceipt = nil
-    }
     .task(id: phase == .background) {
       if phase != .background { await model.resume() } else { model.pause() }
     }
@@ -478,13 +392,6 @@ struct ChatView: View {
   }
 
   @State var workDisclosure = NativeWorkDisclosureState()
-
-  func stop() async {
-    guard !stopping else { return }
-    stopping = true
-    defer { stopping = false }
-    await model.stop()
-  }
 
   func fork(from messageID: String) async {
     guard !model.forking else { return }
@@ -658,17 +565,30 @@ struct ChatView: View {
   }
 
   func bottomBar(_ proxy: ScrollViewProxy, viewport: CGFloat) -> some View {
-    bottomControls(proxy, viewport: viewport)
-      .padding(.horizontal, 16).padding(.vertical, 12)
-      .padding(.bottom, navRoom)
-      .frame(maxWidth: QMTheme.conversationWidth)
-      .frame(maxWidth: .infinity)
-      // Leave the bar's 12pt top padding plus a 16pt overlap clear so, as on web, the
-      // transcript runs 16pt behind the composer's top edge before the bar turns opaque.
-      .background(
-        QMTheme.paper.padding(.top, 12 + 16).ignoresSafeArea(.container, edges: .bottom)
-      )
-      .coordinateSpace(.conversationBar)
+    ChatComposer(
+      model: model, dictation: dictation, viewport: viewport,
+      composerFocused: $composerFocused, showingAgents: $showingAgents,
+      showingRuntime: $showingRuntime, openedConversation: $openedConversation,
+      retryingHistory: retryingHistory, retryHistory: retryHistory,
+      toLatest: {
+        targetSequence = nil
+        proxy.scrollTo("transcript", anchor: .bottom)
+      },
+      liftTranscript: {
+        liftsTranscript = followsLatest
+        dictationLift = expectedDictationLift
+      }
+    )
+    .padding(.horizontal, 16).padding(.vertical, 12)
+    .padding(.bottom, navRoom)
+    .frame(maxWidth: QMTheme.conversationWidth)
+    .frame(maxWidth: .infinity)
+    // Leave the bar's 12pt top padding plus a 16pt overlap clear so, as on web, the
+    // transcript runs 16pt behind the composer's top edge before the bar turns opaque.
+    .background(
+      QMTheme.paper.padding(.top, 12 + 16).ignoresSafeArea(.container, edges: .bottom)
+    )
+    .coordinateSpace(.conversationBar)
   }
 
 }
