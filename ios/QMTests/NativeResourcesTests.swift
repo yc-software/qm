@@ -172,18 +172,37 @@ final class NativeResourcesTests: XCTestCase {
       from: Data(
         #"{"id":"c1","ownerScopeId":"personal:a","owner":"a","title":"Old","message":"Literal text","schedule":{"everyMs":60000,"firstFireAt":1000},"enabled":true}"#
           .utf8))
-    let patch = literal.editPatch(
-      title: "New", task: "Changed instructions", schedule: literal.schedule)
+    let patch = literal.editPatch(title: "New", task: "Changed instructions", calendar: nil)
     XCTAssertEqual(patch["title"] as? String, "New")
     XCTAssertNil(patch["schedule"])
     XCTAssertNil(patch["task"])
     XCTAssertFalse(literal.canEditTask)
-    let reschedule = literal.editPatch(
-      title: "Old", task: literal.task,
-      schedule: .init(everyMs: 120000, firstFireAt: 1000, cron: nil, timezone: nil))
-    let timing = try XCTUnwrap(reschedule["schedule"] as? [String: Any])
-    XCTAssertEqual(timing["everyMs"] as? Double, 120000)
-    XCTAssertNil(timing["firstFireAt"])
+    XCTAssertEqual(literal.schedule.label(), "Every minute")
+  }
+
+  func testCronWithoutTimezoneKeepsTheServerTimezoneWhenEdited() throws {
+    let cron = try JSONDecoder().decode(
+      NativeCron.self,
+      from: Data(
+        #"{"id":"c1","ownerScopeId":"personal:a","owner":"a","action":"Brief","loopId":"l1","schedule":{"cron":"15 * * * *"},"enabled":true}"#
+          .utf8))
+    XCTAssertTrue(cron.canEditTask)
+    XCTAssertEqual(cron.schedule.calendarTimezone, "America/Los_Angeles")
+    XCTAssertEqual(cron.schedule.label(), "Every hour at :15")
+    XCTAssertTrue(
+      cron.editPatch(title: "", task: "Brief", calendar: ("15 * * * *", "America/Los_Angeles"))
+        .isEmpty)
+    let moved = cron.editPatch(
+      title: "", task: "Brief", calendar: ("0 9 * * 1-5", "America/Los_Angeles"))
+    XCTAssertEqual(
+      moved["schedule"] as? [String: String],
+      ["cron": "0 9 * * 1-5", "timezone": "America/Los_Angeles"])
+    XCTAssertEqual(
+      NativeCron.Schedule(everyMs: nil, firstFireAt: nil, cron: "0 9 1 * *", timezone: nil).label(),
+      "Custom: 0 9 1 * *")
+    XCTAssertEqual(
+      NativeCron.Schedule(everyMs: 10_800_000, firstFireAt: nil, cron: nil, timezone: nil).label(),
+      "Every 3 hours")
   }
 
   func testWebhookFilterValidationPreservesValuesAndRejectsIncompleteRules() throws {

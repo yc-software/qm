@@ -43,15 +43,12 @@ final class NativeServerContractTests: XCTestCase {
   private static let pinRoute = "/api/channel-header-pin"
 
   private static func policy(
-    _ orders: String, updatedAt: Int, ambient: String = "null", bots: [String] = ["zeta", "alpha"]
+    _ orders: String, updatedAt: Int, ambient: String = "null"
   ) -> NativeRouteProtocol.Reply {
-    let ledger = bots.map {
-      $0 == "alpha" ? #""alpha":{"mode":"rollup","rollupHours":6}"# : #""\#($0)":{"mode":"ignore"}"#
-    }.joined(separator: ",")
-    return .init(
+    .init(
       body: """
         {"policy":{"orders":"\(orders)","ambientEnabled":\(ambient),"updatedAt":\(updatedAt),
-         "bots":{\(ledger)}}}
+         "bots":{"B2":{"name":"zeta"},"B1":{"name":"alpha"}},"otherBots":[{"id":"B3"}]}}
         """)
   }
 
@@ -98,10 +95,12 @@ final class NativeServerContractTests: XCTestCase {
     XCTAssertFalse(model.dirty)
     XCTAssertEqual(model.orders, "Flag delays")
     XCTAssertEqual(model.ambient, .default)
-    XCTAssertEqual(model.bots.map(\.name), ["alpha", "zeta"])
     XCTAssertEqual(
-      model.bots.map(\.policy),
-      [.init(mode: "rollup", rollupHours: 6), .init(mode: "ignore", rollupHours: nil)])
+      model.bots,
+      [
+        .init(id: "B1", name: "alpha", on: true), .init(id: "B2", name: "zeta", on: true),
+        .init(id: "B3", name: nil, on: false),
+      ])
     XCTAssertEqual(model.headerPinState, .default)
     XCTAssertEqual(model.headerPin?.default, true)
     XCTAssertEqual(
@@ -154,12 +153,14 @@ final class NativeServerContractTests: XCTestCase {
       .init(
         body: """
           {"policy":{"orders":"Flag blockers","ambientEnabled":false,"updatedAt":9,
-           "bots":{"alpha":{"mode":"rollup","rollupHours":6}}}}
+           "bots":{"B1":{"name":"alpha"},"B9":{}}}}
           """)
     ])
     model.orders = "Flag blockers"
     model.ambient = .off
-    model.removeBot(try XCTUnwrap(model.bots.last))
+    model.bots[1].on = false
+    model.newBotId = " B9 "
+    model.addBot()
     XCTAssertTrue(model.dirty)
     await model.save()
 
@@ -167,10 +168,8 @@ final class NativeServerContractTests: XCTestCase {
     XCTAssertEqual(body["orders"] as? String, "Flag blockers")
     XCTAssertEqual(body["ambientEnabled"] as? Bool, false)
     XCTAssertEqual(body["baseUpdatedAt"] as? Double, 5)
-    let bots = try XCTUnwrap(body["bots"] as? [String: [String: Any]])
-    XCTAssertEqual(Array(bots.keys), ["alpha"])
-    XCTAssertEqual(bots["alpha"]?["mode"] as? String, "rollup")
-    XCTAssertEqual(bots["alpha"]?["rollupHours"] as? Double, 6)
+    let bots = try XCTUnwrap(body["bots"] as? [String: [String: String]])
+    XCTAssertEqual(bots, ["B1": ["name": "alpha"], "B9": [:]])
     XCTAssertFalse(model.dirty)
     XCTAssertTrue(model.justSaved)
     XCTAssertEqual(model.saved?.updatedAt, 9)
@@ -186,12 +185,12 @@ final class NativeServerContractTests: XCTestCase {
       .init(status: 409, body: #"{"error":"conflict","message":"policy changed"}"#)
     ])
     model.orders = "Typed here"
-    model.removeBot(try XCTUnwrap(model.bots.first { $0.name == "zeta" }))
+    model.bots[1].on = false
     await model.save()
     XCTAssertEqual(model.error, "policy changed")
     XCTAssertFalse(model.justSaved)
     XCTAssertEqual(model.orders, "Typed here")
-    XCTAssertEqual(model.bots.map(\.name), ["alpha"])
+    XCTAssertEqual(model.bots.map(\.on), [true, false, false])
     XCTAssertEqual(model.saved?.updatedAt, 5)
     XCTAssertTrue(model.dirty)
     XCTAssertEqual(
