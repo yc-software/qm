@@ -408,9 +408,8 @@ test("orphaned signal replay stays durable across errors/OCC, deduplicates retri
     surface,
     conversation: convOf(sid),
   });
-  let seq = 10;
-  const setMembers = (all: boolean) =>
-    built.app.upsertChannels(ch, all ? both : [both[0]!], Date.now() + (seq += 10), [cid]);
+  const setMembers = async (all: boolean) =>
+    assert.equal(await built.app.upsertChannels(ch, all ? both : [both[0]!]), true);
   const live = async (sid: string, extra?: InputExtra) => {
     const { run } = await enq(sid, extra);
     return { run, token: (await built.runs.claimById(run.id, "test-worker", 5_000))!.leaseToken! };
@@ -442,9 +441,9 @@ test("orphaned signal replay stays durable across errors/OCC, deduplicates retri
         return inserted;
       }
       if (mode !== "replayed") await setMembers(false);
-      await done(race, "owner secret");
       if (mode.startsWith("occ-"))
         built.app.turn = async () => ({ status: "refused", reason: "occ", refusalKind: "project_version_changed" });
+      await done(race, "owner secret");
       await replay(raceRun.id);
       return inserted;
     };
@@ -506,8 +505,8 @@ test("orphaned signal replay stays durable across errors/OCC, deduplicates retri
     const inserted = await send(id, sig);
     if (id === apprLive.id) {
       apprSends++;
-      await done(appr);
       built.app.turn = async () => ({ status: "pending_approval", sessionId: apprSession.id });
+      await done(appr);
       await replay(apprLive.id);
       built.app.turn = turn;
     }
@@ -522,7 +521,7 @@ test("orphaned signal replay stays durable across errors/OCC, deduplicates retri
 
   built.signals.send = send;
   const origThread = `slack:${cid}:${crypto.randomUUID()}`;
-  await built.app.upsertChannels(ch, both, Date.now() + 30, [cid]);
+  await setMembers(true);
   const { run: origRun } = await enq(origThread, {
     actor: { id: "U1", type: "internal" },
     surface: "slack",
@@ -562,7 +561,7 @@ test("orphaned signal replay stays durable across errors/OCC, deduplicates retri
       conversation: convOf(origThread),
     },
   });
-  await built.app.upsertChannels(ch, [both[0]!], Date.now() + 40, [cid]);
+  await setMembers(false);
   await completeRun(origRun.id, { status: "ok", reply: "private secret" });
   await replay(origRun.id);
   const replayedOrig = await built.runs.inFlightForThread(origThread);
