@@ -37,10 +37,10 @@ struct WorkspaceTests {
   private func session(
     _ id: String, activity: Double, pinned: Bool = false, awaiting: Bool = false,
     archived: Bool = false, unread: Bool = false, mentions: Int? = nil, title: String? = nil,
-    color: String? = nil
+    color: String? = nil, scope: String = "personal:test"
   ) -> String {
     let fields: [String?] = [
-      #""id":"\#(id)""#, #""scopeId":"personal:test""#, #""threadRef":"web:test:\#(id)""#,
+      #""id":"\#(id)""#, #""scopeId":"\#(scope)""#, #""threadRef":"web:test:\#(id)""#,
       #""surface":"web""#, #""canContinue":true"#, #""lastActivityAt":\#(activity)"#,
       #""pinned":\#(pinned)"#, #""awaitingInput":\#(awaiting)"#, #""archived":\#(archived)"#,
       #""unread":\#(unread)"#, mentions.map { #""mentions":\#($0)"# },
@@ -421,10 +421,16 @@ struct WorkspaceTests {
       id: "x", scopeId: "personal:test", threadRef: "web:test:x", surface: "web", localOnly: true)
     try DraftStore(account: account, thread: drafted.threadRef).write(
       .init(text: "Unsent idea", conversation: drafted))
-    workspace.server.reply(workspace.sessions, page([session("a", activity: 10)]))
+    workspace.server.reply("GET /me", #"{"user":"test","personalScope":"personal:u1"}"#)
+    workspace.server.reply(
+      workspace.sessions, page([session("a", activity: 10, scope: "personal:u1")]))
     await model.load()
     #expect(model.conversations.map(\.id) == ["x", "a"])
     #expect(model.conversations.map(\.label) == ["Unsent idea", "Web chat"])
+    #expect(
+      NativeConversationSection.grouped(model.conversations, contexts: [:]).map(\.id)
+        == ["scope:personal:u1"])
+    #expect(model.newConversation()?.scopeId == "personal:u1")
     let channel = Conversation(
       id: "c", scopeId: "channel:C1", threadRef: "ch:C1", surface: "slack", channelName: "launch")
     #expect(channel.label == "#launch")

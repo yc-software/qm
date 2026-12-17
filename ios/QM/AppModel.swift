@@ -240,7 +240,8 @@ final class AppModel {
       guard self.client === client, current == client.generation, loadRevision == revision else {
         return
       }
-      conversations = DraftStore.merging(firstPage(list), account: account)
+      conversations = DraftStore.merging(
+        firstPage(list), account: account, personalScope: user.personalScope)
       error = nil
       hasLoadedConversations = true
       if let result = try await fetchedContexts {
@@ -338,7 +339,8 @@ final class AppModel {
       let known = Set(loaded.map(\.id))
       let older = page.sessions.filter { !known.contains($0.id) }
       conversations = DraftStore.merging(
-        loaded + older, account: client.baseURL.absoluteString + identity.user)
+        loaded + older, account: client.baseURL.absoluteString + identity.user,
+        personalScope: identity.personalScope)
       nextCursor = page.nextCursor
       paged = true
     } catch QMError.signedOut {
@@ -433,7 +435,7 @@ final class AppModel {
   }
 
   func newConversation() -> Conversation? {
-    identity.map { .draft(user: $0.user) }
+    identity.map { .draft(user: $0.user, scopeId: $0.personalScope) }
   }
 
   func signOut() {

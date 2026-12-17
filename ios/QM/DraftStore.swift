@@ -100,15 +100,19 @@ struct DraftStore {
     }
   }
 
-  static func merging(_ sessions: [Conversation], account: String) -> [Conversation] {
+  static func merging(_ sessions: [Conversation], account: String, personalScope: String?)
+    -> [Conversation]
+  {
     let threads = Set(sessions.map(\.threadRef))
-    let local = conversations(account).filter { !threads.contains($0.threadRef) }
+    let local = conversations(account, personalScope: personalScope).filter {
+      !threads.contains($0.threadRef)
+    }
     return (sessions + local).sorted {
       ($0.lastActivityAt ?? .infinity) > ($1.lastActivityAt ?? .infinity)
     }
   }
 
-  static func conversations(_ account: String) -> [Conversation] {
+  static func conversations(_ account: String, personalScope: String? = nil) -> [Conversation] {
     let files = records(account)
     return files.compactMap { file in
       guard let record = try? load(file),
@@ -118,6 +122,11 @@ struct DraftStore {
       conversation.title = String((record.pending?.text ?? record.text).prefix(80))
       if conversation.title?.isEmpty == true {
         conversation.title = record.attachments?.first?.name
+      }
+      if let personalScope, conversation.localOnly == true,
+        ScopeKind(scopeId: conversation.scopeId) == .personal
+      {
+        conversation.scopeId = personalScope
       }
       conversation.localOnly = true
       return conversation

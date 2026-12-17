@@ -2,6 +2,7 @@ import Foundation
 
 struct Identity: Decodable {
   let user: String
+  var personalScope: String? = nil
   let companyName: String?
   let displayName: String?
   var suggestedActivities: [SuggestedActivity]? = nil
@@ -25,7 +26,7 @@ struct Conversation: Codable, Identifiable, Hashable {
     }
   }
   let id: String
-  let scopeId: String
+  var scopeId: String
   let threadRef: String
   var surface: String?
   var canContinue: Bool?

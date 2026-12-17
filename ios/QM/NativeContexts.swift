@@ -82,7 +82,8 @@ final class ContextsModel {
       let known = Set(loaded.map(\.id))
       conversations[scopeId] = DraftStore.merging(
         loaded + page.sessions.filter { !known.contains($0.id) },
-        account: client.baseURL.absoluteString + user
+        account: client.baseURL.absoluteString + user,
+        personalScope: contexts.first(where: \.isPersonal)?.scopeId
       ).filter { $0.scopeId == scopeId }
       nextCursors[scopeId] = page.nextCursor
     } catch is CancellationError {

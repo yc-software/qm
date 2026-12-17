@@ -162,9 +162,10 @@ final class NativeWorkspaceSearchModel {
     }
   }
 
-  func ask() -> ChatModel {
+  func ask(personalScope: String?) -> ChatModel {
     let model = ChatModel(
-      conversation: .draft(user: user), client: client, user: user, knownSession: false)
+      conversation: .draft(user: user, scopeId: personalScope), client: client, user: user,
+      knownSession: false)
     model.draft =
       "Find the chat, skill, cron, app, or other resource matching this search query and give me a link: \(term)"
     return model
@@ -174,6 +175,7 @@ final class NativeWorkspaceSearchModel {
 struct SearchView: View {
   @State private var model: NativeWorkspaceSearchModel
   @State private var asking: ChatModel?
+  @Environment(\.qmIdentity) private var identity
 
   init(client: APIClient, user: String) {
     _model = State(initialValue: NativeWorkspaceSearchModel(client: client, user: user))
@@ -198,7 +200,9 @@ struct SearchView: View {
       }
       if model.active {
         Section {
-          Button("Ask QM to find it", systemImage: "sparkles") { asking = model.ask() }
+          Button("Ask QM to find it", systemImage: "sparkles") {
+            asking = model.ask(personalScope: identity?.personalScope)
+          }
         }
       }
     }
