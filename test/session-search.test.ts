@@ -11,6 +11,7 @@ import type { SessionStore } from "../src/sessions/session-store.ts";
 import { scopeId } from "../src/types.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
+import { createPgPool } from "../src/persistence/pg-pool.ts";
 
 async function seed(sessions: SessionStore, threadRef: string, principal: string, texts: string[]): Promise<string> {
   const s = await sessions.getOrCreateByThread(threadRef, "dm", scopeId("personal", principal));
@@ -147,6 +148,29 @@ test("app.searchSessions ranks title-matching chats first by recency, then messa
   assert.deepEqual(
     titles.map((h) => h.sessionId),
     [newer, older],
+  );
+});
+
+test("session store: a term common across the workspace is found in the person's newest chats first", async () => {
+  const url = testDatabaseUrl();
+  const store = createPostgresSessionStore(url);
+  const crowd = await seed(store, "web:U8:crowd", "U8", ["warmup"]);
+  const db = createPgPool(url);
+  await db.q(
+    `INSERT INTO items (session_id, seq, kind, text, body, created_at)
+     SELECT $1, 10 + n, 'AgentMessage', 'nebula report ' || n, '{}', now() FROM generate_series(1, 2001) n`,
+    [crowd],
+  );
+  await db.close();
+  const older = await seed(store, "web:U7:older", "U7", ["the nebula survey"]);
+  const newer = await seed(store, "web:U7:newer", "U7", ["nebula again", "nebula done"]);
+  assert.deepEqual(
+    (await store.searchEntries("U7", "nebula")).map((h) => [h.sessionId, h.text]),
+    [
+      [newer, "nebula done"],
+      [newer, "nebula again"],
+      [older, "the nebula survey"],
+    ],
   );
 });
 
