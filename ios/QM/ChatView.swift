@@ -844,6 +844,7 @@ struct ChatView: View {
 
   private func deliver(_ pending: MentionSend, adding people: [ChatMember] = []) {
     showingAgents = false
+    composerFocused = false
     targetSequence = nil
     pending.proxy.scrollTo("transcript", anchor: .bottom)
     let declined = pending.declined

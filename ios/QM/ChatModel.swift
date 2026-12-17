@@ -256,12 +256,10 @@ final class ChatModel {
       account: client.baseURL.absoluteString + user, thread: conversation.threadRef)
     if !conversation.isSubagent {
       let saved = drafts.read()
-      let inFlight =
-        saved.text.isEmpty && (saved.attachments ?? []).isEmpty ? saved.pending : nil
-      draft = inFlight?.text ?? saved.text
+      draft = saved.text
       runtimeSelection = saved.runtime
       pending = saved.pending
-      attachments = inFlight?.attachments ?? saved.attachments ?? saved.pending?.attachments ?? []
+      attachments = saved.attachments ?? saved.pending?.attachments ?? []
     }
   }
 
