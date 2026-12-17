@@ -27,12 +27,6 @@ export function wallOfShameLenses(spec: string) {
 
 export const lockfiles = ["package-lock.json", "Cargo.lock", "Package.resolved"];
 
-export function isTest(file: string) {
-  const dirs = file.split("/");
-  const name = dirs.pop()!;
-  return name.includes(".test.") || dirs.some((dir) => dir === "test" || dir === "tests" || dir.endsWith("Tests"));
-}
-
 function overTesting(numstat: string, accepted: boolean, securityPatch: boolean) {
   let tests = 0;
   let source = 0;
@@ -43,9 +37,10 @@ function overTesting(numstat: string, accepted: boolean, securityPatch: boolean)
     if (removed === undefined) continue;
     const file = path.join("\t");
     testOnly &&= file !== "";
-    const target = file || fields[(i += 2)]!;
-    const name = target.slice(target.lastIndexOf("/") + 1);
-    if (isTest(target)) tests += (Number(added) || 0) - (Number(removed) || 0);
+    const dirs = (file || fields[(i += 2)]!).split("/");
+    const name = dirs.pop()!;
+    if (name.includes(".test.") || dirs.some((dir) => dir === "test" || dir === "tests" || dir.endsWith("Tests")))
+      tests += (Number(added) || 0) - (Number(removed) || 0);
     else if (!name.endsWith(".md") && !lockfiles.includes(name)) {
       source += Number(added) || 0;
       testOnly = false;

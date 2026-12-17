@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { isTest, lockfiles } from "./wall-of-shame-check.ts";
+import { lockfiles } from "./wall-of-shame-check.ts";
 
 type Repo = { files: string[]; binary: Set<string>; read: (path: string) => string };
 type Index = { path: string; covers: string[]; spans: string[]; rows: string[] };
@@ -38,9 +38,13 @@ const vendored = (file: string) => file.startsWith("vendor/");
 
 function owned(repo: Repo, file: string) {
   const name = baseName(file);
-  if (isProse(file) || isIndex(file) || isTest(file) || vendored(file)) return false;
-  if (repo.binary.has(file) || generated.includes(file)) return false;
-  return name !== "package.json" && !lockfiles.includes(name);
+  if (isProse(file) || isIndex(file) || vendored(file) || repo.binary.has(file) || generated.includes(file))
+    return false;
+  if (name === "package.json" || lockfiles.includes(name) || name.includes(".test.")) return false;
+  return !file
+    .split("/")
+    .slice(0, -1)
+    .some((folder) => folder === "fixtures" || folder.endsWith("Tests"));
 }
 
 function codeSpans(text: string) {
