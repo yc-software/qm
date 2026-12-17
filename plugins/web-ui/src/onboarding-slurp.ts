@@ -122,7 +122,7 @@ export class OnboardingSlurpOffer extends LitElement {
     const here = onMacDesktop();
     if (!this.onSetup || !(here || onMacBrowser())) return nothing;
     const name = brandName();
-    return html`<section class="slurp-card" aria-label="Set up from this Mac">
+    return html`<section class="connector-widget slurp-card" aria-label="Set up from this Mac">
         <header class="slurp-head">
           ${tile(Laptop)}
           <div class="slurp-title">
@@ -138,7 +138,7 @@ export class OnboardingSlurpOffer extends LitElement {
             <span><b>It looks.</b> Lists what’s on this Mac by name. Nothing is opened.</span>
           </li>
           <li>
-            <span><b>You choose.</b> It shows a checklist. Untick anything to leave it alone.</span>
+            <span><b>You choose.</b> Untick anything on the checklist to leave it alone.</span>
           </li>
           <li>
             <span
@@ -149,7 +149,7 @@ export class OnboardingSlurpOffer extends LitElement {
         </ol>
         <footer class="slurp-foot">${this.action(here)}</footer>
       </section>
-      <p class="slurp-or">Or connect things one at a time</p>`;
+      <small class="slurp-or">Or connect things one at a time</small>`;
   }
 }
 
@@ -239,11 +239,11 @@ export class OnboardingSlurp extends LitElement {
     const left = this.items.length - chosen.size;
     const busy = this.working || this.sending;
     if (!chosen.size)
-      return html`<p class="slurp-card slurp-status" role="status">
+      return html`<p class="connector-widget slurp-card slurp-status" role="status">
         <span class="slurp-status-line"><strong>Nothing set up</strong><small>This Mac was left alone.</small></span>
       </p>`;
     const signIns = this.items.some((item) => item.group === "apps" && chosen.has(item.id));
-    return html`<div class="slurp-card slurp-status" role="status">
+    return html`<div class="connector-widget slurp-card slurp-status" role="status">
       <span class="slurp-status-line"
         >${
           busy
@@ -277,7 +277,7 @@ export class OnboardingSlurp extends LitElement {
     const on = new Set(checked);
     const all = this.items.map((item) => item.id);
     const left = all.length - checked.length;
-    return html`<section class="slurp-card" aria-label="Found on this Mac">
+    return html`<section class="connector-widget slurp-card" aria-label="Found on this Mac">
       <header class="slurp-head">
         ${tile(Laptop)}
         <div class="slurp-title">
