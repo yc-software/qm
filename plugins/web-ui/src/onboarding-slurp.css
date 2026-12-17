@@ -87,12 +87,6 @@ qm-onboarding-slurp-offer .slurp-or {
 .slurp-groups {
   border-top: 1px solid var(--border);
 }
-.slurp-groups,
-.slurp-group,
-.slurp-group-row,
-.slurp-foot {
-  background: inherit;
-}
 .slurp-group {
   padding-bottom: 6px;
 }
@@ -111,9 +105,6 @@ qm-onboarding-slurp-offer .slurp-or {
   background: var(--secondary);
 }
 .slurp-group-row {
-  position: sticky;
-  top: 0;
-  z-index: 1;
   align-items: flex-start;
   padding: 10px 18px 8px;
 }
@@ -191,7 +182,8 @@ qm-onboarding-slurp-offer .slurp-or {
 qm-onboarding-slurp .slurp-foot {
   position: sticky;
   bottom: calc(-1 * var(--chat-edge-space));
-  z-index: 2;
+  z-index: 1;
+  background: inherit;
 }
 .slurp-foot .btn {
   flex: none;
