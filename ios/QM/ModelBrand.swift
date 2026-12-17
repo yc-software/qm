@@ -2,11 +2,17 @@ import SwiftUI
 
 enum ModelBrand {
   static func provider(_ id: String, _ configuration: RuntimeConfiguration) -> String {
-    configuration.modelCatalog[id]?.provider ?? "other"
+    let metadata = configuration.modelCatalog[id]
+    return metadata?.brand ?? metadata?.provider ?? "other"
   }
 
   static func label(_ id: String, _ configuration: RuntimeConfiguration) -> String {
     configuration.modelCatalog[id]?.label ?? id
+  }
+
+  static func presetLabel(_ id: String, _ configuration: RuntimeConfiguration) -> String {
+    let preset = configuration.presetModel(id)
+    return label(configuration.modelCatalog[preset] == nil ? id : preset, configuration)
   }
 
   static func groupName(_ provider: String) -> String {
@@ -25,8 +31,20 @@ enum ModelBrand {
     switch provider {
     case "anthropic": 0
     case "openai", "openai-codex": 1
-    default: 2
+    case "google": 2
+    default: 3
     }
+  }
+
+  static func newestFirst(_ ids: [String], _ configuration: RuntimeConfiguration) -> (
+    ids: [String], latest: Int
+  ) {
+    let latest = { (id: String) in configuration.modelCatalog[id]?.latest == true }
+    let rank = { (id: String) in
+      (latest(id) ? 0 : 1, configuration.modelCatalog[id]?.releaseOrder ?? Int.max)
+    }
+    let sorted = ids.sorted { rank($0) < rank($1) }
+    return (sorted, sorted.filter(latest).count)
   }
 }
 

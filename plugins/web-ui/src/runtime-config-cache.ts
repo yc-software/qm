@@ -34,6 +34,11 @@ export function getRuntimeConfig(scopeId: string | null = bootScope): RuntimeCon
   return scopeId === null ? null : (configs.get(scopeId) ?? null);
 }
 
+export function cachedModelMetadata(id: string): ModelMetadata | undefined {
+  for (const config of configs.values()) if (config.modelCatalog[id]) return config.modelCatalog[id];
+  return undefined;
+}
+
 export function setRuntimeBootScope(scopeId: string): void {
   bootScope = scopeId;
 }

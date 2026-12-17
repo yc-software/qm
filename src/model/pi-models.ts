@@ -2,6 +2,7 @@ import {
   resolveGatewayEmbeddingModel,
   gatewayEmbeddingModelIds,
   gatewayModelCatalog,
+  gatewayPresentation,
   isGatewayModelId,
   resolveGatewayModel,
 } from "./gateway-models.ts";
@@ -26,6 +27,7 @@ import { MODEL_REGISTRY, type ModelEntry } from "./model-registry.ts";
 import { MODEL_PROVIDERS, providerBaseUrl, type ModelProvider } from "./provider-endpoints.ts";
 import { type CustomRuntimeModel, isCustomModelId, resolveCustomModel } from "./custom-providers.ts";
 import type { ProviderKeys } from "./model-runtime.ts";
+import { withReleaseOrder } from "./model-releases.ts";
 
 const getModel = getBuiltinModel as unknown as (provider: string, id: string) => Model<Api> | undefined;
 
@@ -60,8 +62,8 @@ export function codexProviderModelId(id: string): string {
 }
 export const THINKING_LEVELS = [
   "auto",
-  "default",
   "adaptive",
+  "default",
   "low",
   "medium",
   "high",
@@ -69,6 +71,18 @@ export const THINKING_LEVELS = [
   "max",
   "ultracode",
 ] as const;
+
+const EFFORT_LABELS: Record<(typeof THINKING_LEVELS)[number], string> = {
+  auto: "Default",
+  adaptive: "Auto",
+  default: "Provider default",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra high",
+  max: "Max",
+  ultracode: "Ultracode",
+};
 
 export function modelSupportsAdaptiveThinking(model: Pick<Model<Api>, "api" | "reasoning" | "compat">): boolean {
   return (
@@ -490,19 +504,33 @@ export function defaultInteractiveThinkingLevel(model: Pick<PiModel, "api" | "pr
 
 export const DEFAULT_AGENT_INPUT_USD_PER_MTOK = 5;
 
+function ultrafastCost(model: PiModel, baseId: string): string {
+  const base = resolveModel(baseId)?.cost.input;
+  return base ? `${Math.round(model.cost.input / base)}× cost` : "";
+}
+
 export function safeModelMetadata(id: string) {
   const model = resolveModel(id);
   if (!model) return undefined;
   const entry = REGISTRY_BY_ID.get(id);
   const name = modelDisplayName(id) === id ? model.name : modelDisplayName(id);
-  const label = entry ? name.replace(/^Claude /, "") : name;
+  const gateway = gatewayPresentation(id);
+  const named = entry ? name.replace(/^Claude /, "") : name;
+  const label = gateway && [id, model.name].includes(named) ? gateway.label : named;
   const buttonLabel = entry?.buttonLabel ?? label;
+  const effortLevels = thinkingLevelsFor(id);
+  const defaultEffort = defaultInteractiveThinkingLevel(model);
   return {
     id,
     name,
     label,
     buttonLabel,
     provider: String(model.provider),
+    ...(gateway ? { brand: gateway.brand } : {}),
+    ...(entry?.request
+      ? { ultrafastOf: entry.request.model, ultrafastCost: ultrafastCost(model, entry.request.model) }
+      : {}),
+    defaultEffort,
     api: model.api,
     reasoning: model.reasoning,
     input: [...model.input],
@@ -510,17 +538,19 @@ export function safeModelMetadata(id: string) {
     maxTokens: model.maxTokens,
     cost: structuredClone(model.cost),
     fastMode: modelSupportsFastMode(id),
-    effortLevels: thinkingLevelsFor(id),
+    efforts: THINKING_LEVELS.filter((level) => effortLevels.includes(level)).map((value) => ({
+      value,
+      label: EFFORT_LABELS[value],
+    })),
+    nearestEffort: Object.fromEntries(
+      THINKING_LEVELS.map((level) => [level, supportedEffortLevel(id, level) ?? "auto"]),
+    ),
   };
 }
 
 export function modelCatalogFor(ids: Iterable<string>) {
-  return Object.fromEntries(
-    [...new Set(ids)].flatMap((id) => {
-      const metadata = safeModelMetadata(id);
-      return metadata ? [[id, metadata]] : [];
-    }),
-  );
+  const models = [...new Set(ids)].flatMap((id) => safeModelMetadata(id) ?? []);
+  return Object.fromEntries(withReleaseOrder(models).map((model) => [model.id, model]));
 }
 
 export function embeddingModelFromDefinition(model: EmbeddingModelDefinition): EmbeddingModel {

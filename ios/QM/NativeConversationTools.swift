@@ -527,6 +527,7 @@ final class NativeSlackReplyModel {
 struct NativeSlackReplyBar<Fallback: View>: View {
   @State private var model: NativeSlackReplyModel
   @State private var linking = false
+  @State private var focused = false
   private let isSlackThread: Bool
   @ViewBuilder let fallback: () -> Fallback
   init(
@@ -542,11 +543,20 @@ struct NativeSlackReplyBar<Fallback: View>: View {
     VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 8) {
         if model.connected {
-          TextField("Reply in Slack as \(model.user ?? "yourself")", text: $model.text)
-            .padding(.horizontal, 16).frame(minHeight: 44)
-            .composerChrome()
-            .disabled(model.sending)
-            .onSubmit { Task { _ = await model.send() } }
+          ComposerField(
+            text: $model.text, focused: $focused, placeholder: "Reply in thread…",
+            accessibilityLabel: "Reply in Slack as \(model.user ?? "yourself")", maxLines: 6,
+            acceptsImagePaste: false, onPasteImages: { _ in }
+          )
+          .overlay(alignment: .topLeading) {
+            if model.text.isEmpty {
+              Text("Reply in thread…").foregroundStyle(Color(uiColor: .placeholderText))
+                .allowsHitTesting(false).accessibilityHidden(true)
+            }
+          }
+          .padding(.horizontal, 16).padding(.vertical, 11).frame(minHeight: 44)
+          .composerChrome()
+          .disabled(model.sending)
           Button {
             Task { _ = await model.send() }
           } label: {

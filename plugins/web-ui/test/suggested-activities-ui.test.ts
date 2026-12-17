@@ -5,6 +5,7 @@ import { testViteServer } from "./vite-server.ts";
 import type { Agent } from "@earendil-works/pi-agent-core";
 import type { ComposerSurface, ConvCtx } from "../src/conv-types.ts";
 import type { SuggestedActivity } from "../../chassis/src/suggested-activities.ts";
+import { efforts } from "./model-metadata.ts";
 
 test("activity selection fills and persists an editable draft without sending or overwriting work", async () => {
   const dom = new JSDOM('<!doctype html><div id="app"></div><main></main>', {
@@ -51,6 +52,7 @@ test("activity selection fills and persists an editable draft without sending or
             cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
             contextWindow: 10000,
             maxTokens: 1000,
+            ...efforts(),
           },
         },
         effective: { modelId: "test-model" },

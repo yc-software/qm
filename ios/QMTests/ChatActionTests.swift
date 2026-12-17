@@ -245,12 +245,22 @@ final class ChatActionTests: XCTestCase {
     XCTAssertFalse(chat.sending)
     XCTAssertTrue(chat.draft.isEmpty)
     XCTAssertNil(chat.activeRunID)
-    XCTAssertFalse(ChatView(model: chat).composerApproves)
+    XCTAssertFalse(composer(chat).composerApproves)
 
     server.release(active)
     let sent = await send.value
     XCTAssertTrue(sent)
-    XCTAssertTrue(ChatView(model: chat).composerApproves)
+    XCTAssertTrue(composer(chat).composerApproves)
+  }
+
+  private func composer(_ chat: ChatModel) -> ChatComposer {
+    ChatComposer(
+      model: chat,
+      dictation: NativeDictationModel(provider: WorkspaceSpeechToTextProvider(client: chat.client)),
+      viewport: 0, composerFocused: .constant(false), showingAgents: .constant(false),
+      showingRuntime: .constant(false), openedConversation: .constant(nil),
+      showingWorkers: .constant(false), work: nil,
+      retryingHistory: false, retryHistory: {}, toLatest: {}, liftTranscript: {})
   }
 
   func testATurnStoppedOnARequestKeepsTheCardsOtherConversationsRaised() async throws {
@@ -359,6 +369,62 @@ final class ChatActionTests: XCTestCase {
     XCTAssertEqual(server.calls(to: cancel).count, 3)
   }
 
+  func testResumingAGoalSendsTheResumePromptAndKeepsTheDraft() async throws {
+    let chat = try chat(
+      [
+        "POST /api/sessions/chat/goal/resume": [.init(body: #"{"resumed":true}"#)],
+        "POST /api/turn": [.init(body: #"{"status":"ok","reply":"On it"}"#)],
+      ], goal: .init(objective: "Ship the release", status: "paused"))
+    defer {
+      DraftStore.removeAccount(chat.attachmentAccount)
+      chat.client.signOut()
+    }
+    chat.draft = "Half-written"
+    await chat.resumeGoal()
+    XCTAssertEqual(
+      server.calls(to: "POST /api/turn").first?.json["text"] as? String, "Continue the goal.")
+    XCTAssertEqual(chat.goal?.paused, false)
+    XCTAssertEqual(chat.draft, "Half-written")
+    XCTAssertFalse(chat.hasActionError)
+  }
+
+  func testTheNextPromptIsSuggestedOncePerReply() async throws {
+    let suggest = "POST /api/sessions/chat/next-prompt"
+    let chat = try chat([
+      "GET /api/sessions/chat": [
+        .init(
+          body:
+            #"{"items":[{"seq":0,"createdAt":1,"kind":"UserMessage","text":"Hi","body":{}},{"seq":1,"createdAt":2,"kind":"AgentMessage","text":"Hello","body":{}}]}"#
+        )
+      ],
+      suggest: [.init(body: #"{"suggestion":"Draft the launch post"}"#)],
+    ])
+    defer { chat.client.signOut() }
+    let composer = ComposerModel()
+    XCTAssertNil(ComposerModel.nextPromptKey(chat))
+    await chat.refresh()
+    await composer.suggestNextPrompt(chat)
+    await composer.suggestNextPrompt(chat)
+    XCTAssertEqual(composer.suggestedPrompt(chat), "Draft the launch post")
+    XCTAssertEqual(server.calls(to: suggest).count, 1)
+    chat.attachments = [
+      UploadAttachment(name: "a.txt", mimetype: "text/plain", sizeBytes: 1, blobId: "a")
+    ]
+    XCTAssertNil(composer.suggestedPrompt(chat))
+  }
+
+  func testGoalWorkedTimeCountsTheRunningTurn() throws {
+    let goal = try JSONDecoder().decode(
+      Conversation.Goal.self,
+      from: Data(
+        #"{"objective":"Ship","activeMs":61000,"runningSince":0}"#.utf8))
+    XCTAssertEqual(goal.workedLabel(runningAt: nil), "1m 1s worked")
+    XCTAssertEqual(goal.workedLabel(runningAt: Date(timeIntervalSince1970: 3600)), "1h 1m worked")
+    XCTAssertEqual(
+      Conversation.Goal(objective: "Ship", floor: "1m").workedLabel(runningAt: nil),
+      "0s worked · 1m floor")
+  }
+
   func testStopAcceptsARunThatAlreadyEndedAndReportsWhenStoppingDidNothing() async throws {
     let signal = "POST /api/runs/run/signal"
     let ended = try chat([
@@ -401,25 +467,31 @@ final class ChatActionTests: XCTestCase {
     XCTAssertEqual(server.calls(to: detach).count, 1)
   }
 
-  func testDismissingASuggestedActivityRemovesItOnceTheServerConfirms() async throws {
+  func testDismissingASuggestedActivityHidesItAtOnceThenRefillsFromTheServer() async throws {
     let identity = Identity(
       user: "test", personalScope: "personal:test", companyName: nil, displayName: nil,
       suggestedActivities: ["a", "b", "c", "d"].map {
         SuggestedActivity(id: $0, title: "Activity \($0)", prompt: "Do \($0)", icon: nil)
-      })
-    let dismiss = "POST /api/suggested-activities/dismiss"
+      }, suggestedActivitiesGeneration: true)
+    let refill = "POST /api/suggested-activities"
     let client = server.client([
-      dismiss: [.init(body: #"{"dismissed":true}"#), .init(body: #"{"dismissed":false}"#)]
+      "POST /api/suggested-activities/dismiss": [.init(body: #"{"dismissed":true}"#)],
+      refill: [
+        .init(
+          body:
+            #"{"activities":[{"id":"e","title":"E","prompt":"Do e","icon":"yc","source":"from Gmail"}]}"#
+        )
+      ],
     ])
-    for (attempt, kept) in [["b", "c", "d"], ["a", "b", "c"]].enumerated() {
-      let model = NativeSuggestedActivitiesModel(client: client)
-      XCTAssertEqual(model.activities(for: identity).map(\.id), ["a", "b", "c"])
-      await model.dismiss(identity.suggestedActivities![0])
-      XCTAssertEqual(bodies("/api/suggested-activities/dismiss").count, attempt + 1)
-      XCTAssertEqual(bodies("/api/suggested-activities/dismiss").last, #"{"id":"a"}"#)
-      XCTAssertEqual(model.activities(for: identity).map(\.id), kept)
-      XCTAssertNil(model.dismissing)
-    }
+    let model = NativeSuggestedActivitiesModel(client: client, refillDelay: .zero)
+    model.dismiss(identity.suggestedActivities![0], for: identity)
+    XCTAssertEqual(model.activities(for: identity).map(\.id), ["b", "c", "d"])
+    try await eventually { model.activities(for: identity).map(\.id) == ["e"] }
+    XCTAssertEqual(bodies("/api/suggested-activities/dismiss"), [#"{"id":"a"}"#])
+    let body = try XCTUnwrap(server.calls(to: refill).first?.json)
+    XCTAssertEqual(body["refresh"] as? Bool, true)
+    XCTAssertEqual(body["poll"] as? Bool, true)
+    XCTAssertEqual(model.activities(for: identity).first?.source, "from Gmail")
   }
 
   func testSuggestedActivitiesAreDismissibleOnlyWhenGenerated() throws {

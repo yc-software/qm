@@ -209,16 +209,18 @@ final class ChatModel {
   var pending: PendingSend?
   var readingSequence: Int?
   var sending = false
+  let mentions: NativeMentionModel
   private(set) var deciding = false
   private var settlingSends = 0
   var settling: Bool { settlingSends > 0 }
   @ObservationIgnored private var approvalDecisions = 0
   var runtimeSelection: RuntimeSelection?
   var runtimeConfiguration: RuntimeConfiguration?
+  var runtimeError: String?
   var earlierItems = 0
   var loadingEarlier = false
   var forking = false
-  private(set) var goal: Conversation.Goal?
+  var goal: Conversation.Goal?
   var cancellingGoal = false
   var resumingGoal = false
   var detaching = false
@@ -260,6 +262,7 @@ final class ChatModel {
       earlierItems = transcript.earlierItems ?? 0
       seededTranscript = true
     }
+    mentions = NativeMentionModel(client: client, user: user)
     let account = client.baseURL.absoluteString + user
     drafts = DraftStore(account: account, thread: conversation.threadRef)
     newChatDraft = DraftStore(account: account, thread: DraftStore.newChat)
@@ -267,55 +270,34 @@ final class ChatModel {
       conversation.localOnly == true && !FileManager.default.fileExists(atPath: drafts.file.path)
     if !conversation.isSubagent {
       let saved = draftStore.read()
-      draft = saved.text
+      let interrupted =
+        saved.text.isEmpty && (saved.attachments ?? []).isEmpty && saved.pending?.typed != nil
+        ? saved.pending : nil
+      draft = interrupted?.typed ?? saved.text
       runtimeSelection = saved.runtime
       pending = saved.pending
-      attachments = saved.attachments ?? saved.pending?.attachments ?? []
+      pending?.typed = nil
+      mentions.restore(saved.mentions)
+      attachments =
+        interrupted?.attachments ?? saved.attachments ?? saved.pending?.attachments ?? []
     }
   }
 
-  var effectiveRuntime: RuntimeSelection? { runtimeSelection ?? runtimeConfiguration?.effective }
-
-  var runtimeLabel: String {
-    guard let selection = effectiveRuntime else {
-      return "Model"
-    }
-    guard let runtimeConfiguration else { return selection.modelId }
-    return ModelBrand.label(selection.modelId, runtimeConfiguration)
+  func loadMembers() async {
+    await mentions.load(conversation, knownSession: knownSession)
+    if knownSession { await addWaitingMembers() }
   }
 
-  var runtimeDetail: String? {
-    guard let selection = effectiveRuntime else { return nil }
-    var parts: [String] = []
-    if let effort = selection.effortLevel, effort != "auto" {
-      parts.append(RuntimeSelection.effortLabel(effort))
-    }
-    if selection.fastMode == true { parts.append("Fast") }
-    return parts.isEmpty ? nil : parts.joined(separator: " · ")
-  }
-
-  func loadRuntime() async {
-    do {
-      let configuration: RuntimeConfiguration = try await client.fetch(
-        "api/runtime-config", query: [.init(name: "scopeId", value: conversation.scopeId)])
-      guard !Task.isCancelled else { return }
-      runtimeConfiguration = configuration
-    } catch {
-      Log.background.failure("Loading runtime settings", error)
-    }
-  }
-
-  func selectRuntime(_ selection: RuntimeSelection?) {
-    runtimeSelection = selection
-    saveDraft()
+  private func writeDraft() throws {
+    try draftStore.write(
+      .init(
+        text: draft, pending: pending, conversation: conversation, attachments: attachments,
+        runtime: runtimeSelection, mentions: mentions.saved))
   }
 
   func saveDraft() {
     do {
-      try draftStore.write(
-        .init(
-          text: draft, pending: pending, conversation: conversation, attachments: attachments,
-          runtime: runtimeSelection))
+      try writeDraft()
     } catch {
       self.error = "Could not save your draft on this device."
     }
@@ -514,68 +496,70 @@ final class ChatModel {
   }
 
   @discardableResult
-  func send(decliningApprovals: Bool = false) async -> Bool {
+  func send(
+    _ message: String? = nil, steer: Bool = false, decliningApprovals: Bool = false,
+    adding people: [ChatMember] = []
+  ) async -> Bool {
     guard !sending, !uploading, conversation.canReply else { return false }
-    let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !text.isEmpty || !attachments.isEmpty else { return false }
+    let fromComposer = message == nil
+    let typed = (message ?? draft).trimmingCharacters(in: .whitespacesAndNewlines)
+    let picked = fromComposer ? attachments : []
+    let mentioned = mentions.mentioned(typed)
+    guard !typed.isEmpty || !picked.isEmpty else { return false }
     sending = true
     let accountGeneration = client.generation
     var acceptedSubmission: Submission?
     let saved = pending.flatMap { saved in
-      saved.text == text && (saved.attachments ?? []) == attachments ? saved : nil
+      saved.text == typed && (saved.mentions ?? []) == mentioned
+        && (saved.attachments ?? []) == picked
+        ? saved : nil
     }
     var submission =
       saved
       ?? PendingSend(
-        text: text, idempotencyKey: UUID().uuidString.lowercased(), attachments: attachments,
+        text: typed, idempotencyKey: UUID().uuidString.lowercased(),
+        typed: fromComposer ? typed : nil, mentions: mentioned, attachments: picked,
         runtime: runtimeSelection)
-    do {
-      try draftStore.write(
-        .init(
-          text: draft, pending: saved, conversation: conversation, attachments: attachments,
-          runtime: runtimeSelection))
-      var staged: [UploadAttachment] = []
-      for attachment in submission.attachments ?? [] {
-        let age = Date().timeIntervalSince1970 - (attachment.uploadedAt ?? 0)
-        if attachment.uploadedAt != nil && age >= 0 && age < 5 * 60 * 60 {
-          staged.append(attachment)
-          continue
-        }
-        guard let sha = attachment.localSHA else {
-          throw QMError.message(
-            "This saved attachment needs to be attached again before it can be sent.")
-        }
-        let account = attachmentAccount
-        let prepared = try await Task.detached {
-          try AttachmentCache.read(account: account, sha: sha)
-        }
-        .value
-        guard client.generation == accountGeneration else { throw CancellationError() }
-        let blob = try await client.upload(prepared)
-        guard client.generation == accountGeneration else { throw CancellationError() }
-        guard blob.sizeBytes == attachment.sizeBytes else {
-          throw QMError.message("Could not verify the attachment upload.")
-        }
-        staged.append(
-          UploadAttachment(
-            name: attachment.name, mimetype: attachment.mimetype, sizeBytes: blob.sizeBytes,
-            blobId: blob.blobId, localSHA: sha, uploadedAt: Date().timeIntervalSince1970))
+    if let failure = await mentions.adding(people, to: knownSession ? conversation.id : nil) {
+      error = failure
+      sending = false
+      return false
+    }
+    let optimistic = "sending:\(submission.idempotencyKey)"
+    var posted = false
+    pending = submission
+    if fromComposer {
+      draft = ""
+      attachments = []
+    }
+    if activeRunID == nil {
+      updatePresentation(id: optimistic) { presentation in
+        presentation.input = RunInput(
+          runId: optimistic, seq: nil, text: typed, createdAt: Date().timeIntervalSince1970 * 1000,
+          attachments: picked.map { .init(name: $0.name) })
       }
-      guard client.generation == accountGeneration else { throw CancellationError() }
+    }
+    do {
+      try writeDraft()
+      let staged = try await AttachmentUpload.stageAttachments(
+        submission.attachments ?? [], account: attachmentAccount, client: client,
+        generation: accountGeneration)
       submission.attachments = staged
-      attachments = staged
-      try drafts.write(
-        .init(
-          text: draft, pending: submission, conversation: conversation, attachments: attachments,
-          runtime: runtimeSelection))
+      pending = submission
       if carryingNewChat {
         carryingNewChat = false
+        try writeDraft()
         try newChatDraft.write(.init())
+      } else {
+        try writeDraft()
       }
       var body: [String: Any] = [
         "text": submission.text, "idempotencyKey": submission.idempotencyKey,
+        "mentions": (submission.mentions ?? []).map {
+          ["principalId": $0.principalId, "label": $0.displayName]
+        },
         "threadRef": conversation.threadRef, "scopeId": conversation.scopeId,
-        "timezone": TimeZone.current.identifier, "midTurn": "queue",
+        "timezone": TimeZone.current.identifier, "midTurn": steer ? "steer" : "queue",
         "attachments": staged.map { attachment -> [String: Any] in
           [
             "name": attachment.name, "mimetype": attachment.mimetype,
@@ -587,7 +571,7 @@ final class ChatModel {
         body.merge(runtime.turnOptions) { _, selected in selected }
       }
       if decliningApprovals { body["declinePendingApprovals"] = true }
-      pending = submission
+      posted = true
       let result: Submission = try await client.fetch("api/turn", body: body)
       if result.runId == nil, result.status == "pending_approval" {
         if let own = result.pendingApprovals { showOwnApprovals(own) }
@@ -598,32 +582,19 @@ final class ChatModel {
         throw QMError.message(
           "QM did not confirm this submission. Retry with the saved message key.")
       }
-      if let id = result.runId, let accepted = pending {
-        if activeRunID == nil || activeRunID == id || result.isTerminalResult {
-          updatePresentation(id: id) { presentation in
-            presentation.input = RunInput(
-              runId: id, seq: nil, text: accepted.text,
-              createdAt: Date().timeIntervalSince1970 * 1000,
-              attachments: accepted.attachments?.map { .init(name: $0.name) })
-          }
-        } else if !queue.inputs.contains(where: { $0.runId == id }) {
-          let queued = QueuedInput(
-            runId: id, text: accepted.text,
-            hasAttachments: accepted.attachments?.isEmpty == false ? true : nil)
-          queue.apply(.init(runId: activeRunID, queued: queue.inputs + [queued]))
-        }
-      }
-      draft = ""
-      attachments = []
+      runPresentations.removeAll { $0.id == optimistic }
+      applyAccepted(result, typed: typed, staged: staged)
       pending = nil
       if decliningApprovals {
         approvalDecisions += 1
         approvals.removeAll { blocksThisChat($0) }
       }
-      try drafts.write(.init(runtime: runtimeSelection))
       error = nil
+      saveDraft()
       acceptedSubmission = result
     } catch {
+      runPresentations.removeAll { $0.id == optimistic }
+      if !posted { pending = saved }
       if case QMError.rejected = error {
         pending = nil
         if conversation.localOnly == true, !carryingNewChat {
@@ -634,17 +605,34 @@ final class ChatModel {
             Log.drafts.failure("Clearing a rejected send", error)
           }
         }
-        saveDraft()
+      }
+      pending?.typed = nil
+      mentions.forgetWaiting()
+      if fromComposer {
+        draft = draft.isEmpty ? typed : "\(typed)\n\(draft)"
+        let restored = submission.attachments ?? picked
+        attachments = restored + attachments.filter { !restored.contains($0) }
       }
       self.error = error.localizedDescription
+      saveDraft()
     }
     sending = false
     if let acceptedSubmission {
       settlingSends += 1
       await reconcileSubmission(acceptedSubmission)
       settlingSends -= 1
+      await addWaitingMembers()
     }
     return acceptedSubmission != nil
+  }
+
+  private func addWaitingMembers() async {
+    guard !mentions.waiting.isEmpty else { return }
+    if !knownSession { await refresh() }
+    if let failure = await mentions.addWaiting(to: knownSession ? conversation.id : nil) {
+      error = failure
+    }
+    saveDraft()
   }
 
   @discardableResult
@@ -745,6 +733,25 @@ final class ChatModel {
     }
   }
 
+  private func applyAccepted(_ result: Submission, typed: String, staged: [UploadAttachment]) {
+    guard let id = result.runId else { return }
+    let sentFiles = !staged.isEmpty
+    if result.steered == true {
+      if let ts = result.steerTs {
+        queue.steered(typed, into: id, recordedAs: ts, hasAttachments: sentFiles)
+      }
+    } else if activeRunID == nil || activeRunID == id || result.isTerminalResult {
+      updatePresentation(id: id) { presentation in
+        presentation.input = RunInput(
+          runId: id, seq: nil, text: typed, createdAt: Date().timeIntervalSince1970 * 1000,
+          attachments: staged.map { .init(name: $0.name) })
+      }
+    } else if !queue.inputs.contains(where: { $0.runId == id }) {
+      let queued = QueuedInput(runId: id, text: typed, hasAttachments: sentFiles ? true : nil)
+      queue.apply(.init(runId: activeRunID, queued: queue.inputs + [queued]))
+    }
+  }
+
   private func reconcileQueuedPresentations(_ active: QueuedInputsResponse) {
     queuedRunIDs = Set((active.queued ?? []).map(\.runId))
     runPresentations.removeAll { queuedRunIDs.contains($0.id) && !$0.finished }
@@ -790,45 +797,10 @@ final class ChatModel {
     }
   }
 
-  func resumeGoal() async {
-    guard goal != nil, !resumingGoal, activeRunID == nil, draft.isEmpty, attachments.isEmpty
-    else { return }
-    resumingGoal = true
-    defer { resumingGoal = false }
-    do {
-      struct Outcome: Decodable { let goal: Conversation.Goal? }
-      let outcome: Outcome = try await client.fetch(
-        "api/sessions/\(conversation.id.apiComponent)/goal/resume", body: [:])
-      if let resumed = outcome.goal { goal = resumed }
-      draft = "Continue the goal."
-      await send()
-    } catch { self.error = error.localizedDescription }
-  }
-
   private func observe(_ run: Run) {
     if let startedAt = run.startedAt { activeRunStartedAt = startedAt }
     activeRunStale = run.stale == true
     if let goal = run.goal { self.goal = goal.isOpen ? goal : nil }
-  }
-
-  func cancelGoal() async {
-    guard goal != nil, !cancellingGoal else { return }
-    cancellingGoal = true
-    defer { cancellingGoal = false }
-    do {
-      struct Outcome: Decodable {
-        let cancelled: Bool?
-        let error: String?
-        let message: String?
-      }
-      let outcome: Outcome = try await client.fetch(
-        "api/sessions/\(conversation.id)/goal/cancel", body: [:], accepting: [409])
-      guard outcome.cancelled == true || outcome.error == "no_open_goal" else {
-        throw QMError.message(outcome.message ?? "Could not cancel the goal.")
-      }
-      goal = nil
-      error = nil
-    } catch { self.error = error.localizedDescription }
   }
 
   func detach() async {

@@ -2,7 +2,7 @@ import type { Item } from "../src/items.ts";
 import { item } from "./item-fixture.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { goalElapsedLabel, goalWorkedLabel, goalFloorLabel, goalObjectiveLabel } from "../src/goal-strip.ts";
+import { goalElapsedLabel, goalWorkedLabel, goalObjectiveLabel } from "../src/goal-strip.ts";
 import { itemsToMessages } from "../src/core-bridge.ts";
 
 const MODEL = { id: "m", api: "anthropic", provider: "anthropic" } as unknown as Parameters<typeof itemsToMessages>[1];
@@ -19,8 +19,6 @@ test("labels: elapsed, floor, objective trim", () => {
   assert.equal(goalElapsedLabel(0, 3_000), "3s");
   assert.equal(goalElapsedLabel(0, 90_000), "1m 30s");
   assert.equal(goalElapsedLabel(0, 3_600_000), "1h");
-  assert.equal(goalFloorLabel({ minTurns: 5, minTokens: 2000 }), "5 turns, 2,000 tokens");
-  assert.equal(goalFloorLabel(null), null);
   assert.equal(goalObjectiveLabel("a\nb\tc"), "a b c");
   assert.equal(goalObjectiveLabel("x".repeat(200)).length, 120);
 });

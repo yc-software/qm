@@ -25,6 +25,7 @@ struct DraftStore {
     var attachments: [UploadAttachment]?
     var inbox: NativeInboxDraft?
     var runtime: RuntimeSelection?
+    var mentions: SavedMentions?
     var isEmpty: Bool { text.isEmpty && (attachments ?? []).isEmpty }
   }
 
@@ -146,7 +147,9 @@ struct DraftStore {
       if record.pending == nil {
         if !carrying, !record.isEmpty {
           try carried.write(
-            .init(text: record.text, attachments: record.attachments, runtime: record.runtime))
+            .init(
+              text: record.text, attachments: record.attachments, runtime: record.runtime,
+              mentions: record.mentions))
           carrying = true
         }
         try FileManager.default.removeItem(at: file)

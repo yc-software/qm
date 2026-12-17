@@ -3,6 +3,7 @@ import test from "node:test";
 import type { Agent } from "@earendil-works/pi-agent-core";
 import { browserEnv } from "./browser-env.ts";
 import type { ComposerSurface, ConvCtx } from "../src/conv-types.ts";
+import { efforts } from "./model-metadata.ts";
 
 test("a finished reply shows the predicted next message in the empty composer and Tab fills it in", async () => {
   const requests: string[] = [];
@@ -34,6 +35,7 @@ test("a finished reply shows the predicted next message in the empty composer an
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: 100_000,
       maxTokens: 4096,
+      ...efforts(),
     };
     seedRuntimeConfig("personal:tester", {
       scopeId: "personal:tester",

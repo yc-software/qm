@@ -416,6 +416,20 @@ final class ChatReconciliationTests: ChatStubTestCase {
     XCTAssertFalse(chat.messages.contains { $0.text == "Next" })
   }
 
+  func testSteeredSendWaitsAsASteerInsteadOfQueueing() async throws {
+    let chat = try chat("active-failure")
+    defer {
+      chat.pause()
+      chat.client.signOut()
+    }
+    await chat.resume()
+    await until { chat.partial == "Still writing" }
+    chat.draft = "Next"
+    await chat.send(steer: true)
+    XCTAssertEqual(chat.queue.steering.map(\.text), ["Next"])
+    XCTAssertFalse(chat.messages.contains { $0.text == "Next" })
+  }
+
   func testSteeredQueuedMessageStaysVisibleUntilTheRunRecordsIt() async throws {
     let chat = try chat("steered-live")
     defer {

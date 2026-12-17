@@ -6,6 +6,7 @@ import type { ComposerSurface, ConvCtx } from "../src/conv-types.ts";
 import type { RuntimeConfig } from "../src/runtime-config-cache.ts";
 import type { ModelMetadata } from "../src/pi-models.ts";
 import type { LoadoutEntry } from "../src/composer-loadout.ts";
+import { efforts } from "./model-metadata.ts";
 
 function model(id: string, label: string, provider = "anthropic"): ModelMetadata {
   return {
@@ -21,6 +22,7 @@ function model(id: string, label: string, provider = "anthropic"): ModelMetadata
     contextWindow: 100_000,
     maxTokens: 4096,
     fastMode: true,
+    ...efforts(),
   };
 }
 
@@ -575,7 +577,7 @@ test("the personal-account picker preserves composer choices and saves context d
       fastMode: false,
     });
     assert.equal(context.contextModelState.config.effective.modelId, "beta");
-    config.modelCatalog!.alpha!.effortLevels = ["auto", "adaptive", "default", "low", "high"];
+    Object.assign(config.modelCatalog!.alpha!, efforts(["auto", "adaptive", "default", "low", "high"]));
     config.effective = { modelId: "alpha", effortLevel: "auto" };
     ctx.chat.state.threadRef = "web:tester:native-auto";
     localStorage.removeItem("web-ui:loadout");
@@ -622,7 +624,10 @@ test("the personal-account picker preserves composer choices and saves context d
     ]) {
       config.models.push(modelId, `${modelId}-ultrafast`);
       config.modelCatalog![modelId] = model(modelId, label, "openai");
-      config.modelCatalog![`${modelId}-ultrafast`] = model(`${modelId}-ultrafast`, `${label} Ultrafast`, "openai");
+      config.modelCatalog![`${modelId}-ultrafast`] = {
+        ...model(`${modelId}-ultrafast`, `${label} Ultrafast`, "openai"),
+        ultrafastOf: modelId,
+      };
       config.fastModeModelIds!.push(modelId);
       config.effective = { modelId: modelId, effortLevel: "high", fastMode: true };
       ctx.chat.state.threadRef = `web:tester:${modelId}-ultrafast`;

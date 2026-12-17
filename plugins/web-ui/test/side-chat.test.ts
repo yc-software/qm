@@ -4,6 +4,7 @@ import test from "node:test";
 import { harness } from "./deep-link-boot-fixture.ts";
 import type { CoreSession } from "../src/core-bridge.ts";
 import { until } from "./until.ts";
+import { efforts } from "./model-metadata.ts";
 
 test("select a passage, discuss beside the source, reopen, and expand the same session", async () => {
   const source: CoreSession = {
@@ -53,6 +54,7 @@ test("select a passage, discuss beside the source, reopen, and expand the same s
               contextWindow: 100000,
               maxTokens: 4096,
               cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              ...efforts(),
             },
           },
           orgDefault: { modelId: "m", revision: 1 },

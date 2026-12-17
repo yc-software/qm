@@ -59,9 +59,6 @@ struct NativeWorkStrips: View {
       .buttonStyle(.plain)
       .accessibilityIdentifier("backgroundStrip")
     }
-    if let goal = chat.goal, goal.isOpen {
-      goalStrip(goal)
-    }
   }
 
   private func strip(_ text: String, systemImage: String) -> some View {
@@ -76,42 +73,5 @@ struct NativeWorkStrips: View {
     .background(QMTheme.surface, in: RoundedRectangle(cornerRadius: 12))
     .contentShape(Rectangle())
     .padding(.bottom, 10)
-  }
-
-  private func goalStrip(_ goal: Conversation.Goal) -> some View {
-    HStack(spacing: 10) {
-      if chat.conversation.canReply, chat.activeRunID == nil {
-        Button {
-          Task { await chat.resumeGoal() }
-        } label: {
-          Image(systemName: "play.fill").font(.footnote).frame(width: 44, height: 44)
-        }
-        .accessibilityLabel("Resume goal")
-        .disabled(
-          chat.resumingGoal || chat.cancellingGoal || chat.sending || !chat.draft.isEmpty)
-      } else {
-        Image(systemName: goal.paused ? "pause.circle" : "target").font(.footnote)
-      }
-      VStack(alignment: .leading, spacing: 2) {
-        Text(goal.paused ? "Goal paused" : chat.activeRunID == nil ? "Goal" : "Pursuing goal")
-          .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-        Text(goal.objective).font(.footnote).lineLimit(1)
-      }
-      Spacer(minLength: 0)
-      if chat.conversation.canReply {
-        Button {
-          Task { await chat.cancelGoal() }
-        } label: {
-          NativeActionLabel(
-            title: "Cancel goal", busyTitle: "Cancelling…", busy: chat.cancellingGoal
-          ).font(.footnote)
-        }
-        .disabled(chat.cancellingGoal || chat.resumingGoal)
-      }
-    }
-    .padding(.horizontal, 12).frame(minHeight: 44)
-    .background(QMTheme.surface, in: RoundedRectangle(cornerRadius: 12))
-    .padding(.bottom, 10)
-    .accessibilityIdentifier("goalStrip")
   }
 }

@@ -17,7 +17,15 @@ struct UploadAttachment: Codable, Identifiable, Sendable, Equatable {
   let blobId: String
   var localSHA: String? = nil
   var uploadedAt: Double? = nil
+  var pastedCharacters: Int? = nil
   var id: String { blobId }
+  var isImage: Bool { mimetype.hasPrefix("image/") }
+
+  var label: String {
+    guard let count = pastedCharacters else { return name }
+    let shown = count.formatted(.number.notation(.compactName).precision(.significantDigits(1...2)))
+    return "Pasted text · \(shown.lowercased()) chars"
+  }
 }
 
 enum AttachmentCache {
@@ -146,6 +154,39 @@ enum AttachmentUpload {
     }
   }
 
+  @MainActor static func stageAttachments(
+    _ attachments: [UploadAttachment], account: String, client: APIClient, generation: UUID
+  ) async throws -> [UploadAttachment] {
+    var staged: [UploadAttachment] = []
+    for attachment in attachments {
+      let age = Date().timeIntervalSince1970 - (attachment.uploadedAt ?? 0)
+      if attachment.uploadedAt != nil && age >= 0 && age < 5 * 60 * 60 {
+        staged.append(attachment)
+        continue
+      }
+      guard let sha = attachment.localSHA else {
+        throw QMError.message(
+          "This saved attachment needs to be attached again before it can be sent.")
+      }
+      let prepared = try await Task.detached {
+        try AttachmentCache.read(account: account, sha: sha)
+      }
+      .value
+      guard client.generation == generation else { throw CancellationError() }
+      let blob = try await client.upload(prepared)
+      guard client.generation == generation else { throw CancellationError() }
+      guard blob.sizeBytes == attachment.sizeBytes else {
+        throw QMError.message("Could not verify the attachment upload.")
+      }
+      staged.append(
+        UploadAttachment(
+          name: attachment.name, mimetype: attachment.mimetype, sizeBytes: blob.sizeBytes,
+          blobId: blob.blobId, localSHA: sha, uploadedAt: Date().timeIntervalSince1970))
+    }
+    guard client.generation == generation else { throw CancellationError() }
+    return staged
+  }
+
   static func prepare(_ url: URL, name: String? = nil) async throws -> PreparedAttachment {
     let worker = Task.detached(priority: .userInitiated) { try read(url, name: name) }
     return try await withTaskCancellationHandler {
@@ -230,6 +271,20 @@ struct PickedMedia: Transferable {
 @MainActor enum AttachmentSource {
   case file(URL)
   case media(name: String, load: @Sendable () async throws -> URL)
+  case pasted(String, name: String)
+
+  static func pastedText(_ text: String, besides names: [String]) -> AttachmentSource {
+    let name =
+      (1...AttachmentUpload.maximumFiles + 1).lazy
+      .map { $0 == 1 ? "pasted-text.txt" : "pasted-text-\($0).txt" }
+      .first { !names.contains($0) } ?? "pasted-text.txt"
+    return .pasted(text, name: name)
+  }
+
+  var pastedCharacters: Int? {
+    guard case .pasted(let text, _) = self else { return nil }
+    return text.utf16.count
+  }
 
   static func photos(_ items: [PhotosPickerItem], date: Date = Date()) -> [AttachmentSource] {
     items.enumerated().map { ordinal, item in
@@ -291,7 +346,7 @@ struct PickedMedia: Transferable {
   var name: String {
     switch self {
     case .file(let url): return url.lastPathComponent
-    case .media(let name, _): return name
+    case .media(let name, _), .pasted(_, let name): return name
     }
   }
 
@@ -305,6 +360,11 @@ struct PickedMedia: Transferable {
       let suffix = url.pathExtension
       return try await AttachmentUpload.prepare(
         url, name: suffix.isEmpty ? name : "\(name).\(suffix)")
+    case .pasted(let text, let name):
+      let url = PickedMedia.scratch("txt")
+      defer { try? FileManager.default.removeItem(at: url) }
+      try Data(text.utf8).write(to: url, options: .completeFileProtection)
+      return try await AttachmentUpload.prepare(url, name: name)
     }
   }
 }
@@ -475,6 +535,15 @@ struct CameraPicker: UIViewControllerRepresentable {
 }
 
 extension ChatModel {
+  var acceptsAttachments: Bool {
+    !conversation.isSubagent && attachmentUploadTask == nil && !sending && !uploading
+      && attachments.count < AttachmentUpload.maximumFiles
+  }
+
+  func addPastedText(_ text: String) {
+    addAttachments([.pastedText(text, besides: attachments.map(\.name))])
+  }
+
   func addAttachments(_ sources: [AttachmentSource]) {
     guard !conversation.isSubagent, attachmentUploadTask == nil, !sending, !uploading,
       !sources.isEmpty
@@ -537,7 +606,8 @@ extension ChatModel {
             UploadAttachment(
               name: prepared.name, mimetype: prepared.mimetype,
               sizeBytes: blob.sizeBytes, blobId: blob.blobId, localSHA: prepared.sha,
-              uploadedAt: Date().timeIntervalSince1970))
+              uploadedAt: Date().timeIntervalSince1970,
+              pastedCharacters: source.pastedCharacters))
           saveDraft()
         }
       } catch is CancellationError {

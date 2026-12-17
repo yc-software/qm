@@ -58,13 +58,6 @@ struct Conversation: Codable, Identifiable, Hashable {
     var latestAt: Double
   }
 
-  struct Goal: Codable, Hashable {
-    let objective: String
-    var status: String? = nil
-    var paused: Bool { status == "paused" }
-    var isOpen: Bool { status == nil || status == "active" || paused }
-  }
-
   static func draft(user: String, scopeId: String, channelName: String? = nil) -> Conversation {
     let id = UUID().uuidString.lowercased()
     return Conversation(
@@ -664,6 +657,8 @@ struct Submission: Decodable {
   let pendingApprovals: [Approval]?
   var refusalKind: String? = nil
   var stopped: Bool? = nil
+  var steered: Bool? = nil
+  var steerTs: String? = nil
   var isTerminalResult: Bool {
     ["ok", "failed", "refused", "pending_approval", "silent", "react"].contains(status ?? "")
   }
@@ -674,6 +669,8 @@ struct Submission: Decodable {
 struct PendingSend: Codable {
   let text: String
   let idempotencyKey: String
+  var typed: String? = nil
+  var mentions: [ChatMember]? = nil
   var attachments: [UploadAttachment]? = nil
   var runtime: RuntimeSelection? = nil
 }
@@ -876,6 +873,7 @@ struct SuggestedActivity: Decodable, Identifiable {
   let title: String
   let prompt: String
   let icon: String?
+  var source: String? = nil
 }
 
 struct SuggestedActivitiesResponse: Decodable {
