@@ -12,8 +12,16 @@ struct RuntimeSelection: Codable, Equatable {
     return options
   }
 
+  static let effortLevels: KeyValuePairs = [
+    "auto": "Default", "adaptive": "Auto", "default": "Provider default", "low": "Low",
+    "medium": "Medium", "high": "High", "xhigh": "Extra high", "max": "Max",
+    "ultracode": "Ultracode",
+  ]
+
+  static let gradedEfforts = Array(effortLevels.map(\.key).drop(while: { $0 != "low" }))
+
   static func effortLabel(_ level: String) -> String {
-    level == "xhigh" ? "Extra high" : level.capitalized
+    effortLevels.first { $0.key == level }?.value ?? level
   }
 }
 
@@ -21,8 +29,11 @@ struct RuntimeModelMetadata: Decodable {
   let id: String
   let label: String
   let provider: String?
+  let brand: String?
   let reasoning: Bool?
   let effortLevels: [String]
+  let defaultEffort: String?
+  let ultrafastOf: String?
 }
 
 struct RuntimeConfiguration: Decodable {
@@ -33,31 +44,70 @@ struct RuntimeConfiguration: Decodable {
   let scopeOverride: RuntimeSelection?
   let effective: RuntimeSelection
   let unavailableReason: String?
+  let upgradeAvailable: Bool
   let fastModeModelIds: [String]
 
   func efforts(model: String) -> [String] {
-    modelCatalog[model]?.effortLevels ?? []
+    let advertised = modelCatalog[model]?.effortLevels ?? []
+    return RuntimeSelection.effortLevels.map(\.key).filter {
+      $0 == "auto" || advertised.contains($0)
+    }
+  }
+
+  func defaultEffort(model: String) -> String {
+    modelCatalog[model]?.defaultEffort ?? "auto"
+  }
+
+  func offeredEffort(_ effort: String, model: String) -> String {
+    let offered = efforts(model: model)
+    if offered.contains(effort) { return effort }
+    let graded = RuntimeSelection.gradedEfforts
+    let nearer = graded.firstIndex(of: effort).map {
+      Array(graded[($0 + 1)...]) + graded[..<$0].reversed()
+    }
+    let fallback = defaultEffort(model: model)
+    return nearer?.first { offered.contains($0) }
+      ?? (offered.contains(fallback) ? fallback : offered.first ?? "auto")
   }
 
   func supportsFastMode(model: String) -> Bool {
     fastModeModelIds.contains(model)
   }
+
+  func presetModel(_ model: String) -> String {
+    modelCatalog[model]?.ultrafastOf ?? model
+  }
+
+  func isUltrafast(_ model: String) -> Bool {
+    modelCatalog[model]?.ultrafastOf != nil
+  }
+
+  func isDefault(_ draft: RuntimeDraft) -> Bool {
+    RuntimeDraft(effective, self) == draft
+  }
 }
 
-struct RuntimeDraft {
+struct RuntimeDraft: Equatable {
   var model: String
   var effort: String
   var fast: Bool
 
-  init(_ selection: RuntimeSelection) {
+  init(_ selection: RuntimeSelection, _ configuration: RuntimeConfiguration) {
     model = selection.modelId
-    effort = selection.effortLevel ?? "auto"
+    effort = selection.effortLevel ?? configuration.defaultEffort(model: model)
     fast = selection.fastMode == true
+    normalize(using: configuration)
   }
 
   mutating func normalize(using configuration: RuntimeConfiguration) {
-    if !configuration.efforts(model: model).contains(effort) { effort = "auto" }
+    effort = configuration.offeredEffort(effort, model: model)
     if !configuration.supportsFastMode(model: model) { fast = false }
+  }
+
+  mutating func toggleFast(using configuration: RuntimeConfiguration) {
+    model = configuration.presetModel(model)
+    fast.toggle()
+    normalize(using: configuration)
   }
 
   var selection: RuntimeSelection {
@@ -199,9 +249,7 @@ struct RuntimeControlsView: View {
       let loaded: RuntimeConfiguration = try await client.fetch(
         "api/runtime-config", query: [.init(name: "scopeId", value: scopeID)])
       configuration = loaded
-      var next = RuntimeDraft(loaded.effective)
-      next.normalize(using: loaded)
-      draft = next
+      draft = RuntimeDraft(loaded.effective, loaded)
     } catch {
       self.error = "Could not load model settings. \(error.localizedDescription)"
     }

@@ -7,7 +7,7 @@ final class RuntimeControlsTests: XCTestCase {
     try JSONDecoder().decode(
       RuntimeConfiguration.self,
       from: Data(
-        #"{"scopeId":"personal:alice","models":["dynamic","plain"],"modelCatalog":{"dynamic":{"id":"dynamic","label":"New server model","provider":"openai","reasoning":true,"effortLevels":["auto","adaptive","low","high","max"]},"plain":{"id":"plain","label":"Plain","effortLevels":["auto","low"]}},"orgDefault":{"modelId":"dynamic","revision":3},"scopeOverride":null,"effective":{"modelId":"dynamic","effortLevel":"max","fastMode":true},"fastModeModelIds":["dynamic"]}"#
+        #"{"scopeId":"personal:alice","models":["dynamic","plain","claude","dynamic-ultrafast"],"modelCatalog":{"dynamic":{"id":"dynamic","label":"New server model","provider":"openai","reasoning":true,"effortLevels":["auto","adaptive","low","high","max"]},"plain":{"id":"plain","label":"Plain","effortLevels":["auto","low"]},"claude":{"id":"claude","label":"Claude","provider":"anthropic","effortLevels":["auto","default","adaptive","low","medium","high"],"defaultEffort":"low"},"dynamic-ultrafast":{"id":"dynamic-ultrafast","label":"Dynamic Ultrafast","effortLevels":["auto"],"ultrafastOf":"dynamic"}},"orgDefault":{"modelId":"dynamic","revision":3},"scopeOverride":null,"effective":{"modelId":"dynamic","effortLevel":"max","fastMode":true},"upgradeAvailable":false,"fastModeModelIds":["dynamic"]}"#
           .utf8))
   }
 
@@ -17,27 +17,49 @@ final class RuntimeControlsTests: XCTestCase {
     XCTAssertEqual(config.modelCatalog["dynamic"]?.label, "New server model")
   }
 
-  func testEffortsComeFromTheModelCatalog() throws {
+  func testEffortsFollowTheWebOrderAndLabels() throws {
     let config = try configuration()
-    XCTAssertEqual(config.efforts(model: "dynamic"), ["auto", "adaptive", "low", "high", "max"])
-    XCTAssertEqual(config.efforts(model: "plain"), ["auto", "low"])
+    XCTAssertEqual(
+      config.efforts(model: "claude"), ["auto", "adaptive", "default", "low", "medium", "high"])
+    XCTAssertEqual(
+      config.efforts(model: "claude").map(RuntimeSelection.effortLabel),
+      ["Default", "Auto", "Provider default", "Low", "Medium", "High"])
   }
 
-  func testSwitchingModelRemovesUnsupportedEffortAndFastMode() throws {
+  func testUnpickedEffortUsesTheModelDefault() throws {
     let config = try configuration()
-    var draft = RuntimeDraft(config.effective)
-    draft.normalize(using: config)
+    let draft = RuntimeDraft(
+      RuntimeSelection(modelId: "claude", effortLevel: nil, fastMode: nil), config)
+    XCTAssertEqual(draft.effort, "low")
+  }
+
+  func testSwitchingModelKeepsTheNearestEffortAndDropsFastMode() throws {
+    let config = try configuration()
+    var draft = RuntimeDraft(config.effective, config)
     XCTAssertEqual(draft.effort, "max")
     XCTAssertTrue(draft.fast)
+    draft.model = "claude"
+    draft.normalize(using: config)
+    XCTAssertEqual(draft.effort, "high")
+    XCTAssertFalse(draft.fast)
+    draft.effort = "xhigh"
     draft.model = "plain"
     draft.normalize(using: config)
-    XCTAssertEqual(draft.effort, "auto")
-    XCTAssertFalse(draft.fast)
+    XCTAssertEqual(draft.effort, "low")
+  }
+
+  func testFastFromAnUltrafastModelSwitchesToItsBase() throws {
+    let config = try configuration()
+    var draft = RuntimeDraft(
+      RuntimeSelection(modelId: "dynamic-ultrafast", effortLevel: nil, fastMode: nil), config)
+    draft.toggleFast(using: config)
+    XCTAssertEqual([draft.model, draft.effort], ["dynamic", "auto"])
+    XCTAssertTrue(draft.fast)
   }
 
   func testSavedSelectionCarriesScopeAndExplicitFalseFastMode() throws {
     let config = try configuration()
-    var draft = RuntimeDraft(config.effective)
+    var draft = RuntimeDraft(config.effective, config)
     draft.fast = false
     let body = draft.body(scopeID: "channel:team")
     XCTAssertEqual(body["scopeId"] as? String, "channel:team")

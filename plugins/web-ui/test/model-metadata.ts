@@ -14,5 +14,6 @@ export function metadata(id: string, name = id, provider = "openai"): ModelMetad
     maxTokens: 4321,
     cost: { input: 7, output: 17, cacheRead: 0.2, cacheWrite: 9 },
     fastMode: false,
+    defaultEffort: provider === "anthropic" ? "low" : "auto",
   };
 }

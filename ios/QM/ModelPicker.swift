@@ -62,6 +62,17 @@ struct ModelPicker: View {
       Section {
         ForEach(shown, id: \.value) { pick in
           row(pick, configuration, active: pick.value == current.modelId)
+            .swipeActions(edge: .leading) {
+              let draft = pick.draft(configuration)
+              if !configuration.isDefault(draft) {
+                Button {
+                  Task { await model.makeDefault(draft) }
+                } label: {
+                  Label("Make default", systemImage: "star")
+                }
+                .tint(QMTheme.ink.opacity(0.6))
+              }
+            }
             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
               if pick.value != current.modelId {
                 Button {
@@ -74,7 +85,10 @@ struct ModelPicker: View {
             }
         }
         NavigationLink {
-          ModelCatalog(configuration: configuration, saved: Set(shown.map(\.value))) { id in
+          ModelCatalog(
+            configuration: configuration,
+            saved: Set(shown.map { configuration.presetModel($0.value) })
+          ) { id in
             add(id, configuration)
           }
         } label: {
@@ -119,13 +133,17 @@ struct ModelPicker: View {
   private func row(_ pick: ModelPick, _ configuration: RuntimeConfiguration, active: Bool)
     -> some View
   {
+    let name = ModelBrand.presetLabel(pick.value, configuration)
     let label = HStack(spacing: 12) {
       ModelLogo(provider: ModelBrand.provider(pick.value, configuration))
       VStack(alignment: .leading, spacing: 2) {
-        Text(ModelBrand.label(pick.value, configuration)).lineLimit(1)
-        if let summary = summary(pick, configuration) {
-          Text(summary).font(.footnote).foregroundStyle(.secondary)
+        HStack(spacing: 6) {
+          Text(name).lineLimit(1)
+          if pick.value == configuration.effective.modelId {
+            Text("my default").font(.caption).foregroundStyle(.secondary)
+          }
         }
+        Text(summary(pick, configuration)).font(.footnote).foregroundStyle(.secondary)
       }
       Spacer(minLength: 8)
       if active {
@@ -135,8 +153,8 @@ struct ModelPicker: View {
     }
     if active {
       NavigationLink {
-        ModelEffortView(model: model, configuration: configuration) { effort, fast in
-          update(configuration, effort: effort, fast: fast)
+        ModelEffortView(model: model, configuration: configuration) { draft in
+          update(draft, configuration)
         }
       } label: {
         label
@@ -150,13 +168,11 @@ struct ModelPicker: View {
     }
   }
 
-  private func summary(_ pick: ModelPick, _ configuration: RuntimeConfiguration) -> String? {
-    var parts: [String] = []
-    if configuration.efforts(model: pick.value).count > 1 {
-      parts.append(RuntimeSelection.effortLabel(pick.effort))
-    }
+  private func summary(_ pick: ModelPick, _ configuration: RuntimeConfiguration) -> String {
+    var parts = [RuntimeSelection.effortLabel(pick.effort)]
+    if configuration.isUltrafast(pick.value) { parts.append("Ultrafast") }
     if pick.fast { parts.append("Fast") }
-    return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    return parts.joined(separator: " · ")
   }
 
   private func caption(_ configuration: RuntimeConfiguration) -> String? {
@@ -171,19 +187,19 @@ struct ModelPicker: View {
   }
 
   private func activePick(_ configuration: RuntimeConfiguration) -> ModelPick {
-    let draft = RuntimeDraft(selection(configuration))
+    let draft = RuntimeDraft(selection(configuration), configuration)
     return ModelPick(value: draft.model, effort: draft.effort, fast: draft.fast)
   }
 
   private func shownPicks(_ configuration: RuntimeConfiguration) -> [ModelPick] {
     let active = activePick(configuration)
+    let preset = { (pick: ModelPick) in configuration.presetModel(pick.value) }
     var shown: [ModelPick] = []
-    let listed = { (id: String) in shown.contains(where: { $0.value == id }) }
-    for pick in picks.entries where configuration.models.contains(pick.value) && !listed(pick.value)
-    {
-      shown.append(pick.value == active.value ? active : pick)
+    let listed = { (pick: ModelPick) in shown.contains { preset($0) == preset(pick) } }
+    for pick in picks.entries where configuration.models.contains(pick.value) && !listed(pick) {
+      shown.append(preset(pick) == preset(active) ? active : pick)
     }
-    if configuration.models.contains(active.value), !listed(active.value) { shown.append(active) }
+    if configuration.models.contains(active.value), !listed(active) { shown.append(active) }
     return shown
   }
 
@@ -193,27 +209,21 @@ struct ModelPicker: View {
 
   func choose(_ pick: ModelPick, _ configuration: RuntimeConfiguration) {
     picks.save(shownPicks(configuration))
-    var draft = RuntimeDraft(
-      RuntimeSelection(modelId: pick.value, effortLevel: pick.effort, fastMode: pick.fast))
-    draft.normalize(using: configuration)
-    model.selectRuntime(draft.selection)
+    model.selectRuntime(pick.draft(configuration).selection)
   }
 
   private func add(_ id: String, _ configuration: RuntimeConfiguration) {
-    let current = RuntimeDraft(selection(configuration))
-    let pick = ModelPick(value: id, effort: current.effort, fast: false)
+    let pick = ModelPick(value: id, effort: configuration.defaultEffort(model: id), fast: false)
     var next = shownPicks(configuration)
     if !next.contains(where: { $0.value == id }) { next.append(pick) }
     picks.save(next)
     choose(next.first(where: { $0.value == id }) ?? pick, configuration)
   }
 
-  func update(_ configuration: RuntimeConfiguration, effort: String?, fast: Bool?) {
-    var draft = RuntimeDraft(selection(configuration))
-    if let effort { draft.effort = effort }
-    if let fast { draft.fast = fast }
-    draft.normalize(using: configuration)
-    model.selectRuntime(draft.selection)
+  func update(_ draft: RuntimeDraft, _ configuration: RuntimeConfiguration) {
+    var next = draft
+    next.normalize(using: configuration)
+    model.selectRuntime(next.selection)
     picks.save(shownPicks(configuration))
   }
 }
@@ -227,25 +237,30 @@ struct ModelCatalog: View {
   @State private var expanded: Set<String> = []
   private static let preview = 4
 
-  private var groups: [(name: String, ids: [String])] {
-    let matches = configuration.models.filter {
-      !saved.contains($0)
+  private var groups: [(name: String, ids: [String], latest: Int)] {
+    let models = configuration.models
+    let matches = models.filter { id in
+      let preset = configuration.presetModel(id)
+      return !saved.contains(preset) && (preset == id || !models.contains(preset))
         && (query.isEmpty
-          || ModelBrand.label($0, configuration).localizedCaseInsensitiveContains(query))
+          || ModelBrand.label(id, configuration).localizedCaseInsensitiveContains(query))
     }
     let grouped = Dictionary(grouping: matches) {
       ModelBrand.groupName(ModelBrand.provider($0, configuration))
     }
     let rank = { (ids: [String]) in ModelBrand.order(ModelBrand.provider(ids[0], configuration)) }
-    return grouped.map { (name: $0.key, ids: $0.value) }
-      .sorted { (rank($0.ids), $0.name) < (rank($1.ids), $1.name) }
+    return grouped.map { name, ids in
+      let ordered = ModelBrand.newestFirst(ids, configuration)
+      return (name: name, ids: ordered.ids, latest: ordered.latest)
+    }
+    .sorted { (rank($0.ids), $0.name) < (rank($1.ids), $1.name) }
   }
 
   var body: some View {
     QMList {
       ForEach(groups, id: \.name) { group in
         let open = !query.isEmpty || expanded.contains(group.name)
-        let shown = open ? group.ids : Array(group.ids.prefix(Self.preview))
+        let shown = open ? group.ids : Array(group.ids.prefix(min(group.latest, Self.preview)))
         Section(group.name) {
           ForEach(shown, id: \.self) { id in
             Button {
@@ -254,7 +269,12 @@ struct ModelCatalog: View {
             } label: {
               HStack(spacing: 12) {
                 ModelLogo(provider: ModelBrand.provider(id, configuration))
-                Text(ModelBrand.label(id, configuration)).lineLimit(1)
+                VStack(alignment: .leading, spacing: 2) {
+                  Text(ModelBrand.label(id, configuration)).lineLimit(1)
+                  if configuration.isUltrafast(id) {
+                    Text("Ultrafast · 6× cost").font(.footnote).foregroundStyle(.secondary)
+                  }
+                }
                 Spacer(minLength: 8)
                 Text("Add").font(.subheadline.weight(.medium))
               }
@@ -276,5 +296,54 @@ struct ModelCatalog: View {
     )
     .navigationTitle("Add a model")
     .navigationBarTitleDisplayMode(.inline)
+  }
+}
+
+struct RuntimeNotice: View {
+  let model: ChatModel
+  let choose: () -> Void
+
+  var body: some View {
+    if let error = model.runtimeError {
+      notice(error) { Button("Retry") { Task { await model.loadRuntime() } } }
+    } else if let configuration = model.runtimeConfiguration {
+      if model.runtimeUnavailable {
+        notice(
+          configuration.unavailableReason
+            ?? "Selected model is unavailable. Choose a replacement to continue."
+        ) { Button("Choose model", action: choose) }
+      } else if configuration.upgradeAvailable {
+        notice(
+          "The org now recommends \(ModelBrand.label(configuration.orgDefault.modelId, configuration))."
+        ) {
+          Button("Upgrade") {
+            Task { await model.changeScopeRuntime(["modelId": configuration.orgDefault.modelId]) }
+          }
+          Button("Keep mine") {
+            Task { await model.changeScopeRuntime(["keep": true], keepingSelection: true) }
+          }
+          Button("Inherit future defaults") {
+            Task { await model.changeScopeRuntime(["inherit": true]) }
+          }
+        }
+      }
+    }
+  }
+
+  private func notice<Actions: View>(_ message: String, @ViewBuilder actions: () -> Actions)
+    -> some View
+  {
+    let buttons = actions()
+    return VStack(alignment: .leading, spacing: 4) {
+      Text(message).font(.footnote).foregroundStyle(.secondary)
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 16) { buttons }
+        VStack(alignment: .leading, spacing: 4) { buttons }
+      }
+      .font(.footnote.weight(.medium))
+      .buttonStyle(.borderless)
+    }
+    .padding(.horizontal, 8).padding(.top, 6)
+    .frame(maxWidth: .infinity, alignment: .leading)
   }
 }

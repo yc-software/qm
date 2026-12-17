@@ -63,7 +63,7 @@ struct ChatView: View {
   }
 
   private var canSend: Bool {
-    hasDraft && !dictation.busy && !model.sending && !model.uploading
+    hasDraft && !dictation.busy && !model.sending && !model.uploading && !model.runtimeUnavailable
   }
 
   private var approvals: [Approval] { model.conversation.canReply ? model.approvals : [] }
@@ -874,7 +874,10 @@ struct ChatView: View {
 
   private func composer(_ proxy: ScrollViewProxy, viewport: CGFloat) -> some View {
     VStack(alignment: .leading, spacing: 6) {
-      if !dictation.busy { composerApprovals(viewport: viewport) }
+      if !dictation.busy {
+        composerApprovals(viewport: viewport)
+        RuntimeNotice(model: model) { showingRuntime = true }
+      }
       // Only the content above the button row swaps; bottom-aligned so the outgoing view
       // stays on the row while the chrome resizes.
       ZStack(alignment: .bottom) {
@@ -1015,10 +1018,17 @@ struct ChatView: View {
       showingRuntime = true
     } label: {
       HStack(spacing: 5) {
-        if let configuration = model.runtimeConfiguration, let runtime = model.effectiveRuntime {
-          ModelLogo(provider: ModelBrand.provider(runtime.modelId, configuration), size: 20)
+        if let configuration = model.runtimeConfiguration, let draft = model.runtimeDraft {
+          ModelLogo(provider: ModelBrand.provider(draft.model, configuration), size: 20)
+          Text(model.runtimeLabel).lineLimit(1).layoutPriority(1)
+          Text(RuntimeSelection.effortLabel(draft.effort)).lineLimit(1)
+            .foregroundStyle(.secondary)
+          if draft.fast || configuration.isUltrafast(draft.model) {
+            Image(systemName: "bolt.fill").font(.system(size: 10))
+          }
+        } else {
+          Text(model.runtimeLabel).lineLimit(1)
         }
-        Text(model.runtimeLabel).lineLimit(1)
         Image(systemName: "chevron.down").font(.system(size: 12, weight: .semibold))
       }
       .font(.footnote.weight(.medium))
