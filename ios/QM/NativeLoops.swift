@@ -29,6 +29,12 @@ struct NativeLoop: Decodable, Identifiable {
   let lastFiredAt: Double?
   let triage: Triage?
   var archived: Bool { state == "archived" }
+  var status: String { state == "enabled" ? health : state }
+  var lastFire: String {
+    lastFiredAt.map {
+      "last fire \(Date(timeIntervalSince1970: $0 / 1000).formatted(.relative(presentation: .named)))"
+    } ?? "last fire never"
+  }
   var enablingTitle: String {
     state == "quarantined" ? "Clear quarantine" : "Enable loop"
   }
@@ -64,8 +70,8 @@ struct NativeLoopOutput: Decodable, Identifiable {
   let state: String
   let decisionNote: String?
   let decidedBy: String?
-  var decided: Bool { ["shipped", "returned", "superseded", "expired"].contains(state) }
   var reviewable: Bool { ["ready", "unconfirmed"].contains(state) }
+  var decided: Bool { !reviewable }
   var approveLabel: String { state == "unconfirmed" ? "Confirm shipped" : "Approve action" }
   var caption: String {
     [state, decidedBy, decisionNote].compactMap { $0 }.joined(separator: " · ")
@@ -282,8 +288,7 @@ struct NativeLoopsView: View {
               NativeLoopIcon(value: loop.icon)
               Text(loop.name).font(.headline)
             }
-            Text(loop.purpose ?? loop.successCondition).font(.subheadline).lineLimit(2)
-            Text("\(loop.state) · \(loop.health)").font(.caption).foregroundStyle(.secondary)
+            Text("\(loop.status) · \(loop.lastFire)").font(.caption).foregroundStyle(.secondary)
           }
         }
       }
@@ -331,8 +336,7 @@ struct NativeLoopDetailView: View {
       if let detail = model.detail {
         Section("Overview") {
           Text(detail.loop.purpose ?? detail.loop.successCondition)
-          LabeledContent("State", value: detail.loop.state)
-          LabeledContent("Health", value: detail.loop.health)
+          LabeledContent("Status", value: detail.loop.status)
           if let reason = detail.loop.healthReason { Text(reason).foregroundStyle(QMTheme.warning) }
           LabeledContent("Queued", value: String(detail.vitals.queue.queued))
           LabeledContent("In progress", value: String(detail.vitals.queue.inProgress))
@@ -341,7 +345,7 @@ struct NativeLoopDetailView: View {
             confirm = detail.loop.state == "enabled" ? "paused" : "enabled"
           }
           if !detail.loop.archived {
-            Button("Run now", systemImage: "play") { confirm = "fire" }
+            Button("Fire now", systemImage: "bolt") { confirm = "fire" }
             Button("Archive loop", role: .destructive) { confirm = "archived" }
             if !detail.loop.shipActions.isEmpty {
               Button(
@@ -365,7 +369,9 @@ struct NativeLoopDetailView: View {
           Button("Change icon") {
             editingIcon = true
           }
-          LabeledContent("Version", value: String(detail.loop.playbookVersion))
+          LabeledContent("Version", value: "v\(detail.loop.playbookVersion)")
+          Text("Done when: \(detail.loop.successCondition)").font(.caption)
+            .foregroundStyle(.secondary)
         }
         if !detail.triageKinds.isEmpty {
           Section("Triage") {
@@ -384,11 +390,16 @@ struct NativeLoopDetailView: View {
             }
           }
         }
-        Section("Outputs") { outputs(detail.outputs.filter { !$0.decided }) }
+        outputSection(
+          "Ready to ship", detail.outputs.filter { $0.state == "ready" },
+          empty: "Nothing waiting on you.")
+        outputSection(
+          "Needs confirmation", detail.outputs.filter { $0.state == "unconfirmed" },
+          empty: "Nothing needs confirmation.")
         if detail.outputs.contains(where: \.decided) {
           Section("Decided") { outputs(detail.outputs.filter(\.decided)) }
         }
-        Section("Work items") {
+        Section("Work ledger") {
           ForEach(detail.items) { item in
             if item.source != nil && identity != nil {
               NativeLinkRow {
@@ -400,7 +411,9 @@ struct NativeLoopDetailView: View {
               workItem(item)
             }
           }
-          if detail.items.isEmpty { Text("No work items").foregroundStyle(.secondary) }
+          if detail.items.isEmpty {
+            Text("No items yet. Fire the loop.").foregroundStyle(.secondary)
+          }
         }
         let sources = model.ingestion?.sources ?? []
         if !detail.loop.archived || !sources.isEmpty {
@@ -469,10 +482,18 @@ struct NativeLoopDetailView: View {
   }
   private func title(_ action: String) -> String {
     switch action {
-    case "fire": "Run now"
+    case "fire": "Fire now"
     case "autopilot": "Enable autopilot"
     case "enabled": model.detail?.loop.enablingTitle ?? "Confirm"
     default: "Confirm"
+    }
+  }
+  private func outputSection(_ title: String, _ shown: [NativeLoopOutput], empty: String)
+    -> some View
+  {
+    Section(shown.isEmpty ? title : "\(title) (\(shown.count))") {
+      if shown.isEmpty { Text(empty).foregroundStyle(.secondary) }
+      outputs(shown)
     }
   }
   private func outputs(_ shown: [NativeLoopOutput]) -> some View {

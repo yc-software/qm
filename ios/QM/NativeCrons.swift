@@ -151,12 +151,15 @@ struct NativeCronsView: View {
   @State private var query = ""
   @State private var creating = false
   @State private var showDisabled = false
-  init(client: APIClient, user: String) {
+  let scope: String?
+  init(client: APIClient, user: String, scope: String? = nil) {
     self.user = user
+    self.scope = scope
     _model = State(initialValue: CronsModel(client: client))
   }
   private func sorted(_ crons: [NativeCron]) -> [NativeCron] {
-    crons.filter { $0.matches(query) }.sorted { ($0.createdAt ?? 0) > ($1.createdAt ?? 0) }
+    crons.filter { (scope == nil || $0.ownerScopeId == scope) && $0.matches(query) }
+      .sorted { ($0.createdAt ?? 0) > ($1.createdAt ?? 0) }
   }
   private var yours: [NativeCron] { sorted(model.owned.filter { $0.archived != true }) }
   private var shared: [NativeCron] { sorted(model.shared.filter { $0.archived != true }) }

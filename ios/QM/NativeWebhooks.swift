@@ -14,6 +14,7 @@ struct NativeWebhook: Decodable, Identifiable {
     }
   }
   let id: String
+  let ownerScopeId: String?
   let title: String?
   let action: String
   let verification: Verification
@@ -214,16 +215,19 @@ struct NativeWebhooksView: View {
   @State private var model: WebhooksModel
   @State private var query = ""
   @State private var creating = false
-  init(client: APIClient, user: String) {
+  let scope: String?
+  init(client: APIClient, user: String, scope: String? = nil) {
     self.user = user
+    self.scope = scope
     _model = State(initialValue: WebhooksModel(client: client))
   }
   private var webhooks: [NativeWebhook] {
     model.webhooks
       .filter {
-        query.isEmpty
-          || "\($0.title ?? "") \($0.action) \($0.verification.scheme)"
-            .localizedCaseInsensitiveContains(query)
+        (scope == nil || $0.ownerScopeId == scope)
+          && (query.isEmpty
+            || "\($0.title ?? "") \($0.action) \($0.verification.scheme)"
+              .localizedCaseInsensitiveContains(query))
       }
       .sorted { $0.createdAt > $1.createdAt }
   }
@@ -252,7 +256,7 @@ struct NativeWebhooksView: View {
         NativeCollectionLoading(label: "Loading webhooks", symbol: "bolt.horizontal")
       } else if webhooks.isEmpty && !query.isEmpty && model.loaded && model.error == nil {
         ContentUnavailableView.search(text: query)
-      } else if model.webhooks.isEmpty && model.loaded && model.error == nil {
+      } else if webhooks.isEmpty && model.loaded && model.error == nil {
         ContentUnavailableView(
           "No webhooks", systemImage: "bolt.horizontal",
           description: Text("Let incoming events trigger work in QM."))

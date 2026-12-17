@@ -22,12 +22,11 @@ struct WorkspaceContext: Decodable, Identifiable, Hashable {
     if scopeKind == .channel { return "number" }
     return "folder"
   }
-  var section: String {
+  var section: String { isPersonal ? "Personal" : "Shared" }
+  var title: String {
     if isPersonal { return "Personal" }
-    if scopeKind == .channel { return "Channels" }
-    return "Shared spaces"
+    return name ?? (scopeKind == .group ? "Group DM" : "Channel")
   }
-  var title: String { name ?? (isPersonal ? "Personal" : "Shared workspace") }
 }
 
 struct WorkspaceContexts: Decodable { let contexts: [WorkspaceContext] }
@@ -96,6 +95,7 @@ struct ContextsView: View {
   let identity: Identity
   @State private var model: ContextsModel
   @State private var query = ""
+  @State private var everything = false
 
   init(client: APIClient, identity: Identity) {
     self.identity = identity
@@ -104,7 +104,7 @@ struct ContextsView: View {
 
   private var visibleContexts: [WorkspaceContext] {
     model.contexts.filter {
-      ($0.isPersonal || $0.sessionCount > 0)
+      (everything || $0.isPersonal || $0.sessionCount > 0)
         && (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query))
     }
   }
@@ -118,10 +118,14 @@ struct ContextsView: View {
           Button("Try again") { Task { await model.load() } }
         }
       }
-      ForEach(["Personal", "Channels", "Shared spaces"], id: \.self) { section in
+      Picker("Show", selection: $everything) {
+        Text("Active only").tag(false)
+        Text("Everything").tag(true)
+      }.pickerStyle(.segmented)
+      ForEach(["Personal", "Shared"], id: \.self) { section in
         let contexts = visibleContexts.filter { $0.section == section }
         if !contexts.isEmpty {
-          Section(section) {
+          Section("\(section) · \(contexts.count)") {
             ForEach(contexts) { context in
               NavigationLink {
                 ContextDetailView(model: model, original: context, identity: identity)
@@ -174,7 +178,7 @@ struct ContextsView: View {
 
 struct ContextDetailView: View {
   enum Resource: String, Identifiable {
-    case files, apps, skills, model
+    case files, apps, skills, crons, webhooks, model
     var id: String { rawValue }
   }
   @State private var selectedResource: Resource?
@@ -273,6 +277,16 @@ struct ContextDetailView: View {
         resource("Skills", icon: "shippingbox")
       }
       Button {
+        selectedResource = .crons
+      } label: {
+        resource("Crons", icon: "clock")
+      }
+      Button {
+        selectedResource = .webhooks
+      } label: {
+        resource("Webhooks", icon: "bolt.horizontal")
+      }
+      Button {
         selectedResource = .model
       } label: {
         resource("Model", icon: "slider.horizontal.3")
@@ -328,6 +342,10 @@ struct ContextDetailView: View {
     case .files: NativeFilesView(client: model.client, scope: context.scopeId)
     case .skills:
       NativeSkillsView(client: model.client, user: identity.user, scope: context.scopeId)
+    case .crons:
+      NativeCronsView(client: model.client, user: identity.user, scope: context.scopeId)
+    case .webhooks:
+      NativeWebhooksView(client: model.client, user: identity.user, scope: context.scopeId)
     case .model: RuntimeControlsView(client: model.client, scopeID: context.scopeId)
     }
   }
