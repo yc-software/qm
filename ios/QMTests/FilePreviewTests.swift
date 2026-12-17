@@ -84,7 +84,7 @@ final class FilePreviewTests: XCTestCase {
       FilePreviewResource.attachment(
         client.url("api/files/server-report/content"), baseURL: client.baseURL, files: []))
 
-    let preview = try await FilePreviewResource.file(file).load(client: client)
+    let preview = try await FilePreviewResource.file(file).load(client: client).file
 
     XCTAssertEqual(server.calls.count, 1)
     XCTAssertEqual(server.calls.first?.headers["Cookie"], "portal_session=preview-test")
@@ -113,7 +113,7 @@ final class FilePreviewTests: XCTestCase {
 
     var preview: TemporaryPreviewFile? = try await FilePreviewResource.draft(
       attachment, account: account
-    ).load(client: client)
+    ).load(client: client).file
     let previewURL = try XCTUnwrap(preview?.url)
     XCTAssertEqual(previewURL.lastPathComponent, "Draft Report.pdf")
     XCTAssertEqual(try Data(contentsOf: previewURL), data)
