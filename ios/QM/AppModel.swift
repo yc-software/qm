@@ -20,7 +20,9 @@ final class AppModel {
   private(set) var updatingConversationIDs = Set<String>()
   var pushToken: String?
   var linkedWorkspace: URL?
-  var notifiedConversation: Conversation?
+  var requestedConversation: RequestedConversation?
+  private var pendingLink: (origin: URL, link: ConversationLink)?
+  private(set) var meetingsEnabled = false
   private(set) var startedConversation: Conversation?
   private var pushAccount: String?
   var showingInitialConversationLoad: Bool {
@@ -61,8 +63,53 @@ final class AppModel {
     defaults.set(url.absoluteString, forKey: "workspaceOrigin")
   }
 
+  func openLink(_ url: URL) {
+    if url.scheme == "qm", url.host == "workspace" { return openWorkspaceLink(url) }
+    guard let opened = ConversationLink.opened(by: url) else { return }
+    guard let target = opened.origin ?? client?.baseURL else {
+      error = "Choose a workspace, then open the link again."
+      return
+    }
+    pendingLink = (target, opened.link)
+    if target == client?.baseURL {
+      openPendingLink()
+    } else {
+      linkedWorkspace = target
+    }
+  }
+
+  private func openPendingLink() {
+    guard let pending = pendingLink, pending.origin == client?.baseURL, identity != nil else {
+      return
+    }
+    pendingLink = nil
+    Task { await openConversation(pending.link.id, sequence: pending.link.sequence) }
+  }
+
+  func openConversation(_ sessionID: String, sequence: Int? = nil) async {
+    if let known = conversations.first(where: { $0.id == sessionID }) {
+      requestedConversation = .init(conversation: known, sequence: sequence)
+      return
+    }
+    guard let client else { return }
+    do {
+      let response: ConversationUpdate = try await client.fetch(
+        "api/sessions/row", query: [.init(name: "id", value: sessionID)])
+      requestedConversation = .init(conversation: response.session, sequence: sequence)
+    } catch {
+      Log.background.failure("Opening a linked conversation", error)
+      self.error = error.localizedDescription
+    }
+  }
+
+  func dismissLinkedWorkspace() {
+    linkedWorkspace = nil
+    pendingLink = nil
+  }
+
   func openWorkspaceLink(_ link: URL) {
     guard link.scheme == "qm", link.host == "workspace" else { return }
+    pendingLink = nil
     guard link.path.isEmpty, link.fragment == nil,
       let items = URLComponents(url: link, resolvingAgainstBaseURL: false)?.queryItems,
       items.count == 1, items[0].name == "origin",
@@ -276,6 +323,8 @@ final class AppModel {
       async let fetchedContexts: WorkspaceContexts? =
         !contextsLoaded
         ? client.fetch("api/contexts") : nil
+      async let fetchedMeetings: MeetingsAvailability? =
+        !contextsLoaded ? client.fetch("api/meetings") : nil
       let user: Identity
       if !refreshIdentity, let identity {
         user = identity
@@ -305,6 +354,15 @@ final class AppModel {
       conversations = DraftStore.merging(firstPage(list), account: account)
       error = nil
       hasLoadedConversations = true
+      openPendingLink()
+      do {
+        if let meetings = try await fetchedMeetings, self.client === client,
+          current == client.generation
+        {
+          meetingsEnabled = meetings.enabled
+        }
+      } catch is CancellationError {
+      } catch { Log.background.failure("Checking whether meetings are on", error) }
       if let result = try await fetchedContexts {
         guard self.client === client, current == client.generation, loadRevision == revision else {
           return
@@ -329,7 +387,9 @@ final class AppModel {
   }
 
   func visibleConversations(webOnly: Bool) -> [Conversation] {
-    sidebarConversations(conversations).filter { !webOnly || $0.surface == "web" }
+    sidebarConversations(conversations).filter {
+      (!webOnly || $0.surface == "web") && !(meetingsEnabled && $0.meetingId != nil)
+    }
   }
 
   private var listQuery: [URLQueryItem] {
@@ -544,6 +604,7 @@ final class AppModel {
     leftThreads = []
     contexts = []
     contextsLoaded = false
+    meetingsEnabled = false
     hasLoadedConversations = false
     updatingConversationIDs = []
   }

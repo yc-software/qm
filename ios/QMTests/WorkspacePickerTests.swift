@@ -47,6 +47,29 @@ final class WorkspacePickerTests: XCTestCase {
     XCTAssertEqual(restored.client?.baseURL.absoluteString, next)
   }
 
+  func testConversationLinksNameTheirWorkspaceAndMessage() {
+    for (raw, origin, id, sequence) in [
+      ("https://N.example:443/s/abc?seq=4", "https://n.example", "abc", 4),
+      ("qm://c/a%20b", nil, "a b", nil),
+      ("qm://sessions/abc?seq=2&origin=https%3A%2F%2Fn.example", "https://n.example", "abc", 2),
+    ] as [(String, String?, String, Int?)] {
+      let opened = ConversationLink.opened(by: URL(string: raw)!)
+      XCTAssertEqual(opened?.origin?.absoluteString, origin, raw)
+      XCTAssertEqual(opened?.link, ConversationLink(id: id, sequence: sequence), raw)
+    }
+    for raw in [
+      "https://n.example/settings", "qm://s/abc?origin=http://remote.example",
+      "qm://connection/callback?state=x", "https://u:p@n.example/s/abc", "mailto:a@n.example",
+    ] {
+      XCTAssertNil(ConversationLink.opened(by: URL(string: raw)!), raw)
+    }
+    let model = AppModel(defaults: defaults(), configuredURL: "https://current.example")
+    model.openLink(URL(string: "https://n.example/s/abc")!)
+    XCTAssertEqual(model.linkedWorkspace?.absoluteString, "https://n.example")
+    model.dismissLinkedWorkspace()
+    XCTAssertNil(model.linkedWorkspace)
+  }
+
   func testWorkspaceLinkSwitchesOnlyAfterConfirmation() throws {
     let model = AppModel(defaults: defaults(), configuredURL: "https://current.example")
     let client = try XCTUnwrap(model.client)

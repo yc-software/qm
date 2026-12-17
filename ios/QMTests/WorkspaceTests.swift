@@ -471,6 +471,22 @@ struct WorkspaceTests {
     #expect(model.visibleConversations(webOnly: false).map(\.id) == ["a", "b"])
   }
 
+  @Test func meetingsLeaveTheSidebarAndLinksOpenAtTheirMessageOnceSignedIn() async throws {
+    let workspace = try workspace()
+    let model = workspace.model
+    defer { model.signOut() }
+    workspace.server.reply("GET /api/meetings", #"{"enabled":true}"#)
+    let meeting = session("m", activity: 2).dropLast() + #","meetingId":"meet-1"}"#
+    workspace.server.reply(workspace.sessions, page([session("a", activity: 3), String(meeting)]))
+    model.openLink(URL(string: "https://\(workspace.server.host)/s/m?seq=7")!)
+    #expect(model.linkedWorkspace == nil && model.requestedConversation == nil)
+    await model.load()
+    #expect(model.visibleConversations(webOnly: false).map(\.id) == ["a"])
+    try await eventually { model.requestedConversation != nil }
+    #expect(model.requestedConversation?.conversation.id == "m")
+    #expect(model.requestedConversation?.sequence == 7)
+  }
+
   @Test func rowsWithoutActivitySortByCreationTime() throws {
     let rows = try JSONDecoder().decode(
       [Conversation].self,

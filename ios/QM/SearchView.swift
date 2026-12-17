@@ -174,9 +174,11 @@ final class NativeWorkspaceSearchModel {
 struct SearchView: View {
   @State private var model: NativeWorkspaceSearchModel
   @State private var asking: ChatModel?
+  let onOpen: (String, Int?) -> Void
 
-  init(client: APIClient, user: String) {
+  init(client: APIClient, user: String, onOpen: @escaping (String, Int?) -> Void) {
     _model = State(initialValue: NativeWorkspaceSearchModel(client: client, user: user))
+    self.onOpen = onOpen
   }
 
   var body: some View {
@@ -250,10 +252,8 @@ struct SearchView: View {
   private var messagesSection: some View {
     Section("Messages") {
       ForEach(model.hits) { hit in
-        NavigationLink {
-          NativeConversationDestination(
-            client: model.client, user: model.user, sessionID: hit.sessionId,
-            initialSequence: hit.matchedTitle ? nil : hit.seq)
+        Button {
+          onOpen(hit.sessionId, hit.matchedTitle ? nil : hit.seq)
         } label: {
           VStack(alignment: .leading, spacing: 8) {
             Text(hit.title ?? "Conversation").font(.headline)

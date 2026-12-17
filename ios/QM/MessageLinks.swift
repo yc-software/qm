@@ -11,6 +11,46 @@ struct ConversationLink: Hashable {
   let sequence: Int?
 }
 
+extension ConversationLink {
+  init?(path segments: [String], query: [URLQueryItem]) {
+    guard segments.count == 2, ["s", "c", "sessions"].contains(segments[0]), !segments[1].isEmpty
+    else { return nil }
+    let sequence = query.first { $0.name == "seq" }?.value.flatMap {
+      $0.allSatisfy { ("0"..."9").contains($0) } ? Int($0) : nil
+    }
+    self.init(id: segments[1], sequence: sequence)
+  }
+
+  @MainActor static func opened(by url: URL) -> (origin: URL?, link: ConversationLink)? {
+    guard url.user == nil, url.password == nil,
+      var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
+    else { return nil }
+    var segments = url.path(percentEncoded: true).split(separator: "/").map {
+      String($0).removingPercentEncoding ?? ""
+    }
+    var query = parts.queryItems ?? []
+    let origin: URL?
+    switch url.scheme?.lowercased() {
+    case "qm":
+      segments.insert(url.host() ?? "", at: 0)
+      let origins = query.filter { $0.name == "origin" }
+      query.removeAll { $0.name == "origin" }
+      guard origins.count <= 1 else { return nil }
+      origin = origins.first?.value.flatMap(AppModel.workspaceURL)
+      guard origins.isEmpty || origin != nil else { return nil }
+    case "https", "http":
+      parts.path = ""
+      parts.query = nil
+      parts.fragment = nil
+      origin = parts.string.flatMap(AppModel.workspaceURL)
+      guard origin != nil else { return nil }
+    default:
+      return nil
+    }
+    return ConversationLink(path: segments, query: query).map { (origin: origin, link: $0) }
+  }
+}
+
 @MainActor @Observable final class ConversationLinks {
   var opened: ConversationLink?
   var jump: Int?
@@ -59,13 +99,10 @@ enum MessageLink {
     let segments = path.dropFirst(base.count).map { String($0).removingPercentEncoding ?? "" }
     let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
     let parameter = { (name: String) in query.first { $0.name == name }?.value }
+    if let link = ConversationLink(path: segments, query: query) {
+      return .conversation(link.id, sequence: link.sequence)
+    }
     switch segments.first ?? "" {
-    case "s", "c", "sessions":
-      guard segments.count == 2, !segments[1].isEmpty else { return nil }
-      let sequence = parameter("seq").flatMap {
-        $0.allSatisfy { ("0"..."9").contains($0) } ? Int($0) : nil
-      }
-      return .conversation(segments[1], sequence: sequence)
     case "files":
       guard segments.count <= 2,
         let id = segments.count == 2 && !segments[1].isEmpty ? segments[1] : parameter("file"),
