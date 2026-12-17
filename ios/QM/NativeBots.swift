@@ -5,6 +5,7 @@ struct NativeBot: Decodable, Identifiable {
     let kind: String
     let value: String?
     let url: String?
+    let name: String?
   }
   struct Cron: Decodable, Identifiable {
     let id: String
@@ -34,12 +35,14 @@ struct NativeBot: Decodable, Identifiable {
 }
 struct NativeBotList: Decodable { let personas: [NativeBot] }
 struct NativeBotResult: Decodable { let persona: NativeBot }
+struct NativeCustomEmoji: Decodable { let emoji: [String: String]? }
 
 @MainActor @Observable
 final class BotsModel {
   let client: APIClient
   let user: String
   var bots: [NativeBot] = []
+  var customEmoji: [String: String] = [:]
   var loaded = false
   var busy = false
   var error: String?
@@ -51,8 +54,16 @@ final class BotsModel {
   }
   func load() async {
     await loader.run {
-      try await client.fetch("api/personas") as NativeBotList
-    } apply: { result in
+      let list: NativeBotList = try await client.fetch("api/personas")
+      let catalog: NativeCustomEmoji? =
+        if list.personas.contains(where: { $0.icon?.kind == "custom" }) {
+          try await client.fetch("api/custom-emoji")
+        } else {
+          nil
+        }
+      return (list, catalog)
+    } apply: { result, catalog in
+      customEmoji = catalog?.emoji ?? customEmoji
       bots = result.personas.sorted {
         $0.name.localizedStandardCompare($1.name) == .orderedAscending
       }
@@ -61,6 +72,10 @@ final class BotsModel {
     } failed: {
       error = $0.localizedDescription
     }
+  }
+  func iconURL(_ icon: NativeBot.Icon?) -> URL? {
+    let link = icon?.kind == "custom" ? icon?.name.flatMap { customEmoji[$0] } : icon?.url
+    return link.flatMap { URL(string: $0, relativeTo: client.baseURL) }
   }
   func detail(_ id: String) async throws -> NativeBot {
     let result: NativeBotResult = try await client.fetch("api/personas/\(id.apiComponent)")
@@ -101,16 +116,18 @@ final class BotsModel {
 
 struct NativeBotIcon: View {
   let icon: NativeBot.Icon?
-  let baseURL: URL
+  let url: URL?
   var size: CGFloat = 32
   var body: some View {
     Group {
       if icon?.kind == "emoji", let value = icon?.value {
         Text(value).font(.system(size: size * 0.7))
-      } else if icon?.kind == "image",
-        let url = icon?.url.flatMap({ URL(string: $0, relativeTo: baseURL) })
-      {
-        AsyncImage(url: url) { $0.resizable().scaledToFill() } placeholder: { fallback }
+      } else if let url {
+        AsyncImage(url: url) { image in
+          image.resizable().scaledToFill()
+        } placeholder: {
+          fallback
+        }
       } else {
         fallback
       }
@@ -149,13 +166,13 @@ struct NativeBotsView: View {
           NativeBotDetail(model: model, original: bot)
         } label: {
           HStack(spacing: 14) {
-            NativeBotIcon(icon: bot.icon, baseURL: model.client.baseURL)
+            NativeBotIcon(icon: bot.icon, url: model.iconURL(bot.icon))
             VStack(alignment: .leading, spacing: 6) {
               Text(bot.name).font(.headline)
               if !bot.description.isEmpty {
                 Text(bot.description).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
               }
-              Text(bot.roleLabel).font(.caption)
+              Text(bot.roleLabel).font(.caption).foregroundStyle(.secondary)
             }
           }.padding(.vertical, 6)
         }
@@ -193,7 +210,7 @@ struct NativeBotDetail: View {
   var body: some View {
     QMList {
       VStack(spacing: 10) {
-        NativeBotIcon(icon: bot.icon, baseURL: model.client.baseURL, size: 72)
+        NativeBotIcon(icon: bot.icon, url: model.iconURL(bot.icon), size: 72)
         Text(bot.name).font(.title2.bold())
         if !bot.description.isEmpty {
           Text(bot.description).foregroundStyle(.secondary).multilineTextAlignment(.center)
