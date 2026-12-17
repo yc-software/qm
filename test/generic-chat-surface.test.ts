@@ -1325,6 +1325,7 @@ test("a tool call's card lists every argument from the stored call when the comm
     call: { tool: "send_email", input },
   };
   const card = await genericChatCard(
+    "partner-chat",
     { app: { getApproval: async () => record as never } },
     {
       destination: { type: "partner-chat", target: `${CONTAINER}:1002`, commandApprovalId: "r1" },

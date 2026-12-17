@@ -1,5 +1,4 @@
 import type { ApprovalDecision, PendingApproval } from "./core-bridge.ts";
-import { plainWords } from "../../chassis/src/approval-title.ts";
 
 const SHORT_TEXT = 64;
 const MAX_DEPTH = 4;
@@ -46,6 +45,10 @@ function unwrapCatalog(tool: string, input: Record<string, unknown>): ApprovalCa
 
 export function approvalCall(a: Pick<PendingApproval, "call">): ApprovalCall | null {
   return a.call && isRecord(a.call.input) ? unwrapCatalog(a.call.tool, a.call.input) : null;
+}
+
+function keyLabel(key: string): string {
+  return key.replaceAll("_", " ").replaceAll("-", " ").trim();
 }
 
 function scalarText(value: unknown): { text: string; literal: boolean } {
@@ -95,15 +98,15 @@ export function argView(args: Record<string, unknown>, depth = 0): ArgView {
   const empty: string[] = [];
   const walk = (obj: Record<string, unknown>, path: string[], level: number): void => {
     for (const [key, value] of Object.entries(obj)) {
-      if (isEmpty(value)) empty.push([...path, key].map(plainWords).join(" "));
+      if (isEmpty(value)) empty.push([...path, key].map(keyLabel).join(" "));
       else if (isRecord(value) && level < MAX_DEPTH) walk(value, [...path, key], level + 1);
       else {
-        const segments = [...path, key].map(plainWords);
+        const segments = [...path, key].map(keyLabel);
         fields.push({
           key,
           full: segments.join(" › "),
-          path: path.map(plainWords),
-          label: plainWords(key),
+          path: path.map(keyLabel),
+          label: keyLabel(key),
           node: argNode(value, level),
         });
       }
@@ -115,6 +118,19 @@ export function argView(args: Record<string, unknown>, depth = 0): ArgView {
   for (const f of fields) if (seen.get(f.label) === 1) f.path = [];
   fields.sort((a, b) => NODE_ORDER[a.node.kind] - NODE_ORDER[b.node.kind]);
   return { fields, empty };
+}
+
+function toolWords(call: ApprovalCall): string {
+  const words = keyLabel(call.tool);
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+export function approvalHeading(a: PendingApproval, call: ApprovalCall | null): string {
+  const summary = a.summary?.trim();
+  if (a.purpose?.trim()) return a.purpose.trim();
+  if (summary && summary !== a.call?.tool) return summary;
+  if (call) return toolWords(call);
+  return summary || "Run a command";
 }
 
 type Leaf = { path: string[]; value: unknown };

@@ -10,7 +10,6 @@ import { accountOf } from "../surfaces/contract.ts";
 import { principalDestination } from "../reach/reach.ts";
 import { parseDeliveryTarget } from "./delivery.ts";
 import { turnSurface } from "../surfaces/turn-flow.ts";
-import { plainWords } from "../../plugins/chassis/src/approval-title.ts";
 import {
   type ApprovalDecisionRecord,
   type CardButton,
@@ -260,7 +259,7 @@ function facts({ p, view, name, ask }: ShownCall): string {
 function reviewLabel(calls: readonly ShownCall[]): string {
   const tools = new Set(calls.map(({ view }) => view && (view.tool ?? view.label)));
   const [tool] = tools;
-  const words = tools.size === 1 && tool ? plainWords(tool).toLowerCase().split(" ") : [];
+  const words = tools.size === 1 && tool ? tool.toLowerCase().split(/[\s_-]+/) : [];
   if (!words.includes("send") || !words.includes("message")) return "Review details";
   return calls.length > 1 ? "Review messages" : "Review message";
 }

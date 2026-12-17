@@ -52,8 +52,7 @@ import {
   switchedDefault,
 } from "./core-bridge";
 import { api, ApiError } from "./core-fetch";
-import { approvalCall, approveLabel, offeredScopes, type GrantScope } from "./approval-call";
-import { approvalHeading } from "../../chassis/src/approval-title";
+import { approvalCall, approvalHeading, approveLabel, offeredScopes, type GrantScope } from "./approval-call";
 import { approvalCard, approvalReceipt, type ApprovalReceipt } from "./approval-card";
 import { errMessage } from "../../chassis/src/errors";
 import { fieldSelect } from "./ui";
