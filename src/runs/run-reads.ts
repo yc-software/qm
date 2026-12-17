@@ -42,7 +42,7 @@ export function createRunReads(
       if (!runIds.length) return new Map();
       const rows = await pg.forTenant(tenant).q(
         `SELECT id, request::jsonb -> 'actor' ->> 'id' AS actor, request::jsonb -> 'origin' ->> 'kind' AS origin,
-                request::jsonb ->> 'surface' AS surface
+                request::jsonb ->> 'surface' AS surface, request::jsonb ->> 'delegatingRunId' AS delegator
          FROM runs WHERE tenant_id = $1 AND id = ANY($2::text[])`,
         [tenant.id, [...new Set(runIds)]],
       );
@@ -53,6 +53,7 @@ export function createRunReads(
             actorId: row.actor as string,
             ...(row.origin ? { origin: { kind: row.origin } } : {}),
             ...(row.surface ? { surface: row.surface as string } : {}),
+            ...(row.delegator ? { delegatingRunId: row.delegator as string } : {}),
           },
         ]),
       );

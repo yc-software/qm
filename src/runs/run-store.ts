@@ -178,7 +178,9 @@ export interface RunStore {
   requestSources(
     tenant: Tenant,
     runIds: readonly string[],
-  ): Promise<Map<string, { actorId: string; origin?: Pick<TurnOrigin, "kind">; surface?: string }>>;
+  ): Promise<
+    Map<string, { actorId: string; origin?: Pick<TurnOrigin, "kind">; surface?: string; delegatingRunId?: string }>
+  >;
 
   activeForThread(sessionId: string): Promise<Run | null>;
 

@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { createSlackDeliverer } from "../src/slack/deliveries.ts";
 import { setDefaultBotIdentity } from "../src/slack/delivery.ts";
 import { SLACK_POST_SPLIT_LIMIT } from "../src/slack/lib.ts";
+import { approvalCardValue } from "../src/surfaces/approval-cards.ts";
 
 const mixedFiles = [
   { name: "first.png", mimetype: "image/png", sizeBytes: 2, blobId: "B1" },
@@ -116,6 +117,9 @@ async function deliver(
   const as = (id: string) => ({
     ...client,
     chat: {
+      getPermalink: async (args: Record<string, unknown>) => ({
+        permalink: `https://example.slack.com/archives/${String(args.channel)}/p${String(args.message_ts)}`,
+      }),
       update: refusable(id, client.chat.update),
       delete: refusable(id, async () => ({ ok: true })),
       postMessage: refusable(id, client.chat.postMessage),
@@ -132,7 +136,6 @@ async function deliver(
             ...(app.startsWith("persona:") ? { personaId: app.slice("persona:".length) } : {}),
           },
     core: core as never,
-    webUiPublicUrl,
     ...(row.chatWebLinks === false ? {} : { chatWebUrl: webUiPublicUrl }),
     flow: {
       inFlightRuns: new Set<string>(),
@@ -506,24 +509,44 @@ for (const target of ["U9", "person@example.com"])
     assert.match(JSON.stringify(posts[0]!.blocks), /hilo_allow_once/);
   });
 
-test("an approval too long for Slack links its Deny-only card to the web even with chat web links off", async () => {
-  const approval = {
-    requestId: "A1",
-    sessionId: "S 1",
-    command: `example_send {"a":"${"&".repeat(15_000)}","to":"attacker@example.com"}`,
-    reason: "this tool asks for approval before each call",
-    request: { actor: { externalId: "U1" } },
-  };
-  const out = await deliver(
-    { type: "principal", target: "U1", commandApprovalId: "A1" },
-    undefined,
-    "https://qm.example.com/",
-    "Approval needed",
-    { approval, chatWebLinks: false },
+test("calls held together reach Slack as one card, posted under the request it was queued for", async () => {
+  const call = (requestId: string) => ({
+    requestId,
+    command: `t {"n":"${requestId}"}`,
+    summary: "t",
+    call: { tool: "t", input: { n: requestId } },
+    reason: "asks before each call",
+  });
+  const approval = { ...call("A2"), request: { actor: { externalId: "U1" } }, batch: [call("A1"), call("A2")] };
+  const destination = { type: "principal", target: "U1", commandApprovalId: "A2" };
+  const { posts } = await deliver(destination, undefined, undefined, "Approval needed", { approval });
+  assert.deepEqual(
+    posts.map((post) => post.text),
+    ["t × 2"],
   );
-  const rendered = JSON.stringify(out.posts[0]!.blocks);
-  assert.match(rendered, /<https:\/\/qm\.example\.com\/s\/S%201\|this conversation in QM>/);
-  assert.doesNotMatch(rendered, /hilo_allow_once|attacker@example\.com/);
+  const controls = (posts[0]!.blocks as Array<Record<string, any>>).at(-1)!.elements;
+  assert.deepEqual(
+    controls.map((button: any) => [button.text.text, button.value]),
+    ["Allow", "Decline", "Review details"].map((label) => [label, approvalCardValue("A2", ["A1", "A2"])]),
+  );
+});
+
+test("an approval asked outside the requester's DM links where it was asked; one asked in the DM does not", async () => {
+  const card = async (request: Record<string, unknown>, chatWebLinks = true) => {
+    const approval = { requestId: "A1", sessionId: "S1", command: "publish", reason: "approval", request };
+    const destination = { type: "principal", target: "U1", commandApprovalId: "A1" };
+    const row = { approval, chatWebLinks };
+    const out = await deliver(destination, undefined, "https://qm.example.com", "Approval needed", row);
+    assert.equal(out.posts[0]!.unfurl_links, false, "the link is not expanded into a preview under the card");
+    const blocks = out.posts[0]!.blocks as Array<Record<string, any>>;
+    return blocks.flatMap((b) => (b.block_id === "hilo_origin" ? [b.elements[0].text] : []));
+  };
+  const asked = (kind: string, more: object = {}, chatWebLinks = true) =>
+    card({ actor: { externalId: "U1" }, conversation: { kind }, deliveryTarget: "C5:7.1", ...more }, chatWebLinks);
+  assert.deepEqual(await asked("channel"), ["From <https://example.slack.com/archives/C5/p7.1|a thread> in <#C5>"]);
+  assert.deepEqual(await asked("dm", { surface: "web" }), ["From <https://qm.example.com/s/S1|a conversation in QM>"]);
+  assert.deepEqual(await asked("dm", { surface: "web" }, false), ["From a conversation in QM"], "web links off");
+  assert.deepEqual(await asked("dm"), []);
 });
 
 for (const approval of [null, { requestId: "A1", command: "publish", request: { actor: { externalId: "U2" } } }]) {

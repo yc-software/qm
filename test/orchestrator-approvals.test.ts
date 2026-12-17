@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { freshApp, internalActor, dm, channel } from "./support/orchestrator-app.ts";
 import { mockHeldTurns } from "./support/mock-agent.ts";
+import { createSlackCoreClient, type SlackCoreClientDeps } from "../src/api/slack-core-client.ts";
 import { approvalCardId } from "../src/core/approval-id.ts";
 import {
   BOT_REQUESTER_APPROVAL_NOTE,
@@ -153,6 +154,11 @@ test("a second click on an already-consumed approval refuses instead of re-runni
   );
   assert.equal(again.status, "refused", "a consumed approval must never fall through to a fresh full turn");
   assert.match(again.reason ?? "", /approval request expired/);
+  assert.equal(
+    again.refusalKind,
+    "approval_expired",
+    "surfaces mark the card from this kind, not from the reason text",
+  );
 
   const found = await app.getSession(approved.sessionId!);
   const userEntries = found!.items.filter(isUserItem);
@@ -476,6 +482,55 @@ test("approving a declared call runs the stored call, not whatever the agent pro
   );
 });
 
+test("Slack posts one card for a turn's sends and replays only the displayed calls in order", async () => {
+  const { app, deliveries, sessions } = freshApp();
+  const request = dm("!batch ada ben cy", { surface: "slack" });
+  const first = await app.turn(request);
+  const cards = await deliveries.pending("principal");
+  assert.equal(cards.length, 1);
+  const core = createSlackCoreClient({ app } as unknown as SlackCoreClientDeps);
+  const card = await core.getApproval(cards[0]!.destination.commandApprovalId!);
+  assert.deepEqual(
+    card?.batch?.map((p) => p.call?.input.to),
+    ["ada", "ben", "cy"],
+  );
+  const [requestId, ...also] = card!.batch!.map((p) => p.requestId);
+  await app.turn({ ...request, approval: { requestId: requestId!, approved: true, also } });
+  const sent = (await sessions.getItems(first.sessionId!)).filter((item) => item.kind === "ToolResult");
+  assert.deepEqual(
+    sent.map((item) => item.text),
+    ["ada", "ben", "cy"].map((to) => `sent ${JSON.stringify({ to })}`),
+  );
+  assert.equal((await deliveries.pending("principal")).length, 1);
+});
+
+test("an undeliverable Slack batch declines every held call without posting replacement cards", async () => {
+  const { app, deliveries } = freshApp();
+  const first = await app.turn(dm("!batch ada ben cy", { surface: "slack" }));
+  const [card] = await deliveries.pending("principal");
+  await app.failDelivery(card!.id, "cannot_dm_bot");
+  for (const held of first.pendingApprovals!) assert.equal(await app.getApproval(held.requestId), null);
+  assert.equal((await deliveries.pending("principal")).length, 0);
+});
+
+test("a separate decision on the Slack batch leader leaves its siblings reachable", async () => {
+  const { app, deliveries } = freshApp();
+  const request = dm("!batch ada ben cy", { surface: "slack" });
+  const first = await app.turn(request);
+  const [card] = await deliveries.pending("principal");
+  await deliveries.ack(card!.id, Date.now());
+  const leader = card!.destination.commandApprovalId!;
+  await app.turn({ ...request, approval: { requestId: leader, approved: false } });
+  const remaining = (await deliveries.pending("principal")).map((d) => d.destination.commandApprovalId);
+  assert.deepEqual(
+    remaining.sort(),
+    first
+      .pendingApprovals!.map((p) => p.requestId)
+      .filter((id) => id !== leader)
+      .sort(),
+  );
+});
+
 test("one decision that names several pending calls settles all of them in a single turn", async () => {
   const { app, sessions } = freshApp();
   const ask = (name: string) => `!declared-noted ${JSON.stringify({ to: `${name}@example.com` })}`;
@@ -626,7 +681,10 @@ test("a session or always grant on a declared call covers its unit, where grante
 
   const first = (await send("mail", "a")).pendingApprovals![0]!;
   assert.equal(first.grantCovers, "Example / mail", "the card names what a wider grant covers");
-  assert.equal((await app.getApproval(first.requestId))?.grantCovers, first.grantCovers, "as does its stored view");
+  const stored = await app.getApproval(first.requestId);
+  assert.equal(stored?.grantCovers, first.grantCovers, "as does its stored view");
+  assert.ok(first.call && stored, "the card carries the call");
+  assert.deepEqual(stored.call, first.call, "and its stored view carries the same call");
   const granted = await send("mail", "a", grant(first.requestId, "session"));
   assert.match(granted.reply ?? "", /"to":"a"/);
   assert.match((await send("mail", "b")).reply ?? "", /"to":"b"/, "new arguments to the unit skip the card");

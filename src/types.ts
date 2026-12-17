@@ -570,6 +570,7 @@ export interface ApprovedToolCallSpec {
 export const APPROVAL_LIFETIME_MS = 60 * 60_000;
 
 export interface PendingApprovalRecord {
+  cardBatch?: { leader: string; members?: string[] };
   screenedOutput?: { tool: string; text: string; sourceScopeId?: ScopeId };
   sessionId: string;
   command: string;
@@ -653,6 +654,7 @@ export interface TurnResult {
     | "security_quarantine"
     | "model_budget"
     | "approval_denied"
+    | "approval_expired"
     | "internal_only"
     | "linked_bot"
     | "persona_access"

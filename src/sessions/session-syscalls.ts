@@ -1,5 +1,5 @@
 import { isAgentReply, type Item, proseText } from "./items.ts";
-import { answersPersonInChat, isSessionTurn, sessionTurnOrigin } from "../core/turn-origin.ts";
+import { answersPersonInChat, isPersonAuthored, isSessionTurn, sessionTurnOrigin } from "../core/turn-origin.ts";
 import type { ScopePinResult } from "../api/app-types.ts";
 import type { SessionMailbox, SessionMessage } from "./session-mailbox.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
@@ -374,6 +374,7 @@ export interface SessionSyscallBinding {
 }
 
 export interface SessionSyscalls {
+  backgroundSubagents?: boolean;
   receive?(timeoutMs?: number, signal?: AbortSignal): Promise<SessionMessage[]>;
   acknowledge?(ids: string[]): Promise<void>;
   open(input: SessionOpenInput): Promise<SessionOpenResult>;
@@ -979,6 +980,11 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
       const currentCaller = async (): Promise<OrchestratorInput> => (await resolveCaller()).request;
 
       return {
+        backgroundSubagents:
+          binding.request.surface === "web" &&
+          !!binding.request.origin &&
+          isPersonAuthored(binding.request.origin.kind) &&
+          isSidebarSession(binding.session),
         async receive(timeoutMs = 0, signal) {
           const deadline = Date.now() + Math.min(60_000, Math.max(0, timeoutMs));
           do {

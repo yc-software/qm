@@ -180,8 +180,9 @@ async function getApproval(ctx: ApiCtx): Promise<void> {
   const { res, app, actor } = ctx;
   const id = ctx.params.id!;
   if (!id || id.includes("/")) return sendJson(res, 404, { error: "not_found" });
-  const record = await app.getApproval(id, actor?.p);
-  if (!record) return sendJson(res, 404, { error: "not_found" });
+  const stored = await app.getApproval(id, actor?.p);
+  if (!stored) return sendJson(res, 404, { error: "not_found" });
+  const { batch: _batch, call: _call, ...record } = stored;
   if (!record.request?.linkedWebContinuation) return sendJson(res, 200, record);
   const { linkedWebContinuation: _linkedWebContinuation, ...request } = record.request;
   return sendJson(res, 200, { ...record, request });

@@ -4,6 +4,8 @@ import {
   renderAskResolutions,
   renderKeychainManifest,
   resolvedAsksSince,
+  mayListUnshared,
+  unsharedCredentials,
   visibleCredentialLabel,
   type AskResolutionNotice,
   type KeychainCredentialMeta,
@@ -19,6 +21,7 @@ import { conversationWebUrl } from "../../util/conversation-links.ts";
 import { adminStatusFromGrants } from "../../admin/admin-service.ts";
 import { swallowAs } from "../../util/errors.ts";
 import { SIDE_CHAT_GUIDANCE, sideChatContext } from "../side-chat-context.ts";
+import type { CapabilityClaims } from "../../auth/capability-token.ts";
 import type { mintTurnCapabilities } from "./capability-tokens.ts";
 import type { CredentialCatalog } from "./credential-catalog.ts";
 import {
@@ -166,6 +169,7 @@ export async function rewriteTargets(
   tenant: TurnCapabilities["tenant"],
   personId: string,
   history: readonly Item[],
+  delegatingRunId?: string,
 ): Promise<Item[]> {
   const since = history.slice(history.findLastIndex(typedBy) + 1);
   const replaced = supersededIn(since);
@@ -174,6 +178,7 @@ export async function rewriteTargets(
   const sources = await deps.runs.requestSources(tenant, [...new Set(spoken.map((item) => item.turnId!))]);
   return spoken.filter((item) => {
     const source = sources.get(item.turnId!);
+    if (delegatingRunId && item.turnId !== delegatingRunId && source?.delegatingRunId !== delegatingRunId) return false;
     return !!source && samePerson(source.actorId, personId) && !firedByPoll(source);
   });
 }
@@ -333,6 +338,10 @@ export async function addConversationBlocks(turn: {
   keychain: ConversationKeychain | undefined;
   keychainNames: ReadonlyArray<{ id: string }>;
   screenedCredentials?: ReadonlyMap<string, { service: string; label: string }>;
+  control?: Pick<
+    CapabilityClaims,
+    "actorId" | "botActor" | "internalAudience" | "ownerConnections" | "keychainMembers"
+  >;
 }): Promise<{ manifestEntries: KeychainManifestEntry[] }> {
   const {
     deps,
@@ -348,6 +357,7 @@ export async function addConversationBlocks(turn: {
     keychain,
     keychainNames,
     screenedCredentials,
+    control,
   } = turn;
   const rosterBlock = rosterMembers && renderConversationRoster(rosterMembers);
   if (rosterBlock) turnContextBlocks["Who's in this conversation"] = rosterBlock;
@@ -373,12 +383,15 @@ export async function addConversationBlocks(turn: {
     const { accountLabel: _accountLabel, ...rest } = credential;
     return rest as T;
   };
-  const scopeGrants = external
-    ? []
-    : (await scopeKeychainGrants()).flatMap((row) => {
-        const credential = allowedCredential(row.credential);
-        return credential ? [{ ...row, credential }] : [];
-      });
+  const grants = external ? [] : await scopeKeychainGrants();
+  const scopeGrants = grants.flatMap((row) => {
+    const credential = allowedCredential(row.credential);
+    return credential ? [{ ...row, credential }] : [];
+  });
+  const unshared =
+    control && mayListUnshared(control)
+      ? unsharedCredentials(control, keychain, new Set(grants.map((row) => row.credential.id))).length
+      : 0;
   const entriesByOwner = new Map(
     [...keychain.entriesByOwner].map(([ownerId, entries]) => [
       ownerId,
@@ -405,6 +418,7 @@ export async function addConversationBlocks(turn: {
     entriesByOwner,
     connectorsByOwner: keychain.connectorsByOwner,
     scopeGrants,
+    unshared,
     execution,
   });
   if (manifest.text) turnContextBlocks["Credentials"] = manifest.text;
