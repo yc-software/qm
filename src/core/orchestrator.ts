@@ -1068,6 +1068,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const persona = personaTurn && typeof personaTurn === "object" ? personaTurn : null;
       const botNotebook = botMemory && !notebookOnly && persona?.scope === botMemory.scope ? botMemory : undefined;
       const useMemory = !external && input.skipMemory !== true && !ownScopeBotWork && (!botMemory || !!botNotebook);
+      const botMemorySince = Date.now();
       if (persona && !notebookOnly) {
         resolution.readOnlyScopeIds.push(persona.scope);
         resolution.personaScopeId = persona.scope;
@@ -3283,6 +3284,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               speaker: cleanBrandingLabel(actor.displayName, 80) ?? personLabel(actor.id),
               message: input.text,
               conversationScopeId: ctx.conversationScopeId ?? scopeId,
+              since: botMemorySince,
               ...(ctx.sessionId ? { sessionId: ctx.sessionId } : {}),
             },
           );
