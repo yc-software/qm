@@ -7,8 +7,12 @@ import { slurpChoice } from "../src/setup-cards.ts";
 
 const found: SlurpItem[] = [
   { id: ".claude/CLAUDE.md", group: "agents", label: "Claude Code memory", detail: "~/.claude/CLAUDE.md" },
-  { id: "code/app", group: "repos", label: "app", detail: "~/code/app" },
-  { id: "code/api", group: "repos", label: "api", detail: "~/code/api" },
+  ...["app", "api", "web", "docs", "infra", "tools", "site"].map((name): SlurpItem => ({
+    id: `code/${name}`,
+    group: "repos",
+    label: name,
+    detail: `~/code/${name}`,
+  })),
   { id: "code/app/.env", group: "env", label: ".env", detail: "~/code/app/.env" },
   { id: "GitHub", group: "apps", label: "GitHub" },
 ];
@@ -65,17 +69,20 @@ test("the Mac app sets everything up in one click, importing only what stays che
 
     await h.openSession(session);
     await settle(() => Boolean(document.querySelector("qm-onboarding-slurp input")));
-    assert.ok(boxes().length === 9 && boxes().every((box) => box.checked), "every group and item starts checked");
+    assert.ok(boxes().length === 12 && boxes().every((box) => box.checked), "all checked, the long group folded");
+    button("qm-onboarding-slurp", /Show all 7/)!.click();
+    await settle(() => boxes().length === 14);
     row("api").click();
-    row("Env files").click();
-    await settle(() => Boolean(button("qm-onboarding-slurp", /Set up 3 items/)));
+    row("Keys and env files").click();
+    await settle(() => Boolean(button("qm-onboarding-slurp", /Set up 8 items/)));
     assert.equal(row("Repos").indeterminate, true);
-    button("qm-onboarding-slurp", /Set up 3 items/)!.click();
+    button("qm-onboarding-slurp", /Set up 8 items/)!.click();
     await settle(() => sent.length === 2);
-    assert.equal(sent[1], slurpConfirmMessage(found, [".claude/CLAUDE.md", "code/app", "GitHub"]));
+    const kept = found.filter((entry) => entry.id !== "code/api" && entry.group !== "env").map((entry) => entry.id);
+    assert.equal(sent[1], slurpConfirmMessage(found, kept));
     await idle();
-    await settle(() => /3 items chosen/.test(card().textContent!));
-    assert.match(card().textContent!, /3 items chosen\s*2 left alone/);
+    await settle(() => /8 items chosen/.test(card().textContent!));
+    assert.match(card().textContent!, /8 items chosen\s*2 left alone/);
     assert.equal(boxes().length, 0, "the confirmed checklist can no longer be changed");
   } finally {
     Reflect.deleteProperty(window, "qmDesktop");
