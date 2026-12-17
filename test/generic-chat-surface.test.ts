@@ -217,6 +217,24 @@ function onBothProtocols(name: string, run: (version: { protocol?: 2 }) => Promi
   test(`${name}, on protocol 2 as well`, () => run({ protocol: 2 }));
 }
 
+onBothProtocols("a direct chat runs with the model picked for that message", async (version) => {
+  const { built, genericChat, deliver } = await genericChatApp();
+  try {
+    const ask = event({ body: "!hold picked", ...version });
+    ask.chat.kind = "dm";
+    ask.chat.members = [ask.message.user];
+    await built.userModelCredentials.setApiKey("ada@example.com", "anthropic", "personal-anthropic");
+    await built.config.setPersonalModelAuth("ada@example.com", true, "anthropic");
+    await deliver({ ...ask, message: { ...ask.message, model: "claude-sonnet-5" } });
+    await settle(async () => !!mockHeldTurns.get("picked"));
+    assert.equal(mockHeldTurns.get("picked")?.runtime?.modelId, "claude-sonnet-5");
+  } finally {
+    mockHeldTurns.release("picked");
+    await settle(async () => genericChat.shown().some((m) => m.body === "released picked"));
+    await genericChat.close();
+  }
+});
+
 const MENTIONED =
   "an @-mention, or any message in an always-participating chat, starts a turn whose reply lands in the chat once, even when the event is redelivered";
 onBothProtocols(MENTIONED, async (version) => {

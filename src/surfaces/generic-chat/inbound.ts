@@ -14,6 +14,7 @@ import type { GenericChatActionClick } from "./approvals.ts";
 import type { GenericChatClient } from "./client.ts";
 import { stageGenericChatFiles } from "./files.ts";
 import {
+  GENERIC_CHAT,
   chatContainer,
   findMessage,
   genericChatRef,
@@ -469,6 +470,8 @@ export function createGenericChatInbound(deps: {
           deps.storageFetch,
         )
       : undefined;
+    const selection =
+      surface === GENERIC_CHAT && direct && message.model ? { model: message.model, midTurn: "queue" as const } : {};
     if (event.protocol === 2) {
       await deps.turns.start({
         where: {
@@ -482,6 +485,7 @@ export function createGenericChatInbound(deps: {
         trigger: ts,
         body: {
           ...frame,
+          ...selection,
           text: message.body,
           ...(staged?.attachments.length ? { attachments: staged.attachments } : {}),
           ...(staged?.issues.length ? { inboundNotes: staged.issues } : {}),
@@ -494,6 +498,7 @@ export function createGenericChatInbound(deps: {
     }
     const queued = await deps.app.turn({
       ...frame,
+      ...selection,
       text: message.body,
       ...(staged?.attachments.length ? { attachments: staged.attachments } : {}),
       ...(staged?.issues.length ? { inboundNotes: staged.issues } : {}),
