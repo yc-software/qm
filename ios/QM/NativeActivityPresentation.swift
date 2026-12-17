@@ -153,20 +153,4 @@ struct NativeActivitySummary {
     title = ([summary.isEmpty ? "Thought" : summary] + notes).joined(separator: " · ")
     icon = tools.first?.0.activityKind?.icon ?? (tools.isEmpty ? "brain" : "wrench")
   }
-
-  static func elapsed(_ seconds: Double) -> String {
-    let whole = Int(max(0, seconds.isFinite ? seconds : 0))
-    let hours = whole / 3600
-    let minutes = whole % 3600 / 60
-    if hours > 0 { return "\(hours)h \(minutes)m \(whole % 60)s" }
-    return minutes > 0 ? "\(minutes)m \(whole % 60)s" : "\(whole)s"
-  }
-
-  static func brief(_ seconds: Double) -> String {
-    let whole = Int(max(0, seconds.isFinite ? seconds : 0).rounded())
-    if whole < 60 { return "\(whole)s" }
-    let minutes = whole / 60
-    if minutes < 60 { return whole % 60 > 0 ? "\(minutes)m \(whole % 60)s" : "\(minutes)m" }
-    return minutes % 60 > 0 ? "\(minutes / 60)h \(minutes % 60)m" : "\(minutes / 60)h"
-  }
 }

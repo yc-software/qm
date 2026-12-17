@@ -220,9 +220,9 @@ struct NativeBackground: Decodable {
     }
 
     var meta: String {
-      let activity = lastFiredAt.map { "still watching · last check \(NativeBackground.ago($0))" }
-      return "armed \(NativeBackground.ago(createdAt)) · \(activity ?? "still watching") · "
-        + NativeBackground.left(expiresAt)
+      let activity = lastFiredAt.map { "still watching · last check \(NativeBackground.when($0))" }
+      return "armed \(NativeBackground.when(createdAt)) · \(activity ?? "still watching") · "
+        + "ends \(NativeBackground.when(expiresAt))"
     }
   }
   struct Cron: Decodable, Identifiable {
@@ -236,11 +236,11 @@ struct NativeBackground: Decodable {
     let lastFire: Fire?
 
     var meta: String {
-      let next = nextFireAt.map { "next fire \(NativeBackground.due($0))" } ?? "paused"
+      let next = nextFireAt.map { "next fire \(NativeBackground.when($0))" } ?? "paused"
       guard let lastFire else { return next }
       if lastFire.status == "running" { return "\(next) · running now" }
       return
-        "\(next) · last \(lastFire.status ?? "fired") \(NativeBackground.ago(lastFire.firedAt))"
+        "\(next) · last \(lastFire.status ?? "fired") \(NativeBackground.when(lastFire.firedAt))"
     }
   }
   let jobs: [Job]
@@ -256,24 +256,7 @@ struct NativeBackground: Decodable {
     return parts.isEmpty ? nil : parts.joined(separator: " · ")
   }
 
-  static func minutes(until time: Double, now: Date = .now) -> Int {
-    Int(((time - now.timeIntervalSince1970 * 1000) / 60_000).rounded())
-  }
-
-  static func left(_ expiresAt: Double, now: Date = .now) -> String {
-    let minutes = minutes(until: expiresAt, now: now)
-    if minutes <= 0 { return "expiring" }
-    return minutes < 60 ? "\(minutes)m left" : "\(minutes / 60)h \(minutes % 60)m left"
-  }
-
-  static func due(_ at: Double, now: Date = .now) -> String {
-    let minutes = minutes(until: at, now: now)
-    if minutes <= 0 { return "due now" }
-    if minutes < 60 { return "in \(minutes)m" }
-    return minutes < 1440 ? "in \(minutes / 60)h \(minutes % 60)m" : "in \(minutes / 1440)d"
-  }
-
-  static func ago(_ time: Double) -> String {
+  static func when(_ time: Double) -> String {
     Date(timeIntervalSince1970: time / 1000).formatted(.relative(presentation: .named))
   }
 }
@@ -312,7 +295,7 @@ struct NativeBackgroundView: View {
                 Text(job.command).font(.body.monospaced())
               }
               Text(
-                "started \(NativeBackground.ago(job.startedAt)) · \(NativeBackground.left(job.expiresAt))"
+                "started \(NativeBackground.when(job.startedAt)) · ends \(NativeBackground.when(job.expiresAt))"
               )
               .font(.caption).foregroundStyle(.secondary)
             }

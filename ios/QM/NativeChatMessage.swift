@@ -100,25 +100,14 @@ struct NativeChatMessageView: View {
 
   @ViewBuilder private func noticeView(_ notice: ChatNotice) -> some View {
     switch notice {
-    case .approval(let record):
-      DisclosureGroup {
-        VStack(alignment: .leading, spacing: 6) {
-          Text(
-            record.approval.toolCall.map { Approval.Arguments($0.arguments).preview }
-              ?? record.approval.command
-          )
-          .font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
-          if let covers = record.covers { Text(covers).font(.caption) }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-      } label: {
-        Label {
-          Text(record.verdict).fontWeight(.medium) + Text(" " + record.what)
-        } icon: {
-          Image(
-            systemName: record.approved ? "checkmark" : record.expired ? "clock" : "xmark")
-        }
-        .font(.footnote).lineLimit(1)
+    case .approval(let approved, let command, let scope):
+      VStack(alignment: .leading, spacing: 6) {
+        Label(
+          Approval.verdict(approved: approved, scope: scope),
+          systemImage: approved ? "checkmark.shield" : "xmark.shield"
+        )
+        .font(.caption.weight(.medium))
+        Text(command).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
       }
       .foregroundStyle(.secondary)
       .padding(.vertical, 4)
@@ -142,13 +131,10 @@ struct NativeChatMessageView: View {
         subagentLabel(mail)
       }
       .buttonStyle(.plain)
-    case .stopped(let after):
-      Label(
-        after.map { "You stopped after \(NativeActivitySummary.brief($0))" } ?? "Stopped",
-        systemImage: "stop.circle"
-      )
-      .font(.caption).foregroundStyle(.secondary)
-      .padding(.vertical, 4)
+    case .stopped:
+      Label("Stopped", systemImage: "stop.circle")
+        .font(.caption).foregroundStyle(.secondary)
+        .padding(.vertical, 4)
     case .status(let text):
       Text(text).font(.caption).foregroundStyle(.secondary)
     }

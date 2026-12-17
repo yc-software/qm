@@ -725,8 +725,8 @@ struct NativeTimelineActivityGroup: View {
         TimelineView(.periodic(from: Date(timeIntervalSince1970: startedAt / 1000), by: 1)) {
           context in
           Text(
-            NativeActivitySummary.elapsed(
-              context.date.timeIntervalSince1970 - startedAt / 1000))
+            Duration.seconds(max(0, context.date.timeIntervalSince1970 - startedAt / 1000))
+              .elapsedText)
         }
         .font(.caption.monospacedDigit()).opacity(0.7).fixedSize()
         .accessibilityIdentifier("workElapsed")

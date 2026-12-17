@@ -35,8 +35,7 @@ struct ChatView: View {
   @State private var retryingHistory = false
   @State private var forkingMessageID: String?
   @State private var showingWorkers = false
-  @State private var swarm: SwarmModel?
-  @State private var background: NativeBackground?
+  @State private var work: WorkStripsModel?
   @State private var composerFocused = false
   @State private var micPressed = false
   @State private var widenedApproval = "once"
@@ -227,26 +226,15 @@ struct ChatView: View {
     }
     .onChange(of: model.client.generation) { model.cancelAttachmentUpload() }
     .sheet(isPresented: $showingWorkers) {
-      if let swarm {
+      if let swarm = work?.swarm {
         NavigationStack { NativeSwarmWorkers(model: swarm, user: model.user) }
       }
     }
     .task(id: model.activeRunID) {
       guard model.conversation.localOnly != true else { return }
-      do {
-        let loaded: NativeBackground = try await model.client.fetch(
-          "api/sessions/\(model.conversation.id.apiComponent)/background")
-        background = loaded
-      } catch {
-        Log.background.failure("Background work load", error)
-      }
-      let workers = self.swarm ?? SwarmModel(client: model.client, sessionID: model.conversation.id)
-      self.swarm = workers
-      await workers.load()
-      while workers.view?.running == true {
-        do { try await Task.sleep(for: .seconds(4)) } catch { return }
-        await workers.load()
-      }
+      let strips = work ?? WorkStripsModel(client: model.client, sessionID: model.conversation.id)
+      work = strips
+      await strips.refresh()
     }
     .task {
       if model.conversation.canReply { await model.loadRuntime() }
@@ -702,74 +690,11 @@ struct ChatView: View {
         }
         .padding(.bottom, 10)
       }
-      if let view = swarm?.view {
-        Button {
+      if let work {
+        NativeWorkStrips(chat: model, work: work) {
           composerFocused = false
           showingWorkers = true
-        } label: {
-          activityStrip(view.summary, systemImage: "person.3")
         }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("swarmStrip")
-      }
-      if let label = background?.label {
-        NavigationLink {
-          NativeBackgroundView(client: model.client, conversation: model.conversation)
-        } label: {
-          activityStrip(
-            label, systemImage: background?.jobs.isEmpty == false ? "gearshape" : "waveform.path")
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("backgroundStrip")
-      }
-      if let goal = model.goal, goal.isOpen {
-        HStack(spacing: 10) {
-          if model.conversation.canReply, model.activeRunID == nil {
-            Button {
-              Task { await model.resumeGoal() }
-            } label: {
-              Image(systemName: "play.fill").font(.footnote).frame(width: 44, height: 44)
-            }
-            .accessibilityLabel("Resume goal")
-            .disabled(
-              model.resumingGoal || model.cancellingGoal || model.sending || hasDraft)
-          } else {
-            Image(systemName: goal.paused ? "pause.circle" : "target").font(.footnote)
-          }
-          VStack(alignment: .leading, spacing: 2) {
-            Text(
-              goal.paused
-                ? "Goal paused" : model.activeRunID == nil ? "Goal" : "Pursuing goal"
-            )
-            .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-            Text(goal.objective).font(.footnote).lineLimit(1)
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-              if let worked = model.goalWorked(at: context.date) {
-                Text(
-                  ([NativeActivitySummary.brief(worked) + " worked"]
-                    + [goal.floor.map { "\($0) floor" }].compactMap { $0 })
-                    .joined(separator: " · ")
-                )
-                .font(.caption).foregroundStyle(.secondary)
-              }
-            }
-          }
-          Spacer(minLength: 0)
-          if model.conversation.canReply {
-            Button {
-              Task { await model.cancelGoal() }
-            } label: {
-              NativeActionLabel(
-                title: "Cancel goal", busyTitle: "Cancelling…", busy: model.cancellingGoal
-              ).font(.footnote)
-            }
-            .disabled(model.cancellingGoal || model.resumingGoal)
-          }
-        }
-        .padding(.horizontal, 12).frame(minHeight: 44)
-        .background(QMTheme.surface, in: RoundedRectangle(cornerRadius: 12))
-        .padding(.bottom, 10)
-        .accessibilityIdentifier("goalStrip")
       }
       if model.conversation.canReply, !model.attachments.isEmpty, !dictation.busy {
         ScrollView(.horizontal) {
@@ -862,20 +787,6 @@ struct ChatView: View {
     // one transaction; animating only the composer let the bar snap and the buttons jump.
     // Closing settles without bounce.
     .animation(reduceMotion ? nil : barSpring, value: dictation.busy)
-  }
-
-  private func activityStrip(_ text: String, systemImage: String) -> some View {
-    HStack(spacing: 8) {
-      Image(systemName: systemImage).accessibilityHidden(true)
-      Text(text).lineLimit(1)
-      Spacer(minLength: 0)
-      Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
-    }
-    .font(.footnote).foregroundStyle(.secondary)
-    .padding(.horizontal, 12).frame(minHeight: 44)
-    .background(QMTheme.surface, in: RoundedRectangle(cornerRadius: 12))
-    .contentShape(Rectangle())
-    .padding(.bottom, 10)
   }
 
   private var barSpring: Animation {

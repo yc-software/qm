@@ -97,36 +97,20 @@ final class TranscriptTests: XCTestCase {
         """#.utf8))
     let messages = chatMessages(items)
     XCTAssertEqual(messages.map(\.role), ["user", "notice", "assistant", "notice"])
-    guard case .approval(let record) = messages[1].notice else {
+    guard case .approval(let approved, let command, let scope) = messages[1].notice else {
       return XCTFail("Approval receipt missing")
     }
-    XCTAssertTrue(record.approved)
-    XCTAssertEqual(record.what, "npm test")
-    XCTAssertEqual(record.verdict, "Approved for this session")
+    XCTAssertTrue(approved)
+    XCTAssertEqual(command, "npm test")
+    XCTAssertEqual(scope, "session")
     XCTAssertTrue(messages[1].activity.isEmpty)
     XCTAssertEqual(messages[2].activity.count, 1)
     XCTAssertEqual(messages[2].files.first?.name, "result.txt")
     XCTAssertEqual(NativeForkPoint.points(items).count, 2)
-    guard case .approval(let denied) = messages[3].notice else {
+    guard case .approval(let denied, _, _) = messages[3].notice else {
       return XCTFail("Denial receipt missing")
     }
-    XCTAssertEqual(denied.verdict, "Declined")
-  }
-
-  func testExpiredApprovalStandingGrantAndTimedStopReadAsOnTheWeb() throws {
-    let items = try JSONDecoder().decode(
-      [Item].self,
-      from: Data(
-        #"""
-        [{"seq":1,"createdAt":1,"kind":"ElicitationResponse","elicitId":"a","approved":false,"body":{"command":"deploy","declined":"expired","purpose":"Deploy main"}},{"seq":2,"createdAt":2,"kind":"ElicitationResponse","elicitId":"b","approved":true,"body":{"command":"curl x","scope":"always","grantCovers":"curl to x"}},{"seq":3,"createdAt":3,"kind":"Stop","body":{"workStartedAt":1000,"workFinishedAt":73000}}]
-        """#.utf8))
-    let notices = chatMessages(items).compactMap(\.notice)
-    guard notices.count == 3, case .approval(let expired) = notices[0],
-      case .approval(let always) = notices[1], case .stopped(let after) = notices[2]
-    else { return XCTFail("Approval records or stop missing") }
-    XCTAssertEqual("\(expired.verdict) \(expired.what)", "Expired Deploy main")
-    XCTAssertEqual(always.covers, "Covers curl to x in every session.")
-    XCTAssertEqual(after, 72)
+    XCTAssertFalse(denied)
   }
 
   func testSlackRevisionsPreserveTheOriginalAndBadgeOnlyTheMatchingMessage() throws {

@@ -780,27 +780,11 @@ final class ChatModel {
     do {
       struct Outcome: Decodable { let goal: Conversation.Goal? }
       let outcome: Outcome = try await client.fetch(
-        "api/sessions/\(conversation.id)/goal/resume", body: [:])
+        "api/sessions/\(conversation.id.apiComponent)/goal/resume", body: [:])
       if let resumed = outcome.goal { goal = resumed }
       draft = "Continue the goal."
       await send()
     } catch { self.error = error.localizedDescription }
-  }
-
-  func goalWorked(at now: Date) -> Double? {
-    guard let start = goal?.createdAt else { return nil }
-    var spans: [Double: Double] = [:]
-    for entry in transcriptEntries + liveActivity {
-      guard case .number(let from)? = entry.details?["workStartedAt"],
-        case .number(let to)? = entry.details?["workFinishedAt"]
-      else { continue }
-      let key = NSDecimalNumber(decimal: from).doubleValue
-      spans[key] = max(spans[key] ?? 0, NSDecimalNumber(decimal: to).doubleValue)
-    }
-    if let live = activeRunStartedAt { spans[live] = now.timeIntervalSince1970 * 1000 }
-    return spans.reduce(0) { total, span in
-      total + max(0, span.value - max(span.key, start)) / 1000
-    }
   }
 
   private func observe(_ run: Run) {

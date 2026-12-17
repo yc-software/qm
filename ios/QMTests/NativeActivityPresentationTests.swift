@@ -69,10 +69,7 @@ final class NativeActivityPresentationTests: XCTestCase {
       })
     XCTAssertEqual(NativeActivitySummary(section: section).duration, "Worked for 4s")
     XCTAssertEqual(
-      ([5, 65, 3725] as [Double]).map { NativeActivitySummary.elapsed($0) },
-      ["5s", "1m 5s", "1h 2m 5s"])
-    XCTAssertEqual(
-      [59.6, 120, 3720].map { NativeActivitySummary.brief($0) }, ["1m", "2m", "1h 2m"])
+      [5, 65, 3725].map { Duration.seconds($0).elapsedText }, ["5s", "1m 5s", "1h 2m"])
     let stale = NativeChatTranscriptSection(
       id: "live", items: [], runID: "run", status: .interrupted)
     XCTAssertEqual(NativeActivitySummary(section: stale).title, "Interrupted, resuming…")
