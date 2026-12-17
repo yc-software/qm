@@ -72,6 +72,7 @@ test("the Mac app sets everything up in one click, importing only what stays che
     assert.ok(boxes().length === 12 && boxes().every((box) => box.checked), "all checked, the long group folded");
     button("qm-onboarding-slurp", /Show all 7/)!.click();
     await settle(() => boxes().length === 14);
+    assert.ok(!button("qm-onboarding-slurp", /Show/), "an opened group stays open");
     row("api").click();
     row("Keys and env files").click();
     await settle(() => Boolean(button("qm-onboarding-slurp", /Set up 8 items/)));
