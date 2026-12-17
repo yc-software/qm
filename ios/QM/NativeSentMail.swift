@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct NativeSentEmail: Decodable, Identifiable {
+  var subjectLabel: String { subject.isEmpty ? "(No subject)" : subject }
   struct Message: Decodable {
     let from: String
     let to: String
@@ -239,7 +240,7 @@ struct NativeSentMailView<Header: View>: View {
                   .relative(presentation: .named))
               ).font(.caption).foregroundStyle(.secondary)
             }
-            Text(message.subject.isEmpty ? "(No subject)" : message.subject).font(.subheadline)
+            Text(message.subjectLabel).font(.subheadline)
             Text(NativeSentEmail.plain(message.snippet ?? "")).lineLimit(2).foregroundStyle(
               .secondary)
           }
@@ -277,7 +278,7 @@ struct NativeSentMailDetail: View {
   var body: some View {
     QMList {
       Section {
-        Text(original.subject.isEmpty ? "No subject" : original.subject).font(.headline)
+        Text(original.subjectLabel).font(.headline)
         LabeledContent("To", value: original.recipients)
         Text(
           Date(timeIntervalSince1970: original.sentAt / 1000)

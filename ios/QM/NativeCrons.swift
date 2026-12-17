@@ -206,13 +206,13 @@ struct NativeCronsView: View {
       }
       ForEach(crons) { row($0) }
       if model.loaded && model.error == nil && crons.isEmpty && query.isEmpty {
-        Text(
+        ContentUnavailableView(
           tab == "Shared"
             ? "No crons shared with you."
             : tab == "Archived"
               ? "Nothing archived."
-              : disabled.isEmpty ? "None of your own crons yet." : "No active crons."
-        ).foregroundStyle(.secondary)
+              : disabled.isEmpty ? "None of your own crons yet." : "No active crons.",
+          systemImage: "clock")
       }
       if !disabled.isEmpty {
         Section {
