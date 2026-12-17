@@ -137,7 +137,7 @@ export function createReadOnlySession(deps: ReadOnlySessionDeps): ReadOnlySessio
     },
     retrySlackMessage: (message) => {
       const held = deps.slackOutbox.retry(message);
-      if (held) replyEl?.restore();
+      if (held) replyEl?.querySelector("textarea")?.focus();
       return held;
     },
     editableSlackMessage: (message) => Boolean(replyEl?.editable) && deps.slackOutbox.holds(message),
