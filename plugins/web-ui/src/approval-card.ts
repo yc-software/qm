@@ -3,11 +3,11 @@ import { repeat } from "lit/directives/repeat.js";
 import { Check, ChevronRight, Clock3, TriangleAlert, X } from "lucide";
 import { animateDetailsToggle } from "./details-motion";
 import { icon } from "./icons";
+import { approvalHeading } from "../../chassis/src/approval-title";
 import type { ApprovalDecision, PendingApproval } from "./core-bridge";
 import {
   approvalBatch,
   approvalCall,
-  approvalHeading,
   approveLabel,
   argView,
   offeredScopes,

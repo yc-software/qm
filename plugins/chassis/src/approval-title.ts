@@ -3,8 +3,7 @@ export function plainWords(name: string): string {
 }
 
 export function toolWords(tool: string): string {
-  const name = plainWords(tool);
-  const words = name === name.toUpperCase() ? name.toLowerCase() : name;
+  const words = plainWords(tool);
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 

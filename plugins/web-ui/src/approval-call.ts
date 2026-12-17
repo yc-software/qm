@@ -1,8 +1,6 @@
 import type { ApprovalDecision, PendingApproval } from "./core-bridge.ts";
 import { plainWords } from "../../chassis/src/approval-title.ts";
 
-export { approvalHeading } from "../../chassis/src/approval-title.ts";
-
 const SHORT_TEXT = 64;
 const MAX_DEPTH = 4;
 

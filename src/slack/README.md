@@ -193,8 +193,8 @@ the tokens, core simply runs without Slack.
   awaiting approval (`pending_approval`) or _finished with a reply but skipped_ the gated
   command (collect-mode `ok` + `pendingApprovals`, what the real agent does) — in the latter
   case the card is posted alongside the reply. A tool call that asks for approval gets a card
-  titled as the web card titles it: the one-line purpose the agent gave for the call, or the
-  tool's name in plain words when it gave none. Under the title the card shows what the call
+  titled through the web card's title function: the one-line purpose the agent gave for the
+  call, or the tool's name in plain words when it gave none. Under the title the card shows what the call
   really sends, as literal text: the tool in plain words when the title is the agent's purpose,
   and every argument, on one small line when they fit in 200 characters and listed one per line
   when they do not. Nothing is cut to make the short form. **More options** opens the tool's

@@ -101,12 +101,11 @@ export function approvalCardDestination(threadOnly: boolean): ApprovalCardDestin
     : { toDm: false, channelPointer: "" };
 }
 
-const ARG_VALUE_MAX = 500;
 const DECISION_DETAIL_MAX = 1_500;
 
 function argLines(args: Record<string, unknown>): string[] {
   return Object.entries(args).map(([key, value]) => {
-    const text = clip(argText(value), ARG_VALUE_MAX);
+    const text = argText(value);
     return text.includes("\n")
       ? `${escapeSlackText(key)}:\n\`\`\`${escapeSlackText(text.replaceAll("`", "'"))}\`\`\``
       : `${escapeSlackText(key)}: ${inlineCode(escapeSlackText(text))}`;
@@ -129,8 +128,8 @@ function isDescribed(p: TitledApproval, view: ToolCallView | null): boolean {
 }
 
 function cardTitle(p: TitledApproval, view: ToolCallView | null): string {
-  const catalog = view?.tool ? { call: { tool: view.label } } : {};
-  return approvalHeading({ ...p, ...catalog }, view && { tool: view.tool ?? view.label });
+  if (!view) return approvalHeading(p, null);
+  return approvalHeading({ purpose: p.purpose }, { tool: view.tool ?? view.label });
 }
 
 function toolNamedApartFrom(title: string, view: ToolCallView): string[] {

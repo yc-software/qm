@@ -353,14 +353,16 @@ test("a tool call card says what the call does in plain words, with everything i
   assert.equal(purposed.text, `Approval needed: ${purposedCall.purpose}`);
   const direct = { requestId: "req-2", command: 'apps publish {"dir":"app","name":"demo"}', summary: "apps publish" };
   assert.deepEqual(cardLines(approvalMessage([{ ...direct, reason: "asks each time" }])), [
-    "# apps publish",
+    "# Apps publish",
     "dir: app · name: demo",
     closedButtons,
   ]);
+  const bare = { requestId: "req-5", command: 'web_search {"q":"x"}', summary: "web_search", reason: "asks each time" };
+  assert.deepEqual(cardLines(approvalMessage([bare])).slice(0, 2), ["# Web search", "q: x"]);
 });
 
 test("a call too long for one line lists every argument instead of cutting any", () => {
-  const body = "Hi Alice, sounds good. ".repeat(14).trim();
+  const body = "Hi Alice, sounds good. ".repeat(25).trim();
   const sent = { body, recipient_email: "someone@elsewhere.example", subject: "~Re~ *offsite*" };
   const send = {
     requestId: "req-4",
@@ -372,7 +374,7 @@ test("a call too long for one line lists every argument instead of cutting any",
   const msg = approvalMessage([send]);
   assert.deepEqual(cardLines(msg), [
     "# Reply to Alice about the offsite as agreed",
-    "Mail send",
+    "MAIL SEND",
     `body: \`${body}\``,
     "recipient_email: `someone@elsewhere.example`",
     "subject: `~Re~ *offsite*`",
