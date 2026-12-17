@@ -76,6 +76,8 @@ final class LiveApprovalsUITests: XCTestCase {
   }
 
   func confirmIfAsked() {
+    Thread.sleep(forTimeInterval: 0.8)
+    shot("confirm-\(Int(Date().timeIntervalSince1970))", tree: true)
     let sheet = app.sheets.buttons["Approve once"].firstMatch
     let alert = app.alerts.buttons["Approve once"].firstMatch
     let dialog = app.buttons.matching(NSPredicate(format: "label == 'Approve once'"))
@@ -208,14 +210,13 @@ final class LiveApprovalsUITests: XCTestCase {
       e.tap()
       Thread.sleep(forTimeInterval: 2)
       shot(name, tree: true)
+      let back = app.buttons["BackButton"].firstMatch
       let close = app.buttons.matching(NSPredicate(format: "label == 'Close' OR label == 'Done'")).firstMatch
-      if close.exists && close.isHittable {
-        close.tap()
-      } else if app.navigationBars.buttons.firstMatch.exists, app.navigationBars.count > 0,
-        !composer.exists
-      {
-        app.navigationBars.buttons.firstMatch.tap()
+      for _ in 0..<3 where any["agentReadOnlyNotice"].exists || back.exists {
+        if back.exists && back.isHittable { step("tap back"); back.tap() } else if close.exists && close.isHittable { close.tap() } else { break }
+        Thread.sleep(forTimeInterval: 1.5)
       }
+      check("returned to parent after opening the subagent", !any["agentReadOnlyNotice"].exists)
       Thread.sleep(forTimeInterval: 1.5)
       shot(name + "-closed")
     } else {
