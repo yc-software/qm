@@ -39,4 +39,27 @@ final class NativeKeychainSkillsTests: XCTestCase {
     XCTAssertEqual(list.skills[1].author, "Alice Smith")
     XCTAssertEqual(list.skills.filter { $0.matches("/dep") }.map(\.id), ["1", "2"])
   }
+
+  func testABotSkillStartsAChatAsThatBotWithTheSkillTyped() async throws {
+    let server = NativeRouteProtocol.Server()
+    let model = SkillsModel(
+      client: server.client([
+        "POST /api/sessions": [
+          .init(
+            body: #"{"session":{"id":"s1","scopeId":"personal:alice","threadRef":"web:alice:s1"}}"#)
+        ],
+        "PUT /api/sessions/s1/persona": [.init(body: #"{"ok":true}"#)],
+      ]), user: "alice")
+    let skill: NativeSkill = try decode(
+      #"{"id":"9","name":"digest","description":"Sum","scope":"persona","scopeId":"persona:b1"}"#)
+    XCTAssertTrue(skill.usableInChat)
+
+    let chat = try XCTUnwrap(await model.use(skill, user: "alice"))
+    defer { DraftStore.removeAccount(model.client.baseURL.absoluteString + "alice") }
+
+    XCTAssertEqual(chat.conversation.id, "s1")
+    XCTAssertEqual(chat.draft, "/digest ")
+    XCTAssertEqual(server.calls.first?.json["scopeId"] as? String, "personal:alice")
+    XCTAssertEqual(server.calls.last?.json["personaId"] as? String, "b1")
+  }
 }
