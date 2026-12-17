@@ -62,9 +62,11 @@ export async function slackReply(ctx: ApiCtx, send: boolean): Promise<void> {
   )
     return sendJson(ctx.res, 400, { error: "invalid_message" });
   let slackConfirmed = false;
+  let confirmedTs: string | undefined;
   const recordReply = async (ts: unknown, name: string) => {
     slackConfirmed = true;
     if (typeof ts !== "string" || !/^\d+\.\d+$/.test(ts)) throw new Error("Slack response missing timestamp");
+    confirmedTs = ts;
     await ctx.deps.deliveries.enqueue({
       destination: {
         type: "web",
@@ -194,6 +196,7 @@ export async function slackReply(ctx: ApiCtx, send: boolean): Promise<void> {
       return sendJson(ctx.res, 502, {
         error: "transcript_unavailable",
         sent: true,
+        ts: confirmedTs,
         message: "Slack sent your message, but its transcript update could not be saved. Do not resend it.",
       });
     return sendJson(ctx.res, 502, {

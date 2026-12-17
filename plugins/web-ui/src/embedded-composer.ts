@@ -7,7 +7,7 @@ import { ref } from "lit/directives/ref.js";
 import { createChatSurface } from "./chat";
 import { createComposerSurface, type ComposerOptions } from "./composer";
 import type { ConvCtx, ConvHost } from "./conv-types";
-import { storedDraft } from "./drafts";
+import { saveDraft, storedDraft } from "./drafts";
 
 const staged = new Map<string, Attachment[]>();
 
@@ -89,6 +89,7 @@ class EmbeddedComposer extends AsyncDirective {
       class="embedded-composer"
       ${ref(this.bind)}
       @composer-submit=${(event: CustomEvent<string>) => void ctx.composer.submit(event.detail)}
+      @composer-restore=${this.restore}
       @dragenter=${(event: DragEvent) => ctx.composer.onDragEnter(event)}
       @dragover=${(event: DragEvent) => ctx.composer.onDragOver(event)}
       @dragleave=${(event: DragEvent) => ctx.composer.onDragLeave(event)}
@@ -97,6 +98,14 @@ class EmbeddedComposer extends AsyncDirective {
       ${ctx.composer.composerForm(this.agent!)}
     </div>`;
   }
+
+  private restore = (event: CustomEvent<string>): void => {
+    const state = this.ctx!.composer.state;
+    state.draft = [event.detail, state.draft].filter(Boolean).join("\n");
+    saveDraft(this.key, state.draft);
+    this.redraw();
+    this.element?.querySelector("textarea")?.focus();
+  };
 
   private redraw(): void {
     if (!this.ctx || !this.isConnected) return;

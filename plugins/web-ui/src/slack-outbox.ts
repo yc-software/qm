@@ -3,6 +3,7 @@ import { errMessage } from "../../chassis/src/errors.ts";
 
 export type SlackPost = {
   sessionId: string;
+  draft: string;
   text: string;
   speaker: string;
   speakerId: string;
@@ -18,7 +19,7 @@ type Outgoing = {
 
 export class SlackOutbox {
   private entries: Outgoing[] = [];
-  private inOrder: Promise<void> = Promise.resolve();
+  private readonly inOrder = new Map<string, Promise<void>>();
   private readonly redraw: () => void;
 
   constructor(redraw: () => void) {
@@ -36,16 +37,20 @@ export class SlackOutbox {
   private deliver(entry: Outgoing): void {
     delete entry.message.sendFailure;
     this.redraw();
-    this.inOrder = this.inOrder.then(async () => {
-      if (!this.entries.includes(entry)) return;
-      try {
-        entry.ts = await entry.post.send();
-        entry.sent();
-      } catch (error) {
-        entry.message.sendFailure = errMessage(error, "Slack could not send your message.");
-        this.redraw();
-      }
-    });
+    const earlier = this.inOrder.get(entry.post.sessionId) ?? Promise.resolve();
+    this.inOrder.set(
+      entry.post.sessionId,
+      earlier.then(async () => {
+        if (!this.entries.includes(entry)) return;
+        try {
+          entry.ts = await entry.post.send();
+          entry.sent();
+        } catch (error) {
+          entry.message.sendFailure = errMessage(error, "Slack could not send your message.");
+          this.redraw();
+        }
+      }),
+    );
   }
 
   retry(message: AgentMessage): boolean {
@@ -54,9 +59,11 @@ export class SlackOutbox {
     return Boolean(entry);
   }
 
-  discard(message: AgentMessage): void {
-    this.entries = this.entries.filter((entry) => entry.message !== message);
+  take(message: AgentMessage): string | undefined {
+    const entry = this.entries.find((candidate) => candidate.message === message);
+    this.entries = this.entries.filter((candidate) => candidate !== entry);
     this.redraw();
+    return entry?.post.draft;
   }
 
   confirm(sessionId: string, messages: readonly AgentMessage[]): void {

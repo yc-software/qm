@@ -2092,7 +2092,7 @@ export function createChatSurface(
   }
 
   async function retryFailedSend(message: AgentMessage, index: number): Promise<void> {
-    if (slackOutbox.retry(message)) return;
+    if (slackOutbox.retry(message)) return readOnly.slackReply()?.focus();
     const agent = chatState.agent;
     if (!agent || agent.state.isStreaming || agent.state.messages[index] !== message) return;
     const failed = message as AgentMessage & { sendFailure?: string };
@@ -2238,8 +2238,12 @@ export function createChatSurface(
             </button>
             ${
               slackOutbox.holds(message)
-                ? html`<button class="btn compact" type="button" @click=${() => slackOutbox.discard(message)}>
-                    Discard
+                ? html`<button
+                    class="btn compact"
+                    type="button"
+                    @click=${() => readOnly.slackReply()?.edit(slackOutbox.take(message) ?? "")}
+                  >
+                    Edit
                   </button>`
                 : nothing
             }

@@ -159,6 +159,7 @@ export class SlackReply extends LitElement {
       };
       const post: SlackPost = {
         sessionId: this.sessionId,
+        draft,
         text: text || options.attachments?.map((a) => a.name).join(", ") || "",
         speaker: this.label || this.user,
         speakerId: this.user,
@@ -166,6 +167,14 @@ export class SlackReply extends LitElement {
       };
       this.dispatchEvent(new CustomEvent("slack-post", { bubbles: true, detail: post }));
     };
+
+  focus(): void {
+    this.querySelector("textarea")?.focus();
+  }
+
+  edit(draft: string): void {
+    this.querySelector(".embedded-composer")?.dispatchEvent(new CustomEvent("composer-restore", { detail: draft }));
+  }
 
   private async send(reply: object): Promise<string | undefined> {
     let message = "The send outcome is unknown. Check Slack before trying again.";
