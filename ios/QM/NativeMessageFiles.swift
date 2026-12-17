@@ -179,7 +179,7 @@ private struct NativeAudioAttachment: View {
       loading = true
       defer { loading = false }
       do {
-        let loaded = try await FilePreviewResource.file(file).load(client: client)
+        let loaded = try await FilePreviewResource.file(file).load(client: client).file
         local = loaded
         player = AVPlayer(url: loaded.url)
         error = nil
@@ -236,7 +236,7 @@ struct NativeHTMLPreview: View {
     .task(id: seen) {
       guard seen, page == nil else { return }
       do {
-        page = try await FilePreviewResource.file(file).load(client: client)
+        page = try await FilePreviewResource.file(file).load(client: client).file
       } catch is CancellationError {
       } catch {
         self.error = error.localizedDescription

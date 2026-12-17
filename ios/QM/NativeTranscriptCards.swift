@@ -8,7 +8,7 @@ struct NativeTranscriptCards: View {
     ForEach(message.connections, id: \.url) { link in
       if let url = URL(string: link.url) {
         card(service: link.service, name: link.title, detail: "Authorize access") {
-          Link("Connect", destination: url).primaryConnectionAction()
+          Link("Connect", destination: url).primaryAction()
         }
       }
     }
@@ -21,12 +21,12 @@ struct NativeTranscriptCards: View {
           detail: "Authorize access"
         ) {
           NavigationLink("Connect") { NativeConnectedApps(client: client, query: setup.toolkit) }
-            .primaryConnectionAction()
+            .primaryAction()
         }
       case "link_slack":
         card(service: "slack", name: "Link your Slack account", detail: "Authorize access") {
           NavigationLink("Connect") { NativeSlackAccountView(client: client) }
-            .primaryConnectionAction()
+            .primaryAction()
         }
       default:
         card(service: "slack", name: "Add QM to Slack", detail: "Opens in your browser") {
@@ -35,14 +35,14 @@ struct NativeTranscriptCards: View {
             destination: client.url(
               "settings/slack-settings", query: [.init(name: "slack", value: "setup")])
           )
-          .primaryConnectionAction()
+          .primaryAction()
         }
       }
     }
     if message.modelBudget == true {
       card(service: "", name: "Connect your own AI account", detail: "Keep running on your plan") {
         NavigationLink("Connect") { NativeModelAccountsView(client: client) }
-          .primaryConnectionAction()
+          .primaryAction()
       }
     }
   }
