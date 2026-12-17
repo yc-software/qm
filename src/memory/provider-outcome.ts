@@ -100,6 +100,13 @@ function failedFix(provider: string, code: string | undefined): string {
   return `Check ${provider}'s logs, URL and tool names.`;
 }
 
+function disabledFix(code: string | undefined): string {
+  if (code === "secret_missing") return "Set the brain's client secret again.";
+  if (code === "preset_unknown") return "Upgrade QM, or change the brain's preset.";
+  if (code === "member_brains_off") return "An org admin turned member brains off; turn them back on, or leave it off.";
+  return "Read the entry's detail in GET /v1/admin/memory-registry, then fix or delete it, or set its secret again.";
+}
+
 type ProblemGroup = MemoryProviderOutcome & { refs: string[] };
 
 export function problemOf(
@@ -160,7 +167,7 @@ export function problemOf(
         code: "memory_provider_disabled",
         provider,
         detail: `Memory provider ${provider} is registered for this scope but not serving it${reason}, so QM didn't call it.`,
-        fix: "GET /v1/admin/memory-registry shows the entry.",
+        fix: disabledFix(code),
       };
     default:
       return undefined;
