@@ -13,7 +13,7 @@ interface SwarmPeer {
   depth: number;
 }
 
-interface SwarmView {
+export interface SwarmView {
   id: string;
   self: SwarmPeer;
   peers: SwarmPeer[];
@@ -39,7 +39,7 @@ function effective(peer: SwarmPeer, inherited: Status): Status {
   return peer.state === "reserved" ? "starting" : "active";
 }
 
-function statuses(view: SwarmView): Map<string, Status> {
+export function swarmStatuses(view: SwarmView): Map<string, Status> {
   const byId = new Map(view.peers.map((peer) => [peer.id, peer]));
   const result = new Map<string, Status>();
   const resolve = (peer: SwarmPeer, seen = new Set<string>()): Status => {
@@ -53,6 +53,17 @@ function statuses(view: SwarmView): Map<string, Status> {
   };
   for (const peer of view.peers) resolve(peer);
   return result;
+}
+
+export function swarmSummary(view: SwarmView, status = swarmStatuses(view)): string | null {
+  if (view.peers.length < 2) return null;
+  const counts: Record<Status, number> = { active: 0, starting: 0, paused: 0, stopped: 0, failed: 0 };
+  for (const peer of view.peers) if (peer.depth > 0) counts[status.get(peer.id) ?? "active"]++;
+  const summary = (["active", "starting", "paused", "stopped", "failed"] as const)
+    .filter((key) => key === "active" || counts[key])
+    .map((key) => `${counts[key]} ${key}`)
+    .join(" · ");
+  return `Swarm · ${summary}`;
 }
 
 export function createSwarmStrip(redraw: () => void) {
@@ -78,7 +89,7 @@ export function createSwarmStrip(redraw: () => void) {
     const view = await api<SwarmView>(`/api/sessions/${encodeURIComponent(sessionId)}/swarm`).catch(() => null);
     if (ui.sessionId !== sessionId) return;
     ui.view = Array.isArray(view?.peers) ? view : null;
-    const status = ui.view ? statuses(ui.view) : new Map();
+    const status = ui.view ? swarmStatuses(ui.view) : new Map();
     schedule(
       sessionId,
       [...status.entries()].some(([id, s]) => id !== ui.view?.id && (s === "active" || s === "starting")),
@@ -181,14 +192,10 @@ export function createSwarmStrip(redraw: () => void) {
         void load(sessionId);
       }
       const view = ui.view;
-      if (!view || view.peers.length < 2) return nothing;
-      const status = statuses(view);
-      const counts: Record<Status, number> = { active: 0, starting: 0, paused: 0, stopped: 0, failed: 0 };
-      for (const peer of view.peers) if (peer.depth > 0) counts[status.get(peer.id) ?? "active"]++;
-      const summary = (["active", "starting", "paused", "stopped", "failed"] as const)
-        .filter((key) => key === "active" || counts[key])
-        .map((key) => `${counts[key]} ${key}`)
-        .join(" · ");
+      if (!view) return nothing;
+      const status = swarmStatuses(view);
+      const summary = swarmSummary(view, status);
+      if (!summary) return nothing;
       const canBulk = view.self.depth === 0;
       return html`<section class="bg-activity swarm-activity ${ui.open ? "expanded" : ""}">
         <button
@@ -201,7 +208,7 @@ export function createSwarmStrip(redraw: () => void) {
             redraw();
           }}
         >
-          ${icon(Users, 13)}<span class="bg-activity-label">Swarm · ${summary}</span>
+          ${icon(Users, 13)}<span class="bg-activity-label">${summary}</span>
           <span class="bg-activity-toggle">${icon(ChevronRight, 14)}</span>
         </button>
         ${

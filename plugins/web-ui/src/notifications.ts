@@ -3,7 +3,7 @@ import { reportHandledError } from "./browser-errors";
 import { api } from "./core-fetch";
 import { inDesktopApp } from "./desktop-computer";
 import { appState, can } from "./shell-state";
-import { brandName } from "./ui";
+import { brandName } from "./brand-name";
 
 export interface ReplyNotice {
   sessionId: string;

@@ -254,7 +254,7 @@ final class ChatReconciliationProtocol: URLProtocol, @unchecked Sendable {
       return Reply(
         body: payload?["midTurn"] as? String == "queue"
           ? #"{"runId":"next","status":"queued"}"#
-          : #"{"runId":"run","status":"queued","steered":true}"#)
+          : #"{"runId":"run","status":"queued","steered":true,"steerTs":"steer-next"}"#)
     }
     if host.hasPrefix("accepted") { return Reply(body: #"{"runId":"run","status":"queued"}"#) }
     return Reply(body: #"{"status":"ok","reply":"Answer"}"#)
@@ -574,7 +574,7 @@ final class PublishProbe {
 @MainActor
 class ChatStubTestCase: XCTestCase {
   func chat(
-    _ prefix: String, probe: PublishProbe? = nil, goal: Conversation.Goal? = nil
+    _ prefix: String, probe: PublishProbe? = nil
   ) throws -> ChatModel {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [ChatReconciliationProtocol.self]
@@ -584,7 +584,7 @@ class ChatStubTestCase: XCTestCase {
     try client.saveSession("test")
     let conversation = Conversation(
       id: "chat", scopeId: "personal:test", threadRef: "web:test:chat", surface: "web",
-      canContinue: true, goal: goal)
+      canContinue: true)
     guard let probe else {
       return ChatModel(conversation: conversation, client: client, user: "test", knownSession: true)
     }

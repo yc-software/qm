@@ -4,6 +4,7 @@ import { originOf, sameOriginRequest } from "../../../plugins/chassis/src/http.t
 import { clientSurfaceOf, surfaceClient } from "../../../plugins/chassis/src/client-surface.ts";
 import { appEditSlug } from "../../../plugins/chassis/src/app-edit.ts";
 import { spokenPrompt } from "../../../plugins/chassis/src/voice-prompts.ts";
+import { mentionedPeopleOf, wirePeople } from "../../../plugins/chassis/src/mention-wire.ts";
 import { LIVE_EDIT_PUBLISH_DELAY_MS } from "../../deploy/live-edits.ts";
 
 const FAILURE_HEADER_LINES = 5;
@@ -246,7 +247,10 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
   const user = ctx.actor?.p;
   if (!user) return sendJson(ctx.res, 401, { error: "unauthorized" });
   const p = isObj(ctx.body) ? ctx.body : {};
-  const text = String(p.text ?? "");
+  const mentioned = mentionedPeopleOf(p.mentions);
+  if (!mentioned)
+    return sendJson(ctx.res, 400, { error: "bad_request", message: "mentions must be a list of {principalId, label}" });
+  const text = wirePeople(String(p.text ?? ""), mentioned);
   const linkedRef =
     typeof p.threadRef === "string" && p.threadRef.startsWith(`${GENERIC_CHAT}:`) ? p.threadRef : undefined;
   const threadRef = linkedRef ?? webThreadRef(p.threadRef) ?? `web:${user}:default`;

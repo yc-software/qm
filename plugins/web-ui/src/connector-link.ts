@@ -96,6 +96,12 @@ export function stripConnectorLinks(text: string, links = connectorLinksIn(text)
   return text.replace(/[ \t]+$/gm, "").trim();
 }
 
+export function connectorTitle(link: ConnectorLink): string {
+  return (
+    (link.provider === "composio" && link.label) || `Connect ${CONNECTOR_LABELS[link.provider]?.name ?? "your account"}`
+  );
+}
+
 export function connectorService(link: ConnectorLink): string {
   if (link.provider !== "composio") return link.provider;
   const label = (link.label ?? "")

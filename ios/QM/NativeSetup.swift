@@ -44,7 +44,7 @@ struct NativeSetupView: View {
           )
         }
         NavigationLink {
-          RuntimeControlsView(client: client, scopeID: "personal:\(identity.user)")
+          RuntimeControlsView(client: client, scopeID: identity.personalScope)
         } label: {
           setupLabel(
             "Model and effort", "Choose the defaults for your conversations.", "slider.horizontal.3"

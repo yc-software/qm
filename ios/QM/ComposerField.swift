@@ -6,10 +6,13 @@ import UIKit
 struct ComposerField: UIViewRepresentable {
   @Binding var text: String
   @Binding var focused: Bool
+  var cursor: Binding<Int?>? = nil
   let placeholder: String
+  var accessibilityLabel: String? = nil
   let maxLines: Int
   let acceptsImagePaste: Bool
   let onPasteImages: ([AttachmentSource]) -> Void
+  var onPasteText: ((String) -> Void)? = nil
 
   func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -27,11 +30,23 @@ struct ComposerField: UIViewRepresentable {
   }
 
   func updateUIView(_ view: PastingTextView, context: Context) {
-    context.coordinator.parent = self
+    let coordinator = context.coordinator
+    coordinator.parent = self
+    coordinator.updating = true
+    defer { coordinator.updating = false }
     view.onPasteImages = acceptsImagePaste ? onPasteImages : nil
+    view.onPasteText = acceptsImagePaste ? onPasteText : nil
     if view.text != text { view.text = text }
+    if let cursor {
+      if let at = cursor.wrappedValue, at != coordinator.cursor, at <= view.text.utf16.count {
+        view.selectedRange = NSRange(location: at, length: 0)
+      }
+      let at = view.selectedRange.location
+      coordinator.cursor = at
+      if cursor.wrappedValue != at { Task { cursor.wrappedValue = at } }
+    }
     view.isEditable = context.environment.isEnabled
-    view.accessibilityLabel = placeholder
+    view.accessibilityLabel = accessibilityLabel ?? placeholder
     if focused != view.isFirstResponder {
       Task { _ = focused ? view.becomeFirstResponder() : view.resignFirstResponder() }
     }
@@ -49,17 +64,26 @@ struct ComposerField: UIViewRepresentable {
 
   final class Coordinator: NSObject, UITextViewDelegate {
     var parent: ComposerField
+    var updating = false
+    var cursor: Int?
 
     init(_ parent: ComposerField) { self.parent = parent }
 
     func textViewDidChange(_ view: UITextView) { parent.text = view.text }
     func textViewDidBeginEditing(_ view: UITextView) { parent.focused = true }
     func textViewDidEndEditing(_ view: UITextView) { parent.focused = false }
+    func textViewDidChangeSelection(_ view: UITextView) {
+      guard !updating, cursor != view.selectedRange.location else { return }
+      cursor = view.selectedRange.location
+      parent.cursor?.wrappedValue = cursor
+    }
   }
 }
 
 final class PastingTextView: UITextView {
+  static let largePasteCharacters = 2000
   var onPasteImages: (([AttachmentSource]) -> Void)?
+  var onPasteText: ((String) -> Void)?
 
   override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
     action == #selector(paste(_:)) && onPasteImages != nil && UIPasteboard.general.hasImages
@@ -67,9 +91,44 @@ final class PastingTextView: UITextView {
   }
 
   override func paste(_ sender: Any?) {
-    guard let onPasteImages else { return super.paste(sender) }
-    let images = AttachmentSource.pastedImages(UIPasteboard.general)
-    guard !images.isEmpty else { return super.paste(sender) }
-    onPasteImages(images)
+    let pasteboard = UIPasteboard.general
+    if let onPasteImages {
+      let images = AttachmentSource.pastedImages(pasteboard)
+      if !images.isEmpty { return onPasteImages(images) }
+    }
+    if let onPasteText, let text = pasteboard.string,
+      text.utf16.count > Self.largePasteCharacters
+    {
+      return onPasteText(text)
+    }
+    super.paste(sender)
+  }
+}
+
+enum DraftInsertion {
+  static func spoken(_ text: String, into draft: String, at cursor: Int?) -> (
+    draft: String, cursor: Int
+  ) {
+    padded(text, into: draft, at: cursor, pad: " ") { $0.isWhitespace }
+  }
+
+  static func block(_ text: String, into draft: String, at cursor: Int?) -> (
+    draft: String, cursor: Int
+  ) {
+    padded(text, into: draft, at: cursor, pad: "\n") { $0 == "\n" }
+  }
+
+  private static func padded(
+    _ text: String, into draft: String, at cursor: Int?, pad: String,
+    padded: (Character) -> Bool
+  ) -> (draft: String, cursor: Int) {
+    let whole = draft as NSString
+    let at = cursor.flatMap { (0...whole.length).contains($0) ? $0 : nil } ?? whole.length
+    let before = whole.substring(to: at)
+    let after = whole.substring(from: at)
+    let lead = before.last.map(padded) == false ? pad : ""
+    let trail = after.first.map(padded) == false ? pad : ""
+    let inserted = before + lead + text
+    return (inserted + trail + after, inserted.utf16.count)
   }
 }

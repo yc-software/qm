@@ -4,6 +4,11 @@ struct ModelPick: Codable, Equatable {
   var value: String
   var effort: String
   var fast: Bool
+
+  func draft(_ configuration: RuntimeConfiguration) -> RuntimeDraft {
+    RuntimeDraft(
+      RuntimeSelection(modelId: value, effortLevel: effort, fastMode: fast), configuration)
+  }
 }
 
 @MainActor @Observable

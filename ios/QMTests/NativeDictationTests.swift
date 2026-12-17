@@ -25,6 +25,21 @@ final class NativeDictationTests: XCTestCase {
   }
 
   @MainActor
+  func testDisabledWorkspaceMarksDictationUnavailableButAFailedCheckDoesNot() async throws {
+    let provider = DictationProvider()
+    provider.unavailable = URLError(.notConnectedToInternet)
+    let model = recordingModel(provider)
+    model.prepare()
+    try await eventually { provider.availabilityChecks == 1 }
+    XCTAssertFalse(model.unavailable)
+    provider.unavailable = DictationDisabled()
+    try await eventually {
+      model.prepare()
+      return model.unavailable
+    }
+  }
+
+  @MainActor
   func testPreparedAvailabilityLetsATapRecordWithoutAskingTheWorkspaceAgain() async throws {
     let provider = DictationProvider()
     let model = recordingModel(provider)

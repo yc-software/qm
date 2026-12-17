@@ -4,8 +4,6 @@ import { Check, ChevronDown, ChevronRight, Plus, Sparkles, Star, X, Zap } from "
 import { icon, modelMark } from "./icons.ts";
 import { getRuntimeConfig, type RuntimeChange } from "./runtime-config-cache.ts";
 import {
-  EFFORT_LEVELS,
-  effortLabel,
   defaultEffortForModel,
   defaultModelValue,
   getModelOptions,
@@ -15,8 +13,10 @@ import {
 import { modelSupportsFastMode } from "./pi-models.ts";
 import {
   isUltrafastModel,
+  ultrafastCost,
   ultrafastChoice,
   effortLevelsForModel,
+  effortLabel,
   presetModelId,
   modelLoadoutOptions,
   groupModelsByProvider,
@@ -27,7 +27,7 @@ import { closeFormMenus } from "./ui.ts";
 import { isPhone } from "./viewport.ts";
 import { burstEffortConfetti } from "./effort-confetti.ts";
 
-const EFFORT_PEAK_FLOOR = EFFORT_LEVELS.findIndex((option) => option.value === "xhigh");
+const PEAK_EFFORTS = new Set(["xhigh", "max", "ultracode"]);
 
 const GROUP_PREVIEW = 4;
 
@@ -38,10 +38,9 @@ export function modelGlyph(option?: ModelOption): TemplateResult {
   >`;
 }
 
-function effortText(level: EffortLevel | string): TemplateResult | string {
-  const label = effortLabel(level as EffortLevel);
-  const rank = EFFORT_LEVELS.findIndex((option) => option.value === level);
-  return rank >= EFFORT_PEAK_FLOOR ? html`<span class="effort-peak">${label}</span>` : label;
+function effortText(option: ModelOption, level: string): TemplateResult | string {
+  const label = effortLabel(option.model, level);
+  return PEAK_EFFORTS.has(level) ? html`<span class="effort-peak">${label}</span>` : label;
 }
 
 interface RoutedRuntime {
@@ -187,7 +186,7 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
             ${isDefault ? html`<span class="loadout-default">my default</span>` : nothing}
           </span>
           <span class="loadout-details">
-            <span>${effortText(settings.effort)}</span>
+            <span>${effortText(option, settings.effort)}</span>
             ${isUltrafastModel(option.model.id) ? html`<span class="loadout-ultrafast-badge">${icon(Zap, 10)} Ultrafast</span>` : nothing}
             ${settings.fast ? html`<span class="loadout-bolt" aria-label="Fast">${icon(Zap, 10)}</span>` : nothing}
           </span>
@@ -338,7 +337,7 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
                     closeLoadoutSection();
                   }}
                 >
-                  <span>${effortText(level.value)}</span
+                  <span>${effortText(selected, level.value)}</span
                   >${composerState.effortLevel === level.value ? icon(Check, 15) : nothing}
                 </button>`,
             )
@@ -389,7 +388,7 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
                     >
                       ${modelGlyph(option)}<span class="menu-option-copy"
                         ><span>${modelLabel(option)}</span
-                        >${isUltrafastModel(option.model.id) ? html`<span class="loadout-meta">Ultrafast · 6× cost</span>` : nothing}</span
+                        >${isUltrafastModel(option.model.id) ? html`<span class="loadout-meta">Ultrafast · ${ultrafastCost(option.model.id)}</span>` : nothing}</span
                       ><span class="loadout-add-label" aria-hidden="true">${preset ? icon(Check, 15) : "Add"}</span>
                     </button>`;
                   })}
@@ -446,7 +445,7 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
     const speedTip = ultrafastOn ? "Ultrafast" : "";
     const settingLabel = choice ? modelLabel(choice) : (bindings.emptyLabel ?? "Choose model");
     const settingAria = choice
-      ? `Model: ${settingLabel}, ${effortLabel(composerState.effortLevel)} effort${speedLabel}`
+      ? `Model: ${settingLabel}, ${effortLabel(selected.model, composerState.effortLevel)} effort${speedLabel}`
       : settingLabel;
     const routedOption = routed ? catalog.options().find((option) => option.model.id === routed.modelId) : undefined;
     const routedName = routedOption ? modelLabel(routedOption) : (routed?.label ?? routed?.modelId ?? "");
@@ -458,7 +457,7 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
     const routedTip = routed
       ? `${rule ? `The ${rule} rule` : "The agent"} ran this ${rule ? "turn" : "request"} on ${routedName}. Your setting is ${settingLabel}.`
       : "";
-    const effortSuffix = choice ? effortText(composerState.effortLevel) : "";
+    const effortSuffix = choice ? effortText(selected, composerState.effortLevel) : "";
     const suffix = routed ? reason : effortSuffix;
     return html`<div
       class="menu-control loadout-control"
@@ -609,7 +608,7 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
                           >
                             <span class="loadout-setting-label">Effort</span
                             ><span class="loadout-setting-value"
-                              >${effortText(composerState.effortLevel)}<span class="loadout-end"
+                              >${effortText(selected, composerState.effortLevel)}<span class="loadout-end"
                                 >${icon(ChevronRight, 14)}</span
                               ></span
                             >
@@ -655,7 +654,9 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
                               >
                                 <span class="loadout-setting-label">${icon(Zap, 14)} Ultrafast</span>
                                 <span class="loadout-setting-value">
-                                  <span class="loadout-shortcut">6× cost</span>
+                                  <span class="loadout-shortcut"
+                                    >${ultrafastCost((ultrafastOn ? selected : ultrafastTarget)?.model.id ?? "")}</span
+                                  >
                                   <span class="loadout-toggle ${ultrafastOn ? "on" : ""}" aria-hidden="true"
                                     ><span class="loadout-knob"></span
                                   ></span>

@@ -59,11 +59,11 @@ import {
   sessionsReady,
   renderList,
   sessionsState,
-  sessionTitle,
   archiveSessionById,
   workingMark,
   backgroundIcons,
 } from "./sessions";
+import { sessionTitle } from "./session-title";
 import { conversationBackground, type RowIndicators } from "./session-list";
 import { onPaneHeaderExtrasChange, paneHeaderExtra, paneHeaderExtraKey } from "./pane-header-extras";
 import { membersButtonTpl, onChatMembersChange } from "./members";

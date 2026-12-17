@@ -3,6 +3,7 @@ import SwiftUI
 import os
 
 struct DraftStore {
+  static let newChat = "new-chat"
   let account: String
   let thread: String
   private let epoch: UUID
@@ -24,6 +25,8 @@ struct DraftStore {
     var attachments: [UploadAttachment]?
     var inbox: NativeInboxDraft?
     var runtime: RuntimeSelection?
+    var mentions: SavedMentions?
+    var isEmpty: Bool { text.isEmpty && (attachments ?? []).isEmpty }
   }
 
   private static func hashKey(_ value: String) -> String {
@@ -103,24 +106,70 @@ struct DraftStore {
   static func merging(_ sessions: [Conversation], account: String) -> [Conversation] {
     let threads = Set(sessions.map(\.threadRef))
     let local = conversations(account).filter { !threads.contains($0.threadRef) }
-    return (sessions + local).sorted {
-      ($0.lastActivityAt ?? .infinity) > ($1.lastActivityAt ?? .infinity)
-    }
+    return (sessions + local).sorted { $0.activityAt > $1.activityAt }
   }
 
   static func conversations(_ account: String) -> [Conversation] {
     let files = records(account)
     return files.compactMap { file in
-      guard let record = try? load(file),
-        !record.text.isEmpty || record.pending != nil || !(record.attachments ?? []).isEmpty,
+      let loaded: Record?
+      do {
+        loaded = try load(file)
+      } catch {
+        Log.drafts.failure("Listing a saved draft", error)
+        return nil
+      }
+      guard let record = loaded, let pending = record.pending,
         var conversation = record.conversation
       else { return nil }
-      conversation.title = String((record.pending?.text ?? record.text).prefix(80))
+      conversation.title = String(pending.text.prefix(80))
       if conversation.title?.isEmpty == true {
-        conversation.title = record.attachments?.first?.name
+        conversation.title = pending.attachments?.first?.name
       }
       conversation.localOnly = true
+      conversation.lastActivityAt = Self.savedAt(file)
       return conversation
+    }
+  }
+
+  static func settleUnsent(_ account: String, personalScope: String) throws {
+    let carried = DraftStore(account: account, thread: newChat)
+    var carrying = !carried.read().isEmpty
+    let modified = { (file: URL) in
+      (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        ?? .distantPast
+    }
+    let unsent = records(account).filter { $0.lastPathComponent != carried.file.lastPathComponent }
+    for file in unsent.sorted(by: { modified($0) > modified($1) }) {
+      guard var record = try? load(file), var conversation = record.conversation,
+        conversation.localOnly == true
+      else { continue }
+      if record.pending == nil {
+        if !carrying, !record.isEmpty {
+          try carried.write(
+            .init(
+              text: record.text, attachments: record.attachments, runtime: record.runtime,
+              mentions: record.mentions))
+          carrying = true
+        }
+        try FileManager.default.removeItem(at: file)
+      } else if conversation.scopeId != personalScope,
+        ScopeKind(scopeId: conversation.scopeId) == .personal
+      {
+        conversation.scopeId = personalScope
+        record.conversation = conversation
+        try DraftStore(account: account, thread: conversation.threadRef).write(record)
+      }
+    }
+  }
+
+  private static func savedAt(_ file: URL) -> Double? {
+    do {
+      let values = try file.resourceValues(forKeys: [.contentModificationDateKey])
+      return values.contentModificationDate.map { $0.timeIntervalSince1970 * 1000 }
+    } catch {
+      Log.drafts.failure("Reading when a draft was saved", error)
+      return nil
     }
   }
 

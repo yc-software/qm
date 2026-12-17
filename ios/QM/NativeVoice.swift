@@ -29,7 +29,7 @@ struct NativeVoiceTranscript {
   private var eventIDs: Set<String> = []
   private var activity: [String: UUID] = [:]
   private var liveRuns: Set<String> = []
-  private var worked: [UUID: Double] = [:]
+  private var worked: [UUID: NativeWorkHeader] = [:]
   var messages: [(user: Bool, text: String)] {
     items.compactMap { item -> (user: Bool, text: String)? in
       switch item.content {
@@ -55,7 +55,7 @@ struct NativeVoiceTranscript {
       case .activity(let work, let run):
         return NativeChatTimelineItem(
           id: id, content: .work(work), runID: run, sequence: work.entry.seq,
-          active: liveRuns.contains(run), workDuration: worked[item.id])
+          active: liveRuns.contains(run), workHeader: worked[item.id])
       case .status(let text): return message("notice", "", notice: .status(text))
       case .result(let text): return message("assistant", text)
       }
@@ -68,11 +68,12 @@ struct NativeVoiceTranscript {
     liveRuns.insert(runID)
   }
   mutating func finishRun(_ runID: String, worked seconds: Double?) {
+    let header = seconds.map { NativeWorkHeader.worked(NativeTranscript.shared.worked($0)) }
     liveRuns.remove(runID)
     let last = items.last {
       if case .activity(_, let run) = $0.content { run == runID } else { false }
     }
-    if let last { worked[last.id] = seconds }
+    if let last { worked[last.id] = header }
   }
   mutating func endRuns() {
     liveRuns = []
@@ -172,6 +173,7 @@ final class NativeVoiceModel: NSObject {
   private var threadRef = ""
   private var scopeID = ""
   private var user = ""
+  private var personalScope = ""
   private var resuming = false
   private let microphonePermission: @MainActor () async -> Bool
   init(
@@ -196,6 +198,7 @@ final class NativeVoiceModel: NSObject {
       let (me, settings) = try await (identity, capability)
       try Task.checkCancellation()
       user = me.user
+      personalScope = me.personalScope
       available = settings.enabled
       voices = settings.voices ?? []
       voice = settings.voice ?? ""
@@ -263,7 +266,7 @@ final class NativeVoiceModel: NSObject {
     if threadRef.isEmpty {
       threadRef =
         conversation?.threadRef ?? "web:\(user):voice-\(UUID().uuidString.lowercased())"
-      scopeID = conversation?.scopeId ?? "personal:\(user)"
+      scopeID = conversation?.scopeId ?? personalScope
     }
     remember()
     do {
@@ -581,7 +584,9 @@ final class NativeVoiceModel: NSObject {
         let history: Transcript = try await client.fetch(
           "api/sessions/\(conversation.id.apiComponent)",
           query: [.init(name: "tailTurns", value: "25")])
-        messages = chatMessages(history.items).filter {
+        let viewer = NativeTranscript.Viewer(
+          conversation: conversation, user: user, server: client.baseURL)
+        messages = chatMessages(history.items, viewer: viewer).filter {
           $0.role == "user" || $0.role == "assistant"
         }.map { (user: $0.role == "user", text: $0.text) }
       } catch { Log.background.failure("Voice briefing history", error) }
@@ -825,6 +830,7 @@ struct VoiceView: View {
   @State private var transcriptPosition = ScrollPosition(edge: .bottom)
   @State private var workDisclosure = NativeWorkDisclosureState()
   @Environment(\.shellNavHeight) private var navHeight
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   init(client: APIClient, conversation: Conversation? = nil) {
     self.init(model: NativeVoiceModel(client: client, conversation: conversation))
   }
@@ -852,8 +858,8 @@ struct VoiceView: View {
           }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .animation(.smooth(duration: 0.35), value: heroTitle)
-        .animation(.smooth(duration: 0.35), value: model.status)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: heroTitle)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: model.status)
       } else {
         ScrollView {
           LazyVStack(alignment: .leading, spacing: 20) {
@@ -873,7 +879,8 @@ struct VoiceView: View {
             }
           }
           .padding(24).frame(maxWidth: QMTheme.conversationWidth, alignment: .leading)
-          .animation(.smooth(duration: 0.3), value: model.transcript.items.count)
+          .animation(
+            reduceMotion ? nil : .smooth(duration: 0.3), value: model.transcript.items.count)
         }
         .scrollPosition($transcriptPosition)
         .onScrollPhaseChange { previous, phase, context in
@@ -896,7 +903,7 @@ struct VoiceView: View {
         if !model.status.isEmpty {
           Text(model.status).font(.footnote).foregroundStyle(.secondary)
             .padding(.top, 4).contentTransition(.opacity)
-            .animation(.smooth, value: model.status)
+            .animation(reduceMotion ? nil : .smooth, value: model.status)
         }
       }
       controls.padding(.top, 20)
@@ -1016,7 +1023,7 @@ struct VoiceView: View {
       }
     }
     .frame(height: 80)
-    .animation(.spring(duration: 0.4, bounce: 0.25), value: live)
+    .animation(reduceMotion ? nil : .spring(duration: 0.4, bounce: 0.25), value: live)
   }
 
   private func startVoice() {

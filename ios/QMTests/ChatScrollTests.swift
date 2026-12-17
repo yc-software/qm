@@ -11,18 +11,23 @@ private final class ChatScrollProtocol: URLProtocol, @unchecked Sendable {
     initialState: [String: @Sendable () -> Void]())
 
   static func imageHistory() throws -> Data {
-    let items: [[String: Any]] = (1...90).map { sequence in
-      [
-        "kind": "AgentMessage", "seq": sequence, "createdAt": sequence,
-        "text": "Images from message \(sequence).\n\n"
-          + "![Workspace image](/api/files/markdown-\(sequence)/content)\n\n"
-          + "![Attached image](attachment://figure-\(sequence).png)",
-        "body": [
-          "attachments": [
-            ["name": "figure-\(sequence).png", "artifactId": "attachment-\(sequence)"]
-          ]
-        ],
+    let items: [[String: Any]] = (1...90).flatMap { sequence -> [[String: Any]] in
+      let text: String =
+        "Images from message \(sequence).\n\n"
+        + "![Workspace image](/api/files/markdown-\(sequence)/content)\n\n"
+        + "![Attached image](attachment://figure-\(sequence).png)"
+      let file: [String: Any] = [
+        "name": "figure-\(sequence).png", "artifactId": "attachment-\(sequence)",
       ]
+      let reply: [String: Any] = [
+        "kind": "AgentMessage", "seq": sequence * 2, "createdAt": sequence, "text": text,
+        "body": [String: Any](),
+      ]
+      let delivered: [String: Any] = [
+        "kind": "AgentMessage", "variant": "files_delivered", "seq": sequence * 2 + 1,
+        "createdAt": sequence, "body": ["files": [file]] as [String: Any],
+      ]
+      return [reply, delivered]
     }
     return try JSONSerialization.data(withJSONObject: ["items": items, "earlierItems": 0])
   }
@@ -123,6 +128,10 @@ private final class ChatScrollProtocol: URLProtocol, @unchecked Sendable {
         #"{"sessions":[\#(sessions.compactMap { $0 }.joined(separator: ","))]}"#.utf8)
     } else if request.url?.path == "/api/turn" {
       data = Data(#"{"status":"ok","runId":"new","reply":"New reply"}"#.utf8)
+    } else if request.url?.path == "/api/runtime-config" {
+      data = Data(
+        #"{"scopeId":"personal:test","models":["m"],"modelCatalog":{"m":{"id":"m","label":"M","efforts":[{"value":"auto","label":"Default"}]}},"orgDefault":{"modelId":"m"},"scopeOverride":null,"effective":{"modelId":"m"},"upgradeAvailable":false,"fastModeModelIds":[]}"#
+          .utf8)
     } else {
       data = Data("{}".utf8)
     }

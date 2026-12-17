@@ -410,6 +410,10 @@ export function retractedReplies(work: WorkBlock): Array<{ item: Item; reason: s
   return drafts;
 }
 
+export function shownNarration(item: Item): boolean {
+  return item.body.demoted !== true && Boolean(item.text?.trim());
+}
+
 export function messageWorkTimeline(
   work: WorkBlock,
   finalText: string,
@@ -420,11 +424,9 @@ export function messageWorkTimeline(
   return timeline.filter((item, index) => {
     if (item.kind === "thinking") return Boolean(item.text.trim());
     if (item.kind !== "text") return true;
-    const text = item.item.text?.trim() ?? "";
     return (
-      item.item.body.demoted !== true &&
-      Boolean(text) &&
-      !(index === lastText && item.item.body.phase !== "commentary" && text === finalText.trim())
+      shownNarration(item.item) &&
+      !(index === lastText && item.item.body.phase !== "commentary" && item.item.text!.trim() === finalText.trim())
     );
   });
 }

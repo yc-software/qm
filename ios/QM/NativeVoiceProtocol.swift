@@ -10,25 +10,12 @@ enum NativeVoiceAction: Equatable {
 @MainActor
 final class NativeVoiceBridge {
   nonisolated private static let log = Logger(subsystem: "org.qm", category: "voice")
-  private static let context: JSContext = {
-    let context = JSContext()!
-    context.exceptionHandler = { _, exception in
-      NativeVoiceBridge.log.error(
-        "Voice bridge: \(exception?.toString() ?? "unknown", privacy: .public)")
-    }
+  private static let context = JSContext.bundled("voice", log: log) { context in
     let randomUUID: @convention(block) () -> String = { UUID().uuidString.lowercased() }
     context.evaluateScript("globalThis.crypto = {}")
     context.objectForKeyedSubscript("crypto").setObject(
       randomUUID, forKeyedSubscript: "randomUUID" as NSString)
-    let url = Bundle(for: NativeVoiceBridge.self).url(forResource: "voice", withExtension: "js")
-    do {
-      guard let url else { throw QMError.message("voice.js is missing from the app bundle") }
-      context.evaluateScript(try String(contentsOf: url, encoding: .utf8), withSourceURL: url)
-    } catch {
-      log.error("Voice bridge did not load: \(error.localizedDescription, privacy: .public)")
-    }
-    return context
-  }()
+  }
   private static var voice: JSValue { context.objectForKeyedSubscript("voice") }
   private let bridge: JSValue
 

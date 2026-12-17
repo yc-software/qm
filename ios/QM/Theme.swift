@@ -53,21 +53,35 @@ enum QMTheme {
         : UIColor(red: 0.96, green: 0.97, blue: 0.98, alpha: 1)
     })
   private static let defaultWarning = Color(
-    uiColor: UIColor { traits in
-      let color = warningRGB(dark: traits.userInterfaceStyle == .dark)
-      return UIColor(
-        red: CGFloat(color.red), green: CGFloat(color.green), blue: CGFloat(color.blue), alpha: 1)
-    })
+    uiColor: UIColor { traits in warningRGB(dark: traits.userInterfaceStyle == .dark).uiColor })
   private static func warningRGB(dark: Bool) -> NativeThemePalette.RGB {
     dark
       ? .init(red: 1, green: 0.64, blue: 0.04)
       : .init(red: 0.6, green: 0.25, blue: 0)
   }
   @MainActor static var border: Color { ink.opacity(0.12) }
+  @MainActor static var cta: Color {
+    NativeThemeStore.shared.active == nil ? defaultCTA : ink
+  }
+  @MainActor static var onCTA: Color {
+    NativeThemeStore.shared.active == nil ? Color(white: 0.99) : paper
+  }
+  private static let defaultCTA = Color(
+    uiColor: UIColor { traits in
+      traits.userInterfaceStyle == .dark
+        ? UIColor(red: 37 / 255, green: 80 / 255, blue: 121 / 255, alpha: 1)
+        : UIColor(red: 10 / 255, green: 40 / 255, blue: 67 / 255, alpha: 1)
+    })
   static let navy = Color(red: 0.106, green: 0.188, blue: 0.263)
   static let unread = Color(red: 47 / 255, green: 129 / 255, blue: 247 / 255)
   static let mention = Color(red: 231 / 255, green: 0, blue: 11 / 255)
   static let onMention = Color.white
+  static let ultrafast = Color(
+    uiColor: UIColor { traits in
+      traits.userInterfaceStyle == .dark
+        ? UIColor(red: 206 / 255, green: 173 / 255, blue: 1, alpha: 1)
+        : UIColor(red: 117 / 255, green: 64 / 255, blue: 189 / 255, alpha: 1)
+    })
   /// An "on" switch track — the web's `--success`.
   static let switchOn = Color(
     uiColor: UIColor { traits in
@@ -75,6 +89,42 @@ enum QMTheme {
         ? UIColor(red: 63 / 255, green: 185 / 255, blue: 80 / 255, alpha: 1)
         : UIColor(red: 26 / 255, green: 127 / 255, blue: 55 / 255, alpha: 1)
     })
+}
+
+enum QMMotion {
+  static let streamFade = 0.18
+  static let stepFade = Animation.easeOut(duration: 0.42)
+  static let stepIconIn = Animation.timingCurve(0.2, 0.7, 0.2, 1, duration: 0.328).delay(0.092)
+  static let stepIconOut = Animation.timingCurve(0.55, 0, 0.9, 0.45, duration: 0.26)
+  static let disclosure = Animation.timingCurve(0.2, 0, 0, 1, duration: 0.22)
+  static let rise = Animation.timingCurve(0.2, 0.7, 0.2, 1, duration: 0.22)
+  static let glide = Animation.timingCurve(0.2, 0.8, 0.2, 1, duration: 0.26)
+  static let jump = ease(0.16)
+  static let approve = Animation.easeOut(duration: 0.18)
+  static let linkedWash = Animation.easeIn(duration: 3)
+  static let suggestions = ease(0.22)
+  static let confettiPeak = 0.12
+  static let confettiFall = UnitCurve.bezier(
+    startControlPoint: UnitPoint(x: 0.17, y: 0.69), endControlPoint: UnitPoint(x: 0.37, y: 1))
+  static let receiptIn = 0.26
+  static let receiptHold = 2.028
+  static let receiptOut = 0.572
+
+  static func ease(_ duration: Double) -> Animation {
+    .timingCurve(0.25, 0.1, 0.25, 1, duration: duration)
+  }
+}
+
+extension View {
+  func primaryAction() -> some View {
+    buttonStyle(.borderedProminent).tint(QMTheme.cta).foregroundStyle(QMTheme.onCTA)
+  }
+}
+
+extension AnyTransition {
+  static var rise: AnyTransition { .opacity.combined(with: .offset(y: 4)) }
+  static var arrive: AnyTransition { .asymmetric(insertion: .rise, removal: .identity) }
+  static var fold: AnyTransition { .opacity.combined(with: .offset(y: -4)) }
 }
 
 struct QMList<Content: View>: View {
@@ -326,6 +376,7 @@ struct NativeWave: View {
 
 struct NativeWorkingMark: View {
   var body: some View {
-    NativeWave().frame(width: 19, height: 12).foregroundStyle(.blue).accessibilityHidden(true)
+    NativeWave().frame(width: 14, height: 6).foregroundStyle(QMTheme.unread)
+      .accessibilityHidden(true)
   }
 }

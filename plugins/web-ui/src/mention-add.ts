@@ -3,9 +3,10 @@ import { X } from "lucide";
 import { reportHandledError } from "./browser-errors";
 import type { MentionRow, MentionSource } from "./emoji-completion";
 import { icon } from "./icons";
-import { chatRoom, peopleNames, readsWholeChat, type ChatMember, type ChatRoom } from "./members";
+import { chatRoom, readsWholeChat, type ChatMember, type ChatRoom } from "./members";
+import { peopleNames } from "./system-note-text";
 import { rememberMentionPeople } from "./mention-card";
-import { mentions, mentionWire, toSlackWire } from "./mention-wire";
+import { mentions, wirePeople } from "../../chassis/src/mention-wire";
 import { searchInternalPeople, suggestedPeople, type DirectoryMatch } from "./people-results";
 import { appState } from "./shell-state";
 import { tip } from "./tooltip";
@@ -148,9 +149,10 @@ export function createMentionAdds(chat: () => MentionChat, refocus: () => void):
       });
     },
     wire(text) {
-      if (!known.size) return text;
-      const wires = new Map([...known].map(([label, person]) => [label, mentionWire(person.principalId, label)]));
-      return toSlackWire(text, wires);
+      return wirePeople(
+        text,
+        [...known].map(([label, { principalId }]) => ({ principalId, label })),
+      );
     },
     async confirm(people) {
       const choice = await askToAdd(people, Boolean(chat().sessionId), refocus);

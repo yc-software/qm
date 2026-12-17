@@ -25,6 +25,7 @@ import {
   connectPage,
   connectWrongRecipientHtml,
   iosInstallUrl,
+  iosAppSiteAssociation,
   iosLinkHtml,
   LOCK_ICON,
   OTHER_WORKSPACE,
@@ -150,6 +151,7 @@ const SECURE_COOKIES = PUBLIC_URL.startsWith("https://");
 const ORIGIN = originOf(PUBLIC_URL);
 const API_ALLOWED_ORIGINS = parseAllowedOrigins(process.env.PORTAL_API_ALLOWED_ORIGINS);
 const IOS_INSTALL_URL = iosInstallUrl(process.env.PORTAL_IOS_INSTALL_URL);
+const IOS_APP_ID = process.env.PORTAL_IOS_APP_ID?.trim() || null;
 const LOCAL_AUTH_BYPASS_REQUESTED = process.env.PORTAL_LOCAL_AUTH_BYPASS === "1";
 const LOCAL_AUTH_BYPASS = LOCAL_AUTH_BYPASS_REQUESTED && !IS_PROD && isLoopbackUrl(PUBLIC_URL);
 const LOCAL_AUTH_PRINCIPAL = process.env.PORTAL_DEV_PRINCIPAL || process.env.USER || "dev-admin";
@@ -854,6 +856,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       iosLinkHtml(ORIGIN, IOS_INSTALL_URL),
       `${PAGE_CSP}; script-src '${DESKTOP_LAUNCH_SCRIPT_HASH}'`,
     );
+  if (IOS_APP_ID && method === "GET" && pathname === "/.well-known/apple-app-site-association")
+    return json(res, 200, iosAppSiteAssociation(IOS_APP_ID));
 
   const brokerPath = brokerRouteFor(method, pathname);
   const reauthentication =

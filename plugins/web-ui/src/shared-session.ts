@@ -9,7 +9,8 @@ import { decorateTextCodeBlocks } from "./text-code";
 import { markdown } from "./message-markdown";
 import { sharedImagePolicy } from "./shared-image-policy";
 import { installMarkdownSanitizer } from "./markdown-sanitize";
-import { brandName, brandMark, attachmentGallery, chipBadge, copyText } from "./ui";
+import { brandMark, attachmentGallery, chipBadge, copyText } from "./ui";
+import { brandName } from "./brand-name";
 import { icon } from "./icons";
 
 interface SharedTranscript {

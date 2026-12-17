@@ -193,3 +193,52 @@ export function approveLabel(count: number, scope: GrantScope, short = false): s
   if (scope === "always") return `Always approve${all}`;
   return `Approve${all}${scope === "session" ? " for this session" : ""}`;
 }
+
+export interface ApprovalRecord {
+  approved: boolean;
+  command: string;
+  requestId?: string;
+  scope?: string;
+  declined?: string;
+  purpose?: string;
+  summary?: string;
+  grantCovers?: string;
+  call?: { tool: string; input: Record<string, unknown> };
+}
+
+export const APPROVED_LABEL: Record<string, string> = {
+  once: "Approved",
+  session: "Approved for this session",
+  always: "Always approved",
+};
+
+export function approvalRecordText(d: ApprovalRecord): {
+  approval: PendingApproval;
+  verdict: string;
+  what: string;
+  expired: boolean;
+  covers?: string;
+} {
+  const approval: PendingApproval = {
+    requestId: d.requestId ?? "",
+    command: d.command,
+    ...(d.purpose ? { purpose: d.purpose } : {}),
+    ...(d.summary ? { summary: d.summary } : {}),
+    ...(d.call ? { call: d.call } : {}),
+  };
+  const call = approvalCall(approval);
+  const expired = d.declined === "expired";
+  let verdict = expired ? "Expired" : "Declined";
+  if (d.approved) verdict = APPROVED_LABEL[d.scope ?? "once"] ?? "Approved";
+  const covers =
+    d.approved && d.grantCovers && d.scope !== "once"
+      ? `Covers ${d.grantCovers} ${d.scope === "session" ? "in this session" : "in every session"}.`
+      : undefined;
+  return {
+    approval,
+    verdict,
+    what: call || approval.purpose ? approvalHeading(approval, call) : d.command,
+    expired,
+    ...(covers ? { covers } : {}),
+  };
+}

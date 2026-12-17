@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct NativeSentEmail: Decodable, Identifiable {
+  var subjectLabel: String { subject.isEmpty ? "(No subject)" : subject }
   struct Message: Decodable {
     let from: String
     let to: String
@@ -24,6 +25,7 @@ struct NativeSentEmail: Decodable, Identifiable {
   let attachments: [String]?
   let rfcMessageId: String?
   var plainBody: String { html == true ? Self.plain(body ?? "") : body ?? "" }
+  var recipients: String { to.isEmpty ? "Undisclosed recipients" : to }
   static let chatLimit = 50000
   var chatSource: String {
     guard let conversation, !conversation.isEmpty else { return plainBody }
@@ -210,15 +212,18 @@ final class SentMailModel {
   }
 }
 
-struct NativeSentMailView: View {
+struct NativeSentMailView<Header: View>: View {
   let user: String
+  let header: Header
   @State private var model: SentMailModel
-  init(client: APIClient, user: String) {
+  init(client: APIClient, user: String, @ViewBuilder header: () -> Header) {
     self.user = user
+    self.header = header()
     _model = State(initialValue: SentMailModel(client: client))
   }
   var body: some View {
     QMList {
+      header
       if !model.accountEmail.isEmpty {
         Text(model.accountEmail).font(.caption).foregroundStyle(.secondary)
       }
@@ -227,14 +232,17 @@ struct NativeSentMailView: View {
           NativeSentMailDetail(client: model.client, user: user, original: message)
         } label: {
           VStack(alignment: .leading, spacing: 6) {
-            Text(message.subject.isEmpty ? "No subject" : message.subject).font(.headline)
-            Text("To: \(message.to)").font(.subheadline)
+            HStack(alignment: .firstTextBaseline) {
+              Text("To: \(message.recipients)").font(.headline).lineLimit(1)
+              Spacer()
+              Text(
+                Date(timeIntervalSince1970: message.sentAt / 1000).formatted(
+                  .relative(presentation: .named))
+              ).font(.caption).foregroundStyle(.secondary)
+            }
+            Text(message.subjectLabel).font(.subheadline)
             Text(NativeSentEmail.plain(message.snippet ?? "")).lineLimit(2).foregroundStyle(
               .secondary)
-            Text(
-              Date(timeIntervalSince1970: message.sentAt / 1000)
-                .formatted(date: .abbreviated, time: .shortened)
-            ).font(.caption)
           }
         }
       }
@@ -246,9 +254,9 @@ struct NativeSentMailView: View {
         Button("Load more") { Task { await model.load(more: true) } }.disabled(model.busy)
       }
       if model.messages.isEmpty && model.loaded && model.error == nil {
-        ContentUnavailableView("No sent mail", systemImage: "paperplane")
+        ContentUnavailableView("No sent emails in this account.", systemImage: "paperplane")
       }
-    }.navigationTitle("Sent mail").task { await model.load() }.refreshable { await model.load() }
+    }.task { await model.load() }.refreshable { await model.load() }
       .modifier(
         NativeCollectionRefresh(
           active: model.busy && (model.loaded || model.error != nil), label: "Loading sent mail"))
@@ -270,8 +278,8 @@ struct NativeSentMailDetail: View {
   var body: some View {
     QMList {
       Section {
-        Text(original.subject.isEmpty ? "No subject" : original.subject).font(.headline)
-        LabeledContent("To", value: original.to)
+        Text(original.subjectLabel).font(.headline)
+        LabeledContent("To", value: original.recipients)
         Text(
           Date(timeIntervalSince1970: original.sentAt / 1000)
             .formatted(date: .abbreviated, time: .shortened))

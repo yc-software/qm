@@ -100,7 +100,8 @@ import {
 
 import { createModelPicker } from "./model-picker";
 import { createMentionAdds } from "./mention-add";
-import { addToChat, peopleNames, type ChatMember } from "./members";
+import { addToChat, type ChatMember } from "./members";
+import { peopleNames } from "./system-note-text";
 import { sendInStartedChat } from "./new-chat";
 import { nextPromptSuggestion } from "./next-prompt";
 import { createBotRoute } from "./bot-route";
@@ -1331,7 +1332,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   function normalizeLoadoutEntry(entry: LoadoutEntry, option: ModelOption): LoadoutEntry {
     return {
       value: option.value,
-      effort: offeredEffort(option.model, entry.effort, defaultEffortForModel(option.model)),
+      effort: offeredEffort(option.model, entry.effort),
       fast: entry.fast && modelSupportsFastMode(scopeKey(), option.model.id),
     };
   }

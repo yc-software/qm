@@ -38,6 +38,7 @@ private struct QueueMutationResponse: Decodable {
   let accepted: Bool?
   let replayed: Bool?
   let reason: String?
+  let error: String?
 }
 
 @MainActor
@@ -82,7 +83,21 @@ final class QueuedInputsModel {
 
   func settleSteering(recorded timestamps: Set<String>) {
     guard !steering.isEmpty else { return }
-    steering.removeAll { timestamps.contains("queued-steer:\(threadRef):\($0.runId)") }
+    steering.removeAll { timestamps.contains($0.runId) }
+  }
+
+  func steered(_ text: String, into runID: String, recordedAs ts: String, hasAttachments: Bool) {
+    if runID != activeRunID { steering = [] }
+    activeRunID = runID
+    steering.append(QueuedInput(runId: ts, text: text, hasAttachments: hasAttachments ? true : nil))
+  }
+
+  func isSteering(_ input: QueuedInput) -> Bool {
+    steering.contains { $0.runId == steerKey(input) }
+  }
+
+  private func steerKey(_ input: QueuedInput) -> String {
+    "queued-steer:\(threadRef):\(input.runId)"
   }
 
   func refresh() async {
@@ -161,8 +176,8 @@ final class QueuedInputsModel {
     var failure: String {
       switch self {
       case .edit: "Edit was not confirmed."
-      case .withdraw: "Removal was not confirmed."
-      case .steer: "Steering was not confirmed. Check the queue and transcript before trying again."
+      case .withdraw: "Could not remove the queued message."
+      case .steer: "Could not confirm steering. Try again."
       }
     }
   }
@@ -186,11 +201,11 @@ final class QueuedInputsModel {
         case .withdraw:
           path = "api/runs/\(runID)/withdraw"
           method = "POST"
-          statusCodes = []
+          statusCodes = [404, 409]
         case .steer(let active):
           path = "api/runs/\(active)/signal"
           method = "POST"
-          statusCodes = [409]
+          statusCodes = [404, 409]
         }
         let response: QueueMutationResponse = try await client.fetch(
           path, body: body, method: method, accepting: statusCodes)
@@ -199,29 +214,40 @@ final class QueuedInputsModel {
         let confirmed: Bool
         switch action {
         case .edit: confirmed = response.edited == true
-        case .withdraw: confirmed = response.withdrawn == true
+        case .withdraw: confirmed = true
         case .steer:
           confirmed =
             response.accepted == true || response.replayed == true
-            || response.reason == "queued_started"
+            || response.reason == "queued_started" || response.error == "not_found"
         }
         guard confirmed else {
-          throw QMError.message(
-            "The message changed or already started. Refresh the queue and try again.")
+          switch response.reason {
+          case "queued_changed":
+            throw QMError.message("The queued message changed. Try steering it again.")
+          case "not_steerable":
+            throw QMError.message("This message will run as its own turn after the current one.")
+          default:
+            throw QMError.message(
+              "The message changed or already started. Refresh the queue and try again.")
+          }
         }
         switch action {
         case .edit, .withdraw:
           if edit?.runID == runID { edit = nil }
         case .steer:
           if response.accepted == true, let input = inputs.first(where: { $0.runId == runID }) {
-            steering.append(input)
+            steering.append(
+              QueuedInput(
+                runId: steerKey(input), text: input.text, hasAttachments: input.hasAttachments))
           }
         }
       } catch is CancellationError {
+      } catch QMError.message(let message) {
+        guard !Task.isCancelled, expectedRevision == revision else { return }
+        self.actionError = message
       } catch {
         guard !Task.isCancelled, expectedRevision == revision else { return }
-        self.actionError =
-          "\(action.failure) The message may have changed or started. \(error.localizedDescription)"
+        self.actionError = "\(action.failure) \(error.localizedDescription)"
       }
       guard expectedRevision == revision else { return }
       mutatingRunID = nil
@@ -235,17 +261,18 @@ final class QueuedInputsModel {
 struct QueuedRunsView: View {
   let model: QueuedInputsModel
   let allowsSteering: Bool
+  var compact = false
 
   private var waiting: [QueuedInput] {
-    model.inputs.filter { input in !model.steering.contains { $0.runId == input.runId } }
+    model.inputs.filter { !model.isSteering($0) }
   }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       if !model.steering.isEmpty || !waiting.isEmpty || model.edit != nil {
         Group {
-          if model.steering.count + waiting.count > 3 {
-            ScrollView(.vertical) { rows }.frame(height: 200)
+          if model.steering.count + waiting.count > (compact ? 1 : 3) {
+            ScrollView(.vertical) { rows }.frame(height: compact ? 100 : 200)
           } else {
             rows
           }
@@ -319,9 +346,11 @@ struct QueuedRunsView: View {
         } label: {
           Label("Steer", systemImage: "arrow.turn.down.right")
             .font(.footnote.weight(.semibold))
-            .foregroundStyle(QMTheme.paper)
+            .foregroundStyle(QMTheme.ink)
             .padding(.horizontal, 12).frame(minHeight: 32)
-            .background(QMTheme.ink.opacity(model.activeRunID == nil ? 0.25 : 1), in: Capsule())
+            .background(QMTheme.paper, in: Capsule())
+            .overlay(Capsule().strokeBorder(QMTheme.border))
+            .opacity(model.activeRunID == nil ? 0.45 : 1)
             .frame(minHeight: 44)
         }
         .disabled(model.activeRunID == nil || model.mutating || model.retrying)

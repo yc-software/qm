@@ -100,7 +100,9 @@ import {
 } from "./personas";
 import { errMessage, swallow, swallowAs } from "../../chassis/src/errors";
 import { UNLISTED_SESSION_SURFACES } from "../../chassis/src/session-surfaces.ts";
-import { brandName, copyText, menuSelect, relTime, sheenLabel, workingWave } from "./ui";
+import { copyText, menuSelect, relTime, sheenLabel, workingWave } from "./ui";
+import { brandName } from "./brand-name";
+import { channelLabel, defaultSessionTitle, sessionTitle } from "./session-title";
 import { renameField } from "./rename-field";
 import { chatSurfaceMark } from "./surface-mark";
 import { icon } from "./icons";
@@ -414,22 +416,6 @@ function projectMenuKey(scopeId: string): string {
   return `project:${scopeId}`;
 }
 
-export type TitledSession = Pick<CoreSession, "id" | "title" | "type" | "surface" | "channelName">;
-
-export function defaultSessionTitle(s: TitledSession): string {
-  const automation = automationRunLabel(s);
-  if (automation) return automation;
-  const surface = surfaceOf(s);
-  if (surface === "web") return "Web chat";
-  if (s.type === "channel") return channelLabel(s) ?? "Channel";
-  if (s.type === "group") return groupDmText(s.channelName) ?? s.channelName?.trim() ?? "Group DM";
-  return surface === "chat" ? "Direct message" : "Untitled chat";
-}
-
-function channelLabel(s: TitledSession): string | null {
-  return s.channelName && s.channelName.trim() ? `#${s.channelName.replace(/^#/, "")}` : null;
-}
-
 export function groupDmTitle(s: CoreSession): TemplateResult | string {
   if (s.title && s.title.trim()) return s.title;
   if (s.type !== "group") return defaultSessionTitle(s);
@@ -439,10 +425,6 @@ export function groupDmTitle(s: CoreSession): TemplateResult | string {
     <span class="group-dm-count">${label.count}</span>
     <span class="group-dm-names">${label.text}</span>
   </span>`;
-}
-
-export function sessionTitle(s: TitledSession): string {
-  return s.title && s.title.trim() ? s.title : defaultSessionTitle(s);
 }
 
 function visibleSessions(): CoreSession[] {

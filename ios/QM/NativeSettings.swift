@@ -114,6 +114,11 @@ struct NativeSettingsView: View {
       Section("Workspace") {
         LabeledContent("Signed in as", value: identity.displayName ?? identity.user)
         LabeledContent("Workspace", value: identity.companyName ?? client.baseURL.host ?? "QM")
+        NavigationLink {
+          NativeSpendView(client: client)
+        } label: {
+          Label("My spend", systemImage: "dollarsign.circle")
+        }
       }
       Section("Appearance") {
         Picker("Theme", selection: $appearance) {
@@ -146,10 +151,15 @@ struct NativeSettingsView: View {
         } label: {
           Label("Connections and credentials", systemImage: "key")
         }
+        NavigationLink {
+          NativeApprovalGrantsView(model: ApprovalGrantsModel(client: client))
+        } label: {
+          Label("Standing approvals", systemImage: "checkmark.shield")
+        }
       }
       Section("Defaults") {
         NavigationLink("Model and effort") {
-          RuntimeControlsView(client: client, scopeID: "personal:\(identity.user)")
+          RuntimeControlsView(client: client, scopeID: identity.personalScope)
         }
       }
       Section("About") {
@@ -219,7 +229,7 @@ struct NativeModelAccountsView: View {
               } ?? "Not connected"
             ) {
               Button(connection == nil ? "Connect" : "Replace account") { connecting = provider }
-                .primaryConnectionAction()
+                .primaryAction()
               if connection != nil {
                 Button("Disconnect", role: .destructive) { disconnecting = provider }
               }
@@ -443,7 +453,7 @@ struct NativeSlackAccountView: View {
             title: status?.connected == true ? "Reconnect" : "Connect",
             busyTitle: "Connecting…", busy: busy)
         }
-        .primaryConnectionAction()
+        .primaryAction()
         .disabled(busy)
       }
       if let user = status?.user { LabeledContent("Account", value: user) }

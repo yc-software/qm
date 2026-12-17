@@ -1,7 +1,9 @@
+import MarkdownUI
 import SwiftUI
 
 struct NativeConversationTools: View {
   @Bindable var model: ChatModel
+  @Environment(\.qmIdentity) private var identity
   @State private var sharing = false
   @State private var choosingModel = false
   @State private var fork: Conversation?
@@ -15,7 +17,7 @@ struct NativeConversationTools: View {
           ForEach(
             NativeForkPoint.points(
               model.transcriptEntries, inheritedBoundary: model.conversation.forkBoundarySeq,
-              surface: model.conversation.surface)
+              viewer: model.viewer)
           ) { point in
             Text(String(point.title.prefix(70))).tag(point.id)
           }
@@ -51,12 +53,17 @@ struct NativeConversationTools: View {
         NavigationLink("Files") {
           NativeFilesView(client: model.client, scope: model.conversation.scopeId)
         }
-        NavigationLink("Skills") {
-          NativeSkillsView(
-            client: model.client, user: model.user, scope: model.conversation.scopeId)
-        }
-        NavigationLink("Apps") {
-          NativeAppsView(client: model.client, user: model.user, scope: model.conversation.scopeId)
+        if let identity {
+          NavigationLink("Skills") {
+            NativeSkillsView(
+              client: model.client, personalScope: identity.personalScope,
+              scope: model.conversation.scopeId)
+          }
+          NavigationLink("Apps") {
+            NativeAppsView(
+              client: model.client, user: model.user, personalScope: identity.personalScope,
+              scope: model.conversation.scopeId)
+          }
         }
         Button("Model and effort") { choosingModel = true }
       }
@@ -195,29 +202,12 @@ struct NativeActivityView: View {
 }
 
 struct NativeBackground: Decodable {
-  struct Job: Decodable, Identifiable {
-    let processId: String
-    let command: String
-    let startedAt: Double
-    let expiresAt: Double
-    var id: String { processId }
+  let labels: NativeTranscript.Background
+
+  init(from decoder: Decoder) throws {
+    labels = try NativeTranscript.shared.display(
+      NativeTranscript.Background.self, "background", for: NativeActivityValue(from: decoder))
   }
-  struct Watch: Decodable, Identifiable {
-    let id: String
-    let processId: String
-    let command: String
-    let pattern: String?
-    let instructions: String?
-    let expiresAt: Double
-  }
-  struct Cron: Decodable, Identifiable {
-    let id: String
-    let title: String?
-    let nextFireAt: Double?
-  }
-  let jobs: [Job]
-  let watches: [Watch]
-  let crons: [Cron]
 }
 struct NativeBackgroundOutput: Decodable {
   let chunk: String
@@ -241,36 +231,39 @@ struct NativeBackgroundView: View {
       }
       if let error { Text(error).foregroundStyle(.red) }
       Section("Processes") {
-        ForEach(work?.jobs ?? []) { job in
+        ForEach(work?.labels.jobs ?? []) { job in
           NavigationLink {
             NativeProcessOutput(
               client: client, sessionID: conversation.id, processID: job.processId,
               command: job.command)
           } label: {
             VStack(alignment: .leading, spacing: 6) {
-              Text(job.command).font(.body.monospaced())
-              Text(Date(timeIntervalSince1970: job.startedAt / 1000), style: .time).font(.caption)
+              if let purpose = job.purpose {
+                Text(purpose)
+              } else {
+                Text(job.command).font(.body.monospaced())
+              }
+              Text(job.meta).font(.caption).foregroundStyle(.secondary)
             }
           }
         }
-        if work?.jobs.isEmpty == true { Text("No running processes").foregroundStyle(.secondary) }
+        if work?.labels.jobs.isEmpty == true {
+          Text("No running processes").foregroundStyle(.secondary)
+        }
       }
       Section("Watches") {
-        ForEach(work?.watches ?? []) { watch in
+        ForEach(work?.labels.watches ?? []) { watch in
           VStack(alignment: .leading, spacing: 6) {
-            Text(watch.command).font(.headline)
-            if let pattern = watch.pattern { Text(pattern).font(.caption.monospaced()) }
-            if let instructions = watch.instructions { Text(instructions) }
+            Text(watch.title)
+            Text(watch.meta).font(.caption).foregroundStyle(.secondary)
           }
         }
       }
       Section("Scheduled tasks") {
-        ForEach(work?.crons ?? []) { cron in
+        ForEach(work?.labels.crons ?? []) { cron in
           VStack(alignment: .leading, spacing: 6) {
-            Text(cron.title ?? cron.id)
-            if let next = cron.nextFireAt {
-              Text(Date(timeIntervalSince1970: next / 1000), style: .date).font(.caption)
-            }
+            Text(cron.title)
+            Text(cron.meta).font(.caption).foregroundStyle(.secondary)
           }
         }
       }
@@ -358,7 +351,9 @@ struct NativeForkPoint: Identifiable {
   let id: String
   let title: String
   let cut: String
-  static func points(_ items: [Item], inheritedBoundary: Int? = nil, surface: String? = nil)
+  static func points(
+    _ items: [Item], inheritedBoundary: Int? = nil, viewer: NativeTranscript.Viewer = .anonymous
+  )
     -> [Self]
   {
     let entriesByID = Dictionary(
@@ -374,7 +369,7 @@ struct NativeForkPoint: Identifiable {
       if hasText || hasAttachments { userSeqs.append(sequence) }
     }
 
-    return chatMessages(items, surface: surface).compactMap { message in
+    return chatMessages(items, viewer: viewer).compactMap { message in
       guard ["user", "assistant"].contains(message.role), let entry = entriesByID[message.id],
         let seq = entry.seq
       else { return nil }
@@ -475,6 +470,7 @@ final class NativeSlackReplyModel {
 struct NativeSlackReplyBar<Fallback: View>: View {
   @State private var model: NativeSlackReplyModel
   @State private var linking = false
+  @State private var focused = false
   private let isSlackThread: Bool
   @ViewBuilder let fallback: () -> Fallback
   init(
@@ -490,11 +486,20 @@ struct NativeSlackReplyBar<Fallback: View>: View {
     VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 8) {
         if model.connected {
-          TextField("Reply in Slack as \(model.user ?? "yourself")", text: $model.text)
-            .padding(.horizontal, 16).frame(minHeight: 44)
-            .composerChrome()
-            .disabled(model.sending)
-            .onSubmit { Task { _ = await model.send() } }
+          ComposerField(
+            text: $model.text, focused: $focused, placeholder: "Reply in thread…",
+            accessibilityLabel: "Reply in Slack as \(model.user ?? "yourself")", maxLines: 6,
+            acceptsImagePaste: false, onPasteImages: { _ in }
+          )
+          .overlay(alignment: .topLeading) {
+            if model.text.isEmpty {
+              Text("Reply in thread…").foregroundStyle(Color(uiColor: .placeholderText))
+                .allowsHitTesting(false).accessibilityHidden(true)
+            }
+          }
+          .padding(.horizontal, 16).padding(.vertical, 11).frame(minHeight: 44)
+          .composerChrome()
+          .disabled(model.sending)
           Button {
             Task { _ = await model.send() }
           } label: {
@@ -551,7 +556,9 @@ struct NativeSideChat: Decodable, Identifiable {
     struct Result: Decodable { let session: Conversation }
     guard let sequence = message.sequence,
       let quote = message.text.components(separatedBy: "\n\n")
-        .map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) }).first(where: { !$0.isEmpty })
+        .map({
+          MarkdownContent($0).renderPlainText().trimmingCharacters(in: .whitespacesAndNewlines)
+        }).first(where: { !$0.isEmpty })
     else { throw QMError.message("This message hasn’t synced yet. Try again in a moment.") }
     let result: Result = try await client.fetch(
       "api/sessions/\(sessionID.apiComponent)/fork",

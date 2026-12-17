@@ -65,6 +65,7 @@ struct ResourceSearchGroup: Identifiable {
 final class NativeWorkspaceSearchModel {
   let client: APIClient
   let user: String
+  let personalScope: String
   var query = "" {
     didSet {
       guard query != oldValue else { return }
@@ -85,9 +86,10 @@ final class NativeWorkspaceSearchModel {
   var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
   var active: Bool { term.count >= 2 }
 
-  init(client: APIClient, user: String) {
+  init(client: APIClient, user: String, personalScope: String) {
     self.client = client
     self.user = user
+    self.personalScope = personalScope
   }
 
   var groups: [ResourceSearchGroup] {
@@ -163,20 +165,36 @@ final class NativeWorkspaceSearchModel {
   }
 
   func ask() -> ChatModel {
-    let model = ChatModel(
-      conversation: .draft(user: user), client: client, user: user, knownSession: false)
-    model.draft =
-      "Find the chat, skill, cron, app, or other resource matching this search query and give me a link: \(term)"
-    return model
+    .prefilled(
+      "Find the chat, skill, cron, app, or other resource matching this search query and give me a link: \(term)",
+      client: client, user: user, scopeId: personalScope)
+  }
+}
+
+extension ChatModel {
+  static func prefilled(
+    _ draft: String, client: APIClient, user: String, scopeId: String,
+    channelName: String? = nil
+  ) -> ChatModel {
+    let chat = ChatModel(
+      conversation: .draft(user: user, scopeId: scopeId, channelName: channelName),
+      client: client, user: user, knownSession: false)
+    chat.draft = draft
+    chat.saveDraft()
+    return chat
   }
 }
 
 struct SearchView: View {
   @State private var model: NativeWorkspaceSearchModel
   @State private var asking: ChatModel?
+  let onOpen: (String, Int?) -> Void
 
-  init(client: APIClient, user: String) {
-    _model = State(initialValue: NativeWorkspaceSearchModel(client: client, user: user))
+  init(client: APIClient, identity: Identity, onOpen: @escaping (String, Int?) -> Void) {
+    _model = State(
+      initialValue: NativeWorkspaceSearchModel(
+        client: client, user: identity.user, personalScope: identity.personalScope))
+    self.onOpen = onOpen
   }
 
   var body: some View {
@@ -226,7 +244,8 @@ struct SearchView: View {
         Text(group.kind.label).font(.caption).foregroundStyle(.secondary)
         ForEach(group.hits) { hit in
           NavigationLink {
-            NativeResourceDestination(client: model.client, user: model.user, hit: hit)
+            NativeResourceDestination(
+              client: model.client, user: model.user, personalScope: model.personalScope, hit: hit)
           } label: {
             HStack(spacing: 14) {
               Image(systemName: group.kind.symbol).foregroundStyle(QMTheme.ink)
@@ -250,10 +269,8 @@ struct SearchView: View {
   private var messagesSection: some View {
     Section("Messages") {
       ForEach(model.hits) { hit in
-        NavigationLink {
-          NativeConversationDestination(
-            client: model.client, user: model.user, sessionID: hit.sessionId,
-            initialSequence: hit.matchedTitle ? nil : hit.seq)
+        Button {
+          onOpen(hit.sessionId, hit.matchedTitle ? nil : hit.seq)
         } label: {
           VStack(alignment: .leading, spacing: 8) {
             Text(hit.title ?? "Conversation").font(.headline)
@@ -280,9 +297,9 @@ enum NativeResourceTarget {
   case context(ContextsModel, WorkspaceContext)
 
   @MainActor
-  static func resolve(_ hit: ResourceSearchHit, client: APIClient, user: String) async throws
-    -> NativeResourceTarget?
-  {
+  static func resolve(
+    _ hit: ResourceSearchHit, client: APIClient, user: String, personalScope: String
+  ) async throws -> NativeResourceTarget? {
     func loaded(_ error: String?) throws {
       if let error { throw QMError.message(error) }
     }
@@ -291,7 +308,7 @@ enum NativeResourceTarget {
       struct Found: Decodable { let skill: NativeSkill? }
       async let found: Found = try await client.fetch(
         "api/skills/\(hit.id.apiComponent)", accepting: [404])
-      let model = SkillsModel(client: client, user: user)
+      let model = SkillsModel(client: client, personalScope: personalScope)
       await model.load()
       guard let skill = try await found.skill else { return nil }
       try loaded(model.error)
@@ -325,7 +342,9 @@ enum NativeResourceTarget {
 struct NativeResourceDestination: View {
   let client: APIClient
   let user: String
+  let personalScope: String
   let hit: ResourceSearchHit
+  @Environment(\.qmIdentity) private var identity
   @State private var target: NativeResourceTarget?
   @State private var missing = false
   @State private var error: String?
@@ -337,13 +356,14 @@ struct NativeResourceDestination: View {
         switch target {
         case .skill(let model, let skill): NativeSkillDetail(model: model, original: skill)
         case .cron(let model, let cron): NativeCronDetail(model: model, original: cron, user: user)
-        case .app(let app): NativeAppDetail(client: client, user: user, original: app)
+        case .app(let app):
+          NativeAppDetail(client: client, user: user, personalScope: personalScope, original: app)
         case .webhook(let model, let webhook):
           NativeWebhookDetail(model: model, original: webhook, user: user)
         case .context(let model, let context):
-          ContextDetailView(
-            model: model, original: context,
-            identity: Identity(user: user, companyName: nil, displayName: nil))
+          if let identity {
+            ContextDetailView(model: model, original: context, identity: identity)
+          }
         }
       } else if let error {
         ContentUnavailableView {
@@ -372,7 +392,8 @@ struct NativeResourceDestination: View {
       missing = false
       do {
         let generation = client.generation
-        let resolved = try await NativeResourceTarget.resolve(hit, client: client, user: user)
+        let resolved = try await NativeResourceTarget.resolve(
+          hit, client: client, user: user, personalScope: personalScope)
         try Task.checkCancellation()
         guard client.generation == generation else { return }
         target = resolved

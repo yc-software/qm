@@ -1,5 +1,6 @@
 import { html, nothing, render } from "lit";
-import { formatBytes, relTime } from "../ui.ts";
+import { relTime } from "../ui.ts";
+import { formatBytes } from "../format-bytes.ts";
 import { cronScheduleDetail, cronScheduleSummary } from "../cron-format.ts";
 import {
   load,

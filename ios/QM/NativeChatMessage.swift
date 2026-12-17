@@ -1,3 +1,4 @@
+import MarkdownUI
 import SwiftUI
 
 struct NativeChatMessageView: View {
@@ -12,10 +13,35 @@ struct NativeChatMessageView: View {
   var forking = false
   var streaming = false
   var slack: NativeSlackRowStyle? = nil
+  var pin: NativePromptPin? = nil
 
   @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+  @Environment(\.qmIdentity) private var identity
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   private var isUser: Bool { message.role == "user" }
+
+  private var speakerLabel: String? {
+    guard showSpeaker else { return nil }
+    guard isUser else { return Self.agentName }
+    guard !MessageSpeakers.same(message.speakerID, identity?.user) else { return nil }
+    return message.speaker
+  }
+
+  private var copyableText: String {
+    if let plainText = message.plainText { return plainText }
+    guard isUser else { return message.text }
+    return MarkdownContent(message.text).renderPlainText()
+      .replacingOccurrences(of: "\u{00A0}", with: " ")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  private var time: String? {
+    guard !streaming, ["user", "assistant"].contains(message.role),
+      let createdAt = message.createdAt
+    else { return nil }
+    return MessageTime.format(Date(timeIntervalSince1970: createdAt / 1000))
+  }
 
   var askAbout: (() -> Void)? {
     guard let onAskAbout, message.role == "assistant", message.sequence != nil,
@@ -47,48 +73,93 @@ struct NativeChatMessageView: View {
 
   private var messageBody: some View {
     NativeMessageLayout(isUser: isUser, compact: horizontalSizeClass != .regular) {
-      VStack(alignment: .leading, spacing: 8) {
-        if message.steered {
-          Label("Steered the running task", systemImage: "arrow.turn.down.right")
-            .font(.caption).foregroundStyle(.secondary)
+      VStack(alignment: isUser ? .trailing : .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 8) {
+          if message.steered {
+            Label("Steered the running task", systemImage: "arrow.turn.down.right")
+              .font(.caption).foregroundStyle(.secondary)
+          }
+          if message.role == "error", message.modelBudget == nil {
+            Label("Task failed", systemImage: "exclamationmark.circle")
+              .font(.subheadline.weight(.medium)).foregroundStyle(.red)
+          } else if let speakerLabel {
+            Text(speakerLabel).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+          }
+          content
         }
-        if message.role == "error" {
-          Label("Task failed", systemImage: "exclamationmark.circle")
-            .font(.subheadline.weight(.medium)).foregroundStyle(.red)
-        } else if showSpeaker {
-          Text(isUser ? message.speaker ?? "Input" : Self.agentName)
-            .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+        .padding(.horizontal, isUser ? 14 : 0)
+        .padding(.vertical, isUser ? 10 : 0)
+        .background(
+          isUser ? QMTheme.surface.opacity(pin?.stuck == true ? 1 : 0.76) : .clear,
+          in: RoundedRectangle(cornerRadius: 18)
+        )
+        .shadow(color: .black.opacity(pin?.stuck == true ? 0.12 : 0), radius: 8, y: 2)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: pin?.stuck)
+        if let time {
+          Text(time).font(.caption2).foregroundStyle(.secondary)
+            .padding(.horizontal, isUser ? 6 : 0)
         }
-        content
       }
-      .padding(.horizontal, isUser ? 14 : 0)
-      .padding(.vertical, isUser ? 10 : 0)
-      .background(
-        isUser ? QMTheme.surface.opacity(0.76) : .clear,
-        in: RoundedRectangle(cornerRadius: 18)
-      )
     }
     .tint(.brown)
     .contextMenu { if !streaming { messageActions } }
   }
 
+  private var text: some View {
+    MessageMarkdown(
+      text: message.text, client: client, files: message.referencedFiles, streaming: streaming
+    )
+    .lineSpacing(3)
+  }
+
   @ViewBuilder private var content: some View {
+    if let via = message.via {
+      Label(via, systemImage: "arrow.turn.down.right")
+        .font(.caption).foregroundStyle(.secondary)
+    }
     if !message.text.isEmpty {
-      MessageMarkdown(text: message.text, client: client, files: message.referencedFiles)
-        .lineSpacing(3)
+      if let pin {
+        NativePinnedPromptText(pin: pin) { text }
+      } else {
+        text
+      }
     }
     if message.deleted || message.edited {
-      Label(
-        message.deleted ? "Deleted in Slack" : "Edited in Slack",
-        systemImage: message.deleted ? "trash" : "pencil"
-      )
+      Text(message.deleted ? "(deleted)" : "(edited)").font(.caption).foregroundStyle(.secondary)
+    }
+    if !message.reactions.isEmpty {
+      HStack(spacing: 6) {
+        ForEach(message.reactions, id: \.emoji) { reaction in
+          Text("\(reaction.emoji) \(reaction.people.count)")
+            .font(.caption)
+            .padding(.horizontal, 8).padding(.vertical, 3)
+            .overlay { Capsule().strokeBorder(QMTheme.border, lineWidth: 1) }
+            .accessibilityLabel(
+              "\(reaction.emoji) from \(reaction.people.formatted(.list(type: .and)))")
+        }
+      }
+    }
+    if let continuing = message.continuing {
+      Label("Continuing: \(continuing)", systemImage: "arrow.clockwise")
+        .font(.caption).foregroundStyle(.secondary)
+    }
+    if !message.earlier.isEmpty {
+      DisclosureGroup("Edited") {
+        ForEach(Array(message.earlier.enumerated()), id: \.offset) { _, text in
+          MessageMarkdown(text: text, client: client, files: message.referencedFiles)
+            .foregroundStyle(.secondary)
+        }
+      }
       .font(.caption).foregroundStyle(.secondary)
     }
     ForEach(message.playgrounds) { artifact in
-      NativePlaygroundCard(artifact: artifact, client: client)
+      NativeHTMLPreview(
+        file: DeliveredFile(name: artifact.title + ".html", artifactId: artifact.artifactId),
+        client: client, title: artifact.title)
     }
-    ForEach(Array(message.files.enumerated()), id: \.offset) { _, file in
-      FileAttachmentView(file: file, client: client)
+    NativeTranscriptCards(message: message, client: client)
+    if !message.files.isEmpty {
+      NativeMessageFiles(files: message.files, client: client)
     }
     if forking {
       NativeActionLabel(
@@ -100,24 +171,22 @@ struct NativeChatMessageView: View {
 
   @ViewBuilder private func noticeView(_ notice: ChatNotice) -> some View {
     switch notice {
-    case .approval(let approved, let command, let scope):
+    case .approval(let verdict, let what, let approved, let expired, let covers):
       VStack(alignment: .leading, spacing: 6) {
         Label(
-          Approval.verdict(approved: approved, scope: scope),
-          systemImage: approved ? "checkmark.shield" : "xmark.shield"
+          verdict,
+          systemImage: approved ? "checkmark.shield" : expired ? "clock" : "xmark.shield"
         )
         .font(.caption.weight(.medium))
-        Text(command).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
+        Text(what).font(.footnote).textSelection(.enabled)
+        if let covers { Text(covers).font(.caption) }
       }
       .foregroundStyle(.secondary)
       .padding(.vertical, 4)
-    case .revision(let action, let speaker, let text):
+    case .revision(let action, let label, let text):
       VStack(alignment: .leading, spacing: 6) {
-        Label(
-          "\(speaker?.isEmpty == false ? speaker! : "The user") \(action == "deleted" ? "deleted" : "edited") their message",
-          systemImage: action == "deleted" ? "trash" : "pencil"
-        )
-        .font(.caption)
+        Label(label, systemImage: action == "deleted" ? "trash" : "pencil")
+          .font(.caption)
         if action == "edited", !text.isEmpty {
           Text(text).font(.footnote).textSelection(.enabled)
         }
@@ -131,8 +200,16 @@ struct NativeChatMessageView: View {
         subagentLabel(mail)
       }
       .buttonStyle(.plain)
-    case .stopped:
-      Label("Stopped", systemImage: "stop.circle")
+    case .retracted(let reason, let text):
+      DisclosureGroup {
+        MessageMarkdown(text: text, client: client, files: message.referencedFiles)
+      } label: {
+        Label("Retracted: \(reason)", systemImage: "arrow.uturn.backward")
+      }
+      .font(.caption).foregroundStyle(.secondary)
+      .padding(.vertical, 4)
+    case .stopped(let label):
+      Label(label, systemImage: "stop.circle")
         .font(.caption).foregroundStyle(.secondary)
         .padding(.vertical, 4)
     case .status(let text):
@@ -149,7 +226,7 @@ struct NativeChatMessageView: View {
       }
       .padding(.horizontal, 10).padding(.vertical, 4)
       .overlay { Capsule().strokeBorder(QMTheme.border, lineWidth: 1) }
-      Text(mail.status).foregroundStyle(.secondary).fixedSize()
+      Text(mail.note).foregroundStyle(.secondary).fixedSize()
     }
     .font(.footnote)
     .frame(minHeight: 44)
@@ -159,9 +236,11 @@ struct NativeChatMessageView: View {
   @ViewBuilder private var messageActions: some View {
     if !message.text.isEmpty {
       Button("Copy message", systemImage: "doc.on.doc") {
-        UIPasteboard.general.string = message.text
+        UIPasteboard.general.string = copyableText
       }
-      ShareLink(item: message.text) { Label("Share message", systemImage: "square.and.arrow.up") }
+      ShareLink(item: copyableText) {
+        Label("Share message", systemImage: "square.and.arrow.up")
+      }
     }
     if let messageLink {
       Button("Copy message link", systemImage: "link") {
@@ -174,6 +253,57 @@ struct NativeChatMessageView: View {
     if let askAbout {
       Button("Ask about this message", systemImage: "text.bubble", action: askAbout)
     }
+  }
+}
+
+struct NativeConversationTitle: View {
+  let conversation: Conversation
+  let title: String
+
+  var body: some View {
+    VStack(spacing: 0) {
+      HStack(spacing: 6) {
+        Text(title).font(.headline).lineLimit(1)
+        if conversation.forkedFrom != nil {
+          Text("fork").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+            .padding(.horizontal, 5).padding(.vertical, 1)
+            .overlay { Capsule().strokeBorder(QMTheme.border) }
+        }
+      }
+      if conversation.title?.isEmpty == false, let context = conversation.contextLabel {
+        Text(context).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+      }
+    }
+    .accessibilityElement(children: .combine)
+  }
+}
+
+enum MessageSpeakers {
+  static func same(_ a: String?, _ b: String?) -> Bool {
+    let fold = { (id: String) in
+      let trimmed = id.trimmingCharacters(in: .whitespaces)
+      return trimmed.contains("@") ? trimmed.lowercased() : trimmed
+    }
+    guard let a, let b, !a.isEmpty, !b.isEmpty else { return false }
+    return fold(a) == fold(b)
+  }
+}
+
+enum MessageTime {
+  static func format(_ date: Date, now: Date = .now, calendar: Calendar = .current) -> String {
+    let time = date.formatted(date: .omitted, time: .shortened)
+    if calendar.isDate(date, inSameDayAs: now) { return time }
+    let today = calendar.startOfDay(for: now)
+    if let weekStart = calendar.date(byAdding: .day, value: -6, to: today),
+      date >= weekStart, date < today
+    {
+      return "\(date.formatted(.dateTime.weekday(.wide))) \(time)"
+    }
+    let day =
+      calendar.isDate(date, equalTo: now, toGranularity: .year)
+      ? date.formatted(.dateTime.month(.abbreviated).day())
+      : date.formatted(.dateTime.month(.abbreviated).day().year())
+    return "\(day) \(time)"
   }
 }
 

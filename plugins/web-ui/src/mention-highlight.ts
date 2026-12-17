@@ -1,5 +1,5 @@
 import { html, render } from "lit";
-import { mentions } from "./mention-wire";
+import { mentions } from "../../chassis/src/mention-wire";
 
 const COPIED = [
   "font-family",

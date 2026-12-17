@@ -40,6 +40,26 @@ export function createRuntimeService(deps: RuntimeDeps, app: Pick<App, "authoriz
         ok: true,
         active,
         ...snapshot,
+        modelCatalog: Object.fromEntries(
+          Object.entries(snapshot.modelCatalog).map(([id, model]) => [
+            id,
+            {
+              id,
+              name: model.name,
+              label: model.label,
+              provider: model.provider,
+              ultrafastOf: model.ultrafastOf,
+              reasoning: model.reasoning,
+              input: model.input,
+              contextWindow: model.contextWindow,
+              maxTokens: model.maxTokens,
+              cost: model.cost,
+              fastMode: model.fastMode,
+              billing: model.billing,
+              effortLevels: model.efforts.map(({ value }) => value),
+            },
+          ]),
+        ),
         taskLifetime:
           "The current request or cron fire, including retries and runtime handoffs. Future requests and fires use their configured defaults.",
       };

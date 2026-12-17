@@ -2,102 +2,67 @@ import AVFAudio
 import SwiftUI
 
 struct ChatView: View {
-  @State private var model: ChatModel
+  @State var model: ChatModel
   var initialSequence: Int? = nil
-  @State private var targetSequence: Int?
-  @State private var pinsExpanded = false
-  @State private var dictation: NativeDictationModel
-  @State private var suggestions: NativeSuggestedActivitiesModel
-  @State private var inheritedExpanded = false
-  @Environment(\.scenePhase) private var phase
-  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-  @Environment(\.verticalSizeClass) private var verticalSizeClass
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @Environment(\.qmIdentity) private var identity
-  @Environment(AppModel.self) private var app: AppModel?
-  @State private var showingRuntime = false
-  @State private var showingAgents = false
-  @State private var openedConversation: Conversation?
-  @State private var startingSideChat = false
-  @State private var followsLatest = true
-  @State private var transcriptLaidOut = false
-  @State private var readerScrolling = false
+  var jump: RequestedConversation? = nil
+  @State var target: TranscriptTarget?
+  @State var pinsExpanded = false
+  @State var dictation: NativeDictationModel
+  @State var suggestions: NativeSuggestedActivitiesModel
+  @State var inheritedExpanded = false
+  @State var heading: String?
+  @Environment(\.scenePhase) var phase
+  @Environment(\.accessibilityReduceMotion) var reduceMotion
+  @Environment(\.qmIdentity) var identity
+  @Environment(AppModel.self) var app: AppModel?
+  @State var showingRuntime = false
+  @State var showingAgents = false
+  @State var openedConversation: Conversation?
+  @State var links = ConversationLinks()
+  @State var startingSideChat = false
+  @State var followsLatest = true
+  @State var transcriptLaidOut = false
+  @State var visibleHeight: CGFloat = .infinity
+  @State var readerScrolling = false
   // The bottom bar's height with the dictation panel closed, and how far the open panel
   // rises above it. While dictating, the transcript's inset stays at the closed height and
   // the transcript is lifted instead, so it moves on the panel's own spring.
-  @State private var restingBarHeight: CGFloat = 0
-  @State private var dictationLift: CGFloat = 0
+  @State var restingBarHeight: CGFloat = 0
+  @State var dictationLift: CGFloat = 0
   // The last open panel's lift, so the next open can start moving the text on the tap
   // instead of a layout pass later. The first open uses a typical panel height.
-  @State private var expectedDictationLift: CGFloat = 120
-  @State private var liftsTranscript = false
-  @State private var previewingAttachment: UploadAttachment?
-  @State private var stopping = false
-  @State private var retryingHistory = false
-  @State private var forkingMessageID: String?
-  @State private var showingWorkers = false
-  @State private var swarm: SwarmModel?
-  @State private var composerFocused = false
-  @State private var micPressed = false
-  @State private var widenedApproval = "once"
-  @State private var approvalReceipt: NativeApprovalReceipt?
-  @Environment(\.shellNavRoom) private var navRoom
+  @State var expectedDictationLift: CGFloat = 120
+  @State var liftsTranscript = false
+  @State var retryingHistory = false
+  @State var forkingMessageID: String?
+  @State var showingWorkers = false
+  @State var work: WorkStripsModel?
+  @State var composerFocused = false
+  @State var awayFromLatest = false
+  @State var linkedMessageID: String?
+  @Environment(\.shellNavRoom) var navRoom
 
   init(
-    model: ChatModel, initialSequence: Int? = nil
+    model: ChatModel, initialSequence: Int? = nil, jump: RequestedConversation? = nil
   ) {
+    self.jump = jump
     _model = State(initialValue: model)
     _dictation = State(
       initialValue: NativeDictationModel(
         provider: WorkspaceSpeechToTextProvider(client: model.client)))
     _suggestions = State(initialValue: NativeSuggestedActivitiesModel(client: model.client))
     self.initialSequence = initialSequence
-    _targetSequence = State(initialValue: initialSequence)
+    _target = State(
+      initialValue: initialSequence.map { TranscriptTarget(sequence: $0, linked: true) })
     _followsLatest = State(initialValue: initialSequence == nil)
     _inheritedExpanded = State(initialValue: initialSequence != nil)
   }
 
-  private var hasDraft: Bool {
-    !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      || !model.attachments.isEmpty
+  var liftMotion: Animation {
+    dictation.busy ? .smooth(duration: 0.26) : .smooth(duration: 0.5)
   }
 
-  private var canSend: Bool {
-    hasDraft && !dictation.busy && !model.sending && !model.uploading
-  }
-
-  private var approvals: [Approval] { model.conversation.canReply ? model.approvals : [] }
-
-  private var approvalsDocked: Bool {
-    !approvals.isEmpty && model.activeRunID == nil && !model.settling
-  }
-
-  private var declinedByReply: [Approval] {
-    approvalsDocked ? approvals.filter { model.blocksThisChat($0) } : []
-  }
-
-  var composerApproves: Bool { approvalsDocked && !hasDraft && !dictation.busy }
-
-  private var approvalScope: Binding<String> {
-    Binding {
-      Approval.offeredScopes(approvals).contains(widenedApproval) ? widenedApproval : "once"
-    } set: {
-      widenedApproval = $0
-    }
-  }
-
-  private func decide(_ decided: [Approval], approved: Bool, scope: String) {
-    let whole = decided.count == approvals.count
-    let docked = approvalsDocked
-    Task {
-      guard await model.decide(decided, approved: approved, scope: scope), docked, whole else {
-        return
-      }
-      approvalReceipt = NativeApprovalReceipt(decided, approved: approved, scope: scope)
-    }
-  }
-
-  private func transcriptScroll(width: CGFloat, proxy: ScrollViewProxy) -> some View {
+  func transcriptScroll(width: CGFloat, proxy: ScrollViewProxy) -> some View {
     ScrollView {
       transcript
         .frame(width: min(width, QMTheme.conversationWidth), alignment: .leading)
@@ -106,11 +71,14 @@ struct ChatView: View {
     .scrollDismissesKeyboard(.interactively)
     .onScrollGeometryChange(for: TranscriptGeometry.self) { geometry in
       TranscriptGeometry(
-        contentHeight: geometry.contentSize.height, viewportHeight: geometry.containerSize.height,
-        nearLatest: geometry.contentSize.height + geometry.contentInsets.bottom
-          - geometry.visibleRect.maxY <= 44)
+        contentHeight: geometry.contentSize.height,
+        viewportHeight: geometry.containerSize.height - geometry.contentInsets.top
+          - geometry.contentInsets.bottom,
+        distance: geometry.contentSize.height + geometry.contentInsets.bottom
+          - geometry.visibleRect.maxY)
     } action: { previous, current in
       transcriptLaidOut = current.viewportHeight > 0
+      if visibleHeight != current.viewportHeight { visibleHeight = current.viewportHeight }
       guard transcriptLaidOut else { return }
       if followsLatest, !readerScrolling, !current.nearLatest,
         current.sizeChanged(since: previous)
@@ -119,6 +87,7 @@ struct ChatView: View {
       } else {
         followsLatest = current.nearLatest
       }
+      awayFromLatest = !followsLatest && current.away
     }
     .onScrollPhaseChange { _, phase in
       readerScrolling = [.tracking, .interacting, .decelerating].contains(phase)
@@ -126,7 +95,9 @@ struct ChatView: View {
     .defaultScrollAnchor(initialSequence == nil ? .bottom : .top, for: .initialOffset)
     .defaultScrollAnchor(followsLatest ? .bottom : nil, for: .sizeChanges)
     .defaultScrollAnchor(.top, for: .alignment)
-    .overlay(alignment: .bottomTrailing) { jumpToLatest(proxy) }
+    .overlay(alignment: .bottom) {
+      jumpToLatest(proxy).frame(maxWidth: QMTheme.conversationWidth, alignment: .trailing)
+    }
     .onChange(of: inheritedExpanded) { _, expanded in
       if expanded { proxy.scrollTo("fork-origin", anchor: .top) }
     }
@@ -139,34 +110,35 @@ struct ChatView: View {
     .onChange(of: transcriptLaidOut) { _, laidOut in
       if laidOut { Task { await position(proxy) } }
     }
-    .onChange(of: targetSequence) { _, target in
-      if target != nil { Task { await position(proxy) } }
+    .onChange(of: target) { _, next in
+      if next != nil { Task { await position(proxy) } }
     }
     .onChange(of: model.readingSequence) { _, reading in
       guard let reading else { return }
       model.readingSequence = nil
-      if targetSequence == nil, !followsLatest { targetSequence = reading }
+      if target == nil, !followsLatest { target = TranscriptTarget(sequence: reading) }
     }
   }
 
-  private func position(_ proxy: ScrollViewProxy) async {
-    guard transcriptLaidOut, let targetSequence, !model.transcriptEntries.isEmpty else { return }
-    if model.needsEarlierHistory(for: targetSequence) {
+  func position(_ proxy: ScrollViewProxy) async {
+    guard transcriptLaidOut, let target, !model.transcriptEntries.isEmpty else { return }
+    if model.needsEarlierHistory(for: target.sequence) {
       await model.loadEarlier()
       return
     }
     let messages = model.messages
-    let target =
+    let landed =
       messages.last {
-        ($0.sequence ?? Int.max) <= targetSequence
+        ($0.sequence ?? Int.max) <= target.sequence
       } ?? messages.first
-    if let target {
-      proxy.scrollTo(target.id, anchor: .top)
-      self.targetSequence = nil
+    if let landed {
+      proxy.scrollTo(landed.id, anchor: .top)
+      if target.linked { linkedMessageID = landed.id }
+      self.target = nil
     }
   }
 
-  private var navigationTitleText: String {
+  var navigationTitleText: String {
     model.conversation.localOnly == true ? "" : model.conversation.label
   }
 
@@ -211,6 +183,19 @@ struct ChatView: View {
     .toolbarBackground(QMTheme.paper, for: .navigationBar)
     .toolbarBackground(.visible, for: .navigationBar)
     .environment(\.qmSessionID, model.conversation.id)
+    .environment(\.qmConversationLinks, links)
+    .navigationDestination(item: $links.opened) { link in
+      NativeConversationDestination(
+        client: model.client, user: model.user, sessionID: link.id,
+        initialSequence: link.sequence)
+    }
+    .onChange(of: jump) { _, request in links.jump = request?.sequence }
+    .onChange(of: links.jump) { _, sequence in
+      guard let sequence else { return }
+      links.jump = nil
+      followsLatest = false
+      target = TranscriptTarget(sequence: sequence, linked: true)
+    }
     // A blank chat has no title; the greeting says enough.
     .navigationTitle(navigationTitleText)
     .navigationBarTitleDisplayMode(.inline)
@@ -220,22 +205,29 @@ struct ChatView: View {
         model: ChatModel(
           conversation: conversation, client: model.client, user: model.user, knownSession: true))
     }
-    .sheet(item: $previewingAttachment) { attachment in
-      FilePreviewSheet(
-        attachment: attachment, account: model.attachmentAccount, client: model.client)
-    }
+    .modifier(
+      AttachmentDrop(
+        enabled: model.conversation.canReply && model.conversation.canAttachFiles
+          && model.acceptsAttachments,
+        onSelect: model.addAttachments)
+    )
     .onChange(of: model.client.generation) { model.cancelAttachmentUpload() }
     .sheet(isPresented: $showingWorkers) {
-      if let swarm { NavigationStack { NativeSwarmWorkers(model: swarm) } }
+      if let swarm = work?.swarm {
+        NavigationStack { NativeSwarmWorkers(model: swarm, user: model.user) }
+      }
     }
     .task(id: model.activeRunID) {
-      if swarm == nil, model.conversation.localOnly != true {
-        swarm = SwarmModel(client: model.client, sessionID: model.conversation.id)
-      }
-      await swarm?.load()
+      guard model.conversation.localOnly != true else { return }
+      let strips = work ?? WorkStripsModel(client: model.client, sessionID: model.conversation.id)
+      work = strips
+      await strips.refresh()
     }
     .task {
-      if model.conversation.canReply { await model.loadRuntime() }
+      guard model.conversation.canReply else { return }
+      async let runtime: Void = model.loadRuntime()
+      await model.loadMembers()
+      await runtime
     }
     .onChange(of: showingAgents) { _, expanded in
       if expanded, dictation.busy {
@@ -252,10 +244,6 @@ struct ChatView: View {
       }
     }
     .onChange(of: phase) { _, phase in
-      if phase != .active {
-        micPressed = false
-        dictation.hold = nil
-      }
       if phase == .background { showingAgents = false }
     }
     .task(id: phase == .active) {
@@ -280,11 +268,6 @@ struct ChatView: View {
     }
     .onChange(of: model.draft) { _, _ in model.saveDraft() }
     .onChange(of: model.attachments) { _, _ in model.saveDraft() }
-    .onChange(of: model.approvals.map(\.id)) { widenedApproval = "once" }
-    .task(id: approvalReceipt?.id) {
-      do { try await Task.sleep(for: .milliseconds(2600)) } catch { return }
-      approvalReceipt = nil
-    }
     .task(id: phase == .background) {
       if phase != .background { await model.resume() } else { model.pause() }
     }
@@ -295,6 +278,7 @@ struct ChatView: View {
         model.queue.stop()
       }
     }
+    .onChange(of: model.conversation.localOnly) { app?.adopt(model.conversation) }
     .onDisappear {
       showingAgents = false
       dictation.cancel()
@@ -306,7 +290,10 @@ struct ChatView: View {
   }
 
   @ToolbarContentBuilder
-  private var conversationToolbar: some ToolbarContent {
+  var conversationToolbar: some ToolbarContent {
+    ToolbarItem(placement: .principal) {
+      NativeConversationTitle(conversation: model.conversation, title: navigationTitleText)
+    }
     ToolbarItem(placement: .topBarTrailing) {
       Menu {
         if model.conversation.localOnly != true {
@@ -315,21 +302,8 @@ struct ChatView: View {
             showingAgents = true
           }
         }
-        if model.conversation.surface == "web", model.conversation.canReply {
-          NavigationLink {
-            VoiceView(client: model.client, conversation: model.conversation)
-          } label: {
-            Label("Talk to QM", systemImage: "waveform")
-          }
-        }
         if model.conversation.canReply {
           Button("Model and effort", systemImage: "slider.horizontal.3") { showingRuntime = true }
-        }
-        if swarm?.view != nil {
-          Button("Workers", systemImage: "person.3") {
-            composerFocused = false
-            showingWorkers = true
-          }
         }
         if model.conversation.isSubagent {
           Button("Make top-level conversation", systemImage: "arrow.up.forward.square") {
@@ -362,43 +336,23 @@ struct ChatView: View {
         .accessibilityLabel("Dismiss keyboard")
       }
     }
-    if model.conversation.canReply, model.activeRunID != nil,
-      !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        || !model.attachments.isEmpty
-    {
-      ToolbarItem(placement: .topBarTrailing) {
-        Button {
-          Task { await stop() }
-        } label: {
-          Image(systemName: "stop.circle")
-            .modifier(NativeLoadingPulse(active: stopping))
+  }
+
+  func jumpToLatest(_ proxy: ScrollViewProxy) -> some View {
+    ZStack {
+      if awayFromLatest {
+        NativeJumpToLatest(model: model) {
+          target = nil
+          proxy.scrollTo("transcript", anchor: .bottom)
         }
-        .accessibilityLabel(stopping ? "Stopping response" : "Stop response")
-        .disabled(stopping)
+        .transition(.rise)
       }
     }
+    .animation(reduceMotion ? nil : QMMotion.jump, value: awayFromLatest)
   }
 
   @ViewBuilder
-  private func jumpToLatest(_ proxy: ScrollViewProxy) -> some View {
-    if !followsLatest {
-      Button {
-        targetSequence = nil
-        proxy.scrollTo("transcript", anchor: .bottom)
-      } label: {
-        Image(systemName: "arrow.down")
-          .font(.system(size: 18, weight: .semibold)).frame(width: 44, height: 44)
-          .background(QMTheme.paper, in: Circle())
-          .overlay(Circle().strokeBorder(QMTheme.border))
-          .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
-      }
-      .accessibilityLabel("Jump to latest message")
-      .padding(16)
-    }
-  }
-
-  @ViewBuilder
-  private var pinsSection: some View {
+  var pinsSection: some View {
     if !model.pins.isEmpty {
       NativeDisclosureRow(expanded: pinsExpanded) {
         pinsExpanded.toggle()
@@ -409,14 +363,14 @@ struct ChatView: View {
       if pinsExpanded {
         ForEach(model.pins) { pin in
           VStack(alignment: .leading, spacing: 6) {
-            Text(pin.text ?? pin.preview ?? "Pinned message").textSelection(.enabled)
+            MessageMarkdown(text: pin.text ?? pin.preview ?? "Pinned message", client: model.client)
             if pin.text != nil, let preview = pin.preview {
               Text(preview).font(.caption).foregroundStyle(.secondary)
             }
             if let sequence = pin.entrySeq {
               Button("Go to message") {
                 followsLatest = false
-                targetSequence = sequence
+                target = TranscriptTarget(sequence: sequence, linked: true)
               }
             }
           }.padding(.vertical, 6)
@@ -426,7 +380,7 @@ struct ChatView: View {
   }
 
   @ViewBuilder
-  private var forkOrigin: some View {
+  var forkOrigin: some View {
     if let origin = model.conversation.forkedFrom, model.conversation.forkBoundarySeq != nil {
       VStack(alignment: .leading, spacing: 12) {
         NavigationLink {
@@ -459,23 +413,16 @@ struct ChatView: View {
     }
   }
 
-  @State private var workDisclosure = NativeWorkDisclosureState()
+  @State var workDisclosure = NativeWorkDisclosureState()
 
-  private func stop() async {
-    guard !stopping else { return }
-    stopping = true
-    defer { stopping = false }
-    await model.stop()
-  }
-
-  private func fork(from messageID: String) async {
+  func fork(from messageID: String) async {
     guard !model.forking else { return }
     forkingMessageID = messageID
     defer { forkingMessageID = nil }
     openedConversation = await model.fork(from: messageID)
   }
 
-  private func askAbout(_ message: ChatMessage) async {
+  func askAbout(_ message: ChatMessage) async {
     guard !startingSideChat else { return }
     startingSideChat = true
     defer { startingSideChat = false }
@@ -485,7 +432,7 @@ struct ChatView: View {
     } catch { model.error = error.localizedDescription }
   }
 
-  private func retryHistory() async {
+  func retryHistory() async {
     guard !retryingHistory else { return }
     retryingHistory = true
     defer { retryingHistory = false }
@@ -499,9 +446,8 @@ struct ChatView: View {
       && model.displayedPartial.isEmpty && model.pending == nil && !model.sending
   }
 
-  private var transcript: some View {
+  var transcript: some View {
     let messages = model.messages
-    let liveTimeline = model.liveTimeline
     let forkable = model.forkableMessageIDs
     let timeline = model.timeline.items
     let inherited = timeline.filter { $0.isInherited(in: model.conversation) }
@@ -511,10 +457,22 @@ struct ChatView: View {
       visible, activeRunID: model.activeRunID, status: model.workStatus)
     let slack =
       model.conversation.surface == "slack" ? NativeSlackThreadLayout(messages) : nil
+    let othersTyped = messages.contains {
+      $0.role == "user" && $0.speakerID != nil
+        && !MessageSpeakers.same($0.speakerID, identity?.user)
+    }
     let showSpeakers =
-      model.conversation.isShared
+      model.conversation.isShared || othersTyped
       || Set(messages.filter { $0.role == "user" }.compactMap(\.speaker)).count > 1
-    return LazyVStack(alignment: .leading, spacing: 16) {
+    let prompt = sections.lastIndex { $0.isPrompt }
+    let divides = { (section: NativeChatTranscriptSection) in
+      inheritedExpanded && !inherited.isEmpty && section.items.first?.id == current.first?.id
+    }
+    let row = { (section: NativeChatTranscriptSection, pin: NativePromptPin?) in
+      sectionRow(
+        section, showSpeakers: showSpeakers, forkable: forkable, slack: slack, pin: pin)
+    }
+    return LazyVStack(alignment: .leading, spacing: 16, pinnedViews: [.sectionHeaders]) {
       Group {
         pinsSection
         forkOrigin
@@ -526,8 +484,8 @@ struct ChatView: View {
             Task { await model.loadEarlier() }
           } label: {
             NativeActionLabel(
-              title: "Load earlier messages",
-              busyTitle: targetSequence != nil
+              title: "Show earlier messages",
+              busyTitle: target != nil
                 ? "Loading selected message…" : "Loading earlier messages…",
               busy: model.loadingEarlier)
           }.disabled(model.loadingEarlier)
@@ -538,15 +496,20 @@ struct ChatView: View {
           && model.earlierItems == 0 && visible.isEmpty && model.displayedPartial.isEmpty
           && model.activeRunID == nil && model.pending == nil && model.workStatus == nil
         {
-          // A quiet greeting, ChatGPT-style, centred in the space above the composer.
           VStack(spacing: 20) {
-            Text("What shall we work on?")
-              .font(.custom("IowanOldStyle-Roman", size: 28, relativeTo: .title))
-              .foregroundStyle(QMTheme.ink)
-              .multilineTextAlignment(.center)
-              .frame(maxWidth: .infinity)
-            if model.draft.isEmpty, model.attachments.isEmpty, model.conversation.canReply,
-              let identity, !model.conversation.isShared
+            if model.conversation.canReply {
+              Text(heading ?? "")
+                .font(.custom("IowanOldStyle-Roman", size: 28, relativeTo: .title))
+                .foregroundStyle(QMTheme.ink)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .onAppear { heading = heading ?? NativeChatHeading.next() }
+            } else {
+              Text("No readable messages in this conversation.")
+                .font(.footnote).foregroundStyle(.secondary)
+            }
+            if model.draft.isEmpty, model.attachments.isEmpty, model.conversation.localOnly == true,
+              ScopeKind(scopeId: model.conversation.scopeId) == .personal, let identity
             {
               NativeSuggestedActivities(model: suggestions, identity: identity) { activity in
                 guard model.draft.isEmpty else { return }
@@ -557,39 +520,25 @@ struct ChatView: View {
             }
           }
           .containerRelativeFrame(.vertical, alignment: .center) { height, _ in height * 0.85 }
-          // Glide up with the keyboard rather than snapping to the new centre.
-          .animation(.smooth(duration: 0.3), value: composerFocused)
+          .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: composerFocused)
         }
-        ForEach(sections) { section in
-          VStack(alignment: .leading, spacing: 16) {
-            if inheritedExpanded, !inherited.isEmpty, section.items.first?.id == current.first?.id {
-              HStack {
-                Rectangle().frame(height: 1)
-                Text("This conversation").font(.caption).fixedSize()
-                Rectangle().frame(height: 1)
-              }.foregroundStyle(.secondary)
+        ForEach(sections[..<(prompt ?? sections.endIndex)]) { section in
+          if divides(section) { conversationDivider }
+          row(section, nil)
+        }
+        if let prompt {
+          if divides(sections[prompt]) { conversationDivider }
+          NativePinnedPrompt(spacing: 16, visibleHeight: visibleHeight) { pin in
+            row(sections[prompt], pin)
+          } reply: {
+            ForEach(sections[(prompt + 1)...]) { section in
+              if divides(section) { conversationDivider }
+              row(section, nil)
             }
-            if section.isActivity {
-              NativeTimelineActivityGroup(
-                section: section, client: model.client, user: model.user,
-                disclosure: workDisclosure,
-                reasoningText: model.reasoningText,
-                onShowAgents: {
-                  composerFocused = false
-                  showingAgents = true
-                },
-                onInspect: { followsLatest = false })
-            } else if let item = section.items.first {
-              timelineRow(item, showSpeakers: showSpeakers, forkable: forkable, slack: slack)
-            }
+            streamingReply
           }
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .id(section.id)
-        }
-        if liveTimeline == nil, !model.displayedPartial.isEmpty {
-          VStack(alignment: .leading, spacing: 8) {
-            MessageMarkdown(text: model.displayedPartial, client: model.client)
-          }.accessibilityIdentifier("streamingResponse")
+        } else {
+          streamingReply
         }
       }
       .padding(.horizontal, 16)
@@ -599,16 +548,62 @@ struct ChatView: View {
     .id("transcript")
   }
 
-  private func displayed(_ message: ChatMessage, streaming: Bool) -> ChatMessage {
+  var conversationDivider: some View {
+    HStack {
+      Rectangle().frame(height: 1)
+      Text("This conversation").font(.caption).fixedSize()
+      Rectangle().frame(height: 1)
+    }.foregroundStyle(.secondary)
+  }
+
+  @ViewBuilder var streamingReply: some View {
+    if model.liveTimeline == nil, !model.displayedPartial.isEmpty {
+      VStack(alignment: .leading, spacing: 8) {
+        MessageMarkdown(text: model.displayedPartial, client: model.client, streaming: true)
+      }.accessibilityIdentifier("streamingResponse")
+    }
+  }
+
+  func sectionRow(
+    _ section: NativeChatTranscriptSection, showSpeakers: Bool, forkable: Set<String>,
+    slack: NativeSlackThreadLayout?, pin: NativePromptPin?
+  ) -> some View {
+    VStack(alignment: .leading, spacing: 16) {
+      if section.isActivity {
+        NativeTimelineActivityGroup(
+          section: section, client: model.client, user: model.user,
+          disclosure: workDisclosure,
+          reasoningText: model.reasoningText,
+          startedAt: section.runID == model.activeRunID ? model.activeRunStartedAt : nil,
+          onShowAgents: {
+            composerFocused = false
+            showingAgents = true
+          },
+          onInspect: { followsLatest = false })
+      } else if let item = section.items.first {
+        timelineRow(
+          item, showSpeakers: showSpeakers, forkable: forkable, slack: slack, pin: pin)
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .overlay {
+      if section.id == linkedMessageID {
+        NativeLinkedFlash { if linkedMessageID == section.id { linkedMessageID = nil } }
+      }
+    }
+    .id(section.id)
+  }
+
+  func displayed(_ message: ChatMessage, streaming: Bool) -> ChatMessage {
     guard streaming else { return message }
     var message = message
     message.text = model.displayedPartial
     return message
   }
 
-  @ViewBuilder private func timelineRow(
+  @ViewBuilder func timelineRow(
     _ item: NativeChatTimelineItem, showSpeakers: Bool, forkable: Set<String>,
-    slack: NativeSlackThreadLayout?
+    slack: NativeSlackThreadLayout?, pin: NativePromptPin?
   ) -> some View {
     switch item.content {
     case .message(let message):
@@ -627,7 +622,8 @@ struct ChatView: View {
               continued: slack.continued.contains(message.id),
               appIconURL: identity?.slackAppIconUrl.flatMap(URL.init(string:)))
             : nil
-        }
+        },
+        pin: pin
       )
       .accessibilityIdentifier(item.streaming ? "streamingResponse" : "message-\(item.id)")
     case .work, .reasoning:
@@ -635,399 +631,32 @@ struct ChatView: View {
     }
   }
 
-  private func bottomBar(_ proxy: ScrollViewProxy, viewport: CGFloat) -> some View {
-    bottomControls(proxy, viewport: viewport)
-      .padding(.horizontal, 16).padding(.vertical, 12)
-      .padding(.bottom, navRoom)
-      .frame(maxWidth: QMTheme.conversationWidth)
-      .frame(maxWidth: .infinity)
-      // Leave the bar's 12pt top padding plus a 16pt overlap clear so, as on web, the
-      // transcript runs 16pt behind the composer's top edge before the bar turns opaque.
-      .background(
-        QMTheme.paper.padding(.top, 12 + 16).ignoresSafeArea(.container, edges: .bottom)
-      )
-      .coordinateSpace(.conversationBar)
-  }
-
-  private func bottomControls(_ proxy: ScrollViewProxy, viewport: CGFloat) -> some View {
-    VStack(spacing: 0) {
-      if let parent = model.conversation.parentSessionId, !parent.isEmpty {
-        NavigationLink {
-          NativeConversationDestination(client: model.client, user: model.user, sessionID: parent)
-        } label: {
-          HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
-              Text("Read-only subagent").font(.subheadline.weight(.medium))
-              Text("Open parent conversation").font(.caption).foregroundStyle(.secondary)
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-            Image(systemName: "arrow.up.left").font(.subheadline)
-          }
-          .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-        }
-        .accessibilityHint(
-          "This subagent updates automatically. View the conversation that delegated this work."
-        )
-        .accessibilityIdentifier("agentReadOnlyNotice")
-        .padding(.bottom, 10)
+  func bottomBar(_ proxy: ScrollViewProxy, viewport: CGFloat) -> some View {
+    ChatComposer(
+      model: model, dictation: dictation, viewport: viewport,
+      composerFocused: $composerFocused, showingAgents: $showingAgents,
+      showingRuntime: $showingRuntime, openedConversation: $openedConversation,
+      showingWorkers: $showingWorkers, work: work,
+      retryingHistory: retryingHistory, retryHistory: retryHistory,
+      toLatest: {
+        target = nil
+        proxy.scrollTo("transcript", anchor: .bottom)
+      },
+      liftTranscript: {
+        liftsTranscript = followsLatest
+        dictationLift = expectedDictationLift
       }
-      if model.conversation.canReply, !dictation.busy {
-        NativeSkillSuggestions(client: model.client, draft: $model.draft).disabled(model.sending)
-      }
-      if model.conversation.canReply, !composerFocused, !dictation.busy {
-        QueuedRunsView(
-          model: model.queue,
-          allowsSteering: !model.conversation.isLinkedRootConversation
-        )
-      }
-      if let error = model.error {
-        HStack {
-          Text(error).font(.footnote).foregroundStyle(.red)
-          if model.hasActionError {
-            Button("Dismiss") { model.error = nil }
-          } else {
-            Button {
-              Task { await retryHistory() }
-            } label: {
-              NativeActionLabel(title: "Retry", busyTitle: "Retrying…", busy: retryingHistory)
-            }.disabled(retryingHistory)
-          }
-        }
-        .padding(.bottom, 10)
-      }
-      if let goal = model.goal {
-        HStack(spacing: 10) {
-          Image(systemName: goal.paused ? "pause.circle" : "target").font(.footnote)
-          VStack(alignment: .leading, spacing: 2) {
-            Text(goal.paused ? "Goal paused" : "Pursuing goal")
-              .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-            Text(goal.objective).font(.footnote).lineLimit(1)
-          }
-          Spacer(minLength: 0)
-          Button {
-            Task { await model.cancelGoal() }
-          } label: {
-            NativeActionLabel(
-              title: "Cancel goal", busyTitle: "Cancelling…", busy: model.cancellingGoal
-            ).font(.footnote)
-          }
-          .disabled(model.cancellingGoal)
-        }
-        .padding(.horizontal, 12).frame(minHeight: 44)
-        .background(QMTheme.surface, in: RoundedRectangle(cornerRadius: 12))
-        .padding(.bottom, 10)
-        .accessibilityIdentifier("goalStrip")
-      }
-      if model.conversation.canReply, !model.attachments.isEmpty, !dictation.busy {
-        ScrollView(.horizontal) {
-          HStack {
-            ForEach(model.attachments) { attachment in
-              HStack(spacing: 8) {
-                Button {
-                  composerFocused = false
-                  previewingAttachment = attachment
-                } label: {
-                  Label(
-                    attachment.name,
-                    systemImage: attachment.mimetype.hasPrefix("image/") ? "photo" : "doc"
-                  )
-                  .lineLimit(1).frame(minHeight: 44)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Preview \(attachment.name)")
-                Button {
-                  model.attachments.removeAll { $0.id == attachment.id }
-                } label: {
-                  Image(systemName: "xmark.circle.fill")
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-                }.accessibilityLabel("Remove \(attachment.name)")
-                  .disabled(model.sending)
-              }
-              .font(.footnote).padding(.leading, 12).padding(.trailing, 4)
-              .frame(minHeight: 44).background(QMTheme.surface, in: Capsule())
-            }
-          }
-        }
-        .padding(.bottom, 10)
-      }
-      if model.conversation.localOnly != true {
-        NativeAgentTrail(
-          client: model.client, user: model.user, conversationID: model.conversation.id,
-          promptStartedAt: model.latestPromptAt,
-          agentActivity: model.agentActivity,
-          tucked: model.conversation.canReply, listLimit: viewport * 0.42,
-          isExpanded: $showingAgents,
-          onOpen: { conversation in
-            showingAgents = false
-            composerFocused = false
-            openedConversation = conversation
-          },
-          onAsking: { Task { await model.loadApprovals() } }
-        )
-        .disabled(dictation.busy)
-      }
-      if model.conversation.canReply {
-        composer(proxy, viewport: viewport)
-      } else if !model.conversation.isSubagent {
-        NativeSlackReplyBar(client: model.client, conversation: model.conversation) {
-          if let url = model.conversation.slackURL(workspaceURL: identity?.slackWorkspaceUrl) {
-            Link(destination: url) {
-              NativeServiceLabel(title: "Open in Slack", service: "slack")
-                .font(.subheadline.weight(.medium))
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .background(QMTheme.surface, in: RoundedRectangle(cornerRadius: 12))
-            }
-          } else if model.conversation.isSlackThread {
-            NativeServiceLabel(title: "Continue this conversation in Slack.", service: "slack")
-              .font(.footnote).foregroundStyle(.secondary)
-          } else {
-            Text("This conversation is read-only here.").font(.footnote)
-              .foregroundStyle(.secondary)
-          }
-        }
-        .id(model.conversation.id)
-      }
-    }
-    // The composer grows into the dictation panel on one spring applied to the whole bar, so
-    // the chrome, the rows above it that hide while dictating, and the buttons all move in
-    // one transaction; animating only the composer let the bar snap and the buttons jump.
-    // Closing settles without bounce.
-    .animation(reduceMotion ? nil : barSpring, value: dictation.busy)
-  }
-
-  private var barSpring: Animation {
-    .spring(duration: 0.42, bounce: dictation.busy ? 0.16 : 0)
-  }
-
-  /// The text leads the panel up so the last lines are never under it, and trails it down.
-  private var liftMotion: Animation {
-    dictation.busy ? .smooth(duration: 0.26) : .smooth(duration: 0.5)
-  }
-
-  private func send(_ proxy: ScrollViewProxy, declining declined: [Approval] = []) {
-    showingAgents = false
-    composerFocused = false
-    targetSequence = nil
-    proxy.scrollTo("transcript", anchor: .bottom)
-    Task {
-      guard await model.send(decliningApprovals: !declined.isEmpty), !declined.isEmpty else {
-        return
-      }
-      approvalReceipt = NativeApprovalReceipt(declined, approved: false, scope: "once")
-    }
-  }
-
-  @ViewBuilder private func composerApprovals(viewport: CGFloat) -> some View {
-    if !approvals.isEmpty {
-      NativeApprovalCard(
-        approvals: approvals, scope: approvalScope, viewport: viewport,
-        approves: !composerApproves && declinedByReply.isEmpty,
-        declining: hasDraft && !declinedByReply.isEmpty, busy: model.sending
-      ) { decided, approved, scope in
-        decide(decided, approved: approved, scope: scope)
-      }
-      .padding(.horizontal, 8).padding(.top, 6).padding(.bottom, 4)
-      Rectangle().fill(QMTheme.border).frame(height: 1).padding(.horizontal, -8)
-    } else if let approvalReceipt {
-      NativeApprovalReceiptRow(receipt: approvalReceipt)
-        .padding(.horizontal, 8).padding(.top, 6)
-        .transition(.opacity)
-    }
-  }
-
-  private var approveButton: some View {
-    let shown = approvals
-    let scope = approvalScope.wrappedValue
-    return Button {
-      decide(shown, approved: true, scope: scope)
-    } label: {
-      NativeApprovalPill(title: Approval.approveLabel(shown.count, scope: scope, short: true))
-    }
-    .buttonStyle(.plain)
-    .accessibilityLabel(Approval.approveLabel(shown.count, scope: scope))
-    .accessibilityIdentifier("approvalApprove")
-    .disabled(model.sending || model.uploading)
-  }
-
-  private func declineAndSendButton(_ proxy: ScrollViewProxy) -> some View {
-    let declined = declinedByReply
-    return Button {
-      send(proxy, declining: declined)
-    } label: {
-      NativeApprovalPill(
-        title: declined.count > 1
-          ? "Decline all \(declined.count), send reply" : "Decline, send reply",
-        prominent: false)
-    }
-    .buttonStyle(.plain)
-    .accessibilityIdentifier("approvalDeclineSend")
-    .disabled(!canSend)
-  }
-
-  private var composerPlaceholder: String {
-    if model.deciding { return "Sending your decision…" }
-    if !declinedByReply.isEmpty { return "Or say what to change" }
-    return model.activeRunID == nil ? "Message QM" : "Queue a message"
-  }
-
-  private func composer(_ proxy: ScrollViewProxy, viewport: CGFloat) -> some View {
-    VStack(alignment: .leading, spacing: 6) {
-      if !dictation.busy { composerApprovals(viewport: viewport) }
-      // Only the content above the button row swaps; bottom-aligned so the outgoing view
-      // stays on the row while the chrome resizes.
-      ZStack(alignment: .bottom) {
-        if dictation.busy {
-          NativeDictationComposer(model: dictation)
-            .transition(
-              .asymmetric(
-                insertion: .opacity, removal: .opacity.animation(.easeOut(duration: 0.12))))
-        } else {
-          VStack(alignment: .leading, spacing: 6) {
-            composerTextField
-            if let error = dictation.error {
-              NativeAudioPermissionNotice(message: error, permission: dictation.permissionError)
-                .padding(.horizontal, 8)
-            }
-            if model.uploading, let uploadingName = model.uploadingName {
-              NativeChatUploadStatus(filename: uploadingName)
-                .padding(.horizontal, 8)
-            }
-          }
-          .transition(.opacity)
-        }
-      }
-      // One button row for both states, so the plus becomes ✕ and send stays send in exactly
-      // the same spots instead of two rows crossfading while the chrome resizes.
-      HStack(spacing: 6) {
-        if dictation.busy {
-          NativeDictationDiscardButton(model: dictation)
-            .transition(.opacity)
-        } else {
-          if model.conversation.canAttachFiles {
-            AttachmentPicker(
-              uploading: model.uploading, error: $model.error, onSelect: model.addAttachments
-            )
-            .disabled(model.sending)
-            .transition(.opacity)
-          }
-          if !dynamicTypeSize.isAccessibilitySize || verticalSizeClass == .compact {
-            modelSelector.transition(.opacity)
-          }
-        }
-        Spacer(minLength: 0)
-        if dictation.busy, !micPressed {
-          NativeDictationSendButton(model: dictation)
-            .transition(.opacity)
-        } else {
-          NativeDictationMicButton(model: dictation, pressed: $micPressed) {
-            composerFocused = false
-            liftsTranscript = followsLatest
-            dictationLift = expectedDictationLift
-            dictation.start()
-          }
-          .disabled(model.sending)
-          .transition(.opacity)
-          if composerApproves {
-            approveButton.transition(.opacity)
-          } else if !dictation.busy, model.activeRunID != nil,
-            model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-            model.attachments.isEmpty
-          {
-            Button {
-              Task { await stop() }
-            } label: {
-              Image(systemName: "stop.fill")
-                .font(.system(size: 12, weight: .bold))
-                .modifier(NativeLoadingPulse(active: stopping))
-                .foregroundStyle(QMTheme.paper)
-                .composerCircle(QMTheme.ink)
-            }
-            .accessibilityLabel(stopping ? "Stopping response" : "Stop response")
-            .disabled(stopping)
-            .transition(.opacity)
-          } else if !dictation.busy, hasDraft, !declinedByReply.isEmpty {
-            declineAndSendButton(proxy).transition(.opacity)
-          } else if !dictation.busy, hasDraft || model.sending {
-            // Hidden until there is something to send, so an empty composer shows no dead button.
-            Button {
-              send(proxy)
-            } label: {
-              ComposerSendLabel(enabled: canSend, sending: model.sending && !model.deciding)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: model.sending)
-            }
-            .accessibilityLabel(model.activeRunID == nil ? "Send message" : "Queue message")
-            .disabled(!canSend)
-            .transition(.opacity)
-          }
-        }
-      }
-      .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: hasDraft)
-      if !dictation.busy, dynamicTypeSize.isAccessibilitySize, verticalSizeClass != .compact {
-        modelSelector
-      }
-    }
-    .padding(8)
-    // Behind the content but above the composer fill, so the glow tints the panel from its
-    // edges inward without covering the text.
-    .background {
-      if dictation.busy { NativeDictationGlow(model: dictation) }
-    }
-    .composerChrome()
-    // A soft tap as the panel opens, matching the drawer's haptic.
-    .sensoryFeedback(trigger: dictation.busy) { _, open in
-      open ? .impact(flexibility: .soft, intensity: 0.7) : nil
-    }
-    // Dictated text joins the draft; the send button also sends it, while tapping the
-    // waveform leaves it in the field to edit.
-    .onChange(of: dictation.completedText) { _, text in
-      guard let text else { return }
-      model.draft = NativeDictationModel.appending(text, to: model.draft)
-      model.saveDraft()
-      if dictation.sendsWhenDone, canSend, declinedByReply.isEmpty {
-        send(proxy)
-      } else {
-        composerFocused = true
-      }
-    }
-  }
-
-  private var composerTextField: some View {
-    let placeholder = composerPlaceholder
-    return ComposerField(
-      text: $model.draft, focused: $composerFocused, placeholder: placeholder,
-      maxLines: verticalSizeClass == .compact ? 1 : dynamicTypeSize.isAccessibilitySize ? 3 : 8,
-      acceptsImagePaste: model.conversation.canAttachFiles, onPasteImages: model.addAttachments
     )
-    .overlay(alignment: .topLeading) {
-      if model.draft.isEmpty {
-        Text(placeholder).foregroundStyle(Color(uiColor: .placeholderText))
-          .allowsHitTesting(false).accessibilityHidden(true)
-      }
-    }
-    .padding(.horizontal, 8).padding(.top, 8)
-    .disabled(model.sending)
-  }
-
-  private var modelSelector: some View {
-    Button {
-      showingRuntime = true
-    } label: {
-      HStack(spacing: 5) {
-        if let configuration = model.runtimeConfiguration, let runtime = model.effectiveRuntime {
-          ModelLogo(provider: ModelBrand.provider(runtime.modelId, configuration), size: 20)
-        }
-        Text(model.runtimeLabel).lineLimit(1)
-        Image(systemName: "chevron.down").font(.system(size: 12, weight: .semibold))
-      }
-      .font(.footnote.weight(.medium))
-      .padding(.horizontal, 8).frame(minHeight: 44)
-    }
-    .modelPicker(isPresented: $showingRuntime, model: model)
-    .accessibilityLabel("Model and effort: \(model.runtimeLabel)")
-    .accessibilityValue(model.runtimeDetail ?? "Workspace default")
-    .disabled(model.sending)
+    .padding(.horizontal, 16).padding(.vertical, 12)
+    .padding(.bottom, navRoom)
+    .frame(maxWidth: QMTheme.conversationWidth)
+    .frame(maxWidth: .infinity)
+    // Leave the bar's 12pt top padding plus a 16pt overlap clear so, as on web, the
+    // transcript runs 16pt behind the composer's top edge before the bar turns opaque.
+    .background(
+      QMTheme.paper.padding(.top, 12 + 16).ignoresSafeArea(.container, edges: .bottom)
+    )
+    .coordinateSpace(.conversationBar)
   }
 
 }
@@ -1050,45 +679,37 @@ extension View {
 struct ComposerSendLabel: View {
   let enabled: Bool
   var sending = false
+  var symbol = "arrow.up"
 
   var body: some View {
     Group {
       if sending {
-        NativeWave().foregroundStyle(QMTheme.paper)
+        NativeWave()
           .transition(.opacity.combined(with: .scale(scale: 0.8)))
       } else {
-        Image(systemName: "arrow.up").font(.system(size: 14, weight: .bold))
+        Image(systemName: symbol).font(.system(size: 14, weight: .bold))
           .transition(.opacity.combined(with: .scale(scale: 0.8)))
       }
     }
-    .foregroundStyle(QMTheme.paper)
-    .composerCircle(QMTheme.ink.opacity(enabled ? 1 : 0.25))
+    .foregroundStyle(QMTheme.onCTA)
+    .composerCircle(QMTheme.cta.opacity(enabled ? 1 : 0.35))
   }
 }
 
 extension View {
   /// The composer's round buttons: a 32pt circle inside a full 44pt tap target.
-  func composerCircle(_ fill: Color) -> some View {
+  func composerCircle(_ fill: Color, border: Color = .clear) -> some View {
     frame(width: 32, height: 32)
       .background(fill, in: Circle())
+      .overlay(Circle().strokeBorder(border))
       .frame(width: 44, height: 44)
       .contentShape(Rectangle())
   }
 }
 
-private struct TranscriptGeometry: Equatable {
-  let contentHeight: CGFloat
-  let viewportHeight: CGFloat
-  let nearLatest: Bool
-
-  func sizeChanged(since previous: Self) -> Bool {
-    contentHeight != previous.contentHeight || viewportHeight != previous.viewportHeight
-  }
-}
-
 // Reads the drawer state on its own, so opening the drawer doesn't re-render the transcript.
 private struct DrawerOpenWatcher: View {
-  @Environment(\.conversationDrawerOpen) private var open
+  @Environment(\.conversationDrawerOpen) var open
   let onOpen: () -> Void
 
   var body: some View {

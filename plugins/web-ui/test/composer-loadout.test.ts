@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { JSDOM } from "jsdom";
 import {
+  effortLabel,
   effortLevelsForModel,
   offeredEffort,
   groupModelsByProvider,
@@ -15,6 +16,9 @@ import {
   type LoadoutEntry,
 } from "../src/composer-loadout.ts";
 import type { ModelOption } from "../src/model-options.ts";
+import { cacheRuntimeConfig } from "../src/runtime-config-cache.ts";
+import { efforts, metadata } from "./model-metadata.ts";
+import { runtimeConfig } from "./runtime-fixture.ts";
 
 test("saved loadouts migrate harness prefixes once and keep every model across default and account preferences", () => {
   const dom = new JSDOM("", { url: "http://localhost/" });
@@ -65,6 +69,7 @@ function option(id: string): ModelOption {
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: 100_000,
       maxTokens: 4096,
+      ...efforts(),
     },
   };
 }
@@ -79,7 +84,6 @@ test("invalid persistence cannot create a loadout or invent an effort level", ()
         [],
         { value: 7, effort: "high" },
         { value: " ", effort: "auto" },
-        { value: "bad", effort: "extreme", fast: true },
         { value: "missing" },
         { value: "valid", effort: "low", fast: "true" },
         { value: "other", effort: "xhigh", fast: true },
@@ -148,94 +152,70 @@ test("adding appends the newly selected model and never duplicates an existing s
   assert.deepEqual(upsertLoadout([saved[0]!, saved[0]!], updated), [saved[0], updated]);
 });
 
-test("effort choices without model metadata exclude provider-native settings and label extra high clearly", () => {
+test("effort menus render the server's options and resolve unoffered levels through its nearest map", () => {
+  const model = { ...option("one").model, ...efforts(["auto", "adaptive", "high"]), nearestEffort: { max: "high" } };
+  assert.deepEqual(effortLevelsForModel(model), efforts(["auto", "adaptive", "high"]).efforts);
+  assert.equal(effortLabel(model, "adaptive"), "Auto");
   assert.deepEqual(
-    effortLevelsForModel().map(({ value }) => value),
-    ["auto", "low", "medium", "high", "xhigh", "max", "ultracode"],
+    (["max", "medium"] as const).map((effort) => offeredEffort(model, effort)),
+    ["high", "auto"],
   );
-  assert.equal(effortLevelsForModel().find(({ value }) => value === "xhigh")?.label, "Extra high");
-});
-
-test("native reasoning choices require model metadata and always offer Default", () => {
-  const model = { ...option("one").model, effortLevels: ["auto", "adaptive", "default", "low", "high"] };
-  assert.deepEqual(effortLevelsForModel(model), [
-    { value: "auto", label: "Default" },
-    { value: "adaptive", label: "Auto" },
-    { value: "default", label: "Provider default" },
-    { value: "low", label: "Low" },
-    { value: "high", label: "High" },
-  ]);
-  assert.ok(
-    effortLevelsForModel(option("one").model).every(({ value }) => value !== "adaptive" && value !== "default"),
-  );
-  assert.deepEqual(
-    (["max", "medium", "default"] as const).map((effort) => offeredEffort(model, effort)),
-    ["high", "high", "default"],
-  );
-  const withoutEfforts = { ...model, effortLevels: [] };
-  const highOnly = { ...model, effortLevels: ["auto", "high"] };
-  assert.equal(offeredEffort(highOnly, "adaptive", "high"), "high");
-  assert.deepEqual(effortLevelsForModel(withoutEfforts), [{ value: "auto", label: "Default" }]);
   const saved = [entry("one", "adaptive"), entry("two", "default"), entry("three", "auto")];
   assert.deepEqual(parseLoadout(JSON.stringify(saved)), saved);
 });
 
-for (const modelId of ["gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra"]) {
-  test(`${modelId} speed variants share a preset and preserve a saved tier`, () => {
-    const base = option(modelId);
-    const ultra = option(`${modelId}-ultrafast`);
-    const saved = entry(ultra.value, "high");
-    assert.deepEqual(modelLoadoutOptions([ultra, base], []), [base]);
-    assert.deepEqual(modelLoadoutOptions([base, ultra], [saved]), [ultra]);
-    assert.deepEqual(modelLoadoutOptions([ultra], []), [ultra]);
-    assert.deepEqual(upsertLoadout([entry(base.value)], saved), [saved]);
-    assert.deepEqual(parseLoadout(JSON.stringify([saved, entry(base.value)])), [saved]);
-    assert.equal(ultrafastChoice([base, ultra], base), ultra);
-    assert.equal(ultrafastChoice([base, ultra], ultra), base);
-    assert.equal(ultrafastChoice([base], base), undefined);
-    let current = saved;
-    const actions = loadoutActions(
-      () => [base, ultra],
-      () => current,
-      (_, next) => {
-        current = next;
-      },
-      (id) => id === modelId,
-    );
-    actions.toggleFastMode();
-    assert.deepEqual(current, entry(base.value, "high", true));
-    actions.toggleFastMode();
-    assert.deepEqual(current, entry(base.value, "high", false));
-  });
-}
+test("speed variants named by the server's ultrafastOf share a preset and preserve a saved tier", () => {
+  const base = option("base");
+  const ultra = { ...option("base-ultrafast"), model: { ...option("base-ultrafast").model, ultrafastOf: "base" } };
+  cacheRuntimeConfig(
+    "scope",
+    runtimeConfig("scope", { modelCatalog: { [ultra.value]: { ...metadata(ultra.value), ultrafastOf: "base" } } }),
+  );
+  const saved = entry(ultra.value, "high");
+  assert.deepEqual(modelLoadoutOptions([ultra, base], []), [base]);
+  assert.deepEqual(modelLoadoutOptions([base, ultra], [saved]), [ultra]);
+  assert.deepEqual(modelLoadoutOptions([ultra], []), [ultra]);
+  assert.deepEqual(upsertLoadout([entry(base.value)], saved), [saved]);
+  assert.deepEqual(parseLoadout(JSON.stringify([saved, entry(base.value)])), [saved]);
+  assert.equal(ultrafastChoice([base, ultra], base), ultra);
+  assert.equal(ultrafastChoice([base, ultra], ultra), base);
+  assert.equal(ultrafastChoice([base], base), undefined);
+  let current = saved;
+  const actions = loadoutActions(
+    () => [base, ultra],
+    () => current,
+    (_, next) => {
+      current = next;
+    },
+    (id) => id === "base",
+  );
+  actions.toggleFastMode();
+  assert.deepEqual(current, entry(base.value, "high", true));
+  actions.toggleFastMode();
+  assert.deepEqual(current, entry(base.value, "high", false));
+  cacheRuntimeConfig("scope", null);
+});
 
-test("picker models group by provider label, branded providers first and the rest A-Z, each family's newest version first inside groups", () => {
-  const as = (id: string, groupLabel: string, provider: string, displayProvider?: string): ModelOption => {
+test("picker groups put branded providers first and the rest A-Z, the server's latest releases ahead of older ones", () => {
+  const as = (id: string, groupLabel: string, provider: string, releaseOrder: number, latest = true): ModelOption => {
     const base = option(id);
-    return { ...base, groupLabel, model: { ...base.model, provider }, ...(displayProvider ? { displayProvider } : {}) };
+    const release = { releaseOrder, latest };
+    return { ...base, groupLabel, model: { ...base.model, provider, ...release } };
   };
   const groups = groupModelsByProvider([
-    as("custom", "Abliteration", "abliteration"),
-    as("gateway/router/grok", "Gateway", "qm:gateway"),
-    as("gateway/router/gemini-flash", "Google", "qm:gateway", "google"),
-    as("sonnet", "Anthropic", "anthropic"),
-    as("gpt-5.6-sol", "OpenAI", "openai"),
-    as("gpt-6.2-sol", "OpenAI", "openai"),
-    as("gpt-6.3-astra", "OpenAI", "openai"),
-    as("gpt-6.2-astra", "OpenAI", "openai"),
-    as("gpt-6-luna", "OpenAI", "openai"),
-    as("gateway/claude-opus", "Anthropic", "qm:gateway", "anthropic"),
-    as("gateway/bedrock/glm", "Gateway", "qm:gateway"),
-    as("gateway/wafer/glm-5.3", "Gateway", "qm:gateway"),
+    as("custom", "Abliteration", "abliteration", 0),
+    as("gpt-5.6-sol", "OpenAI", "openai", 4, false),
+    as("gpt-6.2-sol", "OpenAI", "openai", 2),
+    as("gpt-6.3-astra", "OpenAI", "openai", 1),
+    as("gpt-6.2-astra", "OpenAI", "openai", 3, false),
+    as("sonnet", "Anthropic", "anthropic", 5),
   ]);
   assert.deepEqual(
     groups.map(({ label, options, latest }) => [label, options.map(({ value }) => value), latest]),
     [
-      ["Anthropic", ["sonnet", "gateway/claude-opus"], 2],
-      ["OpenAI", ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna", "gpt-6.2-astra", "gpt-5.6-sol"], 3],
-      ["Google", ["gateway/router/gemini-flash"], 1],
+      ["Anthropic", ["sonnet"], 1],
+      ["OpenAI", ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-5.6-sol"], 2],
       ["Abliteration", ["custom"], 1],
-      ["Gateway", ["gateway/wafer/glm-5.3", "gateway/router/grok", "gateway/bedrock/glm"], 2],
     ],
   );
 });

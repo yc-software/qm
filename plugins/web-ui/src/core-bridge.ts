@@ -159,7 +159,7 @@ export interface CoreSession {
   backgroundJobs?: number;
   watches?: number;
   crons?: number;
-  goal?: { objective: string; activeMs: number; runningSince?: number; floor?: Record<string, number> };
+  goal?: { objective: string; activeMs: number; runningSince?: number; floor?: string };
   forkedFrom?: { sessionId: string; title?: string | null };
   forkBoundarySeq?: number;
   sideChat?: { entrySeq: number; quote: string; occurrence: number; expanded: boolean };
@@ -570,6 +570,7 @@ export interface ApprovalDecision {
 }
 export type AssistantWork = AssistantMessage & {
   persisted?: boolean;
+  entrySeqs?: number[];
   streamingBaseline?: string;
   work?: WorkBlock;
   deliveredFiles?: DeliveredFile[];
@@ -2030,6 +2031,18 @@ function xmlAttrUnescape(s: string): string {
     .replace(/&amp;/g, "&");
 }
 
+const SUBAGENT_MAIL_NOTES: Record<string, string> = {
+  final_answer: "finished",
+  no_reply: "finished without a reply",
+  awaiting_input: "needs an approval",
+  errored: "failed",
+  refused: "was refused",
+};
+
+export function subagentMailNote(kind: string): string {
+  return SUBAGENT_MAIL_NOTES[kind] ?? kind.replace(/_/g, " ");
+}
+
 function subagentMailOf(text: string | null): SubagentMailRef | undefined {
   if (text === null) return undefined;
   const m = SUBAGENT_MAIL_RE.exec(text);
@@ -2076,7 +2089,9 @@ interface MembersChangedNote {
   timestamp?: number;
 }
 
-export type HistorySystemNote = MessageRevisionNote | GoalCancelledNote | TranscriptNotice | MembersChangedNote;
+export type HistorySystemNote = (MessageRevisionNote | GoalCancelledNote | TranscriptNotice | MembersChangedNote) & {
+  entrySeq?: number;
+};
 
 export interface HistoryApprovalDecision {
   role: "approval-decision";
@@ -2494,9 +2509,9 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
     } else if (goalCancelledNote(e)) {
       spillHeldPosts();
       flushWork("", e.createdAt);
-      out.push({ ...goalCancelledNote(e)!, timestamp: e.createdAt } as unknown as AgentMessage);
+      out.push({ ...goalCancelledNote(e)!, timestamp: e.createdAt, entrySeq: e.seq } as unknown as AgentMessage);
     } else if (membersChangedNote(e)) {
-      out.push({ ...membersChangedNote(e)!, timestamp: e.createdAt } as unknown as AgentMessage);
+      out.push({ ...membersChangedNote(e)!, timestamp: e.createdAt, entrySeq: e.seq } as unknown as AgentMessage);
     } else if (e.kind === "Retraction" && typeof e.targetSeq === "number") {
       applyMessageEdit(out, e);
     } else if (messageRevisionNote(e)) {
@@ -2508,7 +2523,7 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
         if (revision.action === "deleted") original.deleted = true;
         else original.edited = true;
       }
-      out.push({ ...revision, timestamp: e.createdAt } as unknown as AgentMessage);
+      out.push({ ...revision, timestamp: e.createdAt, entrySeq: e.seq } as unknown as AgentMessage);
     } else if (e.kind === "Error" && e.text && e.errorCode === "steer_withheld") {
       spillHeldPosts();
       flushWork("", e.createdAt);
@@ -2517,6 +2532,7 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
         note: "notice",
         content: e.text,
         timestamp: e.createdAt,
+        entrySeq: e.seq,
       } as unknown as AgentMessage);
     } else if (e.kind === "Error" && e.text) {
       spillHeldPosts();
@@ -2526,6 +2542,7 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
         stopReason: "error",
         errorMessage: e.text,
         timestamp: e.createdAt,
+        entrySeqs: [e.seq],
         ...(e.body.setupCard === "model_connect" ? { setupCard: "model_connect" as const } : {}),
       };
       out.push(msg as AgentMessage);

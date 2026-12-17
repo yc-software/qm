@@ -13,13 +13,14 @@ struct FileAttachmentView: View {
       showingPreview = true
     } label: {
       HStack(spacing: 12) {
-        Image(systemName: "doc").font(.title3)
+        Image(systemName: file.mimetype?.hasPrefix("image/") == true ? "photo" : "doc")
+          .font(.title3)
         VStack(alignment: .leading, spacing: 3) {
           Text(file.name?.isEmpty == false ? file.name! : "Attachment")
             .font(.body).lineLimit(2).multilineTextAlignment(.leading)
           Text(
             FilePreviewResource.path(for: file.artifactId) == nil
-              ? "Preview unavailable" : "Open file"
+              ? "Preview unavailable" : MessageFileKind.caption(file)
           )
           .font(.caption).foregroundStyle(.secondary)
         }
@@ -39,11 +40,13 @@ struct FileAttachmentView: View {
 
 enum FilePreviewResource {
   case file(DeliveredFile)
+  case workspaceFile(String)
   case draft(UploadAttachment, account: String)
 
   var name: String? {
     switch self {
     case .file(let file): file.name
+    case .workspaceFile(let name): name
     case .draft(let attachment, _): attachment.name
     }
   }
@@ -51,32 +54,54 @@ enum FilePreviewResource {
   var canLoad: Bool {
     switch self {
     case .file(let file): Self.path(for: file.artifactId) != nil
+    case .workspaceFile: true
     case .draft(let attachment, _): attachment.localSHA != nil
     }
   }
 
   var loadingDescription: String {
     switch self {
-    case .file: "Downloading file…"
+    case .file, .workspaceFile: "Downloading file…"
     case .draft: "Opening file…"
     }
   }
 
   @MainActor
-  func load(client: APIClient) async throws -> TemporaryPreviewFile {
+  func load(client: APIClient) async throws -> (
+    file: TemporaryPreviewFile, textual: Bool, editTag: String?
+  ) {
     let generation = client.generation
     let loaded: TemporaryPreviewFile
+    var textual = false
+    var editTag: String?
     switch self {
     case .file(let file):
       guard let path = Self.path(for: file.artifactId) else {
         throw QMError.message("This attachment does not have a downloadable file reference.")
       }
-      let downloaded = try await client.download(path)
+      let downloaded = try await client.download(path, headers: ["X-File-Editable": "?"])
       defer { try? FileManager.default.removeItem(at: downloaded.url) }
       try Task.checkCancellation()
       loaded = try TemporaryPreviewFile(
         moving: downloaded.url,
         name: file.name?.isEmpty == false ? file.name : downloaded.suggestedFilename)
+      let headers = downloaded.response
+      if headers?.value(forHTTPHeaderField: "X-File-Editable") != nil {
+        editTag = headers?.value(forHTTPHeaderField: "ETag")
+      }
+      textual =
+        editTag != nil
+        || headers?.value(forHTTPHeaderField: "Content-Type")?.lowercased().hasPrefix("text/")
+          == true
+    case .workspaceFile(let name):
+      let downloaded = try await client.download(
+        "api/files/by-name/content", query: [.init(name: "name", value: name)])
+      defer { try? FileManager.default.removeItem(at: downloaded.url) }
+      try Task.checkCancellation()
+      loaded = try TemporaryPreviewFile(moving: downloaded.url, name: name)
+      textual =
+        downloaded.response?.value(forHTTPHeaderField: "Content-Type")?.lowercased()
+        .hasPrefix("text/") == true
     case .draft(let attachment, let account):
       guard let sha = attachment.localSHA else {
         throw QMError.message(
@@ -105,7 +130,7 @@ enum FilePreviewResource {
       loaded = try TemporaryPreviewFile(moving: prepared.url, name: attachment.name)
     }
     guard generation == client.generation else { throw CancellationError() }
-    return loaded
+    return (loaded, textual, editTag)
   }
 
   static func attachment(_ url: URL, baseURL: URL? = nil, files: [DeliveredFile]) -> DeliveredFile?
@@ -209,18 +234,127 @@ final class TemporaryPreviewFile {
   }
 }
 
+@MainActor @Observable
+final class FileTextEditModel {
+  let client: APIClient
+  let id: String
+  var etag: String
+  var saved: String
+  var draft: String
+  var saving = false
+  var stale = false
+  var error: String?
+  var changed: Bool { draft != saved }
+  var data: Data { Data(saved.utf8) }
+  init(client: APIClient, id: String, etag: String, text: String) {
+    self.client = client
+    self.id = id
+    self.etag = etag
+    saved = text
+    draft = text
+  }
+  static func text(_ data: Data) -> String? {
+    let bom = data.starts(with: [0xEF, 0xBB, 0xBF])
+    return String(data: bom ? data.dropFirst(3) : data, encoding: .utf8)
+  }
+  func save() async -> Bool {
+    guard changed, !saving, !stale else { return false }
+    saving = true
+    defer { saving = false }
+    let text = draft
+    do {
+      etag = try await client.saveFileText(
+        id, data: Data(text.utf8), etag: etag)
+      saved = text
+      error = nil
+      return true
+    } catch let conflict as FileChangedElsewhere {
+      stale = true
+      error = "Couldn’t save: \(conflict.localizedDescription)"
+    } catch {
+      self.error = "Couldn’t save: \(error.localizedDescription)"
+    }
+    return false
+  }
+}
+
+private struct NativeFileTextEditor: View {
+  let model: FileTextEditModel
+  let name: String
+  let onSave: () -> Void
+  let onDiscard: () -> Void
+  @State private var confirmingDiscard = false
+  @Environment(\.dismiss) private var dismiss
+  private func discard() {
+    model.draft = model.saved
+    onDiscard()
+    dismiss()
+  }
+  var body: some View {
+    @Bindable var model = model
+    NavigationStack {
+      VStack(spacing: 0) {
+        if let error = model.error {
+          Text(error).font(.subheadline).foregroundStyle(.red).padding()
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        TextEditor(text: $model.draft)
+          .font(.body.monospaced()).textInputAutocapitalization(.never)
+          .autocorrectionDisabled().padding(.horizontal, 12)
+          .accessibilityLabel("\(name) contents")
+      }
+      .background(QMTheme.paper)
+      .navigationTitle(name).navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) {
+          Button("Cancel") {
+            if model.changed && !model.stale { confirmingDiscard = true } else { discard() }
+          }.disabled(model.saving)
+            .confirmationDialog(
+              "Discard your unsaved changes?", isPresented: $confirmingDiscard,
+              titleVisibility: .visible
+            ) {
+              Button("Discard changes", role: .destructive) { discard() }
+            }
+        }
+        ToolbarItem(placement: .confirmationAction) {
+          Button {
+            Task {
+              if await model.save() {
+                onSave()
+                dismiss()
+              }
+            }
+          } label: {
+            NativeActionLabel(
+              title: "Save", busyTitle: "Saving…", busy: model.saving, compact: true)
+          }.disabled(model.saving || !model.changed || model.stale)
+        }
+      }
+      .interactiveDismissDisabled(model.saving || model.changed)
+    }
+  }
+}
+
 struct FilePreviewSheet: View {
   let resource: FilePreviewResource
   let client: APIClient
   @Environment(\.dismiss) private var dismiss
   @State private var preview: TemporaryPreviewFile?
   @State private var markdown: String?
+  @State private var text: String?
+  @State private var edit: FileTextEditModel?
+  @State private var editing = false
   @State private var showingSource = false
   @State private var error: String?
   @State private var attempt = 0
 
   init(file: DeliveredFile, client: APIClient) {
-    resource = .file(file)
+    self.init(resource: .file(file), client: client)
+  }
+
+  init(resource: FilePreviewResource, client: APIClient) {
+    self.resource = resource
     self.client = client
   }
 
@@ -251,7 +385,7 @@ struct FilePreviewSheet: View {
             Text(error)
           } actions: {
             if resource.canLoad {
-              Button("Try again") { attempt += 1 }.buttonStyle(.borderedProminent)
+              Button("Try again") { attempt += 1 }.primaryAction()
             }
           }
         } else {
@@ -264,10 +398,16 @@ struct FilePreviewSheet: View {
         ToolbarItem(placement: .confirmationAction) {
           Button("Done") { dismiss() }
         }
-        if markdown != nil {
+        if let text {
           ToolbarItem(placement: .topBarTrailing) {
             Menu {
-              Toggle("Show Markdown source", isOn: $showingSource)
+              if edit != nil {
+                Button("Edit", systemImage: "pencil") { editing = true }
+              }
+              Button("Copy text", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
+              if markdown != nil {
+                Toggle("Show Markdown source", isOn: $showingSource)
+              }
             } label: {
               Image(systemName: "ellipsis.circle")
             }.accessibilityLabel("Preview options")
@@ -280,6 +420,29 @@ struct FilePreviewSheet: View {
         }
       }
       .task(id: attempt) { await load() }
+      .sheet(isPresented: $editing) {
+        if let edit {
+          NativeFileTextEditor(model: edit, name: resource.name ?? "File") {
+            show(edit)
+          } onDiscard: {
+            if edit.stale {
+              self.edit = nil
+              attempt += 1
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private func show(_ edit: FileTextEditModel) {
+    do {
+      let updated = try TemporaryPreviewFile(data: edit.data, name: preview?.url.lastPathComponent)
+      text = edit.saved
+      if markdown != nil { markdown = edit.saved }
+      preview = updated
+    } catch {
+      self.error = error.localizedDescription
     }
   }
 
@@ -287,13 +450,20 @@ struct FilePreviewSheet: View {
     error = nil
     do {
       let loaded = try await resource.load(client: client)
-      if ["md", "markdown"].contains(loaded.url.pathExtension.lowercased()),
-        let size = try loaded.url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
-        size <= 2_000_000
+      let url = loaded.file.url
+      let readable =
+        loaded.textual || ["md", "markdown"].contains(url.pathExtension.lowercased())
+      if readable, let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+        size <= 2_000_000, let decoded = FileTextEditModel.text(try Data(contentsOf: url))
       {
-        markdown = try? String(contentsOf: loaded.url, encoding: .utf8)
+        text = decoded
+        if ["md", "markdown"].contains(url.pathExtension.lowercased()) { markdown = decoded }
+        if case .file(let file) = resource, let id = file.artifactId, let etag = loaded.editTag {
+          edit = FileTextEditModel(
+            client: client, id: id, etag: etag, text: decoded)
+        }
       }
-      preview = loaded
+      preview = loaded.file
     } catch is CancellationError {
     } catch {
       self.error = error.localizedDescription
@@ -363,29 +533,5 @@ private struct NativeFilePreview: UIViewControllerRepresentable {
     {
       file.url as NSURL
     }
-  }
-}
-
-struct NativePlaygroundCard: View {
-  let artifact: NativePlayground
-  let client: APIClient
-  @State private var showingSource = false
-  var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Label(artifact.title, systemImage: "app.dashed").font(.headline)
-      Text("Interactive content created by QM").font(.caption).foregroundStyle(.secondary)
-      HStack {
-        Link(
-          "Open in browser",
-          destination: client.url("api/playgrounds/\(artifact.artifactId.apiComponent)"))
-        Spacer()
-        Button("HTML file") { showingSource = true }
-      }
-    }.padding().background(QMTheme.surface, in: RoundedRectangle(cornerRadius: 12))
-      .sheet(isPresented: $showingSource) {
-        FilePreviewSheet(
-          file: .init(name: artifact.title + ".html", artifactId: artifact.artifactId),
-          client: client)
-      }
   }
 }

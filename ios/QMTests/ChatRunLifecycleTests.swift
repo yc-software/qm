@@ -16,6 +16,8 @@ final class ChatRunLifecycleTests: ChatStubTestCase {
     let sending = Task { await chat.send() }
     let turn = key(chat, "/api/turn")
     await stub { $0.received[turn] == 1 }
+    XCTAssertEqual(chat.draft, "")
+    XCTAssertEqual(chat.messages.map(\.text), ["Question"])
     let queue = QueuedInputsModel(
       client: chat.client, threadRef: chat.conversation.threadRef,
       scopeID: chat.conversation.scopeId

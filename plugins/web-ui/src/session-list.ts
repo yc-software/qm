@@ -1,6 +1,12 @@
-import { sharedContextLabel, type CoreContext, type CoreSession, type SessionBackgroundView } from "./core-bridge.ts";
+import {
+  sharedContextLabel,
+  type CoreContext,
+  type CoreSession,
+  type SessionBackgroundOutput,
+  type SessionBackgroundView,
+} from "./core-bridge.ts";
 import { descendantsOf } from "./subagent-activity.ts";
-import { goalFloorLabel, goalWorkedLabel } from "./goal-strip.ts";
+import { goalWorkedLabel } from "./goal-strip.ts";
 import { relTime } from "./ui.ts";
 import { appState, type Me } from "./shell-state.ts";
 
@@ -264,13 +270,13 @@ export function backgroundLabel(
   jobs: number,
   watches: number,
   crons: number,
-  goal?: { activeMs: number; runningSince?: number; floor?: Record<string, number> },
+  goal?: { activeMs: number; runningSince?: number; floor?: string },
   now = Date.now(),
 ): BackgroundCounts | null {
   const parts: string[] = [];
   if (goal)
     parts.push(
-      `goal · ${goalWorkedLabel(goal.activeMs + (goal.runningSince ? Math.max(0, now - goal.runningSince) : 0), goalFloorLabel(goal.floor ?? null))}`,
+      `goal · ${goalWorkedLabel(goal.activeMs + (goal.runningSince ? Math.max(0, now - goal.runningSince) : 0), goal.floor)}`,
     );
   if (jobs > 0) parts.push(`${jobs} background job${jobs === 1 ? "" : "s"} running`);
   if (watches > 0) parts.push(`${watches} watch${watches === 1 ? "" : "es"} armed`);
@@ -280,6 +286,37 @@ export function backgroundLabel(
 
 export function watchActivityLabel(w: { lastFiredAt?: number }): string {
   return w.lastFiredAt ? `still watching · last check ${relTime(w.lastFiredAt)}` : "still watching";
+}
+
+function timeLeft(expiresAt: number): string {
+  const mins = Math.round((expiresAt - Date.now()) / 60_000);
+  if (mins <= 0) return "expiring";
+  if (mins < 60) return `${mins}m left`;
+  return `${Math.floor(mins / 60)}h ${mins % 60}m left`;
+}
+
+export function jobRowMeta(
+  job: SessionBackgroundView["jobs"][number],
+  output?: Pick<SessionBackgroundOutput, "state" | "exitCode">,
+): string {
+  const status =
+    output?.state === "exited"
+      ? `exited${output.exitCode !== undefined ? ` (${output.exitCode})` : ""}`
+      : timeLeft(job.expiresAt);
+  return `started ${relTime(job.startedAt)} · ${status}`;
+}
+
+export function watchRowText(w: SessionBackgroundView["watches"][number]): { title: string; meta: string } {
+  const what = w.pattern ? `output matching /${w.pattern}/` : "any new output";
+  const note = w.instructions?.trim();
+  return {
+    title: `Watch: wakes on ${what}${note ? ` · “${note}”` : ""}`,
+    meta: `armed ${relTime(w.createdAt)} · ${watchActivityLabel(w)} · ${timeLeft(w.expiresAt)}`,
+  };
+}
+
+export function cronRowTitle(c: SessionBackgroundView["crons"][number]): string {
+  return `Cron: ${c.title ?? "scheduled task"}`;
 }
 
 export function rowIndicators(s: CoreSession, liveThreads: ReadonlySet<string> | string | null): RowIndicators {

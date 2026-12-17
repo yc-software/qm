@@ -1,5 +1,12 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { activityItems, type Item, type ItemColumns, type ItemKind, type RunActivityEntry } from "../src/items.ts";
+import {
+  activityItems,
+  EMPTY_COLUMNS,
+  type Item,
+  type ItemColumns,
+  type ItemKind,
+  type RunActivityEntry,
+} from "../src/items.ts";
 
 type ItemFields = Partial<ItemColumns> & { seq?: number; createdAt?: number; sessionId?: string; truncated?: true };
 
@@ -9,23 +16,7 @@ export function item(kind: ItemKind, fields: ItemFields = {}): Item {
     sessionId: "s1",
     seq: 0,
     createdAt: 0,
-    turnId: null,
-    author: null,
-    callId: null,
-    elicitId: null,
-    wakeCause: null,
-    errorCode: null,
-    text: null,
-    tool: null,
-    step: null,
-    variant: null,
-    isError: null,
-    hidden: null,
-    externalId: null,
-    throughSeq: null,
-    targetSeq: null,
-    approved: null,
-    blobSha: null,
+    ...EMPTY_COLUMNS,
     body: {},
     ...fields,
   } as Item;

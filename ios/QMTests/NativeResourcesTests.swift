@@ -22,7 +22,7 @@ final class NativeResourcesProtocol: URLProtocol, @unchecked Sendable {
       state.requests.append(request)
       state.bodies.append(payloadData)
       if state.holdsAccessLoad, request.httpMethod == "GET",
-        request.url!.path == "/api/apps/d1/share"
+        request.url!.path == "/api/shares/deploy/d1"
       {
         state.heldAccessLoad = self
       }
@@ -55,16 +55,21 @@ final class NativeResourcesProtocol: URLProtocol, @unchecked Sendable {
         #"{"id":"a1","credentialId":"c1","requesterId":"bob","requesterScopeId":"group:launch","purpose":"Deploy","requestedMode":"once","expiresAt":1800000000000}"#
       body =
         "{\"credentials\":[{\"id\":\"c1\",\"service\":\"vercel\"}],\"connectorCredentials\":[],\"grants\":[],\"asks\":[\(ask)],\"scopeNames\":{\"group:launch\":\"Launch\"}}"
-    } else if url.path == "/api/apps/d1/share" {
-      let grantees = #"[{"scope":"personal:bob","permission":"read"}]"#
+    } else if url.path == "/api/directory/teams" {
+      body = #"{"teams":[{"scopeId":"team:t1","name":"Design","memberCount":3}]}"#
+    } else if url.path == "/api/shares/deploy/d1" {
+      let org =
+        payload["scope"] as? String == "org" ? #",{"scope":"org:acme","permission":"read"}"# : ""
+      let grantees = "[{\"scope\":\"personal:bob\",\"permission\":\"read\"}\(org)]"
+      let view =
+        "\"owner\":\"personal:alice\",\"names\":{\"personal:bob\":\"Bob\"},\"grantees\":\(grantees)"
       if request.httpMethod == "GET" {
-        body = "{\"public\":false,\"externalSharing\":true,\"grantees\":\(grantees)}"
+        body = "{\"public\":false,\"externalSharing\":true,\(view)}"
       } else if snapshot.publicLinksUnavailable {
         status = 409
         body = #"{"error":"public_links_unavailable","message":"Public links are unavailable."}"#
       } else {
-        body =
-          "{\"ok\":true,\"public\":\(payload["public"] as? Bool ?? false),\"reach\":\"anyone with the link\",\"grantees\":\(grantees)}"
+        body = "{\"ok\":true,\"public\":\(payload["public"] as? Bool ?? false),\(view)}"
       }
     } else if url.path == "/api/webhooks" {
       let verification = payload["verification"] as? [String: String] ?? [:]
@@ -113,8 +118,8 @@ final class NativeResourcesTests: XCTestCase {
     await model.load(reset: true)
     await model.loadAll()
     XCTAssertEqual(model.files.map(\.id), ["first", "second"])
-    XCTAssertEqual(model.files.map(\.kind), ["Created", "Shared"])
-    XCTAssertEqual(model.files.map(\.category), ["Documents", "Images"])
+    XCTAssertEqual(model.files.map(\.source), ["Made by QM", "Shared with you"])
+    XCTAssertEqual(model.files.map(\.facet), ["Documents", "Images"])
     XCTAssertNil(model.nextCursor)
     XCTAssertNil(model.error)
     let requests = NativeResourcesProtocol.state.withLock { $0.requests }
@@ -125,6 +130,33 @@ final class NativeResourcesTests: XCTestCase {
           $0.name == "scope"
         }?.value, "group:launch")
     }
+  }
+
+  func testAddingFilesKeepsGoingPastAFailureAndZipsFolders() async throws {
+    let client = client()
+    try client.saveSession("files-test")
+    defer { client.signOut() }
+    let model = WorkspaceFilesModel(client: client, scope: nil)
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(
+      UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try Data("notes".utf8).write(to: folder.appendingPathComponent("notes.txt"))
+
+    await model.add([
+      .media(name: "Broken") { throw QMError.message("Unreadable.") }, .file(folder),
+    ])
+
+    XCTAssertTrue(model.uploads.isEmpty)
+    XCTAssertEqual(model.error, "Added 1 of 2. Couldn’t add “Broken”: Unreadable.")
+    let upload = try XCTUnwrap(
+      NativeResourcesProtocol.state.withLock { $0.requests }.first {
+        $0.url!.path == "/api/files/upload"
+      })
+    XCTAssertEqual(
+      URLComponents(url: upload.url!, resolvingAgainstBaseURL: false)?.queryItems?.first {
+        $0.name == "name"
+      }?.value, "\(folder.lastPathComponent).zip")
   }
 
   func testActiveFileFilterSurvivesRefresh() async {
@@ -147,7 +179,7 @@ final class NativeResourcesTests: XCTestCase {
     XCTAssertEqual(model.files.map(\.id), ["first", "second"])
   }
 
-  func testContextRefreshIncludesAccountDraftsAndRemovesEmptyDrafts() async throws {
+  func testContextRefreshIncludesPendingSendsAndDropsSettledOnes() async throws {
     let client = client()
     let user = UUID().uuidString
     let account = client.baseURL.absoluteString + user
@@ -156,12 +188,13 @@ final class NativeResourcesTests: XCTestCase {
       id: "draft", scopeId: "group:launch", threadRef: "web:draft", surface: "web",
       localOnly: true)
     let drafts = DraftStore(account: account, thread: conversation.threadRef)
-    try drafts.write(.init(text: "Unsent draft", conversation: conversation))
+    try drafts.write(
+      .init(pending: .init(text: "Unsent draft", idempotencyKey: "k"), conversation: conversation))
     let model = ContextsModel(client: client, user: user)
     await model.loadConversations(conversation.scopeId)
     XCTAssertEqual(model.conversations[conversation.scopeId]?.first?.label, "Unsent draft")
     XCTAssertEqual(model.conversations[conversation.scopeId]?.first?.localOnly, true)
-    try drafts.write(.init())
+    try drafts.write(.init(text: "Unsent draft", conversation: conversation))
     await model.loadConversations(conversation.scopeId)
     XCTAssertEqual(model.conversations[conversation.scopeId], [])
   }
@@ -172,18 +205,36 @@ final class NativeResourcesTests: XCTestCase {
       from: Data(
         #"{"id":"c1","ownerScopeId":"personal:a","owner":"a","title":"Old","message":"Literal text","schedule":{"everyMs":60000,"firstFireAt":1000},"enabled":true}"#
           .utf8))
-    let patch = literal.editPatch(
-      title: "New", task: "Changed instructions", schedule: literal.schedule)
+    let patch = literal.editPatch(title: "New", task: "Changed instructions", calendar: nil)
     XCTAssertEqual(patch["title"] as? String, "New")
     XCTAssertNil(patch["schedule"])
     XCTAssertNil(patch["task"])
     XCTAssertFalse(literal.canEditTask)
-    let reschedule = literal.editPatch(
-      title: "Old", task: literal.task,
-      schedule: .init(everyMs: 120000, firstFireAt: 1000, cron: nil, timezone: nil))
-    let timing = try XCTUnwrap(reschedule["schedule"] as? [String: Any])
-    XCTAssertEqual(timing["everyMs"] as? Double, 120000)
-    XCTAssertNil(timing["firstFireAt"])
+    XCTAssertEqual(literal.schedule.label(), "Every minute")
+  }
+
+  func testCalendarCronEditsOnlyPatchAChangedSchedule() throws {
+    let cron = try JSONDecoder().decode(
+      NativeCron.self,
+      from: Data(
+        #"{"id":"c1","ownerScopeId":"personal:a","owner":"a","action":"Brief","loopId":"l1","schedule":{"cron":"15 * * * *","timezone":"America/Los_Angeles"},"enabled":true}"#
+          .utf8))
+    XCTAssertTrue(cron.canEditTask)
+    XCTAssertEqual(cron.schedule.label(), "Every hour at :15")
+    XCTAssertTrue(
+      cron.editPatch(title: "", task: "Brief", calendar: ("15 * * * *", "America/Los_Angeles"))
+        .isEmpty)
+    let moved = cron.editPatch(
+      title: "", task: "Brief", calendar: ("0 9 * * 1-5", "America/Los_Angeles"))
+    XCTAssertEqual(
+      moved["schedule"] as? [String: String],
+      ["cron": "0 9 * * 1-5", "timezone": "America/Los_Angeles"])
+    XCTAssertEqual(
+      NativeCron.Schedule(everyMs: nil, firstFireAt: nil, cron: "0 9 1 * *", timezone: nil).label(),
+      "Custom: 0 9 1 * *")
+    XCTAssertEqual(
+      NativeCron.Schedule(everyMs: 10_800_000, firstFireAt: nil, cron: nil, timezone: nil).label(),
+      "Every 3 hours")
   }
 
   func testWebhookFilterValidationPreservesValuesAndRejectsIncompleteRules() throws {
@@ -193,6 +244,8 @@ final class NativeResourcesTests: XCTestCase {
     XCTAssertThrowsError(try WebhooksModel.parseFilters("action"))
     XCTAssertThrowsError(try WebhooksModel.parseFilters("action: ,"))
     XCTAssertThrowsError(try WebhooksModel.parseFilters(": value"))
+    let json = try WebhooksModel.parseFilters(#"{"path":"a: b","in":["x, y"]}"#)
+    XCTAssertEqual(json[0]["in"] as? [String], ["x, y"])
   }
 
   func testRepeatedFileCursorStopsInsteadOfLooping() async {
@@ -251,21 +304,21 @@ final class NativeResourcesTests: XCTestCase {
     XCTAssertEqual(model.grants.map(\.scope), ["personal:bob"])
     NativeResourcesProtocol.state.withLock { $0.publicLinksUnavailable = true }
 
-    await model.setPublic(true)
+    await model.setGeneral(.isPublic)
 
     XCTAssertFalse(model.isPublic)
     XCTAssertEqual(model.error, "Public links are unavailable.")
     XCTAssertFalse(model.busy)
     NativeResourcesProtocol.state.withLock { $0.publicLinksUnavailable = false }
 
-    await model.setPublic(true)
+    await model.setGeneral(.isPublic)
 
     XCTAssertTrue(model.isPublic)
     XCTAssertNil(model.error)
     let body = try XCTUnwrap(bodies().last)
     XCTAssertEqual(body["public"] as? Bool, true)
     XCTAssertEqual(body.keys.sorted(), ["public"])
-    await model.setPublic(true)
+    await model.setGeneral(.isPublic)
     XCTAssertEqual(bodies().count, 2)
   }
 
@@ -278,7 +331,7 @@ final class NativeResourcesTests: XCTestCase {
     let refresh = Task { await model.load() }
     try await eventually { NativeResourcesProtocol.state.withLock { $0.heldAccessLoad != nil } }
 
-    await model.setPublic(true)
+    await model.setGeneral(.isPublic)
     XCTAssertTrue(model.isPublic)
     NativeResourcesProtocol.releaseAccessLoad()
     await refresh.value
@@ -286,6 +339,33 @@ final class NativeResourcesTests: XCTestCase {
     XCTAssertTrue(model.isPublic)
     XCTAssertFalse(model.loading)
     XCTAssertNil(model.error)
+  }
+
+  func testSharingWithTheOrgUsesServerScopesAndNames() async throws {
+    let app = try JSONDecoder().decode(
+      NativeApp.self, from: Data(#"{"id":"d1","ownerScopeId":"personal:alice"}"#.utf8))
+    let model = AppPermissionsModel(client: client(), app: app)
+    model.orgName = "Acme"
+    await model.load()
+    XCTAssertEqual(model.label("personal:bob"), "Bob")
+    XCTAssertEqual(model.general, .restricted)
+    let people = try JSONDecoder().decode(
+      DirectoryMatches.self,
+      from: Data(
+        #"{"matches":[{"principalId":"bob@acme.test","scopeId":"personal:bob","displayName":"Bob","type":"internal"},{"principalId":"cy@acme.test","scopeId":"personal:u-cy","displayName":"Cy","type":"internal"}]}"#
+          .utf8)
+    ).matches
+    XCTAssertEqual(
+      model.candidates(people: people, query: "e").map(\.scopeId), ["team:t1", "personal:u-cy"])
+    XCTAssertNil(model.emailInvite("bob@acme.test", people: people))
+    XCTAssertEqual(model.emailInvite("Dee@Out.test ", people: people)?.email, "dee@out.test")
+
+    await model.setGeneral(.org)
+
+    XCTAssertEqual(try XCTUnwrap(bodies().last)["scope"] as? String, "org")
+    XCTAssertEqual(model.general, .org)
+    XCTAssertEqual(model.label("org:acme"), "Acme")
+    XCTAssertEqual(model.listedGrants.map(\.scope), ["personal:bob"])
   }
 
   func testEmbeddingSitesAreTrimmedAndDeduplicatedInTheOrderTyped() {
@@ -298,13 +378,48 @@ final class NativeResourcesTests: XCTestCase {
       NativeApp.parseEmbedAncestors("http://example.com/app"), ["http://example.com/app"])
   }
 
-  func testWebhookCreationOffersAndSendsTheLinearScheme() async throws {
-    XCTAssertTrue(WebhooksModel.verificationSchemes.contains { $0.id == "linear" })
+  func testWebhookCreationOffersAndSendsTheTokenSchemeWithATitle() async throws {
+    XCTAssertTrue(WebhooksModel.verificationSchemes.contains { $0.id == "token" })
     let model = WebhooksModel(client: client())
-    let result = await model.create(action: "Triage", scheme: "linear", secret: "", filters: "")
-    let created = try XCTUnwrap(result)
-    XCTAssertEqual(created.webhook.verification.scheme, "linear")
+    let result = await model.create(
+      title: "Triage", action: "Triage", scheme: "token", secret: "", filters: "")
+    XCTAssertNotNil(result)
     let body = try XCTUnwrap(bodies().last)
-    XCTAssertEqual((body["verification"] as? [String: String])?["scheme"], "linear")
+    XCTAssertEqual((body["verification"] as? [String: String])?["scheme"], "token")
+    XCTAssertEqual(body["title"] as? String, "Triage")
+  }
+
+  func testFilesSortIntoTheWebsFacetsAndRecencyShelves() throws {
+    let now = Date().timeIntervalSince1970 * 1000
+    let files = try [
+      ("data.csv", "text/csv", 0), ("app.ts", "video/mp2t", 1), ("song.mp3", "audio/mpeg", 2),
+      ("notes.md", "", 9), ("deck.pptx", "application/octet-stream", 9),
+      ("a.zip", "application/zip", 9),
+    ].map { name, mime, days in
+      try JSONDecoder().decode(
+        WorkspaceFile.self,
+        from: Data(
+          #"{"id":"\#(name)","name":"\#(name)","mimetype":"\#(mime)","sizeBytes":1,"direction":"in","createdAt":\#(now - Double(days) * 86_400_000),"openable":true}"#
+            .utf8))
+    }
+    XCTAssertEqual(
+      files.map(\.facet), ["Data", "Code", "Audio & video", "Documents", "Documents", "Other"])
+    XCTAssertEqual(
+      WorkspaceFile.shelves(files).map { "\($0.0) \($0.1.count)" },
+      ["Today 1", "Yesterday 1", "Previous 7 days 1", "Previous 30 days 3"])
+  }
+
+  func testAppsListNewestFirstWithTheWebsStatusAndOwnerLabels() throws {
+    let apps = try JSONDecoder().decode(
+      NativeAppList.self,
+      from: Data(
+        #"{"apps":[{"id":"old","name":"Alpha","status":"stopped","ownerScopeId":"org:o","versions":[{"version":1,"createdAt":1}]},{"id":"new","name":"Beta","status":"running","currentVersion":3,"appliedVersion":2,"ownerScopeId":"personal:ada","ownerName":"Ada","createdBy":"ada","ownedByCreator":true,"versions":[{"version":2,"createdAt":5},{"version":3,"createdAt":9}]}]}"#
+          .utf8)
+    ).apps.sorted(by: NativeApp.newestFirst)
+    XCTAssertEqual(apps.map(\.id), ["new", "old"])
+    XCTAssertEqual(apps.map(\.statusLabel), ["Deploying", "Stopped"])
+    XCTAssertEqual(apps.map { $0.ownerLabel(user: "ada") }, ["Owned by you", "Organization"])
+    XCTAssertEqual(apps[0].ownerLabel(user: "bo"), "Owned by Ada")
+    XCTAssertEqual(apps.map { $0.matches("ada") }, [true, false])
   }
 }

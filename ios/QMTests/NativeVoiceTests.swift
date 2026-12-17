@@ -6,12 +6,13 @@ import os
 
 final class NativeVoiceTests: XCTestCase {
   @MainActor
-  func testDictationAppendsWithoutReplacingOrDuplicatingTheDraft() {
-    XCTAssertEqual(
-      NativeDictationModel.appending(" new words ", to: "Existing draft"),
-      "Existing draft new words")
-    XCTAssertEqual(NativeDictationModel.appending("new words", to: "List:\n"), "List:\nnew words")
-    XCTAssertEqual(NativeDictationModel.appending(" ", to: "Keep this"), "Keep this")
+  func testDictationInsertsAtTheCursorPaddedWithSpaces() {
+    let middle = DraftInsertion.spoken("new", into: "Say hi", at: 3)
+    XCTAssertEqual(middle.draft, "Say new hi")
+    XCTAssertEqual(middle.cursor, 7)
+    XCTAssertEqual(DraftInsertion.spoken("words", into: "List:\n", at: nil).draft, "List:\nwords")
+    XCTAssertEqual(DraftInsertion.spoken("end", into: "Draft", at: 99).draft, "Draft end")
+    XCTAssertEqual(DraftInsertion.block("log", into: "See  this", at: 4).draft, "See \nlog\n this")
   }
 
   @MainActor
@@ -171,7 +172,7 @@ final class NativeVoiceTests: XCTestCase {
           .utf8))
     transcript.finishRun("run", worked: finished.run?.workDuration)
     let summary = NativeActivitySummary(section: transcript.sections[0])
-    XCTAssertEqual(summary.title, "Searched, ran commands")
+    XCTAssertEqual(summary.title, "Running commands, using tools")
     XCTAssertEqual(summary.duration, "Worked for 12s")
   }
 

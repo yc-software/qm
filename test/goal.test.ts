@@ -6,6 +6,7 @@ import {
   bankGoalTurn,
   createGoalRecord,
   goalActiveMs,
+  goalClock,
   enforceGoal,
   goalCapPrompt,
   goalContinuationPrompt,
@@ -479,6 +480,8 @@ test("goal active time banks each turn and excludes idle and paused gaps", () =>
   const meter = createGrindMeter(resumedAt);
   assert.equal(goalFloorUnmet(goal, meter, resumedAt + 11 * 60_000), true, "floor judged on 19m active, not 131m wall");
   assert.equal(goalFloorUnmet(goal, meter, resumedAt + 12 * 60_000), false);
+  assert.deepEqual(goalClock(goal, resumedAt), { activeMs: 8 * 60_000, runningSince: resumedAt });
+  assert.deepEqual(goalClock({ ...goal, status: "paused" }, resumedAt), { activeMs: 8 * 60_000 });
 });
 
 function inboxOf(next: () => string | undefined, onAcknowledge?: (goal: GoalRecord) => void): GoalInbox {
