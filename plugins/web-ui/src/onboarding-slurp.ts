@@ -81,10 +81,8 @@ export class OnboardingSlurp extends LitElement {
           .indeterminate=${on > 0 && on < items.length}
           @change=${toggle(items.map((item) => item.id))}
         />
-        <span class="slurp-text"
-          ><strong>${title}</strong>${note ? html`<span class="slurp-detail">${note}</span>` : nothing}</span
-        >
-        <span class="slurp-count">${on} of ${items.length}</span>
+        <span class="slurp-text"><strong>${title}</strong>${note ? html`<small>${note}</small>` : nothing}</span>
+        <small class="slurp-count">${on} of ${items.length}</small>
       </label>
       ${items.map(
         (item) =>
@@ -92,7 +90,7 @@ export class OnboardingSlurp extends LitElement {
             <input type="checkbox" .checked=${checked.has(item.id)} @change=${toggle([item.id])} />
             <span class="slurp-text"
               ><span>${item.label}</span>${
-                item.detail ? html`<span class="slurp-detail" title=${item.detail}>${item.detail}</span>` : nothing
+                item.detail ? html`<small title=${item.detail}>${item.detail}</small>` : nothing
               }</span
             >
           </label>`,
@@ -103,12 +101,12 @@ export class OnboardingSlurp extends LitElement {
     const left = this.items.length - chosen;
     let line = html`<span>Nothing set up</span>`;
     if (chosen && (this.working || this.sending))
-      line = html`${workingWave()}${sheenLabel(`Setting up ${count(chosen)}`, true)}<span class="slurp-detail"
-          >Sign-ins first, then the import</span
+      line = html`${workingWave()}${sheenLabel(`Setting up ${count(chosen)}`, true)}<small
+          >Sign-ins first, then the import</small
         >`;
     else if (chosen)
       line = html`${icon(Check, 14)}<span>${count(chosen)} chosen</span>${
-          left ? html`<span class="slurp-detail">${left} left alone</span>` : nothing
+          left ? html`<small>${left} left alone</small>` : nothing
         }`;
     return html`<p class="connector-widget slurp-card slurp-status" role="status">${line}</p>`;
   }
@@ -119,14 +117,14 @@ export class OnboardingSlurp extends LitElement {
     return html`<section class="connector-widget slurp-card" aria-label="Found on this Mac">
       <header class="slurp-head">
         <strong>Found on this Mac</strong>
-        <span>Uncheck anything ${brandName()} should leave alone.</span>
+        <small>Uncheck anything ${brandName()} should leave alone.</small>
       </header>
       ${SLURP_GROUPS.map((group) => this.group(group, on))}
       <footer class="slurp-foot">
         <button type="button" class="btn primary" ?disabled=${!this.ready} @click=${() => void this.confirm()}>
           ${checked.length ? `Set up ${count(checked.length)}` : "Skip setup"}
         </button>
-        <span>Nothing is read or imported until you confirm.</span>
+        <small>Nothing is read or imported until you confirm.</small>
       </footer>
     </section>`;
   }
