@@ -8,6 +8,7 @@ import { isAllInternalRoom, type BotIdentity, type Directory } from "./directory
 import type { SlackHistoryMessage } from "./payloads.ts";
 import { parseMessageList } from "./payloads.ts";
 import { errMessage, swallow } from "../util/errors.ts";
+import { slackRetryAfterMs } from "./delivery.ts";
 import { createKeyedQueue } from "../util/async.ts";
 
 interface SlackHistoryPage {
@@ -262,8 +263,8 @@ export function createSlackHistoryReader(deps: {
         });
       filled = await fill(client, channel, threadTs, before, prior, allowPersist, refill);
     } catch (error) {
-      const seconds = Number((error as { retryAfter?: unknown } | undefined)?.retryAfter);
-      if (slackHistoryRateLimitMessage(error) && seconds > 0) throttledUntil = Date.now() + seconds * 1000;
+      const retryMs = slackRetryAfterMs(error);
+      if (retryMs) throttledUntil = Date.now() + retryMs;
       if (!mirrored.length) throw error;
       swallow("slack: incomplete mirror history fallback", error);
       return {
