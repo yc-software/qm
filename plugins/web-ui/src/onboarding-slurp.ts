@@ -118,7 +118,7 @@ export class OnboardingSlurpOffer extends LitElement {
             <span><b>It looks.</b> Lists what’s on this Mac by name. Nothing is opened.</span>
           </li>
           <li>
-            <span><b>You choose.</b> Untick anything on the checklist to leave it alone.</span>
+            <span><b>You choose.</b> Uncheck anything on the checklist to leave it alone.</span>
           </li>
           <li>
             <span
@@ -262,10 +262,10 @@ export class OnboardingSlurp extends LitElement {
         ${tile(Laptop)}
         <div class="slurp-title">
           <strong>Found on this Mac</strong>
-          <small>Nothing has been opened yet. Untick anything ${brandName()} should leave alone.</small>
+          <small>Nothing has been opened yet. Uncheck anything ${brandName()} should leave alone.</small>
         </div>
         <button type="button" class="kc-text-action" @click=${() => this.set(all, left > 0)}>
-          ${left ? "Tick all" : "Untick all"}
+          ${left ? "Check all" : "Uncheck all"}
         </button>
       </header>
       <div class="slurp-groups">${SLURP_GROUPS.map((group) => this.group(group, on))}</div>
