@@ -26,6 +26,7 @@ import {
 } from "../reach/reach.ts";
 import { signInMembers } from "../directory/sign-in-members.ts";
 import { hasRevisionEvents, recordMessageRevisions } from "../slack/message-revisions.ts";
+import { recordSlackPostInThreadSession } from "../delivery/slack-thread-echo.ts";
 import { answerWebContextRequest } from "./web-context.ts";
 import { availableRuntimeError, validateRuntimeChoice } from "./runtime-config.ts";
 import { assertCronRuntime } from "../cron/runtime.ts";
@@ -472,6 +473,10 @@ export function createMessagingMethods(
     },
     async ackDelivery(id, slackApiMs, messageTs) {
       await deps.deliveries.ack(id, Date.now(), slackApiMs, messageTs);
+      if (messageTs)
+        void recordSlackPostInThreadSession(deps, id, messageTs).catch(
+          reportFailureAs("delivery: thread session echo", undefined),
+        );
     },
     async failDelivery(id, reason) {
       const approvalId = (await deps.deliveries.get(id))?.destination.commandApprovalId;

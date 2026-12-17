@@ -89,7 +89,7 @@ export interface IdleRetry {
   retryMs: number;
 }
 
-const DEFAULT_IDLE_RETRY: IdleRetry = { attempts: 4, retryMs: 3_000 };
+export const DEFAULT_IDLE_RETRY: IdleRetry = { attempts: 4, retryMs: 3_000 };
 
 async function recordWhenIdle(
   sessions: RevisionSessions,

@@ -78,6 +78,10 @@ export interface OverheardEntryPayload {
   text: string;
   files?: string[];
   mentions?: Record<string, string>;
+  via?: string;
+  sourceTitle?: string;
+  sourceId?: string;
+  personaId?: string;
 }
 
 function overheardOf(e: Item): OverheardEntryPayload | null {
