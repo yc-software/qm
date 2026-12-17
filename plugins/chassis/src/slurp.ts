@@ -2,11 +2,9 @@ export const SLURP_START_PROMPT = "Set up everything for me.";
 
 export const SLURP_GROUPS = ["agents", "repos", "shell", "env", "files", "apps"] as const;
 
-export type SlurpGroup = (typeof SLURP_GROUPS)[number];
-
 export interface SlurpItem {
   id: string;
-  group: SlurpGroup;
+  group: (typeof SLURP_GROUPS)[number];
   label: string;
   detail?: string;
 }
