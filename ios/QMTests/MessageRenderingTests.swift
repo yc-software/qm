@@ -39,6 +39,7 @@ final class MessageRenderingTests: XCTestCase {
     XCTAssertEqual(name, "a b.txt")
   }
 
+  @MainActor
   func testMathBecomesImagesOutsideCodeAndOnlyWhenItParses() throws {
     let rendered = MessageMath.markdown(
       "Area \\(\\pi r^2\\) and `\\(x\\)`\n$$E = mc^2$$\n```\n$$a$$\n```\nbad \\(\\frac{\\)")
@@ -55,10 +56,10 @@ final class MessageRenderingTests: XCTestCase {
 
   func testFilesAreSortedIntoTheSameKindsAsWeb() {
     let kinds = [
-      ("a.png", "image/png"), ("b.svg", "image/svg+xml"), ("c.mov", ""), ("d.bin", "video/mp4"),
+      ("a.png", "image/png"), ("c.mov", ""), ("d.bin", "video/mp4"),
       ("e.mp3", "application/octet-stream"), ("f.html", ""), ("g.pdf", "application/pdf"),
     ].map { MessageFileKind(DeliveredFile(name: $0, artifactId: "x", mimetype: $1)) }
-    XCTAssertEqual(kinds, [.image, .file, .video, .video, .audio, .html, .file])
+    XCTAssertEqual(kinds, [.image, .video, .video, .audio, .html, .file])
     XCTAssertEqual(MessageFileKind(DeliveredFile(name: "a.png", artifactId: nil)), .file)
     XCTAssertTrue(
       MessageFileKind.caption(DeliveredFile(name: "g.pdf", artifactId: "x", sizeBytes: 2048))

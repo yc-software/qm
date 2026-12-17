@@ -6,8 +6,12 @@ enum MessageMath {
     ("$$", "$$", true), ("\\[", "\\]", true), ("\\(", "\\)", false),
   ]
 
-  static func markdown(_ text: String) -> String {
+  @MainActor private static let rewritten = NSCache<NSString, NSString>()
+  @MainActor private static let images = NSCache<NSString, UIImage>()
+
+  @MainActor static func markdown(_ text: String) -> String {
     guard text.contains("$$") || text.contains("\\[") || text.contains("\\(") else { return text }
+    if let cached = rewritten.object(forKey: text as NSString) { return cached as String }
     var out = ""
     var prose = ""
     var fence: String?
@@ -30,7 +34,9 @@ enum MessageMath {
         prose += "\n"
       }
     }
-    return String((out + replacingMath(prose)).dropLast())
+    let result = String((out + replacingMath(prose)).dropLast())
+    rewritten.setObject(result as NSString, forKey: text as NSString)
+    return result
   }
 
   static func latex(_ url: URL) -> (latex: String, display: Bool)? {
@@ -40,13 +46,22 @@ enum MessageMath {
     return (latex, mode == "display")
   }
 
-  static func image(_ latex: String, display: Bool, fontSize: CGFloat) -> Image? {
+  @MainActor static func rendered(_ latex: String, display: Bool, fontSize: CGFloat) -> UIImage? {
+    let key = "\(display):\(fontSize):\(latex)" as NSString
+    if let cached = images.object(forKey: key) { return cached }
     let (error, image) = MTMathImage(
       latex: latex, fontSize: fontSize, textColor: .black,
       labelMode: display ? .display : .text, textAlignment: .left
     ).asImage()
-    guard error == nil, let image, let cgImage = image.cgImage else { return nil }
-    return Image(cgImage, scale: image.scale, label: Text(latex)).renderingMode(.template)
+    guard error == nil, let image else { return nil }
+    images.setObject(image, forKey: key)
+    return image
+  }
+
+  static func image(_ rendered: UIImage, latex: String) -> Image? {
+    rendered.cgImage.map {
+      Image($0, scale: rendered.scale, label: Text(latex)).renderingMode(.template)
+    }
   }
 
   private static func parses(_ latex: String) -> Bool {
@@ -107,7 +122,9 @@ struct NativeMathBlock: View {
   let latex: String
 
   var body: some View {
-    if let image = MessageMath.image(latex, display: true, fontSize: 19) {
+    if let rendered = MessageMath.rendered(latex, display: true, fontSize: 19),
+      let image = MessageMath.image(rendered, latex: latex)
+    {
       ViewThatFits(in: .horizontal) {
         image.frame(maxWidth: .infinity)
         ScrollView(.horizontal) { image }

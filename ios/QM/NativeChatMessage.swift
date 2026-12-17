@@ -102,8 +102,10 @@ struct NativeChatMessageView: View {
 
   @ViewBuilder private var content: some View {
     if !message.text.isEmpty {
-      MessageMarkdown(text: message.text, client: client, files: message.referencedFiles)
-        .lineSpacing(3)
+      MessageMarkdown(
+        text: message.text, client: client, files: message.referencedFiles, streaming: streaming
+      )
+      .lineSpacing(3)
     }
     if message.deleted || message.edited {
       Text(message.deleted ? "(deleted)" : "(edited)").font(.caption).foregroundStyle(.secondary)
@@ -202,6 +204,28 @@ struct NativeChatMessageView: View {
     if let askAbout {
       Button("Ask about this message", systemImage: "text.bubble", action: askAbout)
     }
+  }
+}
+
+struct NativeConversationTitle: View {
+  let conversation: Conversation
+  let title: String
+
+  var body: some View {
+    VStack(spacing: 0) {
+      HStack(spacing: 6) {
+        Text(title).font(.headline).lineLimit(1)
+        if conversation.forkedFrom != nil {
+          Text("fork").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+            .padding(.horizontal, 5).padding(.vertical, 1)
+            .overlay { Capsule().strokeBorder(QMTheme.border) }
+        }
+      }
+      if conversation.title?.isEmpty == false, let context = conversation.contextLabel {
+        Text(context).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+      }
+    }
+    .accessibilityElement(children: .combine)
   }
 }
 

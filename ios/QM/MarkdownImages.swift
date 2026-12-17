@@ -163,8 +163,8 @@ struct WorkspaceInlineImages: InlineImageProvider {
 
   func image(with url: URL, label: String) async throws -> Image {
     if let math = MessageMath.latex(url) {
-      return MessageMath.image(math.latex, display: false, fontSize: 17)
-        ?? Image(systemName: "function")
+      return await MessageMath.rendered(math.latex, display: false, fontSize: 17)
+        .flatMap { MessageMath.image($0, latex: math.latex) } ?? Image(systemName: "function")
     }
     guard let path = MarkdownImageResource.path(url, baseURL: client.baseURL, files: files) else {
       return Image(systemName: "photo")

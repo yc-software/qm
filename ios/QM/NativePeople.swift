@@ -1,17 +1,12 @@
 import SwiftUI
 
-struct DirectoryPerson: Decodable, Sendable {
-  let principalId: String
-  let displayName: String?
-  let avatarUrl: String?
-
+extension DirectoryPerson {
   var avatar: URL? {
     avatarUrl.flatMap(URL.init(string:)).flatMap { $0.scheme == "https" ? $0 : nil }
   }
 }
 
 @MainActor enum DirectoryPeople {
-  private struct Matches: Decodable { let matches: [DirectoryPerson] }
   private static var lookups: [String: Task<DirectoryPerson?, Never>] = [:]
 
   static func person(_ principalID: String, client: APIClient) async -> DirectoryPerson? {
@@ -19,7 +14,7 @@ struct DirectoryPerson: Decodable, Sendable {
       lookups[principalID]
       ?? Task { [client] in
         do {
-          let found: Matches = try await client.fetch(
+          let found: DirectoryMatches = try await client.fetch(
             "api/directory/resolve", query: [.init(name: "q", value: principalID)])
           return found.matches.first { $0.principalId == principalID }
         } catch {
@@ -28,7 +23,9 @@ struct DirectoryPerson: Decodable, Sendable {
         }
       }
     lookups[principalID] = lookup
-    return await lookup.value
+    let person = await lookup.value
+    if person == nil { lookups[principalID] = nil }
+    return person
   }
 }
 
@@ -84,8 +81,8 @@ struct NativeMentionCard: View {
   @State private var person: DirectoryPerson?
 
   private var name: String {
-    person?.displayName?.isEmpty == false
-      ? person!.displayName!
+    person?.displayName.isEmpty == false
+      ? person!.displayName
       : principalID.split(separator: "@").first.map(String.init) ?? principalID
   }
 

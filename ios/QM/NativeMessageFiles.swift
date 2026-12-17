@@ -1,38 +1,32 @@
 import AVFoundation
+import ImageIO
 import SwiftUI
+import UniformTypeIdentifiers
 import WebKit
 
 enum MessageFileKind: Equatable {
   case image, video, audio, html, file
 
-  private static let renderableImages: Set<String> = [
-    "image/png", "image/jpeg", "image/jpg", "image/pjpeg", "image/gif", "image/webp", "image/avif",
-    "image/bmp", "image/apng", "image/x-icon", "image/vnd.microsoft.icon", "image/x-ms-bmp",
-  ]
-  private static let videoExtensions: Set<String> = ["mp4", "m4v", "mov", "webm", "ogv"]
-  private static let audioExtensions: Set<String> = [
-    "mp3", "m4a", "aac", "wav", "oga", "ogg", "opus", "flac",
-  ]
+  private static let decodableImages = Set(
+    (CGImageSourceCopyTypeIdentifiers() as? [String] ?? []).compactMap { UTType($0) })
 
   init(_ file: DeliveredFile) {
     let mime =
       (file.mimetype ?? "").split(separator: ";").first?
       .trimmingCharacters(in: .whitespaces).lowercased() ?? ""
-    let name = (file.name ?? "").lowercased()
-    let fileExtension = name.contains(".") ? String(name.split(separator: ".").last ?? "") : ""
-    let untyped = mime.isEmpty || mime == "application/octet-stream"
+    let named = UTType(filenameExtension: URL(fileURLWithPath: file.name ?? "").pathExtension)
+    let type =
+      mime.isEmpty || mime == "application/octet-stream" ? named : UTType(mimeType: mime)
     self =
-      if FilePreviewResource.path(for: file.artifactId) == nil {
+      if FilePreviewResource.path(for: file.artifactId) == nil || type == nil {
         .file
-      } else if Self.renderableImages.contains(mime) {
+      } else if let type, !mime.isEmpty, Self.decodableImages.contains(type) {
         .image
-      } else if mime.hasPrefix("video/") || untyped && Self.videoExtensions.contains(fileExtension)
-      {
+      } else if type?.conforms(to: .movie) == true {
         .video
-      } else if mime.hasPrefix("audio/") || untyped && Self.audioExtensions.contains(fileExtension)
-      {
+      } else if type?.conforms(to: .audio) == true {
         .audio
-      } else if mime == "text/html" || ["html", "htm"].contains(fileExtension) {
+      } else if type?.conforms(to: .html) == true || named?.conforms(to: .html) == true {
         .html
       } else {
         .file
@@ -86,7 +80,7 @@ struct NativeMessageFiles: View {
       url: FilePreviewResource.path(for: file.artifactId).map { client.url($0) },
       client: client, files: [file]
     )
-    .clipShape(RoundedRectangle(cornerRadius: 10))
+    .clipShape(RoundedRectangle(cornerRadius: 12))
   }
 }
 
@@ -107,7 +101,7 @@ private struct NativeVideoAttachment: View {
       }
       .aspectRatio(16 / 9, contentMode: .fit)
       .frame(maxWidth: 420)
-      .clipShape(RoundedRectangle(cornerRadius: 10))
+      .clipShape(RoundedRectangle(cornerRadius: 12))
     }
     .buttonStyle(.plain)
     .accessibilityLabel("Play \(file.name ?? "video")")
@@ -236,7 +230,6 @@ struct NativeHTMLPreview: View {
     }
     .background(QMTheme.surface)
     .clipShape(RoundedRectangle(cornerRadius: 12))
-    .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(QMTheme.border) }
     .onScrollVisibilityChange(threshold: 0.01) { visible in
       if visible { seen = true }
     }

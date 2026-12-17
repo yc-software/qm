@@ -324,20 +324,7 @@ struct ChatView: View {
   @ToolbarContentBuilder
   private var conversationToolbar: some ToolbarContent {
     ToolbarItem(placement: .principal) {
-      VStack(spacing: 0) {
-        HStack(spacing: 6) {
-          Text(navigationTitleText).font(.headline).lineLimit(1)
-          if model.conversation.forkedFrom != nil {
-            Text("fork").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-              .padding(.horizontal, 5).padding(.vertical, 1)
-              .overlay { Capsule().strokeBorder(QMTheme.border) }
-          }
-        }
-        if let context = model.conversation.contextLabel, !navigationTitleText.contains(context) {
-          Text(context).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-        }
-      }
-      .accessibilityElement(children: .combine)
+      NativeConversationTitle(conversation: model.conversation, title: navigationTitleText)
     }
     ToolbarItem(placement: .topBarTrailing) {
       Menu {
@@ -629,7 +616,7 @@ struct ChatView: View {
         }
         if liveTimeline == nil, !model.displayedPartial.isEmpty {
           VStack(alignment: .leading, spacing: 8) {
-            MessageMarkdown(text: model.displayedPartial, client: model.client)
+            MessageMarkdown(text: model.displayedPartial, client: model.client, streaming: true)
           }.accessibilityIdentifier("streamingResponse")
         }
       }
