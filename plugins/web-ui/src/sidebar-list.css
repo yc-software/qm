@@ -557,6 +557,9 @@ a.chat-row-open {
   padding-right: 8px;
   opacity: 0;
 }
+.chat-row-actions-unavailable {
+  visibility: hidden;
+}
 .chat-row-actions .icon-btn {
   width: 26px;
   height: 26px;
