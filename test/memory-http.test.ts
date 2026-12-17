@@ -137,3 +137,52 @@ test("the admin memory directory lists every known scope, notebooks-first (power
     await s.close();
   }
 });
+
+test("a Bot's notebook is listed and opened only by people who hold a role on it, and changed only by its editors", async () => {
+  const s = start();
+  try {
+    const made = await s.built.app.personas!.create("U_OWNER", {
+      name: "Onboarder",
+      access: [{ scopeId: personalScope("U_READER"), role: "read" }],
+    });
+    assert.equal(made.status, "ok");
+    const bot = scopeId("persona", made.status === "ok" ? made.value.id : "");
+    const topic = "Badges — where to get one || Front desk, floor 1.";
+    await s.built.memory.capture(bot, [topic], Date.parse("2026-05-31"));
+    const path = `/v1/memory?scope=${encodeURIComponent(bot)}`;
+    const notebooks = async (who: string) =>
+      (await json(await fetch(`${s.base}/v1/memory/notebooks?principalId=${who}`))).notebooks.map((n: any) => [
+        n.bot?.name ?? n.scopeId,
+        n.canEdit,
+      ]);
+    assert.deepEqual(await notebooks("U_OWNER"), [
+      [personalScope("U_OWNER"), true],
+      ["Onboarder", true],
+    ]);
+    assert.deepEqual(await notebooks("U_READER"), [
+      [personalScope("U_READER"), true],
+      ["Onboarder", false],
+    ]);
+    assert.deepEqual(await notebooks("U_STRANGER"), [[personalScope("U_STRANGER"), true]]);
+
+    const [fact] = (await json(await fetch(`${s.base}${path}&principalId=U_READER`))).facts;
+    assert.equal(fact.text, topic);
+    assert.equal((await fetch(`${s.base}${path}&principalId=U_STRANGER`)).status, 404);
+    const edit = (principalId: string) =>
+      send(s.base, path, "PATCH", { principalId, facts: [{ id: fact.id, text: "Badges || Floor 2." }] });
+    assert.equal((await edit("U_STRANGER")).status, 404);
+    assert.equal((await edit("U_READER")).status, 403);
+    assert.equal((await edit("U_OWNER")).status, 200);
+    const added = await send(s.base, path, "POST", { principalId: "U_OWNER", facts: ["Parking || Security desk."] });
+    assert.deepEqual(
+      (await json(added)).facts.map((f: any) => f.text),
+      ["Badges || Floor 2.", "Parking || Security desk."],
+    );
+
+    const directory = await json(await fetch(`${s.base}/v1/admin/memory/scopes`, { headers: ALICE_ADMIN }));
+    const row = directory.scopes.find((scope: any) => scope.scopeId === bot);
+    assert.equal(row?.label, "Onboarder", "a Bot's notebook is listed by the Bot's name without any session in it");
+  } finally {
+    await s.close();
+  }
+});

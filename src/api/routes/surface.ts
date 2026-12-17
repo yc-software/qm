@@ -759,11 +759,31 @@ async function selfMemory(ctx: ApiCtx): Promise<void> {
     method === "GET" ? url.searchParams.get("principalId") : (body as { principalId?: unknown }).principalId;
   if (typeof principalId !== "string" || !principalId)
     return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
-  const memory = await memoryForRequest(ctx, method === "GET" ? "read" : "write", principalId);
+  const personal = makeScopeId("personal", principalId);
+  const scope = (url.searchParams.get("scope") as ScopeId | null) ?? personal;
+  if (scope !== personal) {
+    const { kind, ref } = parseScopeId(scope);
+    const role = kind === "persona" && ref ? await ctx.app.personas?.role(principalId, ref) : null;
+    if (!role) return sendJson(res, 404, { error: "not_found" });
+    if (method !== "GET" && !atLeast(role, "write"))
+      return sendJson(res, 403, {
+        error: "forbidden",
+        message: "Only this Bot's owners and editors can change its memory.",
+      });
+  }
+  const memory = await memoryForRequest(
+    ctx,
+    method === "GET" ? "read" : "write",
+    principalId,
+    scope === personal ? undefined : scope,
+  );
   if (!memory) return sendJson(res, 404, { error: "not_found" });
-  const scope = makeScopeId("personal", principalId);
   const by: MemoryAuthority = { actorId: principalId, context: "self" };
-  if (method === "PATCH") {
+  if (method === "POST") {
+    const facts = parseFacts(body);
+    if (typeof facts === "string") return sendJson(res, 400, { error: "bad_request", message: facts });
+    await memory.capture(scope, facts, Date.now(), by, { mode: "explicit" });
+  } else if (method === "PATCH") {
     const edits = parseEdits(body);
     if (typeof edits === "string") return sendJson(res, 400, { error: "bad_request", message: edits });
     await memory.edit?.(scope, edits, by);
@@ -775,6 +795,31 @@ async function selfMemory(ctx: ApiCtx): Promise<void> {
   const action = method === "GET" ? "memory.self.read" : "memory.self.update";
   audit(ctx, { principalId, action, resource: "memory", scopeLabel: scope });
   return sendJson(res, 200, { scopeId: scope, facts: await memoryFacts(memory, scope) });
+}
+
+async function listNotebooks(ctx: ApiCtx): Promise<void> {
+  const { res, url, deps } = ctx;
+  const principalId = url.searchParams.get("principalId");
+  if (!principalId) return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
+  const personal = makeScopeId("personal", principalId);
+  const [bots, sizes] = await Promise.all([ctx.app.personas?.list(principalId), deps.memory.metadata?.()]);
+  const updated = (scope: ScopeId) => {
+    const at = sizes?.get(scope)?.updatedAt;
+    return at ? { updatedAt: at } : {};
+  };
+  const shared = (bots?.status === "ok" ? bots.value : [])
+    .map((bot) => ({ bot, scope: makeScopeId("persona", bot.id) }))
+    .filter(({ scope }) => !sizes || sizes.get(scope)?.bytes)
+    .map(({ bot, scope }) => ({
+      scopeId: scope,
+      bot: { id: bot.id, name: bot.name, ...(bot.icon ? { icon: bot.icon } : {}) },
+      canEdit: atLeast(bot.role, "write"),
+      ...updated(scope),
+    }));
+  audit(ctx, { principalId, action: "memory.self.notebooks", resource: "memory", scopeLabel: personal });
+  return sendJson(res, 200, {
+    notebooks: [{ scopeId: personal, canEdit: true, ...updated(personal) }, ...shared],
+  });
 }
 
 async function listAgentApis(ctx: ApiCtx): Promise<void> {
@@ -1643,6 +1688,7 @@ export const surfaceRoutes: ReadonlyArray<Route<ApiCtx>> = [
     { method: "POST", path: "/v1/sessions/:id", browser: true, auth: "source", handle: patchSession },
     { method: "PUT", path: "/v1/scope-pins/:id", browser: true, auth: "either", handle: putScopePin },
     { method: "DELETE", path: "/v1/scope-pins/:id", browser: true, auth: "either", handle: deleteScopePin },
+    { method: "POST", path: "/v1/memory", browser: true, auth: "source", handle: selfMemory },
     { method: "PATCH", path: "/v1/memory", browser: true, auth: "source", handle: selfMemory },
     { method: "DELETE", path: "/v1/memory", browser: true, auth: "source", handle: selfMemory },
     { method: "POST", path: "/v1/skills", browser: true, auth: "either", handle: createSkill },
@@ -1671,6 +1717,7 @@ export const surfaceRoutes: ReadonlyArray<Route<ApiCtx>> = [
     { method: "GET", path: "/v1/scope-resources", browser: true, auth: "source", handle: listScopeResources },
     { method: "GET", path: "/v1/scope-pins", browser: true, auth: "either", handle: listScopePins },
     { method: "GET", path: "/v1/memory", browser: true, auth: "source", handle: selfMemory },
+    { method: "GET", path: "/v1/memory/notebooks", browser: true, auth: "source", handle: listNotebooks },
     { method: "GET", path: "/v1/spend", browser: true, auth: "either", handle: selfSpend },
     { method: "GET", path: "/v1/skills", browser: true, auth: "either", handle: listSkills },
     { method: "GET", path: "/v1/skills/:id", browser: true, auth: "either", handle: getSkillDetail },

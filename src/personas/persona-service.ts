@@ -71,6 +71,7 @@ export interface PersonaService {
     onlyScopes?: readonly ScopeId[],
   ): Promise<PersonaRole | null>;
   get(id: string): Promise<Persona | null>;
+  names: PersonaStore["names"];
   list(principalId: string, onlyScopes?: readonly ScopeId[]): Promise<PersonaResult<PersonaView[]>>;
   summaries(tenant: Tenant, principalId: string, contextScope?: ScopeId): Promise<PersonaSummary[]>;
   consultation: PersonaStore["consultation"];
@@ -350,6 +351,7 @@ export function createPersonaService(deps: {
 
   return {
     get: (id) => store.get(id),
+    names: store.names,
     role,
     roles: async (principalId) => {
       const grantees = await granteeScopes(principalId);

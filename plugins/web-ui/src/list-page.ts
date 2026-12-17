@@ -35,8 +35,9 @@ export function listGroupsTpl(groups: ListGroup[]): TemplateResult {
 }
 
 export interface ListPageOpts {
-  title: string;
+  title: string | TemplateResult;
   subtitle?: string;
+  back?: { label: string; onBack: () => void };
   scope?: string | null;
   onScope?: (scopeId: string | null) => void;
   action?: { label: string; onClick: () => void };
@@ -59,13 +60,14 @@ function listBodyTpl(o: ListPageOpts): TemplateResult {
 
 export type ListPageHeadOpts = Pick<
   ListPageOpts,
-  "title" | "subtitle" | "scope" | "onScope" | "action" | "controls" | "search"
+  "title" | "subtitle" | "back" | "scope" | "onScope" | "action" | "controls" | "search"
 >;
 
 export function listPageHeadTpl(o: ListPageHeadOpts): TemplateResult {
   return html`
     <div class="list-page-head">
       <div>
+        ${o.back ? listBackLink(o.back.label, o.back.onBack) : nothing}
         <h1 class="pane-title">${o.title}</h1>
         ${o.subtitle ? html`<div class="pane-subtitle">${o.subtitle}</div>` : nothing}
       </div>

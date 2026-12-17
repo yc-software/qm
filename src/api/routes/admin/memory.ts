@@ -12,8 +12,8 @@ export async function listMemoryScopes(ctx: ApiCtx): Promise<void> {
   const actor = await authorizeAdmin(ctx, scope);
   if (!actor) return;
   audit(ctx, { principalId: actor.id, action: "memory.scopes.read", resource: "memory", scopeLabel: scope });
-  const labels = await discoverScopes(app, deps, tenantOf(ctx));
   const meta = (await deps.memory.metadata?.()) ?? null;
+  const labels = await discoverScopes(app, deps, tenantOf(ctx), meta?.keys());
   const scopes = await Promise.all(
     [...labels].map(async ([id, label]) => {
       let bytes: number;

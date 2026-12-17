@@ -94,9 +94,14 @@ export async function discoverScopes(
     if (include(id) && !labels.has(id)) labels.set(id, "");
   }
   if ([...labels.values()].some((l) => !l)) {
-    const [nameOf, channels] = await Promise.all([
+    const botIds = [...labels.keys()].flatMap((id) => {
+      const { kind, ref } = parseScopeId(id);
+      return kind === "persona" && ref ? [ref] : [];
+    });
+    const [nameOf, channels, bots] = await Promise.all([
       flagTargets ? undefined : personNamer(app, deps),
       app.directoryChannels(),
+      app.personas?.names(tenant, botIds),
     ]);
     const channelsById = new Map(channels.map((c) => [c.channelId, c.name]));
     for (const [id, label] of labels) {
@@ -107,6 +112,8 @@ export async function discoverScopes(
       } else if (kind === "channel" && ref) {
         const name = channelsById.get(ref);
         if (name) labels.set(id, `#${name}`);
+      } else if (kind === "persona" && ref && bots) {
+        labels.set(id, bots.get(ref) ?? "Deleted Bot");
       }
     }
   }

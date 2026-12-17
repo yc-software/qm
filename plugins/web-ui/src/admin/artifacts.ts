@@ -14,6 +14,8 @@ import {
 } from "./shared.ts";
 import { VIEW_TITLE, type AdminPage } from "./sections.ts";
 import { orgWide, plural, scopeName, scopeRows, scopeSelect, when } from "./activity.ts";
+import { createNotebook } from "../memory-notebook.ts";
+import { shortName } from "./history.ts";
 import { errChain } from "../../../chassis/src/errors.ts";
 
 type Row = Record<string, any>;
@@ -391,80 +393,42 @@ async function cronDetail(page: AdminPage, id: string) {
 async function memory(page: AdminPage) {
   if (orgWide(page) && page.params.get("mem") !== "edit") return memoryIndex(page);
   const request = page.api("GET", scoped(page, "memory"));
-  if (!orgWide(page)) await scopeRows(page);
+  const named = orgWide(page)
+    ? null
+    : await page.api("GET", "/api/scopes?view=picker&scope=" + encodeURIComponent(page.scope));
   if (!page.current()) return;
-  const header = { back: back(page, "memory", {}), title: orgWide(page) ? "Org-wide" : scopeName(page.scope) };
+  const title = named ? named.data?.labels?.[page.scope] || shortName(page.scope) : "Org-wide";
+  const header: Header = { back: back(page, "memory", {}), title };
   const data = await load(page, request, header);
   if (!data) return;
-  let facts: Row[] = data.facts || [];
-  let editing: Row | null = null;
-  let [draft, saving, message, tone] = ["", false, "", ""];
-  const change = async (method: "POST" | "PATCH" | "DELETE", body: object) => {
-    if (saving) return;
-    saving = true;
-    draw();
-    const response = await page.api(method, scoped(page, "memory"), body);
-    saving = false;
-    if (response.ok) {
-      facts = response.data?.facts || [];
-      editing = null;
-      if (method === "POST") draft = "";
-      [message, tone] = ["Saved ✓", "ok"];
-    } else {
-      const denied = response.status === 403 && "You don't administer this scope.";
-      [message, tone] = [denied || response.data?.message || "Save failed.", "err"];
-    }
-    draw();
-  };
-  const row = (fact: Row) =>
-    editing?.id === fact.id
-      ? html`<li>
-          <textarea
-            aria-label="Fact text"
-            .value=${editing!.text}
-            @input=${(e: Event) => (editing = { id: fact.id, text: (e.target as HTMLTextAreaElement).value })}
-          ></textarea>
-          <button class="btn primary" ?disabled=${saving} @click=${() => change("PATCH", { facts: [editing] })}>
-            Save</button
-          ><button class="btn" @click=${() => ((editing = null), draw())}>Cancel</button>
-        </li>`
-      : html`<li>
-          <span>${fact.text}</span>
-          <button class="btn" @click=${() => ((editing = { ...fact }), draw())}>Edit</button
-          ><button class="btn" ?disabled=${saving} @click=${() => change("DELETE", { ids: [fact.id] })}>Forget</button>
-        </li>`;
+  const topics = page.scope.startsWith("persona:");
+  let query = "";
   const draw = () =>
     page.current() &&
     render(
-      html`${pageHeader(header)}${card(
-        "Notebook",
-        "What the agent remembers in this scope, one fact per row.",
-        html`${
-            facts.length
-              ? html`<ul class="memory-facts">
-                  ${facts.map(row)}
-                </ul>`
-              : empty("No memory stored for this scope yet.")
-          }
-          <div class="memory-add">
-            <textarea
-              aria-label="New fact"
-              placeholder="Add a fact"
-              .value=${draft}
-              @input=${(e: Event) => ((draft = (e.target as HTMLTextAreaElement).value), draw())}
-            ></textarea>
-            <button
-              class="btn primary"
-              ?disabled=${saving || !draft.trim()}
-              @click=${() => change("POST", { facts: [draft] })}
-            >
-              Add
-            </button>
-          </div>
-          <span class=${"status " + tone} role="status">${message}</span>`,
-      )}`,
+      html`${pageHeader({
+        ...header,
+        context: notebook.count(),
+        search: { placeholder: "Search this notebook", value: query, onInput: (next) => ((query = next), draw()) },
+        actions: html`<button class="btn primary" type="button" @click=${notebook.add}>
+          ${topics ? "Add topic" : "Add fact"}
+        </button>`,
+      })}${notebook.view(query)}`,
       page.host,
     );
+  const notebook = createNotebook({
+    facts: data.facts || [],
+    topics,
+    canEdit: true,
+    change: async (method, body) => {
+      const response = await page.api(method, scoped(page, "memory"), body);
+      if (response.ok) return response.data?.facts || [];
+      throw new Error(
+        response.status === 403 ? "You don't administer this scope." : response.data?.message || "Save failed.",
+      );
+    },
+    redraw: draw,
+  });
   draw();
 }
 
@@ -478,24 +442,18 @@ async function memoryIndex(page: AdminPage) {
     .sort((a: Row, b: Row) => (b.updatedAt || 0) - (a.updatedAt || 0) || (b.bytes || 0) - (a.bytes || 0));
   const href = (s: Row) => page.href("memory", { scope: s.scopeId, mem: org(s) ? "edit" : null });
   const row = (s: Row) => ({
-    name: org(s) ? "org" : s.label || scopeName(s.scopeId),
-    preview: s.hasMemory ? formatBytes(s.bytes || 0) : "empty",
+    name: org(s) ? "Org-wide" : s.label || shortName(s.scopeId),
+    preview: dot(s.scopeId.startsWith("persona:") && "Bot", s.hasMemory ? formatBytes(s.bytes || 0) : "empty"),
     time: s.updatedAt ? relTime(s.updatedAt) : "Never",
     href: href(s),
   });
   const count = plural(scopes.filter((s: Row) => s.hasMemory).length, "notebook");
-  searchPage(
-    page,
-    { ...header, count },
-    (q) =>
-      html`<div class="memory-notebooks">
-        <div class="memory-columns"><span>Notebook</span><span>Size</span><span>Last updated</span></div>
-        ${dense(
-          scopes.filter((s: Row) => hit(q, s.label, s.scopeId)),
-          row,
-          (s) => page.go(href(s)),
-          q ? "No notebooks match your search." : "No notebooks yet. The agent hasn't remembered anything.",
-        )}
-      </div>`,
+  searchPage(page, { ...header, count }, (q) =>
+    dense(
+      scopes.filter((s: Row) => hit(q, s.label, s.scopeId)),
+      row,
+      (s) => page.go(href(s)),
+      q ? "No notebooks match your search." : "No notebooks yet. The agent hasn't remembered anything.",
+    ),
   );
 }

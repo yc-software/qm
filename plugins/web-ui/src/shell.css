@@ -5001,69 +5001,159 @@ a.connector-widget:focus-visible {
   font: inherit;
 }
 
-.memory-editor {
-  max-width: 960px;
-  margin: 12px auto 0;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-.memory-text {
-  font: inherit;
-  font-size: var(--font-13);
-  line-height: 1.6;
-  font-family: var(--font-mono);
-  padding: 14px 16px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--background);
-  color: var(--foreground);
-  width: 100%;
-  box-sizing: border-box;
-  min-height: 80px;
-  resize: vertical;
-}
-.memory-fact > div:first-child {
-  flex: 1;
-}
-.memory-fact.editing {
-  flex-direction: column;
-  align-items: stretch;
-}
-.memory-text:focus {
-  outline: 2px solid var(--border);
-  outline-offset: 1px;
-}
-.memory-text:disabled {
-  opacity: 0.6;
-}
-.memory-actions {
+.memory-notebook-name,
+.memory-title {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
+  min-width: 0;
 }
-.memory-facts {
+.memory-notice {
+  max-width: 960px;
+  margin: 12px auto 0;
+  box-sizing: border-box;
+}
+.notebook {
+  max-width: 960px;
+  margin: 12px auto 0;
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
 }
-.memory-fact {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 12px 14px;
+.notebook-entry {
+  padding: 16px 18px;
   border-bottom: 1px solid var(--border);
-  font-size: var(--font-13);
 }
-.memory-fact:last-child {
+.notebook-entry:last-child {
   border-bottom: 0;
 }
-.memory-fact .icon-btn {
-  flex: 0 0 32px;
+.notebook-entry-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.notebook-entry-head > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+.notebook-entry-name {
+  margin: 0;
+  font-size: var(--font-15);
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.notebook-entry-hook {
+  max-width: 80ch;
+  margin: 1px 0 0;
+  color: var(--muted-foreground);
+  font-size: var(--font-13);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.notebook .notebook-entry-body {
+  max-width: 80ch;
+  margin-top: 10px;
+  font-size: var(--font-14);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.notebook-entry-body :is(p, ul, ol):first-child {
+  margin-top: 0;
+}
+.notebook-entry-body :is(p, ul, ol):last-child {
+  margin-bottom: 0;
+}
+.notebook-entry-fact {
+  max-width: 80ch;
+  margin: 0;
+  font-size: var(--font-14);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.notebook-entry-meta {
+  margin-top: 8px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.notebook-entry-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  margin: -6px -8px -6px 0;
+}
+.notebook-entry-actions.confirm {
+  gap: 8px;
+  margin: -4px 0;
+}
+.notebook-entry-actions .icon-btn {
   width: 32px;
   height: 32px;
   color: var(--muted-foreground);
+}
+.notebook-entry-actions .icon-btn:hover {
+  color: var(--foreground);
+}
+.notebook-entry.editing {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  background: color-mix(in srgb, var(--foreground) 3%, transparent);
+}
+.notebook-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(--font-12-5);
+  font-weight: 500;
+}
+.notebook-field :is(input, textarea) {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--background);
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(--font-14);
+  font-weight: 400;
+  line-height: 1.55;
+}
+.notebook-field textarea {
+  min-height: 84px;
+  max-height: 50vh;
+  resize: vertical;
+  field-sizing: content;
+}
+.notebook-field :is(input, textarea):focus-visible {
+  border-color: var(--foreground);
+  outline: 1px solid var(--foreground);
+}
+.notebook-field small {
+  font-size: 12px;
+  font-weight: 400;
+}
+.notebook-editor-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.notebook-error {
+  color: var(--destructive);
+  font-size: var(--font-13);
+}
+.notebook-editor-actions .notebook-error {
+  margin-right: auto;
+}
+@media (max-width: 640px) {
+  .notebook-entry {
+    padding: 14px;
+  }
 }
 
 .resource-pane {

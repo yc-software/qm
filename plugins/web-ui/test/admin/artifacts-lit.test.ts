@@ -10,14 +10,16 @@ const type = (f: { window: any }, el: HTMLInputElement | HTMLTextAreaElement | H
   el.dispatchEvent(new f.window.Event(el.tagName === "SELECT" ? "change" : "input"));
 };
 
-test("memory index links notebooks and the editor adds and edits facts", async () => {
-  const facts = [{ id: "f1", text: "old" }];
+test("memory index links notebooks and a notebook adds, edits and forgets facts", async () => {
+  const facts = [{ id: "f1", text: "old", createdAt: 1 }];
   const f = await mountPage("/settings/memory", {
-    ...scopes,
+    "/scopes": ({ url }) =>
+      url.searchParams.get("view") === "picker" ? { labels: { "personal:alice": "Alice" } } : scopes["/scopes"],
     "/memory/scopes": { scopes: [{ scopeId: "personal:alice", hasMemory: true, bytes: 10, label: "Alice" }] },
     "GET /memory": { facts },
-    "POST /memory": ({ body }) => ({ facts: [...facts, { id: "f2", text: body.facts[0] }] }),
-    "PATCH /memory": ({ body }) => ({ facts: body.facts }),
+    "POST /memory": ({ body }) => ({ facts: [...facts, { id: "f2", text: body.facts[0], createdAt: 2 }] }),
+    "PATCH /memory": ({ body }) => ({ facts: body.facts.map((fact: object) => ({ ...fact, createdAt: 1 })) }),
+    "DELETE /memory": { facts: [] },
   });
   await f.settle();
   assert.equal(
@@ -26,17 +28,48 @@ test("memory index links notebooks and the editor adds and edits facts", async (
   );
   f.host.querySelector<HTMLAnchorElement>(".dense-row")!.click();
   await f.settle();
-  type(f, f.host.querySelector("textarea[aria-label='New fact']")!, "new");
-  button(f.host, "Add").click();
-  await f.settle();
-  assert.deepEqual(f.requests.at(-1)!.body, { facts: ["new"] });
-  button(f.host, "Edit").click();
-  type(f, f.host.querySelector("textarea[aria-label='Fact text']")!, "edited");
+  assert.equal(f.host.querySelector(".pane-title")!.textContent, "Alice");
+  button(f.host, "Add fact").click();
+  type(f, f.host.querySelector(".notebook-entry.editing textarea")!, "new");
   button(f.host, "Save").click();
   await f.settle();
-  assert.deepEqual(f.requests.at(-1)!.body, { facts: [{ id: "f1", text: "edited" }] });
+  assert.deepEqual(f.requests.at(-1)!.body, { facts: ["new"] });
+  f.host.querySelector<HTMLButtonElement>("[aria-label='Edit this fact']")!.click();
+  type(f, f.host.querySelector(".notebook-entry.editing textarea")!, "edited");
+  button(f.host, "Save").click();
+  await f.settle();
+  assert.deepEqual(f.requests.at(-1)!.body, { facts: [{ id: "f2", text: "edited" }] });
   assert.equal(f.requests.at(-1)!.url.search, "?scope=personal%3Aalice");
-  assert.equal(f.host.querySelector(".memory-facts span")!.textContent, "edited");
+  assert.equal(f.host.querySelector(".notebook-entry-fact")!.textContent, "edited");
+  f.host.querySelector<HTMLButtonElement>("[aria-label='Forget this fact']")!.click();
+  assert.equal(f.requests.at(-1)!.method, "PATCH");
+  button(f.host, "Forget").click();
+  await f.settle();
+  assert.deepEqual([f.requests.at(-1)!.method, f.requests.at(-1)!.body], ["DELETE", { ids: ["f2"] }]);
+  assert.match(f.host.textContent ?? "", /Nothing remembered here yet\./);
+  f.close();
+});
+
+test("a Bot's notebook is titled with the Bot's name and shows each topic as a name, a description and a body", async () => {
+  const bot = "persona:95610d81-0000-4000-8000-000000000001";
+  const f = await mountPage(`/settings/memory?scope=${encodeURIComponent(bot)}`, {
+    "/scopes": { labels: { [bot]: "Onboarder" } },
+    "GET /memory": { facts: [{ id: "t1", text: "Badges — where to get one || Front desk, floor 1.", createdAt: 1 }] },
+    "PATCH /memory": ({ body }) => ({ facts: body.facts.map((fact: object) => ({ ...fact, createdAt: 1 })) }),
+  });
+  await f.settle();
+  assert.equal(f.host.querySelector(".pane-title")!.textContent, "Onboarder");
+  assert.equal(f.host.querySelector(".notebook-entry-name")!.textContent, "Badges");
+  assert.equal(f.host.querySelector(".notebook-entry-hook")!.textContent, "where to get one");
+  assert.doesNotMatch(f.host.textContent ?? "", /\|\||persona:/);
+  f.host.querySelector<HTMLButtonElement>("[aria-label='Edit this topic']")!.click();
+  const [name, hook, body] = f.host.querySelectorAll<HTMLInputElement>(".notebook-entry.editing [name]");
+  assert.deepEqual([name!.value, hook!.value, body!.value], ["Badges", "where to get one", "Front desk, floor 1."]);
+  type(f, hook!, "");
+  type(f, body!, "Security desk,\nfloor 2.");
+  button(f.host, "Save").click();
+  await f.settle();
+  assert.deepEqual(f.requests.at(-1)!.body, { facts: [{ id: "t1", text: "Badges || Security desk, floor 2." }] });
   f.close();
 });
 

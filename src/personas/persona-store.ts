@@ -74,6 +74,7 @@ export interface PersonaStore {
     by: string,
   ): Promise<Persona>;
   get(id: string): Promise<Persona | null>;
+  names(tenant: Tenant, ids: readonly string[]): Promise<Map<string, string>>;
   update(id: string, fields: PersonaFields, by: string, restoredFrom?: number): Promise<Persona | null>;
   versions(id: string, page: { before?: number; limit: number; full?: boolean }): Promise<PersonaVersionPage>;
   version(id: string, version: number): Promise<PersonaVersion | null>;
@@ -237,6 +238,13 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
     async get(id) {
       const rows = await q(`${PERSONA_SELECT} WHERE p.id = $1`, [id]);
       return rows[0] ? toPersona(rows[0]) : null;
+    },
+    async names(tenant, ids) {
+      if (!ids.length) return new Map();
+      const rows = await pg
+        .forTenant(tenant)
+        .q("SELECT id, name FROM personas WHERE tenant_id = $1 AND id = ANY($2)", [tenant.id, [...new Set(ids)]]);
+      return new Map(rows.map((r) => [r.id as string, r.name as string]));
     },
     async update(id, fields, by, restoredFrom) {
       return withPgTransaction(await pool(), async (db) => {
