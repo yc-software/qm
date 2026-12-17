@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -79,7 +80,11 @@ test("the upload list never carries a key file, an env file, a repo or anything 
   const rows = ["Documents/Notes", "Documents/plan.md", "Documents/openai_api_key.txt"];
   const others = ["code/.env", "code", ".claude/skills", "Desktop/site"];
   const { lines, stderr } = detect(["documents", ...rows, ...others]);
-  assert.deepEqual(lines, ["Documents/Notes/a.txt", "Documents/Notes/deep/b.pdf", "Documents/plan.md"]);
+  const sum = createHash("sha256").update("x").digest("base64");
+  assert.deepEqual(
+    lines,
+    ["Documents/Notes/a.txt", "Documents/Notes/deep/b.pdf", "Documents/plan.md"].map((file) => `${file}\t1\t${sum}`),
+  );
   assert.match(stderr, /Documents\/openai_api_key\.txt: left out/);
   for (const id of others) assert.ok(stderr.includes(`${id}: not a Files row`));
   const names = detect(["envs", "code/.env", "cloudflare_worker.env", ...rows]);
