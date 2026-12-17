@@ -45,7 +45,7 @@ const io: HomeSnapshotSessionIo<Box> = {
     return readFileSync(absPath);
   },
   async writeFileBytes(_box, absPath, data) {
-    assert.ok(absPath.endsWith("/urls") || absPath.endsWith("/config"));
+    assert.ok(absPath.endsWith("/urls") || absPath.endsWith("/config") || absPath.endsWith("/next"));
     writeFileSync(absPath, data);
   },
 };
@@ -185,10 +185,25 @@ test("snapshot and hydrate authorize only the signed storage host through the co
     snapshotEgress: async () => ({ owner: "personal:owner", policy: { allowedHosts: [] } }),
   };
   let grants = 0;
+  let delayUpload = false;
+  let configPath = "";
   const checked = {
     ...io,
+    async runCommand(b: Box, script: string, ms: number) {
+      if (delayUpload) {
+        delayUpload = false;
+        const first = readFileSync(configPath, "utf8");
+        await new Promise((resolve) => setTimeout(resolve, 1100));
+        assert.notEqual(readFileSync(configPath, "utf8"), first);
+      }
+      return io.runCommand(b, script, ms);
+    },
     async writeFileBytes(b: Box, path: string, data: Uint8Array) {
-      if (path.endsWith("/urls")) return io.writeFileBytes(b, path, data);
+      if (path.endsWith("/urls")) {
+        delayUpload = true;
+        return io.writeFileBytes(b, path, data);
+      }
+      if (path.endsWith("/config")) configPath = path;
       const proxy = new URL(JSON.parse(Buffer.from(data).toString().split("\n")[0]!.slice("proxy = ".length)));
       const claims = await verifyCapabilityToken(proxy.password, network.capabilitySecret);
       assert.equal(claims?.aud, EGRESS_PROXY_AUD);
@@ -200,17 +215,18 @@ test("snapshot and hydrate authorize only the signed storage host through the co
         denyPrivateNetworks: true,
       });
       assert.ok(claims.exp <= Date.now() + 10 * 60_000);
-      grants++;
       await io.writeFileBytes(b, path, data);
+      grants++;
     },
   };
   const a = box(),
     b = box();
   writeFileSync(join(a.home, "file"), "proxy");
-  await ops(a, store, { network, io: checked }).snapshotHome("scope", a);
+  writeFileSync(join(a.home, "large"), Buffer.alloc(6 * 1024 ** 2));
+  await ops(a, store, { network, io: checked, timeoutMs: 1000, partBytes: 5 * 1024 ** 2 }).snapshotHome("scope", a);
   await ops(b, store, { network, io: checked }).hydrateHome("scope", b);
   assert.equal(readFileSync(join(b.home, "file"), "utf8"), "proxy");
-  assert.equal(grants, 2);
+  assert.ok(grants >= 3, "long uploads renew the proxy grant before it expires");
   const blocked = {
     ...network,
     snapshotEgress: async () => ({

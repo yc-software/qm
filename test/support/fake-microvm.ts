@@ -101,7 +101,7 @@ export function installFakeMicrovm(): FakeMicrovm {
     const dir = cmd.split("\nd='")[1]?.split("'")[0];
     if (dir) {
       if (cmd.includes("--totals")) return { ...ok, stdout: "10240" };
-      if (cmd.includes("split -b")) {
+      if (cmd.includes("--filter=")) {
         const url = new URL(
           Buffer.from(body.fs.get(`${dir}/urls`)!)
             .toString()

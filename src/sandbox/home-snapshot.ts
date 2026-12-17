@@ -13,6 +13,7 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { shq } from "../util/shell.ts";
 import { errMessage, swallow, swallowAs } from "../util/errors.ts";
 import { forEachConcurrent, withTimeout } from "../util/async.ts";
+import { createSweeper } from "../util/sweeper.ts";
 import { isNoSuchKey, s3Client } from "../persistence/s3.ts";
 import { displacedPruneGlobs } from "../credentials/resident-paths.ts";
 import type { TeardownOptions } from "./sandbox.ts";
@@ -256,7 +257,13 @@ export function createHomeSnapshotOps<S>(opts: HomeSnapshotOpsOptions<S>): HomeS
             left(),
             "snapshot signing",
           );
-          const config = await transferProxyConfig(opts.network, scope, urls[0]!, Math.min(baseMs, left()));
+          const proxyConfig = () =>
+            withTimeout(
+              () => transferProxyConfig(opts.network, scope, urls[0]!, Math.min(baseMs, left())),
+              Math.min(baseMs, left()),
+              "snapshot proxy grant",
+            );
+          const config = await proxyConfig();
           await withTimeout(
             () =>
               Promise.all([
@@ -266,7 +273,28 @@ export function createHomeSnapshotOps<S>(opts: HomeSnapshotOpsOptions<S>): HomeS
             left(),
             "snapshot URL delivery",
           );
-          await run(network + uploadHomeArchive(homeDir, partBytes, baseMs, !!config), left());
+          const renewal =
+            config && left() > baseMs
+              ? createSweeper(
+                  async () => {
+                    const next = await proxyConfig();
+                    await withTimeout(
+                      () => io.writeFileBytes(session, `${dir}/next`, Buffer.from(next)),
+                      Math.min(left(), baseMs / 2),
+                      "snapshot proxy renewal",
+                    );
+                    await run('mv -f "$d/next" "$d/config"', Math.min(left(), baseMs / 2));
+                  },
+                  baseMs / 2,
+                  { label: `${label} snapshot proxy` },
+                )
+              : undefined;
+          renewal?.start();
+          try {
+            await run(network + uploadHomeArchive(homeDir, partBytes, baseMs, !!config), left());
+          } finally {
+            await renewal?.stop();
+          }
           const data = await withTimeout(() => io.readFileBytes(session, `${dir}/tags`), left(), "snapshot receipts");
           await upload.complete(archiveReceipts(data, count), AbortSignal.timeout(Math.min(baseMs, left())));
         } catch (e) {
@@ -283,7 +311,11 @@ export function createHomeSnapshotOps<S>(opts: HomeSnapshotOpsOptions<S>): HomeS
       const left = deadline(`${label} hydrate`, start, baseMs, stored.size);
       return transfer(session, "hydrate", async (dir, run) => {
         await run(`mkdir -p ${shq(homeDir)} && mkdir "$d"`, left());
-        const config = await transferProxyConfig(opts.network, scope, stored.url, Math.min(baseMs, left()));
+        const config = await withTimeout(
+          () => transferProxyConfig(opts.network, scope, stored.url, Math.min(baseMs, left())),
+          left(),
+          "hydrate proxy grant",
+        );
         const request = `${config}url = ${JSON.stringify(stored.url)}\nheader = ${JSON.stringify(`If-Match: ${stored.etag}`)}\n`;
         await withTimeout(
           () => io.writeFileBytes(session, `${dir}/config`, Buffer.from(request)),

@@ -327,9 +327,13 @@ test("an incomplete restore that survived a failed kill cannot be adopted or sav
   await assert.rejects(make(options).provision(scope), /hydration failed/);
   flaky.failReads(false);
   const restarted = make(options);
-  await assert.rejects(restarted.provision(scope), /incompletely hydrated/);
-  await assert.rejects(restarted.persistHomeSnapshot!(scope), /incompletely hydrated/);
+  await assert.rejects(restarted.provision(scope), /cleanup failed/);
+  await assert.rejects(restarted.persistHomeSnapshot!(scope), /cleanup failed/);
   assert.equal(flaky.puts(), 0);
+  const retry = make({ store, snapshots: flaky.store });
+  const replacement = await retry.provision(scope);
+  assert.equal(replacement.coldStart, true);
+  assert.equal((await store.get(scope))?.hydrationPending, undefined);
 });
 
 test("blob staging is advertised only when the channel is actually wired", async () => {

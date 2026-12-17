@@ -165,10 +165,11 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
       if (cached) return pauseFailed.delete(name) ? adopt(cached, {}) : { session: cached, coldStart: false };
 
       const stored = await store.get(scope);
-      if (stored) {
+      if (stored?.hydrationPending) {
+        await client.kill(stored.sandboxId);
+      } else if (stored) {
         try {
           const session = await client.connect(stored.sandboxId);
-          if (stored.hydrationPending) throw new Error("e2b: refusing to adopt an incompletely hydrated home");
           const info = await client.info?.(session.sandboxId);
           noteInfo(info);
           return await adopt(session, info ? { nativePause: info.onTimeout === "pause" } : {});
@@ -177,12 +178,10 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
         }
       }
 
-      const listed = await client.list({ name });
+      const listed = stored?.hydrationPending ? [] : await client.list({ name });
       for (const summary of listed) {
         try {
           const session = await client.connect(summary.sandboxId);
-          if (stored?.hydrationPending && session.sandboxId === stored.sandboxId)
-            throw new Error("e2b: refusing to adopt an incompletely hydrated home");
           const info = await client.info?.(session.sandboxId);
           noteInfo(info);
           await store.put(scope, { ...stored, sandboxId: session.sandboxId, createdAtMs: Date.now() });

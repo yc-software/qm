@@ -25,7 +25,8 @@ LC_ALL=C awk 'tolower($1)=="etag:" {tag=$2} END{if(!tag){print "S3 part " ENVIRO
   return `cd ${shq(homeDir)}
 export d
 exec 3< "$d/urls"
-${tar} -cf - | split -b ${partBytes} --numeric-suffixes=1 -a 5 --filter=${shq(filter)} - ''`;
+splitter=$(command -v gnusplit || command -v split)
+${tar} -cf - | "$splitter" -b ${partBytes} --numeric-suffixes=1 -a 5 --filter=${shq(filter)} - ''`;
 }
 
 export function archiveReceipts(data: Uint8Array | null, count: number): string[] {
