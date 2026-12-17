@@ -13,7 +13,7 @@ final class RuntimeControlsTests: XCTestCase {
 
   func testModelsAndLabelsComeFromTheServer() throws {
     let config = try configuration()
-    XCTAssertEqual(config.models, ["dynamic", "plain"])
+    XCTAssertEqual(config.models, ["dynamic", "plain", "claude", "dynamic-ultrafast"])
     XCTAssertEqual(config.modelCatalog["dynamic"]?.label, "New server model")
   }
 
