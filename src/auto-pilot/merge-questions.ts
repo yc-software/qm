@@ -24,16 +24,16 @@ export function createMergeQuestionStore(pg: PgPool) {
       [tenant.id, question.key, jsonbStringify(question)],
     );
     if (!row) return null;
+    if (row.same_pr !== true) return "the merge question is ambiguous or belongs to a different PR or person";
     const recorded = row.json as MergeQuestion & { at: number };
     const { sha, at, disclosure } = recorded;
     if (
-      row.same_pr !== true ||
       typeof sha !== "string" ||
       !Number.isSafeInteger(at) ||
       !(at <= repliedAt && repliedAt <= Date.now()) ||
       (disclosure !== undefined && typeof disclosure !== "string")
     )
-      return false;
+      return "the question or reply has invalid evidence or timestamps";
     return recorded;
   }
   return {
@@ -98,7 +98,9 @@ export function createMergeQuestionStore(pg: PgPool) {
          RETURNING NOT (json ? 'ambiguous') AS valid`,
         [tenant.id, question.key, jsonbStringify({ ...question, at })],
       );
-      return row ? row.valid === true : !!(await matches(tenant, question, at));
+      if (row) return row.valid === true;
+      const existing = await matches(tenant, question, at);
+      return existing !== null && typeof existing !== "string";
     },
   };
 }

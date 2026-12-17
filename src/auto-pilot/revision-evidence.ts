@@ -1,4 +1,3 @@
-import { diff } from "node:util";
 import type { ChangesAt } from "./merge-gate.ts";
 
 export async function revisionEvidence(changesAt: ChangesAt, from: string, to: string) {
@@ -25,24 +24,39 @@ export async function revisionEvidence(changesAt: ChangesAt, from: string, to: s
       delta.push(JSON.stringify({ original, current }));
       continue;
     }
-    const prefix = { 1: "-", 0: " ", [-1]: "+" };
-    const lines = diff(original.split("\n"), current.split("\n"));
+    const a = original.split("\n");
+    const b = current.split("\n");
+    const lines: string[] = [];
+    let i = 0,
+      j = 0;
+    while (i < a.length && j < b.length) {
+      if (a[i] === b[j]) {
+        lines.push(` ${a[i++]}`);
+        j++;
+      } else {
+        const remaining = a.length - i - (b.length - j);
+        if (remaining >= 0) lines.push(`-${a[i++]}`);
+        if (remaining <= 0) lines.push(`+${b[j++]}`);
+      }
+    }
+    while (i < a.length) lines.push(`-${a[i++]}`);
+    while (j < b.length) lines.push(`+${b[j++]}`);
     const gitDefaultContextLines = 3;
     let header = -1,
       shown = -1;
-    for (const [i, [side, line]] of lines.entries()) {
-      if (!side && line.startsWith("@@ ")) header = i;
-      if (!side) continue;
+    for (const [i, line] of lines.entries()) {
+      if (line.startsWith(" @@ ")) header = i;
+      if (line.startsWith(" ")) continue;
       if (header > shown) {
-        delta.push(` ${lines[header]![1]}`);
+        delta.push(lines[header]!);
         shown = header;
       }
       const start = Math.max(shown + 1, i - gitDefaultContextLines);
       if (start > shown + 1) delta.push("…");
       for (let j = start; j <= i + gitDefaultContextLines && j < lines.length; j++) {
-        const [op, text] = lines[j]!;
-        if (j > i && text.startsWith("@@ ")) break;
-        delta.push(prefix[op] + text);
+        const text = lines[j]!;
+        if (j > i && text.startsWith("@@ ", 1)) break;
+        delta.push(text);
         shown = j;
       }
     }

@@ -121,7 +121,7 @@ test("a submission claim checks the transcript, queue, lease and question in the
     sessions.append({ sessionId, turnId }, { kind: "UserMessage", text, body: { speakerId: actor.id } });
   const last = await append(run.id, "yes");
   const recorded = await questions.matches(testTenant, q, run.createdAt);
-  assert.ok(recorded);
+  assert.ok(recorded && typeof recorded !== "string");
   const claim = (snapshot: typeof before, lease = live) =>
     questions.claim(testTenant, recorded, lease, run, snapshot, last);
   await signals.send(run.id, { kind: "steer", text: "yes", ts: "repeat" });
@@ -398,7 +398,8 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
           answer: JSON.stringify({ routine: !prompt.includes("charge customer"), reason: "would charge customer" }),
           model: "m",
         };
-      if (prompt.includes("would charge customer")) return { answer: JSON.stringify({ consent: "ask" }), model: "m" };
+      if (prompt.includes("would charge customer"))
+        return { answer: JSON.stringify({ consent: "ask", reason: "missing disclosure" }), model: "m" };
       if (prompt.includes("only that revision"))
         return { answer: JSON.stringify({ consent: "ask", reason: "revision changed" }), model: "m" };
       const consent =
@@ -553,10 +554,12 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   assert.equal((different.response as { error: string }).error, "merge_consent_required");
   questionRun = "different-work";
   const undisclosed = await run(updated, { ...claims, runId: "generic" });
-  assert.equal((undisclosed.response as { reason: string }).reason, "would charge customer");
+  assert.equal((undisclosed.response as { reason: string }).reason, "would charge customer\nmissing disclosure");
   questionRun = "question";
-  revision = "round cents";
   request.text = "yes, only that revision";
+  const both = await run(updated, { ...claims, runId: "pinned-and-material" });
+  assert.equal((both.response as { reason: string }).reason, "revision changed\nwould charge customer");
+  revision = "round cents";
   const changedScope = await run(updated, { ...claims, runId: "scope-question" });
   assert.equal((changedScope.response as { error: string }).error, "merge_consent_required");
   request.text = "ship it";
