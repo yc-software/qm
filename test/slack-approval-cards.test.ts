@@ -294,6 +294,20 @@ test("a tool call card is the agent's request in its own words, then the tool QM
   assert.equal(cardLines(approvalMessage([granted])).length, 3, "the tool line already names what Always covers");
 });
 
+test("whatever the card cuts is whole behind Review: a long one-line command, a long request", () => {
+  const oneLine = (filler: number) => `echo ${"x".repeat(filler)} ${"&".repeat(80)} && rm -rf ~`;
+  const fits = approvalMessage([{ requestId: "req-1", command: oneLine(1_600), reason: "writes files" }]);
+  assert.match(cardLines(fits)[0]!, /rm -rf ~` · Flagged as: writes files$/);
+  assert.equal(buttons(fits).length, 2, "nothing was cut, so there is nothing to review");
+  const cut = approvalMessage([{ requestId: "req-1", command: oneLine(3_000), reason: "writes files" }]);
+  assert.match(cardLines(cut)[0]!, /…`$/, "a cut inside the command closes its code span");
+  assert.equal(buttons(cut).at(-1).action_id, "hilo_review");
+  const wordy = { ...purposedCall, purpose: `${"why ".repeat(900)}the end` };
+  assert.ok(!JSON.stringify(approvalMessage([wordy]).blocks).includes("the end"));
+  const modal = approvalReviewView([wordy, { ...wordy, requestId: "req-2" }], at) as any;
+  assert.equal(JSON.stringify(modal.blocks).split("the end").length, 2, "the request the card cut is there once");
+});
+
 const dm = (to: string, more: object = {}) =>
   invoked("slack_send_message", { channel: to, text: "Standup moved to 10" }, { requestId: `req-${to}`, ...more });
 

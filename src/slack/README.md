@@ -213,11 +213,11 @@ the tokens, core simply runs without Slack.
   them: the request once when the calls share it (one line per distinct request when they do
   not), and the tool with how many calls, as `Server / tool × 12`. One click decides exactly the calls the card shows, in the order shown, in one turn with one reply; **Decline** runs none of them. Core files calls under one card wherever the card goes to a person (a turn in Slack, an automation fire, a card sent to someone's DM from a web session); a chat host still gets one card per call, and a tool that offers no standing grant never shares a card. The system prompt asks, once and only when a connector tool can ask for approval, for such calls to be sent together with one shared `purpose`.
   The buttons carry the card's request and a digest of the requests it shows. If core holds a
-  different set when the click arrives (some were decided elsewhere), nothing is decided and
-  the card is redrawn with what core holds now.
+  different set when an **Allow** or **Always allow** click arrives (some were decided
+  elsewhere), nothing is decided and the card is redrawn with what core holds now.
   **Review details** opens a Slack modal
   with every call: the tool, every argument in full, and each call's own request when they
-  differ; for a command, the whole command and why it was flagged. The
+  differ or the card had to cut it; for a command, the whole command and why it was flagged. The
   modal is read from core when it opens, shows only to the person who asked, and pages with
   **Previous** / **Next** when the calls do not fit one view. It opens with a placeholder first
   because Slack honours a click's trigger for three seconds; opening and paging need no scope
@@ -233,7 +233,7 @@ the tokens, core simply runs without Slack.
   is posted with link previews off. The line stays on the card through every redraw and under
   the decision. When core refuses the turn and still holds the
   approval, the buttons come back with the reason; when core reports the approval expired,
-  the card reads no longer active. A click on a card posted before this shape redraws it, and the next click decides. The credential card has the same buttons and receipt: **Allow** is one-time access, **Always allow** is ongoing access, and **Decline**; it asks in QM's own words and never shows the requester's purpose text.
+  the card reads no longer active. A card that is out of date (its calls changed since it was posted, it offers a grant core no longer offers, or it was posted before this shape) is redrawn on an **Allow** or **Always allow** click with what core holds now, and the next click decides; **Decline** needs no match and declines whatever core still holds under the card. The credential card has the same buttons and receipt: **Allow** is one-time access, **Always allow** is ongoing access, and **Decline**; it asks in QM's own words and never shows the requester's purpose text.
 - **Hand-offs are plain DMs.** When channel work needs another member's own logins, files or
   memory, the agent follows the `hand-off` skill: in Open conversations it uses the requester's own
   access; otherwise it sends that person a DM through `POST /v1/reach` with the full request, and

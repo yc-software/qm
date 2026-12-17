@@ -209,10 +209,7 @@ interface ShownCall {
 
 function sentBlocks(p: ShownApproval, view: ToolCallView | null): Block[] {
   if (p.kind === "input") return [];
-  if (!view) {
-    if (p.command.length > INLINE_COMMAND_MAX) return slackSectionBlocks(p.command, { code: true });
-    return [sectionBlock(inlineCode(p.command))];
-  }
+  if (!view) return slackSectionBlocks(p.command, { code: true });
   const args = argLines(view.args).join("\n");
   if (args.length > INLINE_COMMAND_MAX) return slackSectionBlocks(JSON.stringify(view.args, null, 2), { code: true });
   return args ? [sectionBlock(args)] : [];
@@ -230,7 +227,13 @@ function shownCall(p: ShownApproval): ShownCall {
 }
 
 function withinSlackText(text: string): string {
-  return clip(text, SLACK_TEXT_MAX_CHARS - 1);
+  return clip(text, SLACK_TEXT_MAX_CHARS - 2);
+}
+
+function withinSlackMrkdwn(text: string): string {
+  const cut = withinSlackText(text);
+  const insideCode = cut !== text && cut.split("`").length % 2 === 0;
+  return insideCode ? `${cut}\`` : cut;
 }
 
 function counted(names: readonly string[]): string {
@@ -240,7 +243,7 @@ function counted(names: readonly string[]): string {
 
 function commandOnCard(command: string): string {
   const first = singleLine(command.split("\n")[0]!).trim();
-  return first === command && command.length <= INLINE_COMMAND_MAX ? first : `${first} …`;
+  return first === command ? first : `${first} …`;
 }
 
 function flaggedAs(p: ShownApproval): string {
@@ -250,7 +253,8 @@ function flaggedAs(p: ShownApproval): string {
 function facts({ p, view, name, read }: ShownCall): string {
   if (view) return escapeSlackText(name);
   if (p.kind === "input") return flaggedAs(p);
-  return `${read ? `${escapeSlackText(read)}\n` : ""}${inlineCode(escapeSlackText(commandOnCard(name)))} · ${flaggedAs(p)}`;
+  const command = escapeSlackText(commandOnCard(name)).replaceAll("`", "'");
+  return `${read ? `${escapeSlackText(read)}\n` : ""}\`${command}\` · ${flaggedAs(p)}`;
 }
 
 export function alwaysCovers(calls: readonly ShownApproval[]): { covers: string; caution?: string } | null {
@@ -291,7 +295,7 @@ export function approvalMessage(
   const said = [...new Set(calls.flatMap(({ ask }) => ask || []))].join("\n");
   const known = counted(calls.map(facts));
   const asked = withinSlackText(said);
-  const shown = withinSlackText(known);
+  const shown = withinSlackMrkdwn(known);
   const whole =
     asked === said &&
     shown === known &&
@@ -323,7 +327,7 @@ function reviewBlocks(call: ShownCall, index: number, total: number, said: boole
 function pageTurn(at: ApprovalReviewAt, pages: number, calls: number): Block[] {
   if (pages < 2) return [];
   return [
-    contextBlock(`Page ${at.page + 1} of ${pages} · ${calls} calls`),
+    contextBlock(`Page ${at.page + 1} of ${pages}${calls > 1 ? ` · ${calls} calls` : ""}`),
     {
       type: "actions",
       elements: [
@@ -339,8 +343,9 @@ function viewBytes(blocks: readonly Block[]): number {
 }
 
 function reviewPages(calls: readonly ShownCall[], at: ApprovalReviewAt): Block[][] {
-  const said = new Set(calls.map(({ ask }) => ask)).size > 1;
-  const perCall = calls.map((call, index) => reviewBlocks(call, index, calls.length, said));
+  const differ = new Set(calls.map(({ ask }) => ask)).size > 1;
+  const cut = calls.some(({ ask }) => withinSlackText(ask) !== ask);
+  const perCall = calls.map((call, index) => reviewBlocks(call, index, calls.length, differ || (cut && index === 0)));
   const most = perCall.flat().length;
   const turn = pageTurn({ ...at, page: most }, most + 2, calls.length);
   const frame = viewBytes([reviewModal({ ...at, page: most }, turn)]);

@@ -921,7 +921,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           await deps.sessions.addParticipant(session.id, actor.id);
         if (input.shutdown?.aborted)
           return { status: "queued", sessionId: session.id, ...(input.runId ? { runId: input.runId } : {}) };
-        const heldReason = `${flagged.reason}; flagged sources: ${flagged.sources.join(", ") || "message"}`;
+        const heldReason = `${flagged.reason}; flagged sources: ${[...new Set(flagged.sources)].join(", ") || "message"}`;
         try {
           return await withManagedRosterVersion(async (): Promise<TurnResult> => {
             await reconcileSessionParticipants(session.id);

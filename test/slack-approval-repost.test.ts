@@ -166,14 +166,14 @@ test("one click decides every call the card shows, in the order shown, in one tu
   }
 });
 
-test("a card that no longer shows what core holds is redrawn with what it holds, and decides nothing", async () => {
+test("a card that no longer shows what core holds is redrawn with what it holds, and only Decline decides", async () => {
   const f = fixture();
   for (const held of [three, three.slice(1), undefined]) {
     f.state.batch = held;
     await f.click("U2", "hilo_allow_once", showing([send("dee"), ...three]));
     assert.equal(f.submitted.length, 0);
     const redrawn = f.updates.at(-1);
-    assert.match(redrawn.text, /^This request changed after its card was posted\. Review it and choose again\./);
+    assert.match(redrawn.text, /^This card was out of date\. Review the request and choose again\./);
     const shown = held ? ids(held) : ["req-1"];
     assert.equal(redrawn.blocks.at(-1).elements[0].value, approvalCardValue("req-1", shown));
   }
@@ -187,6 +187,10 @@ test("a card that no longer shows what core holds is redrawn with what it holds,
   await f.click("U2", "hilo_allow_always", showing(three));
   assert.equal(f.submitted.length, 0, "a grant one call no longer offers is not asked of core");
   assert.doesNotMatch(JSON.stringify(f.updates.at(-1).blocks), /hilo_allow_always/);
+  f.state.batch = three.slice(1);
+  await f.click("U2", "hilo_deny", "req-1");
+  assert.deepEqual(f.submitted.at(-1).approval, { requestId: "req-bo", approved: false, also: ["req-1"] });
+  assert.equal(f.updates.at(-1).text.split("\n")[0], "Declined · Slack / send message × 2");
 });
 
 test("Review opens Slack's modal at once, then fills it from core, for the person who asked", async () => {

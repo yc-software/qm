@@ -47,7 +47,7 @@ import { applyAndLogReactions, cleanAgentReplyForSlack, updateSlackMessage } fro
 
 const RESULTS_RETURN = "Results will return to the original conversation.";
 const RESULTS_DELIVERED = "Results will be delivered to the destination.";
-const STALE_CARD = "This request changed after its card was posted. Review it and choose again.";
+const STALE_CARD = "This card was out of date. Review the request and choose again.";
 const CARD_NOT_READY = {
   busy: "This approval is being resolved right now — give it a moment.",
   unavailable: "I couldn't check on that approval just now — try the button again in a moment.",
@@ -341,7 +341,8 @@ export function createApprovals(deps: {
         if (resolved.state === "gone") return null;
         if (resolved.state !== "ready") return { say: CARD_NOT_READY[resolved.state] };
         const displayed = resolved.calls;
-        const outdated = !clicked || shown !== approvalsShown(displayed.map((call) => call.requestId));
+        const stale = shown !== approvalsShown(displayed.map((call) => call.requestId));
+        const outdated = !clicked || (clicked !== "deny" && stale);
         const unoffered = clicked === "always" && !alwaysCovers(displayed);
         if (outdated || unoffered) await redrawCard(posted, resolved.calls);
         if (outdated || unoffered) return null;
