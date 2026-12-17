@@ -33,7 +33,7 @@ find . -xdev \( -name Library -o -name Downloads -o -name Pictures -o -name Musi
   -o -type d -name .git -print -prune -o -type d -name '.?*' -prune \
   -o -type f -name '.env*' ! -name '*.example' ! -name '*.sample' ! -name '*.template' -print \
   -o -type f \( -path './Documents/*' -o -path './Desktop/*' \) \( -name '*.md' -o -name '*.txt' -o -name '*.pdf' \
-  -o -name '*.docx' -o -name '*.pages' -o -name '*.key' -o -name '*.pptx' -o -name '*.xlsx' -o -name '*.csv' \) -print |
+  -o -name '*.docx' -o -name '*.pages' -o -name '*.pptx' -o -name '*.xlsx' -o -name '*.csv' \) -print |
   sed 's|^\./||' | while IFS= read -r path; do
     case "$path" in
       .git | */.git)
