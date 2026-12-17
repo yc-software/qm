@@ -2029,6 +2029,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           blobTransfer,
           fileRegistration,
           ...(capabilities?.textOnly ? { textOnly: true } : {}),
+          ...(capabilities?.noFiles ? { noFiles: true } : {}),
         });
         if (input.surfaceTools && input.origin.kind === "automation" && input.origin.destination && !surfaceToolDeps)
           console.error(

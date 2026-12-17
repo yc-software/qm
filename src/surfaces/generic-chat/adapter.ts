@@ -42,6 +42,7 @@ export function createGenericChatSurface(deps: {
   label?: string;
   mark?: string;
   nativeFiles?: true;
+  noFiles?: true;
   groupsAreExternal?: true;
   mentionSyntax?: string;
   url?: string;
@@ -59,6 +60,7 @@ export function createGenericChatSurface(deps: {
       externalParticipants: false,
       textOnly: deps.nativeFiles !== true,
       ...(deps.groupsAreExternal ? { groupsAreExternal: true as const } : {}),
+      ...(deps.noFiles ? { noFiles: true as const } : {}),
     },
     promptHints: promptHints(kind, deps.mentionSyntax),
     async post(ref, message, idempotencyKey) {

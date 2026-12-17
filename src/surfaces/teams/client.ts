@@ -103,7 +103,7 @@ export function requestTeamsToken(bot: TeamsBot, networkClient?: INetworkModule)
   return acquire(confidentialClient(bot, networkClient));
 }
 
-export const TEAMS_HOST = { surface: TEAMS, label: "Microsoft Teams" } as const;
+export const TEAMS_HOST = { surface: TEAMS, label: "Microsoft Teams", noFiles: true } as const;
 
 export function createTeamsClient(deps: { networkClient?: INetworkModule; serviceUrl?: string } = {}) {
   const apps = new Map<string, ConfidentialClientApplication>();

@@ -2327,6 +2327,7 @@ export function buildApp(
       createGenericChatSurface({
         kind: TEAMS_HOST.surface,
         label: TEAMS_HOST.label,
+        noFiles: TEAMS_HOST.noFiles,
         deliveries,
         surfaceCache: cachedMessages,
       }),
