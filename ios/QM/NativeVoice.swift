@@ -582,7 +582,9 @@ final class NativeVoiceModel: NSObject {
         let history: Transcript = try await client.fetch(
           "api/sessions/\(conversation.id.apiComponent)",
           query: [.init(name: "tailTurns", value: "25")])
-        messages = chatMessages(history.items).filter {
+        let viewer = NativeTranscript.Viewer(
+          conversation: conversation, user: user, server: client.baseURL)
+        messages = chatMessages(history.items, viewer: viewer).filter {
           $0.role == "user" || $0.role == "assistant"
         }.map { (user: $0.role == "user", text: $0.text) }
       } catch { Log.background.failure("Voice briefing history", error) }

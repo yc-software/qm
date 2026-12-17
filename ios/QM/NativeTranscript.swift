@@ -65,53 +65,11 @@ final class NativeTranscript: @unchecked Sendable {
   }
 
   struct Viewer: Encodable, Hashable {
-    var slack = false
-    var user: String? = nil
-    var origin: String? = nil
-
-    init(slack: Bool = false) { self.slack = slack }
-
-    init(surface: String?, user: String, server: URL) {
-      slack = surface == "slack"
-      self.user = user
-      var parts = URLComponents()
-      parts.scheme = server.scheme
-      parts.host = server.host
-      parts.port = server.port
-      origin = parts.string
-    }
-  }
-
-  struct GoalStrip: Decodable {
-    let title: String
-    let objective: String
-    let worked: String
-    let paused: Bool
-  }
-
-  struct Background: Decodable {
-    struct Row: Decodable {
-      let title: String
-      let meta: String
-    }
-    let label: String?
-    let jobs: [String]
-    let watches: [Row]
-    let crons: [Row]
-  }
-
-  struct Swarm: Decodable {
-    let summary: String?
-    let statuses: [String: String]
-  }
-
-  struct Grants: Decodable {
-    struct Grant: Decodable {
-      let id: String
-      let lasts: String
-    }
-    let summary: String
-    let grants: [Grant]
+    static let anonymous = Viewer(slack: false, readOnly: true, user: nil, origin: nil)
+    let slack: Bool
+    let readOnly: Bool
+    let user: String?
+    let origin: String?
   }
 
   static let shared = NativeTranscript()
@@ -128,66 +86,51 @@ final class NativeTranscript: @unchecked Sendable {
 
   private init() {
     rowsMemo.countLimit = Self.concurrentTranscripts
+    labels.countLimit = 2048
     transcript = JSContext.bundled("transcript", log: Self.log) { context in
-      let parseURL: @convention(block) (String) -> [String: Any]? = { raw in
-        guard let parts = URLComponents(string: raw), let scheme = parts.scheme?.lowercased(),
-          let host = parts.host?.lowercased()
-        else { return nil }
-        let port = parts.port.map { ":\($0)" } ?? ""
-        return [
-          "origin": "\(scheme)://\(host)\(port)", "pathname": parts.path.isEmpty ? "/" : parts.path,
-          "search": parts.query.map { "?\($0)" } ?? "", "username": parts.user ?? "",
-          "password": parts.password ?? "",
-          "params": Dictionary(
-            (parts.queryItems ?? []).map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { first, _ in first }),
-        ]
-      }
+      let parseURL: @convention(block) (String) -> [String: Any]? = Self.parseURL
       context.setObject(parseURL, forKeyedSubscript: "parseURL" as NSString)
     }.objectForKeyedSubscript("transcript")
+  }
+
+  private static func parseURL(_ raw: String) -> [String: Any]? {
+    guard let parts = URLComponents(string: raw), let scheme = parts.scheme?.lowercased(),
+      let host = parts.host?.lowercased()
+    else { return nil }
+    let port = parts.port.flatMap { ["http": 80, "https": 443][scheme] == $0 ? nil : ":\($0)" }
+    let params = (parts.percentEncodedQueryItems ?? []).map { item in
+      let value = item.value?.replacingOccurrences(of: "+", with: " ")
+      return (item.name.removingPercentEncoding ?? item.name, value?.removingPercentEncoding ?? "")
+    }
+    return [
+      "origin": "\(scheme)://\(host)\(port ?? "")",
+      "pathname": parts.percentEncodedPath.isEmpty ? "/" : parts.percentEncodedPath,
+      "search": parts.percentEncodedQuery.map { "?\($0)" } ?? "",
+      "username": parts.user ?? "", "password": parts.password ?? "",
+      "params": Dictionary(params, uniquingKeysWith: { first, _ in first }),
+    ]
   }
 
   func rows(_ items: [Item], viewer: Viewer) -> [Row] {
     let key = "\(viewer)" + items.map { String($0.sourceHash) }.joined(separator: ",")
     if let cached = rowsMemo.object(forKey: key as NSString)?.value as? [Row] { return cached }
-    guard let rows = decoded([Row].self, "rows", Self.json(items), Self.encoded(viewer)) else {
-      return []
-    }
+    guard let viewerJSON = Self.encoded(viewer),
+      let rows = decoded([Row].self, "rows", Self.json(items), viewerJSON)
+    else { return [] }
     rowsMemo.setObject(Memo(rows), forKey: key as NSString)
     return rows
   }
 
-  func goalStrip(_ items: [Item], goal: Conversation.Goal, streaming: Bool) -> GoalStrip? {
-    let goalJSON = Self.encoded(goal)
-    let key = "goal\(streaming)\(goalJSON)" + items.map { String($0.sourceHash) }.joined(separator: ",")
-    return memoized(key) { decoded(GoalStrip?.self, "goalStrip", Self.json(items), goalJSON, streaming) } ?? nil
-  }
-
-  var resumePrompt: String { memoized("resumePrompt") { invoke("resumePrompt", []) } ?? "" }
-
-  func background(_ work: NativeActivityValue) -> Background? {
-    decoded(Background.self, "background", Self.encoded(work))
-  }
-
-  func swarm(_ view: SwarmView) -> Swarm {
-    let json = Self.encoded(view)
-    return memoized("swarm" + json) { decoded(Swarm.self, "swarm", json) }
-      ?? Swarm(summary: nil, statuses: [:])
-  }
-
-  func grants(_ listing: ApprovalGrantsModel.Listing?) -> Grants? {
-    decoded(Grants.self, "grants", listing.map(Self.encoded) ?? "null")
-  }
-
-  private static func json(_ items: [Item]) -> String {
+  static func json(_ items: [Item]) -> String {
     "[" + items.compactMap(\.source).joined(separator: ",") + "]"
   }
 
-  private static func encoded<T: Encodable>(_ value: T) -> String {
+  static func encoded<T: Encodable>(_ value: T) -> String? {
     do {
       return String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
     } catch {
       log.error("Transcript input: \(String(describing: error), privacy: .public)")
-      return "null"
+      return nil
     }
   }
 
@@ -235,14 +178,14 @@ final class NativeTranscript: @unchecked Sendable {
     "{\"call\":\(call?.source ?? "null"),\"result\":\(result?.source ?? "null"),\"pending\":\(pending)}"
   }
 
-  private func memoized<T>(_ key: String, _ make: () -> T?) -> T? {
+  func memoized<T>(_ key: String, _ make: () -> T?) -> T? {
     if let cached = labels.object(forKey: key as NSString)?.value as? T { return cached }
     guard let value = make() else { return nil }
     labels.setObject(Memo(value), forKey: key as NSString)
     return value
   }
 
-  private func decoded<T: Decodable>(_ type: T.Type, _ method: String, _ arguments: Any...) -> T? {
+  func decoded<T: Decodable>(_ type: T.Type, _ method: String, _ arguments: Any...) -> T? {
     guard let output = invoke(method, arguments) else { return nil }
     do {
       return try JSONDecoder().decode(T.self, from: Data(output.utf8))
@@ -254,7 +197,7 @@ final class NativeTranscript: @unchecked Sendable {
     }
   }
 
-  private func invoke(_ method: String, _ arguments: [Any]) -> String? {
+  func invoke(_ method: String, _ arguments: [Any]) -> String? {
     let value = lock.withLock { transcript?.invokeMethod(method, withArguments: arguments) }
     guard let value, value.isString else {
       Self.log.error("Transcript \(method, privacy: .public) returned no text")

@@ -1,7 +1,7 @@
 import SwiftUI
 import os
 
-struct SwarmMember: Codable, Identifiable, Equatable {
+struct SwarmMember: Decodable, Identifiable, Equatable {
   let id: String
   let parentId: String?
   let sessionId: String?
@@ -12,22 +12,33 @@ struct SwarmMember: Codable, Identifiable, Equatable {
   var label: String { depth == 0 ? "Root session" : "Worker \(id.prefix(8))" }
 }
 
-struct SwarmView: Codable {
-  struct Board: Codable { let sandboxId: String }
+struct SwarmView: Decodable {
+  struct Board: Decodable { let sandboxId: String }
   let id: String
   let member: SwarmMember
   let peers: [SwarmMember]
   let board: Board?
+  private let labels: NativeTranscript.Swarm
 
   enum CodingKeys: String, CodingKey {
     case id, peers, board
     case member = "self"
   }
 
+  init(from decoder: Decoder) throws {
+    let values = try decoder.container(keyedBy: CodingKeys.self)
+    id = try values.decode(String.self, forKey: .id)
+    member = try values.decode(SwarmMember.self, forKey: .member)
+    peers = try values.decode([SwarmMember].self, forKey: .peers)
+    board = try values.decodeIfPresent(Board.self, forKey: .board)
+    labels = try NativeTranscript.shared.display(
+      NativeTranscript.Swarm.self, "swarm", for: NativeActivityValue(from: decoder))
+  }
+
   var workers: [SwarmMember] { peers.filter { $0.depth > 0 } }
   var canControlAll: Bool { member.depth == 0 }
 
-  var summary: String? { NativeTranscript.shared.swarm(self).summary }
+  var summary: String? { labels.summary }
 
   var running: Bool {
     peers.contains { $0.id != id && ["active", "starting"].contains(status(of: $0)) }
@@ -47,7 +58,7 @@ struct SwarmView: Codable {
   }
 
   func status(of member: SwarmMember) -> String {
-    NativeTranscript.shared.swarm(self).statuses[member.id] ?? "active"
+    labels.statuses[member.id] ?? "active"
   }
 
   func canControl(_ peer: SwarmMember) -> Bool {

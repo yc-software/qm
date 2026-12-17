@@ -15,8 +15,12 @@ struct NativeTranscriptCards: View {
     ForEach(message.setups, id: \.callId) { setup in
       switch setup.kind {
       case "apps":
-        card(service: setup.toolkit, name: "Connect an app", detail: "Authorize access") {
-          NavigationLink("Connect") { NativeConnectedApps(client: client) }
+        card(
+          service: setup.toolkit,
+          name: setup.toolkit.isEmpty ? "Connect an app" : "Connect \(setup.toolkit)",
+          detail: "Authorize access"
+        ) {
+          NavigationLink("Connect") { NativeConnectedApps(client: client, query: setup.toolkit) }
             .primaryConnectionAction()
         }
       case "link_slack":
@@ -35,7 +39,7 @@ struct NativeTranscriptCards: View {
         }
       }
     }
-    if message.modelConnect {
+    if message.modelBudget == true {
       card(service: "", name: "Connect your own AI account", detail: "Keep running on your plan") {
         NavigationLink("Connect") { NativeModelAccountsView(client: client) }
           .primaryConnectionAction()
@@ -47,7 +51,7 @@ struct NativeTranscriptCards: View {
     service: String, name: String, detail: String, @ViewBuilder actions: () -> Actions
   ) -> some View {
     NativeConnectionRow(service: service, name: name, detail: detail, actions: actions)
-      .padding(.horizontal, 12)
+      .padding()
       .background(QMTheme.surface, in: RoundedRectangle(cornerRadius: 12))
   }
 }

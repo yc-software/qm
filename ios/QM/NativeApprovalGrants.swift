@@ -16,12 +16,24 @@ final class ApprovalGrantsModel {
   private struct Revoked: Decodable {}
 
   let client: APIClient
-  private var listing: Listing? { didSet { labels = NativeTranscript.shared.grants(listing) } }
-  private var labels = NativeTranscript.shared.grants(nil)
+  private var listing: Listing?
+  private var labels: NativeTranscript.Grants?
   var revoking = Set<String>()
   var error: String?
 
-  init(client: APIClient) { self.client = client }
+  init(client: APIClient) {
+    self.client = client
+    relabel()
+  }
+
+  private func relabel() {
+    do {
+      labels = try NativeTranscript.shared.display(
+        NativeTranscript.Grants.self, "grants", for: listing)
+    } catch {
+      self.error = error.localizedDescription
+    }
+  }
 
   func load() async {
     do {
@@ -30,29 +42,24 @@ final class ApprovalGrantsModel {
     } catch {
       self.error = "Could not load your standing approvals: \(error.localizedDescription)"
     }
+    relabel()
   }
 
-  func revoke(_ grant: Grant) async {
-    revoking.insert(grant.id)
-    defer { revoking.remove(grant.id) }
+  func revoke(_ id: String) async {
+    revoking.insert(id)
+    defer { revoking.remove(id) }
     do {
       let _: Revoked = try await client.fetch(
-        "api/approval-grants/\(grant.id.apiComponent)", method: "DELETE")
-      listing?.grants.removeAll { $0.id == grant.id }
+        "api/approval-grants/\(id.apiComponent)", method: "DELETE")
+      listing?.grants.removeAll { $0.id == id }
       error = nil
     } catch {
       self.error = "Could not revoke that approval: \(error.localizedDescription)"
     }
+    relabel()
   }
 
-  var shown: [(grant: Grant, lasts: String)] {
-    let grants = Dictionary(
-      (listing?.grants ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-    return (labels?.grants ?? []).compactMap { row in
-      grants[row.id].map { ($0, row.lasts) }
-    }
-  }
-
+  var grants: [NativeTranscript.Grants.Grant] { labels?.grants ?? [] }
   var summary: String { error ?? labels?.summary ?? "" }
 }
 
@@ -62,14 +69,14 @@ struct NativeApprovalGrantsView: View {
   var body: some View {
     QMForm {
       Section {
-        ForEach(model.shown, id: \.grant.id) { grant, lasts in
+        ForEach(model.grants) { grant in
           HStack {
             VStack(alignment: .leading, spacing: 4) {
               Text(grant.covers)
-              Text(lasts).font(.caption).foregroundStyle(.secondary)
+              Text(grant.lasts).font(.caption).foregroundStyle(.secondary)
             }
             Spacer(minLength: 8)
-            Button("Revoke") { Task { await model.revoke(grant) } }
+            Button("Revoke") { Task { await model.revoke(grant.id) } }
               .disabled(model.revoking.contains(grant.id))
           }
         }

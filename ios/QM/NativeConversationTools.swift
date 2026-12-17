@@ -195,31 +195,11 @@ struct NativeActivityView: View {
 }
 
 struct NativeBackground: Decodable {
-  struct Job: Decodable, Identifiable {
-    let processId: String
-    let command: String
-    let purpose: String?
-    var id: String { processId }
-  }
-  struct Entry: Decodable, Identifiable { let id: String }
-  private struct Lists: Decodable {
-    let jobs: [Job]
-    let watches: [Entry]
-    let crons: [Entry]
-  }
-  typealias Row = NativeTranscript.Background.Row
-  let jobs: [(job: Job, meta: String)]
-  let watches: [(id: String, row: Row)]
-  let crons: [(id: String, row: Row)]
-  let label: String?
+  let labels: NativeTranscript.Background
 
   init(from decoder: Decoder) throws {
-    let lists = try Lists(from: decoder)
-    let labels = NativeTranscript.shared.background(try NativeActivityValue(from: decoder))
-    jobs = zip(lists.jobs, labels?.jobs ?? []).map { ($0, $1) }
-    watches = zip(lists.watches, labels?.watches ?? []).map { ($0.id, $1) }
-    crons = zip(lists.crons, labels?.crons ?? []).map { ($0.id, $1) }
-    label = labels?.label
+    labels = try NativeTranscript.shared.display(
+      NativeTranscript.Background.self, "background", for: NativeActivityValue(from: decoder))
   }
 }
 struct NativeBackgroundOutput: Decodable {
@@ -244,7 +224,7 @@ struct NativeBackgroundView: View {
       }
       if let error { Text(error).foregroundStyle(.red) }
       Section("Processes") {
-        ForEach(work?.jobs ?? [], id: \.job.id) { job, meta in
+        ForEach(work?.labels.jobs ?? []) { job in
           NavigationLink {
             NativeProcessOutput(
               client: client, sessionID: conversation.id, processID: job.processId,
@@ -256,14 +236,16 @@ struct NativeBackgroundView: View {
               } else {
                 Text(job.command).font(.body.monospaced())
               }
-              Text(meta).font(.caption).foregroundStyle(.secondary)
+              Text(job.meta).font(.caption).foregroundStyle(.secondary)
             }
           }
         }
-        if work?.jobs.isEmpty == true { Text("No running processes").foregroundStyle(.secondary) }
+        if work?.labels.jobs.isEmpty == true {
+          Text("No running processes").foregroundStyle(.secondary)
+        }
       }
       Section("Watches") {
-        ForEach(work?.watches ?? [], id: \.id) { _, watch in
+        ForEach(work?.labels.watches ?? []) { watch in
           VStack(alignment: .leading, spacing: 6) {
             Text(watch.title)
             Text(watch.meta).font(.caption).foregroundStyle(.secondary)
@@ -271,7 +253,7 @@ struct NativeBackgroundView: View {
         }
       }
       Section("Scheduled tasks") {
-        ForEach(work?.crons ?? [], id: \.id) { _, cron in
+        ForEach(work?.labels.crons ?? []) { cron in
           VStack(alignment: .leading, spacing: 6) {
             Text(cron.title)
             Text(cron.meta).font(.caption).foregroundStyle(.secondary)
@@ -363,7 +345,7 @@ struct NativeForkPoint: Identifiable {
   let title: String
   let cut: String
   static func points(
-    _ items: [Item], inheritedBoundary: Int? = nil, viewer: NativeTranscript.Viewer = .init()
+    _ items: [Item], inheritedBoundary: Int? = nil, viewer: NativeTranscript.Viewer = .anonymous
   )
     -> [Self]
   {

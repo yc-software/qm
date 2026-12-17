@@ -67,6 +67,7 @@ function mentionLinks(text: string): string {
 
 interface Viewer {
   slack: boolean;
+  readOnly: boolean;
   user?: string;
   origin?: string;
 }
@@ -221,7 +222,7 @@ function transcriptRows(wire: Array<Partial<Item>>, viewer: Viewer): Row[] {
           kind: "error",
           seq: reply.entrySeqs?.[0],
           text: modelConnect ? `${MODEL_BUDGET_SPENT}.` : (reply.errorMessage ?? ""),
-          ...(modelConnect ? { modelConnect: message === latest } : {}),
+          ...(modelConnect ? { modelConnect: !viewer.readOnly && message === latest } : {}),
           timestamp,
         });
         continue;

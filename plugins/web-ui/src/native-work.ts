@@ -8,9 +8,14 @@ import type { TitledSession } from "./session-title.ts";
 function background(view: SessionBackgroundView) {
   return {
     label: backgroundLabel(view.jobs.length, view.watches.length, view.crons.length)?.label ?? null,
-    jobs: view.jobs.map((job) => jobRowMeta(job)),
-    watches: view.watches.map(watchRowText),
-    crons: view.crons.map((cron) => ({ title: cronRowTitle(cron), meta: cronRowMeta(cron) })),
+    jobs: view.jobs.map((job) => ({
+      processId: job.processId,
+      command: job.command,
+      purpose: job.purpose,
+      meta: jobRowMeta(job),
+    })),
+    watches: view.watches.map((watch) => ({ id: watch.id, ...watchRowText(watch) })),
+    crons: view.crons.map((cron) => ({ id: cron.id, title: cronRowTitle(cron), meta: cronRowMeta(cron) })),
   };
 }
 
@@ -26,7 +31,7 @@ function grants(listing: { grants: ApprovalGrant[]; sessions: TitledSession[] } 
     summary: grantsSummary(sorted),
     grants: (sorted ?? []).map((grant) => {
       const { before, title, after } = grantReach(grant, chats);
-      return { id: grant.id, lasts: `${before}${title ?? ""}${after}` };
+      return { id: grant.id, covers: grant.covers, lasts: `${before}${title ?? ""}${after}` };
     }),
   };
 }

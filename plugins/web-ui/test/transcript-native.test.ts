@@ -67,7 +67,7 @@ test("the iOS app ships the current web transcript builder, and it runs without 
     { kind: "ToolCall", seq: 15, createdAt: 3_751_000, turnId: "r3", callId: "e", tool: "execute", body: {} },
     { kind: "Stop", seq: 16, createdAt: 3_765_000, turnId: "r3", body: {} },
   ];
-  const rows = call("rows", json(items), json({ slack: true, user: "me", origin: "https://qm.test" }));
+  const rows = call("rows", json(items), json({ slack: true, readOnly: false, user: "me", origin: "https://qm.test" }));
   assert.deepEqual(
     rows.map((row: Record<string, unknown>) => [
       row.kind,

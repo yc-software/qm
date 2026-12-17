@@ -26,9 +26,9 @@ struct NativeRunTimeline {
 
   init(
     activity: [Item], partial: String, startOffset: Int, runID: String,
-    recorded: [ChatMessage], finalReply: Bool = false
+    recorded: [ChatMessage], finalReply: Bool = false, viewer: NativeTranscript.Viewer = .anonymous
   ) {
-    let projected = chatMessages(activity, runID: runID)
+    let projected = chatMessages(activity, runID: runID, viewer: viewer)
     let presented = Set(recorded.map(\.id))
     let consumed = Set((recorded + projected).flatMap(\.activity).map(\.id))
     var messages = projected.filter { !presented.contains($0.id) }

@@ -14,7 +14,8 @@ final class NativeSlackThreadTests: XCTestCase {
       ]
       """
     let items = try JSONDecoder().decode([Item].self, from: Data(json.utf8))
-    let messages = chatMessages(items, viewer: .init(slack: true))
+    let messages = chatMessages(
+      items, viewer: .init(slack: true, readOnly: false, user: nil, origin: nil))
     XCTAssertEqual(messages.map(\.speakerID), ["eve@x", "eve@x", nil])
     XCTAssertEqual(NativeSlackThreadLayout(messages).continued, [messages[1].id])
     XCTAssertEqual(messages.map(NativeSlackThreadLayout.shows), [true, true, false])

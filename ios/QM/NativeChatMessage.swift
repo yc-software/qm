@@ -52,7 +52,7 @@ struct NativeChatMessageView: View {
           Label("Steered the running task", systemImage: "arrow.turn.down.right")
             .font(.caption).foregroundStyle(.secondary)
         }
-        if message.role == "error", !message.budgetSpent {
+        if message.role == "error", message.modelBudget == nil {
           Label("Task failed", systemImage: "exclamationmark.circle")
             .font(.subheadline.weight(.medium)).foregroundStyle(.red)
         } else if showSpeaker {

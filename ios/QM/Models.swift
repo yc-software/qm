@@ -285,7 +285,8 @@ struct ChatRunPresentation: Identifiable {
 
 func presentedChatMessages(
   _ items: [Item], runs: [ChatRunPresentation], activeRunID: String?,
-  queuedRunIDs: Set<String> = [], liveActivity: [Item] = [], viewer: NativeTranscript.Viewer = .init()
+  queuedRunIDs: Set<String> = [], liveActivity: [Item] = [],
+  viewer: NativeTranscript.Viewer = .anonymous
 ) -> [ChatMessage] {
   var messages = chatMessages(items, viewer: viewer)
   if let activeRunID {
@@ -465,13 +466,12 @@ struct ChatMessage: Identifiable {
   var workHeader: NativeWorkHeader? = nil
   var connections: [NativeTranscript.Row.Connection] = []
   var setups: [NativeTranscript.Row.Setup] = []
-  var modelConnect = false
-  var budgetSpent = false
+  var modelBudget: Bool? = nil
   var posted = false
 }
 
 func chatMessages(
-  _ items: [Item], runID: String? = nil, viewer: NativeTranscript.Viewer = .init()
+  _ items: [Item], runID: String? = nil, viewer: NativeTranscript.Viewer = .anonymous
 ) -> [ChatMessage] {
   var entries: [Int: [Item]] = [:]
   var runs: [Int: String?] = [:]
@@ -560,7 +560,8 @@ func chatMessages(
       reply.setups = row.setups ?? []
       reply.workHeader =
         activity.isEmpty
-        ? nil : row.stoppedAfter.map(NativeWorkHeader.stopped) ?? row.worked.map(NativeWorkHeader.worked)
+        ? nil
+        : row.stoppedAfter.map(NativeWorkHeader.stopped) ?? row.worked.map(NativeWorkHeader.worked)
       reply.playgrounds = (row.playgrounds ?? []).filter {
         FilePreviewResource.path(for: $0.artifactId) != nil
       }
@@ -577,8 +578,7 @@ func chatMessages(
     case "error":
       var failure = message("error")
       failure.activity = activity
-      failure.budgetSpent = row.modelConnect != nil
-      failure.modelConnect = row.modelConnect == true
+      failure.modelBudget = row.modelConnect
       messages.append(failure)
     case "approval":
       if let approved = row.approved, let verdict = row.verdict, let what = row.what {

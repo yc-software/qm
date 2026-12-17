@@ -50,7 +50,7 @@ struct NativeWorkStrips: View {
       .buttonStyle(.plain)
       .accessibilityIdentifier("swarmStrip")
     }
-    if let background = work.background, let label = background.label {
+    if let background = work.background?.labels, let label = background.label {
       NavigationLink {
         NativeBackgroundView(client: chat.client, conversation: chat.conversation)
       } label: {
@@ -59,12 +59,7 @@ struct NativeWorkStrips: View {
       .buttonStyle(.plain)
       .accessibilityIdentifier("backgroundStrip")
     }
-    if let goal = chat.goal,
-      let shown = NativeTranscript.shared.goalStrip(
-        chat.items, goal: goal, streaming: chat.activeRunID != nil)
-    {
-      goalStrip(shown)
-    }
+    if let goal = chat.goalStrip { goalStrip(goal) }
   }
 
   private func strip(_ text: String, systemImage: String) -> some View {
