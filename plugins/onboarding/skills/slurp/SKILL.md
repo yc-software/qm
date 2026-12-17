@@ -85,10 +85,11 @@ files):
 - **Shell history**: never read it whole. Count it on their Mac
   (`awk '{print $1}' | sort | uniq -c | sort -rn | head -50`, after stripping zsh's `: time;`
   prefix) and distill the tools and workflows into one topic; never save a command line.
-- **Keys and env files**: never open one yourself. `sh "$TMPDIR/slurp-detect.sh" envs '<id>'
-'<id>'` prints each env file's variable names, never a value; a row such as `code/.env`
-  stands for that repo's env files, at its root and two folders down. From any other file in
-  this group take its file name and nothing else. Record which services a project uses.
+- **Keys and env files**: never open one yourself. Run
+  `sh "$TMPDIR/slurp-detect.sh" envs '<id>' '<id>'`: it prints each env file's variable
+  names, never a value. A row such as `code/.env` stands for that repo's env files, at its
+  root and two folders down. From any other file in this group take its file name and nothing
+  else. Record which services a project uses.
 - **Files**: upload exactly what `sh "$TMPDIR/slurp-detect.sh" documents '<id>' '<id>'`
   prints for the checked Files ids, in one call. It lists documents only: never a repo, an
   env file or anything named like a key or password, which it names on stderr. Those stay on
