@@ -23,6 +23,7 @@ struct WorkspaceDestination: Identifiable {
       .init(id: "apps", title: "Apps", icon: "square.stack.3d.up"),
       .init(id: "memory", title: "Memory", icon: "brain"),
       .init(id: "skills", title: "Skills", icon: "shippingbox"),
+      .init(id: "personas", title: "Bots", icon: "person.crop.square"),
       .init(id: "settings", title: "Settings", icon: "gearshape"),
     ]
     if identity.permissions?.contains("inbox") == true {
@@ -61,6 +62,8 @@ struct WorkspaceDestinationView: View {
     case "crons": NativeCronsView(client: client, user: identity.user)
     case "webhooks": NativeWebhooksView(client: client, user: identity.user)
     case "skills": NativeSkillsView(client: client, personalScope: identity.personalScope)
+    case "personas":
+      NativeBotsView(client: client, user: identity.user, personalScope: identity.personalScope)
     case "apps":
       NativeAppsView(client: client, user: identity.user, personalScope: identity.personalScope)
     case "keychain": NativeKeychainView(client: client)
