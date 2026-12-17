@@ -16,6 +16,7 @@ import { appState } from "./shell";
 
 export type ReadOnlySessionDeps = {
   slackOutbox: SlackOutbox;
+  inPane: () => boolean;
   resolvingApprovals: Set<string>;
   loadApprovals: (sessionId: string) => Promise<PendingApproval[] | null>;
   onRedraw: () => void;
@@ -31,6 +32,8 @@ export type ReadOnlySessionController = {
   approvals: () => PendingApproval[];
   pendingSlackMessages: () => AgentMessage[];
   confirmSlackMessages: (messages: AgentMessage[]) => void;
+  retrySlackMessage: (message: AgentMessage) => boolean;
+  editSlackMessage: (message: AgentMessage) => void;
   consumeFollowSend: () => boolean;
   activate: (s: CoreSession, container: HTMLElement, sameSession: boolean, messages: AgentMessage[]) => void;
   refreshApprovals: () => Promise<void>;
@@ -61,6 +64,7 @@ export function createReadOnlySession(deps: ReadOnlySessionDeps): ReadOnlySessio
     if (replyEl) {
       replyEl.sessionId = s.id;
       replyEl.user = appState.me?.user ?? "";
+      replyEl.compact = deps.inPane();
       const seen = new Map<string, string>();
       for (const m of messages) {
         const { speaker, speakerId } = m as { speaker?: string; speakerId?: string };
@@ -130,6 +134,12 @@ export function createReadOnlySession(deps: ReadOnlySessionDeps): ReadOnlySessio
     confirmSlackMessages: (messages) => {
       if (currentSession) deps.slackOutbox.confirm(currentSession.id, messages);
     },
+    retrySlackMessage: (message) => {
+      const held = deps.slackOutbox.retry(message);
+      if (held) replyEl?.focus();
+      return held;
+    },
+    editSlackMessage: (message) => replyEl?.edit(() => deps.slackOutbox.take(message)),
     consumeFollowSend: () => {
       const value = followSend;
       followSend = false;

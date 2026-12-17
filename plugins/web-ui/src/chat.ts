@@ -925,9 +925,16 @@ export function createChatSurface(
   });
   const onPageHide = () => cleanupEphemeral(true);
   window.addEventListener("pagehide", onPageHide);
+  const keepUnsentSlack = (event: Event): void => {
+    if (slackOutbox.unsent()) event.preventDefault();
+  };
+  window.addEventListener("beforeunload", keepUnsentSlack);
+  window.addEventListener("qm:prepare-update", keepUnsentSlack);
 
   function dispose(): void {
     window.removeEventListener("pagehide", onPageHide);
+    window.removeEventListener("beforeunload", keepUnsentSlack);
+    window.removeEventListener("qm:prepare-update", keepUnsentSlack);
     syncSubagentRowsRefresh(null);
     redrawHooks.delete(redrawForConnector);
     stopAvatarWatch();
@@ -1476,6 +1483,7 @@ export function createChatSurface(
 
   const readOnly = createReadOnlySession({
     slackOutbox,
+    inPane: () => Boolean(ctx.pane),
     resolvingApprovals: chatState.resolvingApprovals,
     loadApprovals,
     onRedraw: () => drawActiveChat(),
@@ -2092,7 +2100,7 @@ export function createChatSurface(
   }
 
   async function retryFailedSend(message: AgentMessage, index: number): Promise<void> {
-    if (slackOutbox.retry(message)) return readOnly.slackReply()?.focus();
+    if (readOnly.retrySlackMessage(message)) return;
     const agent = chatState.agent;
     if (!agent || agent.state.isStreaming || agent.state.messages[index] !== message) return;
     const failed = message as AgentMessage & { sendFailure?: string };
@@ -2238,11 +2246,7 @@ export function createChatSurface(
             </button>
             ${
               slackOutbox.holds(message)
-                ? html`<button
-                    class="btn compact"
-                    type="button"
-                    @click=${() => readOnly.slackReply()?.edit(slackOutbox.take(message) ?? "")}
-                  >
+                ? html`<button class="btn compact" type="button" @click=${() => readOnly.editSlackMessage(message)}>
                     Edit
                   </button>`
                 : nothing

@@ -59,6 +59,8 @@ test("Slack replies use the normal composer, show at once, and keep a rejected s
     assert.deepEqual(Object.keys(messages[0]!).sort(), ["clientMessageId", "sessionId", "text"]);
     const press = (label: RegExp) =>
       [...sent()!.querySelectorAll("button")].find((button) => label.test(button.textContent!))!.click();
+    const leaveHeld = () => !window.dispatchEvent(new window.Event("beforeunload", { cancelable: true }));
+    assert.equal(leaveHeld(), true);
     press(/Retry/);
     await until(() => messages.length === 2 && /Slack denied/.test(sent()?.textContent ?? ""));
     assert.equal(messages[1]!.clientMessageId, messages[0]!.clientMessageId);
@@ -71,6 +73,7 @@ test("Slack replies use the normal composer, show at once, and keep a rejected s
     await until(() => transcriptReads() > beforeSend);
     await until(() => document.activeElement === widget.querySelector("textarea"));
     assert.doesNotMatch(sent()!.textContent!, /Slack denied/);
+    assert.equal(leaveHeld(), false);
     assert.equal(messages.length, 3);
     assert.equal(document.querySelectorAll("textarea, .empty-chat").length, 1);
     assert.equal(

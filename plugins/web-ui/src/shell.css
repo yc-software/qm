@@ -4619,13 +4619,7 @@ summary.stopped-head:focus-visible {
   }
 }
 .slack-thread-chat .message-stack > .sending-row {
-  animation: slack-post-in 180ms ease-out;
-}
-@keyframes slack-post-in {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
+  animation: ac-in 180ms ease-out;
 }
 @media (prefers-reduced-motion: reduce) {
   .slack-thread-chat .message-stack > .sending-row {

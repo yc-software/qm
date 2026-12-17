@@ -12,7 +12,8 @@ export type SlackPost = {
 
 type Outgoing = {
   post: SlackPost;
-  sent: () => void;
+  onSent: () => void;
+  sent: boolean;
   ts?: string;
   message: AgentMessage & { sendFailure?: string };
 };
@@ -26,10 +27,10 @@ export class SlackOutbox {
     this.redraw = redraw;
   }
 
-  post(post: SlackPost, sent: () => void): void {
+  post(post: SlackPost, onSent: () => void): void {
     const { text, speaker, speakerId } = post;
     const message = { role: "user", content: text, timestamp: Date.now(), speaker, speakerId } as AgentMessage;
-    const entry = { post, sent, message };
+    const entry = { post, onSent, sent: false, message };
     this.entries = [...this.entries, entry];
     this.deliver(entry);
   }
@@ -44,11 +45,12 @@ export class SlackOutbox {
         if (!this.entries.includes(entry)) return;
         try {
           entry.ts = await entry.post.send();
-          entry.sent();
+          entry.sent = true;
         } catch (error) {
           entry.message.sendFailure = errMessage(error, "Slack could not send your message.");
-          this.redraw();
+          return this.redraw();
         }
+        entry.onSent();
       }),
     );
   }
@@ -69,7 +71,7 @@ export class SlackOutbox {
   confirm(sessionId: string, messages: readonly AgentMessage[]): void {
     const posted = new Set(messages.map((message) => (message as { ts?: string }).ts));
     this.entries = this.entries.filter(
-      (entry) => entry.post.sessionId !== sessionId || !entry.ts || !posted.has(entry.ts),
+      (entry) => entry.post.sessionId !== sessionId || !entry.sent || (entry.ts && !posted.has(entry.ts)),
     );
   }
 
@@ -79,5 +81,9 @@ export class SlackOutbox {
 
   holds(message: AgentMessage): boolean {
     return this.entries.some((entry) => entry.message === message);
+  }
+
+  unsent(): boolean {
+    return this.entries.some((entry) => !entry.sent);
   }
 }

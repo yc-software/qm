@@ -17,7 +17,8 @@ test("Slack replies post in order, clear on their own Slack message, and a rejec
     const send = async () => {
       await Promise.resolve();
       if (words === "first" && reject) throw new Error("Slack said no");
-      return `${posted.push(words)}.0`;
+      const ts = `${posted.push(words)}.0`;
+      return words === "file" ? undefined : ts;
     };
     outbox.post({ sessionId: "s", draft: words, text: words, speaker: "Ann", speakerId: "ann", send }, () => {});
   };
@@ -41,6 +42,10 @@ test("Slack replies post in order, clear on their own Slack message, and a rejec
   assert.equal(outbox.take(outbox.pending("s")[0]!), "third");
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.deepEqual([posted.length, outbox.pending("s").length], [2, 0]);
+  reply("file");
+  await until(() => outbox.pending("s").length === 1 && !outbox.unsent());
+  outbox.confirm("s", []);
+  assert.equal(outbox.pending("s").length, 0);
 });
 
 test("a reaction lands on the message its full quote names", () => {

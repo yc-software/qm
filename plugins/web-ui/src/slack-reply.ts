@@ -38,6 +38,7 @@ export class SlackReply extends LitElement {
   static properties = {
     sessionId: {},
     user: {},
+    compact: { attribute: false },
     participants: { attribute: false },
     connected: { state: true },
     linkAvailable: { state: true },
@@ -47,6 +48,7 @@ export class SlackReply extends LitElement {
   };
   sessionId = "";
   user = "";
+  compact = false;
   participants: Participant[] = [];
   private wires = new Map<string, string>();
   private connected: boolean | null = null;
@@ -169,11 +171,12 @@ export class SlackReply extends LitElement {
     };
 
   focus(): void {
-    this.querySelector("textarea")?.focus();
+    this.edit(() => "");
   }
 
-  edit(draft: string): void {
-    this.querySelector(".embedded-composer")?.dispatchEvent(new CustomEvent("composer-restore", { detail: draft }));
+  edit(taken: () => string | undefined): void {
+    const composer = this.querySelector(".embedded-composer");
+    if (composer) composer.dispatchEvent(new CustomEvent("composer-restore", { detail: taken() ?? "" }));
   }
 
   private async send(reply: object): Promise<string | undefined> {
@@ -197,12 +200,16 @@ export class SlackReply extends LitElement {
   protected render() {
     if (this.connected === true)
       return html`<div class="slack-reply-box">
-        ${embeddedComposer(`slack-reply:${this.sessionId}`, {
-          prepareSubmit: this.submit,
-          runtimeAccount: "company",
-          placeholder: "Reply…",
-          slack: { label: this.label || "yourself", mentions: this.mentions },
-        })}
+        ${embeddedComposer(
+          `slack-reply:${this.sessionId}`,
+          {
+            prepareSubmit: this.submit,
+            runtimeAccount: "company",
+            placeholder: "Reply…",
+            slack: { label: this.label || "yourself", mentions: this.mentions },
+          },
+          this.compact,
+        )}
         ${this.error ? html`<div class="composer-error" role="alert">${this.error}</div>` : nothing}
       </div>`;
     return html`<div class="slack-reply-box">

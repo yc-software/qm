@@ -22,13 +22,16 @@ qm-slack-reply {
   width: 100%;
   margin: 0;
 }
+.split-canvas:not(.single-pane) .split-pane-chat .slack-reply-box:has(> .embedded-composer) {
+  padding: 0;
+}
 .composer-slack-hint {
   display: flex;
   align-items: center;
   gap: 6px;
   padding: 0 8px;
   color: var(--muted-foreground);
-  font-size: var(--font-12);
+  font-size: 12px;
   line-height: 16px;
   white-space: nowrap;
 }

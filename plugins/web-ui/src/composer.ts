@@ -961,7 +961,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       type="submit"
       aria-label=${FIRE_AND_FORGET}
       ${tip(FIRE_AND_FORGET)}
-      ?disabled=${live(!composerCanSend())}
+      ?disabled=${!composerCanSend()}
     >
       ${icon(ChevronsUp, 16)}
     </button>`;
@@ -980,7 +980,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     }
     const declining = declinedByReply(docked);
     if (declining.length)
-      return html`<button class="send-btn ac-confirm ac-decline" type="submit" ?disabled=${live(!composerCanSend())}>
+      return html`<button class="send-btn ac-confirm ac-decline" type="submit" ?disabled=${!composerCanSend()}>
         <span>${declining.length > 1 ? `Decline all ${declining.length}, send reply` : "Decline, send reply"}</span
         ><kbd aria-hidden="true">↵</kbd>
       </button>`;
@@ -1682,6 +1682,15 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       if (stillHere()) restoreStagedOnFailure(typed, sendable, composerState.error);
     }
     ctx.chat.drawActiveChat(agent);
+  }
+
+  function restoreDraft(text: string): void {
+    if (text) {
+      restoreStagedOnFailure(text, [], "");
+      persistDraft();
+      ctx.chat.drawActiveChat();
+    }
+    focusComposerEnd();
   }
 
   function restoreStagedOnFailure(text: string, staged: Attachment[], note: string): void {
@@ -2472,6 +2481,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       await sendPrompt(agent);
     },
     restageAttachments,
+    restoreDraft,
     composerForm,
     composerApprovalPanel,
     queuedStrip,
