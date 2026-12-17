@@ -63,10 +63,10 @@ export async function decideAppAccess(
   const { deploymentId: publishedAppId, requesterId } = parseDeployAccess(value);
   await identity.refresh(true);
   const actor = identity.resolve(assertion);
-  if (!identity.isInternal(actor)) throw new Error("Only the app's owner can decide this request.");
+  if (!identity.isInternal(actor)) throw new Error("Only someone who manages the app can decide this request.");
   const home = await app.getArtifactHome("deploy", publishedAppId);
   if (!home || !(await app.canManageApp(publishedAppId, { actorId: actor.id })))
-    throw new Error("Only the app's owner can decide this request.");
+    throw new Error("Only someone who manages the app can decide this request.");
   const d = await app.getApp(publishedAppId);
   if (!d) throw new Error("That app no longer exists.");
   const label = d.displayName ?? d.name ?? d.id;
