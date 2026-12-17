@@ -515,6 +515,7 @@ test("an approval asked outside the requester's DM links where it was asked; one
     const destination = { type: "principal", target: "U1", commandApprovalId: "A1" };
     const row = { approval, chatWebLinks };
     const out = await deliver(destination, undefined, "https://qm.example.com", "Approval needed", row);
+    assert.equal(out.posts[0]!.unfurl_links, false, "the link is not expanded into a preview under the card");
     const blocks = out.posts[0]!.blocks as Array<Record<string, any>>;
     return blocks.flatMap((b) => (b.block_id === "hilo_origin" ? [b.elements[0].text] : []));
   };
