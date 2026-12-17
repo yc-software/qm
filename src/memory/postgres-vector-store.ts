@@ -1,4 +1,4 @@
-import { createPgPool, migrateDatabase, type PgPool } from "../persistence/pg-pool.ts";
+import { createPgPool, migrateDatabase, pgvectorAvailable, type PgPool } from "../persistence/pg-pool.ts";
 import { PGVECTOR_MAX_DIMENSIONS, unitVector } from "../model/embeddings.ts";
 import { claimRows, type ClaimedRow } from "../tenants/claim.ts";
 import type { RoomNoteRow, RoomNotesInput } from "./memory-service.ts";
@@ -205,7 +205,8 @@ export function createPostgresVectorStore(connectionString: string): MemoryVecto
       );
       return rowCount;
     },
-    claimTenants: async () => claimRows(await db(), "claim_memory_tenants"),
+    claimTenants: async () =>
+      (await pgvectorAvailable(connectionString)) ? claimRows(await db(), "claim_memory_tenants") : [],
     close: () => pg.close(),
   };
 }
