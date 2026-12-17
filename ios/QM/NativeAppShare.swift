@@ -22,7 +22,7 @@ struct NativeShareState: Decodable {
     let isPublic: Bool
     enum CodingKeys: String, CodingKey {
       case org, manage, email
-      case isPublic
+      case isPublic = "public"
     }
   }
   struct Invitation: Decodable { let emailProblem: String? }
@@ -36,7 +36,7 @@ struct NativeShareState: Decodable {
   let invitation: Invitation?
   enum CodingKeys: String, CodingKey {
     case owner, offers, grantees, labels, names, invitation, externalSharing
-    case isPublic
+    case isPublic = "public"
   }
 }
 

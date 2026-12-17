@@ -133,7 +133,10 @@ final class NativeResourcesTests: XCTestCase {
   }
 
   func testAddingFilesKeepsGoingPastAFailureAndZipsFolders() async throws {
-    let model = WorkspaceFilesModel(client: client(), scope: nil)
+    let client = client()
+    try client.saveSession("files-test")
+    defer { client.signOut() }
+    let model = WorkspaceFilesModel(client: client, scope: nil)
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(
       UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
