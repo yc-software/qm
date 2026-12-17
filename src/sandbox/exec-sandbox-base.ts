@@ -201,7 +201,7 @@ export function createExecSandboxBase(deps: ExecSandboxBaseDeps): ExecSandboxBas
     const timeoutSec = execOpts?.timeoutMs ? Math.ceil(execOpts.timeoutMs / 1000) : defaultTimeoutSec;
     const script = commandScript(handle, command);
     return runAbortable(
-      execOpts?.signal,
+      execOpts,
       script,
       (s) => deps.exec(handle.id, s, timeoutSec),
       (s) => deps.exec(handle.id, s, 15),

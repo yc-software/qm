@@ -119,6 +119,9 @@ export interface ExecResult {
 export interface ExecOptions {
   timeoutMs?: number;
   signal?: AbortSignal;
+  detach?: AbortSignal;
+  processId?: string;
+  attach?: boolean;
 }
 
 export const execFailureDetail = (result: ExecResult, timeoutSec: number): string =>

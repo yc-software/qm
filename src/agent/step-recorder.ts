@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { CommandDetached } from "../sandbox/exec-kill.ts";
 import type { AssistantMessage, TextContent, ToolCall, ToolResultMessage } from "@earendil-works/pi-ai";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { AgentTurnInput } from "./agent.ts";
@@ -206,6 +207,9 @@ export function createStepRecorder(turn: Pick<AgentTurnInput, "emit" | "shutdown
       return (streamingStep ??= randomUUID());
     },
     toolReturned: recordResult,
+    toolLeftRunning(rawCallId: string): void {
+      calls.delete(resolveCallId(rawCallId));
+    },
     toolResult(message: ToolResultMessage): void {
       recordResult(message.toolCallId, message.content, message.isError, guidesOf(message));
     },
@@ -252,7 +256,8 @@ export function recordingTools(tools: ToolDefinition[], recorder: () => StepReco
         return result;
       } catch (error) {
         const text = error instanceof Error ? error.message : String(error);
-        recorder()?.toolReturned(callId, [{ type: "text", text }], true);
+        if (error instanceof CommandDetached) recorder()?.toolLeftRunning(callId);
+        else recorder()?.toolReturned(callId, [{ type: "text", text }], true);
         throw error;
       }
     },

@@ -616,7 +616,7 @@ export function createSuperserveSandbox(opts: SuperserveSandboxOptions): Sandbox
           .join("; ");
         const script = `${nonInteractiveShellPrefix()}${exports ? exports + "; " : ""}cd ${shq(handle.rootDir)} || exit 1; ${inPreferredShell(command)}`;
         return runAbortable(
-          execOpts?.signal,
+          execOpts,
           script,
           (s) => execRaw(handle.id, s, timeoutSec),
           (s) => execRaw(handle.id, s, 15),

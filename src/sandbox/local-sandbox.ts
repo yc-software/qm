@@ -20,7 +20,7 @@ import { hashId, shortHash } from "../util/crypto.ts";
 import { sandboxTenant } from "./tenant-sandbox-shape.ts";
 import type { LayerInstallFile } from "../deployment/load-layer.ts";
 import { createLayerToolInstaller } from "./layer-tool-install.ts";
-import { runAbortable } from "./exec-kill.ts";
+import { DAEMON_KILL_GRACE_SEC, runAbortable } from "./exec-kill.ts";
 import type {
   AgentComputerProfile,
   ExecOptions,
@@ -251,7 +251,7 @@ export function createLocalSandbox(opts: LocalSandboxOptions = {}): Sandbox {
     const res = await daemon(name, "/exec", { cmd: command, timeoutSec }, (timeoutSec + 15) * 1000, signal);
     if (res.status !== 200) throw new Error(`local sandbox exec failed (${res.status}): ${res.text.slice(0, 300)}`);
     const j = JSON.parse(res.text) as { stdout: string; stderr: string; code: number; timedOut: boolean };
-    return { stdout: j.stdout ?? "", stderr: j.stderr ?? "", code: j.code, timedOut: !!j.timedOut };
+    return { stdout: j.stdout ?? "", stderr: j.stderr ?? "", code: j.code, timedOut: !!j.timedOut || j.code === 124 };
   }
 
   async function writeAbsBytes(name: string, absPath: string, data: Uint8Array): Promise<void> {
@@ -486,9 +486,9 @@ export function createLocalSandbox(opts: LocalSandboxOptions = {}): Sandbox {
       await ensureRunning(handle.id);
       const script = commandScript(handle, command);
       return runAbortable(
-        execOpts?.signal,
+        execOpts,
         script,
-        (s) => execRaw(handle.id, s, timeoutSec, execOpts?.signal),
+        (s) => execRaw(handle.id, s, timeoutSec + DAEMON_KILL_GRACE_SEC, execOpts?.signal),
         (s) => execRaw(handle.id, s, 15),
         "local-sandbox",
       );

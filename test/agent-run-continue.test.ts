@@ -120,7 +120,7 @@ test("a resume that re-runs a retry-safe call continues the assistant turn right
   const { result, sink, requests } = await runResume([ASK, SAFE_CALL], {
     continueTurn: true,
     resumeUserSeq: ASK.seq,
-    resumeToolCall: { callId: "c-budget", tool: "history", input: { query: "budget" } },
+    resumeToolCalls: [{ callId: "c-budget", tool: "history", input: { query: "budget" } }],
     tools: {
       async history(q: string) {
         queries.push(q);

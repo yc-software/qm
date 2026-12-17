@@ -128,7 +128,7 @@ export interface AgentTurnInput {
   toolApprovalGate?(tool: string, callKey?: string, grant?: ApprovalGrantOffer): boolean;
   approvalUnavailable?: string;
   emit(item: NewItem): Promise<Item>;
-  resumeToolCall?: ResumableToolCall;
+  resumeToolCalls?: ResumableToolCall[];
   approvedToolCalls?: ApprovedToolCall[];
   resolveSteeredApproval?(request: TurnRequest): Promise<SteeredApproval>;
   scopeLabel: ScopeId;

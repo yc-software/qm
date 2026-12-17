@@ -12,6 +12,8 @@ const handle: SandboxHandle = { id: "h", rootDir: "/workspace" };
 function recordingBroker() {
   const calls = { start: 0 };
   const broker: BackgroundExecBroker = {
+    async adopt() {},
+    async release() {},
     async start(_h, _command) {
       calls.start += 1;
       return { processId: "p-1", output: "started", cursor: 6, status: { state: "running" }, reattached: false };

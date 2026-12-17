@@ -383,7 +383,7 @@ export function createMicrovmClient(api: AwsMicrovmApi, opts: MicrovmClientOptio
     }
     if (res.status !== 200) throw new Error(`microVM exec failed (${res.status})${note}: ${res.text.slice(0, 300)}`);
     const j = JSON.parse(res.text) as { stdout?: string; stderr?: string; code: number; timedOut?: boolean };
-    return { stdout: j.stdout ?? "", stderr: j.stderr ?? "", code: j.code, timedOut: !!j.timedOut };
+    return { stdout: j.stdout ?? "", stderr: j.stderr ?? "", code: j.code, timedOut: !!j.timedOut || j.code === 124 };
   }
 
   async function writeOnce(id: string, endpoint: string, absPath: string, data: Uint8Array): Promise<void> {

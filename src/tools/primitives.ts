@@ -27,6 +27,8 @@ import { interpolateSplitEnv } from "../deployment/deployment-layer.ts";
 import type { CredentialPathSpec } from "../credentials/resident-paths.ts";
 import type { ComputerStatus, ExecResult, Sandbox, SandboxHandle } from "../sandbox/sandbox.ts";
 import { CapabilityUnsupportedError, hasParentPathSegment, supportsAgentComputerExport } from "../sandbox/sandbox.ts";
+import { CommandDetached, commandGone, dropScript } from "../sandbox/exec-kill.ts";
+import { ProcessSessionGoneError } from "../sandbox/exec-process-session.ts";
 import type {
   ApprovalGrantModes,
   ApprovalGrantOffer,
@@ -246,9 +248,12 @@ export interface ToolContext extends SurfaceToolDeps {
       sandboxId?: string;
       scratch?: boolean;
       signal?: AbortSignal;
+      detach?: AbortSignal;
+      processId?: string;
+      attach?: boolean;
       credentials?: string[];
     },
-  ): Promise<ExecResult & { scratchReroute?: boolean }>;
+  ): Promise<ExecResult & { scratchReroute?: boolean; settle?: () => Promise<void> }>;
   sandboxResources?(
     action: "list" | "create" | "default" | "retire",
     input?: {
@@ -942,10 +947,16 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         sandboxId?: string;
         scratch?: boolean;
         signal?: AbortSignal;
+        detach?: AbortSignal;
+        processId?: string;
+        attach?: boolean;
         credentials?: string[];
       },
-    ): Promise<ExecResult & { scratchReroute?: boolean }> {
+    ): Promise<ExecResult & { scratchReroute?: boolean; settle?: () => Promise<void> }> {
       const scratch = execOpts?.scratch === true;
+      const attach = execOpts?.attach ? execOpts.processId : undefined;
+      const authorize = (access?: SandboxAccessPlan): boolean =>
+        attach === undefined && authorizeExecution(command, access, executionPolicy());
       const requestedCredentials = execOpts?.credentials ?? [];
       const requested = await selectCredentials(requestedCredentials);
       const scratchOnly = scratchOnlyHandles(requested);
@@ -965,11 +976,11 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
             const access = await accessSandbox(execOpts.sandboxId);
             const named = await deps.provisionResource(access, (current) => {
               refuseForeignCredentials(current, requested);
-              authorizeExecution(command, current, executionPolicy());
+              authorize(current);
             });
             return { handle: named, script: command };
           }
-          const gated = authorizeExecution(command, undefined, executionPolicy());
+          const gated = authorize();
           if (scratch || scratchOnly)
             return {
               handle: await provisionAuthorized(command, gated, () => deps.provisionScratch!()),
@@ -985,11 +996,15 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         resolvedMs != null && deps.execTimeoutCeilingMs != null
           ? Math.min(resolvedMs, deps.execTimeoutCeilingMs)
           : resolvedMs;
+      const broker = handle.resourceId ? deps.backgroundBroker : undefined;
       const opts =
-        timeoutMs !== undefined || execOpts?.signal
+        timeoutMs !== undefined || execOpts?.signal || attach
           ? {
               ...(timeoutMs !== undefined ? { timeoutMs } : {}),
               ...(execOpts?.signal ? { signal: execOpts.signal } : {}),
+              ...(execOpts?.detach && broker ? { detach: execOpts.detach } : {}),
+              ...(execOpts?.processId ? { processId: execOpts.processId } : {}),
+              ...(attach ? { attach: true } : {}),
             }
           : undefined;
       execOpts?.signal?.throwIfAborted();
@@ -1017,6 +1032,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
                 "qm.exec.stderr_bytes": Buffer.byteLength(ran.stderr),
               }),
             });
+            if (attach && commandGone(result, attach)) throw new ProcessSessionGoneError(attach);
             const rawBytes = result.stdout.length + result.stderr.length;
             const maskStart = performance.now();
             const stdout = mask(result.stdout);
@@ -1029,6 +1045,9 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
             }
             return { ...result, stdout, stderr };
           } catch (error) {
+            if (error instanceof CommandDetached) {
+              if (!attach) await broker!.adopt(commandHandle, error.processId, command, timeoutMs);
+            } else if (attach) await broker?.release(commandHandle, attach);
             const message = errMessage(error);
             const masked = mask(message);
             if (masked !== message) throw new MaskedExecutionError(error, mask, masked);
@@ -1046,6 +1065,14 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         ...r,
         ...(credentialNote ? { stderr: r.stderr ? `${r.stderr}\n${credentialNote}` : credentialNote } : {}),
         ...(scratchReroute ? { scratchReroute } : {}),
+        ...(attach
+          ? {
+              settle: async () => {
+                await deps.sandbox.run(handle, dropScript(attach));
+                await broker?.release(handle, attach);
+              },
+            }
+          : {}),
       };
     },
 

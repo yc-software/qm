@@ -35,10 +35,10 @@ export class ProcessSessionGoneError extends Error {
 const PROC_BASE = "${HOME:-/root}/.agent-proc";
 export const processSessionDir = (processId: string): string => `${PROC_BASE}/${processId}`;
 const REBOOT_RC = 137;
-const BOOT_ID_SH = `cat /proc/sys/kernel/random/boot_id 2>/dev/null || sysctl -n kern.boottime 2>/dev/null || true`;
-const writeCodeSh = (dir: string, rc: string | number): string =>
+export const BOOT_ID_SH = `cat /proc/sys/kernel/random/boot_id 2>/dev/null || sysctl -n kern.boottime 2>/dev/null || true`;
+export const writeCodeSh = (dir: string, rc: string | number): string =>
   `[ -s "${dir}/code" ] || { t="${dir}/.code.$$"; echo ${rc} > "$t" && mv -f "$t" "${dir}/code"; }`;
-const REAP_SH = [
+export const REAP_SH = [
   `_bootid() { ${BOOT_ID_SH}; }`,
   `_reap() { if [ -s "$1/code" ]; then return 0; fi; b=$(_bootid); o=$(cat "$1/boot" 2>/dev/null || true); if [ -n "$b" ] && [ -n "$o" ] && [ "$b" != "$o" ]; then ${writeCodeSh("$1", REBOOT_RC)}; fi; return 0; }`,
 ].join("\n");
@@ -49,7 +49,7 @@ const ID_RE = /^[0-9a-f-]{36}$/;
 const b64 = (s: string): string => Buffer.from(s, "utf8").toString("base64");
 const fromB64 = (s: string): string => Buffer.from(s, "base64").toString("utf8");
 
-function assertId(processId: string): void {
+export function assertProcessId(processId: string): void {
   if (!ID_RE.test(processId)) throw new Error(`invalid process id: ${processId}`);
 }
 
@@ -130,7 +130,7 @@ export function createExecProcessSessions(io: ExecProcessIo): ExecProcessSession
     },
 
     async readProcess(handle, processId, opts): Promise<ReadProcessResult> {
-      assertId(processId);
+      assertProcessId(processId);
       const cursor = Math.max(0, opts?.sinceCursor ?? 0);
       const maxBytes = Math.max(1, opts?.maxBytes ?? DEFAULT_MAX_BYTES);
       const waitMs = Math.max(0, opts?.waitMs ?? 0);
@@ -179,7 +179,7 @@ export function createExecProcessSessions(io: ExecProcessIo): ExecProcessSession
     },
 
     async writeStdin(handle, processId, data): Promise<void> {
-      assertId(processId);
+      assertProcessId(processId);
       const script = [
         `P="${processSessionDir(processId)}"`,
         `[ -p "$P/in" ] || { echo "MISSING=1"; exit 1; }`,
@@ -194,7 +194,7 @@ export function createExecProcessSessions(io: ExecProcessIo): ExecProcessSession
     },
 
     async signalProcess(handle, processId, signal): Promise<void> {
-      assertId(processId);
+      assertProcessId(processId);
       const sig = signal.replace(/^SIG/, "").toUpperCase();
       if (!ALLOWED_SIGNALS.has(sig)) throw new Error(`unsupported signal: ${signal}`);
       const sentinelLine =

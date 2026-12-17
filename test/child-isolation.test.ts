@@ -312,6 +312,8 @@ function turnRig() {
       acl: {} as never,
       createdBy: who.id,
       backgroundBroker: {
+        async adopt() {},
+        async release() {},
         async start(handle, command) {
           const out = await router.run(handle, command);
           return { processId: "job", output: out.stdout, cursor: 0, status: { state: "running" }, reattached: false };

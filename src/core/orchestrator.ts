@@ -2542,7 +2542,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               : `attempt ${input.attempt}; re-running turn at seq ${partial.userSeq} (no recorded work to resume)`,
           });
           console.error(
-            `[orchestrator] turn.resume attempt=${input.attempt} thread=${conversation.threadRef} userSeq=${partial.userSeq} workEntries=${partial.workEntries} settled=${reconciled!.settleItems.length} rerun=${reconciled!.rerun?.callId ?? "none"}`,
+            `[orchestrator] turn.resume attempt=${input.attempt} thread=${conversation.threadRef} userSeq=${partial.userSeq} workEntries=${partial.workEntries} settled=${reconciled!.settleItems.length} rerun=${reconciled!.reruns?.map((call) => call.callId).join(",") ?? "none"}`,
           );
         }
         let turnInput = baseText;
@@ -3059,7 +3059,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             history: continuation?.history ?? history,
             tools,
             ...(mcpTools ? { mcpTools } : {}),
-            ...(reconciled?.rerun && !continuation ? { resumeToolCall: reconciled.rerun } : {}),
+            ...(reconciled?.reruns && !continuation ? { resumeToolCalls: reconciled.reruns } : {}),
             ...(approvedCalls.length && !continuation ? { approvedToolCalls: approvedCalls } : {}),
             emit,
             goal: sessionGoal,

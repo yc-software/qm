@@ -791,7 +791,7 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
       const timeoutSec = execOpts?.timeoutMs ? Math.ceil(execOpts.timeoutMs / 1000) : defaultTimeoutSec;
       const script = commandScript({ rootDir: handle.rootDir }, command);
       return runAbortable(
-        execOpts?.signal,
+        execOpts,
         script,
         (s) => execRaw(handle.id, s, timeoutSec, handle.env),
         (s) => execRaw(handle.id, s, 15),

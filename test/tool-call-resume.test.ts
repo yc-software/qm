@@ -11,7 +11,7 @@ import { createAclStore } from "../src/acl/acl-store.ts";
 import { createResolutionService } from "../src/resolution/resolution-service.ts";
 import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
 import type { Agent, AgentTurnInput } from "../src/agent/agent.ts";
-import { resumeInterruptedToolCall, type BridgedTool } from "../src/agent/turn-support.ts";
+import { resumeInterruptedToolCalls, type BridgedTool } from "../src/agent/turn-support.ts";
 import { toolCallApprovalKey } from "../src/core/approval-id.ts";
 import { createAgentTools, type ToolContextRef } from "../src/agent/agent-tools.ts";
 import { createDeployStore } from "../src/deploy/deploy-store.ts";
@@ -21,6 +21,8 @@ import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
 import type { ToolContext } from "../src/tools/primitives.ts";
 import { scopeId, type Conversation, type Principal } from "../src/types.ts";
 import type { Sandbox } from "../src/sandbox/sandbox.ts";
+import { CommandDetached } from "../src/sandbox/exec-kill.ts";
+import { ProcessSessionGoneError } from "../src/sandbox/exec-process-session.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
 import { orchestratorTestDeps } from "./support/orchestrator-deps.ts";
 import { createPostgresAuditLog } from "../src/admin/postgres-audit-log.ts";
@@ -68,7 +70,7 @@ function turnFor(
       return stored;
     },
     recordModelCall: () => {},
-    ...(call ? { resumeToolCall: call } : {}),
+    ...(call ? { resumeToolCalls: [call] } : {}),
   };
 }
 
@@ -82,7 +84,7 @@ const danglingCall = storedItem(
   { sessionId: "s1", seq: 2, createdAt: 2 },
 );
 
-test("resumeInterruptedToolCall re-runs the recorded input exactly once and records only the result", async () => {
+test("resumeInterruptedToolCalls re-runs the recorded input exactly once and records only the result", async () => {
   const queries: string[] = [];
   const sink: Item[] = [];
   const tools = historyToolContext(queries);
@@ -95,7 +97,7 @@ test("resumeInterruptedToolCall re-runs the recorded input exactly once and reco
   const emit: ToolContextRef["emit"] = (item) => turn.emit(item);
   const ref: ToolContextRef = { current: tools, emit, scopeLabel: personal, orgScopeId: turn.orgScopeId };
 
-  const resumed = await resumeInterruptedToolCall(turn, ref, createAgentTools(ref) as unknown as BridgedTool[]);
+  const resumed = await resumeInterruptedToolCalls(turn, ref, createAgentTools(ref) as unknown as BridgedTool[]);
 
   assert.deepEqual(queries, ["budget"], "the tool body ran exactly once with the stripped input");
   assert.deepEqual(
@@ -111,7 +113,7 @@ test("resumeInterruptedToolCall re-runs the recorded input exactly once and reco
   assert.equal(resumed.history.length, 2, "the agent continues from history that now carries the result");
   assert.equal(resumed.history[1]!.kind, "ToolResult");
   assert.deepEqual(
-    { ...resumed.message, timestamp: 0 },
+    { ...resumed.messages[0]!, timestamp: 0 },
     {
       role: "toolResult",
       toolCallId: "c-budget",
@@ -124,13 +126,13 @@ test("resumeInterruptedToolCall re-runs the recorded input exactly once and reco
   assert.equal(ref.emit, emit, "the emit hook is restored after the re-run");
 });
 
-test("resumeInterruptedToolCall does nothing without a call to resume", async () => {
+test("resumeInterruptedToolCalls does nothing without a call to resume", async () => {
   const queries: string[] = [];
   const sink: Item[] = [];
   const tools = historyToolContext(queries);
   const idle = turnFor([danglingCall], undefined, sink, tools);
   const ref: ToolContextRef = { current: tools, emit: (item) => idle.emit(item), scopeLabel: personal };
-  assert.equal(await resumeInterruptedToolCall(idle, ref, createAgentTools(ref) as unknown as BridgedTool[]), null);
+  assert.equal(await resumeInterruptedToolCalls(idle, ref, createAgentTools(ref) as unknown as BridgedTool[]), null);
   assert.deepEqual(queries, []);
   assert.deepEqual(sink, []);
 });
@@ -141,10 +143,10 @@ test("when the tool is unavailable on the retried turn the call is closed as int
   const tools = historyToolContext(queries);
   const missing = turnFor([danglingCall], { callId: "c-x", tool: "no_such_tool", input: {} }, sink, tools);
   const ref: ToolContextRef = { current: tools, emit: (item) => missing.emit(item), scopeLabel: personal };
-  const resumed = await resumeInterruptedToolCall(missing, ref, createAgentTools(ref) as unknown as BridgedTool[]);
+  const resumed = await resumeInterruptedToolCalls(missing, ref, createAgentTools(ref) as unknown as BridgedTool[]);
   assert.ok(resumed);
-  assert.equal(resumed.message.isError, true);
-  assert.equal(resumed.message.content[0]!.text, INTERRUPTED_TOOL_RESULT);
+  assert.equal(resumed.messages[0]!.isError, true);
+  assert.equal(resumed.messages[0]!.content[0]!.text, INTERRUPTED_TOOL_RESULT);
   assert.deepEqual(
     sink.map((e) => [e.kind, e.text]),
     [["ToolResult", INTERRUPTED_TOOL_RESULT]],
@@ -165,8 +167,8 @@ test("a cancelled turn does not re-run anything and closes the call as interrupt
   );
   turn.cancel = AbortSignal.abort();
   const ref: ToolContextRef = { current: tools, emit: (item) => turn.emit(item), scopeLabel: personal };
-  const resumed = await resumeInterruptedToolCall(turn, ref, createAgentTools(ref) as unknown as BridgedTool[]);
-  assert.equal(resumed?.message.isError, true);
+  const resumed = await resumeInterruptedToolCalls(turn, ref, createAgentTools(ref) as unknown as BridgedTool[]);
+  assert.equal(resumed?.messages[0]!.isError, true);
   assert.deepEqual(queries, []);
   assert.equal(sink.length, 1);
   assert.equal(ref.abortSignal, undefined, "the cancel signal is only borrowed for the re-run");
@@ -186,10 +188,10 @@ test("a tool that throws during the re-run still records an error result so the 
     tools,
   );
   const ref: ToolContextRef = { current: tools, emit: (item) => turn.emit(item), scopeLabel: personal };
-  const resumed = await resumeInterruptedToolCall(turn, ref, createAgentTools(ref) as unknown as BridgedTool[]);
+  const resumed = await resumeInterruptedToolCalls(turn, ref, createAgentTools(ref) as unknown as BridgedTool[]);
   assert.ok(resumed);
-  assert.equal(resumed.message.isError, true);
-  assert.match(resumed.message.content[0]!.text ?? "", /transcript index offline/);
+  assert.equal(resumed.messages[0]!.isError, true);
+  assert.match(resumed.messages[0]!.content[0]!.text ?? "", /transcript index offline/);
   assert.deepEqual(
     sink.map((e) => [e.kind, e.isError]),
     [["ToolResult", true]],
@@ -228,16 +230,16 @@ function buildScenario() {
       received.push({
         input: turn.input,
         ...(turn.continueTurn ? { continueTurn: true } : {}),
-        ...(turn.resumeToolCall ? { resumeToolCall: turn.resumeToolCall } : {}),
+        ...(turn.resumeToolCalls ? { resumeToolCall: turn.resumeToolCalls[0]! } : {}),
         ...(turn.approvedToolCalls ? { approvedToolCalls: turn.approvedToolCalls } : {}),
         ...(turn.toolApprovalGate ? { toolApprovalGate: turn.toolApprovalGate } : {}),
         historyKinds: turn.history.map((e) => e.kind),
       });
-      if (turn.resumeToolCall) {
+      if (turn.resumeToolCalls) {
         await turn.emit({
           kind: "ToolResult",
           tool: "history",
-          callId: turn.resumeToolCall.callId,
+          callId: turn.resumeToolCalls[0]!.callId,
           isError: false,
           text: "- found it",
         });
@@ -453,4 +455,98 @@ test("a retried turn runs an approved call its first attempt recorded but never 
   );
   await orchestrator.handleTurn(input(ASK, { runId: run.id, attempt: 3 }));
   assert.equal(received.at(-1)!.approvedToolCalls, undefined, "a call that started in any run is never run again");
+});
+
+function executeHarness(execute: ToolContext["execute"]) {
+  const sink: Item[] = [];
+  const tools = { execute, skill: async () => ({ content: null }) } as unknown as ToolContext;
+  const turn = turnFor([], undefined, sink, tools);
+  const ref: ToolContextRef = {
+    current: tools,
+    emit: (item) => turn.emit(item),
+    scopeLabel: personal,
+    orgScopeId: turn.orgScopeId,
+    abortSignal: new AbortController().signal,
+    shutdown: new AbortController().signal,
+  };
+  const bridged = createAgentTools(ref) as unknown as BridgedTool[];
+  const call = (callId: string, input: Record<string, unknown>) =>
+    bridged.find((tool) => tool.name === "execute")!.execute(callId, input);
+  return { sink, turn, ref, bridged, call };
+}
+
+test("a command the shutdown left running is recorded with its id and no result, then collected on resume", async () => {
+  const seen: Array<Parameters<ToolContext["execute"]>[1]> = [];
+  const settled: string[] = [];
+  const h = executeHarness(async (_command, opts) => {
+    seen.push(opts);
+    if (!opts?.attach) throw new CommandDetached(opts!.processId!);
+    return {
+      stdout: "built\n",
+      stderr: "",
+      code: 0,
+      timedOut: false,
+      settle: async () => void settled.push(h.sink.at(-1)!.kind),
+    };
+  });
+  await assert.rejects(
+    h.call("c1", { command: "make", purpose: "Building app", timeout_seconds: 900 }),
+    CommandDetached,
+  );
+  const processId = h.sink[0]!.body.processId as string;
+  assert.deepEqual(
+    h.sink.map((item) => [item.kind, item.body]),
+    [["ToolCall", { command: "make", purpose: "Building app", scope: "scoped", timeout_seconds: 900, processId }]],
+  );
+  assert.equal(seen[0]!.detach, h.ref.shutdown);
+
+  const input = { command: "make", purpose: "Building app", timeout_seconds: 900 };
+  const resume = { callId: "c1", tool: "execute", input, processId };
+  const resumed = await resumeInterruptedToolCalls({ ...h.turn, resumeToolCalls: [resume] }, h.ref, h.bridged);
+  assert.deepEqual([seen[1]!.processId, seen[1]!.attach, seen[1]!.timeoutSeconds], [processId, true, 900]);
+  assert.deepEqual(
+    h.sink.map((item) => item.kind),
+    ["ToolCall", "ToolResult"],
+  );
+  assert.equal(resumed!.messages[0]!.content[0]!.text, "built\n\n[exit 0]");
+  assert.deepEqual(settled, ["ToolResult"], "its files go only after the result is recorded");
+});
+
+test("a second shutdown while collecting records nothing, and a command that is gone is reported interrupted", async () => {
+  const input = { command: "make", purpose: "Building app" };
+  const gone = { callId: "c1", tool: "execute", input, processId: randomUUID() };
+  const again = executeHarness(async (_command, opts) => Promise.reject(new CommandDetached(opts!.processId!)));
+  await assert.rejects(
+    resumeInterruptedToolCalls({ ...again.turn, resumeToolCalls: [gone] }, again.ref, again.bridged),
+    CommandDetached,
+  );
+  assert.deepEqual(again.sink, []);
+
+  const lost = executeHarness(async () => Promise.reject(new ProcessSessionGoneError(gone.processId)));
+  const resumed = await resumeInterruptedToolCalls({ ...lost.turn, resumeToolCalls: [gone] }, lost.ref, lost.bridged);
+  assert.deepEqual(
+    [resumed!.messages[0]!.content[0]!.text, lost.sink[0]!.body.interrupted],
+    [INTERRUPTED_TOOL_RESULT, true],
+  );
+});
+
+test("commands on a scratch computer or with credentials are not handed over", async () => {
+  const seen: Array<Parameters<ToolContext["execute"]>[1]> = [];
+  const h = executeHarness(async (_command, opts) => {
+    seen.push(opts);
+    return { stdout: "", stderr: "", code: 0, timedOut: false };
+  });
+  await h.call("c1", { command: "ls", purpose: "Listing files", scope: "scratch" });
+  await h.call("c2", { command: "ls", purpose: "Listing files", credentials: ["github"] });
+  assert.deepEqual(
+    seen.map((opts) => [opts?.processId, opts?.detach]),
+    [
+      [undefined, undefined],
+      [undefined, undefined],
+    ],
+  );
+  assert.equal(
+    h.sink.some((item) => "processId" in item.body),
+    false,
+  );
 });
