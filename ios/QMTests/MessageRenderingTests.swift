@@ -61,9 +61,12 @@ final class MessageRenderingTests: XCTestCase {
     ].map { MessageFileKind(DeliveredFile(name: $0, artifactId: "x", mimetype: $1)) }
     XCTAssertEqual(kinds, [.image, .video, .video, .audio, .html, .file])
     XCTAssertEqual(MessageFileKind(DeliveredFile(name: "a.png", artifactId: nil)), .file)
-    XCTAssertTrue(
-      MessageFileKind.caption(DeliveredFile(name: "g.pdf", artifactId: "x", sizeBytes: 2048))
-        .hasSuffix("· 2 KB"))
+    let caption = MessageFileKind.caption(
+      DeliveredFile(name: "g.pdf", artifactId: "x", sizeBytes: 2048))
+    XCTAssertTrue(caption.hasPrefix(FilePreviewResource.typeDescription("g.pdf") + " · 2"), caption)
+    XCTAssertEqual(
+      MessageFileKind.caption(DeliveredFile(name: "g.pdf", artifactId: "x")),
+      FilePreviewResource.typeDescription("g.pdf"))
   }
 
   func testMessageTimesFollowTheWebRule() throws {
