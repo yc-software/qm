@@ -19,6 +19,8 @@ import { activityDescription, activityGroupSummary, sessionPresentation } from "
 import { rowArgs, rowTool, toolBody, toolCategory, toolRowKind, type ToolRowModel } from "./timeline.ts";
 import { toolRowText } from "./tool-row-text.ts";
 import { approvalRecordText } from "./approval-call.ts";
+import { systemNoteText } from "./system-note-text.ts";
+import { brandName } from "./brand-name.ts";
 
 interface UserRow {
   role: "user" | "user-with-attachments";
@@ -97,30 +99,16 @@ function workRows(
   return { rows, rest: pending, ...(timed ? {} : { seconds }) };
 }
 
-function noteRow(note: HistorySystemNote, slack: boolean): Row {
-  if (note.note === "message_revision") {
-    const who = note.byAgent ? "QM" : (note.speaker ?? "The user");
-    const preview = slack ? slackWireToPlain(stripSlackDirectives(note.content)) : note.content;
-    return {
-      kind: "revision",
-      action: note.action,
-      ts: note.ts,
-      label: `${who} ${note.action} ${note.byAgent ? "its" : "their"} message`,
-      text: preview.trim(),
-    };
+function noteRow(note: HistorySystemNote): Row {
+  if (note.note !== "members_changed") {
+    const { label, preview } = systemNoteText(note, brandName());
+    if (note.note === "message_revision")
+      return { kind: "revision", action: note.action, ts: note.ts, label, text: preview };
+    return { kind: "status", text: [label, preview].filter(Boolean).join(" ") };
   }
-  if (note.note === "goal_cancelled") return { kind: "status", text: `Goal cancelled: ${note.content}` };
-  if (note.note === "notice") return { kind: "status", text: note.content };
   const names = new Intl.ListFormat("en", { type: "conjunction" }).format(note.members.map((member) => member.name));
   return { kind: "status", text: `${note.by.name} ${note.action} ${names}` };
 }
-
-const NOTE_SOURCES: Record<HistorySystemNote["note"], Item["kind"]> = {
-  message_revision: "Retraction",
-  goal_cancelled: "Wake",
-  members_changed: "Wake",
-  notice: "Error",
-};
 
 const COLUMNS = {
   turnId: null,
@@ -182,7 +170,6 @@ function toolPresentation(wire: WireRow, status: Status): { label: string; icon:
 function transcriptRows(wire: Array<Partial<Item>>, slack: boolean): Row[] {
   const items = wire.map(columns);
   const messages = itemsToMessages(items);
-  const sources = new Map(items.map((item) => [`${item.kind}:${item.createdAt}`, item.seq]));
   const versions = replyVersions(messages);
   const reactions = slack
     ? collectReactions(messages, (message) => messageText(message))
@@ -231,7 +218,7 @@ function transcriptRows(wire: Array<Partial<Item>>, slack: boolean): Row[] {
       const work = workRows(reply.work, versions.inlined);
       rows.push(...work.rows);
       if (reply.stopReason === "error") {
-        rows.push({ kind: "error", seq: sources.get(`Error:${timestamp}`), text: reply.errorMessage ?? "", timestamp });
+        rows.push({ kind: "error", seq: reply.entrySeqs?.[0], text: reply.errorMessage ?? "", timestamp });
         continue;
       }
       rows.push({
@@ -264,7 +251,7 @@ function transcriptRows(wire: Array<Partial<Item>>, slack: boolean): Row[] {
       });
     } else if (role === "system-note") {
       const note = message as unknown as HistorySystemNote;
-      rows.push({ ...noteRow(note, slack), seq: sources.get(`${NOTE_SOURCES[note.note]}:${timestamp}`), timestamp });
+      rows.push({ ...noteRow(note), seq: note.entrySeq, timestamp });
     }
   }
   return rows;

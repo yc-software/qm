@@ -47,6 +47,6 @@ test("a goal cancelled from the goal bar leaves one note in the transcript", () 
   const notes = messages.filter((m) => (m as { role?: string }).role === "system-note");
   assert.deepEqual(
     notes.map((n) => ({ ...(n as object) })),
-    [{ role: "system-note", note: "goal_cancelled", content: "work for 20 minutes", timestamp: 1004 }],
+    [{ role: "system-note", note: "goal_cancelled", content: "work for 20 minutes", timestamp: 1004, entrySeq: 0 }],
   );
 });

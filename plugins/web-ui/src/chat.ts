@@ -165,7 +165,7 @@ import type { ChatSurface, ConvCtx } from "./conv-types";
 import { errMessage, swallow } from "../../chassis/src/errors";
 import { showStateError } from "./error-banner";
 import { afterFinishedTools, tellEmbedder } from "./embedder";
-import { slackPreviewText, slackWireToPlain, stripSlackDirectives } from "./slack-text";
+import { slackWireToPlain, stripSlackDirectives } from "./slack-text";
 import {
   collectReactions,
   continuedSpeakers,
@@ -175,7 +175,7 @@ import {
   speakerKey,
 } from "./slack-view";
 import { fromSomeoneElse, samePrincipal, speakerLayout } from "./speaker-layout";
-import { charForName } from "./emoji-picker";
+import { systemNoteText } from "./system-note-text";
 import { installMarkdownSanitizer } from "./markdown-sanitize";
 import { transcriptModel, defaultEffortForModel } from "./model-options";
 import {
@@ -2294,17 +2294,12 @@ export function createChatSurface(
           <div class="system-note">${body}</div>
         </article>
       `;
-      if (note.note === "notice") return row(html`${note.content}`);
-      if (note.note === "goal_cancelled")
-        return row(html`Goal cancelled: <span class="system-note-text">${goalObjectiveLabel(note.content)}</span>`);
-      const who = note.byAgent ? brandName() : (note.speaker ?? "The user");
-      const whose = note.byAgent ? "its" : "their";
-      if (note.action === "deleted") return row(html`${who} deleted ${whose} message`);
-      const preview = slackPreviewText(note.content, charForName);
+      const { label, preview } = systemNoteText(note, brandName());
+      if (note.note === "notice" || !preview) return row(html`${label}`);
+      if (note.note === "goal_cancelled") return row(html`${label} <span class="system-note-text">${preview}</span>`);
       return row(
         html`<span class="system-note-line" title=${preview}
-          >${who} edited ${whose}
-          message${preview ? html`: <span class="system-note-text">${preview}</span>` : nothing}</span
+          >${label}: <span class="system-note-text">${preview}</span></span
         >`,
       );
     }

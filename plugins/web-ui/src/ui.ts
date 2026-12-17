@@ -1,17 +1,13 @@
 import { previewFile } from "./file-open.ts";
 import { formatBytes } from "./format-bytes.ts";
-export { formatBytes };
+import { brandName } from "./brand-name.ts";
+export { brandName, formatBytes };
 import { html, nothing, type TemplateResult } from "lit";
 import { keyed } from "lit/directives/keyed.js";
 import { live } from "lit/directives/live.js";
 import { tip } from "./tooltip.ts";
 import { Check, ChevronDown, Download, type IconNode } from "lucide";
 import { icon, iconElement } from "./icons.ts";
-
-export function brandName(): string {
-  if (typeof document === "undefined") return "QM";
-  return document.querySelector<HTMLMetaElement>('meta[name="brand-self-label"]')?.content || "QM";
-}
 
 export function brandMark(iconUrl?: string): TemplateResult {
   return html`<span class="brand-mark" aria-hidden="true">${photoTpl(iconUrl)}</span>`;

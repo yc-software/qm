@@ -167,7 +167,7 @@ struct NativeChatMessageView: View {
       .font(.caption).foregroundStyle(.secondary)
       .padding(.vertical, 4)
     case .stopped:
-      Label("Stopped", systemImage: "stop.circle")
+      Label("You stopped", systemImage: "stop.circle")
         .font(.caption).foregroundStyle(.secondary)
         .padding(.vertical, 4)
     case .status(let text):

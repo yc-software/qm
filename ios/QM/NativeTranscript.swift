@@ -50,16 +50,21 @@ final class NativeTranscript: @unchecked Sendable {
 
   static let shared = NativeTranscript()
   private static let log = Logger(subsystem: "org.qm", category: "transcript")
+  private final class Memo: NSObject {
+    let value: Any
+    init(_ value: Any) { self.value = value }
+  }
   private let lock = NSLock()
   private let transcript: JSValue?
-  private var tools: [String: Tool] = [:]
-  private var recent: [(key: String, rows: [Row])] = []
+  private let memo = NSCache<NSString, Memo>()
 
   private init() {
     let context = JSContext()!
     context.exceptionHandler = { _, exception in
+      let stack = exception?.objectForKeyedSubscript("stack")?.toString() ?? ""
       NativeTranscript.log.error(
-        "Transcript bridge: \(exception?.toString() ?? "unknown", privacy: .public)")
+        "Transcript bridge: \(exception?.toString() ?? "unknown", privacy: .public) \(stack, privacy: .public)"
+      )
     }
     if let url = Bundle(for: NativeTranscript.self).url(
       forResource: "transcript", withExtension: "js"),
@@ -74,17 +79,7 @@ final class NativeTranscript: @unchecked Sendable {
 
   func rows(_ items: [Item], slack: Bool) -> [Row] {
     let json = "[" + items.compactMap(\.source).joined(separator: ",") + "]"
-    let key = "\(slack)" + json
-    if let cached = lock.withLock({ recent.first { $0.key == key } }) { return cached.rows }
-    let output = call("rows", json, slack)
-    do {
-      let rows = try JSONDecoder().decode([Row].self, from: Data((output ?? "[]").utf8))
-      lock.withLock { recent = [(key, rows)] + recent.prefix(3) }
-      return rows
-    } catch {
-      Self.log.error("Transcript rows: \(error.localizedDescription, privacy: .public)")
-      return []
-    }
+    return decoded([Row].self, "rows", json, slack) ?? []
   }
 
   func slackPlain(_ wire: String) -> String {
@@ -96,15 +91,8 @@ final class NativeTranscript: @unchecked Sendable {
   }
 
   func tool(call: Item?, result: Item?, status: String, pending: Bool) -> Tool {
-    let row = Self.row(call: call, result: result, pending: pending)
-    let key = row + status
-    if let cached = lock.withLock({ tools[key] }) { return cached }
-    let tool =
-      self.call("tool", row, status)
-      .flatMap { try? JSONDecoder().decode(Tool.self, from: Data($0.utf8)) }
+    decoded(Tool.self, "tool", Self.row(call: call, result: result, pending: pending), status)
       ?? Tool(label: "Working", icon: "wrench", state: "ok")
-    lock.withLock { tools[key] = tool }
-    return tool
   }
 
   func summary(_ rows: [(work: NativeWorkItem, active: Bool)], status: String) -> String {
@@ -120,8 +108,40 @@ final class NativeTranscript: @unchecked Sendable {
     "{\"call\":\(call?.source ?? "null"),\"result\":\(result?.source ?? "null"),\"pending\":\(pending)}"
   }
 
+  private func decoded<T: Decodable>(_ type: T.Type, _ method: String, _ arguments: Any...) -> T? {
+    let key = Self.key(method, arguments)
+    if let cached = memo.object(forKey: key)?.value as? T { return cached }
+    guard let output = invoke(method, arguments) else { return nil }
+    do {
+      let value = try JSONDecoder().decode(T.self, from: Data(output.utf8))
+      memo.setObject(Memo(value), forKey: key)
+      return value
+    } catch {
+      Self.log.error(
+        "Transcript \(method, privacy: .public) output: \(String(describing: error), privacy: .public)"
+      )
+      return nil
+    }
+  }
+
   private func call(_ method: String, _ arguments: Any...) -> String? {
-    lock.withLock { transcript?.invokeMethod(method, withArguments: arguments) }
-      .flatMap { $0.isString ? $0.toString() : nil }
+    let key = Self.key(method, arguments)
+    if let cached = memo.object(forKey: key)?.value as? String { return cached }
+    let output = invoke(method, arguments)
+    if let output { memo.setObject(Memo(output), forKey: key) }
+    return output
+  }
+
+  private func invoke(_ method: String, _ arguments: [Any]) -> String? {
+    let value = lock.withLock { transcript?.invokeMethod(method, withArguments: arguments) }
+    guard let value, value.isString else {
+      Self.log.error("Transcript \(method, privacy: .public) returned no text")
+      return nil
+    }
+    return value.toString()
+  }
+
+  private static func key(_ method: String, _ arguments: [Any]) -> NSString {
+    ([method] + arguments.map { "\($0)" }).joined(separator: "\u{1F}") as NSString
   }
 }

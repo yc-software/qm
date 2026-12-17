@@ -570,6 +570,7 @@ export interface ApprovalDecision {
 }
 export type AssistantWork = AssistantMessage & {
   persisted?: boolean;
+  entrySeqs?: number[];
   streamingBaseline?: string;
   work?: WorkBlock;
   deliveredFiles?: DeliveredFile[];
@@ -2076,7 +2077,9 @@ interface MembersChangedNote {
   timestamp?: number;
 }
 
-export type HistorySystemNote = MessageRevisionNote | GoalCancelledNote | TranscriptNotice | MembersChangedNote;
+export type HistorySystemNote = (MessageRevisionNote | GoalCancelledNote | TranscriptNotice | MembersChangedNote) & {
+  entrySeq?: number;
+};
 
 export interface HistoryApprovalDecision {
   role: "approval-decision";
@@ -2494,9 +2497,9 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
     } else if (goalCancelledNote(e)) {
       spillHeldPosts();
       flushWork("", e.createdAt);
-      out.push({ ...goalCancelledNote(e)!, timestamp: e.createdAt } as unknown as AgentMessage);
+      out.push({ ...goalCancelledNote(e)!, timestamp: e.createdAt, entrySeq: e.seq } as unknown as AgentMessage);
     } else if (membersChangedNote(e)) {
-      out.push({ ...membersChangedNote(e)!, timestamp: e.createdAt } as unknown as AgentMessage);
+      out.push({ ...membersChangedNote(e)!, timestamp: e.createdAt, entrySeq: e.seq } as unknown as AgentMessage);
     } else if (e.kind === "Retraction" && typeof e.targetSeq === "number") {
       applyMessageEdit(out, e);
     } else if (messageRevisionNote(e)) {
@@ -2508,7 +2511,7 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
         if (revision.action === "deleted") original.deleted = true;
         else original.edited = true;
       }
-      out.push({ ...revision, timestamp: e.createdAt } as unknown as AgentMessage);
+      out.push({ ...revision, timestamp: e.createdAt, entrySeq: e.seq } as unknown as AgentMessage);
     } else if (e.kind === "Error" && e.text && e.errorCode === "steer_withheld") {
       spillHeldPosts();
       flushWork("", e.createdAt);
@@ -2517,6 +2520,7 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
         note: "notice",
         content: e.text,
         timestamp: e.createdAt,
+        entrySeq: e.seq,
       } as unknown as AgentMessage);
     } else if (e.kind === "Error" && e.text) {
       spillHeldPosts();
@@ -2526,6 +2530,7 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
         stopReason: "error",
         errorMessage: e.text,
         timestamp: e.createdAt,
+        entrySeqs: [e.seq],
         ...(e.body.setupCard === "model_connect" ? { setupCard: "model_connect" as const } : {}),
       };
       out.push(msg as AgentMessage);

@@ -224,6 +224,7 @@ test("a mid-turn withheld-message note renders as a system note, not a turn fail
     note: "notice",
     content: "A message from U2 was withheld.",
     timestamp: 110,
+    entrySeq: 0,
   });
 });
 
