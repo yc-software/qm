@@ -6047,4 +6047,5 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0053-a
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0054-approval-grants-drop-json-actor-lookup', '17a859552adee08e2a89e89e228eba31ee4c5a227be85c6e173a9ab1e18342b6');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0055-approval-grants-on-the-conversation-root', '574f7d64819cc54b62a52406a7e99959ac121bb6a43cd0e365c89dae0d25f771');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0056-memory-pages', '8f2f7ccc873440bce7586ca316bab8456e5f16e2b59989f51057567cd6b708cc');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0057-bot-memory-jobs', '689843ee2817a97a759a0145ca7c4048a08e00f0093c2c5134730ebf79c1b52b');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0057-bot-memory-jobs', 'cb4d7679c77f853ae4b722c1f545225a5c153f6b3d04f71831022a450e6fd01b');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0058-bot-memory-retractions', 'd7eeae71ed18ebecd1301966a5302fafd2c35673c945b155ee985c2383d8b22b');
