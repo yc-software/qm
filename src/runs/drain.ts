@@ -132,6 +132,9 @@ export function createDrainController(opts: {
       if (heartbeat && (!heartbeat.superseded || heartbeat.newerListening)) return;
       await sleep(waitingSweepMs, { unref: true });
     }
+    console.error(
+      "[drain] no newer build reported listening on Slack within the shutdown drain window — closing this build's Slack connections anyway",
+    );
   };
   return {
     start(next) {
