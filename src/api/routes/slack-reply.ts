@@ -21,12 +21,22 @@ function slackFiles(raw: unknown): { name: string; blobId: string }[] | null {
 }
 
 type SlackCall = (method: string, payload?: Record<string, unknown>) => Promise<Record<string, unknown> | undefined>;
+const SHARE_LOOKBACK_SECONDS = 60;
 
-async function sharedTs(connection: { call: unknown }, fileId: string, channel: string): Promise<string | undefined> {
+async function sharedTs(
+  connection: { call: unknown },
+  fileId: string,
+  target: { container: string; root?: string },
+  oldest: string,
+): Promise<string | undefined> {
   for (let attempt = 0; attempt < 8; attempt++) {
-    const info = await (connection.call as SlackCall)("files.info", { file: fileId });
-    const shares = (info?.file as { shares?: Record<string, Record<string, { ts?: string }[]>> } | undefined)?.shares;
-    const ts = shares?.public?.[channel]?.[0]?.ts ?? shares?.private?.[channel]?.[0]?.ts;
+    const page = await (connection.call as SlackCall)(target.root ? "conversations.replies" : "conversations.history", {
+      channel: target.container,
+      ...(target.root ? { ts: target.root } : {}),
+      oldest,
+    });
+    const messages = page?.messages as { ts?: string; files?: { id?: string }[] }[] | undefined;
+    const ts = messages?.find((message) => message.files?.some((file) => file.id === fileId))?.ts;
     if (ts) return ts;
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
@@ -130,6 +140,7 @@ export async function slackReply(ctx: ApiCtx, send: boolean): Promise<void> {
         uploads.push({ id: slot.file_id, title: file.name });
       }
       attemptedSend = true;
+      const beforeShare = String(Math.floor(Date.now() / 1000) - SHARE_LOOKBACK_SECONDS);
       const done = await connection.call("files.completeUploadExternal", {
         files: JSON.stringify(uploads),
         channel_id: target.container,
@@ -137,11 +148,11 @@ export async function slackReply(ctx: ApiCtx, send: boolean): Promise<void> {
         ...((body.text as string).trim() ? { initial_comment: body.text } : {}),
       });
       if (!done?.ok) throw new Error(done?.error ?? "Slack rejected file share");
-      const ts = await sharedTs(connection, uploads[0]!.id, target.container);
+      const ts = await sharedTs(connection, uploads[0]!.id, target, beforeShare);
       if (!ts)
         reportFailure(
           "slack reply: file share timestamp",
-          new Error(`files.info showed no share of ${uploads[0]!.id} in ${target.container}`),
+          new Error(`no message since ${beforeShare} shares ${uploads[0]!.id} in ${target.container}`),
           `session=${body.sessionId}`,
         );
       return recordReply(ts, connection.user ?? ctx.actor!.p);

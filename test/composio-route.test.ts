@@ -1635,7 +1635,7 @@ test("native Slack replies upload attachments into the thread as the user", asyn
       { ok: true },
       { ok: true, upload_url: "https://files.slack.com/upload/1", file_id: "F1" },
       { ok: true },
-      { ok: true, file: { shares: { public: { C123: [{ ts: "123.999" }] } } } },
+      { ok: true, messages: [{ ts: "123.456" }, { ts: "123.999", files: [{ id: "F1" }] }] },
     );
     const result = await f.invoke("/v1/composio/slack/reply", {
       ...f.message,
@@ -1646,6 +1646,8 @@ test("native Slack replies upload attachments into the thread as the user", asyn
     globalThis.fetch = realFetch;
   }
   assert.deepEqual(uploaded, ["https://files.slack.com/upload/1"]);
+  const lookup = f.nativeCalls.find((c) => c.method === "conversations.replies")!;
+  assert.partialDeepStrictEqual(lookup.payload, { channel: "C123", ts: "123.456" });
   const complete = f.nativeCalls.find((c) => c.method === "files.completeUploadExternal")!;
   assert.equal(complete.token, "alice-user");
   assert.deepEqual(complete.payload, {
