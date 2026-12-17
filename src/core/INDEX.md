@@ -143,5 +143,4 @@ Limits:
 - `src/core/turn-error.ts#turnFailureMessage` shows an error's own message only for `NonRetryableTurnError` and `ProviderTurnError` (a model-budget error gets the fixed budget text); every other error becomes the generic text.
 - `src/core/failure-copy.ts#standaloneFailureText` returns undefined unless the result has a `refusalKind`.
 - `src/core/turn-origin.ts#sessionTurnOrigin` drops `fire` and overwrites `screenData` on automation origins, and reduces a human origin to `{ kind: "human" }`.
-- `src/core/turn-outcome.ts#deriveTurnOutcome` counts a turn as completed when it has reply text or at least one staged attachment; it is paused only when approvals are pending and it is not completed.
 - `src/core/turn-resume.ts#findTrailingPartialTurn` scans backwards and returns null when it meets a `Stop` or `SteeringMessage` (of this run, or with no turn id) before the turn's start, so such a turn is not resumed as partial.

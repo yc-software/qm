@@ -34,7 +34,7 @@ None of these files decides who may see what. `core-search.ts` runs one query ag
 
 - "Only what everyone in the room can see": `src/search/backends.ts#createIntersectionBackend`, keyed by a function you supply. Lookalike: the file and Slack backends intersect by hand (`src/api/app-search.ts#intersectIds`, `src/api/app-search.ts#fileBackend`).
 - A new search source is a `SearchBackend` added to the list in `src/api/app-search.ts#createSearchMethods`; merging, the limit and failure isolation are already in `createCoreSearch`.
-- Term splitting, prefix queries and snippets come from `src/sessions/entry-search.ts#searchTerms`, `src/sessions/entry-search.ts#tsPrefixQuery` and `src/sessions/entry-search.ts#searchSnippet`.
+- Query tokenizing, tsquery building and snippets: see `src/sessions/INDEX.md` (Already here).
 
 ## Files
 

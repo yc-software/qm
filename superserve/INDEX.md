@@ -8,7 +8,7 @@ Two hand-run Node scripts and their shared helpers. A template is the base image
 
 - `superserve/templates/qm-agent.ts#main`: builder CLI, `--release R [--wait] [--force] [--base-url U] [--vcpu N] [--memory-mib N] [--disk-mib N]`. Looks the template up by name, then reuses, waits for or replaces it, or creates the build. Exits 1 on any error.
 - `superserve/templates/verify-qm-agent.ts#main`: verifier CLI, `[--release R | --template NAME] [--keep] [--base-url U]`. Exits 1 when any check fails.
-- No code runs them. The only references are `knip.json#superserve/templates/qm-agent.ts` (both scripts are listed as entry files) and `test/superserve-template.test.ts`, which spawns the builder by path; a rename must update both. No `package.json` script, workflow or Dockerfile names them.
+- No code runs them. The only references are `knip.json#superserve/templates/qm-agent.ts` (both scripts are listed as entry files) and `test/superserve-template.test.ts`, which spawns the builder by path. No `package.json` script, workflow or Dockerfile names them.
 
 ## Can and can't
 

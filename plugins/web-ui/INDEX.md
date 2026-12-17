@@ -2,7 +2,7 @@
 
 Covers: `plugins/web-ui/`
 
-The package root of the browser app: the Vite build and the three HTML pages it starts from, the script that generates the iOS voice bundle, and the helpers shared by the test files in `plugins/web-ui/test/`. The app's sources are in `plugins/web-ui/src/` and have their own indexes. `npm run build` turns the pages and sources into `plugins/web-ui/dist-web`. No script starts a Vite dev server for the app, and core does not serve `dist-web` directly; how it publishes and serves the build is in `src/web/INDEX.md`. Tests run in Node on JSDOM; Vite only transforms the sources they load. Example: a test calls `plugins/web-ui/test/deep-link-boot-fixture.ts#export async function harness` with a URL path; it builds a JSDOM window at that URL, installs a fake `fetch` that plays core, loads the real `plugins/web-ui/src/shell.ts` through Vite and returns handles to boot the app and inspect what it rendered.
+The package root of the browser app: the Vite build and the three HTML pages it starts from, the script that generates the iOS voice bundle, and the helpers shared by the test files in `plugins/web-ui/test/`. The app's sources are in `plugins/web-ui/src/` and have their own indexes. `npm run build` turns the pages and sources into `plugins/web-ui/dist-web`. No script starts a Vite dev server for the app, and core does not serve `dist-web` directly; how it publishes and serves the build is in `src/web/INDEX.md`. Tests run in Node on JSDOM; Vite only transforms the sources they load.
 
 ## Entry points
 

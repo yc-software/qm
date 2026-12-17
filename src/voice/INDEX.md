@@ -16,7 +16,7 @@ Two OpenAI HTTP calls and the bearer token they use. `transcribe` uploads a reco
 ## Can and can't
 
 - Needs a credential, and does not decide whether one exists. Whether a credential exists, and the other route gating, is in `src/api/routes/INDEX.md` (`src/api/routes/voice.ts#voiceUsable`).
-- The federated credential mints an AWS web identity token (`src/voice/openai-credential.ts#GetWebIdentityTokenCommand`: audience `https://api.openai.com/v1`, RS256, 1800 s) with the AWS SDK's default credential and region resolution (`src/voice/openai-credential.ts#new STSClient({})`), and exchanges it through the OpenAI SDK's `WorkloadIdentityAuth` with a 300 s refresh buffer (`src/voice/openai-credential.ts#refreshBufferSeconds`). Each STS call and each exchange request has a 30 s timeout (`src/voice/openai-credential.ts#EXCHANGE_TIMEOUT_MS`). The caller's signal ends the wait but does not cancel a running exchange (`src/util/async.ts#withAbort`).
+- The federated credential mints an AWS web identity token (`src/voice/openai-credential.ts#GetWebIdentityTokenCommand`) with the AWS SDK's default credential and region resolution (`src/voice/openai-credential.ts#new STSClient({})`), and exchanges it through the OpenAI SDK's `WorkloadIdentityAuth` with a 300 s refresh buffer (`src/voice/openai-credential.ts#refreshBufferSeconds`). Each STS call and each exchange request has a 30 s timeout (`src/voice/openai-credential.ts#EXCHANGE_TIMEOUT_MS`). The caller's signal ends the wait but does not cancel a running exchange (`src/util/async.ts#withAbort`).
 - The endpoint is the literal `https://api.openai.com/v1/` (`src/voice/voice.ts#api.openai.com`). `voice.ts` imports no config and reads no env, so no base-URL setting or model gateway reaches it. Tests redirect it by mocking the global `fetch`.
 - One request per call, no retry (`src/voice/voice.ts#async function openai`). `redirect: "manual"`, so a 3xx answer is a failure. No timeout of its own: the only bound is `caller.signal`; the route supplies the timeouts (`src/api/routes/voice.ts#TRANSCRIBE_TIMEOUT_MS`, `src/api/routes/voice.ts#LIVE_SESSION_TIMEOUT_MS`).
 - Models and voices are constants with no setting: `gpt-transcribe` (`src/voice/voice.ts#TRANSCRIBE_MODEL`, not exported), `gpt-live-1` (`src/voice/voice.ts#LIVE_MODEL`), the 13 entries of `src/voice/voice.ts#LIVE_VOICES`.
@@ -36,7 +36,6 @@ Two OpenAI HTTP calls and the bearer token they use. `transcribe` uploads a reco
 ## Already here, don't rebuild
 
 - A bearer-token source for OpenAI's API that works with a static key or with AWS-to-OpenAI federation: `src/voice/openai-credential.ts#OpenAICredential`, `(signal) => Promise<string>`.
-- Three things are named `openaiApiKey`: the function here; the string `Config.openaiApiKey`, which also feeds model routing (`src/model/model-route.ts#configRouteOptions`); and the string `ServerDeps.openaiApiKey` (`src/api/deps.ts#openaiApiKey`).
 - Voice wording lives in two places: the live-session instructions here (`src/voice/voice.ts#liveVoiceConfiguration`), and `plugins/chassis/src/voice-prompts.ts#VOICE_PROMPTS`, which the routes send to clients (`src/api/routes/voice.ts#voiceSettings`).
 - Two `retry-after` parsers: `src/voice/voice.ts#wholeSeconds` accepts digits only; `src/util/async.ts#retryAfterMs` also accepts HTTP dates and caps at 30 s, and is not used here.
 

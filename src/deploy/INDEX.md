@@ -137,7 +137,7 @@ Providers
 - Skipped by environment: `test/render-minio-scripts.test.ts` needs a Docker daemon; two tests in `test/render-deploy-runner.test.ts` need uid 0.
 - `test/aws-deploy-provider.test.ts` runs in the boot tenant and expects `deploy-data/<id>.tar`; `test/aws-deploy-tenants.test.ts` uses other tenants and expects `deploy-data/<tenant>/<id>.tar`.
 - `test/docker-deploy-provider.test.ts` asserts on the exact strings `dockerDaemonFailure` returns. One test in `test/deploy-store-pg.test.ts` drops the `deployments_name_unique` index and does not recreate it; the tests after it in that file run without the index.
-- Names that mislead: `test/deploy-drain.test.ts`, `test/deploy-core-image.test.ts` and `test/deploy-notice.test.ts` do not test this directory. Gateway behavior (shell, subdomain sign-in, `/d/` proxy, git over HTTP) is tested through `src/api/routes/apps.ts`, for example `test/deploy-app-shell.test.ts` and `test/deploy-git-rw.test.ts`.
+- Gateway behavior (shell, subdomain sign-in, `/d/` proxy, git over HTTP) is tested through `src/api/routes/apps.ts` (for example `test/deploy-app-shell.test.ts`).
 
 ## Traps
 

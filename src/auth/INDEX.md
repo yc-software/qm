@@ -50,7 +50,7 @@ Primitives that prove who is calling core. Nothing here decides which route acce
 - Shared-secret checks at config time: `src/auth/source-auth.ts#isStrongSigningSecret` and `src/auth/source-auth.ts#isBearerSecret` (non-empty, no surrounding whitespace).
 - Trimming capability claims to what scope authorization needs: `src/auth/capability-token.ts#scopeAuthorizationClaims`. Restoring a room token's `members` from its run record: `src/auth/capability-token.ts#hydrateCapabilityMembers`.
 - IANA timezone validation: `src/auth/capability-token.ts#isValidCapabilityTimezone`.
-- Audience names are constants in `src/auth/capability-token.ts`: `CONTROL_PLANE_AUD`, `OAUTH_CONSENT_AUD`, `CREDENTIAL_BROKER_AUD`, `EGRESS_PROXY_AUD`, `AUTO_PILOT_REVIEW_AUD`, `BLOB_TRANSFER_AUD`, `SECRET_DROP_AUD`, `MEMORY_BRAIN_DROP_AUD`, `BROWSER_MODEL_AUD`, `SANDBOX_MODEL_AUD`.
+- Audience names are the `*_AUD` constants in `src/auth/capability-token.ts`.
 - Two portal identity implementations; see `plugins/chassis/INDEX.md`. Core verifies with `src/auth/portal-identity.ts`.
 - Two `signRequest`; see `plugins/chassis/INDEX.md`.
 

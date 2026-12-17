@@ -14,7 +14,7 @@ Covers: `desktop/desk/`
 - `desktop/desk/src/mac.rs#pub fn handle`: the only public way into `Desk`, called by `run` and `serve`. Dispatch is `desktop/desk/src/mac.rs#fn handle_inner`: `Observe` → `desktop/desk/src/mac.rs#fn observe`; `Act` → `fn act(`, whose `match` over every `Action` is `fn step`; `Windows` → `desktop/desk/src/mac/windows.rs#fn reply`; `MenuBar` and `PressMenu` → `desktop/desk/src/mac/menus.rs#fn reply` and `desktop/desk/src/mac/menus.rs#fn press`.
 - OS callbacks: `desktop/desk/src/intervention.rs#fn receive(_: CGEventTapProxy` runs on the tap threads for every tapped event; `desktop/desk/src/mac.rs#fn noticed` is the AX observer callback. `desktop/desk/src/cancellation.rs#pub fn install`, the first call in `run`, makes SIGTERM and SIGINT set a flag that the loops poll.
 - Threads, each running a CFRunLoop for its taps: one `ActivityWatcher` per process (`desktop/desk/src/intervention.rs#pub struct ActivityWatcher`), one `Intervention` per guarded act (`desktop/desk/src/intervention.rs#pub struct Intervention`), one `Retained` per target pid (`desktop/desk/src/intervention.rs#pub struct Retained {`).
-- Build: `desktop/package.mjs#desk/Cargo.toml` runs `cargo build --release` on macOS and ships the binary as an app resource. The callers run `QM_DESK_BIN` when it is set, else that resource or the local release build (`desktop/desk.mjs#QM_DESK_BIN`).
+- Build: `desktop/package.mjs#desk/Cargo.toml` runs `cargo build --release` on macOS and ships the binary as an app resource. How the Electron app finds the binary (`QM_DESK_BIN`): see `desktop/INDEX.md` (State).
 
 ## Can and can't
 
@@ -98,7 +98,7 @@ Covers: `desktop/desk/`
 | `desktop/desk/Cargo.toml`                       | Manifest of the `desk` binary. Apple framework bindings sit under the macOS target; release profile optimizes for size except `whisper-rs-sys`.                              |
 | `desktop/desk/rustfmt.toml`                     | rustfmt settings: 140 columns, `use_small_heuristics = "Max"`.                                                                                                               |
 | `desktop/desk/src/main.rs`                      | Module list with platform gates, CLI dispatch (`run`), text printing, the `serve` loop, pointer/`arrived` handshake, non-macOS stubs.                                        |
-| `desktop/desk/src/protocol.rs`                  | Serde wire types: `Request`, `Command`, `Action`, `Expect`, `Condition`, `Target`, `Reply`, `Observation`, `Failure`, `ErrorCode`, `Permission`, and defaults.               |
+| `desktop/desk/src/protocol.rs`                  | Serde wire types and their defaults; see Entry points (Wire types).                                                                                                          |
 | `desktop/desk/src/mac.rs`                       | `Desk`: command dispatch, app and window resolution, AX tree walk, element ids, every action, permissions. Parent module of the `mac/*.rs` files.                            |
 | `desktop/desk/src/mac/expect.rs`                | `Desk::condition`: evaluates `gone`, `value` and `window` conditions against the live app.                                                                                   |
 | `desktop/desk/src/mac/input.rs`                 | AX input helpers: hit testing, window resolution and target registration, keyboard destination, open-menu guard, scroll, focus, `set_value`.                                 |

@@ -15,7 +15,6 @@ Four jobs. The identity service answers whether a principal id (a sign-in id: an
 - User store: `record` and `markApps` on turn intake (`src/core/orchestrator/intake.ts#recordUser`); `record` for invites (`src/api/routes/admin/users.ts#source: "invite"`) and admin grants (`src/admin/admin-service.ts#source: "admin"`); `markOffboarded`, `markReactivated` from `src/api/routes/admin/offboard.ts#markOffboarded`; `setDisplayName` from `src/api/routes/directory.ts#recordProfile`; `botSignIns` from the turn entry (`src/api/app-turn.ts#linked_bot`).
 - `src/identity/user-store.ts#ensureUserIn`: also called by `src/personas/persona-store.ts#ensureUserIn` inside its own transactions.
 - Names: `src/identity/person-names.ts#createPersonNames`, `src/identity/person-names.ts#resolvePersonalScopes`, `src/identity/person-names.ts#personLabel`.
-- SQL fragment `src/identity/user-tenancy.ts#fold`: imported by `src/triggers/trigger-store.ts`, `src/loops/loop-store.ts`, `src/surface-cache/surface-cache.ts` and `src/directory/member-recall-rooms.ts`.
 
 ## Can and can't
 
@@ -83,7 +82,7 @@ Four jobs. The identity service answers whether a principal id (a sign-in id: an
 
 - Every method that reads the roster or the link index throws `No tenant is bound to this work` outside a bound tenant (`src/tenants/context.ts#No tenant is bound to this work`). Once the resolver is installed this includes `samePerson` and `personKey` in `src/directory/person.ts`.
 - Building a personal scope id for an id the link index has no user for creates one: `src/types.ts#export function scopeId` calls `personUserId`, which calls `claim` (ids that are UUIDs or system actors are skipped). `claim` updates the in-memory index at once and persists the user in the background through a batching loader; a failed write is reported, not thrown (`src/identity/principal-links.ts#could not record the user for`).
-- `user-tenancy.ts` has nothing to do with tenants; it holds the `fold` and `ts` SQL helpers.
+- `user-tenancy.ts` has nothing to do with tenants (see Files).
 - `ensure` gives a new user the UUID derived from its primary alias (`src/directory/person-refs.ts#foundingUserId`); only when that insert conflicts does it fall back to a random UUID (`src/identity/user-store.ts#insert(retry, () => null)`). Users created by the `applyDirectoryBots` split get a random UUID.
 - `markApps`, and any link onto a user of kind `app`, also rewrite other tables in the same transaction (`src/identity/user-store.ts#const BOT_WORK`): see `src/triggers/INDEX.md` (`markBotWork`) and `src/loops/INDEX.md` (`holdBotLoopShips`).
 - `applyDirectoryBots` does three things: moves bot sign-ins that were secondary aliases onto users of their own, marks bots as apps, and turns an app user back into a person when every one of its sign-ins is a directory non-bot. Its return value counts the users that lost sign-ins, not the sign-ins (`src/identity/user-store.ts#async applyDirectoryBots`).

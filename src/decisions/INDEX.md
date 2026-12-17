@@ -31,7 +31,7 @@ A decision rule asks a classifier model one multiple-choice question about a tur
 - Can't: save a rule that names a provider that is not stored (`src/api/routes/decisions-resource.ts#store.providers(tenant, [named])`, `db/schema.sql#decision_rules_provider_id_fkey`), or remove a provider a rule still names (`src/decisions/store.ts#is still used by a rule`).
 - Persona routing at `turn_start` is skipped for external and ambient turns and when the request already names a persona (`src/core/orchestrator.ts#external || ambientTurn || input.personaId || !deps.personas || !turnDecisions`).
 - The reply check is not built for automated or session turns (`src/core/orchestrator.ts#automatedTurn || sessionTurn ? undefined : deps.replyCheck`). A verdict changes the reply only when some `turn_end` rule is `enforce`; otherwise the check runs after the reply, for the audit only (`src/core/orchestrator/reply-check.ts#replyCheck.check`).
-- Steering runs only under the orchestrator's `reviewGate` (see `src/core/orchestrator/INDEX.md`). With no saved `steer` rule it uses the built-in rule, and only when the model gateway maps the utility model (`src/wiring.ts#builtInSteerRule(model)`); otherwise `createSteering` returns nothing. A guardrail is picked when the classifier gives `yes` at least 0.9 (`src/decisions/steer.ts#PICK_AT`).
+- Steering runs only under the orchestrator's `reviewGate` (see `src/core/INDEX.md`). With no saved `steer` rule it uses the built-in rule, and only when the model gateway maps the utility model (`src/wiring.ts#builtInSteerRule(model)`); otherwise `createSteering` returns nothing. A guardrail is picked when the classifier gives `yes` at least 0.9 (`src/decisions/steer.ts#PICK_AT`).
 
 ## State
 
@@ -52,7 +52,7 @@ A decision rule asks a classifier model one multiple-choice question about a tur
 - Scoring steering against a real classifier on the cases in `scripts/steering-bench/cases.json`: `npm run bench:steering` (`package.json#bench:steering`, `scripts/steering-bench.ts#createSteering(`).
 - Lookalike: `src/security/security-screener.ts#SecurityScreenHook` also uses the names `user_input` and `tool_response`. That screener, not a decision rule, classifies inbound text and tool output.
 - Lookalike: `src/decisions/decisions.ts#asError` and `src/decisions/decisions.ts#errorChain` are local to this directory (no importer outside it). The rest of the repo uses `src/util/errors.ts#export function asError`.
-- Lookalike: the guardrail pack has a second reader, the auto-pilot reviewer; see `skills-seed/INDEX.md` (Entry points).
+- Lookalike: the guardrail pack has a second reader, the auto-pilot reviewer; see `src/auto-pilot/INDEX.md` (Already here).
 
 ## Files
 

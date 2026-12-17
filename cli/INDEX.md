@@ -90,7 +90,7 @@ Package and image manifest:
 ## Already here, don't rebuild
 
 - Two builders of the MicroVM image zip: `cli/src/commands/infra.ts#microvmBuildArchive` (used by `qm infra build-image`; in-process zip writer; key `deployment/microvm-images/<sha256>.zip`; records the image version and execution role in the config through `cli/src/commands/infra.ts#recordImagePin`) and `scripts/aws-build-sandbox-image.ts` (shells out to `zip`; configured by `AWS_SANDBOX_*` env; key `deployment/microvm-images/<imageName>.zip`).
-- Two builders of the local sandbox image: `cli/src/backends/docker.ts#ensureLocalSandboxImage` (docker target; builds from the manifest's sandbox base unless `sandbox.image` is set; daemon at `/opt/qm/agent.mjs`) and `scripts/local-sandbox-build.sh#local/Dockerfile` (repository script; daemon at `/opt/microvm-agent/agent.mjs`; labels the image with `src/sandbox/local-sandbox.ts#computeSandboxImageFingerprint`, which hashes `agent.mjs`).
+- Two builders of the local sandbox image: `cli/src/backends/docker.ts#ensureLocalSandboxImage` (docker target; daemon at `/opt/qm/agent.mjs`) and the repository script (see root `INDEX.md`, Entry points, Sandbox images).
 - Two Slack bot manifests: `cli/templates/slack-manifest.json` is the one the CLI and core use. `src/slack/manifest.json` is read only by tests.
 - Template lookup: each reader has its own two-path resolver, source layout first and built `dist/` layout second (`cli/src/provider-scaffold.ts#template`, `cli/src/commands/init.ts#template`, `cli/src/slack-manifests.ts#template`, `cli/src/commands/infra.ts#asset`, `cli/src/backends/fly.ts#flyTemplateRoot`, `cli/src/manifest.ts#readSibling`, `cli/src/preflight.ts#cliPackagePath`). The `dist/` layout nests one directory deeper; there is no shared helper.
 - Blue/green for AWS is already declared in Terraform: target-group pairs, production listener rules, 5xx alarms and rollback (`cli/templates/aws/main.tf#advanced_configuration`).
@@ -156,7 +156,7 @@ Package and image manifest:
 
 ## Traps
 
-- `cli/manifest.json` in the repository is not usable: registry `registry.invalid`, digests of 64 `a`. Real pins exist only in a published package. From a checkout, the docker target tries to pull that reference unless `--build-from` or `imageOverrides` is set (`cli/src/backends/docker.ts#resolveImage`). `cli/src/manifest.ts#isPlaceholderRef` is how code detects the placeholder.
+- `cli/manifest.json` in the repository is not usable: registry `registry.invalid`, digests of 64 `a`. Real pins exist only in a published package. From a checkout the docker target pulls this placeholder (image rules: `cli/src/backends/INDEX.md`). `cli/src/manifest.ts#isPlaceholderRef` is how code detects the placeholder.
 - `agent.mjs` sits under `templates/aws/` but is also the daemon of local Docker sandboxes. A change to its protocol affects both sandbox backends.
 - The Fly templates are not free-form samples: their `acme` values are what the `acme` stack derives, and `cli/test/fly-derive.test.ts#byte-for-byte` holds template, stack config and `deriveToml` together.
 - In both Fly templates `kill_signal` and `kill_timeout` are written after the `[[vm]]` header with no table header between (`cli/templates/fly/core.toml#kill_timeout`, `cli/templates/fly/egress-proxy.toml#kill_timeout`).

@@ -16,7 +16,7 @@ Two independent ways to stop model spend. The budget tracker (`BudgetTracker`) s
 ## Can and can't
 
 - Budget `check` order (`src/ratelimit/postgres-budget.ts#async check`): the principal's sum in the window against `limitUsd`; only if under, the `@org` sum against `orgLimitUsd`. An unset limit is `Infinity`. Both comparisons refuse at equality, so a limit of 0 refuses everything (`src/ratelimit/postgres-budget.ts#spentUsd >= limitUsd`).
-- Budget limits and window come only from env at boot (`src/config.ts#BUDGET_WINDOW_MS`, default 86,400,000 ms). No admin setting or per-tenant value exists; only `src/config.ts` and `src/wiring.ts` read them. Sums are per tenant; every tenant gets the same limits.
+- Budget limits and window come only from env at boot (`src/config.ts#BUDGET_WINDOW_MS`, default 86,400,000 ms; `src/ratelimit/budget.ts#DEFAULT_BUDGET_WINDOW_MS` applies only when `windowMs` is omitted). No admin setting or per-tenant value exists; only `src/config.ts` and `src/wiring.ts` read them. Sums are per tenant; every tenant gets the same limits.
 - Budget cost is an estimate from input tokens only: `inputTokens / 1,000,000 × 5` (`src/model/pi-models.ts#DEFAULT_AGENT_INPUT_USD_PER_MTOK`). Output tokens, cache use and the model's price do not enter it. `estimateCostUsd` takes a rate argument; no caller passes one.
 - `record` never throws: a failed write is reported with `reportFailure` and dropped (`src/ratelimit/postgres-budget.ts#budget: persist spend`). `check` does not catch; a query error rejects.
 - Sandbox model requests relayed to the model gateway are checked against the budget but not recorded; only the org-key chat completion path records. Sandbox model routes do not consult spend limits (`src/api/routes/sandbox-model.ts#denied`).
@@ -35,7 +35,6 @@ Two independent ways to stop model spend. The budget tracker (`BudgetTracker`) s
 ## Already here, don't rebuild
 
 - A third "budget" that uses neither: `src/core/orchestrator/model-budget.ts#handleModelBudgetCap` answers the model provider's own budget error (`src/core/turn-error.ts#isModelBudget`).
-- The window default exists twice. `src/ratelimit/budget.ts#DEFAULT_BUDGET_WINDOW_MS` applies only when `windowMs` is omitted; the wired app always passes `config.budgetWindowMs` (`src/config.ts#budgetWindowMs: 86_400_000`).
 
 ## Files
 

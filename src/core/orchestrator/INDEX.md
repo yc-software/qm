@@ -60,7 +60,7 @@ Credentials and tokens:
 - Every token this directory writes into `connectorEnv` (`AGENT_API_TOKEN` and the rest) requires `!strictReadOnly`, `deps.signingSecret` and `deps.apiBaseUrl` (`src/core/orchestrator/capability-tokens.ts#mintControlPlaneTokens`).
 - `MODEL_GATEWAY_TOKEN` is minted only for an all-internal audience, a posture other than `strict`, and a session on the company model account (`src/core/orchestrator/capability-tokens.ts#MODEL_GATEWAY_TOKEN`).
 - Ephemeral sessions get no `AGENT_OAUTH_CONSENT_TOKEN` and a read-only memory claim (`src/core/orchestrator/capability-tokens.ts#AGENT_OAUTH_CONSENT_TOKEN`).
-- Sandbox token lifetime: `src/auth/INDEX.md` (Lifetimes); applied in `src/core/orchestrator/capability-tokens.ts#sandboxTokenExpiry`.
+- Sandbox token lifetime: `src/auth/INDEX.md` (Can and can't); applied in `src/core/orchestrator/capability-tokens.ts#sandboxTokenExpiry`.
 - When the control token would not fit core's HTTP header limit, the member lists are dropped from the claims of every token and a warning is logged (`src/core/orchestrator/capability-tokens.ts#withoutRoster`).
 
 Sandboxes and tools:
@@ -104,7 +104,7 @@ Model, history, replies:
 - Keeping the system prompt stable and sending only the difference: `src/core/orchestrator/prompt-snapshot.ts#systemPromptSnapshot`.
 - "Say it only when it changed since it was last shown": `src/core/orchestrator/prompt-blocks.ts#membershipEvent`, `src/core/orchestrator/prompt-blocks.ts#guidanceUpdateEvent`, `src/core/orchestrator/prompt-blocks.ts#clientSurfaceEvent`, `src/core/orchestrator/prompt-blocks.ts#conversationHeaderEvent`, `src/core/orchestrator/app-source.ts#appSourceShown`. All but the header use `src/agent/context-snapshot.ts#retainedSnapshot`.
 - Fixed order of system-context blocks: `src/core/orchestrator/prompt-blocks.ts#SYSTEM_CONTEXT_ORDER`. A new block needs an entry there.
-- An egress claim that still lets the sandbox reach core: `src/core/orchestrator/turn-helpers.ts#egressClaimAllowingControlPlane`.
+- An egress claim that still lets the sandbox reach core: `src/core/orchestrator/turn-helpers.ts#egressClaimAllowingControlPlane`. It ORs the caller's `denyPrivateNetworks` into the policy and puts core's host in `privateNetworkAllowedHosts`.
 - Short text for a cron schedule (not exported), a local-time line, a sandbox load line: `src/core/orchestrator/prompt-blocks.ts#shortCron`, `src/core/orchestrator/prompt-blocks.ts#currentTimeBlock`, `src/core/orchestrator/prompt-blocks.ts#sandboxLoadLine`.
 - Lookalikes:
   - `compactContextIfNeeded` summarizes with a model call before the turn and falls back to `compactRecent` when the summary fails or there is nothing to summarize; `compactRecent` makes no model call and keeps recent items plus the last saved summary; `scheduleBackgroundCompaction` summarizes after the turn (`src/core/orchestrator/compaction.ts#createCompaction`).
@@ -148,7 +148,7 @@ Model, history, replies:
 
 ## Tests
 
-- Runner and database: see the root `INDEX.md` (Tests).
+- Runner and Postgres needs: root `INDEX.md` (Tests).
 - Pure unit, no database: `test/stall-watchdog.test.ts`, `test/security-screen-chunks.test.ts`, `test/security-screener.test.ts`, `test/environment-events.test.ts`, `test/prompt-inventory-order.test.ts`, `test/turn-sandbox-pool.test.ts`, `test/sandbox-open-continuity.test.ts`, `test/model-budget-ux.test.ts`. Most others need Postgres, with a mock or scripted agent and fake sandboxes.
 - Approvals: `test/approval-execute-on-click.test.ts`: an approved call runs once with its stored arguments before the model sees the approval turn; a live decision is resolved once; a withdraw racing a click audits nothing.
 - Compaction: `test/context-recovery.test.ts`, `test/goal-compaction.test.ts`: a failed, empty or oversized summary falls back to a `recent` trim; cancellation commits nothing; background compaction does not overwrite a goal closed meanwhile.

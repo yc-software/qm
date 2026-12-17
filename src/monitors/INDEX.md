@@ -32,7 +32,6 @@ A monitor (the model calls it a watch) ties one running background job to one co
 - With nothing to report for `MONITOR_HEARTBEAT_SEC` (default 180, `src/config.ts#MONITOR_HEARTBEAT_SEC`) since the last wake or since arming, the poller sends a `quiet` wake that tells the model to finish silently unless something matters. It carries the last 4,096 characters read in that poll, unfiltered by the pattern. A value of 0 or less turns it off (`src/monitors/monitor-poller.ts#heartbeatMs > 0`).
 - A bot-armed monitor is polled only while that bot may still use the job's computer; otherwise it is disabled with the reason in `lastError` (`src/monitors/monitor-poller.ts#assertBotMayUseComputer`).
 - No wake runs when `runTrigger` refuses the owner, for example `src/triggers/run-trigger.ts#owner is no longer an internal principal`; the monitor is disabled and `lastError` is not written (`src/monitors/monitor-poller.ts#authzFailed`).
-- The tests are the only callers that set `graceMs` and `minFireIntervalMs`, and nothing sets `maxFiresPerTick` or `now`: a built app always uses 5 min, 60 s and 20.
 
 ## State
 

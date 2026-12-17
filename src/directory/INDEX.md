@@ -82,7 +82,6 @@ Two things live here. First, the directory store: a Postgres copy of the chat wo
 - `test/visibility.test.ts`: `isVisible` per kind, `false` when privacy is unknown and there is no `listChannelsFor`.
 - `test/slack-directory-freshness.test.ts`, `test/group-dm-open.test.ts` and `test/slack-verified-channel.test.ts` run the Slack sync side against the real store; `test/tenant-sign-in.test.ts` covers the tenant lookups.
 - `test/migration-policy.test.ts` only asserts that constructing the store with an unreachable URL does not throw.
-- The resolver is module state: tests that install one with `installPrincipalLinks` uninstall it with `installPrincipalLinks(null)` in a `finally` (`test/member-recall-rooms.test.ts`).
 
 ## Traps
 

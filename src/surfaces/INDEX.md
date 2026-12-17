@@ -59,6 +59,7 @@ Turn driver and flow:
 - An unprompted turn stays quiet on error, refusal or a missing approval card and logs instead (`src/surfaces/turn-driver.ts#staying quiet`). On a prompted turn the note goes into the conversation if an ack text was already posted (for a refusal, also always in a DM), otherwise privately (`src/surfaces/turn-driver.ts#postPrivate`). A `security_quarantine` refusal on a prompted turn is always posted in the conversation (`src/surfaces/refusals.ts#refusalDelivery`).
 - `waitRun` throws `run_stalled` after 300 s without a change in the run's status, attempts or lease (`src/surfaces/run-wait.ts#RUN_STALL_BUDGET_MS`); `callCore` turns that into a "taking unusually long" message (`src/surfaces/turn-flow.ts#run_stalled`).
 - A failed delivery ack is retried 4 times (after 2, 5, 15, 30 s), then dropped with a log line (`src/surfaces/turn-flow.ts#ACK_RETRY_DELAYS_MS`).
+- An inbound reaction becomes a turn only when it is on a message, has a reactor that is not the bot, and is in a DM, on the bot's message or on a followed thread root (`src/surfaces/reactions.ts#shouldSurfaceReaction`).
 - `src/surfaces/reactions.ts#withinReactionBudget` trims a reply's reactions to 5 (`src/surfaces/reactions.ts#MAX_REACTIONS_PER_TURN`).
 - Inbound files: at most 10 per turn and 1 GB each; a skipped or unreadable file becomes an issue string for the person, not an error (`src/surfaces/attachments.ts#MAX_ATTACHMENTS_PER_TURN`, `src/surfaces/attachments.ts#MAX_ATTACHMENT_BYTES`).
 

@@ -50,7 +50,7 @@ This directory keeps a copy of what QM has seen in chat "containers" (a Slack ch
 - Edits and deletes since a time: `revisedSince`. Distinct bots seen in a container: `bots`, merged with the policy by `src/surface-cache/channel-policy-store.ts#policyView`. Container kind, source and oldest mirrored `ts`: `containerState`.
 - The context window shown to the judge (10 messages before the first trigger plus missing thread anchors): `src/surface-cache/ambient-judge.ts#ambientWindow`.
 - Three flags that look alike: `handled`, `ambientClaimed`, `memoryClaimed` (see State). Two result shapes that look alike: `AmbientDecision` is the in-memory verdict; a stored judgment has decision `act`, `ignore` or `fastlane`, the last written by the caller when a new message mentions the assistant (`src/api/app-ambient.ts#fastlane`).
-- `src/surface-cache/surface-cache.ts` re-exports nine of the types of `src/surface-cache/types.ts`, and both import paths are in use. The passive-memory and recall types are exported from `types.ts` only.
+- `src/surface-cache/surface-cache.ts` re-exports most types of `src/surface-cache/types.ts`, and both import paths are in use. The passive-memory and recall types are exported from `types.ts` only.
 
 ## Files
 
@@ -71,7 +71,6 @@ This directory keeps a copy of what QM has seen in chat "containers" (a Slack ch
 - `test/passive-channel-memory.test.ts`: each message is claimed once and survives edits, rollback and lease loss, per tenant.
 - `test/trigger-bots.test.ts`: trigger bots are keyed by bot id; re-runs `db/migrations/0009-trigger-bots-by-id.sql`.
 - `test/ambient-judge.test.ts` and `test/surface-cache-ambient.test.ts` assert on the rendered judge prompt (`trigger="true"`, `from="agent"`, `you are "qm"`, `scheduled check-in`); changing `renderAmbientPrompt` or `src/wake/wake-envelope.ts#recentMessagesBlock` fails them.
-- `test/ambient-judgment-store.test.ts` and `test/ack-emoji-pick-store.test.ts` each have a test titled "bounded at 5000 rows"; it actually relies on the 1000-row `list` cap.
 
 ## Traps
 

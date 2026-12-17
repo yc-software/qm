@@ -91,6 +91,5 @@ Three things the operator of a deployment touches. First, the deployment layer: 
 - `skills()` must return a new array when the catalog changes: the skill store rebuilds its copy only when the array identity changes (`src/skills/skill-store.ts#built?.source !== source`).
 - Imports from `cli/src` (here: `cli/src/tool-descriptor.ts`, `cli/src/deployment-files.ts`) must be on the core image's copy list (see `cli/src/INDEX.md`).
 - No command, script, workflow or package script in the repo runs `postdeploy-smoke.ts` without `session`. `runPostdeploySmoke` and `checkApi` are not exported.
-- The smoke's error messages say "staging" whatever deployment it runs against.
 - The `aws-deploy-gate` gate holds when `AWS_DEPLOY_APPS_DOMAIN` or `DEPLOY_APPS_DOMAIN` is set, whatever `DEPLOY_PROVIDER` is. The `render` gate holds for `SANDBOX_BACKEND=render` or `DEPLOY_PROVIDER=render`. The `email-auth` gate holds when `AUTH_ALLOWED_EMAILS` is defined at all, so an empty value fails boot.
 - `loadConfig` rejects a weak `DEPLOYMENT_CONTROL_SECRET`, or one equal to `CORE_SIGNING_SECRET`, before it calls the validator (`src/config.ts#BACKGROUND_DEPLOYMENT_ID requires a distinct DEPLOYMENT_CONTROL_SECRET`).

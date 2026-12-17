@@ -17,18 +17,13 @@ Three independent pieces. (1) `routeIncoming` is a pure decision for a message t
 
 ## Can and can't
 
-`src/wake/route-incoming.ts#routeIncoming` applies these in order; the first match wins:
+`src/wake/route-incoming.ts#routeIncoming` applies its rules in order; the first match wins. Three of them:
 
-1. `routed`, or an origin other than `human` or `ambient`: own turn, `not-mid-turn` (`src/wake/route-incoming.ts#mayMeetLiveTurn`). Intake sets `routed` for approvals, spawned requests and replays (`src/api/app-turn.ts#routed: Boolean(req.approval || req.spawned || replay)`).
-2. No live turn: own turn, `nothing-live`. Same non-empty `dedupKey` as the live run: own turn, `duplicate`.
-3. Stop: `abort`. A stop is the whole text `stop`, any case, optionally ending in `.` or `!`, optionally after `@<selfHandle>` and whitespace (`src/wake/route-incoming.ts#isHalt`). A `human` stop always aborts. An `ambient` (overheard) stop aborts only when its sender started the live work, compared with `samePerson` (`src/wake/route-incoming.ts#stopsLiveWork`). A bot's stop aborts only a live run that is itself a bot's (`src/wake/route-incoming.ts#botIntoPersonsWork`).
-4. Only descendants live: own turn, `only-subagents-live`.
-5. Blank text and no files: `drop`.
-6. A person's message into a bot's run: own turn, `bot-turn`, unless that run already handles this message.
-7. Different model account: own turn, `account`. Steering needs a defined `modelAccount` equal to the live run's, and either that account is `company` or the sender's `actorId` equals the run's (`src/wake/route-incoming.ts#sameAccount`). `liveTurnOf` reads a run with no `modelAccount` as `company`.
-8. A bot's message into a run that is not a bot's: own turn, `bot-message`.
-9. Unless the live run already handles this message (`handlesThisMessage`): a person's message into a live `automation` run is its own turn unless `prefs.midTurn` is `"steer"` (`automation-live`); a `human` message into a live run of origin `ambient` is its own turn whatever `midTurn` says (`unprompted-live`); `midTurn: "queue"` is its own turn (`queue-preference`).
-10. Otherwise `steer`.
+- First: `routed`, or an origin other than `human` or `ambient`: own turn, `not-mid-turn` (`src/wake/route-incoming.ts#mayMeetLiveTurn`). Intake sets `routed` for approvals, spawned requests and replays (`src/api/app-turn.ts#routed: Boolean(req.approval || req.spawned || replay)`).
+- After the no-live-turn and duplicate checks: stop gives `abort`. A stop is the whole text `stop`, any case, optionally ending in `.` or `!`, optionally after `@<selfHandle>` and whitespace (`src/wake/route-incoming.ts#isHalt`). A `human` stop always aborts. An `ambient` (overheard) stop aborts only when its sender started the live work, compared with `samePerson` (`src/wake/route-incoming.ts#stopsLiveWork`). A bot's stop aborts only a live run that is itself a bot's (`src/wake/route-incoming.ts#botIntoPersonsWork`).
+- Later, different model account: own turn, `account`. Steering needs a defined `modelAccount` equal to the live run's, and either that account is `company` or the sender's `actorId` equals the run's (`src/wake/route-incoming.ts#sameAccount`). `liveTurnOf` reads a run with no `modelAccount` as `company`.
+
+The other rules and their reasons are pinned in `test/route-incoming.test.ts`.
 
 Envelope:
 
@@ -67,7 +62,7 @@ Sweep:
 
 ## Tests
 
-- `test/route-incoming.test.ts`: no database. Pins the route and reason for each rule above, and what `isHalt` accepts.
+- `test/route-incoming.test.ts`: no database. Pins the route and reason for each rule, and what `isHalt` accepts.
 - `test/wake-envelope.test.ts`: no database. Compares the whole ambient and webhook envelope text, so a change to wording, attribute order or indentation fails it; also pins escaping and the trigger marker.
 - `test/wake-sweep.test.ts`: each engaged session is swept inside its own tenant; `{ swept, fresh }`; the registry. It calls only `sweep()`; `start()` and the leased `runPass` have no direct test. It needs the database only because `test/support/single-process.ts#singleProcessDeps` creates Postgres-backed maps.
 - `test/tenant-caches.test.ts`: the registry keeps the same thread apart per tenant.

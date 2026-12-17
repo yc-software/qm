@@ -82,7 +82,7 @@ A tenant is one workspace's partition of the database: a row in `tenants` with a
 
 ## Traps
 
-- `scripts/tenant-ratchet.ts#SITES` counts call sites of `withTenant`, `boundTenant`, `ambientTenant`, `currentTenant`, `perTenant`, `tenantListeners`, `onTenantLoad` and `bootTenant` in `src/` and `plugins/`, finding them by declaring file and name. `npm run lint:tenancy` (`scripts/ci-lint.ts#Tenant ratchet`) fails when a count rises above `scripts/tenant-ratchet.json`, and also when one falls without `--update`. `tenantKeyed`, `inTenant` and `explicitTenantId` are not counted.
+- `scripts/tenant-ratchet.ts#SITES` counts calls to this directory's `currentTenant`, `perTenant`, `tenantListeners`, `onTenantLoad` and `bootTenant` (and to chassis `withTenant`, `boundTenant`, `ambientTenant`); adding a call can fail `npm run lint:tenancy` (rules: `scripts/INDEX.md`). `tenantKeyed`, `inTenant` and `explicitTenantId` are not counted.
 - `tenantSettings()` returns `{}` before the tenant's settings have loaded, so a missing setting and an unloaded tenant look the same (`src/tenants/settings.ts#tenantSettings`).
 - `tenantSettings()`, `loadedTenantSettings()`, every `perTenant` getter and `tenantListeners.emit` throw when no tenant is bound, and `loadTenant()` throws synchronously (`src/tenants/cache.ts#perTenant`); `tenantAppHandle()` checks first and returns `undefined`. `tenantListeners.add` with no tenant bound registers the listener for every tenant (`src/tenants/cache.ts#everyTenant`).
 - `externalOrgId` sends its `tenant === undefined` case to `tenantSettings()`, so with a boot tenant but nothing bound it throws `No tenant is bound to this work` instead of returning the deployment org id (`src/tenants/external-org.ts#tenant === undefined || tenant === boot`).

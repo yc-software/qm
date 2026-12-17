@@ -56,7 +56,7 @@ Two services build short per-person lists for the web UI: suggested activities (
 - `test/todos.test.ts`: the first `get` creates one nightly cron and starts a fire; stale refresh; closed items stay hidden and reach the next prompt; a hand-edited prompt is left alone; another person cannot close.
 - `test/suggested-activities.test.ts` asserts on prompt and reason wording: the phrase `past conversations and unfinished work`, the text `No special deployment context.`, and both `skipFire` reason strings.
 - `test/web-me.test.ts` pins seed validation through the `activity-seeds` resource, including the error path format `seeds.activities.1.icon`.
-- The to-do routes are tested only for the flag refusal (`test/inbox-loops-browser.test.ts`); no test in `test/` or `plugins/*/test` calls them with the flag on.
+- The to-do routes are tested only for the flag refusal (`test/inbox-loops-browser.test.ts`); no test calls them with the flag on.
 
 ## Traps
 
