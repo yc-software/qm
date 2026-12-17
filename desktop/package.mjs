@@ -157,7 +157,6 @@ async function diskImage(installer) {
   await rm(root, { recursive: true, force: true });
   await mkdir(root);
   await execFile("ditto", [installer, path.join(root, "Install QM.app")]);
-  // Finder reads the window's size, icon position and background picture from .DS_Store.
   await copyFile(path.join(directory, "installer", "DS_Store"), path.join(root, ".DS_Store"));
   await copyFile(path.join(directory, "installer", "background.jpg"), path.join(root, ".background.jpg"));
   await execFile("hdiutil", [
