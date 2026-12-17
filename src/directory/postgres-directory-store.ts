@@ -64,16 +64,20 @@ export function createPostgresDirectoryStore(connectionString: string): Director
     return typeof rows[0]?.id === "string" ? rows[0].id : undefined;
   }
 
-  async function getMany(principalIds: readonly string[]): Promise<Map<string, DirectoryMember>> {
-    if (!principalIds.length) return new Map();
-    const emails = principalIds.map(foldPrincipalId).filter((id) => id.includes("@"));
-    const rows = (
+  async function membersMatching(ids: readonly string[]): Promise<DirectoryMember[]> {
+    const emails = ids.map(foldPrincipalId).filter((id) => id.includes("@"));
+    return (
       await q(
         `SELECT ${MEMBER_COLS} FROM directory_members WHERE org_id = $1
         AND (principal_id = ANY($2::text[]) OR slack_id = ANY($2::text[]) OR lower(principal_id) = ANY($3::text[]))`,
-        [orgId, principalIds, emails],
+        [orgId, ids, emails],
       )
     ).map(memberRow);
+  }
+
+  async function getMany(principalIds: readonly string[]): Promise<Map<string, DirectoryMember>> {
+    if (!principalIds.length) return new Map();
+    const rows = await membersMatching(principalIds);
     return new Map(
       principalIds.flatMap((id) => {
         const key = foldPrincipalId(id);
@@ -543,6 +547,8 @@ export function createPostgresDirectoryStore(connectionString: string): Director
       );
       return new Map(rows.map(memberRow).map((member) => [member.slackId ?? member.principalId, member]));
     },
+
+    membersForSlackUser: (slackUserId) => membersMatching([slackUserId]),
 
     async resolve(query) {
       const bySlackId = await q(
