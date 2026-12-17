@@ -2,6 +2,7 @@ import { isSubagentThreadRef } from "../sessions/session-syscalls.ts";
 import { samePerson } from "../directory/person.ts";
 import { automationDestination } from "../core/turn-origin.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
+import { createKeyedQueue } from "../util/async.ts";
 import { personalSettingsUrl } from "../util/admin-links.ts";
 import { repliesOffSlack, turnFailureText } from "../surfaces/turn-flow.ts";
 import type { WornPersona } from "../types.ts";
@@ -124,17 +125,7 @@ export function createApprovals(deps: {
   }
 
   const pendingSlackApprovals = createApprovalRegistry<SlackApprovalContext>();
-  const cardWrites = new Map<string, Promise<unknown>>();
-
-  function writeCardInOrder<T>(requestId: string, write: () => Promise<T>): Promise<T> {
-    const turn = (cardWrites.get(requestId) ?? Promise.resolve()).then(write);
-    const tail = turn.catch(() => {});
-    cardWrites.set(requestId, tail);
-    void tail.then(() => {
-      if (cardWrites.get(requestId) === tail) cardWrites.delete(requestId);
-    });
-    return turn;
-  }
+  const writeCardInOrder = createKeyedQueue<string>();
 
   function rememberSlackApprovals(
     approvals: NonNullable<TurnResult["pendingApprovals"]>,
