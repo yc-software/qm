@@ -1100,20 +1100,6 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     );
   }
 
-  async function artifactAuthor(ownerScopeId: ScopeId, ref: string): Promise<string | undefined> {
-    const { kind } = parseScopeId(ownerScopeId);
-    if (kind !== "channel" && kind !== "group") return undefined;
-    const r = parseRef(ref);
-    if (r.kind === "skill") return (await deps.skills.get(r.id))?.createdBy;
-    if (r.kind === "cron") return (await deps.crons.get(r.id))?.createdBy;
-    if (r.kind === "deploy") {
-      const d = await deps.deploy.getApp(r.id);
-      return d?.id === r.id ? d.createdBy : undefined;
-    }
-    if (r.kind === "file") return (await deps.files.resolveByIds([{ ownerScopeId, id: r.id }]))[0]?.createdBy;
-    return undefined;
-  }
-
   function recordAudit(e: AuditEvent): void {
     recordAuditInBinding(deps.auditLog, e);
   }
@@ -1549,7 +1535,6 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     authorizesCapabilityScope,
     principalManagesArtifactHome,
     rulesForRequest,
-    artifactAuthor,
     administersScope,
     canManageSkill,
     manageableSkills,

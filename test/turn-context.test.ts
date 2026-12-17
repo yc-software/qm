@@ -258,17 +258,13 @@ test("Open room turns exclude the owner's personal copy of a room fact", async (
 
 test("skill discovery uses the same included scopes and audience-filtered explicit grants", async () => {
   const { input, acl, removeMember } = await fixture();
-  await acl.grant(
-    tenant,
-    {
-      ownerScopeId: personalScope("owner"),
-      ref: "skill:explicit",
-      granteeScopeId: personalScope("alice"),
-      permission: "read",
-      grantedBy: "owner",
-    },
-    "owner",
-  );
+  await acl.grant(tenant, {
+    ownerScopeId: personalScope("owner"),
+    ref: "skill:explicit",
+    granteeScopeId: personalScope("alice"),
+    permission: "read",
+    grantedBy: "owner",
+  });
   const seen: Array<{ scopes: readonly string[]; grants: unknown }> = [];
   input.skills = {
     visibleFor: async (scopes, grants) => {
@@ -315,7 +311,7 @@ test("ambiguous file aliases fail closed in the shared reader", async () => {
   const result = await ctx.readFile("shared/plan.txt");
   assert.ok(result && "error" in result && result.errorCode === "shared_handle_ambiguous");
   assert.match(result.error, /ambiguous shared handle/);
-  await acl.revoke(tenant, owner, "a".repeat(32), personalScope("alice"), "bob");
+  await acl.revoke(tenant, owner, "a".repeat(32), personalScope("alice"));
   const resolved = await ctx.readFile("shared/plan.txt");
   assert.ok(resolved && "bytes" in resolved && Buffer.from(resolved.bytes!).toString() === "b".repeat(32));
 });
@@ -331,20 +327,16 @@ test("skill discovery refreshes carried membership and explicit grants in the sa
   } as Pick<NonNullable<typeof input.skills>, "visibleFor"> as NonNullable<typeof input.skills>;
   const context = await resolveTurnContext(input);
   assert.deepEqual((await context.listSkills()).sharingSources, ["channel:eng"]);
-  await acl.grant(
-    tenant,
-    {
-      ownerScopeId: personalScope("owner"),
-      ref: "skill:new",
-      granteeScopeId: personalScope("alice"),
-      permission: "read",
-      grantedBy: "owner",
-    },
-    "owner",
-  );
+  await acl.grant(tenant, {
+    ownerScopeId: personalScope("owner"),
+    ref: "skill:new",
+    granteeScopeId: personalScope("alice"),
+    permission: "read",
+    grantedBy: "owner",
+  });
   await context.listSkills();
   assert.deepEqual(seen[1]!.grants, [{ id: "new", ownerScopeId: personalScope("owner") }]);
-  await acl.revoke(tenant, personalScope("owner"), "skill:new", personalScope("alice"), "owner");
+  await acl.revoke(tenant, personalScope("owner"), "skill:new", personalScope("alice"));
   removeMember();
   assert.deepEqual((await context.listSkills()).sharingSources, []);
   assert.deepEqual(seen[2], { scopes: [personalScope("alice"), "org:test"], grants: [] });
@@ -352,17 +344,13 @@ test("skill discovery refreshes carried membership and explicit grants in the sa
 
 test("source selection precedes name shadowing and preserves skill-level grants", async () => {
   const { input, acl } = await fixture();
-  await acl.grant(
-    tenant,
-    {
-      ownerScopeId: personalScope("owner"),
-      ref: "skill:one",
-      granteeScopeId: personalScope("alice"),
-      permission: "read",
-      grantedBy: "owner",
-    },
-    "owner",
-  );
+  await acl.grant(tenant, {
+    ownerScopeId: personalScope("owner"),
+    ref: "skill:one",
+    granteeScopeId: personalScope("alice"),
+    permission: "read",
+    grantedBy: "owner",
+  });
   const seen: Array<{ scopes: readonly string[]; grants: unknown }> = [];
   input.skills = {
     visibleFor: async (scopes, grants) => {
@@ -486,7 +474,7 @@ test("mid-turn revocation blocks all 3 sources with isError=true, preserves #448
   assert.equal(ambig.item.isError, true);
   assert.equal(ambig.item.body.found, false);
   assert.equal(ambig.item.body.errorCode, "shared_handle_ambiguous");
-  await acl.revoke(tenant, owner, dup.id, alice, "owner");
+  await acl.revoke(tenant, owner, dup.id, alice);
   assert.equal((await read("shared/secret.txt")).text, "ACL_SECRET");
   assert.equal((await read(openPath)).text, "PLAN_CONTENT");
   assert.equal((await read(botPath)).text, "BOT_SECRET");
@@ -523,7 +511,7 @@ test("mid-turn revocation blocks all 3 sources with isError=true, preserves #448
     unlistedReaders: false,
   });
   assert.equal(await emptyAudienceRead(aclFile, false), false);
-  await acl.revoke(tenant, owner, aclFile.id, alice, "owner");
+  await acl.revoke(tenant, owner, aclFile.id, alice);
   assert.equal(await mayReadArtifact(aclFile, false), false);
   removeMember();
   await personas.setAccess("owner", bot.value.id, [{ scopeId: owner, role: "owner" }]);
@@ -721,7 +709,7 @@ test("mid-turn revocation blocks all 3 sources with isError=true, preserves #448
     const dl = await countSql(() => loadDocumentInputs(files, docMetas, mayReadArtifact));
     assert.equal(dl.value.documents.length, k);
     if (k === 1) {
-      await acl.revoke(tenant, owner, imgs[0]!, alice, "owner");
+      await acl.revoke(tenant, owner, imgs[0]!, alice);
       const after = await restoreReplayImages(imgMsgs, loader);
       assert.equal(after[0]!.role === "user" && after[0]!.content[0]?.type, "text");
     }

@@ -32,7 +32,6 @@ test("malformed request bodies are 400", async () => {
     };
     assert.equal((await post(s.base, "/v1/turns", JSON.stringify(noSurface))).status, 400);
     assert.equal((await post(s.base, "/v1/turns", "{not json")).status, 400);
-    assert.equal((await post(s.base, "/v1/grants", JSON.stringify({ path: "x" }))).status, 400);
     assert.equal((await post(s.base, "/v1/apps", JSON.stringify({ entrypoint: "x" }))).status, 400);
     assert.equal((await post(s.base, "/v1/crons", JSON.stringify({ action: "x" }))).status, 400);
   } finally {

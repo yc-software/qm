@@ -7,7 +7,7 @@ import { testTenant as tenant } from "./support/test-tenant.ts";
 import { personalScope } from "../src/types.ts";
 
 test("re-granting the same access records the latest granter (Postgres store)", async () => {
-  const acl = createAclStore(createPostgresGrantStore(testDatabaseUrl()), { manages: async () => true });
+  const acl = createAclStore(createPostgresGrantStore(testDatabaseUrl()));
   const grant = {
     ownerScopeId: "org:default-org",
     granteeScopeId: personalScope("alice"),

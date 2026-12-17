@@ -106,7 +106,7 @@ test("reachApp: a read grant lets a non-owner reach a personal app; revoke re-de
   assert.equal((await app.reachApp(personal.id, "U2")).status, "ok");
   assert.equal((await app.reachApp(personal.id, "U3")).status, "denied");
 
-  await acl.revoke(tenant, scopeId("personal", "U1"), `deployment:${personal.id}`, scopeId("personal", "U2"), "U1");
+  await acl.revoke(tenant, scopeId("personal", "U1"), `deployment:${personal.id}`, scopeId("personal", "U2"));
   assert.equal((await app.reachApp(personal.id, "U2")).status, "denied");
 });
 
