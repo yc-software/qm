@@ -12,7 +12,7 @@ import "./onboarding-welcome";
 import "./onboarding-slurp";
 import { SLURP_START_PROMPT, slurpConfirmMessage } from "../../chassis/src/slurp";
 import { MODEL_BUDGET_SPENT } from "./model-connect";
-import { setupCardsIn, type SetupCard } from "./setup-cards";
+import { setupCardsIn, slurpChoice, type SetupCard } from "./setup-cards";
 import { welcomeLayout } from "./welcome-session";
 import { connectorCard } from "./connector-widget";
 import {
@@ -2536,22 +2536,6 @@ export function createChatSurface(
     else ctx.composer.fillSuggestedPrompt(text, agent);
   }
 
-  function slurpReply(callId: string): { text: string; latest: boolean } | undefined {
-    const messages = chatState.agent ? visibleMessages(chatState.agent) : [];
-    const card = messages.findIndex((message) =>
-      setupCardsIn((message as AssistantWork).work?.activity).some((found) => found.callId === callId),
-    );
-    const replies = messages
-      .slice(card + 1)
-      .filter(
-        (message) =>
-          (message.role === "user" || message.role === "user-with-attachments") &&
-          !hiddenMessage(message) &&
-          !(message as { subagentMail?: SubagentMailRef }).subagentMail,
-      );
-    return card < 0 || !replies.length ? undefined : { text: messageText(replies[0]!), latest: replies.length === 1 };
-  }
-
   function connectorWidget(link: ConnectorLink): TemplateResult {
     if (link.provider === "slack-bot") return html`<qm-slack-setup></qm-slack-setup>`;
     return connectorCard(link, connectedConnectors.has(link.provider), withReturnTo);
@@ -2646,16 +2630,23 @@ export function createChatSurface(
 
   function setupCard(card: SetupCard): TemplateResult {
     if (card.kind === "slurp") {
-      const items = card.items ?? [];
-      const reply = slurpReply(card.callId);
-      const streaming = Boolean(chatState.agent?.state.isStreaming);
+      const slurp = card.slurp!;
+      const agent = chatState.agent;
+      const said = (agent ? visibleMessages(agent) : []).filter(
+        (message) =>
+          (message.role === "user" || message.role === "user-with-attachments") &&
+          !hiddenMessage(message) &&
+          !(message as { subagentMail?: SubagentMailRef }).subagentMail,
+      );
+      const choice = slurpChoice(slurp, said, messageText);
+      const streaming = Boolean(agent?.state.isStreaming);
       return html`<qm-onboarding-slurp
         .card=${card.callId}
-        .items=${items}
-        .reply=${reply?.text}
-        .working=${Boolean(reply?.latest) && streaming}
+        .items=${slurp.items}
+        .chosen=${choice?.chosen}
+        .working=${Boolean(choice?.latest) && streaming}
         .ready=${!streaming}
-        .onConfirm=${(checked: string[]) => sendSetupText(slurpConfirmMessage(items, checked))}
+        .onConfirm=${(checked: string[]) => sendSetupText(slurpConfirmMessage(slurp.items, checked))}
       ></qm-onboarding-slurp>`;
     }
     return html`<qm-onboarding-welcome

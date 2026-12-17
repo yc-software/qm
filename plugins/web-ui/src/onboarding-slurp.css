@@ -1,19 +1,21 @@
 qm-onboarding-slurp {
   display: block;
-  width: 100%;
   max-width: 640px;
 }
 .streaming-text + qm-onboarding-slurp {
   margin-top: 1rem;
 }
-.slurp-card {
-  overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  background: var(--background);
-  color: var(--foreground);
+.connector-widget.slurp-card {
+  width: 100%;
+  max-width: 100%;
+  margin: 0;
   font-size: var(--font-13);
   line-height: 1.4;
+}
+section.slurp-card {
+  display: block;
+  padding: 0;
+  overflow: hidden;
 }
 .slurp-head {
   display: flex;
@@ -22,17 +24,15 @@ qm-onboarding-slurp {
   padding: 14px 16px 12px;
 }
 .slurp-head strong {
-  font-size: 14px;
+  font-size: var(--font-14);
   font-weight: 600;
 }
 .slurp-head span,
 .slurp-foot span,
-.slurp-next,
 .slurp-count,
-.slurp-detail,
-.slurp-list summary {
+.slurp-detail {
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(--font-12-5);
 }
 .slurp-group {
   padding: 6px 0;
@@ -50,7 +50,7 @@ qm-onboarding-slurp {
   padding-left: 16px;
 }
 .slurp-row:hover {
-  background: color-mix(in srgb, var(--secondary) 60%, transparent);
+  background: var(--secondary);
 }
 .slurp-row input {
   flex: none;
@@ -94,10 +94,8 @@ qm-onboarding-slurp {
   border-top: 1px solid var(--border);
 }
 .slurp-status {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
+  flex-wrap: wrap;
+  gap: 4px 8px;
   padding: 12px 16px;
   font-weight: 500;
 }
@@ -108,20 +106,4 @@ qm-onboarding-slurp {
 .slurp-status .slurp-detail {
   flex: none;
   font-weight: 400;
-}
-.slurp-next {
-  margin: -6px 16px 12px;
-}
-.slurp-list {
-  border-top: 1px solid var(--border);
-}
-.slurp-list summary {
-  padding: 9px 16px;
-  cursor: pointer;
-}
-.slurp-list .slurp-row {
-  cursor: default;
-}
-.slurp-list .slurp-row:hover {
-  background: none;
 }

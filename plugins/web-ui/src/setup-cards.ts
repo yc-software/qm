@@ -1,46 +1,43 @@
 import { activityItems, type RunActivityEntry } from "./items.ts";
-import { SLURP_GROUPS, type SlurpItem } from "../../chassis/src/slurp.ts";
+import { slurpConfirmedIds, type SlurpItem } from "../../chassis/src/slurp.ts";
 
 export interface SetupCard {
   kind: "apps" | "add_to_slack" | "link_slack" | "slurp";
   toolkit: string;
   callId: string;
-  items?: SlurpItem[];
+  slurp?: { items: SlurpItem[]; seq: number };
 }
 
 const KINDS = new Set<string>(["apps", "add_to_slack", "link_slack", "slurp"]);
 
-function slurpItems(value: unknown): SlurpItem[] {
-  const groups: readonly string[] = SLURP_GROUPS;
-  return (Array.isArray(value) ? (value as Array<Partial<SlurpItem> | null>) : []).flatMap((item) =>
-    typeof item?.id === "string" && typeof item.label === "string" && groups.includes(item.group ?? "")
-      ? [
-          {
-            id: item.id,
-            group: item.group!,
-            label: item.label,
-            ...(typeof item.detail === "string" && item.detail ? { detail: item.detail } : {}),
-          },
-        ]
-      : [],
-  );
-}
-
 export function setupCardsIn(activity: readonly RunActivityEntry[] | undefined): SetupCard[] {
   const cards: SetupCard[] = [];
   for (const item of activityItems(activity ?? [])) {
-    const display = item.body.display as { kind?: unknown; toolkit?: unknown; items?: unknown } | undefined;
+    const display = item.body.display as { kind?: unknown; toolkit?: unknown; items?: SlurpItem[] } | undefined;
     if (item.kind !== "ToolResult" || item.tool !== "card" || item.isError === true || !item.callId) continue;
     if (typeof display?.kind !== "string" || !KINDS.has(display.kind)) continue;
     if (cards.some((card) => card.callId === item.callId)) continue;
-    const items = display.kind === "slurp" ? slurpItems(display.items) : undefined;
-    if (items && !items.length) continue;
+    const slurp = display.kind === "slurp";
+    if (slurp && !display.items?.length) continue;
     cards.push({
       kind: display.kind as SetupCard["kind"],
       toolkit: typeof display.toolkit === "string" ? display.toolkit : "",
       callId: item.callId,
-      ...(items ? { items } : {}),
+      ...(slurp ? { slurp: { items: display.items!, seq: item.seq } } : {}),
     });
   }
   return cards;
+}
+
+export function slurpChoice<Said>(
+  { items, seq }: NonNullable<SetupCard["slurp"]>,
+  said: readonly Said[],
+  text: (message: Said) => string,
+): { chosen: string[]; latest: boolean } | undefined {
+  const after = said.filter((message) => ((message as { entrySeq?: number }).entrySeq ?? Infinity) > seq);
+  for (const [at, message] of after.entries()) {
+    const chosen = slurpConfirmedIds(text(message), items);
+    if (chosen) return { chosen, latest: at === after.length - 1 };
+  }
+  return undefined;
 }

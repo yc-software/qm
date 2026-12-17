@@ -3,6 +3,7 @@ import test from "node:test";
 import { harness, runtimeConfig, settle, SESSION } from "./deep-link-boot-fixture.ts";
 import { item } from "./item-fixture.ts";
 import { SLURP_START_PROMPT, slurpConfirmMessage, type SlurpItem } from "../../chassis/src/slurp.ts";
+import { slurpChoice } from "../src/setup-cards.ts";
 
 const found: SlurpItem[] = [
   { id: ".claude/CLAUDE.md", group: "agents", label: "Claude Code memory", detail: "~/.claude/CLAUDE.md" },
@@ -78,13 +79,22 @@ test("the Mac app sets everything up in one click, importing only what stays che
     await idle();
     await settle(() => /3 items chosen/.test(card().textContent!));
     assert.match(card().textContent!, /3 items chosen\s*2 left alone/);
-    assert.ok(boxes().every((box) => box.disabled));
-    assert.deepEqual(
-      boxes().map((box) => box.checked),
-      [true, true, false, true, false, false, false, true, true],
-    );
+    assert.equal(boxes().length, 0, "the confirmed checklist can no longer be changed");
   } finally {
     Reflect.deleteProperty(window, "qmDesktop");
     await h.close();
   }
+});
+
+test("only a confirmation sent after the checklist closes it", () => {
+  const confirm = slurpConfirmMessage(found, ["code/app"]);
+  const choice = (...said: Array<[seq: number | undefined, text: string]>) =>
+    slurpChoice(
+      { items: found, seq: 3 },
+      said.map(([entrySeq, text]) => ({ entrySeq, text })),
+      (message) => message.text,
+    );
+  assert.equal(choice([1, confirm], [5, "I connected Gmail. Please continue."]), undefined);
+  assert.deepEqual(choice([5, "skip the env files"], [undefined, confirm]), { chosen: ["code/app"], latest: true });
+  assert.deepEqual(choice([5, confirm], [9, "thanks"]), { chosen: ["code/app"], latest: false });
 });
