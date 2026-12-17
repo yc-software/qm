@@ -321,7 +321,7 @@ test("a protocol 2 group chat with a guest answers its team in a separate extern
   }
 });
 
-test("a guest chat message the host scopes to a connector gets only that connector, with its source on each call", async (t) => {
+test("a scoped guest chat message gets only its connector, with its source on each call; a direct chat's calls name the message its turn answers", async (t) => {
   const { built, genericChat, deliver } = await genericChatApp();
   const remote = await startMcpTestServer(t, { stateless: true, json: true });
   configurePublicFetch(new Set([new URL(remote.url).origin]), () => false);
@@ -342,9 +342,23 @@ test("a guest chat message the host scopes to a connector gets only that connect
     assert.equal(await tools.callMcpTool("records", { operation: "invoke", tool: "query" }), "ran query");
     const call = remote.requests.find((r) => r.rpc === "tools/call");
     assert.deepEqual([call?.actor, call?.source], ["ada@example.com", "7001/88/1401"]);
+    const direct = event({ protocol: 2, body: "!hold direct", eventId: "ev-dm", messageId: "1402" });
+    Object.assign(direct.chat, { kind: "dm", members: direct.chat.members.filter((m) => m.id !== "6") });
+    const query = async (payload: object, hold = "direct") => {
+      await deliver(payload);
+      await settle(async () => mockHeldTurns.get(hold) !== undefined);
+      await mockHeldTurns.get(hold)!.tools.callMcpTool("records", { operation: "invoke", tool: "query" });
+      return remote.requests.findLast((r) => r.rpc === "tools/call")?.sourceMessageId;
+    };
+    const later = (id: string, body: string, origin?: string) =>
+      Object.assign({}, direct, { event_id: id, origin, message: { ...direct.message, id, body } });
+    const named = [call?.sourceMessageId, await query(direct), await query(later("1403", "more"))];
+    for (const held of ["scoped", "direct"]) mockHeldTurns.release(held);
+    named.push(await query(later("1404", "!hold elsewhere", "https://dev.example.test"), "elsewhere"));
+    assert.deepEqual(named, [undefined, "1402", "1402", undefined]);
   } finally {
     configurePublicFetch(new Set());
-    mockHeldTurns.release("scoped");
+    for (const held of ["scoped", "direct", "elsewhere"]) mockHeldTurns.release(held);
     await genericChat.close();
   }
 });
