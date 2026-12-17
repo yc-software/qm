@@ -28,19 +28,20 @@ async function sharedTs(
   fileId: string,
   target: { container: string; root?: string },
   oldest: string,
-): Promise<string | undefined> {
+): Promise<{ ts?: string; error?: string }> {
   for (let attempt = 0; attempt < 8; attempt++) {
     const page = await (connection.call as SlackCall)(target.root ? "conversations.replies" : "conversations.history", {
       channel: target.container,
       ...(target.root ? { ts: target.root } : {}),
       oldest,
     });
-    const messages = page?.messages as { ts?: string; files?: { id?: string }[] }[] | undefined;
+    if (!page?.ok) return { error: String(page?.error ?? "Slack returned no result") };
+    const messages = page.messages as { ts?: string; files?: { id?: string }[] }[] | undefined;
     const ts = messages?.find((message) => message.files?.some((file) => file.id === fileId))?.ts;
-    if (ts) return ts;
+    if (ts) return { ts };
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
-  return undefined;
+  return {};
 }
 
 export async function slackReply(ctx: ApiCtx, send: boolean): Promise<void> {
@@ -148,14 +149,14 @@ export async function slackReply(ctx: ApiCtx, send: boolean): Promise<void> {
         ...((body.text as string).trim() ? { initial_comment: body.text } : {}),
       });
       if (!done?.ok) throw new Error(done?.error ?? "Slack rejected file share");
-      const ts = await sharedTs(connection, uploads[0]!.id, target, beforeShare);
-      if (!ts)
+      const shared = await sharedTs(connection, uploads[0]!.id, target, beforeShare);
+      if (!shared.ts)
         reportFailure(
           "slack reply: file share timestamp",
-          new Error(`no message since ${beforeShare} shares ${uploads[0]!.id} in ${target.container}`),
+          new Error(shared.error ?? `no message since ${beforeShare} shares ${uploads[0]!.id} in ${target.container}`),
           `session=${body.sessionId}`,
         );
-      return recordReply(ts, connection.user ?? ctx.actor!.p);
+      return recordReply(shared.ts, connection.user ?? ctx.actor!.p);
     }
     attemptedSend = true;
     const result = await connection.call("chat.postMessage", {
