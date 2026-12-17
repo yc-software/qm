@@ -109,7 +109,14 @@ struct DraftStore {
   static func conversations(_ account: String) -> [Conversation] {
     let files = records(account)
     return files.compactMap { file in
-      guard let record = try? load(file),
+      let loaded: Record?
+      do {
+        loaded = try load(file)
+      } catch {
+        Log.drafts.failure("Listing a saved draft", error)
+        return nil
+      }
+      guard let record = loaded,
         !record.text.isEmpty || record.pending != nil || !(record.attachments ?? []).isEmpty,
         var conversation = record.conversation, conversation.localOnly == true
       else { return nil }
