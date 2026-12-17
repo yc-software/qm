@@ -1033,7 +1033,7 @@ test("the broker queues a reviewed PR on a required queue without issuing a dire
     },
   };
   const held = await brokerCredentialCall({ ...options, reviews: requiresConsent });
-  assert.deepEqual(held.mergeConsent, { owner: "o", repo: "r", number: 7, sha });
+  assert.deepEqual(held.mergeConsent, { owner: "o", repo: "r", number: 7, sha, from });
   const queue = (current = true) =>
     brokerCredentialCall({
       ...options,

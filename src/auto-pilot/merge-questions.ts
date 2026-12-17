@@ -5,9 +5,9 @@ import { USER_KINDS, type Item } from "../sessions/items.ts";
 import type { PgPool } from "../persistence/pg-pool.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { jsonbStringify } from "../util/text.ts";
-import type { MergeTarget } from "./merge-gate.ts";
+import type { ReviewedTarget } from "./merge-gate.ts";
 
-interface MergeQuestion extends MergeTarget {
+interface MergeQuestion extends ReviewedTarget {
   key: string;
   threadRef: string;
   actorId: string;
@@ -19,7 +19,7 @@ export type MergeQuestionStore = ReturnType<typeof createMergeQuestionStore>;
 export function createMergeQuestionStore(pg: PgPool) {
   async function matches(tenant: Tenant, question: MergeQuestion, repliedAt: number) {
     const [row] = await pg.forTenant(tenant).q(
-      `SELECT NOT (json ? 'ambiguous') AND json @> ($3::jsonb - 'sha') AS same_pr, json
+      `SELECT NOT (json ? 'ambiguous') AND json @> ($3::jsonb - 'sha' - 'from') AS same_pr, json
        FROM idempotency WHERE tenant_id = $1 AND id = $2`,
       [tenant.id, question.key, jsonbStringify(question)],
     );
@@ -29,6 +29,7 @@ export function createMergeQuestionStore(pg: PgPool) {
     const { sha, at, disclosure } = recorded;
     if (
       typeof sha !== "string" ||
+      typeof recorded.from !== "string" ||
       !Number.isSafeInteger(at) ||
       !(at <= repliedAt && repliedAt <= Date.now()) ||
       (disclosure !== undefined && typeof disclosure !== "string")
@@ -94,7 +95,7 @@ export function createMergeQuestionStore(pg: PgPool) {
         `INSERT INTO idempotency (tenant_id, id, json) VALUES ($1, $2, $3)
          ON CONFLICT (tenant_id, id) DO UPDATE SET json = idempotency.json || '{"ambiguous":true}'::jsonb
          WHERE idempotency.tenant_id = $1 AND NOT (idempotency.json ? 'ambiguous')
-           AND NOT (idempotency.json @> (EXCLUDED.json - 'at' - 'sha'))
+           AND NOT (idempotency.json @> (EXCLUDED.json - 'at' - 'sha' - 'from'))
          RETURNING NOT (json ? 'ambiguous') AS valid`,
         [tenant.id, question.key, jsonbStringify({ ...question, at })],
       );

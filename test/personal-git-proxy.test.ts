@@ -101,6 +101,7 @@ test("a submission claim checks the transcript, queue, lease and question in the
     owner: "example",
     repo: "app",
     number: 1,
+    from: "b".repeat(40),
     sha: "a".repeat(40),
   };
   assert.ok(await questions.record(testTenant, q));
@@ -197,7 +198,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   const writes: { url: string; body?: string }[] = [];
   let mergeAnswer = { status: 200, body: { merged: true } as object };
   let reviewVerdict = "accept";
-  const reviewedBase = "a".repeat(40);
+  let reviewedBase = "a".repeat(40);
   let currentBase = reviewedBase;
   let headRefOid = sha;
   let mergeStateStatus = "BLOCKED";
@@ -244,17 +245,17 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
     }
     if (init.method === "GET") {
       assert.ok(url.includes("/compare/"));
-      const original = url.includes(`...${sha}`);
+      const original = url.includes(`${"a".repeat(40)}...${sha}`);
       const patch = original ? "round prices" : revision;
       const answer = {
-        merge_base_commit: { sha: currentBase },
+        merge_base_commit: { sha: original && revision ? "a".repeat(40) : currentBase },
         files: [
           {
             filename: "total.ts",
             status: "modified",
             patch:
               patch &&
-              `${original ? "" : "@@ -1 +1 @@\n+inserted\n"}@@ -${original ? 1 : 6} +8 @@\n+unchanged\n@@ -10 +10 @@\n+same line\n@@ -20 +20 @@\n${"+shared context\n".repeat(1000)}+${patch}`,
+              `${original ? "" : "@@ -1 +1 @@\n+inserted\n"}@@ -${original ? 1 : 6} +8 @@\n+unchanged\n${Array.from({ length: 1000 }, (_, i) => `+shared context ${i}\n`).join("")}${original ? "+removed\n" : ""}+${patch}`,
           },
         ],
       };
@@ -542,6 +543,12 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   questionRun = "another-question";
   assert.equal((await run(input, continuation, "slack-reply")).status, 403);
   questionRun = "question";
+  revision = "charge customer";
+  currentBase = reviewedBase = "b".repeat(40);
+  const retargeted = await run(input, { ...claims, runId: "retargeted" });
+  assert.equal((retargeted.response as { reason: string }).reason, "would charge customer");
+  currentBase = reviewedBase = "a".repeat(40);
+  revision = "";
   headRefOid = "d".repeat(40);
   const updated = { ...input, body: input.body.replace(sha, headRefOid) };
   reviewVerdict = "request-changes";
@@ -572,11 +579,11 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   assert.equal(judged.length, count + 2);
   assert.doesNotMatch(judged[count]!, /round cents/);
   assert.match(judged.at(-1)!, /-\+round prices.*\+\+round cents/s);
-  assert.ok(judged.at(-1)!.split("shared context").length <= 4);
+  assert.doesNotMatch(judged.at(-1)!, /shared context 500/);
   assert.equal(judged.at(-1)!.split("unchanged").length, 2);
   assert.match(judged.at(-1)!, /-@@ -1 .*\+@@ -6 /s);
   assert.match(judged.at(-1)!, /inserted/);
-  assert.doesNotMatch(judged.at(-1)!, /same line/);
+  assert.match(judged.at(-1)!, /-\+removed/);
   assert.equal(writes.at(-1)?.body, updated.body);
   headRefOid = sha;
   turn++;

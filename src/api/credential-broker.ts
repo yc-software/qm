@@ -22,7 +22,7 @@ import {
   mergeStatus,
   type ChangesAt,
   reviewedHead,
-  type MergeTarget,
+  type ReviewedTarget,
 } from "../auto-pilot/merge-gate.ts";
 import { enqueuePull, markReady, type GitHubRequest } from "../auto-pilot/github-merge.ts";
 import { type ConsentCheck, describeMerge } from "../auto-pilot/merge-consent.ts";
@@ -75,9 +75,9 @@ export type BrokerAudit = (e: {
 export interface BrokerResult {
   status: number;
   json: unknown;
-  mergeConsent?: MergeTarget;
+  mergeConsent?: ReviewedTarget;
   changesAt?: ChangesAt;
-  mergeQuestion?: MergeTarget;
+  mergeQuestion?: ReviewedTarget;
 }
 
 const ALLOWED_CALLER_HEADERS = new Set(["accept", "accept-language", "content-type", "user-agent"]);
@@ -476,7 +476,7 @@ export async function brokerCredentialCall(opts: {
     if (typeof review === "string") return deny(403, "auto_pilot_merge_held", review, rec.host);
     return {
       ...deny(403, "auto_pilot_merge_held", "A personal merge question is required.", rec.host),
-      mergeQuestion: target,
+      mergeQuestion: { ...target, from: review.subject.from! },
     };
   }
   if (body.mergeStatusFor !== undefined) {
@@ -505,8 +505,8 @@ export async function brokerCredentialCall(opts: {
       ...(merge.changesAt ? { changesAt: merge.changesAt } : {}),
     };
   }
-  if (opts.approvedMerge) {
-    const current = await opts.approvedMerge();
+  if (opts.approvedMerge && merge) {
+    const current = await opts.approvedMerge(merge.target);
     if (current !== true) {
       const { error, message } = current.refusal;
       return { ...deny(error === "consent_used" ? 409 : 403, error, message, rec.host), json: current.refusal };

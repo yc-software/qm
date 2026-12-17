@@ -189,11 +189,18 @@ function reviewedChanges(compared: Comparison, base: string, sha: string) {
   };
 }
 
-export type ChangesAt = (sha: string) => Promise<ReturnType<typeof reviewedChanges>>;
+export type ReviewedTarget = MergeTarget & { from: string };
+export type ChangesAt = (target: ReviewedTarget) => Promise<ReturnType<typeof reviewedChanges>>;
 
 type MergeCheck =
   | string
-  | { target: MergeTarget; needsConsent: boolean; queuePullId?: string; readyPullId?: string; changesAt?: ChangesAt };
+  | {
+      target: ReviewedTarget;
+      needsConsent: boolean;
+      queuePullId?: string;
+      readyPullId?: string;
+      changesAt?: ChangesAt;
+    };
 
 export async function autoPilotMergeCheck(
   method: string,
@@ -236,17 +243,15 @@ export async function autoPilotMergeCheck(
     if (mergeBase !== subject.from)
       return `auto-pilot holds this merge: the pull request now diverges from ${mergeBase ?? "an unknown commit"}, but QM reviewed the diff from ${subject.from}. Review it again.`;
   }
-  const target = { ...merge.pull, sha: head };
+  const target = { ...merge.pull, sha: head, from: subject.from! };
   if (merge.ready) return { target, needsConsent: false, readyPullId: pr.id };
   return {
     target,
     needsConsent: requireConsent === true || !mergeable(record),
-    async changesAt(sha) {
-      if (!isCommit(sha)) return { why: "invalid revision for comparison" };
-      const revision = sha === head ? review : await reviewedHead({ ...target, sha }, reviews);
-      if (typeof revision === "string") return { why: revision };
-      const from = revision.subject.from!;
-      const diff = sha === head && compared ? compared : await compareBase(github, slug, from, sha);
+    async changesAt({ sha, from }) {
+      if (!isCommit(sha) || !isCommit(from)) return { why: "invalid revision for comparison" };
+      const diff =
+        sha === head && from === target.from && compared ? compared : await compareBase(github, slug, from, sha);
       return reviewedChanges(diff, from, sha);
     },
     ...(pr.isMergeQueueEnabled ? { queuePullId: pr.id } : {}),
