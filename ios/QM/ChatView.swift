@@ -71,14 +71,11 @@ struct ChatView: View {
     .scrollDismissesKeyboard(.interactively)
     .onScrollGeometryChange(for: TranscriptGeometry.self) { geometry in
       TranscriptGeometry(
-        contentHeight: geometry.contentSize.height,
-        viewportHeight: geometry.containerSize.height - geometry.contentInsets.top
-          - geometry.contentInsets.bottom,
+        contentHeight: geometry.contentSize.height, viewportHeight: geometry.containerSize.height,
         distance: geometry.contentSize.height + geometry.contentInsets.bottom
           - geometry.visibleRect.maxY)
     } action: { previous, current in
       transcriptLaidOut = current.viewportHeight > 0
-      if visibleHeight != current.viewportHeight { visibleHeight = current.viewportHeight }
       guard transcriptLaidOut else { return }
       if followsLatest, !readerScrolling, !current.nearLatest,
         current.sizeChanged(since: previous)
@@ -88,6 +85,11 @@ struct ChatView: View {
         followsLatest = current.nearLatest
       }
       awayFromLatest = !followsLatest && current.away
+    }
+    .onScrollGeometryChange(for: CGFloat.self) { geometry in
+      geometry.containerSize.height - geometry.contentInsets.top - geometry.contentInsets.bottom
+    } action: { _, height in
+      visibleHeight = height
     }
     .onScrollPhaseChange { _, phase in
       readerScrolling = [.tracking, .interacting, .decelerating].contains(phase)
