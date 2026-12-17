@@ -82,10 +82,10 @@ function fixture() {
           threadRef === "ch:C1:1.0" ? ({ id: "canonical-uuid", scopeId: "channel:C1" } as Session) : null,
         childrenOf: async (id) => children.filter((child) => child.parentSessionId === id),
         descendantsOf: async (rootIds) => {
-          const found: Array<{ id: string; rootId: string; threadRef: string }> = [];
+          const found: Array<{ id: string; rootId: string; threadRef: string; parentId: string }> = [];
           const walk = (rootId: string, parentId: string) => {
             for (const child of children.filter((c) => c.parentSessionId === parentId)) {
-              found.push({ id: child.id, rootId, threadRef: child.threadRef });
+              found.push({ id: child.id, rootId, threadRef: child.threadRef, parentId });
               walk(rootId, child.id);
             }
           };

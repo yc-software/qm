@@ -190,6 +190,7 @@ export function createSessionMethods(
     currentResourceScopesForViewer,
     contextsFor,
     currentApprovals,
+    approvalsRaisedUnder,
     principalCanAccessCurrentScope,
     principalCanWriteScope,
     canContinueOnWeb,
@@ -563,32 +564,17 @@ export function createSessionMethods(
 
   async function decorateSessions(principalId: string, rows: Session[]): Promise<Session[]> {
     const all = rows.map(withoutStoredFacts);
-    const visibleById = new Map(all.map((session) => [session.id, session]));
-    const roots = all.map((session) => session.id);
-    const descendants = roots.length ? await deps.sessions.descendantsOf(roots) : [];
-    const descendantIds = new Set(descendants.map((d) => d.id));
-    const approvalIds = [...visibleById.keys(), ...descendantIds];
-    const approvals = approvalIds.length
-      ? await deps.approvals?.selectEntries({ where: { field: "sessionId", anyOfFold: approvalIds } })
-      : [];
-    const records = (approvals ?? []).map(([, record]) => record);
-    const below = [...new Set(records.map((record) => record.sessionId))].filter(
-      (id) => descendantIds.has(id) && !visibleById.has(id),
+    const { descendants, raised } = await approvalsRaisedUnder(all, (ids) =>
+      deps.sessions.getMany({ ids, threadRefs: [] }),
     );
-    const sessionOf = new Map(
-      [...all, ...(below.length ? await deps.sessions.getMany({ ids: below, threadRefs: [] }) : [])].map(
-        (session) => [session.id, session] as const,
-      ),
-    );
-    const approvalRows = (
-      await currentApprovals(
-        records.flatMap((record) => {
-          const session = sessionOf.get(record.sessionId);
-          return session ? [{ record, session }] : [];
-        }),
-      )
-    ).map(({ record }) => record);
+    const approvalRows = (await currentApprovals(raised)).map(({ record }) => record);
     const waiting = new Set(approvalRows.filter((r) => r.blocksInput !== false).map((r) => r.sessionId));
+    const asked = new Map<string, { pending: number; latestAt: number }>();
+    for (const { sessionId, createdAt = 0, request } of approvalRows) {
+      if (!samePerson(request?.actor.externalId, principalId)) continue;
+      const { pending, latestAt } = asked.get(sessionId) ?? { pending: 0, latestAt: 0 };
+      asked.set(sessionId, { pending: pending + 1, latestAt: Math.max(latestAt, createdAt) });
+    }
     const workingThreadRefs = await workingSessionThreadRefs(deps.sessions, deps.runs, waiting);
     const sharedAccess = new Map<string, Promise<boolean>>(
       all
@@ -681,6 +667,7 @@ export function createSessionMethods(
       subagents.size === 0 &&
       workingThreadRefs.size === 0 &&
       waiting.size === 0 &&
+      asked.size === 0 &&
       failedChildren.size === 0 &&
       jobCounts.size === 0 &&
       watchCounts.size === 0 &&
@@ -691,6 +678,7 @@ export function createSessionMethods(
       ...s,
       ...(workingThreadRefs.has(s.threadRef) ? { working: true } : {}),
       ...(waiting.has(s.id) ? { awaitingInput: true } : {}),
+      ...(asked.has(s.id) ? { approvals: asked.get(s.id)! } : {}),
       ...(failedChildren.has(s.id) ? { lastTurnFailed: true } : {}),
       ...(jobCounts.has(s.threadRef) ? { backgroundJobs: jobCounts.get(s.threadRef)! } : {}),
       ...(watchCounts.has(s.threadRef) ? { watches: watchCounts.get(s.threadRef)! } : {}),
@@ -1071,8 +1059,20 @@ export function createSessionMethods(
     async sessionChildren(principalId, sessionId) {
       const root = await sessionForViewer(sessionId, principalId);
       if (!root) return null;
-      const children = await deps.sessions.listDescendantsForParticipant(root.id, principalId, MAX_LISTED_CHILDREN);
-      return decorateSessions(principalId, children);
+      const [{ descendants, raised }, active] = await Promise.all([
+        approvalsRaisedUnder([root], (ids) => deps.sessions.getMany({ ids, threadRefs: [] })),
+        deps.runs.activeSessionIds(),
+      ]);
+      if (!descendants.length) return [];
+      const parents = new Map(descendants.map((d) => [d.id, d.parentId]));
+      const working = new Set(active);
+      const asking = new Set(raised.map(({ session }) => session.id));
+      const live = new Set<string>();
+      for (const d of descendants)
+        if (working.has(d.threadRef) || asking.has(d.id))
+          for (let id = d.id; parents.has(id) && !live.has(id); id = parents.get(id)!) live.add(id);
+      const listed = new Set([...descendants.slice(0, MAX_LISTED_CHILDREN).map((d) => d.id), ...live]);
+      return decorateSessions(principalId, await deps.sessions.listDescendantsForParticipant(principalId, [...listed]));
     },
 
     async sessionRows(principalId, ids) {

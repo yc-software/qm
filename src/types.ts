@@ -240,6 +240,7 @@ export interface Session {
   hasEntries?: boolean;
   working?: boolean;
   awaitingInput?: boolean;
+  approvals?: { pending: number; latestAt: number };
   lastTurnFailed?: boolean;
   canContinue?: boolean;
   backgroundJobs?: number;
@@ -557,6 +558,7 @@ export interface PendingApproval {
   call?: ApprovedToolCallSpec;
   grantCovers?: string;
   grantCaution?: string;
+  subagent?: string;
 }
 
 export interface ApprovedToolCallSpec {

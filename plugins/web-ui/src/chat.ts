@@ -117,6 +117,7 @@ import {
   type RunPoll,
   TAIL_TURNS,
   type ApprovalDecision,
+  type ApprovalSubmission,
   type AssistantWork,
   type CoreSession,
   type DeliveredFile,
@@ -576,6 +577,9 @@ export function createChatSurface(
     chatState.normalStreamFn = null;
     chatState.onWork = null;
     chatState.resolvingApprovals.clear();
+    subagentUi.approvals = [];
+    subagentUi.approvalsFor = null;
+    subagentUi.approvalsSeen = "";
     chatState.transcriptAnchorSeq = null;
     chatState.loadedPage = null;
     chatState.earlierCount = 0;
@@ -931,13 +935,18 @@ export function createChatSurface(
     teardownActiveChat();
   }
 
-  async function approveDuringRun(agent: Agent, decision: ApprovalDecision): Promise<void> {
-    if (chatState.resolvingApprovals.has(decision.requestId)) return;
+  async function decideInPlace(
+    agent: Agent,
+    decision: ApprovalDecision,
+    landed?: (submitted: ApprovalSubmission) => void,
+  ): Promise<ApprovalSubmission | undefined> {
+    if (chatState.resolvingApprovals.has(decision.requestId)) return undefined;
     chatState.resolvingApprovals.add(decision.requestId);
-    ctx.composer.state.error = "";
     drawActiveChat(agent);
     try {
-      await resolveApproval(decision);
+      const submitted = await resolveApproval(decision);
+      if (agent === chatState.agent) landed?.(submitted);
+      return submitted;
     } catch (err) {
       if (agent === chatState.agent) ctx.composer.state.error = errMessage(err, "Could not send the approval.");
     } finally {
@@ -946,13 +955,14 @@ export function createChatSurface(
         drawActiveChat(agent);
       }
     }
+    return undefined;
   }
 
   async function approveCommand(agent: Agent, decision: ApprovalDecision): Promise<void> {
     if (agent !== chatState.agent || !chatState.threadRef) return;
     if (agent.state.isStreaming) {
       if (activePendingApprovals().some((approval) => approval.requestId === decision.requestId))
-        await approveDuringRun(agent, decision);
+        await decideInPlace(agent, decision);
       return;
     }
     if (chatState.resolvingApprovals.size > 0) return;
@@ -965,7 +975,6 @@ export function createChatSurface(
       resolving = false;
       if (agent === chatState.agent) for (const id of ids) chatState.resolvingApprovals.delete(id);
     };
-    ctx.composer.state.error = "";
     drawActiveChat(agent);
     let unhide: (() => void) | undefined;
     try {
@@ -1015,9 +1024,12 @@ export function createChatSurface(
   }
 
   async function resolveCommandApproval(decision: ApprovalDecision): Promise<void> {
+    const agent = chatState.agent;
+    if (agent && subagentUi.approvals.some((a) => a.requestId === decision.requestId))
+      return resolveSubagentApproval(agent, decision);
     const ro = readOnly.approve(decision);
     if (ro) await ro;
-    else if (chatState.agent) await approveCommand(chatState.agent, decision);
+    else if (agent) await approveCommand(agent, decision);
   }
 
   function decidedTogether(a: PendingApproval): boolean {
@@ -1037,7 +1049,29 @@ export function createChatSurface(
         if (!chatState.resolvingApprovals.has(approval.requestId)) byId.set(approval.requestId, approval);
       }
     }
+    for (const approval of delegatedApprovals()) byId.set(approval.requestId, approval);
     return unresolvedApprovals([...byId.values()]);
+  }
+
+  function delegatedApprovals(): PendingApproval[] {
+    if (subagentUi.approvalsFor !== chatState.sessionId) return [];
+    return subagentUi.approvals.filter((a) => !chatState.resolvingApprovals.has(a.requestId));
+  }
+
+  async function loadApprovals(
+    sessionId: string,
+    opened?: Promise<{ approvals: PendingApproval[] } | null>,
+  ): Promise<PendingApproval[] | null> {
+    const read = opened ? 0 : ++subagentUi.approvalsRead;
+    const r = await (opened ?? fetchSessionApprovals(sessionId));
+    if (!r) return null;
+    const newest = opened ? subagentUi.approvalsFor !== sessionId : read > subagentUi.approvalsShown;
+    if (sessionId === chatState.sessionId && newest) {
+      subagentUi.approvals = r.approvals.filter((approval) => approval.subagent);
+      subagentUi.approvalsFor = sessionId;
+      subagentUi.approvalsShown = Math.max(read, subagentUi.approvalsShown);
+    }
+    return r.approvals.filter((approval) => !approval.subagent);
   }
 
   async function syncPendingApprovals(
@@ -1048,11 +1082,11 @@ export function createChatSurface(
   ): Promise<boolean> {
     const id = chatState.sessionId;
     if (!id || agent !== chatState.agent) return false;
-    const r = await (pending ?? fetchSessionApprovals(id));
-    if (!r || id !== chatState.sessionId || agent !== chatState.agent || !isCurrent()) return false;
+    const own = await loadApprovals(id, pending);
+    if (!own || id !== chatState.sessionId || agent !== chatState.agent || !isCurrent()) return false;
     const target = messages ?? agent.state.messages;
     for (const message of target) delete (message as AssistantWork).work?.pendingApprovals;
-    attachPendingApprovals(target, r.approvals ?? [], transcriptModel());
+    attachPendingApprovals(target, own, transcriptModel());
     if (target === agent.state.messages) approvalsEpoch++;
     return true;
   }
@@ -1443,6 +1477,7 @@ export function createChatSurface(
   const readOnly = createReadOnlySession({
     slackOutbox,
     resolvingApprovals: chatState.resolvingApprovals,
+    loadApprovals,
     onRedraw: () => drawActiveChat(),
     onDelivery,
     onScrollToBottom: scrollToBottom,
@@ -1821,7 +1856,8 @@ export function createChatSurface(
         : nothing,
     };
     if (roSession) {
-      const approvals = readOnly.approvals();
+      watchSubagents(roSession.id, subagentRows(sessionsState.list, roSession.id));
+      const approvals = [...readOnly.approvals(), ...delegatedApprovals()];
       const chatSurface = chatSurfaceOf(roSession);
       const slackReply = readOnly.slackReply();
       const slackUrl = sessionSlackUrl(roSession);
@@ -2965,8 +3001,11 @@ export function createChatSurface(
     ticking: false,
     rowsRoot: null as string | null,
     rowsTimer: null as ReturnType<typeof setInterval> | null,
-    approvals: new Map<string, PendingApproval[]>(),
-    approvalsKey: "",
+    approvals: [] as PendingApproval[],
+    approvalsFor: null as string | null,
+    approvalsSeen: "",
+    approvalsRead: 0,
+    approvalsShown: 0,
     acknowledged: new Set<string>(
       (() => {
         try {
@@ -2983,6 +3022,12 @@ export function createChatSurface(
     if (subagentUi.rowsTimer) clearInterval(subagentUi.rowsTimer);
     subagentUi.rowsTimer = rootId ? setInterval(() => refreshTree(rootId), SUBAGENT_POLL_MS) : null;
     subagentUi.rowsRoot = rootId;
+  }
+
+  function watchSubagents(rootId: string, rows: readonly SubagentRow[]): void {
+    const mirrored = isReadOnlySlackView() && sessionsState.list.find((s) => s.id === rootId)?.subagents?.running;
+    syncSubagentRowsRefresh(mirrored || rows.some((row) => row.state === "working") ? rootId : null);
+    syncSubagentApprovals(rows);
   }
 
   async function stopSubagent(rootId: string, row: SubagentRow): Promise<void> {
@@ -3038,39 +3083,30 @@ export function createChatSurface(
   }
 
   function syncSubagentApprovals(rows: readonly SubagentRow[]): void {
-    const waiting = rows.filter((row) => row.state === "waiting").map((row) => row.session.id);
-    const key = waiting.join(",");
-    if (key === subagentUi.approvalsKey) return;
-    subagentUi.approvalsKey = key;
-    for (const id of subagentUi.approvals.keys()) if (!waiting.includes(id)) subagentUi.approvals.delete(id);
-    for (const id of waiting)
-      void fetchSessionApprovals(id).then((r) => {
-        if (!subagentUi.approvalsKey.split(",").includes(id)) return;
-        subagentUi.approvals.set(id, r?.approvals ?? []);
-        drawActiveChat();
-      });
+    const asking = rows
+      .flatMap(({ session: { id, workingRun = "", approvals } }) =>
+        approvals ? [`${id}:${workingRun}:${approvals.pending}:${approvals.latestAt}`] : [],
+      )
+      .join();
+    if (asking === subagentUi.approvalsSeen) return;
+    subagentUi.approvalsSeen = asking;
+    reloadSubagentApprovals();
   }
 
-  function resolveSubagentApproval(childId: string, decision: ApprovalDecision): void {
-    if (chatState.resolvingApprovals.has(decision.requestId)) return;
-    chatState.resolvingApprovals.add(decision.requestId);
-    ctx.composer.state.error = "";
-    drawActiveChat();
-    void resolveApproval(decision)
-      .then(() => {
-        subagentUi.approvals.set(
-          childId,
-          (subagentUi.approvals.get(childId) ?? []).filter((a) => a.requestId !== decision.requestId),
-        );
-      })
-      .catch((err: unknown) => {
-        ctx.composer.state.error = errMessage(err, "Could not send the approval.");
-      })
-      .finally(() => {
-        chatState.resolvingApprovals.delete(decision.requestId);
-        subagentUi.approvalsKey = "";
-        void refreshSessions({ silent: true }).finally(() => drawActiveChat());
-      });
+  function reloadSubagentApprovals(): void {
+    const sessionId = chatState.sessionId;
+    if (sessionId) void loadApprovals(sessionId).then(() => drawActiveChat());
+  }
+
+  async function resolveSubagentApproval(agent: Agent, decision: ApprovalDecision): Promise<void> {
+    const submitted = await decideInPlace(agent, decision, ({ status }) => {
+      if (status === "gone") ctx.composer.state.error = APPROVAL_GONE_MESSAGE;
+      subagentUi.approvals = subagentUi.approvals.filter((a) => a.requestId !== decision.requestId);
+      subagentUi.approvalsShown = subagentUi.approvalsRead;
+    });
+    if (!submitted || agent !== chatState.agent) return;
+    reloadSubagentApprovals();
+    void refreshSessions({ silent: true }).finally(() => drawActiveChat());
   }
 
   const SUBAGENT_STATE_LABEL: Record<SubagentRow["state"], string> = {
@@ -3083,7 +3119,6 @@ export function createChatSurface(
   function subagentRowTpl(rootId: string, row: SubagentRow): TemplateResult {
     const now = Date.now();
     const elapsed = goalElapsedLabel(row.startedAt, row.endedAt ?? now);
-    const approvals = unresolvedApprovals(subagentUi.approvals.get(row.session.id) ?? []);
     const title = row.session.title?.trim() || "Subagent";
     return html`<div class="subagent-row ${row.state}" style=${`--subagent-depth:${row.depth - 1}`}>
       <button type="button" class="subagent-row-head" @click=${() => void openSessionById(row.session.id)}>
@@ -3107,13 +3142,6 @@ export function createChatSurface(
           : nothing
       }
       ${subagentStopTpl(rootId, row)}
-      ${
-        approvals.length
-          ? ctx.composer.composerApprovalPanel(approvals, (decision) =>
-              resolveSubagentApproval(row.session.id, decision),
-            )
-          : nothing
-      }
     </div>`;
   }
 
@@ -3123,15 +3151,15 @@ export function createChatSurface(
       syncSubagentRowsRefresh(null);
       return nothing;
     }
-    const rows = visibleSubagents(subagentRows(sessionsState.list, rootId), subagentUi.acknowledged);
-    syncSubagentRowsRefresh(rows.some((row) => row.state === "working") ? rootId : null);
+    const all = subagentRows(sessionsState.list, rootId);
+    const rows = visibleSubagents(all, subagentUi.acknowledged);
+    watchSubagents(rootId, all);
     pruneSubagentStops(rows);
-    syncSubagentApprovals(rows);
     subagentUi.ticking = rows.some((row) => row.state === "working" || row.state === "waiting");
     syncWorkTicker();
     if (!rows.length) return nothing;
     const single = rows.length === 1;
-    const expanded = single || subagentUi.expanded || rows.some((row) => row.state === "waiting");
+    const expanded = single || subagentUi.expanded;
     const failed = rows.some((row) => row.state === "failed");
     return html`
       <section class="bg-activity subagent-activity ${expanded ? "expanded" : ""} ${failed ? "has-failed" : ""}">
@@ -3251,8 +3279,6 @@ export function createChatSurface(
   function slackBranchFooter(roSession: CoreSession, agent: Agent): TemplateResult | typeof nothing {
     if (!isReadOnlySlackView()) return nothing;
     const branch = slackBranchStatus(sessionsState.list, roSession.id);
-    const root = sessionsState.list.find((s) => s.id === roSession.id);
-    syncSubagentRowsRefresh(branch || root?.subagents?.running ? roSession.id : null);
     if (!branch || agent.state.isStreaming) return nothing;
     return html`<article class="message-row assistant-row continued-row">
       <div class="assistant-body">

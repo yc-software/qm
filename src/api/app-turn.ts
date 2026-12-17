@@ -107,6 +107,7 @@ export function createTurnMethods(
     approvalResumable,
     approvalVisibleToViewer,
     pendingApprovalForSession,
+    approvalsAwaitingDecision,
     pendingApprovalResultForThread,
     viewerMayUseRun,
     runsVisibleTo,
@@ -801,9 +802,9 @@ export function createTurnMethods(
       };
     },
 
-    async listSessionApprovals(sessionId, viewer) {
-      if (!(await sessionForViewer(sessionId, viewer))) return [];
-      return pendingApprovalForSession(sessionId, { blockingOnly: false, viewer });
+    async listSessionApprovals(tenant, sessionId, viewer) {
+      const session = await sessionForViewer(sessionId, viewer);
+      return session ? approvalsAwaitingDecision(tenant, session, viewer) : [];
     },
 
     pendingApprovalForThread(threadRef, viewer) {

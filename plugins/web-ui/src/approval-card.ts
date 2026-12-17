@@ -143,17 +143,30 @@ function footer(count: number, o: ApprovalCardOptions): TemplateResult | typeof 
   </div>`;
 }
 
+const askers = (approvals: PendingApproval[]): Set<string | undefined> =>
+  new Set(approvals.map((a) => a.subagent && a.sessionId));
+
+function eyebrow(approvals: PendingApproval[]): TemplateResult | string {
+  const count = approvals.length;
+  const asker = approvals[0]!.subagent;
+  if (asker && askers(approvals).size === 1)
+    return html`<span class="ac-asker" dir="auto">${asker}</span> ${
+        count > 1 ? `needs your approval for ${count} calls` : "needs your approval"
+      }`;
+  return count > 1 ? `${count} calls need your approval` : "Needs your approval";
+}
+
 function card(
   o: ApprovalCardOptions,
   cls: string,
-  eyebrow: string,
+  approvals: PendingApproval[],
   tool: ApprovalCall | null,
   body: unknown,
-  n: number,
 ) {
+  const n = approvals.length;
   return html`<section class="ac-card ${cls} ${o.typing ? "declining" : ""}" role="group" aria-label="Approval">
     <header class="ac-head">
-      <span class="ac-eyebrow">${eyebrow}</span>
+      <span class="ac-eyebrow">${eyebrow(approvals)}</span>
       ${toolLine(tool)}
       <button type="button" class="ac-dismiss" ?disabled=${o.busy} @click=${o.declineAll}>
         ${n > 1 ? "Decline all" : "Decline"}
@@ -168,12 +181,11 @@ function singleCard(a: PendingApproval, o: ApprovalCardOptions): TemplateResult 
   return card(
     o,
     "",
-    "Needs your approval",
+    [a],
     call,
     html`<h3 class="ac-title" dir="auto">${approvalHeading(a, call)}</h3>
       <div class="ac-body">${approvalBody(a)}</div>
       ${grantChoice([a], o)}`,
-    1,
   );
 }
 
@@ -205,7 +217,7 @@ function rowButton(row: Row, o: ApprovalCardOptions, approved: boolean): Templat
   </button>`;
 }
 
-function rowView(row: Row, i: number, o: ApprovalCardOptions, titled: boolean): TemplateResult {
+function rowView(row: Row, i: number, o: ApprovalCardOptions, titled: boolean, asker?: string): TemplateResult {
   return html`<li class="ac-item ${titled ? "" : "ac-untitled"}">
     <details>
       <summary>
@@ -215,7 +227,9 @@ function rowView(row: Row, i: number, o: ApprovalCardOptions, titled: boolean): 
             titled
               ? html`<span class="ac-summary-top"
                   ><span class="ac-item-title" dir="auto">${row.heading}</span
-                  >${row.tool ? html`<span class="ac-tool">${row.tool}</span>` : nothing}</span
+                  >${asker ? html`<span class="ac-asker" dir="auto">${asker}</span>` : nothing}${
+                    row.tool ? html`<span class="ac-tool">${row.tool}</span>` : nothing
+                  }</span
                 >`
               : nothing
           }
@@ -228,13 +242,13 @@ function rowView(row: Row, i: number, o: ApprovalCardOptions, titled: boolean): 
   </li>`;
 }
 
-function rowsView(rows: Row[], o: ApprovalCardOptions): TemplateResult {
-  const titled = new Set(rows.map((r) => r.heading)).size > 1 || rows.some((r) => !r.preview);
+function rowsView(rows: Row[], o: ApprovalCardOptions, mixed: boolean): TemplateResult {
+  const titled = mixed || new Set(rows.map((r) => r.heading)).size > 1 || rows.some((r) => !r.preview);
   return html`<ol class="ac-items">
     ${repeat(
       rows,
       (r) => r.approval.requestId,
-      (r, i) => rowView(r, i, o, titled),
+      (r, i) => rowView(r, i, o, titled, mixed ? r.approval.subagent : undefined),
     )}
   </ol>`;
 }
@@ -251,16 +265,16 @@ function batchCard(approvals: PendingApproval[], o: ApprovalCardOptions): Templa
       ...(batch || !call ? {} : { tool: call.tool }),
     };
   });
+  const mixed = askers(approvals).size > 1;
   const purpose = approvals[0]!.purpose?.trim();
-  const common = purpose && rows.every((r) => r.heading === purpose) ? purpose : null;
+  const common = !mixed && purpose && rows.every((r) => r.heading === purpose) ? purpose : null;
   return card(
     o,
     "ac-batch",
-    `${approvals.length} calls need your approval`,
+    approvals,
     batch?.call ?? null,
-    html`${common ? html`<h3 class="ac-title" dir="auto">${common}</h3>` : nothing}${rowsView(rows, o)}
+    html`${common ? html`<h3 class="ac-title" dir="auto">${common}</h3>` : nothing}${rowsView(rows, o, mixed)}
     ${grantChoice(approvals, o)}`,
-    approvals.length,
   );
 }
 

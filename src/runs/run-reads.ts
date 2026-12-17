@@ -1,4 +1,5 @@
 import type { PgPool } from "../persistence/pg-pool.ts";
+import type { TurnRequest } from "../types.ts";
 import type { Run, RunStore } from "./run-store.ts";
 import { rowToRun, turnOrder } from "./run-rows.ts";
 
@@ -9,6 +10,7 @@ export function createRunReads(
   | "getByDedupKey"
   | "requestSources"
   | "activeForThreads"
+  | "approvalDecisionsInFlight"
   | "hasRunningForThreads"
   | "activeForThread"
   | "inFlightForThread"
@@ -22,6 +24,7 @@ export function createRunReads(
     | "getByDedupKey"
     | "requestSources"
     | "activeForThreads"
+    | "approvalDecisionsInFlight"
     | "hasRunningForThreads"
     | "activeForThread"
     | "inFlightForThread"
@@ -71,6 +74,22 @@ export function createRunReads(
           return [run.sessionId, run];
         }),
       );
+    },
+    async approvalDecisionsInFlight(tenant, threadRefs) {
+      const sentAt = new Map<string, number>();
+      if (!threadRefs.length) return sentAt;
+      const rows = await pg.forTenant(tenant).q(
+        `SELECT request::jsonb -> 'approval' AS approval, created_at FROM runs
+          WHERE tenant_id = $1 AND session_id = ANY($2::text[]) AND status IN ('pending','running')
+            AND jsonb_typeof(request::jsonb -> 'approval') = 'object'`,
+        [tenant.id, [...new Set(threadRefs)]],
+      );
+      for (const row of rows) {
+        const decision = row.approval as NonNullable<TurnRequest["approval"]>;
+        for (const requestId of [decision.requestId, ...(decision.also ?? [])])
+          sentAt.set(requestId, Math.max(sentAt.get(requestId) ?? 0, Number(row.created_at)));
+      }
+      return sentAt;
     },
     async hasRunningForThreads(tenant, threadRefs): Promise<boolean> {
       if (!threadRefs.length) return false;
