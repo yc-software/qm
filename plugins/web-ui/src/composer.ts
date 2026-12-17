@@ -2521,6 +2521,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       pendingSubmissions++;
       try {
         const sentFromThread = beginSend();
+        composerState.error = "";
         ctx.chat.drawActiveChat(agent);
         await deliver(agent, sentFromThread, text, text, [], draft);
       } finally {
