@@ -1,3 +1,4 @@
+import { TEST_TENANT } from "./support/test-tenant-id.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createSlackHistoryReader } from "../src/slack/history.ts";
@@ -17,7 +18,7 @@ function fixture(fail?: Error, opts: { externalAccess?: boolean; externalOn?: bo
   const reads: string[] = [];
   const core = {
     readSurfaceMessages: (c: string, o?: any) => (reads.push(c), cache.readMessages(c, o)),
-    surfaceHistoryFill: (c: string, t?: string) => cache.historyFill(ambientTenant(), c, t),
+    surfaceHistoryFill: (_tenant: string, c: string, t?: string) => cache.historyFill(ambientTenant(), c, t),
     rememberSurfaceHistory: async (events, fill) => void (await cache.ingest(events, fill ? { fill } : {})),
   } as SlackCoreClient;
   const calls: string[] = [];
@@ -56,7 +57,15 @@ function fixture(fail?: Error, opts: { externalAccess?: boolean; externalOn?: bo
   const { externalAccess } = opts;
   const externalParticipantsEnabled = async () => opts.externalOn ?? true;
   const reader = () =>
-    createSlackHistoryReader({ core, ids, directory, externalParticipantsEnabled, externalAccess, historyClient });
+    createSlackHistoryReader({
+      tenant: TEST_TENANT,
+      core,
+      ids,
+      directory,
+      externalParticipantsEnabled,
+      externalAccess,
+      historyClient,
+    });
   return { cache, calls, reads, state, reader, readHistory: reader() };
 }
 

@@ -286,6 +286,7 @@ export async function startSlackPlugin(
     ) as Pick<typeof historyApi.conversations, "history" | "replies">,
   };
   const readHistory = createSlackHistoryReader({
+    tenant,
     historyLimit: cfg.historyLimit,
     core,
     ids,

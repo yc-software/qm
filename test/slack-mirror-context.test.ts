@@ -1,3 +1,4 @@
+import { TEST_TENANT } from "./support/test-tenant-id.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createSlackHistoryReader } from "../src/slack/history.ts";
@@ -20,12 +21,13 @@ function fixture() {
   const cache = createPostgresSurfaceCache(testDatabaseUrl());
   const core = {
     readSurfaceMessages: cache.readMessages,
-    surfaceHistoryFill: (c: string, t?: string) => cache.historyFill(ambientTenant(), c, t),
+    surfaceHistoryFill: (_tenant: string, c: string, t?: string) => cache.historyFill(ambientTenant(), c, t),
     rememberSurfaceHistory: async (events, fill) => {
       await cache.ingest(events, fill ? { fill } : {});
     },
   } as SlackCoreClient;
   const readHistory = createSlackHistoryReader({
+    tenant: TEST_TENANT,
     core,
     ids,
     directory,
@@ -122,7 +124,7 @@ test("a top-level tag after a multi-day gap still sees earlier channel messages"
   assert.equal(earlier?.text, "the Claude key errors when I chat");
 });
 
-test("a long thread fill keeps each stored page and resumes after a failure", async () => {
+test("a long thread fills one page per read and resumes from its stored boundary after a failure", async () => {
   const { cache, readHistory, client } = fixture();
   await cache.ingest([{ container: "C1", ts: "3.000000", sub: "1.000000", text: "latest reply" }]);
   const from: unknown[] = [];
@@ -134,6 +136,7 @@ test("a long thread fill keeps each stored page and resumes after a failure", as
   }) as never;
   const partial = await readHistory(client, "C1", "1.000000");
   assert.deepEqual([partial.raw.map((m) => m.text).sort(), partial.hasMore], [["latest reply", "parent"], true]);
+  assert.match((await readHistory(client, "C1", "1.000000")).note!, /could not be read: timeout/);
   const filled = await readHistory(client, "C1", "1.000000");
   assert.deepEqual(filled.raw.map((m) => m.text).sort(), ["latest reply", "middle", "parent"]);
   const stored = await readHistory(client, "C1", "1.000000");
@@ -443,7 +446,7 @@ for (const source of ["mirror", "explicit-live"] as const) {
         blocks: [{ type: "section" }, { type: "task_card", task_id: "qm_status:t" }],
       },
     ];
-    const read = createSlackHistoryReader({ core: f.core, ids, directory, ...allow });
+    const read = createSlackHistoryReader({ tenant: TEST_TENANT, core: f.core, ids, directory, ...allow });
     const client = { conversations: { history: async () => ({ messages }), replies: async () => ({ messages }) } };
     const result = await read(client, "C1", "1", undefined, false, source === "explicit-live");
     assert.deepEqual(
@@ -481,7 +484,7 @@ test("explicit live context verifies reactions and never substitutes mirrored da
       replies: async () => ({ messages: [{ ts: "1.0", text: "waiting", user: "U1" }] }),
     },
   };
-  const readHistory = createSlackHistoryReader({ core, ids, directory, ...allow, historyClient });
+  const readHistory = createSlackHistoryReader({ tenant: TEST_TENANT, core, ids, directory, ...allow, historyClient });
   let outcome: any;
   const fulfiller = createSurfaceContextFulfiller({
     core: {
@@ -549,7 +552,7 @@ test("explicit live context verifies reactions and never substitutes mirrored da
 
 test("explicit live reads reject truncated threads instead of returning an unusable backward cursor", async () => {
   const f = fixture();
-  const read = createSlackHistoryReader({ core: f.core, ids, directory, ...allow, managed: true });
+  const read = createSlackHistoryReader({ tenant: TEST_TENANT, core: f.core, ids, directory, ...allow, managed: true });
   const client = {
     conversations: {
       replies: async ({ limit }: { limit: number }) => ({
@@ -567,7 +570,12 @@ test("a reply another of the deployment's bots wrote is not read back as this bo
     { container: "C7", ts: "1", text: "root <@UADA>", authorId: "U1", mentionsSelf: true },
     { container: "C7", ts: "2", sub: "1", text: "on it", botId: "BADA", bot: true, self: true },
   ]);
-  const { raw } = await createSlackHistoryReader({ core: f.core, ids, directory, ...allow })({}, "C7", "1", "3");
+  const { raw } = await createSlackHistoryReader({ tenant: TEST_TENANT, core: f.core, ids, directory, ...allow })(
+    {},
+    "C7",
+    "1",
+    "3",
+  );
   assert.deepEqual(
     raw.map((m) => [m.user, m.bot_id]),
     [

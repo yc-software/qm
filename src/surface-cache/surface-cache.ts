@@ -123,17 +123,26 @@ export function createPostgresSurfaceCache(
     now: number,
   ): Promise<void> {
     const where = [orgId, ...keyOf(fill), fill.container];
+    const extension = [...where, fill.thread ?? "", fill.boundaryTs ?? null, fill.complete, now, fill.from];
+    if (fill.from && fill.thread) {
+      await client.query(
+        `UPDATE channel_history_fills SET
+           boundary_ts = CASE WHEN $6::text::numeric > boundary_ts::numeric THEN $6::text ELSE boundary_ts END,
+           complete = complete OR $7, filled_at = $8
+         WHERE org_id = $1 AND surface = $2 AND account = $3 AND container = $4 AND thread = $5
+           AND boundary_ts::numeric >= $9::text::numeric`,
+        extension,
+      );
+      return;
+    }
     if (fill.from) {
       await client.query(
         `UPDATE channel_history_fills SET
-           boundary_ts = CASE
-             WHEN $6::text IS NULL THEN boundary_ts
-             WHEN $10 = ($6::numeric > boundary_ts::numeric) THEN $6
-             ELSE boundary_ts END,
+           boundary_ts = CASE WHEN $6::text::numeric < boundary_ts::numeric THEN $6::text ELSE boundary_ts END,
            complete = complete OR $7, filled_at = $8
          WHERE org_id = $1 AND surface = $2 AND account = $3 AND container = $4 AND thread = $5
-           AND CASE WHEN $10 THEN boundary_ts::numeric >= $9::numeric ELSE boundary_ts::numeric <= $9::numeric END`,
-        [...where, fill.thread ?? "", fill.boundaryTs ?? null, fill.complete, now, fill.from, Boolean(fill.thread)],
+           AND boundary_ts::numeric <= $9::text::numeric`,
+        extension,
       );
       return;
     }

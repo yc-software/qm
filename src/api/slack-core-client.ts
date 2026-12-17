@@ -49,6 +49,7 @@ import { modelDisplayName } from "../model/pi-models.ts";
 import type { ConversationEvent } from "../loops/sources/adapter.ts";
 import { slackConversationRef } from "../loops/sources/slack.ts";
 import { ambientTenant } from "../tenants/context.ts";
+import { inTenant } from "../tenants/claim.ts";
 import type { DeliveryLane, SlackDeliveryJobs } from "../slack/delivery-jobs.ts";
 
 interface StoredApprovalView extends Omit<PendingApproval, "reason"> {
@@ -101,7 +102,7 @@ export interface SlackCoreClient {
   readBlob(blobId: string): Promise<Buffer>;
   readFileArtifact(artifactId: string, viewerId: string): Promise<Buffer>;
   rememberSurfaceHistory?(events: IngestEvent[], fill?: HistoryFill): Promise<void>;
-  surfaceHistoryFill?(container: string, thread?: string): Promise<HistoryFill | null>;
+  surfaceHistoryFill?(tenant: string, container: string, thread?: string): Promise<HistoryFill | null>;
   readSurfaceMessages?(container: string, opts?: ReadMessagesOpts): Promise<CachedMessage[]>;
   ingestSurfaceEvents(events: IngestEvent[], self?: { name?: string; mentionId?: string }): Promise<void>;
   holdRoom?(container: string, source: SurfaceSource, left?: string): Promise<void>;
@@ -267,8 +268,9 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
       await deps.surfaceCache?.ingest(events, { backfill: true, ...(fill ? { fill } : {}) });
     },
 
-    async surfaceHistoryFill(container, thread) {
-      return (await deps.surfaceCache?.historyFill(ambientTenant(), container, thread)) ?? null;
+    async surfaceHistoryFill(tenant, container, thread) {
+      const cache = deps.surfaceCache;
+      return cache ? inTenant(tenant, (t) => cache.historyFill(t, container, thread)) : null;
     },
 
     async readSurfaceMessages(container, opts) {
