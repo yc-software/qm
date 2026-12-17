@@ -112,12 +112,19 @@ const STRICT_TOOL_APPROVAL_REASON = "strict posture: this tool call requires hum
 const DECLARED_TOOL_APPROVAL_REASON = "this tool asks for approval before each call";
 const APPROVAL_ARGS_MAX_CHARS = 16_000;
 const CALL_LABEL_FIELD = "purpose";
-const CALL_LABEL_SCHEMA = Type.Optional(
+export const CALL_LABEL_SCHEMA = Type.Optional(
   Type.String({
     description:
-      'What this call does, in one plain line, e.g. "Send Ada a Slack DM about the Friday meeting". Shown on the approval card; it does not change what runs.',
+      'When this call needs approval, your request to the person, shown on the approval card: one plain sentence, e.g. "Can I send Ada a Slack DM about the Friday meeting?". Calls sent together share one sentence for the whole set. It does not change what runs.',
   }),
 );
+
+export function takesCallLabel(tool: ToolDefinition): boolean {
+  const parameters: unknown = tool.parameters;
+  return (
+    isObj(parameters) && isObj(parameters.properties) && parameters.properties[CALL_LABEL_FIELD] === CALL_LABEL_SCHEMA
+  );
+}
 
 function splitCallLabel(params: unknown, labelled: boolean): { params: unknown; label?: string } {
   if (!isObj(params)) return { params };
@@ -233,6 +240,23 @@ export function withToolApprovalGate(
           const summary = { tool: tool.name, ...(resourceAction ? { action: resourceAction } : {}), reason };
           await recordCall(callId, { ...summary, blocked: "approval_unavailable" });
           return kit.approvalUnavailableResult(callId, summary, reason);
+        }
+        if (labelledParameters && !label) {
+          await recordCall(callId, { tool: tool.name, blocked: "approval_unasked" });
+          return recordResult(
+            callId,
+            { tool: tool.name, blocked: "approval_unasked" },
+            {
+              content: [
+                {
+                  type: "text" as const,
+                  text: "[blocked] this call needs the person's approval, and the card asks them in your words. Call again with `purpose`: one plain sentence asking for what you want to do.",
+                },
+              ],
+              details: {},
+            },
+            true,
+          );
         }
         ref.pendingApprovals?.push(
           callKey

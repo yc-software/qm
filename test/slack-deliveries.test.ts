@@ -523,7 +523,7 @@ test("calls held together reach Slack as one card, posted under the request it w
   const { posts } = await deliver(destination, undefined, undefined, "Approval needed", { approval });
   assert.deepEqual(
     posts.map((post) => post.text),
-    ["Approval needed: T (2 calls)"],
+    ["t × 2"],
   );
   const controls = (posts[0]!.blocks as Array<Record<string, any>>).at(-1)!.elements;
   assert.deepEqual(

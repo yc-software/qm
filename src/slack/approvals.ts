@@ -24,7 +24,7 @@ import {
   uploadFailureNote,
   withOrigin,
 } from "./lib.ts";
-import { alwaysConfirm, approvalReviewNotice, approvalReviewView, parseApprovalReviewAt } from "./approval-cards.ts";
+import { alwaysCovers, approvalReviewNotice, approvalReviewView, parseApprovalReviewAt } from "./approval-cards.ts";
 import {
   APPROVAL_ACTION_IDS,
   APPROVAL_REQUESTER_ONLY,
@@ -341,9 +341,9 @@ export function createApprovals(deps: {
         if (resolved.state !== "ready") return { say: CARD_NOT_READY[resolved.state] };
         const displayed = shown === undefined ? [resolved.own] : resolved.calls;
         const outdated = shown !== undefined && shown !== approvalsShown(displayed.map((call) => call.requestId));
-        const unconfirmed = clicked === "always" && (shown === undefined || !alwaysConfirm(displayed));
-        if (outdated || unconfirmed) await redrawCard(posted, resolved.calls);
-        if (outdated || unconfirmed) return null;
+        const unoffered = clicked === "always" && shown !== undefined && !alwaysCovers(displayed);
+        if (outdated || unoffered) await redrawCard(posted, resolved.calls);
+        if (outdated || unoffered) return null;
         return pendingSlackApprovals.begin(cardId).state === "ready" ? { ...resolved, displayed } : null;
       },
     );

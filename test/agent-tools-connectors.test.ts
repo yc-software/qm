@@ -34,7 +34,11 @@ function viaMcpCall(tools: ReturnType<typeof createAgentTools>, name: string) {
   return {
     ...mcpCall,
     execute: (id: string, args: unknown) =>
-      (mcpCall.execute as unknown as (i: string, p: unknown) => Promise<unknown>)(id, { tool: name, args }),
+      (mcpCall.execute as unknown as (i: string, p: unknown) => Promise<unknown>)(id, {
+        tool: name,
+        args,
+        purpose: "Can I?",
+      }),
   } as unknown as ReturnType<typeof createAgentTools>[number];
 }
 
@@ -161,8 +165,11 @@ test("a catalog tool asks per call and forwards the approval only on the approve
   };
   const catalog = catalogTools(ref).find((t) => t.name === "records");
   const send = { operation: "invoke", tool: "send-message", arguments: { to: "x" } };
+  const asking = { ...send, purpose: "Can I message x?" };
   await call(catalog, { operation: "invoke", tool: "find", arguments: {} });
-  await call(catalog, send);
+  assert.match(textOut(await call(catalog, send)), /Call again with `purpose`/);
+  assert.equal(ref.pendingApprovals!.length, 0, "a call that does not say what it asks for raises no card");
+  await call(catalog, asking);
   assert.deepEqual(calls, [[{ operation: "invoke", tool: "find", arguments: {} }, undefined]]);
   const card = ref.pendingApprovals!.at(-1)!;
   assert.equal(card.command, 'records {"arguments":{"to":"x"},"operation":"invoke","tool":"send-message"}');
@@ -172,7 +179,7 @@ test("a catalog tool asks per call and forwards the approval only on the approve
   assert.deepEqual(calls.at(-1), [send, card.approvalKey]);
   approved.clear();
   ref.pausedOnApproval = false;
-  await call(catalog, send);
+  await call(catalog, asking);
   assert.equal(calls.length, 2, "the next identical call needs its own approval");
   assert.equal(ref.pendingApprovals!.length, 2);
   assert.deepEqual(
@@ -414,8 +421,8 @@ test("an approval asked through either mcp_call form shows the same card and let
   const mcpCall = createAgentTools(ref, {
     mcpTools: [connectorTool("delete", "Delete an item.", { needsApproval: true })],
   }).find((t) => t.name === "mcp_call");
-  const paired = { server: "shop", tool: "delete", args: { id: 1 } };
-  const legacy = { tool: "shop_delete", args: { id: 1 } };
+  const paired = { server: "shop", tool: "delete", args: { id: 1 }, purpose: "Can I delete item 1?" };
+  const legacy = { tool: "shop_delete", args: { id: 1, purpose: "Can I delete item 1?" } };
   for (const [ask, run] of [
     [paired, legacy],
     [legacy, paired],
@@ -424,7 +431,7 @@ test("an approval asked through either mcp_call form shows the same card and let
     ref.pausedOnApproval = false;
     assert.match(textOut(await call(mcpCall, ask)), /blocked: needs human approval/);
     const card = ref.pendingApprovals!.at(-1)!;
-    assert.equal(card.command, 'shop_delete {"id":1}');
+    assert.deepEqual([card.command, card.purpose], ['shop_delete {"id":1}', "Can I delete item 1?"]);
     approved.add(card.approvalKey!);
     ref.pausedOnApproval = false;
     assert.match(textOut(await call(mcpCall, run)), /deleted/);
@@ -606,7 +613,7 @@ test("twelve independent connector sends in one model message all wait together 
   const ids = Array.from({ length: 12 }, (_, i) => String(i));
   faux.setResponses([
     fauxAssistantMessage(
-      ids.map((id) => fauxToolCall("mcp_call", { tool: "shop_send", args: { id } })),
+      ids.map((id) => fauxToolCall("mcp_call", { tool: "shop_send", args: { id }, purpose: "Can I send all twelve?" })),
       { stopReason: "toolUse" },
     ),
     fauxAssistantMessage("asked again"),

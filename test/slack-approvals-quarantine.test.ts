@@ -8,7 +8,8 @@ import type { TurnResult } from "../src/types.ts";
 import { approvalCardValue } from "../src/surfaces/approval-cards.ts";
 
 const shown = approvalCardValue("req-1", ["req-1"]);
-const unconfirmedAlways = { action_id: "hilo_allow_always", value: "req-1" };
+const noAlways = { card: { grantModes: { session: true, always: false } } };
+const unofferedAlways = { action_id: "hilo_allow_always" };
 
 type ActionHandler = (args: any) => Promise<void>;
 
@@ -20,6 +21,7 @@ function fixture(
     threadRef?: string;
     origin?: unknown;
     posted?: unknown[];
+    card?: object;
     hold?: (step: "lookup" | "update") => Promise<void> | undefined;
   },
   surfaceTools = false,
@@ -56,7 +58,7 @@ function fixture(
   const handlers: Array<{ pattern: RegExp; handler: ActionHandler }> = [];
   approvals.registerActions({ action: (pattern, handler) => void handlers.push({ pattern, handler }) });
   const card = { requestId: "req-1", command: "rm -rf /tmp/x", reason: "destructive", grantCovers: "Example / files" };
-  approvals.rememberSlackApprovals([{ ...card, grantCaution: "Example caution." }], {
+  approvals.rememberSlackApprovals([{ ...card, grantCaution: "Example caution.", ...results.card }], {
     requesterId: "U1",
     channel: "D1",
     approvalChannel: "D1",
@@ -160,31 +162,35 @@ test("an approved resume that succeeds leaves no pin behind, and its reply is a 
 
 test("the line saying where a request was asked stays on the card through a redraw and the decision", async () => {
   const from = { type: "context", block_id: "hilo_origin", elements: [{ type: "mrkdwn", text: "From <#C5>" }] };
-  const f = fixture({ submit: { status: "queued", runId: "R7" }, wait: { status: "ok", reply: "" }, posted: [from] });
-  await f.click(unconfirmedAlways);
+  const result = { submit: { status: "queued", runId: "R7" }, wait: { status: "ok", reply: "" } } as const;
+  const f = fixture({ ...result, posted: [from], ...noAlways });
+  await f.click(unofferedAlways);
   await f.clickApprove();
   const [redrawn, ...decided] = f.updates.map((update) => update.blocks);
   assert.equal(redrawn.indexOf(from), redrawn.length - 2, "above the buttons");
   for (const blocks of decided) assert.equal(blocks.at(-1), from, "under the decision line");
 });
 
-test("Allow always is granted only from a card that asked Slack to confirm it", async () => {
-  const f = fixture({ submit: { status: "queued", runId: "R6" }, wait: { status: "ok", reply: "" } });
-  await f.click(unconfirmedAlways);
-  assert.equal(f.submitted.length, 0, "a card posted before the confirm existed decides nothing");
-  const [allow, always, decline] = f.updates[0].blocks.at(-1).elements;
-  assert.deepEqual([allow.value, always.value, decline.value], [shown, shown, shown]);
-  assert.match(
-    always.confirm.text.text,
-    /^Example \/ files won't ask again in any conversation: this one and every later one .*\. Example caution\./,
+test("Always allow grants on the click with no dialog, only from a card that offers it", async () => {
+  const result = { submit: { status: "queued", runId: "R6" }, wait: { status: "ok", reply: "" } } as const;
+  const unoffered = fixture({ ...result, ...noAlways });
+  await unoffered.click(unofferedAlways);
+  assert.equal(unoffered.submitted.length, 0, "a card that does not offer Always decides nothing");
+  assert.deepEqual(
+    unoffered.updates[0].blocks.at(-1).elements.map((b: any) => [b.action_id, b.value]),
+    [
+      ["hilo_allow_once", shown],
+      ["hilo_deny", shown],
+    ],
   );
+  const f = fixture(result);
   await f.click({ action_id: "hilo_allow_always" });
   assert.deepEqual(f.submitted[0].approval, { requestId: "req-1", approved: true, scope: "always" });
   assert.deepEqual(
-    f.updates.slice(1).map((update) => update.text),
+    f.updates.map((update) => update.text),
     [
-      "⏳ Allowing always · rm -rf /tmp/x…",
-      "✅ Allowed always · rm -rf /tmp/x\nCovers `Example / files` in every conversation. Revoke in <https://qm.example/settings#approvals|Settings>.",
+      "⏳ Always allowing · rm -rf /tmp/x…",
+      "✅ Always allowed · rm -rf /tmp/x\nCovers `Example / files` in every conversation. Revoke in <https://qm.example/settings#approvals|Settings>.",
     ],
     "the receipt is complete when core queues the turn and is not drawn again when the turn ends",
   );
@@ -196,8 +202,9 @@ test("a card's redraw that lands after the decision never puts the buttons back"
     const held = new Promise<void>((resolve) => (release = resolve));
     let first = true;
     const hold = (step: string) => (step === slow && first ? ((first = false), held) : undefined);
-    const f = fixture({ submit: { status: "queued", runId: "R13" }, wait: { status: "ok", reply: "" }, hold });
-    const redraw = f.click(unconfirmedAlways);
+    const result = { submit: { status: "queued", runId: "R13" }, wait: { status: "ok", reply: "" } } as const;
+    const f = fixture({ ...result, hold, ...noAlways });
+    const redraw = f.click(unofferedAlways);
     await new Promise((resolve) => setImmediate(resolve));
     const decide = f.clickApprove();
     for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));

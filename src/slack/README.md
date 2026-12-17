@@ -181,48 +181,55 @@ the tokens, core simply runs without Slack.
   emoji-pile can't wake the agent once per emoji. _(Bounded by design: a reaction on someone else's non-root reply
   inside a followed thread isn't surfaced — the message thread-follow path owns that conversation.)_
 - **Commands matching a configured approval rule ask for approval in Slack.** No command-policy
-  rules ship by default. When a tool call hits an administrator-configured `require_approval`
-  rule, the bot posts a card titled by what the command is for, with the command, why it was
-  flagged, and up to three buttons: **Allow**, **Allow always** and **Decline**. **Allow** covers
-  only what the card shows. **Allow always** appears only when core offers a standing grant for
-  every call on the card and they all name the same grant. Clicking it opens Slack's own confirm
-  dialog, which names the grant, says it covers these calls and every later one in every
-  conversation, carries any caution core sent with the grant, and says where to revoke it. A
-  grant whose explanation does not fit that dialog's 300 characters is not offered in Slack.
-  Each grant covers the matched rule, not only the exact command text; deny rules still cannot
-  be bypassed. This works whether the turn _paused_
-  awaiting approval (`pending_approval`) or _finished with a reply but skipped_ the gated
-  command (collect-mode `ok` + `pendingApprovals`, what the real agent does) — in the latter
-  case the card is posted alongside the reply. A tool call that asks for approval gets a card
-  titled through the web card's title function: the one-line purpose the agent gave for the
-  call, or the tool's name in plain words when it gave none. Under the title the card shows what the call
-  really sends, as literal text: the tool in plain words when the title is the agent's purpose,
-  and every argument, on one small line when they fit in 200 characters and listed one per line
-  when they do not. Nothing is cut to make the short form, and the card reads the arguments
-  from the structured call core stores with the approval, not from the approval's command
-  text, which core cuts at 500 characters.
+  rules ship by default. Every approval card has the same shape: **the agent asks, QM shows
+  the facts.** The first line is the request in the agent's own words, as plain text that
+  cannot carry Slack formatting, links or mentions. Under it one small line holds what QM
+  itself knows about the request, which the agent cannot word, and then up to four buttons:
+  **Allow**, **Always allow**, **Decline** and **Review details**. There is no heading, no
+  argument list and no confirm dialog.
+  For a command that hits an administrator-configured `require_approval` rule, the request is
+  the purpose the agent gave the command (else core's one-line summary of it), and the small
+  line is core's summary when both exist, the first line of the command (up to 150
+  characters) and why it was flagged. A command the card had to cut gets **Review details**.
+  For a tool call that asks for approval, the request is the `purpose` the agent wrote on the
+  call: one sentence asking for what it wants to do. Core refuses a call that needs approval
+  and has no `purpose`, so the agent asks again with one; `mcp_call` takes `purpose` beside
+  `args`. The small line names the tool as core knows it: what a standing grant for it would
+  cover (`Server / tool`), else the tool's identifier. The arguments stay behind **Review
+  details**, read from the structured call core stores with the approval, not from the
+  approval's command text, which core cuts at 500 characters. A held message or a quarantined
+  tool output the security screen flagged shows the screen's own question and why it was
+  flagged.
+  **Allow** covers only what the card shows. **Always allow** appears only when core offers a
+  standing grant for every call on the card and they all name the same grant, and it grants
+  on the click. For a tool call the small line already names what the grant covers; for any
+  other card, and whenever core sent a caution with the grant, one more small line above the
+  buttons says what **Always allow** covers and carries the caution. Each grant covers the
+  matched rule, not only the exact command text; deny rules still cannot be bypassed. This
+  works whether the turn _paused_ awaiting approval (`pending_approval`) or _finished with a
+  reply but skipped_ the gated command (collect-mode `ok` + `pendingApprovals`, what the real
+  agent does) — in the latter case the card is posted alongside the reply.
   **Calls core holds together arrive as one card.** When core reports a batch for an approval
   (independent calls to the same tool held in one turn), Slack posts a single card for all of
-  them: the purpose they share (else the tool in plain words), a line with how many calls and
-  the tool, and a numbered line per call when every line fits whole: each call's own purpose
-  when they differ, else everything the call sends. Up to ten calls are listed; a longer batch,
-  or one with a line that would be cut, lists none. One click decides exactly the calls the
-  card shows, in the order shown, in one turn with one reply; **Decline** runs none of them.
+  them: the request once when the calls share it (one line per distinct request when they do
+  not), and the tool with how many calls, as `Server / tool × 12`. One click decides exactly
+  the calls the card shows, in the order shown, in one turn with one reply; **Decline** runs
+  none of them.
   The buttons carry the card's request and a digest of the requests it shows. If core holds a
   different set when the click arrives (some were decided elsewhere), nothing is decided and
   the card is redrawn with what core holds now.
   **Review details** (**Review messages** for a tool that sends messages) opens a Slack modal
-  with every call: the tool's identifier, every argument in full and the reason it asked. The
+  with every call: the tool, every argument in full, and each call's own request when they
+  differ; for a command, the whole command and why it was flagged. The
   modal is read from core when it opens, shows only to the person who asked, and pages with
   **Previous** / **Next** when the calls do not fit one view. It opens with a placeholder first
   because Slack honours a click's trigger for three seconds; opening and paging need no scope
   beyond the interactivity the buttons already use. A call too long to show in full there too
   leaves the card with **Decline** and a link to the web; nothing is approved unseen.
   The card settles to one small line once core accepts the decision and stays that way: **✅ Allowed
-  ·** and the card's title, then the tool in plain words when the title is the agent's
-  purpose (for a batch, the number of calls too); a command with neither purpose nor summary
-  shows the command. A standing grant adds what it covers and a link to the Approvals section
-  of web Settings, where it can be revoked. The agent's reply
+  ·** the request, then the tool and how many calls; a command with neither purpose nor
+  summary shows the command. A standing grant adds what it covers and a link to the Approvals
+  section of web Settings, where it can be revoked. The agent's reply
   arrives as a new message. A card posted away from where the request was made (asked in a
   channel or group DM, by a subagent or an automation, or on another surface) carries one
   small line saying where it came from, linked to the Slack thread when there is one, else to
@@ -231,8 +238,7 @@ the tokens, core simply runs without Slack.
   the decision. When core refuses the turn and still holds the
   approval, the buttons come back with the reason; when core reports the approval expired,
   the card reads no longer active. A card posted before these buttons existed still decides
-  its own request with the button clicked, except **Allow always**, which redraws the card so
-  the grant goes through the confirm.
+  its own request with the button clicked.
 - **Hand-offs are plain DMs.** When channel work needs another member's own logins, files or
   memory, the agent follows the `hand-off` skill: in Open conversations it uses the requester's own
   access; otherwise it sends that person a DM through `POST /v1/reach` with the full request, and
