@@ -36,7 +36,7 @@ export interface PageNotebook {
   onSeen?: (scope: ScopeId, slug: string, version: number) => void;
 }
 
-export interface PageChange extends PageRevision {
+interface PageChange extends PageRevision {
   slug: string;
   sessionId: string | null;
 }
