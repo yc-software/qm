@@ -13,7 +13,7 @@ export function approvalHeading(
 ): string {
   const summary = a.summary?.trim();
   if (a.purpose?.trim()) return a.purpose.trim();
-  if (summary && summary !== a.call?.tool) return summary;
+  if (summary && summary !== a.call?.tool) return a.call ? toolWords(summary) : summary;
   if (call) return toolWords(call.tool);
   return summary || "Run a command";
 }

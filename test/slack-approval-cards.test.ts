@@ -7,6 +7,7 @@ import {
   recoveredApprovalContext,
   createApprovalRegistry,
 } from "../src/slack/lib.ts";
+import { approvalHeading } from "../plugins/chassis/src/approval-title.ts";
 
 function cardControls(msg: { blocks: Array<Record<string, any>> }) {
   const at = msg.blocks.findIndex((b) => b.type === "actions" && b.elements[0].type === "radio_buttons");
@@ -359,6 +360,18 @@ test("a tool call card says what the call does in plain words, with everything i
   ]);
   const bare = { requestId: "req-5", command: 'web_search {"q":"x"}', summary: "web_search", reason: "asks each time" };
   assert.deepEqual(cardLines(approvalMessage([bare])).slice(0, 2), ["# Web search", "q: x"]);
+});
+
+test("the web card's title function names a tool's call as the Slack card does", () => {
+  const onSlack = (command: string, summary: string) =>
+    cardLines(approvalMessage([{ requestId: "req-6", command, summary, reason: "asks each time" }]))[0];
+  const onWeb = (summary: string, tool: string, named = tool) =>
+    `# ${approvalHeading({ summary, call: { tool } }, { tool: named })}`;
+  assert.equal(onSlack('auto_pilot waive {"action":"waive"}', "auto_pilot waive"), "# Auto pilot waive");
+  assert.equal(onWeb("auto_pilot waive", "auto_pilot"), "# Auto pilot waive");
+  assert.equal(onWeb("web_search", "web_search"), "# Web search");
+  assert.equal(onWeb("tools", "tools", "calendar_create_event"), "# Calendar create event");
+  assert.equal(approvalHeading({ summary: "Lists the files." }, null), "Lists the files.");
 });
 
 test("a call too long for one line lists every argument instead of cutting any", () => {
