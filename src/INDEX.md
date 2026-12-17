@@ -85,7 +85,7 @@ Feature flags, teams and the rest
 - Onboarding status has no table: it is a memory fact such as `Onboarding: completed v2 on <date>.` in the person's personal scope (`src/onboarding/onboarding.ts#export async function setOnboardingStatus`).
 - Module-level state set by `buildApp`, shared by the whole process: Postgres pooling and CA trust, the public-fetch allowlist, provider base URLs, principal links (`src/wiring.ts#configurePgPooling`, `src/wiring.ts#configurePublicFetch`, `src/wiring.ts#setProviderBaseUrls`, `src/wiring.ts#installPrincipalLinks`).
 - In memory only, lost on restart: all periodic timers, the egress relay buffer, `loopOwnerCache` and `layerBrokerCache` (`src/wiring.ts#const loopOwnerCache`, `src/wiring.ts#const layerBrokerCache`), and the single tree-sitter parser that `src/policy/command-policy.ts` loads at import.
-- Defaults for the run worker and timers are in `src/config.ts#CONFIG_DEFAULTS` (16 workers, 120 s lease, 3 attempts, 30 s shutdown drain). `TURN_WALL_CLOCK_SEC` defaults to 0; then `RUN_MAX_AGE_MS` defaults to 24 h, otherwise to twice the wall clock.
+- Defaults for the run worker and timers are in `src/config.ts#CONFIG_DEFAULTS`. `TURN_WALL_CLOCK_SEC` defaults to 0; then `RUN_MAX_AGE_MS` defaults to 24 h, otherwise to twice the wall clock.
 
 ## Already here, don't rebuild
 
@@ -99,7 +99,7 @@ Feature flags, teams and the rest
 - Extracting what a shell command really runs: `src/policy/command-policy.ts#scannableCommand`.
 - Lookalikes in `buildApp`, where the wrapped one is what `Core` and the orchestrator receive: `runs` (announces `working` on enqueue) over `runStore.runs`; `crons` (notifies the scheduler on change) over `cronsBase`; `runActivity` over `activityStore`; `modelCredentials` over `directModelCredentials`; `memory` (strategy) over `baseMemory` (registry and tidy) over `semanticMemory.memory` over `notebookMemory` (`src/wiring.ts#const runs: RunStore`, `src/wiring.ts#const crons: CronStore`, `src/wiring.ts#const baseMemory`).
 - `keychain`, `serviceCreds` and `connectorTokens` are three views of one `createKeychain` store: `serviceCreds` adds deployment broker credentials, `connectorTokens` adds an operator-token fallback (`src/wiring.ts#withDeploymentCredentials`, `src/wiring.ts#withOperatorTokenFallback`).
-- Two `buildApp` functions: `test/support/build-app.ts#export function buildApp` wraps the one here with a mock agent, a gate that lets workers claim runs only after the test starts the runtime or while a synchronous `app.turn` waits, and a stop when the test ends.
+- Test wrappers of `buildApp` and how they differ: `test/INDEX.md` (Lookalikes).
 - Two `ControlService` instances over the same `App`: one for agent tools (`src/wiring.ts#orchestratorDeps.control`), one for HTTP routes (`src/api/server.ts#createControlService(app, deps.scheduler)`).
 - Three things named org scope: `src/config.ts#export function orgScope` (reads `process.env`), the `orgScope` constant in `buildApp` (from `config.orgId`), and the one inside `createFeatureFlagStore` (calls `orgId()`).
 
@@ -132,7 +132,7 @@ Feature flags, teams and the rest
 - Unit, no database: `test/config.test.ts` (env parsing, defaults and boot refusals; asserts error wording), `test/command-policy.test.ts`, `test/teams.test.ts`, `test/egress-authz.test.ts` (local HTTP server, stub DNS and `fetch`), `test/record-in-binding.test.ts`, `test/render-start.test.ts`.
 - Postgres: `test/idempotency-store.test.ts`, `test/feature-flags.test.ts`, `test/postgres-teams.test.ts` (skipped without `DATABASE_URL`), `test/environment-store.test.ts`, `test/playground.test.ts`, `test/onboarding.test.ts`.
 - Boot: `test/start-qm.test.ts`; `test/shutdown-sequencing.test.ts` (listeners close only after `shutdownDrainMs`); `test/keychain-unconfigured.test.ts` (no connector key, `buildApp` throws); `test/migrate-main.test.ts` and `test/pre-baseline-refusal.test.ts` spawn `node src/migrate-main.ts` and are skipped without `DATABASE_URL`.
-- Most full-app tests build through `test/support/build-app.ts#export function buildApp`. The test files that import `src/wiring.ts` directly get none of that unless they add it: the real agent wiring, no claim gate, no automatic stop.
+- Most full-app tests build through `test/support/build-app.ts#export function buildApp`. Test files that import `src/wiring.ts` directly get the real agent wiring, no claim gate and no automatic stop unless they add them.
 - Tests that assert on wording or source text: `test/onboarding.test.ts` and `test/onboarding-slack-contract.test.ts` match phrases of `PROACTIVE_OPENER_PROMPT`; `test/public-architecture-docs.test.ts` matches `startSlackPlugin(desired, built.slackCore` in `src/start.ts`.
 - `test/core-cli-import-closure.test.ts` fails when the import closure of `src/config.ts` reaches `@renderinc/sdk`, `modal`, `e2b` or `@aws-sdk/client-s3`, or when a `cli/src` file reachable from `src/egress-authz-main.ts` is not copied by `deploy/egress-proxy/Dockerfile#COPY cli/src/`.
 

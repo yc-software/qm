@@ -280,7 +280,6 @@ Clients and operations:
   - Composio accounts: `src/api/routes/composio.ts#ownedAccount` (any status, used by `disconnect`), `src/api/routes/composio.ts#activeOwnedAccount` (ACTIVE and not disabled), `src/api/routes/composio.ts#usableAccount` (ownership, ACTIVE and not disabled, on a list item). `src/api/routes/composio.ts#composioUserIds` covers every id of the person; `composioUserId` is one id, and `authorize` and the callback use only the canonical one.
   - Slack has two person links: the Composio one (`src/api/routes/composio.ts#completeSlack`) and the native OAuth one (`src/api/routes/connectors.ts#linkNativeSlack`); `slackStatus` checks native first.
   - `catalog` in `src/api/routes/composio.ts` lists Composio toolkits; `catalog` in `src/api/routes/connectors.ts` lists native OAuth providers. `getApp` in `src/api/routes/apps.ts` is the route handler; `app.getApp` is the service lookup it calls. `src/api/routes/admin/origins.ts#sessionOrigin` builds the admin display origin; `src/sessions/session-store.ts#sessionOrigin` classifies a thread ref. `src/memory/strategies/per-turn.ts#parseFacts` is not the `parseFacts` here.
-  - Cron reads are in `src/api/routes/admin/cron-reads.ts`; cron changes are in `src/api/routes/admin/artifacts.ts`.
   - `/v1/ui-state` (generic per-person key/value) and `/v1/ui/canvas` (agent canvas) share one store. `FULFILL_WAIT_MS` is declared twice with the same value, in `src/api/routes/context.ts` and `src/api/surface-context-puller.ts`.
 
 ## Files

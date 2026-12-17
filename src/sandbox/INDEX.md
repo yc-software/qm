@@ -191,7 +191,6 @@ Elsewhere:
 - Shared helpers: `test/exec-file-ops.test.ts`, `test/exec-kill.test.ts`, `test/exec-process-session.test.ts`, `test/home-snapshot.test.ts`, `test/layer-tool-install.test.ts`, `test/connector-sdk.test.ts`, `test/load-probe.test.ts`.
 - Tenancy: `test/tenant-sandbox-shape.test.ts` and `test/tenant-sandbox-backend.test.ts` (two tenants on one Postgres; per-tenant credentials, name prefixes and backend choice), `test/home-snapshot-tenant.test.ts`, `test/tenant-background-sweeps.test.ts`, `test/swarm-modal.test.ts`, `test/process-level-stores.test.ts` (`superserve_config_epochs` is one table for all tenants), `test/advisory-lock.test.ts` (the legacy import runs once).
 - Tests that assert on wording or source text: `test/review-gate.test.ts` (real `git` and `sh` under a temp `HOME` against a loopback review endpoint; the refusal wording of `src/sandbox/review-gate.sh`), `test/config.test.ts` (the error wording of `sandboxSettings`), `test/managed-agents-client.test.ts` (reads `src/sandbox/managed-agents-sandbox-agent.proto` and asserts which `rpc` names are present and absent).
-- Test traps: `test/superserve-output-cap.test.ts` imports nothing from the Superserve code; it tests `src/util/text.ts#clampUtf8`.
 
 ## Traps
 

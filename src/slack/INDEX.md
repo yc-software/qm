@@ -145,7 +145,7 @@ History, context and search
 | `src/slack/envelope-staging.ts`     | Durable staging of envelopes not yet accepted, and the replay sweep. Exports `createEnvelopeStaging`, `envelopeKey`, `StagedEnvelope`.                                                       |
 | `src/slack/events.ts`               | Registers the Bolt event handlers and routes each message to mirror, inbox, directory sync or the turn handler. Exports `registerSlackEvents`.                                               |
 | `src/slack/external-access.ts`      | External-access policy: `parseExternalSlackAccess`, `companySlackActor`, `externalSlackNamespace`, the continue-private instruction and `extractPrivateContinuation`.                        |
-| `src/slack/history-rate-limit.ts`   | `SHARED_SLACK_HISTORY_LIMIT` (15) and `slackHistoryRateLimitMessage`, the text shown for a rate-limited history read.                                                                        |
+| `src/slack/history-rate-limit.ts`   | `SHARED_SLACK_HISTORY_LIMIT` and `slackHistoryRateLimitMessage`, the text shown for a rate-limited history read.                                                                             |
 | `src/slack/history.ts`              | `createSlackHistoryReader`: mirror-first channel and thread history with one live backfill per key; live only for `live` and external access.                                                |
 | `src/slack/http-events.ts`          | `createHttpEventsReceiver`: Bolt receiver over HTTP with signature check and deferred ack. Exports `SLACK_EVENTS_PATH`.                                                                      |
 | `src/slack/identity.ts`             | Pure identity and audience rules: `classifyUser`, `ChannelMeta` predicates, `computeChannelAudience`, `resolveChannelMembership`, `createUserCache`, `probeIdentityMode`.                    |
@@ -184,7 +184,7 @@ History, context and search
 - Identity and external access: `test/external-slack-policy.test.ts` (policy parsing, private continuation), `test/slack-live-search-auth.test.ts` (search floors), `test/slack-directory-freshness.test.ts`.
 - History and mirror: `test/slack-mirror-backfill.test.ts` (one backfill per key, never retried after failure), `test/slack-mirror-context.test.ts`, `test/slack-history-rate-limit.test.ts` (page sizes, `SLACK_HISTORY_LIMIT` bounds). In `test/slack-mirror-fidelity.test.ts` the tests labelled `(memory)` also need Postgres.
 - Wording pinned by tests: the refusal text `isn't fully internal` (`test/slack-index.integration.test.ts`), the rate-limit notice (`test/slack-rate-limit-notice.test.ts`, `test/slack-history-rate-limit.test.ts`), the stale-card line (`test/slack-approval-repost.test.ts`), card labels (`test/slack-approval-cards.test.ts`).
-- `cli/test/manifest-template.test.ts` requires the bot scopes and bot events of `src/slack/manifest.json` to equal those of `cli/templates/slack-manifest.json`; `test/slack-manifest.test.ts` requires `member_joined_channel` and `member_left_channel` in it.
+- `cli/test/manifest-template.test.ts` pins this manifest to the CLI template (see `cli/INDEX.md`); `test/slack-manifest.test.ts` requires `member_joined_channel` and `member_left_channel` in it.
 
 ## Traps
 

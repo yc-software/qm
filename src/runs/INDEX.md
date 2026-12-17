@@ -99,9 +99,8 @@ A run is one queued agent turn: a row in Postgres table `runs` holding the turn 
 - Signals: `test/run-signal-store.test.ts` (store, `startSignalPoll`, `waitForClientResult`), `test/agent-run-steering.test.ts` (steers, stops and parks through `createAgent` with a stubbed model).
 - Deploy handover: `test/deploy-drain.test.ts`, `test/postgres-instance-registry.test.ts`.
 - Streams and buses: `test/turn-stream.test.ts`, `test/run-stream-events.test.ts`, `test/postgres-run-stream.test.ts`, `test/session-state-bus.test.ts`, `test/run-events.test.ts`.
-- `test/run-availability.ts` (wake-ups, batch claims, hand-back while paused) has no `.test.ts` suffix; it runs only because `test/postgres-store.test.ts` imports it.
+- `test/run-availability.ts` (wake-ups, batch claims, hand-back while paused); how it runs: `test/INDEX.md` (Traps).
 - Worker claims under the test harness: `test/INDEX.md`. Many tests claim by hand with `claimById`.
-- The backend labelled `memory` in `test/run-store.test.ts` and `test/run-retry-delay.test.ts` is the Postgres store.
 - `test/run-retry-delay.test.ts` asserts that the recent-runs query plan names `idx_runs_created`. `test/worker-reaper.test.ts` waits in real time for `SHUTDOWN_SETTLE_MS` plus `SHUTDOWN_EXIT_MS` (18 s) in one test.
 
 ## Traps

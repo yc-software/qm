@@ -110,7 +110,7 @@ Live runner:
   - Three `buildOrchestrator`, in `test/support/context-compaction.ts`, `test/support/prompt-modes.ts` and `test/support/system-prompt-order.ts`, with different signatures (see Files).
   - Two `dm`: `test/support/orchestrator-app.ts#dm` takes `(text, extra)` and returns a `TurnRequest` on a fixed thread; `test/support/system-prompt-order.ts#dm` takes `(thread, text, extra)` and returns an `OrchestratorInput`.
   - Render: `test/support/fake-render.ts#createFakeRender` is a `RenderClient`; `test/support/fake-render.ts#createFakeRenderApi` is a recording `RenderApi` for the deploy code. Managed agents: `test/support/fake-managed-agents.ts#installFakeManagedAgents` is an in-process client; `test/support/fake-managed-agents-service.ts#startFakeManagedAgentsService` is the same provider at wire level. AWS: `test/support/fake-microvm.ts#installFakeMicrovm` (sandbox tests) and `test/support/aws-deploy-fakes.ts#fakeApi` with `test/support/aws-deploy-fakes.ts#fakeS3` (deploy tests) each fake the microVM API and S3.
-  - Live runner: the card helpers `waitFor`, `buttons` and `click` in `test/live-slack/scenarios-credential-approval.ts` are exported and reused by the auto-pilot scenarios; `test/live-slack/scenarios-deploy-access.ts` has private copies (`actionsOf` equals `buttons`).
+  - Live runner: the card helpers `waitFor`, `buttons` and `click` in `test/live-slack/scenarios-credential-approval.ts` are exported and reused by the auto-pilot scenarios.
 
 ## Files
 
@@ -257,7 +257,7 @@ Live runner:
 - The deploy-access scenarios also sign the portal session cookie with the runner's `DEPLOY_APPS_SESSION_SECRET` (`test/live-slack/scenarios-deploy-access.ts#portalSession`), so the runner needs the instance's values.
 - `test/live-slack/scenarios-auto-pilot.ts#withDb` connects to `process.env.DATABASE_URL` from the runner. No tag gates on it being set.
 - `test/live-slack/scenarios-twin.ts#pumpTarget` builds the events URL from `SLACK_EVENTS_PORT` only; it ignores `SLACK_EVENTS_TARGET_URL`, which the runner's pump and both `click` helpers honor.
-- The two `click` helpers send different encodings to the same URL: form-encoded `payload=` in `test/live-slack/scenarios-credential-approval.ts#export async function click`, which asserts status 200, and raw JSON in `test/live-slack/scenarios-deploy-access.ts#async function click`, which returns the status.
+- `test/live-slack/scenarios-deploy-access.ts` keeps private copies of these helpers (`actionsOf` equals `buttons`); the two `click` helpers send different encodings to the same URL: form-encoded `payload=` in `test/live-slack/scenarios-credential-approval.ts#export async function click`, which asserts status 200, and raw JSON in `test/live-slack/scenarios-deploy-access.ts#async function click`, which returns the status.
 - `test/live-slack/core.ts#findSessionTreeByThread` asks for one listing page (`limit=200`, category `all`); a root session beyond that page is not found.
 - `test/live-slack/arga.ts#seedTwinUsers` overwrites the twin bot token's scopes with the bot scopes in `src/slack/manifest.json#oauth_config`, and gives user tokens the user scopes of `test/live-slack/qa-driver.manifest.json#oauth_config` plus `channels:manage`. It throws if the twin does not report them back.
 - Twin scenarios that change twin-wide settings (bot scopes, rate limits) are in the `exclusive` lane and restore the settings in `finally` (`test/live-slack/scenarios-twin.ts#patchBotScopes`).
