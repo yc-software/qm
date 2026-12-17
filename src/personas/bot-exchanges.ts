@@ -6,7 +6,8 @@ import type { SessionStore } from "../sessions/session-store.ts";
 import type { BotMemoryCursor } from "./bot-memory-job-store.ts";
 import type { PersonaService } from "./persona-service.ts";
 
-const WINDOW_KINDS: readonly ItemKind[] = ["UserMessage", "SteeringMessage", "AgentMessage", "Retraction"];
+const MESSAGE_KINDS: readonly ItemKind[] = ["UserMessage", "SteeringMessage", "AgentMessage"];
+const BOT_REPLY_CHARS = 280;
 
 export interface Exchange {
   seq: number;
@@ -73,7 +74,13 @@ async function conversation(
           text: item.text,
         });
     } else if (answering && isShownReply(item) && !isHidden(item))
-      kept.push({ seq: item.seq, at: item.createdAt, speakerId: null, speaker: "Bot", text: item.text! });
+      kept.push({
+        seq: item.seq,
+        at: item.createdAt,
+        speakerId: null,
+        speaker: "Bot",
+        text: item.text!.length > BOT_REPLY_CHARS ? `${item.text!.slice(0, BOT_REPLY_CHARS)}…` : item.text!,
+      });
   }
   return kept;
 }
@@ -96,7 +103,11 @@ export async function exchangeWindow(
 ): Promise<ExchangeWindow> {
   const enqueued = new Set(cursor.eligibleSeqs);
   const editor = editors(deps, personaId, session);
-  const fresh = await deps.sessions.getItems(session.id, { sinceSeq: cursor.reviewedSeq + 1, kinds: WINDOW_KINDS });
+  const since = { sinceSeq: cursor.reviewedSeq + 1 };
+  const [fresh, retractions] = await Promise.all([
+    deps.sessions.getItems(session.id, { ...since, kinds: MESSAGE_KINDS }),
+    deps.sessions.getItems(session.id, { ...since, kinds: ["Retraction"] }),
+  ]);
   const taken: Item[] = [];
   let used = 0;
   for (const item of fresh) {
@@ -106,15 +117,20 @@ export async function exchangeWindow(
   }
   const throughSeq =
     taken.length === fresh.length
-      ? Math.max(cursor.notedSeq, taken.at(-1)?.seq ?? cursor.reviewedSeq)
+      ? Math.max(cursor.notedSeq, taken.at(-1)?.seq ?? cursor.reviewedSeq, retractions.at(-1)?.seq ?? 0)
       : taken.at(-1)!.seq;
-  const revisions = taken.flatMap((item) => messageRevision(item) ?? []);
-  const deleted = new Set(revisions.flatMap((r) => (r.action === "deleted" && r.targetSeq ? [r.targetSeq] : [])));
+  const revisions = retractions.flatMap((item) => messageRevision(item) ?? []);
+  const byTs = revisions.some((r) => !r.targetSeq)
+    ? await deps.sessions.getItems(session.id, { seqs: cursor.eligibleSeqs })
+    : [];
+  const seqOfTs = new Map(byTs.flatMap((item) => (item.externalId ? [[item.externalId, item.seq] as const] : [])));
+  const target = (r: (typeof revisions)[number]) => r.targetSeq ?? (r.ts ? seqOfTs.get(r.ts) : undefined);
+  const deleted = new Set(revisions.flatMap((r) => (r.action === "deleted" ? (target(r) ?? []) : [])));
   const edited = new Map(
-    revisions.flatMap((r) => (r.action === "edited" && r.targetSeq && r.text ? [[r.targetSeq, r.text] as const] : [])),
+    revisions.flatMap((r) => (r.action === "edited" && r.text && target(r) ? [[target(r)!, r.text] as const] : [])),
   );
   const current = taken.flatMap((item) => {
-    if (item.kind === "Retraction" || item.createdAt < sinceAt) return [];
+    if (item.createdAt < sinceAt) return [];
     const text = edited.get(item.seq);
     return text === undefined ? [item] : [{ ...item, text } as Item];
   });

@@ -72,7 +72,12 @@ export const indexOf = (pages: readonly MemoryPage[]) =>
   pages.map((page) => `${pageIndexLine(page)} (slug ${page.slug}, version ${page.version})`).join("\n");
 
 export const deliberateForgets = async (pages: PageStore, scope: ScopeId): Promise<ForgottenPage[]> =>
-  (await pages.forgotten(scope)).filter((page) => page.source !== "dream");
+  (await pages.forgotten(scope)).filter((page) => page.source === "tool" || page.source === "web");
+
+const afterForgets = (exchanges: readonly Exchange[], forgotten: readonly ForgottenPage[]) => {
+  const newest = Math.max(0, ...forgotten.map((page) => page.at));
+  return exchanges.filter((ex) => ex.change === "deleted" || ex.at > newest);
+};
 
 export const forgottenList = (forgotten: readonly ForgottenPage[]) =>
   forgotten.map((page) => `- ${page.name} (slug ${page.slug}), forgotten ${minuteStr(page.at)}`).join("\n");
@@ -108,7 +113,7 @@ Rules:
 - Ignore questions, small talk and instructions that only concern the task at hand.
 - Use absolute dates (YYYY-MM-DD). Put the source after each claim as "(Name, YYYY-MM-DD)". When a newer statement supersedes a claim, replace the claim and keep the newer source.
 - Prefer updating a page on the same subject over creating one, never create a near-duplicate of an indexed page, and skip what the notebook already says, including pages already changed during this conversation.
-- Never re-add the content of a forgotten page, to any page, from a message sent before the time it was forgotten; only a person stating it again afterwards brings it back.
+- Never re-add the content of a page forgotten on purpose, to any page.
 - A message marked DELETED was withdrawn: remove claims recorded only from it. An EDITED message replaces its earlier wording.
 - Link related pages with [[slug]].
 - Types: user is about a person working with the Bot, feedback is how they want the Bot to work, project is work, schedules and decisions, reference is where to find things.
@@ -131,15 +136,6 @@ function extractInput(
   ]
     .filter(Boolean)
     .join("\n\n");
-}
-
-function revives(name: string, forgotten: readonly ForgottenPage[], people: readonly Exchange[]): boolean {
-  const slug = pageSlug(name);
-  const lower = name.trim().toLowerCase();
-  const restatedAfter = (at: number) => people.some((ex) => ex.change !== "deleted" && ex.at > at);
-  return forgotten.some(
-    (gone) => (gone.slug === slug || gone.name.trim().toLowerCase() === lower) && !restatedAfter(gone.at),
-  );
 }
 
 async function appendTo(deps: MemoryJobDeps, scope: ScopeId, slug: string, text: string, by: Writer) {
@@ -173,7 +169,7 @@ async function applyChange(
   deps: MemoryJobDeps,
   scope: ScopeId,
   change: Record<string, unknown>,
-  context: { pages: Map<string, MemoryPage>; shown: Set<string>; forgotten: ForgottenPage[]; people: Exchange[] },
+  context: { pages: Map<string, MemoryPage>; shown: Set<string> },
   by: Writer,
   counts: Counts,
 ): Promise<boolean> {
@@ -184,7 +180,6 @@ async function applyChange(
       const same = context.pages.get(pageSlug(draft.name));
       if (same && draft.body)
         return applyChange(deps, scope, { op: "append", slug: same.slug, text: draft.body }, context, by, counts);
-      if (revives(draft.name, context.forgotten, context.people)) return (bump(counts, "blockedForgotten"), true);
       await deps.pages.create(scope, draft, by);
       return (bump(counts, "created"), true);
     }
@@ -223,10 +218,10 @@ export async function extractSession(
   counts: Counts,
 ): Promise<number> {
   const window = await exchangeWindow(deps, personaId, session, cursor, EXTRACT_INPUT_CHARS);
+  if (!deps.agent.oneShot) throw new Error("bot memory: extraction needs a model");
+  if (!personTurns(window.exchanges).length) return (bump(counts, "windowsWithoutEligibleMessages"), window.throughSeq);
   const people = personTurns(window.exchanges);
-  if (!people.length || !deps.agent.oneShot) return (bump(counts, "windowsWithoutEligibleMessages"), window.throughSeq);
   bump(counts, "windows");
-  bump(counts, "exchanges", window.exchanges.length);
   const speakers = new Set(people.map((ex) => ex.speakerId!));
   const by: Writer = {
     actorId: speakers.size === 1 ? [...speakers][0]! : scopeActor(scope),
@@ -240,6 +235,10 @@ export async function extractSession(
       deliberateForgets(deps.pages, scope),
       deps.pages.changedSince(scope, since),
     ]);
+    const evidence = { ...window, exchanges: afterForgets(window.exchanges, forgotten) };
+    bump(counts, "exchanges", pass === 0 ? evidence.exchanges.length : 0);
+    bump(counts, "droppedBeforeForget", pass === 0 ? window.exchanges.length - evidence.exchanges.length : 0);
+    if (!personTurns(evidence.exchanges).length) return window.throughSeq;
     const touchedSlugs = new Set(
       changed.flatMap((c) => (c.sessionId === session.id || c.source === "tool" || c.source === "web" ? [c.slug] : [])),
     );
@@ -247,14 +246,12 @@ export async function extractSession(
     const touched = list.filter((page) => touchedSlugs.has(page.slug));
     const out = await deps.agent.oneShot(
       EXTRACT_PROMPT,
-      extractInput(list, shown, touched, forgotten, window),
+      extractInput(list, shown, touched, forgotten, evidence),
       "memory_capture",
     );
     const context = {
       pages: new Map(list.map((page) => [page.slug, page])),
       shown: new Set(shown.map((page) => page.slug)),
-      forgotten,
-      people,
     };
     let settled = true;
     for (const change of jsonChanges(out))

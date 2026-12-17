@@ -46,6 +46,33 @@ CREATE FUNCTION public.acl_grants_bump_version() RETURNS trigger
       END
       $$;
 
+CREATE FUNCTION public.bot_memory_note_revision() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+    target bigint := NEW.target_seq;
+    at_ms bigint := (extract(epoch FROM clock_timestamp()) * 1000)::bigint;
+BEGIN
+    IF target IS NULL AND NEW.body ? 'ts' THEN
+        SELECT i.seq INTO target FROM public.items i
+         WHERE i.tenant_id = NEW.tenant_id AND i.session_id = NEW.session_id AND i.kind = 'UserMessage'
+           AND i.external_id = NEW.body->>'ts'
+         ORDER BY i.seq LIMIT 1;
+    END IF;
+    IF target IS NULL THEN
+        RETURN NULL;
+    END IF;
+    WITH touched AS (
+        UPDATE public.bot_memory_cursors c SET noted_seq = GREATEST(c.noted_seq, NEW.seq), noted_at = at_ms
+         WHERE c.tenant_id = NEW.tenant_id AND c.session_id = NEW.session_id AND target = ANY(c.eligible_seqs)
+        RETURNING c.tenant_id, c.scope_id
+    )
+    UPDATE public.bot_memory_jobs j
+       SET extract_due_at = COALESCE(j.extract_due_at, at_ms + 120000), pending_since = COALESCE(j.pending_since, at_ms)
+      FROM touched t WHERE j.tenant_id = t.tenant_id AND j.scope_id = t.scope_id;
+    RETURN NULL;
+END $$;
+
 CREATE FUNCTION public.claim_ack_emoji() RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -4700,6 +4727,8 @@ CREATE TRIGGER blobs_immutable BEFORE DELETE OR UPDATE ON public.blobs FOR EACH 
 
 CREATE TRIGGER blobs_no_truncate BEFORE TRUNCATE ON public.blobs FOR EACH STATEMENT EXECUTE FUNCTION public.forbid_mutation();
 
+CREATE TRIGGER bot_memory_note_revision AFTER INSERT ON public.items FOR EACH ROW WHEN ((new.kind = 'Retraction'::public.item_kind)) EXECUTE FUNCTION public.bot_memory_note_revision();
+
 CREATE TRIGGER file_artifacts_complete_upload AFTER INSERT ON public.file_artifacts FOR EACH ROW WHEN (((new.blob_key = ('files/uploads/'::text || new.id)) OR (new.blob_key = ((('files/uploads/'::text || replace((new.tenant_id)::text, '-'::text, ''::text)) || '/'::text) || new.id)))) EXECUTE FUNCTION public.complete_published_file_upload();
 
 CREATE TRIGGER file_artifacts_retire_edit_blob AFTER DELETE OR UPDATE OF blob_key ON public.file_artifacts FOR EACH ROW EXECUTE FUNCTION public.retire_file_edit_blob();
@@ -6018,4 +6047,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0053-a
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0054-approval-grants-drop-json-actor-lookup', '17a859552adee08e2a89e89e228eba31ee4c5a227be85c6e173a9ab1e18342b6');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0055-approval-grants-on-the-conversation-root', '574f7d64819cc54b62a52406a7e99959ac121bb6a43cd0e365c89dae0d25f771');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0056-memory-pages', '8f2f7ccc873440bce7586ca316bab8456e5f16e2b59989f51057567cd6b708cc');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0057-bot-memory-jobs', 'cb4d7679c77f853ae4b722c1f545225a5c153f6b3d04f71831022a450e6fd01b');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0057-bot-memory-jobs', '689843ee2817a97a759a0145ca7c4048a08e00f0093c2c5134730ebf79c1b52b');

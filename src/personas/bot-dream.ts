@@ -40,7 +40,7 @@ If nothing needs changing, output {"changes": []}.`;
 
 function survivor(slug: string, live: ReadonlySet<string>, mergedInto: ReadonlyMap<string, string>): string {
   let at = slug;
-  for (let hops = 0; !live.has(at) && mergedInto.has(at) && hops < mergedInto.size; hops++) at = mergedInto.get(at)!;
+  while (!live.has(at) && mergedInto.has(at)) at = mergedInto.get(at)!;
   return at;
 }
 
@@ -107,7 +107,12 @@ export async function dreamNotebook(
     return "unchanged since last dream";
   if (!deps.agent.oneShot) return "no model";
   const forgotten = await deliberateForgets(deps.pages, scope);
-  const recent = await evidence(deps, personaId, cursors, dreamedAt ?? 0);
+  const recent = await evidence(
+    deps,
+    personaId,
+    cursors,
+    Math.max(dreamedAt ?? 0, ...forgotten.map((page) => page.at)),
+  );
   const shown = shownPages(pages, new Set(changed.map((c) => c.slug)), DREAM_PAGE_CHARS);
   bump(counts, "pages", pages.length);
   bump(counts, "pagesShown", shown.length);

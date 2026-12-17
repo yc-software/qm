@@ -3317,9 +3317,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         if (input.runId && !pausing && reply && reply.trim()) deps.turnStream.markReplyDone(input.runId);
         const turnUserSeq = partial?.userSeq ?? emittedEntries.find(isUserItem)?.seq;
         const onTurnEnd = ephemeral || botNotebook ? undefined : memoryStrategy.onTurnEnd?.bind(memoryStrategy);
-        if (botNotebook?.writable && !ephemeral && !pausing && turnUserSeq !== undefined && deps.botMemoryJobs)
-          void deps.botMemoryJobs
-            .noteTurn(tenant, botNotebook.scope, session.id, turnUserSeq)
+        const botTurnSeq = turnUserSeq ?? pausedTurnUserEntry?.seq;
+        if (botNotebook?.writable && !ephemeral && botTurnSeq !== undefined && deps.botMemoryJobs)
+          await deps.botMemoryJobs
+            .noteTurn(tenant, botNotebook.scope, session.id, botTurnSeq, actor.id)
             .catch((e: unknown) => reportFailure(`bot memory: note turn ${botNotebook.scope}`, e));
         startMemoryCapture({
           tenant,

@@ -50,7 +50,7 @@ async function bot(reply: (system: string, prompt: string) => string) {
       { kind: "UserMessage", text, author: speakerId, body: { speakerId, name: speakerId.slice(2) } },
     );
     await sessions.append({ sessionId: session.id }, { kind: "AgentMessage", text: `ack ${text}`, body: {} });
-    if (enqueue) await jobs.noteTurn(ambientTenant(), scope, session.id, item.seq);
+    if (enqueue) await jobs.noteTurn(ambientTenant(), scope, session.id, item.seq, speakerId);
     return item;
   };
   const later = (ms: number) => (offset += ms);
@@ -99,6 +99,18 @@ test("extraction reviews every enqueued editor turn together, skipping readers, 
   t.later(EXTRACT_IDLE_MS + 1);
   await t.jobs.sweep();
   assert.equal(t.prompts.length, 1, "a reviewed window is not reviewed again");
+
+  const moved = (await t.sessions.getItems(t.session.id, { kinds: ["UserMessage"] }))[1]!;
+  await t.sessions.append(
+    { sessionId: t.session.id },
+    { kind: "Retraction", targetSeq: moved.seq, body: { action: "deleted", targetSeq: moved.seq } },
+  );
+  t.later(EXTRACT_IDLE_MS + 1);
+  await t.jobs.sweep();
+  assert.equal(t.prompts.length, 2, "deleting a reviewed message reopens review");
+  assert.ok(
+    t.prompts[1]!.includes("DELETED this earlier message; drop anything recorded only from it] Orientation moved"),
+  );
 });
 
 test("a failed pass retries with backoff and never re-adds a page forgotten after the evidence", async () => {
@@ -110,10 +122,6 @@ test("a failed pass retries with backoff and never re-adds a page forgotten afte
     });
   });
   await t.say("U-owner", "Badges are picked up at the desk", true);
-  const badges = await t.pages.create(t.scope, draft("Badges", "desk"), { actorId: "U-owner", source: "tool" });
-  t.later(1);
-  await t.pages.forget(t.scope, badges.slug, { actorId: "U-owner", source: "tool" });
-
   t.later(EXTRACT_IDLE_MS + 1);
   await t.jobs.sweep();
   let job = (await t.jobs.status(ambientTenant(), t.scope)).job!;
@@ -123,12 +131,14 @@ test("a failed pass retries with backoff and never re-adds a page forgotten afte
   assert.ok(job.extractDueAt! > Date.now());
   assert.equal((await t.jobs.status(ambientTenant(), t.scope)).pendingSessions, 1);
 
+  const badges = await t.pages.create(t.scope, draft("Badges", "desk"), { actorId: "U-owner", source: "tool" });
+  await t.pages.forget(t.scope, badges.slug, { actorId: "U-owner", source: "tool" });
   fail = false;
   t.later(2 * 60_000 + 1);
   await t.jobs.sweep();
   job = (await t.jobs.status(ambientTenant(), t.scope)).job!;
   assert.equal(job.lastExtract?.outcome, "ok");
-  assert.equal(job.lastExtract?.counts?.blockedForgotten, 1);
+  assert.equal(job.lastExtract?.counts?.droppedBeforeForget, 2);
   assert.deepEqual(await t.pages.list(t.scope), []);
 });
 
