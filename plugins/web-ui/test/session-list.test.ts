@@ -673,7 +673,7 @@ test("a goal lights the background chip with time worked, then the floor", () =>
     0,
     0,
     0,
-    { activeMs: 600_000, runningSince: 600_000, floor: { minMs: 1_200_000 } },
+    { activeMs: 600_000, runningSince: 600_000, floor: "20m" },
     720_000,
   );
   assert.equal(row?.goal, true);

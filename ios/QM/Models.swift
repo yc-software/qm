@@ -76,12 +76,10 @@ struct Conversation: Codable, Identifiable, Hashable {
           runningSince.map { max(0, now.timeIntervalSince1970 * 1000 - $0) }
         } ?? 0
       let seconds = Int((((activeMs ?? 0) + running) / 1000).rounded())
-      let minutes = seconds / 60
-      let hours = minutes / 60
-      let elapsed =
-        if seconds < 60 { "\(seconds)s" } else if minutes < 60 {
-          seconds % 60 == 0 ? "\(minutes)m" : "\(minutes)m \(seconds % 60)s"
-        } else { minutes % 60 == 0 ? "\(hours)h" : "\(hours)h \(minutes % 60)m" }
+      let elapsed = Duration.seconds(seconds).formatted(
+        .units(
+          allowed: seconds < 3600 ? [.minutes, .seconds] : [.hours, .minutes], width: .narrow,
+          fractionalPart: .hide(rounded: .down)))
       return floor.map { "\(elapsed) worked · \($0) floor" } ?? "\(elapsed) worked"
     }
   }
@@ -957,7 +955,7 @@ extension Conversation.Goal {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     objective = try c.decode(String.self, forKey: .objective)
     status = try c.decodeIfPresent(String.self, forKey: .status)
-    floor = try? c.decodeIfPresent(String.self, forKey: .floor)
+    floor = c.logged(String.self, forKey: .floor)
     activeMs = try c.decodeIfPresent(Double.self, forKey: .activeMs)
     runningSince = try c.decodeIfPresent(Double.self, forKey: .runningSince)
   }

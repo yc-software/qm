@@ -262,6 +262,7 @@ final class ChatModel {
       draft = saved.text
       runtimeSelection = saved.runtime
       pending = saved.pending
+      mentions.restore(saved.mentions)
       attachments = saved.attachments ?? saved.pending?.attachments ?? []
     }
   }
@@ -322,6 +323,7 @@ final class ChatModel {
       Log.background.failure("Loading the steer preference", error)
     }
     await members
+    if knownSession { await addWaitingMembers() }
   }
 
   func changeScopeRuntime(_ change: [String: Any], keepingSelection: Bool = false) async {
@@ -345,12 +347,16 @@ final class ChatModel {
     saveDraft()
   }
 
+  private func writeDraft() throws {
+    try drafts.write(
+      .init(
+        text: draft, pending: pending, conversation: conversation, attachments: attachments,
+        runtime: runtimeSelection, mentions: mentions.saved))
+  }
+
   func saveDraft() {
     do {
-      try drafts.write(
-        .init(
-          text: draft, pending: pending, conversation: conversation, attachments: attachments,
-          runtime: runtimeSelection))
+      try writeDraft()
     } catch {
       self.error = "Could not save your draft on this device."
     }
@@ -552,11 +558,13 @@ final class ChatModel {
 
   @discardableResult
   func send(
-    steer: Bool = false, decliningApprovals: Bool = false, adding people: [ChatMember] = []
+    _ message: String? = nil, steer: Bool = false, decliningApprovals: Bool = false,
+    adding people: [ChatMember] = []
   ) async -> Bool {
     guard !sending, !uploading, conversation.canReply else { return false }
-    let typed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-    let picked = attachments
+    let fromComposer = message == nil
+    let typed = (message ?? draft).trimmingCharacters(in: .whitespacesAndNewlines)
+    let picked = fromComposer ? attachments : []
     let text = mentions.wire(typed)
     guard !text.isEmpty || !picked.isEmpty else { return false }
     sending = true
@@ -570,22 +578,18 @@ final class ChatModel {
       ?? PendingSend(
         text: text, idempotencyKey: UUID().uuidString.lowercased(), attachments: picked,
         runtime: runtimeSelection)
-    let addsFirst = knownSession && !people.isEmpty
-    if addsFirst {
-      do {
-        try await mentions.add(people, to: conversation.id)
-      } catch {
-        self.error =
-          "Couldn’t add \(NativeMentionText.names(people)). \(error.localizedDescription)"
-        sending = false
-        return false
-      }
+    if let failure = await mentions.adding(people, to: knownSession ? conversation.id : nil) {
+      error = failure
+      sending = false
+      return false
     }
     let optimistic = "sending:\(submission.idempotencyKey)"
     var posted = false
     pending = submission
-    draft = ""
-    attachments = []
+    if fromComposer {
+      draft = ""
+      attachments = []
+    }
     if activeRunID == nil {
       updatePresentation(id: optimistic) { presentation in
         presentation.input = RunInput(
@@ -594,10 +598,7 @@ final class ChatModel {
       }
     }
     do {
-      try drafts.write(
-        .init(
-          text: draft, pending: submission, conversation: conversation, attachments: attachments,
-          runtime: runtimeSelection))
+      try writeDraft()
       var staged: [UploadAttachment] = []
       for attachment in submission.attachments ?? [] {
         let age = Date().timeIntervalSince1970 - (attachment.uploadedAt ?? 0)
@@ -628,10 +629,7 @@ final class ChatModel {
       guard client.generation == accountGeneration else { throw CancellationError() }
       submission.attachments = staged
       pending = submission
-      try drafts.write(
-        .init(
-          text: draft, pending: submission, conversation: conversation, attachments: attachments,
-          runtime: runtimeSelection))
+      try writeDraft()
       var body: [String: Any] = [
         "text": submission.text, "idempotencyKey": submission.idempotencyKey,
         "threadRef": conversation.threadRef, "scopeId": conversation.scopeId,
@@ -689,9 +687,11 @@ final class ChatModel {
       runPresentations.removeAll { $0.id == optimistic }
       if !posted { pending = saved }
       if case QMError.rejected = error { pending = nil }
-      draft = draft.isEmpty ? typed : "\(typed)\n\(draft)"
-      let restored = submission.attachments ?? picked
-      attachments = restored + attachments.filter { !restored.contains($0) }
+      if fromComposer {
+        draft = draft.isEmpty ? typed : "\(typed)\n\(draft)"
+        let restored = submission.attachments ?? picked
+        attachments = restored + attachments.filter { !restored.contains($0) }
+      }
       self.error = error.localizedDescription
       saveDraft()
     }
@@ -700,25 +700,18 @@ final class ChatModel {
       settlingSends += 1
       await reconcileSubmission(acceptedSubmission)
       settlingSends -= 1
-      if !people.isEmpty, !addsFirst {
-        await addAfterFirstSend(people)
-      }
+      await addWaitingMembers()
     }
     return acceptedSubmission != nil
   }
 
-  private func addAfterFirstSend(_ people: [ChatMember]) async {
-    let failure = "Couldn’t add \(NativeMentionText.names(people))."
+  private func addWaitingMembers() async {
+    guard !mentions.waiting.isEmpty else { return }
     if !knownSession { await refresh() }
-    guard knownSession else {
+    if let failure = await mentions.addWaiting(to: knownSession ? conversation.id : nil) {
       error = failure
-      return
     }
-    do {
-      try await mentions.add(people, to: conversation.id)
-    } catch {
-      self.error = "\(failure) \(error.localizedDescription)"
-    }
+    saveDraft()
   }
 
   @discardableResult
@@ -890,25 +883,19 @@ final class ChatModel {
         throw QMError.message(outcome.message ?? "Could not resume the goal.")
       }
       goal?.status = "active"
-      let kept = (draft: draft, attachments: attachments)
-      draft = "Continue the goal."
-      attachments = []
-      _ = await send()
-      draft = kept.draft
-      attachments = kept.attachments
-      saveDraft()
+      await send("Continue the goal.")
     } catch { self.error = error.localizedDescription }
   }
 
   var nextPromptKey: String? {
     guard conversation.canReply, conversation.localOnly != true, activeRunID == nil, !deciding,
-      attachments.isEmpty, approvals.isEmpty, let last = messages.last, last.role == "assistant"
+      approvals.isEmpty, let last = messages.last, last.role == "assistant"
     else { return nil }
     return last.runID ?? last.id
   }
 
   var suggestedPrompt: String? {
-    guard let nextPrompt, nextPrompt.key == nextPromptKey else { return nil }
+    guard attachments.isEmpty, let nextPrompt, nextPrompt.key == nextPromptKey else { return nil }
     return nextPrompt.text
   }
 

@@ -159,7 +159,7 @@ export interface CoreSession {
   backgroundJobs?: number;
   watches?: number;
   crons?: number;
-  goal?: { objective: string; activeMs: number; runningSince?: number; floor?: Record<string, number> };
+  goal?: { objective: string; activeMs: number; runningSince?: number; floor?: string };
   forkedFrom?: { sessionId: string; title?: string | null };
   forkBoundarySeq?: number;
   sideChat?: { entrySeq: number; quote: string; occurrence: number; expanded: boolean };

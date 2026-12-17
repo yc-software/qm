@@ -32,7 +32,7 @@ import {
 import { windowedTranscript, type SessionOrigin } from "../sessions/session-store.ts";
 import { createTranscriptSource, type TranscriptRead } from "../sessions/transcript-source.ts";
 import { cancelGoal, goalCancelledItem, goalClock, openGoal, resumeGoal, type GoalClock } from "../agent/goal.ts";
-import { goalView } from "../runs/turn-stream.ts";
+import { formatFloor, goalView } from "../runs/turn-stream.ts";
 import { SEARCH_HIT_LIMIT, searchSnippet, searchTerms } from "../sessions/entry-search.ts";
 import { supportsProcessSessions } from "../sandbox/sandbox.ts";
 import { ProcessSessionGoneError } from "../sandbox/exec-process-session.ts";
@@ -624,14 +624,15 @@ export function createSessionMethods(
       deps.sessions.goals(working.map((s) => s.id)),
       deps.runs.activeForThreads(working.map((s) => s.threadRef)),
     ]);
-    const goals = new Map<string, GoalClock & { objective: string; floor?: Record<string, number> }>();
+    const goals = new Map<string, GoalClock & { objective: string; floor?: string }>();
     for (const s of working) {
       const goal = openGoal(sessionGoals.get(s.id));
+      const floor = formatFloor(goal?.floor);
       if (goal?.status === "active")
         goals.set(s.id, {
           objective: goal.objective,
           ...goalClock(goal, currentRuns.get(s.threadRef)?.startedAt),
-          ...(goal.floor ? { floor: { ...goal.floor } } : {}),
+          ...(floor ? { floor } : {}),
         });
     }
     const childRuns = working.flatMap((s) => {

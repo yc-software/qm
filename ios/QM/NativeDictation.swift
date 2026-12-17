@@ -217,6 +217,7 @@ final class NativeDictationModel {
         unavailable = false
       } catch {
         unavailable = error is DictationDisabled
+        if !unavailable { Log.background.failure("Checking dictation availability", error) }
       }
       availabilityCheck = nil
     }

@@ -279,7 +279,7 @@ export function createTurnStream(opts: TurnStreamOptions = {}): TurnStream {
 }
 
 export function goalView(goal: GoalRecord): GoalView {
-  const floor = formatFloor((goal.floor as Record<string, unknown> | undefined) ?? null);
+  const floor = formatFloor(goal.floor);
   return {
     objective: goal.objective,
     status: goal.status,
@@ -289,7 +289,7 @@ export function goalView(goal: GoalRecord): GoalView {
   };
 }
 
-function formatFloor(floor: Record<string, unknown> | null): string | undefined {
+export function formatFloor(floor: GoalRecord["floor"]): string | undefined {
   if (!floor || typeof floor !== "object") return undefined;
   const parts: string[] = [];
   const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null);

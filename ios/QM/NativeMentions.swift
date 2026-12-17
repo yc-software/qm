@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct ChatMember: Decodable, Equatable, Identifiable {
+struct ChatMember: Codable, Equatable, Identifiable {
   let principalId: String
   let displayName: String
   var type: String? = nil
@@ -10,6 +10,11 @@ struct ChatMember: Decodable, Equatable, Identifiable {
 struct ChatRoom: Decodable {
   let members: [ChatMember]
   let canAdd: Bool
+}
+
+struct SavedMentions: Codable {
+  var known: [ChatMember] = []
+  var waiting: [ChatMember] = []
 }
 
 private struct ChatRoomResponse: Decodable { let chat: ChatRoom }
@@ -97,12 +102,23 @@ final class NativeMentionModel {
   let user: String
   private(set) var room: ChatRoom?
   private var known: [String: ChatMember] = [:]
+  private(set) var waiting: [ChatMember] = []
   private var declined = Set<String>()
   private var suggested: [ChatMember]?
 
   init(client: APIClient, user: String) {
     self.client = client
     self.user = user
+  }
+
+  var saved: SavedMentions? {
+    known.isEmpty && waiting.isEmpty
+      ? nil : SavedMentions(known: Array(known.values), waiting: waiting)
+  }
+
+  func restore(_ saved: SavedMentions?) {
+    known = Dictionary((saved?.known ?? []).map { ($0.displayName, $0) }) { $1 }
+    waiting = saved?.waiting ?? []
   }
 
   func load(_ conversation: Conversation, knownSession: Bool) async {
@@ -169,12 +185,36 @@ final class NativeMentionModel {
 
   func decline(_ people: [ChatMember]) { declined.formUnion(people.map(\.principalId)) }
 
-  func add(_ people: [ChatMember], to sessionID: String) async throws {
+  func adding(_ people: [ChatMember], to sessionID: String?) async -> String? {
+    guard !people.isEmpty else { return nil }
+    guard let sessionID else {
+      waiting = people
+      return nil
+    }
+    return await add(people, to: sessionID)
+  }
+
+  func addWaiting(to sessionID: String?) async -> String? {
+    let people = waiting
+    guard let sessionID else {
+      return "Couldn’t add \(NativeMentionText.names(people)) yet."
+    }
+    let failure = await add(people, to: sessionID)
+    if failure == nil { waiting = [] }
+    return failure
+  }
+
+  private func add(_ people: [ChatMember], to sessionID: String) async -> String? {
     let ids = people.map(\.principalId)
-    let response: ChatRoomResponse = try await client.fetch(
-      "api/sessions/\(sessionID)/participants", body: ["memberIds": ids, "audience": ids])
-    room = response.chat
-    declined = []
+    do {
+      let response: ChatRoomResponse = try await client.fetch(
+        "api/sessions/\(sessionID)/participants", body: ["memberIds": ids, "audience": ids])
+      room = response.chat
+      declined = []
+      return nil
+    } catch {
+      return "Couldn’t add \(NativeMentionText.names(people)). \(error.localizedDescription)"
+    }
   }
 }
 
