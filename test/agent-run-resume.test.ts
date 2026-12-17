@@ -24,7 +24,7 @@ function retriedTurn(history: ToolContext["history"], entries: Item[] = [], prio
     tools: { history } as unknown as ToolContext,
     scopeLabel: scope,
     orgScopeId: "org:test" as ScopeId,
-    resumeToolCall: { callId: "c-budget", tool: "history", input: { query: "budget" } },
+    resumeToolCalls: [{ callId: "c-budget", tool: "history", input: { query: "budget" } }],
     emit: async (item) => {
       const stored = storedItem(item, { sessionId: "s1", seq: seq++, createdAt: Date.now() });
       entries.push(stored);

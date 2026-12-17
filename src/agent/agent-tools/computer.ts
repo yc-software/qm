@@ -13,6 +13,9 @@ import { redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
 import { SANDBOX_CAPABILITY_TTL_MS } from "../../auth/capability-token.ts";
 import { text, type ToolKit } from "./kit.ts";
 import { BACKGROUND_LIST_LIMIT } from "../../connectors/background-exec-broker.ts";
+import { randomUUID } from "node:crypto";
+import { JobLeftRunning, ProcessSessionGoneError, type ExecJob } from "../../sandbox/exec-process-session.ts";
+import { INTERRUPTED_TOOL_RESULT } from "../context-compaction.ts";
 
 const POLL_SLICE_SECONDS = 60;
 
@@ -22,6 +25,7 @@ function fmtStatus(s: { state: "running" } | { state: "exited"; code: number }):
 
 export function computerTools(kit: ToolKit) {
   const { ref, opts, logResult, recordCall, recordResult, blockOnApproval } = kit;
+  const settling = new Map<string, () => void>();
   const execTimeoutSec = Math.round((opts?.execTimeoutMs ?? CONFIG_DEFAULTS.execTimeoutDefaultSec * 1000) / 1000);
   const execCeilingSec = Math.round((opts?.execTimeoutCeilingMs ?? CONFIG_DEFAULTS.execTimeoutMaxSec * 1000) / 1000);
   const bgTtlSec = Math.round((opts?.backgroundJobTtlMs ?? CONFIG_DEFAULTS.backgroundJobTtlSec * 1000) / 1000);
@@ -83,29 +87,51 @@ export function computerTools(kit: ToolKit) {
       credentials?: string[];
     },
     route?: { scratch?: boolean },
+    attach?: ExecJob,
   ) => {
     const tc = ref.current;
     if (!tc) return text("[error] no active tool context");
     const scopeNote: { scope?: string } = route !== undefined ? { scope: route.scratch ? "scratch" : "scoped" } : {};
-    await recordCall(callId, {
-      tool: "execute",
-      command: params.command,
-      purpose: params.purpose,
-      ...scopeNote,
-      ...(params.sandbox_id !== undefined ? { sandbox_id: params.sandbox_id } : {}),
-    });
+    const jobId = attach?.id ?? (!route?.scratch && !params.credentials?.length ? randomUUID() : undefined);
+    let recorded = attach !== undefined;
+    const record = async (job?: ExecJob) => {
+      if (recorded) return;
+      recorded = true;
+      await recordCall(callId, {
+        tool: "execute",
+        command: params.command,
+        purpose: params.purpose,
+        ...scopeNote,
+        ...(params.sandbox_id !== undefined ? { sandbox_id: params.sandbox_id } : {}),
+        ...(job ? { job } : {}),
+      });
+    };
+    if (!jobId) await record();
     const requestedTimeout = params.timeout_seconds ?? execTimeoutSec;
-    const timeoutSeconds = ref.turnClock?.capSeconds(requestedTimeout) ?? requestedTimeout;
-    const cappedTimeout = timeoutSeconds < requestedTimeout;
+    const timeoutSeconds = attach ? execCeilingSec : (ref.turnClock?.capSeconds(requestedTimeout) ?? requestedTimeout);
+    const cappedTimeout = !attach && timeoutSeconds < requestedTimeout;
     try {
       const execOpts = {
         ...(params.sandbox_id !== undefined ? { sandboxId: params.sandbox_id } : {}),
-        ...(params.timeout_seconds !== undefined || cappedTimeout ? { timeoutSeconds } : {}),
+        ...(params.timeout_seconds !== undefined || cappedTimeout || jobId ? { timeoutSeconds } : {}),
         ...(route?.scratch ? { scratch: true } : {}),
         ...(params.credentials?.length ? { credentials: params.credentials } : {}),
         ...(ref.abortSignal ? { signal: ref.abortSignal } : {}),
+        ...(jobId && ref.released ? { detach: ref.released } : {}),
+        ...(jobId
+          ? {
+              job: attach
+                ? { ...attach, attach: true }
+                : {
+                    id: jobId,
+                    dispatched: (sandboxId?: string) =>
+                      record({ id: jobId, ...(sandboxId !== undefined ? { sandboxId } : {}) }),
+                  },
+            }
+          : {}),
       };
-      const r = await tc.execute(params.command, Object.keys(execOpts).length ? execOpts : undefined);
+      const { settle, ...r } = await tc.execute(params.command, Object.keys(execOpts).length ? execOpts : undefined);
+      await record();
       const { stdout: _stdout, stderr: _stderr, scratchReroute, ...execMeta } = r;
       const resultScope = scratchReroute ? { scope: "scratch" } : scopeNote;
       const parts = [r.stdout, r.stderr ? `[stderr]\n${r.stderr}` : ""].filter(Boolean).join("\n");
@@ -118,7 +144,7 @@ export function computerTools(kit: ToolKit) {
           ? `\n[pressure] this computer's disk is saturated (io ${r.load.ioFull60}%, load ${r.load.load1}) — sequence heavy work, move self-contained runs to scope:"scratch", or check sandbox action=status`
           : "";
       const skill = await kit.codingSkill();
-      return recordResult(
+      const recordedResult = await recordResult(
         callId,
         { tool: "execute", ...resultScope, ...execMeta, ...skill.record },
         {
@@ -132,7 +158,19 @@ export function computerTools(kit: ToolKit) {
         },
         r.timedOut,
       );
+      if (settle) settling.set(callId, settle);
+      return recordedResult;
     } catch (e) {
+      if (e instanceof JobLeftRunning) throw e;
+      await record();
+      if (e instanceof ProcessSessionGoneError) {
+        return recordResult(
+          callId,
+          { tool: "execute", ...scopeNote, interrupted: true, error: e.message },
+          text(INTERRUPTED_TOOL_RESULT),
+          true,
+        );
+      }
       if (e instanceof MaskedExecutionError) {
         return recordResult(callId, { tool: "execute", ...scopeNote }, text(e.message), true);
       }
@@ -637,6 +675,15 @@ export function computerTools(kit: ToolKit) {
       }
     },
   });
+
+  ref.jobs = {
+    attach: (callId, input, job) =>
+      runExecute(callId, input as Parameters<typeof runExecute>[1], { scratch: false }, job),
+    saved(callId) {
+      settling.get(callId)?.();
+      settling.delete(callId);
+    },
+  };
 
   return { execute, sandboxManagement, background };
 }

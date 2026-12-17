@@ -27,6 +27,14 @@ import { interpolateSplitEnv } from "../deployment/deployment-layer.ts";
 import type { CredentialPathSpec } from "../credentials/resident-paths.ts";
 import type { ComputerStatus, ExecResult, Sandbox, SandboxHandle } from "../sandbox/sandbox.ts";
 import { CapabilityUnsupportedError, hasParentPathSegment, supportsAgentComputerExport } from "../sandbox/sandbox.ts";
+import {
+  attachJobScript,
+  ProcessSessionGoneError,
+  runJob,
+  runJobScript,
+  settleJob,
+  type ExecJob,
+} from "../sandbox/exec-process-session.ts";
 import type {
   ApprovalGrantModes,
   ApprovalGrantOffer,
@@ -228,6 +236,16 @@ export type AttachResult = { ok: true; files: AttachedFileMeta[]; staged: number
 
 export type AttachFiles = (files: readonly OutboundFile[], sandboxId?: string) => Promise<AttachResult>;
 
+interface ExecuteOptions {
+  timeoutSeconds?: number;
+  sandboxId?: string;
+  scratch?: boolean;
+  signal?: AbortSignal;
+  detach?: AbortSignal;
+  credentials?: string[];
+  job?: ExecJob & { attach?: boolean; dispatched?: (sandboxId?: string) => Promise<void> };
+}
+
 export interface ToolContext extends SurfaceToolDeps {
   autoPilot?: AutoPilot;
   withdrawApproval?: (card: string) => Promise<{ withdrawn: string[] }>;
@@ -241,14 +259,8 @@ export interface ToolContext extends SurfaceToolDeps {
   toolOutput?: Pick<ToolOutputStore, "inlineTokens" | "save">;
   execute(
     command: string,
-    opts?: {
-      timeoutSeconds?: number;
-      sandboxId?: string;
-      scratch?: boolean;
-      signal?: AbortSignal;
-      credentials?: string[];
-    },
-  ): Promise<ExecResult & { scratchReroute?: boolean }>;
+    opts?: ExecuteOptions,
+  ): Promise<ExecResult & { scratchReroute?: boolean; settle?: () => void }>;
   sandboxResources?(
     action: "list" | "create" | "default" | "retire",
     input?: {
@@ -937,15 +949,10 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     },
     async execute(
       command: string,
-      execOpts?: {
-        timeoutSeconds?: number;
-        sandboxId?: string;
-        scratch?: boolean;
-        signal?: AbortSignal;
-        credentials?: string[];
-      },
-    ): Promise<ExecResult & { scratchReroute?: boolean }> {
+      execOpts?: ExecuteOptions,
+    ): Promise<ExecResult & { scratchReroute?: boolean; settle?: () => void }> {
       const scratch = execOpts?.scratch === true;
+      const job = execOpts?.job;
       const requestedCredentials = execOpts?.credentials ?? [];
       const requested = await selectCredentials(requestedCredentials);
       const scratchOnly = scratchOnlyHandles(requested);
@@ -960,6 +967,16 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       const { handle, script } = await tracePhase(
         "exec.acquire",
         async () => {
+          if (job?.attach) {
+            if (job.sandboxId !== undefined && !deps.provisionResource)
+              throw new Error("sandbox inventory unavailable");
+            const resumed =
+              job.sandboxId === undefined
+                ? await deps.provision()
+                : await deps.provisionResource!(await accessSandbox(job.sandboxId));
+            if (resumed.resourceId !== job.sandboxId) throw new ProcessSessionGoneError(job.id);
+            return { handle: resumed, script: command };
+          }
           if (execOpts?.sandboxId !== undefined && !scratchOnly) {
             if (!deps.sandboxResources || !deps.provisionResource) throw new Error("sandbox inventory unavailable");
             const access = await accessSandbox(execOpts.sandboxId);
@@ -1008,7 +1025,29 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
           const secretEnv = executionSecretEnv(commandHandle.env, secretValues);
           const mask = createExactSecretValueMasker(Object.values(secretEnv));
           try {
-            const result = await tracePhase("exec.run", () => deps.sandbox.run(commandHandle, script, opts), {
+            const dispatch = async (): Promise<ExecResult> => {
+              if (!job) return deps.sandbox.run(commandHandle, script, opts);
+              if (timeoutMs === undefined) throw new Error("foreground job requires a timeout");
+              if (!job.attach) await job.dispatched?.(handle.resourceId);
+              return runJob(
+                deps.sandbox,
+                commandHandle,
+                job.id,
+                job.attach
+                  ? attachJobScript(job.id)
+                  : runJobScript(
+                      jobComputerKey(handle),
+                      job.id,
+                      script,
+                      Math.ceil(timeoutMs / 1000),
+                      await deps.sandbox.processHold?.(handle, job.id),
+                    ),
+                timeoutMs,
+                execOpts?.signal,
+                execOpts?.detach,
+              );
+            };
+            const result = await tracePhase("exec.run", dispatch, {
               attributes: (ran) => ({
                 ...execAttributes(handle, false),
                 "qm.exec.exit_code": ran.code,
@@ -1046,6 +1085,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         ...r,
         ...(credentialNote ? { stderr: r.stderr ? `${r.stderr}\n${credentialNote}` : credentialNote } : {}),
         ...(scratchReroute ? { scratchReroute } : {}),
+        ...(job ? { settle: () => settleJob(jobComputerKey(handle), job.id) } : {}),
       };
     },
 
@@ -1630,6 +1670,9 @@ function audienceFromGrantees(
       : {}),
   };
 }
+
+const jobComputerKey = (handle: SandboxHandle): string =>
+  JSON.stringify([handle.resourceId ?? null, handle.providerSandboxId ?? null, handle.id]);
 
 const execAttributes = (handle: SandboxHandle, background: boolean) => ({
   "qm.exec.provider": handle.backend,

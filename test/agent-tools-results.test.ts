@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createAgentTools, pauseStampAfterToolCall, type ToolContextRef } from "../src/agent/agent-tools.ts";
+import { turnToolRef } from "../src/agent/turn-open.ts";
 import { createTurnClock } from "../src/agent/turn-wall-clock.ts";
 import { reconstructMessagesFromHistory } from "../src/agent/replay.ts";
 import { CommandDenied, NeedsApproval, type ToolContext } from "../src/tools/primitives.ts";
@@ -11,6 +12,7 @@ import { storedItem, type NewItem } from "../src/sessions/items.ts";
 import { createPgPool } from "../src/persistence/pg-pool.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { scopeId, personalScope } from "../src/types.ts";
+import { JobLeftRunning } from "../src/sandbox/exec-process-session.ts";
 import {
   type Emitted,
   assertReleaseRequested,
@@ -559,15 +561,15 @@ test("not-found read and denied command record isError + the faithful error text
   assert.match(missing.text ?? "", /no such file/);
 });
 
-test("execute forwards the agent's timeout_seconds into tc.execute; omitting it sends no opts", async () => {
+test("execute forwards the explicit or configured timeout to a foreground job", async () => {
   const sink: { lastExecOpts?: { timeoutSeconds?: number } | undefined } = {};
-  const [execute] = createAgentTools({ current: fakeToolContext(sink) });
+  const [execute] = createAgentTools({ current: fakeToolContext(sink) }, { execTimeoutMs: 67_000 });
 
   await call(execute, { command: "npm ci", timeout_seconds: 240, purpose: "Run test command" });
-  assert.deepEqual(sink.lastExecOpts, { timeoutSeconds: 240 });
+  assert.equal(sink.lastExecOpts?.timeoutSeconds, 240);
 
   await call(execute, { command: "echo hi", purpose: "Run test command" });
-  assert.equal(sink.lastExecOpts, undefined);
+  assert.equal(sink.lastExecOpts?.timeoutSeconds, 67);
 });
 
 test("a known deadline caps execute timeouts and poll waits to the time left, not background lifetimes", async () => {
@@ -709,4 +711,45 @@ test("background job output is external while background bookkeeping stays inter
   await call(background, { action: "poll", process_id: "bg-net" });
   await call(background, { action: "list" });
   assert.deepEqual(seen, ["external", "external", "external", "internal"]);
+});
+
+test("a running command survives owner release but not a stop or stalled turn", async () => {
+  const run = async (cause: "lease" | "stop" | "stall") => {
+    const emitted: Emitted[] = [];
+    const stop = new AbortController();
+    const released = new AbortController();
+    const tc: ToolContext = {
+      ...fakeToolContext(),
+      execute: (_command, opts) =>
+        new Promise((resolve, reject) =>
+          opts?.signal?.addEventListener("abort", () =>
+            opts.detach?.aborted
+              ? reject(new JobLeftRunning("job"))
+              : resolve({ stdout: "", stderr: "", code: 137, timedOut: false }),
+          ),
+        ),
+    };
+    const ref = turnToolRef({
+      tools: tc,
+      emit: sink(emitted),
+      scopeLabel: personalScope("U1"),
+      cancel: cause === "stop" ? undefined : stop.signal,
+      runCancel: released.signal,
+    } as Parameters<typeof turnToolRef>[0]);
+    ref.abortSignal = stop.signal;
+    const [execute] = createAgentTools(ref);
+    const ran = call(execute, { command: "make", purpose: "Building" }).then(textOut, (e: unknown) => e);
+    await new Promise((r) => setTimeout(r, 10));
+    if (cause === "lease") released.abort();
+    stop.abort();
+    return { outcome: await ran, results: emitted.filter((e) => e.kind === "ToolResult").length };
+  };
+  const leaseLost = await run("lease");
+  assert.ok(leaseLost.outcome instanceof JobLeftRunning);
+  assert.equal(leaseLost.results, 0, "the call stays open for the next owner to collect");
+  for (const cause of ["stop", "stall"] as const) {
+    const stopped = await run(cause);
+    assert.match(String(stopped.outcome), /\[exit 137\]/);
+    assert.equal(stopped.results, 1);
+  }
 });

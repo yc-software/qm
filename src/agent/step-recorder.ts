@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { JobLeftRunning } from "../sandbox/exec-process-session.ts";
 import type { AssistantMessage, TextContent, ToolCall, ToolResultMessage } from "@earendil-works/pi-ai";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { AgentTurnInput } from "./agent.ts";
@@ -91,7 +92,11 @@ export function answersBeforeRecordedSteers(history: readonly Item[], runId: str
 
 export type StepRecorder = ReturnType<typeof createStepRecorder>;
 
-export function createStepRecorder(turn: Pick<AgentTurnInput, "emit" | "shutdown">, persist: Persist) {
+export function createStepRecorder(
+  turn: Pick<AgentTurnInput, "emit" | "shutdown">,
+  persist: Persist,
+  resultSaved?: (callId: string) => void,
+) {
   const calls = new Map<string, { step: ReplayStep; block: ToolCall }>();
   const synthesizedIds: string[] = [];
   const resolveCallId = (callId: string): string => callId || synthesizedIds[0] || callId;
@@ -100,7 +105,11 @@ export function createStepRecorder(turn: Pick<AgentTurnInput, "emit" | "shutdown
   let pending: { step: ReplayStep; parts: Positioned[] } | null = null;
   let last: ReplayStep | undefined;
   let streamingStep: string | undefined;
-  const write = (item: NewItem) => persist(() => turn.emit(item));
+  const write = (item: NewItem) =>
+    persist(async () => {
+      await turn.emit(item);
+      if (item.kind === "ToolResult" && item.callId) resultSaved?.(item.callId);
+    });
   const steppedCall = (item: NewItem, call: { step: ReplayStep; block: ToolCall }): NewItem => {
     const fields = stepFields(call.step, toolCallWire(item, call.block));
     return { ...item, step: fields.step, body: { ...item.body, ...fields.body } };
@@ -206,6 +215,9 @@ export function createStepRecorder(turn: Pick<AgentTurnInput, "emit" | "shutdown
       return (streamingStep ??= randomUUID());
     },
     toolReturned: recordResult,
+    toolLeftRunning(rawCallId: string): void {
+      calls.delete(resolveCallId(rawCallId));
+    },
     toolResult(message: ToolResultMessage): void {
       recordResult(message.toolCallId, message.content, message.isError, guidesOf(message));
     },
@@ -252,7 +264,8 @@ export function recordingTools(tools: ToolDefinition[], recorder: () => StepReco
         return result;
       } catch (error) {
         const text = error instanceof Error ? error.message : String(error);
-        recorder()?.toolReturned(callId, [{ type: "text", text }], true);
+        if (error instanceof JobLeftRunning) recorder()?.toolLeftRunning(callId);
+        else recorder()?.toolReturned(callId, [{ type: "text", text }], true);
         throw error;
       }
     },

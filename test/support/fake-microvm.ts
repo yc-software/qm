@@ -147,7 +147,7 @@ export function installFakeMicrovm(): FakeMicrovm {
         .map((p) => p.slice("/root/workspace/".length));
       return { ...ok, stdout: files.join("\n") };
     }
-    const echo = cmd.match(/echo ([^\n;|&]+)\s*(?:\nQM_CMD_\w+\n\).*)?$/);
+    const echo = cmd.match(/echo ([^\n;|&']+)(?:' > \/tmp\/\.qm-cmd-.*)?$/);
     if (echo) return { ...ok, stdout: `${echo[1]!.trim()}\n` };
     return ok;
   }

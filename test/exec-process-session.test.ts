@@ -1,16 +1,24 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  attachJobScript,
   createExecProcessSessions,
   type ExecProcessIo,
+  JobLeftRunning,
   ProcessSessionGoneError,
   redactCommand,
+  runJob,
+  runJobScript,
+  settleJob,
 } from "../src/sandbox/exec-process-session.ts";
+import { commandScript } from "../src/sandbox/sandbox-env.ts";
 import type { ExecResult, SandboxHandle } from "../src/sandbox/sandbox.ts";
+import { shq } from "../src/util/shell.ts";
 
 function shellIo(home: string): ExecProcessIo {
   return {
@@ -350,4 +358,164 @@ test("process probes throw on non-zero exit, timeout, or malformed output instea
   writeFileSync(join(home, ".agent-proc", processId, "code"), "");
   assert.deepEqual((await live.readProcess(lh, processId)).status, { state: "running" });
   await live.signalProcess(lh, processId, "KILL");
+});
+
+test("a foreground job returns stdout, stderr and exit in one call, and its files go with the next launch", async () => {
+  const { handle, io, home } = fixture();
+  const id = randomUUID();
+  const r = await runJob(io, handle, id, runJobScript(handle.id, id, "echo out; echo err >&2; exit 7", 30), 30_000);
+  assert.deepEqual(r, { stdout: "out\n", stderr: "err\n", code: 7, timedOut: false });
+  assert.ok(existsSync(`${home}/.agent-proc/${id}`), "files stay until the result is recorded");
+  settleJob(handle.id, id);
+  const next = randomUUID();
+  await runJob(io, handle, next, runJobScript(handle.id, next, "true"), 30_000);
+  assert.equal(existsSync(`${home}/.agent-proc/${id}`), false);
+});
+
+test("a foreground job owns its timeout and reports 124 with the output so far", async () => {
+  const { handle, io } = fixture();
+  const id = randomUUID();
+  const r = await runJob(io, handle, id, runJobScript(handle.id, id, "echo started; sleep 30", 1), 1_000);
+  assert.deepEqual(r, { stdout: "started\n", stderr: "", code: 124, timedOut: true });
+});
+
+test("a lost launcher reports the missing result alongside command stderr on reattach", async () => {
+  const { handle, home, io } = fixture();
+  const id = randomUUID();
+  await runJob(io, handle, id, runJobScript(handle.id, id, "echo partial >&2"));
+  rmSync(join(home, ".agent-proc", id, "code"));
+  const result = await runJob(io, handle, id, attachJobScript(id));
+  assert.equal(result.code, 137);
+  assert.match(result.stderr, /partial\nlauncher exited without recording a result/);
+});
+
+const NON_REAPING_INIT = `import ctypes, os, sys
+ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)
+pid = os.fork()
+if pid == 0:
+    os.execvp("sh", ["sh", "-c", 'find(){ sleep 0.15; command find "$@"; }; ' + sys.argv[1]])
+_, status = os.waitpid(pid, 0)
+me, left = str(os.getpid()), []
+for p in filter(str.isdigit, os.listdir("/proc")):
+    try:
+        stat = open(f"/proc/{p}/stat").read()
+    except OSError:
+        continue
+    if stat[stat.rindex(")") + 2 :].split()[1] == me:
+        left.append(stat[stat.index("(") + 1 : stat.rindex(")")])
+open(sys.argv[2], "w").write(" ".join(left))
+sys.exit(os.waitstatus_to_exitcode(status))
+`;
+
+test(
+  "large command files stay private and literal without orphaning a writer",
+  { skip: process.platform !== "linux" },
+  async () => {
+    const { handle, home, io } = fixture();
+    const left = join(home, "left");
+    const command = `stat -c %a "$0"\ncat "$0"\n: ${shq("' %s $HOME $(pwd) \\n ☃".repeat(600))}`;
+    const script = commandScript(handle, command);
+    const r = await io.run(handle, `python3 -c ${shq(NON_REAPING_INIT)} ${shq(script)} ${shq(left)}`);
+    assert.equal(r.stdout, `600\n${command}\n`);
+    assert.equal(readFileSync(left, "utf8"), "");
+  },
+);
+
+test(
+  "a job's timeout and stop leave nothing running or unreaped for an init that never reaps orphans",
+  { skip: process.platform !== "linux" },
+  async () => {
+    const { handle, home } = fixture();
+    const leftFile = join(home, "left");
+    const io: ExecProcessIo = {
+      run: (h, script, opts) =>
+        shellIo(home).run(
+          h,
+          script.includes("LAUNCH=") ? `python3 -c ${shq(NON_REAPING_INIT)} ${shq(script)} ${shq(leftFile)}` : script,
+          opts,
+        ),
+    };
+    for (const [command, timeoutSec, code, stopAfterMs] of [
+      ["echo hi", 30, 0, 0],
+      ["exec tail -f /dev/null", 1, 124, 0],
+      ["exec tail -f /dev/null", 30, 137, 500],
+      ["trap '' TERM; exec tail -f /dev/null", 1, 124, 0],
+      ["trap '' TERM; exec tail -f /dev/null", 30, 137, 500],
+    ] as const) {
+      const id = randomUUID();
+      const stop = AbortSignal.timeout(stopAfterMs || 60_000);
+      const r = await runJob(io, handle, id, runJobScript(handle.id, id, command, timeoutSec), 30_000, stop);
+      assert.equal(r.code, code);
+      const left = readFileSync(leftFile, "utf8").split(" ").filter(Boolean);
+      assert.deepEqual(left, [], `${command} left ${left.join(", ")}`);
+    }
+  },
+);
+
+test(
+  "a command that ignores TERM is still killed at its timeout while nobody waits on the job",
+  { skip: process.platform !== "linux" },
+  async () => {
+    const { handle, io } = fixture();
+    const id = randomUUID();
+    const lost: ExecProcessIo = { run: (h, script) => io.run(h, script, { timeoutMs: 200 }) };
+    await runJob(lost, handle, id, runJobScript(handle.id, id, "trap '' TERM; exec sleep 31.25", 1), 1_000);
+    await sleep(3_500);
+    assert.equal((await runJob(io, handle, id, attachJobScript(id), 5_000)).code, 124);
+    const running = readdirSync("/proc").filter((p) => {
+      try {
+        return readFileSync(`/proc/${p}/cmdline`, "utf8").includes("31.25");
+      } catch {
+        return false;
+      }
+    });
+    assert.deepEqual(running, []);
+  },
+);
+
+test("a handed-over job keeps running and a later attach collects its result; a stop kills it", async () => {
+  const { handle, io } = fixture();
+  const id = randomUUID();
+  const turn = new AbortController();
+  const shutdown = new AbortController();
+  const left = runJob(
+    io,
+    handle,
+    id,
+    runJobScript(handle.id, id, "sleep 1; echo done"),
+    30_000,
+    turn.signal,
+    shutdown.signal,
+  );
+  await sleep(300);
+  shutdown.abort();
+  turn.abort();
+  await assert.rejects(left, JobLeftRunning);
+  const collected = await runJob(io, handle, id, attachJobScript(id), 30_000);
+  assert.deepEqual(collected, { stdout: "done\n", stderr: "", code: 0, timedOut: false });
+  const gone = randomUUID();
+  await assert.rejects(runJob(io, handle, gone, attachJobScript(gone), 30_000), ProcessSessionGoneError);
+
+  const stopped = new AbortController();
+  const killed = randomUUID();
+  const running = runJob(
+    io,
+    handle,
+    killed,
+    runJobScript(handle.id, killed, "echo partial; sleep 30"),
+    30_000,
+    stopped.signal,
+  );
+  await sleep(300);
+  stopped.abort();
+  assert.deepEqual(await running, { stdout: "partial\n", stderr: "", code: 137, timedOut: false });
+});
+
+test("a job that cannot create its files fails at once instead of waiting for an exit", async () => {
+  const { handle, io, home } = fixture();
+  writeFileSync(`${home}/.agent-proc`, "");
+  const id = randomUUID();
+  const r = await runJob(io, handle, id, runJobScript(handle.id, id, "echo never"), 30_000);
+  assert.equal(r.code, 125);
+  assert.equal(r.stdout, "");
 });
