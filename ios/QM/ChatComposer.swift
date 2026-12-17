@@ -84,29 +84,51 @@ struct ChatComposer: View {
     if model.activeRunID == nil { return "Send message" }
     return steer ? "Steer the running task" : "Queue for after this turn"
   }
+  @ViewBuilder var parentNotice: some View {
+    if let parent = model.conversation.parentSessionId, !parent.isEmpty {
+      NavigationLink {
+        NativeConversationDestination(client: model.client, user: model.user, sessionID: parent)
+      } label: {
+        HStack(spacing: 10) {
+          VStack(alignment: .leading, spacing: 3) {
+            Text("Read-only subagent").font(.subheadline.weight(.medium))
+            Text("Open parent conversation").font(.caption).foregroundStyle(.secondary)
+          }
+          .fixedSize(horizontal: false, vertical: true)
+          Spacer(minLength: 0)
+          Image(systemName: "arrow.up.left").font(.subheadline)
+        }
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+      }
+      .accessibilityHint(
+        "This subagent updates automatically. View the conversation that delegated this work."
+      )
+      .accessibilityIdentifier("agentReadOnlyNotice")
+      .padding(.bottom, 10)
+    }
+  }
+
+  @ViewBuilder var errorRow: some View {
+    if let error = model.error {
+      HStack {
+        Text(error).font(.footnote).foregroundStyle(.red)
+        if model.hasActionError {
+          Button("Dismiss") { model.error = nil }
+        } else {
+          Button {
+            Task { await retryHistory() }
+          } label: {
+            NativeActionLabel(title: "Retry", busyTitle: "Retrying…", busy: retryingHistory)
+          }.disabled(retryingHistory)
+        }
+      }
+      .padding(.bottom, 10)
+    }
+  }
+
   var body: some View {
     VStack(spacing: 0) {
-      if let parent = model.conversation.parentSessionId, !parent.isEmpty {
-        NavigationLink {
-          NativeConversationDestination(client: model.client, user: model.user, sessionID: parent)
-        } label: {
-          HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
-              Text("Read-only subagent").font(.subheadline.weight(.medium))
-              Text("Open parent conversation").font(.caption).foregroundStyle(.secondary)
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-            Image(systemName: "arrow.up.left").font(.subheadline)
-          }
-          .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-        }
-        .accessibilityHint(
-          "This subagent updates automatically. View the conversation that delegated this work."
-        )
-        .accessibilityIdentifier("agentReadOnlyNotice")
-        .padding(.bottom, 10)
-      }
+      parentNotice
       if let suggestion = composerModel.suggestedPrompt(model), model.draft.isEmpty, !dictation.busy
       {
         Button {
@@ -134,98 +156,11 @@ struct ChatComposer: View {
           compact: composerFocused
         )
       }
-      if let error = model.error {
-        HStack {
-          Text(error).font(.footnote).foregroundStyle(.red)
-          if model.hasActionError {
-            Button("Dismiss") { model.error = nil }
-          } else {
-            Button {
-              Task { await retryHistory() }
-            } label: {
-              NativeActionLabel(title: "Retry", busyTitle: "Retrying…", busy: retryingHistory)
-            }.disabled(retryingHistory)
-          }
-        }
-        .padding(.bottom, 10)
-      }
-      if let goal = model.goal {
-        let streaming = model.activeRunID != nil
-        HStack(spacing: 10) {
-          if model.conversation.canReply, !streaming {
-            Button {
-              Task { await model.resumeGoal() }
-            } label: {
-              Image(systemName: "play.fill").font(.footnote)
-                .frame(width: 32, height: 44).contentShape(Rectangle())
-            }
-            .accessibilityLabel("Resume goal")
-            .disabled(
-              model.resumingGoal || model.cancellingGoal || model.sending || model.uploading)
-          } else {
-            Image(systemName: goal.paused ? "pause" : "target").font(.footnote)
-          }
-          VStack(alignment: .leading, spacing: 2) {
-            Text(goal.paused ? "Goal paused" : streaming ? "Pursuing goal" : "Goal")
-              .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-            Text(goal.objective).font(.footnote).lineLimit(1)
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-              Text(goal.workedLabel(runningAt: streaming ? context.date : nil))
-                .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
-            }
-          }
-          Spacer(minLength: 0)
-          if model.conversation.canReply {
-            Button {
-              Task { await model.cancelGoal() }
-            } label: {
-              Image(systemName: "xmark").font(.footnote)
-                .frame(width: 32, height: 44).contentShape(Rectangle())
-            }
-            .accessibilityLabel(model.cancellingGoal ? "Cancelling goal" : "Cancel goal")
-            .disabled(model.cancellingGoal || model.resumingGoal)
-          }
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 12).frame(minHeight: 44)
-        .background(QMTheme.surface, in: RoundedRectangle(cornerRadius: 12))
-        .padding(.bottom, 10)
-        .accessibilityIdentifier("goalStrip")
-      }
+      errorRow
+      if let goal = model.goal { GoalStrip(model: model, goal: goal) }
       if model.conversation.canReply, !model.attachments.isEmpty, !dictation.busy {
-        ScrollView(.horizontal) {
-          HStack {
-            ForEach(model.attachments) { attachment in
-              HStack(spacing: 8) {
-                Button {
-                  composerFocused = false
-                  previewingAttachment = attachment
-                } label: {
-                  HStack(spacing: 8) {
-                    AttachmentThumbnail(attachment: attachment, account: model.attachmentAccount)
-                    Text(attachment.label).lineLimit(1)
-                  }
-                  .frame(minHeight: 44)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(
-                  attachment.pastedCharacters == nil
-                    ? "Preview \(attachment.name)" : "View pasted text")
-                Button {
-                  model.attachments.removeAll { $0.id == attachment.id }
-                } label: {
-                  Image(systemName: "xmark.circle.fill")
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-                }.accessibilityLabel("Remove \(attachment.name)")
-                  .disabled(model.sending)
-              }
-              .font(.footnote).padding(.leading, 12).padding(.trailing, 4)
-              .frame(minHeight: 44).background(QMTheme.surface, in: Capsule())
-            }
-          }
-        }
-        .padding(.bottom, 10)
+        AttachmentStrip(
+          model: model, composerFocused: $composerFocused, previewing: $previewingAttachment)
       }
       if model.conversation.localOnly != true {
         NativeAgentTrail(

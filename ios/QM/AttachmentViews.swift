@@ -161,3 +161,45 @@ struct PastedTextSheet: View {
     }
   }
 }
+
+struct AttachmentStrip: View {
+  let model: ChatModel
+  @Binding var composerFocused: Bool
+  @Binding var previewing: UploadAttachment?
+
+  var body: some View {
+    ScrollView(.horizontal) {
+      HStack {
+        ForEach(model.attachments) { attachment in
+          HStack(spacing: 8) {
+            Button {
+              composerFocused = false
+              previewing = attachment
+            } label: {
+              HStack(spacing: 8) {
+                AttachmentThumbnail(attachment: attachment, account: model.attachmentAccount)
+                Text(attachment.label).lineLimit(1)
+              }
+              .frame(minHeight: 44)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(
+              attachment.pastedCharacters == nil
+                ? "Preview \(attachment.name)" : "View pasted text")
+            Button {
+              model.attachments.removeAll { $0.id == attachment.id }
+            } label: {
+              Image(systemName: "xmark.circle.fill")
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+            }.accessibilityLabel("Remove \(attachment.name)")
+              .disabled(model.sending)
+          }
+          .font(.footnote).padding(.leading, 12).padding(.trailing, 4)
+          .frame(minHeight: 44).background(QMTheme.surface, in: Capsule())
+        }
+      }
+    }
+    .padding(.bottom, 10)
+  }
+}

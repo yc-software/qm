@@ -213,9 +213,9 @@ final class ChatModel {
   var earlierItems = 0
   var loadingEarlier = false
   var forking = false
-  private(set) var goal: Conversation.Goal?
+  var goal: Conversation.Goal?
   var cancellingGoal = false
-  private(set) var resumingGoal = false
+  var resumingGoal = false
   var detaching = false
   private var visible = false
   let client: APIClient
@@ -268,58 +268,9 @@ final class ChatModel {
     }
   }
 
-  var effectiveRuntime: RuntimeSelection? { runtimeSelection ?? runtimeConfiguration?.effective }
-
-  var runtimeLabel: String {
-    guard let selection = effectiveRuntime else {
-      return "Model"
-    }
-    guard let runtimeConfiguration else { return selection.modelId }
-    return ModelBrand.presetLabel(selection.modelId, runtimeConfiguration)
-  }
-
-  var runtimeDraft: RuntimeDraft? {
-    guard let configuration = runtimeConfiguration, let selection = effectiveRuntime else {
-      return nil
-    }
-    return RuntimeDraft(selection, configuration)
-  }
-
-  var runtimeDetail: String? {
-    guard let draft = runtimeDraft, let configuration = runtimeConfiguration else { return nil }
-    var parts = [configuration.effortLabel(draft.effort, model: draft.model)]
-    if configuration.isUltrafast(draft.model) { parts.append("Ultrafast") }
-    if draft.fast { parts.append("Fast") }
-    return parts.joined(separator: " · ")
-  }
-
-  var runtimeUnavailable: Bool {
-    guard let configuration = runtimeConfiguration, let selection = effectiveRuntime else {
-      return false
-    }
-    return !configuration.models.contains(selection.modelId)
-  }
-
-  func loadRuntime() async {
-    runtimeError = nil
-    do {
-      let configuration = try await ScopeRuntimeStore.load(conversation.scopeId, client: client)
-      guard !Task.isCancelled else { return }
-      runtimeConfiguration = configuration
-    } catch {
-      Log.background.failure("Loading runtime settings", error)
-      runtimeError = "Could not load runtime settings. \(error.localizedDescription)"
-    }
-  }
-
   func loadMembers() async {
     await mentions.load(conversation, knownSession: knownSession)
     if knownSession { await addWaitingMembers() }
-  }
-
-  func selectRuntime(_ selection: RuntimeSelection?) {
-    runtimeSelection = selection
-    saveDraft()
   }
 
   private func writeDraft() throws {
@@ -797,46 +748,6 @@ final class ChatModel {
     do {
       try await client.stop(id, threadRef: conversation.threadRef)
       error = nil
-    } catch { self.error = error.localizedDescription }
-  }
-
-  func cancelGoal() async {
-    guard goal != nil, !cancellingGoal else { return }
-    cancellingGoal = true
-    defer { cancellingGoal = false }
-    do {
-      struct Outcome: Decodable {
-        let cancelled: Bool?
-        let error: String?
-        let message: String?
-      }
-      let outcome: Outcome = try await client.fetch(
-        "api/sessions/\(conversation.id)/goal/cancel", body: [:], accepting: [409])
-      guard outcome.cancelled == true || outcome.error == "no_open_goal" else {
-        throw QMError.message(outcome.message ?? "Could not cancel the goal.")
-      }
-      goal = nil
-      error = nil
-    } catch { self.error = error.localizedDescription }
-  }
-
-  func resumeGoal() async {
-    guard goal != nil, !resumingGoal, !cancellingGoal, activeRunID == nil, !sending, !uploading
-    else { return }
-    resumingGoal = true
-    defer { resumingGoal = false }
-    do {
-      struct Outcome: Decodable {
-        let resumed: Bool?
-        let message: String?
-      }
-      let outcome: Outcome = try await client.fetch(
-        "api/sessions/\(conversation.id)/goal/resume", body: [:], accepting: [409])
-      guard outcome.resumed == true else {
-        throw QMError.message(outcome.message ?? "Could not resume the goal.")
-      }
-      goal?.status = "active"
-      await send("Continue the goal.")
     } catch { self.error = error.localizedDescription }
   }
 

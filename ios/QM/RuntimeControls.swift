@@ -150,6 +150,57 @@ enum ScopeRuntimeStore {
   }
 }
 
+extension ChatModel {
+  var effectiveRuntime: RuntimeSelection? { runtimeSelection ?? runtimeConfiguration?.effective }
+
+  var runtimeLabel: String {
+    guard let selection = effectiveRuntime else {
+      return "Model"
+    }
+    guard let runtimeConfiguration else { return selection.modelId }
+    return ModelBrand.presetLabel(selection.modelId, runtimeConfiguration)
+  }
+
+  var runtimeDraft: RuntimeDraft? {
+    guard let configuration = runtimeConfiguration, let selection = effectiveRuntime else {
+      return nil
+    }
+    return RuntimeDraft(selection, configuration)
+  }
+
+  var runtimeDetail: String? {
+    guard let draft = runtimeDraft, let configuration = runtimeConfiguration else { return nil }
+    var parts = [configuration.effortLabel(draft.effort, model: draft.model)]
+    if configuration.isUltrafast(draft.model) { parts.append("Ultrafast") }
+    if draft.fast { parts.append("Fast") }
+    return parts.joined(separator: " · ")
+  }
+
+  var runtimeUnavailable: Bool {
+    guard let configuration = runtimeConfiguration, let selection = effectiveRuntime else {
+      return false
+    }
+    return !configuration.models.contains(selection.modelId)
+  }
+
+  func loadRuntime() async {
+    runtimeError = nil
+    do {
+      let configuration = try await ScopeRuntimeStore.load(conversation.scopeId, client: client)
+      guard !Task.isCancelled else { return }
+      runtimeConfiguration = configuration
+    } catch {
+      Log.background.failure("Loading runtime settings", error)
+      runtimeError = "Could not load runtime settings. \(error.localizedDescription)"
+    }
+  }
+
+  func selectRuntime(_ selection: RuntimeSelection?) {
+    runtimeSelection = selection
+    saveDraft()
+  }
+}
+
 @MainActor
 struct RuntimeControlsView: View {
   let client: APIClient
