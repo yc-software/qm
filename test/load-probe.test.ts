@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { takeLoadSample, withLoadProbe } from "../src/sandbox/load-probe.ts";
 
 test("the load probe reports how long the command itself ran on the computer", () => {
@@ -10,3 +11,24 @@ test("the load probe reports how long the command itself ran on the computer", (
   assert.ok(sample);
   assert.ok(commandMs !== undefined && commandMs >= 290 && commandMs < 5_000, `command took ${commandMs} ms`);
 });
+
+test(
+  "the load probe counts other runs' live commands and the computer's CPUs, never its own run",
+  { skip: !existsSync("/proc/self/environ") },
+  async () => {
+    const tag = (id: string) => ({
+      env: { ...process.env, QM_RUN_ID: `${id}-${process.pid}` },
+      stdio: "ignore" as const,
+    });
+    const jobs = [spawn("sleep", ["5"], tag("other")), spawn("sleep", ["5"], tag("mine"))];
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const stdout = execFileSync("sh", ["-c", withLoadProbe("true", `mine-${process.pid}`)], { encoding: "utf8" });
+      const { sample } = takeLoadSample(stdout, 0);
+      assert.equal(sample?.otherRuns, 1);
+      assert.ok(sample?.cpus && sample.cpus >= 1);
+    } finally {
+      for (const job of jobs) job.kill();
+    }
+  },
+);
