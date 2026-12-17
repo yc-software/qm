@@ -36,6 +36,7 @@ import {
   attemptSnapshot,
   createHomeSnapshotOps,
   HOME_SNAPSHOT_PRUNE,
+  ROTATION_HOLD_MS,
   isJobComputerScope,
   snapshotDue,
   type HomeSnapshotStore,
@@ -95,7 +96,6 @@ export interface ModalSandboxOptions extends BlobStagingOptions {
   credentialPaths?: CredentialPathSpec[];
   connectorSdk?: () => Promise<ConnectorSdkBundle>;
   layerToolFiles?: () => readonly LayerInstallFile[];
-  fileChunkBytes?: number;
   rotationHoldMs?: number;
   lifetimeMarginMs?: number;
   checkpointRenewMarginMs?: number;
@@ -113,7 +113,7 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
   const snapshotIntervalMs = opts.nativeSnapshotIntervalMs ?? 5 * 60_000;
   const rotateAfterMs = opts.rotateAfterMs ?? 20 * 3600_000;
   const reapIdleMs = opts.reapIdleMs ?? 6 * 3600_000;
-  const rotationHoldMs = opts.rotationHoldMs ?? 10 * 60_000;
+  const rotationHoldMs = opts.rotationHoldMs ?? ROTATION_HOLD_MS;
   const lifetimeMarginMs = opts.lifetimeMarginMs ?? 30 * 60_000;
   const checkpointRenewMarginMs = opts.checkpointRenewMarginMs ?? 7 * 24 * 3600_000;
   const orphanGraceMs = opts.orphanGraceMs ?? 10 * 60_000;
@@ -161,7 +161,6 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
           readFileBytes: (session, abs) => session.readFileBytes(abs),
           writeFileBytes: (session, abs, data) => session.writeFileBytes(abs, data),
         },
-        ...(opts.fileChunkBytes ? { partBytes: opts.fileChunkBytes } : {}),
       })
     : undefined;
 

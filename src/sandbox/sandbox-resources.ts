@@ -338,7 +338,8 @@ export function createSandboxResources(opts: {
       return record && imageRef(record);
     },
     async ownerOf(backingScopeId) {
-      if (!backingScopeId.startsWith("sandbox-")) return backingScopeId;
+      const { kind, ref } = parseScopeId(backingScopeId);
+      if (kind && ref) return backingScopeId;
       const record = await backedBy(backingScopeId);
       if (!record) throw new Error("Home snapshot needs a known computer owner");
       return record.ownerScopeId;

@@ -196,7 +196,7 @@ export function installFakeSprites(origin = `https://fake-sprites-${++nextOrigin
     const home = ensureDir(name);
     if (abs.startsWith(`${root}/`)) return abs;
     if (abs === GUEST_HOME || abs.startsWith(`${GUEST_HOME}/`)) return home + abs.slice(GUEST_HOME.length);
-    if (abs.startsWith("/tmp/")) return join(home, "tmp", abs.slice(5));
+    if (abs.startsWith("/tmp/")) return join(`${home}.tmp`, abs.slice(5));
     if (abs.startsWith("/usr/local/")) return join(home, ".usr-local", abs.slice("/usr/local/".length));
     return join(home, abs);
   };
@@ -206,7 +206,7 @@ export function installFakeSprites(origin = `https://fake-sprites-${++nextOrigin
     const local = script
       .replace(/\bsha256sum -c --status\b/g, "shasum -a 256 -c --status")
       .replace(/\/usr\/local/g, `${home}/.usr-local`);
-    return hostScript(local, home, /\/home\/sprite/g).replaceAll(`${home}/tmp/.exec-`, `${root}/.exec-`);
+    return hostScript(local, home, /\/home\/sprite/g, home, `${home}.tmp`);
   };
 
   const toBuf = (body: unknown): Buffer => {

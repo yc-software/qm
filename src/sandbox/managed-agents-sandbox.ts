@@ -249,23 +249,24 @@ export function createManagedAgentsSandbox(opts: ManagedAgentsSandboxOptions): S
       if (cached) return pauseFailed.delete(name) ? adopt(cached) : { session: cached, coldStart: false };
 
       const stored = await store.get(scope);
-      if (stored) {
+      if (stored?.hydrationPending) {
+        await client.kill(stored.sessionId).catch((err: unknown) => {
+          if (!(err instanceof ManagedAgentsSandboxGoneError)) throw err;
+        });
+      } else if (stored) {
         try {
           onStatus?.("Resuming the sandbox…");
           const session = await client.connect(stored.sessionId);
-          if (stored.hydrationPending)
-            throw new Error("do-managed-agents: refusing to adopt an incompletely hydrated home");
           return await adopt(session);
         } catch (err) {
           if (!(err instanceof ManagedAgentsSandboxGoneError)) throw err;
         }
       }
 
-      for (const summary of await client.list(name)) {
+      const listed = stored?.hydrationPending ? [] : await client.list(name);
+      for (const summary of listed) {
         try {
           const session = await client.connect(summary.sessionId);
-          if (stored?.hydrationPending && session.sessionId === stored.sessionId)
-            throw new Error("do-managed-agents: refusing to adopt an incompletely hydrated home");
           await recordSession(scope, session);
           return await adopt(session);
         } catch (err) {

@@ -4,13 +4,14 @@ import { join } from "node:path";
 
 export const escapeRegExp = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-export function hostScript(script: string, home: string, guest: RegExp, root = home): string {
+export function hostScript(script: string, home: string, guest: RegExp, root = home, temp = join(root, "tmp")): string {
+  mkdirSync(temp, { recursive: true });
   const rootRe = escapeRegExp(root);
   const remapPath = new RegExp(`${rootRe}/tmp/|${rootRe}(?![A-Za-z0-9._-])|/tmp/`, "g");
   const body = script
     .replace(/\btimeout (?:-k \d+ )?\d+ /g, "")
     .replace(guest, root)
-    .replace(remapPath, (m) => (m.startsWith(root) ? m : `${root}/tmp/`));
+    .replace(remapPath, (m) => (m.startsWith(root) ? m : `${temp}/`));
   return `export HOME=${JSON.stringify(home)}; ${body}`;
 }
 

@@ -129,7 +129,9 @@ test("durable $HOME: state survives the body dying via the S3 snapshot", async (
 
 test("a body nearing the 8h cap is rotated: snapshot, terminate, relaunch, rehydrate", async () => {
   const fake = installFakeMicrovm();
-  const sb = makeSandbox(fake, { rotateAfterSeconds: 0, snapshotIntervalMs: 0 });
+  const store = testMap<StoredMicrovm>();
+  const options = { store, rotateAfterSeconds: 0, snapshotIntervalMs: 0 };
+  const sb = makeSandbox(fake, options);
   const scope = scopeId("personal", "U4");
   const h1 = await sb.provision(scope);
   await sb.writeFile(h1, "keep.txt", "v1");
@@ -137,19 +139,28 @@ test("a body nearing the 8h cap is rotated: snapshot, terminate, relaunch, rehyd
   await sleep(3);
 
   const send = fake.s3.send;
+  let attempts = 0;
   fake.s3.send = async () => {
+    attempts++;
     throw new Error("rotation upload failed");
   };
-  await assert.rejects(sb.provision(scope), /rotation upload failed/);
+  const held = await sb.provision(scope);
+  assert.equal(held.id, h1.id);
+  await sb.writeFile(held, "keep.txt", "after failure");
+  await sb.teardown(held);
+  const next = makeSandbox(fake, options);
+  const resumed = await next.provision(scope);
+  assert.equal(resumed.id, h1.id);
+  await next.teardown(resumed);
+  assert.equal(attempts, 1);
   assert.equal(fake.runCount, 1);
-  assert.equal(fake.bodies.get(h1.id)!.state, "RUNNING");
-  await sb.writeFile(h1, "keep.txt", "after failure");
   fake.s3.send = send;
-  const h2 = await sb.provision(scope);
+  await store.merge(scope, { lastSnapshotAttemptMs: Date.now() - 3600_000 });
+  const h2 = await next.provision(scope);
   assert.notEqual(h2.id, h1.id);
   assert.equal(fake.bodies.get(h1.id)!.state, "TERMINATED", "old body terminated");
   assert.equal(
-    await sb.readFile(h2, "keep.txt"),
+    await next.readFile(h2, "keep.txt"),
     "after failure",
     "the retry used the source home, not its older snapshot",
   );

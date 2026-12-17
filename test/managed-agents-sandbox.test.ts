@@ -244,7 +244,7 @@ test("with a home backup store, restart backs up the home and replaces the sessi
   assert.equal((await sandbox.run(again, "cat ~/kept.txt")).stdout.trim(), "after");
 });
 
-test("a surviving partial restore is refused and restart discards it without saving", async () => {
+test("a surviving partial restore is discarded without saving before provisioning retries", async () => {
   const store = testMap<StoredManagedAgentsSandbox>();
   const flaky = instrumentedSnapshotStore();
   const options = {
@@ -261,11 +261,12 @@ test("a surviving partial restore is refused and restart discards it without sav
   await assert.rejects(make(options).provision(scope), /hydration failed/);
   flaky.failReads(false);
   const restarted = make(options);
-  await assert.rejects(restarted.provision(scope), /incompletely hydrated/);
-  await assert.rejects(restarted.persistHomeSnapshot!(scope), /incompletely hydrated/);
-  await restarted.restartComputer!(scope);
+  await assert.rejects(restarted.provision(scope), /cleanup failed/);
+  await assert.rejects(restarted.persistHomeSnapshot!(scope), /cleanup failed/);
+  const retry = make({ store, snapshots: flaky.store });
+  assert.equal((await retry.provision(scope)).coldStart, true);
+  assert.equal((await store.get(scope))?.hydrationPending, undefined);
   assert.equal(flaky.puts(), 0);
-  assert.equal((await restarted.provision(scope)).coldStart, true);
 });
 
 test("a failed home snapshot is reported once and waits out the interval before it retries", async () => {

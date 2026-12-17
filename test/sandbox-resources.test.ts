@@ -1390,6 +1390,8 @@ test("a computer that acts as its creator is made and used only by them, private
   assert.equal((await resources.access("admin", shared.id)).id, shared.id);
   assert.equal(await resources.creatorOf(shared.backingScopeId), undefined);
   assert.equal(await resources.ownerOf(shared.backingScopeId), "channel:team");
+  assert.equal(await resources.ownerOf("channel:team"), "channel:team");
+  await assert.rejects(resources.ownerOf("default"), /known computer owner/);
   await assert.rejects(resources.ownerOf("sandbox-missing"), /known computer owner/);
   await assert.rejects(
     resources.create("alice", "personal:alice", "local", "mine", "reserved-1"),

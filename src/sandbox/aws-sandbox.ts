@@ -35,6 +35,7 @@ import {
   createHomeSnapshotOps,
   createS3SnapshotStore,
   HOME_SNAPSHOT_PRUNE,
+  ROTATION_HOLD_MS,
   homeSnapshotKeys,
   snapshotDue,
   type SnapshotBookkeeping,
@@ -262,6 +263,10 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
     }
   }
 
+  const rotationHeld = (stored: StoredMicrovm) =>
+    Date.now() - stored.createdAtMs > rotateAfterMs &&
+    Date.now() - (stored.lastSnapshotAttemptMs ?? 0) < ROTATION_HOLD_MS;
+
   async function ensureBody(scope: string): Promise<{ id: string; endpoint: string; coldStart: boolean }> {
     return withScopeLock(scope, async () => {
       const stored = await store.get(scope);
@@ -271,22 +276,22 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
         const stale = Date.now() - stored.createdAtMs > rotateAfterMs;
         if (alive && stored.provisioning)
           throw new Error(`AWS sandbox ${stored.microvmId} has incomplete provisioning; retire it before retrying`);
-        if (alive && !stale) {
+        if (alive) {
           endpointById.set(stored.microvmId, stored.endpoint);
-          scopeByMicrovm.set(stored.microvmId, scope);
           await ensureRunning(stored.microvmId, desc);
-          return { id: stored.microvmId, endpoint: stored.endpoint, coldStart: false };
-        }
-        if (alive && stale) {
-          endpointById.set(stored.microvmId, stored.endpoint);
+          const keep = () => {
+            scopeByMicrovm.set(stored.microvmId, scope);
+            return { id: stored.microvmId, endpoint: stored.endpoint, coldStart: false };
+          };
+          if (!stale || rotationHeld(stored)) return keep();
           try {
-            await ensureRunning(stored.microvmId);
             await snapshotHome(scope, stored.microvmId);
           } catch (e) {
             reportError("sandbox_snapshot", "rotate_snapshot_failed", errMessage(e), scope);
-            throw e;
+            await store.merge(scope, { lastSnapshotAttemptMs: Date.now(), homeDirty: true });
+            return keep();
           }
-          await api.terminate(stored.microvmId);
+          await api.terminate(stored.microvmId).catch(swallowAs("aws-sandbox: terminate on rotation", undefined));
         }
       }
       const body = await launchBody(scope);
@@ -535,7 +540,7 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
           await store
             .merge(scope, { lastActivityMs: Date.now() })
             .catch(swallowAs("aws-sandbox: record teardown activity", undefined));
-          if (snapshotDue(stored, tdOpts, snapshotIntervalMs))
+          if (!rotationHeld(stored) && snapshotDue(stored, tdOpts, snapshotIntervalMs))
             await attemptSnapshot(
               stored,
               (patch) => store.merge(scope, patch),
@@ -572,7 +577,7 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
               }
               try {
                 endpointById.set(rec.microvmId, rec.endpoint);
-                const due = !rec.lastSnapshotMs || (rec.lastActivityMs ?? 0) > rec.lastSnapshotMs;
+                const due = rec.homeDirty || !rec.lastSnapshotMs || (rec.lastActivityMs ?? 0) > rec.lastSnapshotMs;
                 if (due) {
                   await ensureRunning(rec.microvmId);
                   await snapshotHome(scope, rec.microvmId);

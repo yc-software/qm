@@ -99,7 +99,7 @@ export function installFakeSmolmachines(): FakeSmolmachines {
 
   const runExec = (m: FakeMachine, script: string, output: string | null): Response => {
     execScripts.push(script);
-    const guest = hostScript(script, m.home, /\/root/g).replaceAll(`${m.home}/tmp/.qm-exec-`, `${root}/.qm-exec-`);
+    const guest = hostScript(script, m.home, /\/root/g, m.home, `${m.home}.tmp`);
     const { stdout, stderr, exitCode: code } = runOnHost(m.home, guest);
     const cap = 1024 * 1024;
     const text = output !== "b64";

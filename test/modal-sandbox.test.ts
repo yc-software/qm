@@ -581,9 +581,9 @@ test("rotation aborts and keeps the old box when terminating it fails", async ()
   assert.equal(await s.readFile(c, "keep.txt"), "still here\n");
 });
 
-test("portable homes larger than the file chunk size export and restore through chunked transfers", async () => {
-  const s = make({ fileChunkBytes: 5 * 1024 ** 2 });
-  const big = Buffer.alloc(5 * 1024 ** 2 + 7);
+test("portable homes larger than one S3 part restore byte for byte", async () => {
+  const s = make();
+  const big = Buffer.alloc(64 * 1024 ** 2 + 7);
   for (let i = 0; i < big.length; i++) big[i] = (i * 31) % 256;
   await seedPortableHome(s, { "big.bin": big });
   const b = await s.provision(scope);
