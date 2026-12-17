@@ -5,6 +5,8 @@ import { deliveryCandidatesFor } from "../src/core/orchestrator/turn-helpers.ts"
 import { jsonbStringify } from "../src/util/text.ts";
 import { createSessionMailbox, type SessionMessage } from "../src/sessions/session-mailbox.ts";
 import { test } from "node:test";
+import { createAgentTools } from "../src/agent/agent-tools.ts";
+import { call, fakeToolContext } from "./support/agent-tools-fixtures.ts";
 import assert from "node:assert/strict";
 import {
   requiresDelegation,
@@ -257,6 +259,22 @@ async function webChildRig(audience: Principal[] = [actor]) {
 
 test("a finished child wakes an idle web parent without spine tools once", async () => {
   const r = await webChildRig();
+  const current = fakeToolContext();
+  const waits: number[] = [];
+  current.sessionSyscalls = {
+    ...r.api,
+    receive: async (ms = 0) => {
+      waits.push(ms);
+      return [];
+    },
+  };
+  const tools = createAgentTools({ current });
+  assert.ok(tools.some((tool) => tool.name === "execute"));
+  await call(
+    tools.find((tool) => tool.name === "subagents")!,
+    { action: "wait", timeoutMs: 60000 },
+  );
+  assert.ok(waits.length && waits.every((ms) => ms === 0));
   assert.equal(await r.deliver(), false);
   assert.equal(await r.deliver(), false);
   const wakes = await r.runs.inFlightForThread(r.room.threadRef);
