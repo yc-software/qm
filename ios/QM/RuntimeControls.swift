@@ -32,9 +32,8 @@ extension RuntimeSelection {
     ).map { light, dark in
       Color(
         uiColor: UIColor { traits in
-          let tone = NativeThemePalette.RGB.hex(traits.userInterfaceStyle == .dark ? dark : light)
-          return UIColor(
-            red: tone?.red ?? 0, green: tone?.green ?? 0, blue: tone?.blue ?? 0, alpha: 1)
+          NativeThemePalette.RGB.hex(traits.userInterfaceStyle == .dark ? dark : light)?.uiColor
+            ?? .clear
         })
     },
     startPoint: .leading, endPoint: .trailing)

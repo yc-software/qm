@@ -83,7 +83,7 @@ struct RootView: View {
             reduceMotion || !listDrawn || sections.isEmpty ? nil : QMMotion.glide,
             value: sections.flatMap { [$0.id] + $0.conversations.map(\.id) }
           )
-          .onChange(of: sections.isEmpty) { listDrawn = !sections.isEmpty }
+          .onChange(of: sections.isEmpty, initial: true) { listDrawn = !sections.isEmpty }
           .environment(\.defaultMinListRowHeight, 40)
           .frame(maxWidth: QMTheme.conversationWidth)
           .frame(maxWidth: .infinity)

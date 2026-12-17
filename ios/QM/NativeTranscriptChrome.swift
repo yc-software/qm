@@ -18,6 +18,11 @@ struct TranscriptGeometry: Equatable {
   }
 }
 
+struct TranscriptTarget: Equatable {
+  let sequence: Int
+  var linked = false
+}
+
 struct NativeJumpToLatest: View {
   let model: ChatModel
   let action: () -> Void
@@ -46,7 +51,7 @@ struct NativeJumpToLatest: View {
     .accessibilityIdentifier("jumpToLatest")
     .padding(10)
     .onChange(
-      of: [model.items.last?.seq ?? 0, model.liveActivity.count, model.partial.utf8.count]
+      of: [model.items.last?.seq ?? 0, model.liveActivity.count, model.displayedPartial.utf8.count]
     ) {
       if zip($0, $1).contains(where: <) { newBelow = true }
     }

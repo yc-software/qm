@@ -251,7 +251,7 @@ struct FilePreviewSheet: View {
             Text(error)
           } actions: {
             if resource.canLoad {
-              Button("Try again") { attempt += 1 }.primaryConnectionAction()
+              Button("Try again") { attempt += 1 }.primaryAction()
             }
           }
         } else {

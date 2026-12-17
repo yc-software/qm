@@ -4,7 +4,7 @@ import SwiftUI
 struct ChatView: View {
   @State private var model: ChatModel
   var initialSequence: Int? = nil
-  @State private var targetSequence: Int?
+  @State private var target: TranscriptTarget?
   @State private var pinsExpanded = false
   @State private var dictation: NativeDictationModel
   @State private var suggestions: NativeSuggestedActivitiesModel
@@ -42,7 +42,6 @@ struct ChatView: View {
   @State private var widenedApproval = "once"
   @State private var approvalReceipt: NativeApprovalReceipt?
   @State private var awayFromLatest = false
-  @State private var flashSequence: Int?
   @State private var linkedMessageID: String?
   @Environment(\.shellNavRoom) private var navRoom
 
@@ -55,9 +54,9 @@ struct ChatView: View {
         provider: WorkspaceSpeechToTextProvider(client: model.client)))
     _suggestions = State(initialValue: NativeSuggestedActivitiesModel(client: model.client))
     self.initialSequence = initialSequence
-    _targetSequence = State(initialValue: initialSequence)
+    _target = State(
+      initialValue: initialSequence.map { TranscriptTarget(sequence: $0, linked: true) })
     _followsLatest = State(initialValue: initialSequence == nil)
-    _flashSequence = State(initialValue: initialSequence)
     _inheritedExpanded = State(initialValue: initialSequence != nil)
   }
 
@@ -146,32 +145,31 @@ struct ChatView: View {
     .onChange(of: transcriptLaidOut) { _, laidOut in
       if laidOut { Task { await position(proxy) } }
     }
-    .onChange(of: targetSequence) { _, target in
-      if target != nil { Task { await position(proxy) } }
+    .onChange(of: target) { _, next in
+      if next != nil { Task { await position(proxy) } }
     }
     .onChange(of: model.readingSequence) { _, reading in
       guard let reading else { return }
       model.readingSequence = nil
-      if targetSequence == nil, !followsLatest { targetSequence = reading }
+      if target == nil, !followsLatest { target = TranscriptTarget(sequence: reading) }
     }
   }
 
   private func position(_ proxy: ScrollViewProxy) async {
-    guard transcriptLaidOut, let targetSequence, !model.transcriptEntries.isEmpty else { return }
-    if model.needsEarlierHistory(for: targetSequence) {
+    guard transcriptLaidOut, let target, !model.transcriptEntries.isEmpty else { return }
+    if model.needsEarlierHistory(for: target.sequence) {
       await model.loadEarlier()
       return
     }
     let messages = model.messages
-    let target =
+    let landed =
       messages.last {
-        ($0.sequence ?? Int.max) <= targetSequence
+        ($0.sequence ?? Int.max) <= target.sequence
       } ?? messages.first
-    if let target {
-      proxy.scrollTo(target.id, anchor: .top)
-      if flashSequence == targetSequence { linkedMessageID = target.id }
-      self.targetSequence = nil
-      flashSequence = nil
+    if let landed {
+      proxy.scrollTo(landed.id, anchor: .top)
+      if target.linked { linkedMessageID = landed.id }
+      self.target = nil
     }
   }
 
@@ -292,7 +290,9 @@ struct ChatView: View {
     .onChange(of: model.approvals.map(\.id)) { widenedApproval = "once" }
     .task(id: approvalReceipt?.id) {
       do { try await Task.sleep(for: .seconds(QMMotion.receiptHold)) } catch { return }
-      approvalReceipt = nil
+      withAnimation(reduceMotion ? nil : QMMotion.ease(QMMotion.receiptOut)) {
+        approvalReceipt = nil
+      }
     }
     .task(id: phase == .background) {
       if phase != .background { await model.resume() } else { model.pause() }
@@ -392,8 +392,7 @@ struct ChatView: View {
     ZStack {
       if awayFromLatest {
         NativeJumpToLatest(model: model) {
-          targetSequence = nil
-          flashSequence = nil
+          target = nil
           proxy.scrollTo("transcript", anchor: .bottom)
         }
         .transition(.rise)
@@ -421,8 +420,7 @@ struct ChatView: View {
             if let sequence = pin.entrySeq {
               Button("Go to message") {
                 followsLatest = false
-                flashSequence = sequence
-                targetSequence = sequence
+                target = TranscriptTarget(sequence: sequence, linked: true)
               }
             }
           }.padding(.vertical, 6)
@@ -533,7 +531,7 @@ struct ChatView: View {
           } label: {
             NativeActionLabel(
               title: "Load earlier messages",
-              busyTitle: targetSequence != nil
+              busyTitle: target != nil
                 ? "Loading selected message…" : "Loading earlier messages…",
               busy: model.loadingEarlier)
           }.disabled(model.loadingEarlier)
@@ -590,7 +588,7 @@ struct ChatView: View {
             }
           }
           .frame(maxWidth: .infinity, alignment: .leading)
-          .background {
+          .overlay {
             if section.id == linkedMessageID {
               NativeLinkedFlash { if linkedMessageID == section.id { linkedMessageID = nil } }
             }
@@ -820,8 +818,7 @@ struct ChatView: View {
   private func send(_ proxy: ScrollViewProxy, declining declined: [Approval] = []) {
     showingAgents = false
     composerFocused = false
-    targetSequence = nil
-    flashSequence = nil
+    target = nil
     proxy.scrollTo("transcript", anchor: .bottom)
     Task {
       guard await model.send(decliningApprovals: !declined.isEmpty), !declined.isEmpty else {
@@ -841,13 +838,13 @@ struct ChatView: View {
         decide(decided, approved: approved, scope: scope)
       }
       .padding(.horizontal, 8).padding(.top, 6).padding(.bottom, 4)
-      .transition(.rise)
+      .transition(.arrive)
       Rectangle().fill(QMTheme.border).frame(height: 1).padding(.horizontal, -8)
-        .transition(.opacity)
+        .transition(.arrive)
     } else if let approvalReceipt {
       NativeApprovalReceiptRow(receipt: approvalReceipt)
         .padding(.horizontal, 8).padding(.top, 6)
-        .transition(.opacity)
+        .transition(.asymmetric(insertion: .opacity, removal: .opacity.animation(QMMotion.leave)))
     }
   }
 
@@ -895,8 +892,7 @@ struct ChatView: View {
         if dictation.busy {
           NativeDictationComposer(model: dictation)
             .transition(
-              .asymmetric(
-                insertion: .opacity, removal: .opacity.animation(.easeOut(duration: 0.12))))
+              .asymmetric(insertion: .opacity, removal: .opacity.animation(QMMotion.leave)))
         } else {
           VStack(alignment: .leading, spacing: 6) {
             composerTextField

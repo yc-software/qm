@@ -796,7 +796,6 @@ struct NativeThinkingLabel: View {
   var body: some View {
     Text(text)
       .font(.footnote)
-      .foregroundStyle(.secondary)
       .overlay {
         NativeAnimationTimeline(minimumInterval: 1.0 / 30) { date, moving in
           if moving {

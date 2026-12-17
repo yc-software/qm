@@ -53,11 +53,7 @@ enum QMTheme {
         : UIColor(red: 0.96, green: 0.97, blue: 0.98, alpha: 1)
     })
   private static let defaultWarning = Color(
-    uiColor: UIColor { traits in
-      let color = warningRGB(dark: traits.userInterfaceStyle == .dark)
-      return UIColor(
-        red: CGFloat(color.red), green: CGFloat(color.green), blue: CGFloat(color.blue), alpha: 1)
-    })
+    uiColor: UIColor { traits in warningRGB(dark: traits.userInterfaceStyle == .dark).uiColor })
   private static func warningRGB(dark: Bool) -> NativeThemePalette.RGB {
     dark
       ? .init(red: 1, green: 0.64, blue: 0.04)
@@ -98,6 +94,7 @@ enum QMMotion {
   static let rise = Animation.timingCurve(0.2, 0.7, 0.2, 1, duration: 0.22)
   static let glide = Animation.timingCurve(0.2, 0.8, 0.2, 1, duration: 0.26)
   static let jump = ease(0.16)
+  static let leave = Animation.easeOut(duration: 0.12)
   static let confettiPeak = 0.12
   static let confettiFall = UnitCurve.bezier(
     startControlPoint: UnitPoint(x: 0.17, y: 0.69), endControlPoint: UnitPoint(x: 0.37, y: 1))
@@ -110,8 +107,15 @@ enum QMMotion {
   }
 }
 
+extension View {
+  func primaryAction() -> some View {
+    buttonStyle(.borderedProminent).tint(QMTheme.cta).foregroundStyle(QMTheme.onCTA)
+  }
+}
+
 extension AnyTransition {
   static var rise: AnyTransition { .opacity.combined(with: .offset(y: 4)) }
+  static var arrive: AnyTransition { .asymmetric(insertion: .rise, removal: .identity) }
   static var fold: AnyTransition { .opacity.combined(with: .offset(y: -4)) }
 }
 
