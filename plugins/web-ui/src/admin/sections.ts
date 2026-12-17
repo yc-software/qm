@@ -1,28 +1,27 @@
 import { errMessage } from "../../../chassis/src/errors.ts";
 import { webFetch } from "../core-fetch.ts";
 
+const ORGANIZATION_VIEWS = {
+  governance: "owner",
+  models: "owner",
+  credentials: "owner",
+  connectors: "owner",
+  "slack-settings": "owner",
+  "discord-settings": "org_admin",
+  "teams-settings": "owner",
+  customize: "owner",
+  users: "owner",
+  spend: "owner",
+} satisfies Record<string, "owner" | "org_admin">;
+
 export const ADMIN_SECTIONS = [
-  {
-    label: "Organization",
-    views: [
-      "governance",
-      "models",
-      "credentials",
-      "connectors",
-      "slack-settings",
-      "discord-settings",
-      "teams-settings",
-      "customize",
-      "users",
-      "spend",
-    ],
-  },
+  { label: "Organization", views: Object.keys(ORGANIZATION_VIEWS) },
   { label: "Logs", views: ["history", "judgments", "errors", "audit", "egress"] },
   { label: "Artifacts", views: ["files", "skills", "memory", "apps", "crons"] },
 ];
 
 export const OWNER_VIEWS = new Set([
-  ...ADMIN_SECTIONS[0]!.views.filter((view) => view !== "discord-settings"),
+  ...Object.entries(ORGANIZATION_VIEWS).flatMap(([view, role]) => (role === "owner" ? [view] : [])),
   "onboarding",
 ]);
 

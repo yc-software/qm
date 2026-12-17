@@ -69,7 +69,7 @@ const call = (base: string, method: string, path: string, auth: Record<string, s
 const req = (base: string, method: string, path: string, actor: string, body?: unknown) =>
   call(base, method, path, { "x-admin-actor": actor }, body);
 
-const agentToken = (actorId = "owner-pat", scope = scopeId("personal", actorId)) =>
+const agentToken = (actorId: string, scope = scopeId("personal", actorId)) =>
   mintCapabilityToken(
     {
       actorId,
@@ -80,6 +80,8 @@ const agentToken = (actorId = "owner-pat", scope = scopeId("personal", actorId))
     },
     SECRET,
   );
+
+const ownerToken = (scope?: string) => agentToken("owner-pat", scope);
 
 test("an org admin can roll out a feature to a team's current members", async () => {
   const s = await start();
@@ -278,7 +280,7 @@ test("spend redacts other people's personal cron details for owner while keeping
 test("owner agent capability exposes owner self-API catalog and enforces owner route bounds", async () => {
   const s = await start();
   try {
-    const headers = { "x-agent-capability": await agentToken() };
+    const headers = { "x-agent-capability": await ownerToken() };
     const apisText = await (await fetch(`${s.base}/v1/apis`, { headers })).text();
     assert.match(apisText, /Admin plane \(org owner\)/);
     assert.ok(apisText.includes("/v1/admin/memory-registry"));
@@ -371,7 +373,7 @@ test("owner manages org memory registry config while member-owned brains stay or
     assert.deepEqual(adminView.brains.map((b: any) => b.id).sort(), [bobId, "org-brain"].sort());
     assert.equal((await req(s.base, "GET", `/v1/admin/memory-registry/brains/${bobId}`, ADMIN_ACTOR)).status, 200);
 
-    const [dmToken, channelToken] = [await agentToken(), await agentToken("owner-pat", scopeId("channel", "C1"))];
+    const [dmToken, channelToken] = [await ownerToken(), await ownerToken(scopeId("channel", "C1"))];
     const agentCall = (token: string, method: string, path: string, body?: unknown) =>
       call(s.base, method, path, { "x-agent-capability": token }, body);
 
@@ -470,7 +472,7 @@ test("owner offboards and reactivates members access-only while keeping org_admi
       s.base,
       "POST",
       "/v1/admin/users/owner-sam/offboard",
-      { "x-agent-capability": await agentToken() },
+      { "x-agent-capability": await ownerToken() },
       { apply: true },
     );
     assert.equal(agentOffboardOwner.status, 403);
