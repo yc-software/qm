@@ -1,6 +1,7 @@
 import { nativeSlackConfigured, nativeSlackConnection } from "./slack-native.ts";
 import { composioSlackConnection, hasSlackAccount } from "./slack-composio.ts";
 import { parseSlackThreadRef } from "../../slack/message-gating.ts";
+import { parseMessageList } from "../../slack/payloads.ts";
 import { sendJson } from "../http.ts";
 import { reportFailure } from "../../util/errors.ts";
 import { activePrincipal } from "./shared.ts";
@@ -36,9 +37,8 @@ async function sharedTs(
       oldest,
     });
     if (!page?.ok) return { error: String(page?.error ?? "Slack returned no result") };
-    const messages = page.messages as { ts?: string; files?: { id?: string }[] }[] | undefined;
-    const ts = messages?.find((message) => message.files?.some((file) => file.id === fileId))?.ts;
-    if (ts) return { ts };
+    const shared = parseMessageList(page).messages.find((message) => message.files?.some((file) => file.id === fileId));
+    if (shared?.ts) return { ts: shared.ts };
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
   return {};
