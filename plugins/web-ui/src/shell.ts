@@ -44,7 +44,8 @@ import { api, ApiError, setSigninRequiredHandler, type SigninRequired, webFetch,
 import { seedRuntimeConfig } from "./runtime-config-store";
 import { appEditThreadRef } from "../../chassis/src/app-edit";
 import { errMessage, swallow, swallowAs } from "../../chassis/src/errors";
-import { brandMark, brandName, closeFormMenus, toggleFormMenu } from "./ui";
+import { brandMark, closeFormMenus, toggleFormMenu } from "./ui";
+import { brandName } from "./brand-name";
 import { desktopHistoryNav } from "./desktop-history";
 import { beginNavigation, cancelNavigation, endNavigation, navigationInFlight } from "./url-history";
 import { icon } from "./icons";

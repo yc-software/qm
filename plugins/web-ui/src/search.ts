@@ -20,7 +20,7 @@ import { markedNear, plainText, whenLabel } from "./chat-row";
 import { matchText } from "./search-match";
 import { markRanges, markTerms, searchTerms, termRanges, type Range } from "./text-search";
 import { peekTpl, stopPeekLoad, takePeekedPage, type PeekSubject } from "./chat-peek";
-import { brandName } from "./ui";
+import { brandName } from "./brand-name";
 
 interface ChatSearchHit {
   sessionId: string;

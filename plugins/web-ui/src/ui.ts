@@ -1,15 +1,11 @@
 import { previewFile } from "./file-open.ts";
+import { formatBytes } from "./format-bytes.ts";
 import { html, nothing, type TemplateResult } from "lit";
 import { keyed } from "lit/directives/keyed.js";
 import { live } from "lit/directives/live.js";
 import { tip } from "./tooltip.ts";
 import { Check, ChevronDown, Download, type IconNode } from "lucide";
 import { icon, iconElement } from "./icons.ts";
-
-export function brandName(): string {
-  if (typeof document === "undefined") return "QM";
-  return document.querySelector<HTMLMetaElement>('meta[name="brand-self-label"]')?.content || "QM";
-}
 
 export function brandMark(iconUrl?: string): TemplateResult {
   return html`<span class="brand-mark" aria-hidden="true">${photoTpl(iconUrl)}</span>`;
@@ -269,12 +265,6 @@ export function relTime(ms: number): string {
   if (s < 3600) return `${Math.floor(s / 60)}m ago`;
   if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
   return `${Math.floor(s / 86400)}d ago`;
-}
-
-export function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
 export function attachmentGallery<T>(

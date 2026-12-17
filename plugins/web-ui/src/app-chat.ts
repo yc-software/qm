@@ -10,7 +10,8 @@ import { icon } from "./icons";
 import { storedFlag, storeFlag } from "./sessions";
 import { appState } from "./shell-state";
 import { tip } from "./tooltip";
-import { brandName, workingWave } from "./ui";
+import { workingWave } from "./ui";
+import { brandName } from "./brand-name";
 
 const OPEN_KEY = "web-ui:app-chat-open:";
 

@@ -2,6 +2,7 @@ import { html, nothing, render } from "lit";
 import { UserPlus, Users } from "lucide";
 import { icon } from "./icons";
 import { avatarTpl } from "./ui";
+import { mentionName as wireMentionName } from "./mention-wire";
 
 interface MentionPerson {
   principalId: string;
@@ -74,7 +75,7 @@ function hover(mention: Element | null): void {
 }
 
 export function mentionName(principalId: string, label: string): string {
-  return people.get(principalId)?.displayName || label || principalId.split("@")[0]!;
+  return people.get(principalId)?.displayName || wireMentionName(principalId, label);
 }
 
 function hide(): void {

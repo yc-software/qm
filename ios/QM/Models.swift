@@ -324,8 +324,7 @@ func presentedChatMessages(
     }
     let last = run.activity.last
     let finalNarration =
-      last?.presentationRole == "text" && last?.details?["phase"] == .string("final_answer")
-      && last?.details?["demoted"] != .bool(true)
+      last?.isFinalAnswerText == true && last?.details?["demoted"] != .bool(true)
     let replyRecorded =
       (run.runID.map { hasRecordedRunReply(items, runID: $0) } ?? false)
       || delivered || finalNarration
@@ -413,44 +412,21 @@ func runFailure(status: String?, reason: String?, refusalKind: String?) -> Strin
   return reason ?? "The task could not be completed."
 }
 
-struct SubagentMail {
+struct SubagentMail: Decodable {
   let sessionID: String
   let title: String
-  let kind: String
+  let note: String
 
-  init?(text: String?) {
-    guard let text,
-      let match = text.prefixMatch(
-        of: /^<wake reason="subagent" name="([^"]*)" sessionId="([^"]+)" kind="([^"]+)"/)
-    else { return nil }
-    sessionID = Self.unescaped(String(match.2))
-    let name = Self.unescaped(String(match.1)).trimmingCharacters(in: .whitespacesAndNewlines)
-    title = name.isEmpty ? "Subagent" : name
-    kind = String(match.3)
-  }
-
-  private static func unescaped(_ value: String) -> String {
-    value.replacingOccurrences(of: "&quot;", with: "\"")
-      .replacingOccurrences(of: "&lt;", with: "<")
-      .replacingOccurrences(of: "&gt;", with: ">")
-      .replacingOccurrences(of: "&amp;", with: "&")
-  }
-
-  var status: String {
-    switch kind {
-    case "final_answer": "finished"
-    case "no_reply": "finished without a reply"
-    case "awaiting_input": "needs an approval"
-    case "errored": "failed"
-    case "refused": "was refused"
-    default: kind.replacingOccurrences(of: "_", with: " ")
-    }
+  private enum CodingKeys: String, CodingKey {
+    case sessionID = "sessionId"
+    case title, note
   }
 }
 
 enum ChatNotice {
-  case approval(approved: Bool, command: String, scope: String?)
-  case revision(action: String, speaker: String?, text: String)
+  case approval(verdict: String, what: String, approved: Bool, expired: Bool, covers: String?)
+  case revision(action: String, label: String, text: String)
+  case retracted(reason: String, text: String)
   case subagent(SubagentMail)
   case stopped
   case status(String)
@@ -474,221 +450,150 @@ struct ChatMessage: Identifiable {
   var edited = false
   var deleted = false
   var notice: ChatNotice?
+  var plainText: String? = nil
+  var earlier: [String] = []
+  var via: String? = nil
+  var continuing: String? = nil
+  var reactions: [NativeTranscript.Row.Reaction] = []
+  var workSeconds: Double? = nil
+  var posted = false
 }
 
 func chatMessages(_ items: [Item], runID: String? = nil, surface: String? = nil)
   -> [ChatMessage]
 {
-  var builder = ChatMessageBuilder(currentRunID: runID, surface: surface)
-  for entry in items { builder.add(entry) }
-  return builder.messagesWithReferences()
-}
-
-private struct ChatMessageBuilder {
-  var messages: [ChatMessage] = []
-  var posts: [String: Item] = [:]
-  var posted = false
-  var lastText = ""
-  var lastTextID: String?
-  var lastTextPhase: String?
-  var lastTextStep: String?
-  var silent = false
-  var playgroundIDs = Set<String>()
-  var currentRunID: String?
-  var surface: String?
-  var activity: [Item] = []
-  var turnStart = 0
-
-  mutating func add(_ entry: Item) {
-    let messageCount = messages.count
+  var entries: [Int: [Item]] = [:]
+  var runs: [Int: String?] = [:]
+  var currentRunID = runID
+  for entry in items {
     if entry.presentationRole == "user", entry.steered != true || entry.turnId != nil {
       currentRunID = entry.turnId
-    } else if let runID = entry.turnId {
-      currentRunID = runID
+    } else if let id = entry.turnId {
+      currentRunID = id
     }
-    if NativeWorkItem.supports(entry),
-      !attachToolResult(entry, to: &messages, indices: Array(turnStart..<messages.count))
-    {
-      activity.append(entry)
+    guard let seq = entry.seq, entry.source != nil else { continue }
+    entries[seq, default: []].append(entry)
+    runs[seq] = currentRunID
+  }
+  var messages: [ChatMessage] = []
+  var carried: [Item] = []
+  for row in NativeTranscript.shared.rows(items, slack: surface == "slack") {
+    var seen = Set<String>()
+    var activity = Set(row.activity ?? []).sorted().flatMap { entries[$0] ?? [] }
+      .filter { NativeWorkItem.supports($0) && seen.insert($0.id).inserted }
+    let candidates = row.seq.flatMap { entries[$0] } ?? []
+    let source = candidates.first { !NativeWorkItem.supports($0) } ?? candidates.first
+    guard let anchor = source ?? activity.last,
+      let seq = anchor.seq
+    else {
+      if let last = messages.lastIndex(where: { $0.role == "assistant" }) {
+        messages[last].files += (row.files ?? []).map {
+          DeliveredFile(name: $0.name, artifactId: $0.artifactId)
+        }
+      }
+      continue
     }
-    switch entry.presentationRole {
-    case "user": addUser(entry)
-    case "text": addText(entry)
-    case "tool_call":
-      if entry.body?.action == "post", let callID = entry.callId { posts[callID] = entry }
-    case "tool_result": addToolResult(entry)
-    case "assistant": addAssistant(entry)
-    case "delivery": addDelivery(entry)
-    case "approval_resolved":
-      if let approved = entry.approved, let command = entry.body?.command {
+    let workOnly =
+      row.kind == "assistant" && (row.text ?? "").isEmpty && (row.files ?? []).isEmpty
+      && (row.playgrounds ?? []).isEmpty
+    if workOnly, source == nil, row.stopped != true {
+      carried += activity
+      continue
+    }
+    if row.kind == "user", row.steered != true, let first = carried.first, let last = carried.last {
+      messages.append(
+        ChatMessage(
+          id: "activity:\(first.id)", role: "assistant", text: "",
+          runID: runs[last.seq ?? seq] ?? nil, sequence: last.seq, createdAt: last.createdAt,
+          activity: carried))
+      carried = []
+    }
+    if ["assistant", "narration", "error"].contains(row.kind) {
+      activity = carried + activity
+      carried = []
+    }
+    let id =
+      source == nil || workOnly
+      ? activity.first.map { "activity:\($0.id)" } ?? anchor.id : anchor.id
+    let files = (row.files ?? []).map { DeliveredFile(name: $0.name, artifactId: $0.artifactId) }
+    func message(_ role: String, notice: ChatNotice? = nil) -> ChatMessage {
+      var message = ChatMessage(
+        id: id, role: role, text: notice == nil ? row.text ?? "" : "", files: files,
+        runID: runs[seq] ?? nil, sequence: seq, createdAt: anchor.createdAt, notice: notice)
+      message.plainText = row.copy
+      message.reactions = row.reactions ?? []
+      return message
+    }
+    switch row.kind {
+    case "user":
+      var user = message("user")
+      user.speaker = row.speaker
+      user.speakerID = row.speakerId
+      user.steered = row.steered == true
+      user.slackTimestamp = row.ts
+      user.edited = row.edited == true
+      user.deleted = row.deleted == true
+      messages.append(user)
+    case "subagent":
+      if let mail = row.mail { messages.append(message("notice", notice: .subagent(mail))) }
+    case "assistant", "narration":
+      var reply = message("assistant")
+      reply.sequence = row.at ?? seq
+      reply.posted = anchor.presentationRole == "tool_call" && anchor.body?.action == "post"
+      reply.activity = activity
+      reply.via = row.via
+      reply.continuing = row.continuing
+      reply.earlier = row.earlier ?? []
+      reply.workSeconds = activity.isEmpty ? nil : row.seconds
+      reply.playgrounds = (row.playgrounds ?? []).filter {
+        FilePreviewResource.path(for: $0.artifactId) != nil
+      }
+      let shown =
+        !reply.text.isEmpty || !files.isEmpty || !activity.isEmpty || !reply.playgrounds.isEmpty
+      if shown { messages.append(reply) }
+      if row.stopped == true {
         messages.append(
           ChatMessage(
-            id: entry.id, role: "notice", text: "",
-            notice: .approval(approved: approved, command: command, scope: entry.body?.scope)))
+            id: shown ? "stopped:\(id)" : id, role: "notice", text: "", runID: reply.runID,
+            sequence: seq, createdAt: anchor.createdAt, notice: .stopped))
       }
-    case "system": addSystem(entry)
-    default: break
-    }
-    attachActivity(entry, from: messageCount)
-  }
-
-  private var lastAssistantInTurn: Int? {
-    messages.indices.last { $0 >= turnStart && messages[$0].role == "assistant" }
-  }
-
-  private mutating func addUser(_ entry: Item) {
-    if entry.steered != true {
-      activity = []
-      turnStart = messages.count
-      posts = [:]
-      posted = false
-      silent = false
-      lastText = ""
-      lastTextID = nil
-      lastTextPhase = nil
-      lastTextStep = nil
-    }
-    guard entry.isHidden != true,
-      !(entry.details?["overheard"] == .bool(true)
-        && entry.details?["sourceRole"] == .string("agent"))
-    else { return }
-    let written = entry.body?.display ?? entry.text ?? ""
-    let text = surface == "slack" ? SlackText.markdown(written) : SlackText.mentionLinks(written)
-    if let mail = SubagentMail(text: entry.text) {
-      messages.append(ChatMessage(id: entry.id, role: "notice", text: "", notice: .subagent(mail)))
-    } else if !text.isEmpty || !(entry.body?.attachments ?? []).isEmpty {
-      messages.append(
-        ChatMessage(
-          id: entry.id, role: "user", text: text, files: entry.body?.attachments ?? [],
-          speaker: entry.body?.name, speakerID: entry.details?["speakerId"]?.string,
-          steered: entry.steered == true, slackTimestamp: entry.messageTs))
-    }
-  }
-
-  private mutating func addToolResult(_ entry: Item) {
-    if entry.tool == "miniapp", entry.succeeded, let artifact = entry.body?.playground,
-      artifact.kind == "playground", FilePreviewResource.path(for: artifact.artifactId) != nil,
-      !artifact.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-      playgroundIDs.insert(artifact.id).inserted
-    {
-      messages.append(
-        ChatMessage(id: entry.id, role: "assistant", text: "", playgrounds: [artifact]))
-    }
-    if entry.tool == "finish_silently" && entry.body?.silent == true
-      || entry.tool == "stay_silent" && entry.body?.ok == true
-    {
-      silent = true
-    }
-    if let callID = entry.callId, let post = posts.removeValue(forKey: callID),
-      entry.succeeded
-    {
-      messages.append(
-        ChatMessage(
-          id: post.id, role: "assistant", text: post.body?.text ?? "",
-          files: entry.body?.files ?? []))
-      posted = true
-    } else if entry.tool == "attach", entry.succeeded, let files = entry.body?.files,
-      !files.isEmpty
-    {
-      messages.append(ChatMessage(id: entry.id, role: "assistant", text: "", files: files))
-    }
-  }
-
-  private mutating func addAssistant(_ entry: Item) {
-    if !posted && !silent {
-      let text = entry.text?.isEmpty == false ? entry.text! : lastText
-      if let last = messages.indices.last, messages[last].id == lastTextID,
-        lastTextPhase != "commentary", activity.isEmpty,
-        lastTextStep != nil, lastTextStep == entry.stepIdentity
-      {
-        messages[last].files += entry.body?.attachments ?? []
-      } else if !text.isEmpty || !(entry.body?.attachments ?? []).isEmpty {
+    case "error":
+      var failure = message("error")
+      failure.activity = activity
+      messages.append(failure)
+    case "approval":
+      if let approved = row.approved, let verdict = row.verdict, let what = row.what {
         messages.append(
-          ChatMessage(
-            id: entry.id, role: "assistant", text: text, files: entry.body?.attachments ?? [],
-            speaker: entry.body?.name))
+          message(
+            "notice",
+            notice: .approval(
+              verdict: verdict, what: what, approved: approved, expired: row.expired == true,
+              covers: row.covers)))
       }
-    }
-    posted = false
-    silent = false
-    lastText = ""
-    lastTextID = nil
-    lastTextPhase = nil
-    lastTextStep = nil
-    posts = [:]
-  }
-
-  private mutating func addText(_ entry: Item) {
-    lastText = entry.text ?? ""
-    lastTextPhase = entry.details?["phase"]?.string
-    lastTextStep = entry.stepIdentity
-    guard entry.isHidden != true, entry.details?["retracted"] == nil,
-      entry.details?["prodded"] == nil,
-      !lastText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    else { return }
-    lastTextID = entry.id
-    messages.append(ChatMessage(id: entry.id, role: "assistant", text: lastText))
-  }
-
-  private mutating func addDelivery(_ entry: Item) {
-    guard let files = entry.body?.files, !files.isEmpty else { return }
-    if let last = lastAssistantInTurn {
-      messages[last].files += files
-    } else {
-      messages.append(ChatMessage(id: entry.id, role: "assistant", text: "", files: files))
-    }
-  }
-
-  private mutating func addSystem(_ entry: Item) {
-    if entry.kind == "Retraction", let action = entry.body?.action,
-      ["edited", "deleted"].contains(action), let timestamp = entry.messageTs, !timestamp.isEmpty
-    {
-      for index in messages.indices where messages[index].slackTimestamp == timestamp {
-        if action == "edited" { messages[index].edited = true }
-        if action == "deleted" { messages[index].deleted = true }
-      }
+    case "revision":
       messages.append(
-        ChatMessage(
-          id: entry.id, role: "notice", text: "",
+        message(
+          "notice",
           notice: .revision(
-            action: action, speaker: entry.body?.name, text: entry.body?.text ?? "")))
-    } else if entry.kind == "Error", let message = entry.text {
-      messages.append(ChatMessage(id: entry.id, role: "error", text: message))
-    } else if entry.kind == "Stop" {
-      messages.append(ChatMessage(id: entry.id, role: "notice", text: "", notice: .stopped))
+            action: row.action ?? "edited", label: row.label ?? "", text: row.text ?? "")))
+    case "retracted":
+      messages.append(
+        message("notice", notice: .retracted(reason: row.reason ?? "", text: row.text ?? "")))
+    case "status": messages.append(message("notice", notice: .status(row.text ?? "")))
+    default:
+      Log.decoding.error("Unknown transcript row kind \(row.kind, privacy: .public)")
     }
   }
-
-  private mutating func attachActivity(_ entry: Item, from messageCount: Int) {
-    if entry.presentationRole == "assistant", messageCount == messages.count,
-      let first = activity.first
-    {
-      messages.append(ChatMessage(id: "activity:\(first.id)", role: "assistant", text: ""))
+  var references: [String: DeliveredFile] = [:]
+  for index in messages.indices {
+    if messages[index].role == "user" { references = [:] }
+    if case .subagent = messages[index].notice { references = [:] }
+    for file in messages[index].files {
+      if let name = file.name { references[name] = file }
     }
-    for index in messageCount..<messages.count {
-      messages[index].runID = currentRunID
-      messages[index].sequence = entry.seq
-      messages[index].createdAt = entry.createdAt
-      if ["assistant", "error"].contains(messages[index].role) {
-        messages[index].activity = activity
-        activity = []
-      }
-    }
+    messages[index].referencedFiles = Array(references.values)
   }
-
-  func messagesWithReferences() -> [ChatMessage] {
-    var messages = messages
-    var references: [String: DeliveredFile] = [:]
-    for index in messages.indices {
-      if messages[index].role == "user" { references = [:] }
-      if case .subagent = messages[index].notice { references = [:] }
-      for file in messages[index].files {
-        if let name = file.name { references[name] = file }
-      }
-      messages[index].referencedFiles = Array(references.values)
-    }
-    return messages
-  }
+  return messages
 }
 
 private func attachToolResult(_ entry: Item, to messages: inout [ChatMessage], indices: [Int])

@@ -51,7 +51,7 @@ struct NativeInboxItem: Decodable, Identifiable {
     let images: [String]?
 
     func readable(_ text: String) -> String {
-      source == "slack" ? SlackText.plain(text) : text
+      source == "slack" ? NativeTranscript.shared.slackPlain(text) : text
     }
   }
   struct Triage: Decodable {

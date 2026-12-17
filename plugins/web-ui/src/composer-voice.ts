@@ -6,7 +6,8 @@ import { AudioLines, Check, Mic, MicOff, X } from "lucide";
 import { icon } from "./icons";
 import { can } from "./shell-state";
 import { tip } from "./tooltip";
-import { brandName, sheenLabel } from "./ui";
+import { sheenLabel } from "./ui";
+import { brandName } from "./brand-name";
 import { voiceCallSupported, type VoiceCall } from "./voice/call";
 import { createDictation, dictationSupported, type Dictation } from "./voice/dictation";
 

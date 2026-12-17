@@ -14,8 +14,6 @@ import { setupCardsIn, type SetupCard } from "./setup-cards";
 import { welcomeLayout } from "./welcome-session";
 import { connectorCard } from "./connector-widget";
 import {
-  activityDescription,
-  activityLabel,
   activityGroupSummary,
   activityGroups,
   thinkingLabel,
@@ -135,6 +133,7 @@ import {
   onChatPrefsChange,
   pinLatestPrompt,
   switchedDefault,
+  subagentMailNote,
 } from "./core-bridge";
 import { withBase, api, fileContentUrl } from "./core-fetch";
 import { approvalRecord } from "./approval-card";
@@ -166,7 +165,7 @@ import type { ChatSurface, ConvCtx } from "./conv-types";
 import { errMessage, swallow } from "../../chassis/src/errors";
 import { showStateError } from "./error-banner";
 import { afterFinishedTools, tellEmbedder } from "./embedder";
-import { slackPreviewText, slackWireToPlain, stripSlackDirectives } from "./slack-text";
+import { stripSlackDirectives } from "./slack-text";
 import {
   collectReactions,
   continuedSpeakers,
@@ -176,23 +175,15 @@ import {
   speakerKey,
 } from "./slack-view";
 import { fromSomeoneElse, samePrincipal, speakerLayout } from "./speaker-layout";
-import { charForName } from "./emoji-picker";
+import { systemNoteText } from "./system-note-text";
 import { installMarkdownSanitizer } from "./markdown-sanitize";
 import { transcriptModel, defaultEffortForModel } from "./model-options";
-import {
-  attachmentGallery,
-  avatarTpl,
-  brandMark,
-  brandName,
-  chipBadge,
-  copyText,
-  formatBytes,
-  relTime,
-  sheenLabel,
-  waveLoader,
-} from "./ui";
+import { attachmentGallery, avatarTpl, brandMark, chipBadge, copyText, relTime, sheenLabel, waveLoader } from "./ui";
+import { brandName } from "./brand-name";
+import { formatBytes } from "./format-bytes";
 import { icon } from "./icons";
 import { animateDetailsToggle } from "./details-motion";
+import { firstLine, TOOL_VERBS, toolDetail, toolIconName, toolRowText, UNKNOWN_TOOL_VERBS } from "./tool-row-text";
 import { htmlPreviewCard } from "./html-preview";
 import { filePreviewKind } from "./file-open";
 import { audioPlayer, dataUrl, mediaFeed, mediaKind, openMediaViewer, videoThumb, type MediaItem } from "./media";
@@ -204,7 +195,7 @@ import { openContextPage, sessionTopbarTpl } from "./session-scope";
 import { setPaneHeaderExtra } from "./pane-header-extras";
 import { membersButtonTpl, membersChangedNoteTpl } from "./members";
 import { mentionName } from "./mention-card";
-import { plainMentions } from "./mention-wire";
+import { copyableText } from "./mention-wire";
 import {
   addPendingSession,
   onSessionDragStart,
@@ -2211,7 +2202,7 @@ export function createChatSurface(
             data-entry-seqs=${messageEntrySeqs(message).join(" ")}
           >
             ${subagentChip(mail.title, mail.sessionId)}
-            <span class="subagent-mail-note">${SUBAGENT_MAIL_NOTES[mail.kind] ?? mail.kind.replace(/_/g, " ")}</span>
+            <span class="subagent-mail-note">${subagentMailNote(mail.kind)}</span>
           </article>
         `;
       }
@@ -2294,17 +2285,12 @@ export function createChatSurface(
           <div class="system-note">${body}</div>
         </article>
       `;
-      if (note.note === "notice") return row(html`${note.content}`);
-      if (note.note === "goal_cancelled")
-        return row(html`Goal cancelled: <span class="system-note-text">${goalObjectiveLabel(note.content)}</span>`);
-      const who = note.byAgent ? brandName() : (note.speaker ?? "The user");
-      const whose = note.byAgent ? "its" : "their";
-      if (note.action === "deleted") return row(html`${who} deleted ${whose} message`);
-      const preview = slackPreviewText(note.content, charForName);
+      const { label, preview } = systemNoteText(note, brandName());
+      if (note.note === "notice" || !preview) return row(html`${label}`);
+      if (note.note === "goal_cancelled") return row(html`${label} <span class="system-note-text">${preview}</span>`);
       return row(
         html`<span class="system-note-line" title=${preview}
-          >${who} edited ${whose}
-          message${preview ? html`: <span class="system-note-text">${preview}</span>` : nothing}</span
+          >${label}: <span class="system-note-text">${preview}</span></span
         >`,
       );
     }
@@ -2401,15 +2387,17 @@ export function createChatSurface(
     return nothing;
   }
 
-  function copyableText(message: AgentMessage): string {
-    const raw = message.role === "assistant" ? assistantDisplayText(messageText(message)) : messageText(message);
-    if (!isReadOnlySlackView()) return plainMentions(raw, mentionName);
-    const role = (message as { role?: string }).role;
-    return role === "user" || role === "user-with-attachments" ? slackWireToPlain(raw) : stripSlackDirectives(raw);
+  function messageCopyText(message: AgentMessage): string {
+    return copyableText(
+      (message as { role?: string }).role ?? "",
+      messageText(message),
+      isReadOnlySlackView(),
+      mentionName,
+    );
   }
 
   function messageMeta(message: AgentMessage, index: number): TemplateResult | typeof nothing {
-    const text = copyableText(message).trim();
+    const text = messageCopyText(message).trim();
     const ts = (message as { timestamp?: number }).timestamp;
     if (!text && ts === undefined) return nothing;
     const forkable = Boolean(
@@ -3617,45 +3605,21 @@ export function createChatSurface(
     return html`${assistantText(text, (body) => html`<div class=${className} dir="auto">${markdown(body)}</div>`)}`;
   }
 
-  const TOOL_META: Record<string, { icon: IconNode; active: string; attempted: string }> = {
-    execute: { icon: Terminal, active: "Running command", attempted: "Tried running command" },
-    read: { icon: BookOpen, active: "Reading file", attempted: "Tried reading file" },
-    skill: { icon: BookOpen, active: "Loading skill", attempted: "Tried loading skill" },
-    write: { icon: Pencil, active: "Writing file", attempted: "Tried writing file" },
-    publish: { icon: Rocket, active: "Publishing", attempted: "Tried publishing" },
-    recall: { icon: Brain, active: "Searching memory", attempted: "Tried searching memory" },
-    memory: { icon: Brain, active: "Using memory", attempted: "Tried using memory" },
-    history: {
-      icon: ScrollText,
-      active: "Searching history",
-      attempted: "Tried searching history",
-    },
-    background: {
-      icon: Terminal,
-      active: "Managing process",
-      attempted: "Tried managing process",
-    },
+  const TOOL_ICONS: Record<string, IconNode> = {
+    terminal: Terminal,
+    "book-open": BookOpen,
+    pencil: Pencil,
+    rocket: Rocket,
+    brain: Brain,
+    "scroll-text": ScrollText,
+    bot: Bot,
+    search: Search,
+    wrench: Wrench,
   };
-  const UNKNOWN_TOOL = { icon: Wrench, active: "Working", attempted: "Tried step" };
-
-  function toolName(tool: string): string {
-    const parts = tool.split(/__|[/:.]/).filter(Boolean);
-    const meaningful = ["mcp", "connector"].includes(parts[0]?.toLowerCase() ?? "") ? parts.slice(1) : parts;
-    const names: Record<string, string> = { github: "GitHub", api: "API", url: "URL", id: "ID" };
-    return meaningful
-      .flatMap((part) => part.split(/[-_]/))
-      .filter(Boolean)
-      .map((part) => names[part.toLowerCase()] ?? part[0]?.toUpperCase() + part.slice(1))
-      .join(" ");
-  }
-
-  const SUBAGENT_MAIL_NOTES: Record<string, string> = {
-    final_answer: "finished",
-    no_reply: "finished without a reply",
-    awaiting_input: "needs an approval",
-    errored: "failed",
-    refused: "was refused",
-  };
+  const TOOL_META = Object.fromEntries(
+    Object.entries(TOOL_VERBS).map(([category, verbs]) => [category, { ...verbs, icon: TOOL_ICONS[verbs.icon]! }]),
+  );
+  const UNKNOWN_TOOL = { ...UNKNOWN_TOOL_VERBS, icon: Wrench };
 
   function subagentChip(title: string, sessionId?: string): TemplateResult {
     const session = sessionsState.list.find((row) => row.id === sessionId);
@@ -3679,94 +3643,6 @@ export function createChatSurface(
     >
       ${inner}
     </button>`;
-  }
-
-  function firstLine(s: string, max?: number): string {
-    const line = s.split("\n")[0] ?? "";
-    return max !== undefined && line.length > max ? `${line.slice(0, max - 1)}…` : line;
-  }
-
-  function toolDetail(tool: string, call: ToolPayload, result: ToolPayload): string {
-    if (typeof call.purpose === "string" && call.purpose.trim()) return call.purpose.trim();
-    switch (toolCategory(tool, { ...result, ...call })) {
-      case "execute":
-        return call.command ? firstLine(call.command) : "";
-      case "read":
-        return call.path ?? result.path ?? "";
-      case "skill": {
-        const name = call.name ?? result.name ?? "";
-        const path = call.path ?? result.path ?? "SKILL.md";
-        return path === "SKILL.md" ? name : `${name}/${path}`;
-      }
-      case "write": {
-        const path = call.path ?? result.path ?? "";
-        const bytes = result.bytes ?? call.bytes;
-        return bytes !== undefined ? `${path} · ${formatBytes(bytes)}` : path;
-      }
-      case "publish":
-        return result.url ?? result.name ?? call.name ?? "";
-      case "recall":
-      case "history": {
-        const seq = call.seq ?? result.seq;
-        if (seq !== undefined) return result.found === false ? `entry #${seq} · not found` : `entry #${seq}`;
-        const q = call.query ?? result.query ?? "";
-        return result.count !== undefined ? `${q} · ${result.count} result${result.count === 1 ? "" : "s"}` : q;
-      }
-      case "memory": {
-        const action = call.action ?? result.action ?? "";
-        const q = call.query ?? result.query ?? "";
-        let detail = q;
-        if (result.count !== undefined) {
-          detail = `${q} · ${result.count} result${result.count === 1 ? "" : "s"}`;
-        } else if (result.added !== undefined) {
-          detail = `${result.added} saved`;
-        }
-        return [action, detail].filter(Boolean).join(" ");
-      }
-      case "background": {
-        const action = call.action ?? result.action ?? "";
-        const target = call.command ? firstLine(call.command, 48) : (call.process_id ?? call.monitor_id ?? "");
-        return [action, target].filter(Boolean).join(" ");
-      }
-      default:
-        return genericToolDetail(call, result);
-    }
-  }
-
-  function genericToolDetail(call: ToolPayload, result: ToolPayload): string {
-    const keys = [
-      "command",
-      "path",
-      "query",
-      "pattern",
-      "glob",
-      "url",
-      "name",
-      "action",
-      "file",
-      "filename",
-      "database",
-      "filter",
-      "repository",
-      "resource",
-      "title",
-    ];
-    for (const source of [call, nestedToolInput(call), result, nestedToolInput(result)]) {
-      for (const key of keys) {
-        const value = (source as Record<string, unknown>)[key];
-        if (typeof value === "string" && value.trim()) return firstLine(value.trim());
-      }
-    }
-    return "";
-  }
-
-  function nestedToolInput(payload: ToolPayload): ToolPayload {
-    const record = payload as Record<string, unknown>;
-    for (const key of ["input", "arguments", "args"]) {
-      const value = record[key];
-      if (value && typeof value === "object" && !Array.isArray(value)) return value as ToolPayload;
-    }
-    return {};
   }
 
   function toolPayloadText(payload: ToolPayload): string {
@@ -3830,35 +3706,13 @@ export function createChatSurface(
     const call = toolBody(row.call);
     const result = toolBody(row.result);
     const tool = rowTool(row) ?? "unknown";
-    const knownMeta = TOOL_META[toolCategory(tool, rowArgs(row))];
-    const meta = knownMeta ?? UNKNOWN_TOOL;
-    const name = toolName(tool) || "Tool";
     const kind = toolRowKind(row, status);
-    let label = knownMeta ? meta.attempted : `Tried ${name}`;
-    if (kind === "approval")
-      label = `${row.pending ? "Waiting for approval" : "Approval requested"}${row.waiting && row.waiting > 1 ? ` · ${row.waiting} calls` : ""}`;
-    else if (kind === "running") {
-      const active = knownMeta ? meta.active : name;
-      label = stale ? `${active} — interrupted` : active;
-    } else if (kind === "ok") label = knownMeta ? meta.active : name;
-    else if (kind === "failed") label = `Failed ${name}`;
-    let why = "";
-    if (kind === "failed") why = firstLine(result.error ?? result.reason ?? "", 90);
-    const base = kind === "approval" ? "" : toolDetail(tool, call, result);
-    const attempts = row.attempts && row.attempts > 1 ? `${row.attempts} attempts` : "";
-    const detail = [base, why, attempts].filter(Boolean).join(" · ");
-    const semantic = activityLabel(row, status);
-    const visible = semantic
-      ? [semantic, why, attempts, stale && kind === "running" ? "interrupted" : ""].filter(Boolean).join(" · ")
-      : [label, detail].filter(Boolean).join(" ");
-    const description = activityDescription(row);
+    const { label, detail, visible } = toolRowText(row, status, stale);
     const session = sessionPresentation(row, status);
     const sessionView = session ? sessionToolView(row, sessionsState.list) : null;
     const sessionDetail = [sessionView?.detail, session?.preview].filter(Boolean).join(" · ");
     const sessionText = session ? [session.label, sessionDetail].filter(Boolean).join(" ") : null;
-    const rowIcon = session
-      ? Bot
-      : { search: Search, read: BookOpen, execute: meta.icon, other: meta.icon }[description.category];
+    const rowIcon = TOOL_ICONS[toolIconName(row, Boolean(session))]!;
     const classes = ["tool-row", `tool-${kind}`].join(" ");
     const head = html`<span class="tool-icon">${icon(rowIcon, 15)}</span>
       ${session && sessionView?.chipTitle ? html`<span class="session-action">${session.label}</span>${subagentChip(sessionView.chipTitle, sessionView.sessionId)}${sessionDetail ? html`<span class="tool-label session-message" title=${sessionDetail}>${sessionDetail}</span>` : nothing}` : html`<span class="tool-label" title=${sessionText ?? (detail ? `${label}: ${detail}` : label)}>${sessionText ?? visible}</span>`}`;

@@ -32,8 +32,10 @@ targets:
     platform: iOS
     sources:
       - path: QM
-        excludes: [Resources/voice.js]
+        excludes: [Resources/voice.js, Resources/transcript.js]
       - path: QM/Resources/voice.js
+        buildPhase: resources
+      - path: QM/Resources/transcript.js
         buildPhase: resources
       - path: ../desktop/assets/becalmed-off-halfway-rock.webp
         buildPhase: resources
