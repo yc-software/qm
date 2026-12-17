@@ -153,10 +153,8 @@ export async function slackReply(ctx: ApiCtx, send: boolean): Promise<void> {
       if (!done?.ok) throw new Error(done?.error ?? "Slack rejected file share");
       const shared = await sharedTs(connection, uploads[0]!.id, target, beforeShare);
       if (!shared.ts)
-        reportFailure(
-          "slack reply: file share timestamp",
-          new Error(shared.error ?? `no message since ${beforeShare} shares ${uploads[0]!.id} in ${target.container}`),
-          `session=${body.sessionId}`,
+        throw new Error(
+          `file share lookup: ${shared.error ?? `no message since ${beforeShare} shares ${uploads[0]!.id} in ${target.container}`}`,
         );
       return recordReply(shared.ts, connection.user ?? ctx.actor!.p);
     }
