@@ -68,6 +68,7 @@ interface Incoming {
   rawText: string;
   subtype?: string;
   files: SlackFile[];
+  content?: () => Promise<{ text: string; files: SlackFile[] }>;
   threadTs?: string;
   ts: string;
   unprompted?: boolean;
@@ -213,6 +214,7 @@ export function createTurnHandler(deps: {
 
   async function handleIncoming(inc: Incoming, client: any): Promise<void> {
     deps.markEvent?.();
+    const content = inc.content?.();
     let classified: { actor: ActorAssertion; timezone?: string };
     if (inc.actor) classified = { actor: inc.actor };
     else if (inc.prefetched)
@@ -231,6 +233,8 @@ export function createTurnHandler(deps: {
     if (deps.allowActor && !deps.allowActor(classified.actor)) return;
     const actor = botAuthoredActor(classified.actor, inc, ids.identityMode);
     const timezone = classified.timezone;
+    const resolved = await content;
+    if (resolved) inc = { ...inc, rawText: resolved.text, files: resolved.files };
     const text = resolveMentions(
       decodeSlackEntities(inc.rawText).trim(),
       ids.botUserId && ids.botHandle ? new Map([[ids.botUserId, ids.botHandle]]) : undefined,

@@ -161,7 +161,8 @@ export function registerSlackEvents(
         channel: e.channel,
         ts: e.ts,
       });
-      const content = slackMessageContent(await unfurls.withUnfurls(client, e, receivedAt));
+      const content = slackMessageContent(e);
+      const unfurled = async () => slackMessageContent(await unfurls.withUnfurls(client, e, receivedAt));
       await dispatch(
         key,
         {
@@ -174,6 +175,7 @@ export function registerSlackEvents(
           ...(e.bot_id ? { botId: e.bot_id } : {}),
           ...(slackBotName(e) ? { authorName: slackBotName(e) } : {}),
           files: content.files,
+          content: unfurled,
           threadTs: e.thread_ts,
           ts: e.ts,
           ...(isBotAuthored(e) ? { botAuthored: true } : {}),
@@ -292,7 +294,8 @@ export function registerSlackEvents(
           channel: m.channel,
           ts: m.ts,
         });
-        const content = slackMessageContent(await unfurls.withUnfurls(client, m, receivedAt));
+        const content = slackMessageContent(m);
+        const unfurled = async () => slackMessageContent(await unfurls.withUnfurls(client, m, receivedAt));
         await dispatch(
           key,
           {
@@ -305,6 +308,7 @@ export function registerSlackEvents(
             rawText: content.text,
             subtype: m.subtype ?? "",
             files: content.files,
+            content: unfurled,
             threadTs: m.thread_ts,
             ts: m.ts,
             ...(isBotAuthored(m) ? { botAuthored: true } : {}),
@@ -340,7 +344,8 @@ export function registerSlackEvents(
           ts: m.ts,
         });
         const identity = await eventIdentity(client, m);
-        const content = slackMessageContent(await unfurls.withUnfurls(client, m, receivedAt));
+        const content = slackMessageContent(m);
+        const unfurled = async () => slackMessageContent(await unfurls.withUnfurls(client, m, receivedAt));
         await dispatch(
           key,
           {
@@ -353,6 +358,7 @@ export function registerSlackEvents(
             rawText: content.text,
             subtype: m.subtype ?? "",
             files: content.files,
+            content: unfurled,
             threadTs: m.thread_ts,
             ts: m.ts,
             unprompted: true,
