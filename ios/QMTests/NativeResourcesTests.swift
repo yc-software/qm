@@ -180,14 +180,13 @@ final class NativeResourcesTests: XCTestCase {
     XCTAssertEqual(literal.schedule.label(), "Every minute")
   }
 
-  func testCronWithoutTimezoneKeepsTheServerTimezoneWhenEdited() throws {
+  func testCalendarCronEditsOnlyPatchAChangedSchedule() throws {
     let cron = try JSONDecoder().decode(
       NativeCron.self,
       from: Data(
-        #"{"id":"c1","ownerScopeId":"personal:a","owner":"a","action":"Brief","loopId":"l1","schedule":{"cron":"15 * * * *"},"enabled":true}"#
+        #"{"id":"c1","ownerScopeId":"personal:a","owner":"a","action":"Brief","loopId":"l1","schedule":{"cron":"15 * * * *","timezone":"America/Los_Angeles"},"enabled":true}"#
           .utf8))
     XCTAssertTrue(cron.canEditTask)
-    XCTAssertEqual(cron.schedule.calendarTimezone, "America/Los_Angeles")
     XCTAssertEqual(cron.schedule.label(), "Every hour at :15")
     XCTAssertTrue(
       cron.editPatch(title: "", task: "Brief", calendar: ("15 * * * *", "America/Los_Angeles"))

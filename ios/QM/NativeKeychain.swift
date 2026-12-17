@@ -151,14 +151,13 @@ struct NativeKeychainItem: Identifiable {
   }
   static func scopeLabel(_ scope: String, names: [String: String]) -> String {
     if let name = names[scope], !name.isEmpty { return name }
-    let parts = scope.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
-    let ref = parts.count > 1 ? String(parts[1]) : ""
-    switch parts.first.map(String.init) {
-    case "personal": return ref.isEmpty ? "a personal DM" : ref
-    case "channel": return ref.isEmpty ? "a Slack channel" : "a Slack channel (\(ref))"
-    case "group": return "a group DM"
-    case "team": return ref.isEmpty ? "a team" : "a team (\(ref))"
-    case "org": return "the whole org"
+    let ref = ScopeKind.ref(scope)
+    switch ScopeKind(scopeId: scope) {
+    case .personal: return ref.isEmpty ? "a personal DM" : ref
+    case .channel: return ref.isEmpty ? "a Slack channel" : "a Slack channel (\(ref))"
+    case .group: return "a group DM"
+    case .team: return ref.isEmpty ? "a team" : "a team (\(ref))"
+    case .org: return "the whole org"
     default: return scope
     }
   }

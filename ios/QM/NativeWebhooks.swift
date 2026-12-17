@@ -188,8 +188,13 @@ final class WebhooksModel {
       let line = raw.trimmingCharacters(in: .whitespaces)
       if line.isEmpty { return nil }
       if line.hasPrefix("{") {
-        guard
-          let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+        let parsed: Any
+        do {
+          parsed = try JSONSerialization.jsonObject(with: Data(line.utf8))
+        } catch {
+          throw QMError.message("Invalid filter: \(line). \(error.localizedDescription)")
+        }
+        guard let object = parsed as? [String: Any],
           let path = object["path"] as? String, !path.isEmpty,
           let values = object["in"] as? [String], !values.isEmpty
         else { throw QMError.message(#"Use {"path": "…", "in": ["…"]} for a JSON filter."#) }

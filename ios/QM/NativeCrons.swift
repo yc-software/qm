@@ -211,9 +211,7 @@ struct NativeCronsView: View {
         Section {
           if showDisabled { ForEach(disabled) { row($0) } }
         } header: {
-          Button("\(showDisabled ? "Hide" : "Show") disabled \(disabled.count)") {
-            withAnimation { showDisabled.toggle() }
-          }.font(.subheadline)
+          NativeHiddenToggle(noun: "disabled", count: disabled.count, isOn: $showDisabled)
         }
       }
       if model.loading && !model.loaded && model.error == nil {
@@ -415,12 +413,11 @@ struct NativeCronDetail: View {
     }
   }
   private func changeWithQM() {
-    let chat = ChatModel(
-      conversation: .draft(user: user), client: model.client, user: user, knownSession: false)
-    chat.draft =
-      "Help me edit cron \(cron.id) (\"\(cron.label)\"). Its current schedule is \(cron.schedule.label()). Ask what I want changed, then update its task, schedule, timezone, destination, or run mode as requested."
-    chat.saveDraft()
+    let chat = ChatModel.prefilled(
+      "Help me edit cron \(cron.id) (\"\(cron.label)\"). Its current schedule is \(cron.schedule.label()). Ask what I want changed, then update its task, schedule, timezone, destination, or run mode as requested.",
+      client: model.client, user: user)
     agentChat = chat
+    Task { _ = await chat.send() }
   }
   private func loadRuns() async {
     guard canManage else { return }
@@ -458,11 +455,6 @@ struct NativeCronEditor: View {
   @State private var expression: String
   @State private var timezone: String
   @State private var error: String?
-  private static var utc: Calendar {
-    var calendar = Calendar(identifier: .gregorian)
-    calendar.timeZone = .gmt
-    return calendar
-  }
   init(model: CronsModel, cron: NativeCron) {
     self.model = model
     self.cron = cron
@@ -484,13 +476,10 @@ struct NativeCronEditor: View {
     _kind = State(initialValue: kind)
     _minute = State(initialValue: minute)
     _day = State(initialValue: day)
-    _time = State(
-      initialValue: Self.utc.date(
-        from: DateComponents(year: 2000, month: 1, day: 1, hour: hour, minute: minute)) ?? .now)
+    _time = State(initialValue: CronPreset.time(hour: hour, minute: minute))
   }
   private var preset: CronPreset? {
-    let clock = Self.utc.dateComponents([.hour, .minute], from: time)
-    let (hour, minute) = (clock.hour ?? 9, clock.minute ?? 0)
+    let (hour, minute) = CronPreset.clock(of: time)
     switch kind {
     case .hourly: return .hourly(minute: self.minute)
     case .daily: return .daily(hour: hour, minute: minute)
@@ -502,8 +491,9 @@ struct NativeCronEditor: View {
   private var calendarExpression: String {
     preset?.expression ?? expression.split(whereSeparator: \.isWhitespace).joined(separator: " ")
   }
+  private static let knownTimezones = TimeZone.knownTimeZoneIdentifiers.sorted()
   private var timezones: [String] {
-    Array(Set(TimeZone.knownTimeZoneIdentifiers + [timezone])).sorted()
+    Self.knownTimezones.contains(timezone) ? Self.knownTimezones : [timezone] + Self.knownTimezones
   }
   var body: some View {
     NavigationStack {
@@ -608,12 +598,9 @@ struct NativeCronCreation: View {
           TextEditor(text: $text).frame(minHeight: 160)
         }
         Button("Ask QM to set it up") {
-          let model = ChatModel(
-            conversation: .draft(user: user), client: client, user: user, knownSession: false)
-          model.draft =
-            "Set up a cron for me: \(text.trimmingCharacters(in: .whitespacesAndNewlines))\n\nUse your scheduling API, a calendar schedule with timezone for daily, weekly or monthly timing, and a short distinctive title. Confirm what you created."
-          model.saveDraft()
-          chat = model
+          chat = .prefilled(
+            "Set up a cron for me: \(text.trimmingCharacters(in: .whitespacesAndNewlines))\n\nUse your scheduling API, a calendar schedule with timezone for daily, weekly or monthly timing, and a short distinctive title. Confirm what you created.",
+            client: client, user: user)
         }.disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
       }
       .navigationTitle("New cron")

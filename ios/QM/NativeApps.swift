@@ -43,10 +43,11 @@ struct NativeApp: Decodable, Identifiable {
   func ownerLabel(user: String) -> String {
     guard let ownerScopeId else { return "Shared context" }
     if ownedByCreator == true && createdBy == user { return "Owned by you" }
-    if ownerScopeId.hasPrefix("personal:") {
-      return "Owned by \(ownerName ?? String(ownerScopeId.dropFirst("personal:".count)))"
+    switch ScopeKind(scopeId: ownerScopeId) {
+    case .personal: return "Owned by \(ownerName ?? ScopeKind.ref(ownerScopeId))"
+    case .org: return "Organization"
+    default: return "Shared context"
     }
-    return ownerScopeId.hasPrefix("org:") ? "Organization" : "Shared context"
   }
   func matches(_ query: String) -> Bool {
     let query = query.trimmingCharacters(in: .whitespacesAndNewlines)

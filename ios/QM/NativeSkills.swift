@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct NativeSkill: Decodable, Identifiable {
+  var usableInChat: Bool { !archived && scope != "persona" }
   struct Pack: Decodable {
     let packId: String
     let commit: String
@@ -69,7 +70,7 @@ struct NativeSkillPlaces {
     skill.scope == "personal" && skill.scopeId == personalScope
   }
   func label(_ skill: NativeSkill) -> String {
-    let ref = skill.scopeId.map { String($0.drop { $0 != ":" }.dropFirst()) } ?? ""
+    let ref = skill.scopeId.map(ScopeKind.ref) ?? ""
     if own(skill) { return "Yours" }
     switch skill.scope {
     case "org": return orgName ?? "Organization"
@@ -176,13 +177,9 @@ final class SkillsModel {
   }
   func chat(_ draft: String, in scopeId: String?, user: String) -> ChatModel {
     let shared = contexts.first { $0.scopeId == scopeId && !$0.isPersonal }
-    let chat = ChatModel(
-      conversation: .draft(
-        user: user, scopeId: shared?.scopeId ?? personalScope, channelName: shared?.name),
-      client: client, user: user, knownSession: false)
-    chat.draft = draft
-    chat.saveDraft()
-    return chat
+    return .prefilled(
+      draft, client: client, user: user, scopeId: shared?.scopeId ?? personalScope,
+      channelName: shared?.name)
   }
   func mutate(path: String, method: String, body: [String: Any] = [:]) async -> Bool {
     guard !busy else { return false }
@@ -234,7 +231,7 @@ struct NativeSkillsView: View {
       }.padding(.vertical, 6)
     }
     .swipeActions(edge: .leading) {
-      if !skill.archived && skill.scope != "persona" {
+      if skill.usableInChat {
         Button("Use in a chat", systemImage: "bubble.left") {
           start("/\(skill.name) ", in: skill.scopeId)
         }
@@ -251,10 +248,9 @@ struct NativeSkillsView: View {
     QMList {
       if shelves.count > 1 {
         Picker("Show skills from", selection: $scope) {
-          Text("All (\(model.skills.filter { !$0.archived && $0.matches(query) }.count))").tag(
-            "all")
+          Text("All \(model.skills.filter { !$0.archived && $0.matches(query) }.count)").tag("all")
           ForEach(shelves, id: \.key) { group in
-            Text("\(group.label) (\(group.skills.filter { $0.matches(query) }.count))").tag(
+            Text("\(group.label) \(group.skills.filter { $0.matches(query) }.count)").tag(
               group.key)
           }
         }
@@ -293,9 +289,7 @@ struct NativeSkillsView: View {
       }
       Section {
         if !archived.isEmpty {
-          Button("\(showArchived ? "Hide" : "Show") archived (\(archived.count))") {
-            showArchived.toggle()
-          }
+          NativeHiddenToggle(noun: "archived", count: archived.count, isOn: $showArchived)
         }
         Button("Write one by hand", systemImage: "pencil") { creating = true }
       } footer: {
@@ -402,7 +396,7 @@ struct NativeSkillDetail: View {
           Text("QM uses the one closest to the conversation.")
         }
       }
-      if !skill.archived && skill.scope != "persona", let identity {
+      if skill.usableInChat, let identity {
         Button("Use in a chat", systemImage: "bubble.left") {
           chat = model.chat("/\(skill.name) ", in: skill.scopeId, user: identity.user)
         }

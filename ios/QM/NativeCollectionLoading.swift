@@ -112,3 +112,14 @@ struct NativeCollectionRefresh: ViewModifier {
     }
   }
 }
+
+struct NativeHiddenToggle: View {
+  let noun: String
+  let count: Int
+  @Binding var isOn: Bool
+  var body: some View {
+    Button("\(isOn ? "Hide" : "Show") \(noun) \(count)") {
+      withAnimation { isOn.toggle() }
+    }.font(.subheadline)
+  }
+}

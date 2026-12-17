@@ -1,5 +1,13 @@
 import Foundation
 
+extension Calendar {
+  static var gmt: Calendar {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = .gmt
+    return calendar
+  }
+}
+
 enum CronPreset: Equatable {
   case hourly(minute: Int)
   case daily(hour: Int, minute: Int)
@@ -55,23 +63,27 @@ enum CronPreset: Equatable {
     }
   }
 
+  static func time(hour: Int, minute: Int) -> Date {
+    Calendar.gmt.date(
+      from: DateComponents(year: 2000, month: 1, day: 1, hour: hour, minute: minute))!
+  }
+
+  static func clock(of time: Date) -> (hour: Int, minute: Int) {
+    let parts = Calendar.gmt.dateComponents([.hour, .minute], from: time)
+    return (parts.hour ?? 0, parts.minute ?? 0)
+  }
+
   private static func clock(_ hour: Int, _ minute: Int) -> String {
-    var calendar = Calendar(identifier: .gregorian)
-    calendar.timeZone = .gmt
-    let date = calendar.date(
-      from: DateComponents(year: 2000, month: 1, day: 1, hour: hour, minute: minute))
     var style = Date.FormatStyle(date: .omitted, time: .shortened)
     style.timeZone = .gmt
-    return date.map { $0.formatted(style) } ?? "\(hour):\(String(format: "%02d", minute))"
+    return time(hour: hour, minute: minute).formatted(style)
   }
 }
 
 extension NativeCron.Schedule {
-  static let serverTimezone = "America/Los_Angeles"
-
   var calendarTimezone: String {
     let configured = timezone?.trimmingCharacters(in: .whitespaces) ?? ""
-    return configured.isEmpty ? Self.serverTimezone : configured
+    return configured.isEmpty ? TimeZone.current.identifier : configured
   }
 
   var displayTimezone: String? { cron != nil ? calendarTimezone : timezone }

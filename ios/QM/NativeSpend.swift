@@ -158,8 +158,7 @@ struct NativeSpendView: View {
   }
 
   private func load() async {
-    var calendar = Calendar(identifier: .gregorian)
-    calendar.timeZone = .gmt
+    let calendar = Calendar.gmt
     let tomorrow = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: .now))!
     let from = calendar.date(byAdding: .day, value: -days, to: tomorrow)!
     var style = Date.ISO8601FormatStyle().year().month().day()
