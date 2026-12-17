@@ -233,6 +233,26 @@ final class InboxModel {
   func reload() async {
     await load(view: requested.view, loop: requested.loop, afterMutation: true)
   }
+  func setStatus(_ item: NativeInboxItem, kind: String, group: Bool = false) async
+    -> NativeInboxItem?
+  {
+    guard !busy else { return nil }
+    busy = true
+    loader.cancel()
+    defer { busy = false }
+    do {
+      let result: NativeInboxDetail = try await client.fetch(
+        "api/loops/\(item.loopId.apiComponent)/items/\(item.id.apiComponent)/action",
+        body: group ? ["kind": kind, "args": ["group": true]] : ["kind": kind])
+      reconcile(result.item, wasHandled: item.handled)
+      if group { await reload() }
+      error = nil
+      return result.item
+    } catch {
+      self.error = error.localizedDescription
+      return nil
+    }
+  }
   func groupSize(_ item: NativeInboxItem) -> Int {
     guard item.leadsGroup, nextCursor == nil || items.last?.triage?.groupId != item.id else {
       return 1
@@ -280,10 +300,14 @@ final class InboxModel {
 struct NativeInboxView: View {
   let user: String
   @State private var model: InboxModel
+  @State private var handled: InboxModel
+  @State private var showHandled = false
+  @State private var archived: NativeInboxItem?
+  @State private var undoing = false
   @State private var view = "open"
   @State private var loop = "all"
   @State private var managing = false
-  @State private var opened: NativeInboxItem?
+  @State private var opened: (item: NativeInboxItem, list: InboxModel)?
   @State private var opening = false
   @State private var refreshing = false
   @State private var loadingMore = false
@@ -291,13 +315,62 @@ struct NativeInboxView: View {
   init(client: APIClient, user: String) {
     self.user = user
     _model = State(initialValue: InboxModel(client: client))
+    _handled = State(initialValue: InboxModel(client: client))
   }
   private var statusPicker: some View {
     Picker("Status", selection: $view) {
       Text("Open").tag("open")
-      Text("Handled").tag("handled")
       Text("Sent").tag("sent")
     }.pickerStyle(.segmented)
+  }
+  private func row(_ item: NativeInboxItem, in list: InboxModel) -> some View {
+    let size = list.groupSize(item)
+    return NativeLinkRow {
+      opened = (item, list)
+      opening = true
+    } label: {
+      let heading = item.heading(loopName: model.selected.first { $0.id == item.loopId }?.name)
+      VStack(alignment: .leading, spacing: 7) {
+        HStack(alignment: .firstTextBaseline) {
+          Text("\(size > 1 ? "\(size) similar · " : "")\(heading.0)").font(.headline).lineLimit(
+            2)
+          Spacer()
+          if let badge = item.badge { Text(badge).font(.caption.bold()) }
+          Text(
+            Date(timeIntervalSince1970: item.receivedAt / 1000).formatted(
+              .relative(presentation: .named))
+          ).font(.caption).foregroundStyle(.secondary)
+        }
+        if !heading.1.isEmpty { Text(heading.1).font(.subheadline).lineLimit(1) }
+        Text(
+          item.sourcePayload.snippet.map(item.sourcePayload.readable) ?? item.parkedReason
+            ?? item.summary ?? ""
+        ).font(
+          .subheadline
+        ).foregroundStyle(.secondary).lineLimit(3)
+      }
+    }
+    .swipeActions(edge: .trailing) {
+      if !item.handled {
+        Button(size > 1 ? "Archive all \(size)" : "Archive", systemImage: "archivebox") {
+          Task { await archive(item, group: size > 1) }
+        }.tint(.indigo).disabled(model.busy)
+      }
+    }
+  }
+  private func archive(_ item: NativeInboxItem, group: Bool) async {
+    guard let done = await model.setStatus(item, kind: "dismiss", group: group) else { return }
+    archived = done
+    await handled.reload()
+  }
+  private func undo() async {
+    guard let item = archived, !undoing else { return }
+    undoing = true
+    defer { undoing = false }
+    if await handled.setStatus(item, kind: "reopen") != nil {
+      archived = nil
+      await model.reload()
+    }
   }
   var body: some View {
     if view == "sent" {
@@ -332,34 +405,18 @@ struct NativeInboxView: View {
       if model.loading && !model.loaded && model.error == nil {
         NativeCollectionLoading(label: "Loading inbox", symbol: "tray")
       }
-      ForEach(model.items) { item in
-        NativeLinkRow {
-          opened = item
-          opening = true
-        } label: {
-          let heading = item.heading(loopName: model.selected.first { $0.id == item.loopId }?.name)
-          let size = model.groupSize(item)
-          VStack(alignment: .leading, spacing: 7) {
-            HStack(alignment: .firstTextBaseline) {
-              Text("\(size > 1 ? "\(size) similar · " : "")\(heading.0)").font(.headline).lineLimit(
-                2)
-              Spacer()
-              if let badge = item.badge { Text(badge).font(.caption.bold()) }
-              Text(
-                Date(timeIntervalSince1970: item.receivedAt / 1000).formatted(
-                  .relative(presentation: .named))
-              ).font(.caption).foregroundStyle(.secondary)
-            }
-            if !heading.1.isEmpty { Text(heading.1).font(.subheadline).lineLimit(1) }
-            Text(
-              item.sourcePayload.snippet.map(item.sourcePayload.readable) ?? item.parkedReason
-                ?? item.summary ?? ""
-            ).font(
-              .subheadline
-            ).foregroundStyle(.secondary).lineLimit(3)
-          }
+      if let archived {
+        HStack {
+          Label("Dismissed from inbox", systemImage: "archivebox")
+          Spacer()
+          Button(undoing ? "Undoing…" : "Undo") { Task { await undo() } }.disabled(undoing)
+        }
+        .task(id: archived.id) {
+          do { try await Task.sleep(for: .seconds(8)) } catch { return }
+          if !undoing { self.archived = nil }
         }
       }
+      ForEach(model.items) { row($0, in: model) }
       if model.nextCursor != nil {
         if loadingMore && model.loading {
           NativeCollectionRefreshHeader(label: "Loading more inbox items")
@@ -374,12 +431,22 @@ struct NativeInboxView: View {
       }
       if model.showsEmptyState(view: view, loop: loop) {
         ContentUnavailableView(
-          view == "handled"
-            ? "No handled items"
-            : model.filter == "triaged" && model.filtersEmail(loop)
-              ? "Nothing is waiting on you. Choose People or Everything to see more conversations."
-              : "Nothing here needs your attention.",
+          model.filter == "triaged" && model.filtersEmail(loop)
+            ? "Nothing is waiting on you. Choose People or Everything to see more conversations."
+            : "Nothing here needs your attention.",
           systemImage: "tray")
+      }
+      if !handled.items.isEmpty {
+        Section {
+          DisclosureGroup("Handled (\(handled.items.count))", isExpanded: $showHandled) {
+            ForEach(handled.items) { row($0, in: handled) }
+            if handled.nextCursor != nil {
+              Button("Load more handled") {
+                Task { await handled.load(view: "handled", loop: loop, reset: false) }
+              }.disabled(handled.loading)
+            }
+          }
+        }
       }
     }
     .navigationTitle("Inbox").scrollContentBackground(.hidden).background(QMTheme.paper)
@@ -394,6 +461,7 @@ struct NativeInboxView: View {
       guard phase == .active else { return }
       while !Task.isCancelled {
         await model.load(view: view, loop: loop)
+        await handled.load(view: "handled", loop: loop)
         do { try await Task.sleep(for: .seconds(15)) } catch { return }
       }
     }
@@ -403,8 +471,10 @@ struct NativeInboxView: View {
     .refreshable { await refresh() }
     .navigationDestination(isPresented: $opening) {
       if let opened {
-        NativeInboxItemView(client: model.client, user: user, original: opened, inbox: model)
-          .id(opened.id)
+        NativeInboxItemView(
+          client: model.client, user: user, original: opened.item, inbox: opened.list
+        )
+        .id(opened.item.id)
       }
     }
     .sheet(
@@ -416,6 +486,7 @@ struct NativeInboxView: View {
     refreshing = true
     defer { refreshing = false }
     await model.load(view: view, loop: loop)
+    await handled.load(view: "handled", loop: loop)
   }
 
 }

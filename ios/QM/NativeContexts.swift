@@ -618,6 +618,7 @@ struct ChannelPolicySection: View {
 
 struct DirectoryPerson: Decodable, Identifiable {
   let principalId: String
+  let scopeId: String
   let displayName: String
   let type: String
   var id: String { principalId }

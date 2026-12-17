@@ -140,12 +140,18 @@ struct WorkspaceFilePage: Decodable {
 
 @MainActor @Observable
 final class WorkspaceFilesModel {
+  struct Upload: Identifiable {
+    let id = UUID()
+    let source: AttachmentSource
+    var sending = false
+  }
   let client: APIClient
   let scope: String?
   var files: [WorkspaceFile] = []
   var loaded = false
   var nextCursor: String?
-  var uploading = false
+  var uploads: [Upload] = []
+  var uploading: Bool { !uploads.isEmpty }
   var filtering = false
   var error: String?
   private let loader = LoadGuard()
@@ -200,25 +206,35 @@ final class WorkspaceFilesModel {
     }
   }
 
-  func upload(_ urls: [URL]) async {
-    guard !uploading else { return }
-    uploading = true
+  func add(_ sources: [AttachmentSource]) async {
+    guard !sources.isEmpty else { return }
+    let running = uploading
+    uploads += sources.map { Upload(source: $0) }
+    if running { return }
+    error = nil
     let generation = client.generation
-    defer { uploading = false }
-    var count = 0
-    do {
-      for url in urls {
-        try Task.checkCancellation()
-        let prepared = try await AttachmentUpload.prepare(url)
+    var added = 0
+    var troubles: [String] = []
+    while let index = uploads.firstIndex(where: { !$0.sending }) {
+      uploads[index].sending = true
+      let upload = uploads[index]
+      do {
+        let prepared = try await upload.source.prepare()
         guard generation == client.generation, client.hasSession else { throw CancellationError() }
         try await client.storeFile(prepared, scope: scope)
-        count += 1
+        added += 1
+      } catch is CancellationError {
+        uploads = []
+        return
+      } catch {
+        troubles.append("Couldn’t add “\(upload.source.name)”: \(error.localizedDescription)")
       }
-      await load(reset: true)
-    } catch {
-      if count > 0 { await load(reset: true) }
-      self.error =
-        "\(count > 0 ? "Uploaded \(count) of \(urls.count). " : "")\(error.localizedDescription)"
+      uploads.removeAll { $0.id == upload.id }
+    }
+    if added > 0 { await load(reset: true) }
+    if !troubles.isEmpty {
+      error = ([added > 0 ? "Added \(added) of \(added + troubles.count)." : ""] + troubles)
+        .filter { !$0.isEmpty }.joined(separator: " ")
     }
   }
 }
@@ -229,6 +245,7 @@ struct NativeFilesView: View {
   @State private var category = "All types"
   @State private var ownership = "All sources"
   @State private var importing = false
+  @State private var importingFolder = false
   @State private var preview: WorkspaceFile?
 
   init(client: APIClient, scope: String? = nil) {
@@ -257,8 +274,22 @@ struct NativeFilesView: View {
         }
       }
       if let error = model.error { Text(error).foregroundStyle(.red) }
-      if model.loading && !model.loaded && model.error == nil {
+      if model.loading && !model.loaded && model.error == nil && !model.uploading {
         NativeCollectionLoading(label: "Loading files", symbol: "doc")
+      }
+      if model.uploading {
+        Section("Adding") {
+          ForEach(model.uploads) { upload in
+            HStack(spacing: 14) {
+              ProgressView().frame(width: 30)
+              VStack(alignment: .leading, spacing: 6) {
+                Text(upload.source.name).font(.body.weight(.medium)).lineLimit(2)
+                Text(upload.sending ? "Adding…" : "Waiting…").font(.caption)
+                  .foregroundStyle(.secondary)
+              }
+            }.listRowBackground(QMTheme.paper)
+          }
+        }
       }
       ForEach(WorkspaceFile.shelves(visible), id: \.0) { label, files in
         Section(label) {
@@ -286,7 +317,9 @@ struct NativeFilesView: View {
 
   @ViewBuilder
   private var emptyState: some View {
-    if visible.isEmpty && model.loaded && (!hasFilters || !model.loading) && model.error == nil {
+    if visible.isEmpty && model.loaded && (!hasFilters || !model.loading) && model.error == nil
+      && !model.uploading
+    {
       ContentUnavailableView {
         Label(
           hasFilters ? "No files match these filters." : "Nothing here yet",
@@ -294,7 +327,7 @@ struct NativeFilesView: View {
       } description: {
         if !hasFilters {
           Text(
-            "Tap to choose files. Whatever QM makes for you lands here too."
+            "Add files or folders. Folders arrive as a zip. Whatever QM makes for you lands here too."
           )
         }
       } actions: {
@@ -305,7 +338,7 @@ struct NativeFilesView: View {
             ownership = "All sources"
           }
         } else {
-          Button("Choose files") { importing = true }.disabled(model.uploading)
+          Button("Choose files") { importing = true }
         }
       }
     }
@@ -321,14 +354,14 @@ struct NativeFilesView: View {
           label: "Loading files")
       )
       .toolbar {
-        Button("Upload files", systemImage: "square.and.arrow.up") { importing = true }.disabled(
-          model.uploading)
-      }
-      .safeAreaInset(edge: .bottom) {
-        if model.uploading {
-          ProgressView("Uploading…").padding().frame(
-            maxWidth: .infinity
-          ).background(.regularMaterial)
+        Menu {
+          Button("Choose files", systemImage: "doc") { importing = true }
+          Button("Choose a folder", systemImage: "folder") { importingFolder = true }
+          Button("Paste", systemImage: "doc.on.clipboard") {
+            Task { await model.add(AttachmentSource.pastedImages(.general)) }
+          }.disabled(!UIPasteboard.general.hasImages)
+        } label: {
+          Label("Add files", systemImage: "plus")
         }
       }
       .refreshable { await model.load(reset: true) }
@@ -340,10 +373,14 @@ struct NativeFilesView: View {
         }
       }
       .fileImporter(
-        isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true
+        isPresented: Binding(
+          get: { importing || importingFolder },
+          set: { if !$0 { (importing, importingFolder) = (false, false) } }),
+        allowedContentTypes: importingFolder ? [.folder] : [.item],
+        allowsMultipleSelection: true
       ) { result in
         switch result {
-        case .success(let urls): Task { await model.upload(urls) }
+        case .success(let urls): Task { await model.add(urls.map(AttachmentSource.file)) }
         case .failure(let error): model.error = error.localizedDescription
         }
       }

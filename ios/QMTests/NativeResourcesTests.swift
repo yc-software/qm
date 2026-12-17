@@ -22,7 +22,7 @@ final class NativeResourcesProtocol: URLProtocol, @unchecked Sendable {
       state.requests.append(request)
       state.bodies.append(payloadData)
       if state.holdsAccessLoad, request.httpMethod == "GET",
-        request.url!.path == "/api/apps/d1/share"
+        request.url!.path == "/api/shares/deploy/d1"
       {
         state.heldAccessLoad = self
       }
@@ -55,16 +55,21 @@ final class NativeResourcesProtocol: URLProtocol, @unchecked Sendable {
         #"{"id":"a1","credentialId":"c1","requesterId":"bob","requesterScopeId":"group:launch","purpose":"Deploy","requestedMode":"once","expiresAt":1800000000000}"#
       body =
         "{\"credentials\":[{\"id\":\"c1\",\"service\":\"vercel\"}],\"connectorCredentials\":[],\"grants\":[],\"asks\":[\(ask)],\"scopeNames\":{\"group:launch\":\"Launch\"}}"
-    } else if url.path == "/api/apps/d1/share" {
-      let grantees = #"[{"scope":"personal:bob","permission":"read"}]"#
+    } else if url.path == "/api/directory/teams" {
+      body = #"{"teams":[{"scopeId":"team:t1","name":"Design","memberCount":3}]}"#
+    } else if url.path == "/api/shares/deploy/d1" {
+      let org =
+        payload["scope"] as? String == "org" ? #",{"scope":"org:acme","permission":"read"}"# : ""
+      let grantees = "[{\"scope\":\"personal:bob\",\"permission\":\"read\"}\(org)]"
+      let view =
+        "\"owner\":\"personal:alice\",\"names\":{\"personal:bob\":\"Bob\"},\"grantees\":\(grantees)"
       if request.httpMethod == "GET" {
-        body = "{\"public\":false,\"externalSharing\":true,\"grantees\":\(grantees)}"
+        body = "{\"public\":false,\"externalSharing\":true,\(view)}"
       } else if snapshot.publicLinksUnavailable {
         status = 409
         body = #"{"error":"public_links_unavailable","message":"Public links are unavailable."}"#
       } else {
-        body =
-          "{\"ok\":true,\"public\":\(payload["public"] as? Bool ?? false),\"reach\":\"anyone with the link\",\"grantees\":\(grantees)}"
+        body = "{\"ok\":true,\"public\":\(payload["public"] as? Bool ?? false),\(view)}"
       }
     } else if url.path == "/api/webhooks" {
       let verification = payload["verification"] as? [String: String] ?? [:]
@@ -125,6 +130,30 @@ final class NativeResourcesTests: XCTestCase {
           $0.name == "scope"
         }?.value, "group:launch")
     }
+  }
+
+  func testAddingFilesKeepsGoingPastAFailureAndZipsFolders() async throws {
+    let model = WorkspaceFilesModel(client: client(), scope: nil)
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(
+      UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try Data("notes".utf8).write(to: folder.appendingPathComponent("notes.txt"))
+
+    await model.add([
+      .media(name: "Broken") { throw QMError.message("Unreadable.") }, .file(folder),
+    ])
+
+    XCTAssertTrue(model.uploads.isEmpty)
+    XCTAssertEqual(model.error, "Added 1 of 2. Couldn’t add “Broken”: Unreadable.")
+    let upload = try XCTUnwrap(
+      NativeResourcesProtocol.state.withLock { $0.requests }.first {
+        $0.url!.path == "/api/files/upload"
+      })
+    XCTAssertEqual(
+      URLComponents(url: upload.url!, resolvingAgainstBaseURL: false)?.queryItems?.first {
+        $0.name == "name"
+      }?.value, "\(folder.lastPathComponent).zip")
   }
 
   func testActiveFileFilterSurvivesRefresh() async {
@@ -271,21 +300,21 @@ final class NativeResourcesTests: XCTestCase {
     XCTAssertEqual(model.grants.map(\.scope), ["personal:bob"])
     NativeResourcesProtocol.state.withLock { $0.publicLinksUnavailable = true }
 
-    await model.setPublic(true)
+    await model.setGeneral(.isPublic)
 
     XCTAssertFalse(model.isPublic)
     XCTAssertEqual(model.error, "Public links are unavailable.")
     XCTAssertFalse(model.busy)
     NativeResourcesProtocol.state.withLock { $0.publicLinksUnavailable = false }
 
-    await model.setPublic(true)
+    await model.setGeneral(.isPublic)
 
     XCTAssertTrue(model.isPublic)
     XCTAssertNil(model.error)
     let body = try XCTUnwrap(bodies().last)
     XCTAssertEqual(body["public"] as? Bool, true)
     XCTAssertEqual(body.keys.sorted(), ["public"])
-    await model.setPublic(true)
+    await model.setGeneral(.isPublic)
     XCTAssertEqual(bodies().count, 2)
   }
 
@@ -298,7 +327,7 @@ final class NativeResourcesTests: XCTestCase {
     let refresh = Task { await model.load() }
     try await eventually { NativeResourcesProtocol.state.withLock { $0.heldAccessLoad != nil } }
 
-    await model.setPublic(true)
+    await model.setGeneral(.isPublic)
     XCTAssertTrue(model.isPublic)
     NativeResourcesProtocol.releaseAccessLoad()
     await refresh.value
@@ -306,6 +335,33 @@ final class NativeResourcesTests: XCTestCase {
     XCTAssertTrue(model.isPublic)
     XCTAssertFalse(model.loading)
     XCTAssertNil(model.error)
+  }
+
+  func testSharingWithTheOrgUsesServerScopesAndNames() async throws {
+    let app = try JSONDecoder().decode(
+      NativeApp.self, from: Data(#"{"id":"d1","ownerScopeId":"personal:alice"}"#.utf8))
+    let model = AppPermissionsModel(client: client(), app: app)
+    model.orgName = "Acme"
+    await model.load()
+    XCTAssertEqual(model.label("personal:bob"), "Bob")
+    XCTAssertEqual(model.general, .restricted)
+    let people = try JSONDecoder().decode(
+      DirectoryMatches.self,
+      from: Data(
+        #"{"matches":[{"principalId":"bob@acme.test","scopeId":"personal:bob","displayName":"Bob","type":"internal"},{"principalId":"cy@acme.test","scopeId":"personal:u-cy","displayName":"Cy","type":"internal"}]}"#
+          .utf8)
+    ).matches
+    XCTAssertEqual(
+      model.candidates(people: people, query: "e").map(\.scopeId), ["team:t1", "personal:u-cy"])
+    XCTAssertNil(model.emailInvite("bob@acme.test", people: people))
+    XCTAssertEqual(model.emailInvite("Dee@Out.test ", people: people)?.email, "dee@out.test")
+
+    await model.setGeneral(.org)
+
+    XCTAssertEqual(try XCTUnwrap(bodies().last)["scope"] as? String, "org")
+    XCTAssertEqual(model.general, .org)
+    XCTAssertEqual(model.label("org:acme"), "Acme")
+    XCTAssertEqual(model.listedGrants.map(\.scope), ["personal:bob"])
   }
 
   func testEmbeddingSitesAreTrimmedAndDeduplicatedInTheOrderTyped() {

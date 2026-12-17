@@ -1,3 +1,4 @@
+import CryptoKit
 import QuickLook
 import UIKit
 import UniformTypeIdentifiers
@@ -177,5 +178,36 @@ final class FilePreviewTests: XCTestCase {
     XCTAssertFalse(
       FileManager.default.fileExists(atPath: firstURL.deletingLastPathComponent().path))
     XCTAssertEqual(try Data(contentsOf: second.url), Data("second".utf8))
+  }
+
+  @MainActor
+  func testEditedTextSavesAgainstItsVersionAndStopsOnceTheFileChangedElsewhere() async throws {
+    let server = NativeRouteProtocol.Server()
+    let client = server.client([
+      "PUT /api/files/f1/content": [
+        .init(body: #"{"file":{}}"#, headers: ["ETag": #""v2""#]),
+        .init(status: 412, body: #"{"error":"stale","message":"this file changed"}"#),
+      ]
+    ])
+    let bom = FileTextEditModel.byteOrderMark
+    let opened = try XCTUnwrap(FileTextEditModel.text(bom + Data("hi".utf8)))
+    XCTAssertEqual(opened.text, "hi")
+    let model = FileTextEditModel(
+      client: client, id: "f1", etag: #""v1""#, text: opened.text, bom: opened.bom)
+    model.draft = "hello"
+
+    let saved = await model.save()
+
+    XCTAssertTrue(saved)
+    let call = try XCTUnwrap(server.calls.first)
+    XCTAssertEqual(call.headers["If-Match"], #""v1""#)
+    XCTAssertEqual(call.parameters["sha"], SHA256.hash(data: bom + Data("hello".utf8)).hex)
+    XCTAssertEqual(model.etag, #""v2""#)
+    model.draft = "again"
+    let rejected = await model.save()
+    XCTAssertFalse(rejected)
+    XCTAssertTrue(model.stale)
+    XCTAssertEqual(model.error, "Couldn’t save: this file changed")
+    XCTAssertEqual(model.saved, "hello")
   }
 }
