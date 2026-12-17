@@ -16,7 +16,6 @@ qm-onboarding-slurp-offer .slurp-card {
   max-width: none;
   margin: 0;
   padding: 0;
-  overflow: hidden;
   line-height: 1.5;
 }
 .slurp-card small {
@@ -86,13 +85,12 @@ qm-onboarding-slurp-offer .slurp-or {
 }
 
 .slurp-groups {
-  max-height: min(52vh, 460px);
-  overflow-y: auto;
   border-top: 1px solid var(--border);
 }
 .slurp-groups,
 .slurp-group,
-.slurp-group-row {
+.slurp-group-row,
+.slurp-foot {
   background: inherit;
 }
 .slurp-group {
@@ -188,6 +186,12 @@ qm-onboarding-slurp-offer .slurp-or {
   gap: 10px 14px;
   padding: 12px 18px 14px;
   border-top: 1px solid var(--border);
+  border-radius: 0 0 13px 13px;
+}
+qm-onboarding-slurp .slurp-foot {
+  position: sticky;
+  bottom: calc(-1 * var(--chat-edge-space));
+  z-index: 2;
 }
 .slurp-foot .btn {
   flex: none;
