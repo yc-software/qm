@@ -79,6 +79,37 @@ test("session approvals are read by session id, never by scanning every approval
   assert.equal(fullReads, 0, "no caller read the whole approvals map");
 });
 
+test("a reply that declines the blocking approvals ends their wait while its run is on its way", async () => {
+  const sessions = createPostgresSessionStore(testDatabaseUrl());
+  const chat = await sessions.getOrCreateByThread("web:alice:reply-declines", "dm", personalScope("alice"));
+  await sessions.addParticipant(chat.id, "alice");
+  const approvals = testMap<PendingApprovalRecord>();
+  const runs = testRuns();
+  await approvals.put("blocking", approval(chat.id, "alice", "deploy"));
+  await approvals.put("input", approval(chat.id, "alice", "ask", false));
+  const app = createApp({
+    sessions,
+    approvals,
+    runs,
+    identity: createIdentityService(testMap(), { externalMembers: testMap() }),
+  } as unknown as Parameters<typeof createApp>[0]);
+  const awaiting = async () =>
+    (await app.listSessionApprovals(testTenant, chat.id, "alice")).map((a) => a.requestId).sort();
+  const reply = (id: string) => {
+    const actor = { id, type: "internal" as const };
+    const conversation = { kind: "dm" as const, threadRef: chat.threadRef, audience: [actor] };
+    const request = { actor, conversation, origin: { kind: "human" as const }, text: "use staging" };
+    return runs.enqueue({ sessionId: chat.threadRef, request: { ...request, declinePendingApprovals: true } });
+  };
+
+  await reply("bob");
+  assert.deepEqual(await awaiting(), ["blocking", "input"], "another person's reply declines none of them");
+  const { run } = await reply("alice");
+  assert.deepEqual(await awaiting(), ["input"], "the reply's run declines the blocking one");
+  await approvals.put("later", { ...approval(chat.id, "alice", "publish"), createdAt: run.createdAt + 1 });
+  assert.deepEqual(await awaiting(), ["input", "later"], "a request raised after the reply waits");
+});
+
 test("a parent lists its descendants' approvals without blocking its own replies or disclosing another actor's", async () => {
   const sessions = createPostgresSessionStore(testDatabaseUrl());
   const parent = await sessions.getOrCreateByThread("web:alice:parent", "dm", personalScope("alice"));

@@ -66,9 +66,7 @@ final class ChatActionTests: XCTestCase {
 
   func testSubagentApprovalDoesNotFollowTheChildRunInTheParentChat() async throws {
     let chat = try chat([
-      "POST /api/approvals/child": [.init(body: #"{"status":"queued","runId":"child-run"}"#)],
-      "GET /api/sessions/chat": [.init(body: #"{"items":[]}"#)],
-      "GET /api/sessions/chat/approvals": [.init(body: #"{"approvals":[]}"#)],
+      "POST /api/approvals/child": [.init(body: #"{"status":"queued","runId":"child-run"}"#)]
     ])
     defer { chat.client.signOut() }
     chat.approvals = try approvals(
@@ -77,12 +75,243 @@ final class ChatActionTests: XCTestCase {
     XCTAssertEqual(chat.approvals[0].subagent, "Rig builder")
     XCTAssertNotEqual(chat.workStatus, .awaitingInput)
 
-    await chat.decide(chat.approvals[0], approved: true)
+    let approved = await chat.decide(chat.approvals, approved: true)
+    XCTAssertTrue(approved)
     XCTAssertTrue(chat.approvals.isEmpty)
     XCTAssertNil(chat.activeRunID)
     XCTAssertEqual(
-      server.calls.map { $0.url.path(percentEncoded: true) },
-      ["/api/approvals/child", "/api/sessions/chat", "/api/sessions/chat/approvals"])
+      server.calls.map { $0.url.path(percentEncoded: true) }, ["/api/approvals/child"])
+  }
+
+  func testApprovingACardSendsSubagentsFirstTogetherWhatRunsOnApprovalAndKeepsTheDraft()
+    async throws
+  {
+    let done = [Reply(body: #"{"status":"ok","reply":"Done"}"#)]
+    let chat = try chat(["POST /api/approvals/child": done, "POST /api/approvals/first": done])
+    defer { chat.client.signOut() }
+    chat.approvals = try approvals(
+      #"""
+      [
+        {"requestId":"first","sessionId":"chat","command":"deploy","executesOnApprove":true,"grantModes":{"session":true,"always":false}},
+        {"requestId":"second","sessionId":"chat","command":"notify","executesOnApprove":true,"grantModes":{"session":true,"always":false}},
+        {"requestId":"child","sessionId":"agent","command":"install","subagent":"Rig builder","blocksInput":false,"grantModes":{"session":true,"always":false}}
+      ]
+      """#)
+    chat.draft = "Half-written"
+
+    let approved = await chat.decide(chat.approvals, approved: true, scope: "session")
+    XCTAssertTrue(approved)
+    XCTAssertEqual(
+      server.calls.filter { $0.method == "POST" }.map { $0.url.path },
+      ["/api/approvals/child", "/api/approvals/first"])
+    let own = try XCTUnwrap(server.calls(to: "POST /api/approvals/first").first?.json)
+    XCTAssertEqual(own["also"] as? [String], ["second"])
+    XCTAssertEqual(own["scope"] as? String, "session")
+    XCTAssertTrue(chat.approvals.isEmpty)
+    XCTAssertEqual(chat.draft, "Half-written")
+  }
+
+  func testACardHomedFromAnotherConversationIsDecidedWithoutBeingTakenForThisChatsRun()
+    async throws
+  {
+    let cards =
+      #"[{"requestId":"fired","sessionId":"cron","command":"deploy"},{"requestId":"routed","sessionId":"thread","command":"publish"}]"#
+    let chat = try chat([
+      "POST /api/approvals/fired": [.init(status: 202, body: #"{"status":"queued"}"#)],
+      "POST /api/approvals/routed": [
+        .init(status: 202, body: #"{"status":"queued","runId":"other-run"}"#)
+      ],
+      "GET /api/sessions/chat/approvals": [.init(body: "{\"approvals\":\(cards)}")],
+    ])
+    defer { chat.client.signOut() }
+    chat.approvals = try approvals(cards)
+
+    let approved = await chat.decide(chat.approvals, approved: true)
+    XCTAssertTrue(approved)
+    XCTAssertNil(chat.error)
+    XCTAssertTrue(chat.approvals.isEmpty)
+    XCTAssertEqual(
+      server.calls.map(\.route).filter { $0.hasPrefix("POST") },
+      ["POST /api/approvals/fired", "POST /api/approvals/routed"])
+  }
+
+  func testARefusedDecisionOnACardRaisedElsewhereStaysWithItsReason() async throws {
+    let fired = #"{"requestId":"fired","sessionId":"cron","command":"deploy"}"#
+    let chat = try chat([
+      "POST /api/approvals/fired": [
+        .init(status: 403, body: #"{"status":"refused","reason":"Not visible to you here"}"#),
+        .init(body: #"{"status":"pending_approval","reason":"Decide the pending call first"}"#),
+      ],
+      "GET /api/sessions/chat/approvals": [.init(body: "{\"approvals\":[\(fired)]}")],
+    ])
+    defer { chat.client.signOut() }
+    chat.approvals = try approvals("[\(fired)]")
+
+    for reason in ["Not visible to you here", "Decide the pending call first"] {
+      let approved = await chat.decide(chat.approvals, approved: true)
+      XCTAssertFalse(approved)
+      XCTAssertEqual(chat.error, reason)
+      XCTAssertEqual(chat.approvals.map(\.id), ["fired"])
+    }
+  }
+
+  func testARequestTheServerLeftPendingAfterABatchComesBackToTheCard() async throws {
+    let second =
+      #"{"requestId":"second","sessionId":"chat","command":"notify","executesOnApprove":true}"#
+    let chat = try chat([
+      "POST /api/approvals/first": [.init(body: #"{"status":"queued","runId":"run"}"#)],
+      "GET /api/runs/active": [.init(body: "{}")],
+      "GET /api/sessions/chat": [.init(body: #"{"items":[]}"#)],
+      "GET /api/sessions/chat/approvals": [.init(body: #"{"approvals":[\#(second)]}"#)],
+    ])
+    defer { chat.client.signOut() }
+    chat.approvals = try approvals(
+      #"[{"requestId":"first","sessionId":"chat","command":"deploy","executesOnApprove":true},\#(second)]"#
+    )
+
+    let sent = await chat.decide(chat.approvals, approved: true)
+    XCTAssertTrue(sent)
+    XCTAssertEqual(
+      server.calls(to: "POST /api/approvals/first").first?.json["also"] as? [String], ["second"])
+    XCTAssertEqual(chat.approvals.map(\.id), ["second"])
+  }
+
+  func testFailedDecisionStopsTheCardKeepsItsApprovalsAndReportsIt() async throws {
+    let chat = try chat([
+      "POST /api/approvals/child": [
+        .init(status: 500, body: #"{"message":"Could not reach it"}"#)
+      ],
+      "POST /api/approvals/own": [.init(body: #"{"status":"ok","reply":"Done"}"#)],
+      "GET /api/sessions/chat/approvals": [
+        .init(
+          body:
+            #"{"approvals":[{"requestId":"own","command":"deploy"},{"requestId":"child","command":"install","subagent":"Rig builder","blocksInput":false},{"requestId":"later","sessionId":"cron","command":"notify"}]}"#
+        )
+      ],
+    ])
+    defer { chat.client.signOut() }
+    chat.approvals = try approvals(
+      #"[{"requestId":"own","command":"deploy"},{"requestId":"child","command":"install","subagent":"Rig builder","blocksInput":false}]"#
+    )
+
+    let approved = await chat.decide(chat.approvals, approved: true)
+    XCTAssertFalse(approved)
+    XCTAssertEqual(chat.approvals.map(\.id), ["own", "child", "later"])
+    XCTAssertNotNil(chat.error)
+    XCTAssertTrue(server.calls(to: "POST /api/approvals/own").isEmpty)
+    XCTAssertFalse(chat.deciding)
+  }
+
+  func testReplyingDeclinesOnlyTheApprovalsThisChatRaised() async throws {
+    let chat = try chat([
+      "POST /api/turn": [.init(body: #"{"status":"ok","reply":"Switched to staging"}"#)]
+    ])
+    defer {
+      DraftStore.removeAccount(chat.attachmentAccount)
+      chat.client.signOut()
+    }
+    chat.approvals = try approvals(
+      #"[{"requestId":"own","sessionId":"chat","command":"deploy"},{"requestId":"child","command":"install","subagent":"Rig builder","blocksInput":false},{"requestId":"homed","sessionId":"cron","command":"publish"}]"#
+    )
+    XCTAssertEqual(chat.approvals.filter { chat.raisedHere($0) }.map(\.id), ["own"])
+    chat.draft = "Use staging instead"
+
+    let sent = await chat.send(decliningApprovals: true)
+    XCTAssertTrue(sent)
+    let turn = try XCTUnwrap(server.calls(to: "POST /api/turn").first?.json)
+    XCTAssertEqual(turn["declinePendingApprovals"] as? Bool, true)
+    XCTAssertEqual(turn["text"] as? String, "Use staging instead")
+    XCTAssertEqual(chat.approvals.map(\.id), ["child", "homed"])
+    XCTAssertTrue(chat.draft.isEmpty)
+  }
+
+  func testAnAcceptedSendIsSettlingUntilItsRunIsLookedUp() async throws {
+    let active = "GET /api/runs/active"
+    let chat = try chat([
+      "POST /api/turn": [.init(body: #"{"status":"queued","runId":"run"}"#)],
+      active: [.init(body: "{}")],
+    ])
+    defer {
+      DraftStore.removeAccount(chat.attachmentAccount)
+      chat.client.signOut()
+    }
+    chat.approvals = try approvals(
+      #"[{"requestId":"child","command":"install","subagent":"Rig builder","blocksInput":false}]"#
+    )
+    chat.draft = "Check the ferries"
+    server.hold(active)
+    let send = Task { await chat.send() }
+    try await eventually { self.server.isHeld(active) }
+    XCTAssertFalse(chat.sending)
+    XCTAssertTrue(chat.draft.isEmpty)
+    XCTAssertNil(chat.activeRunID)
+    XCTAssertFalse(ChatView(model: chat).composerApproves)
+
+    server.release(active)
+    let sent = await send.value
+    XCTAssertTrue(sent)
+    XCTAssertTrue(ChatView(model: chat).composerApproves)
+  }
+
+  func testATurnStoppedOnARequestKeepsTheCardsOtherConversationsRaised() async throws {
+    let chat = try chat([
+      "POST /api/turn": [
+        .init(
+          body:
+            #"{"status":"pending_approval","pendingApprovals":[{"requestId":"own","sessionId":"chat","command":"deploy"}]}"#
+        )
+      ]
+    ])
+    defer {
+      DraftStore.removeAccount(chat.attachmentAccount)
+      chat.client.signOut()
+    }
+    chat.approvals = try approvals(
+      #"[{"requestId":"earlier","sessionId":"chat","command":"build"},{"requestId":"homed","sessionId":"cron","command":"publish"},{"requestId":"child","command":"install","subagent":"Rig builder","blocksInput":false}]"#
+    )
+    chat.draft = "Go on"
+
+    let sent = await chat.send()
+    XCTAssertFalse(sent)
+    XCTAssertEqual(chat.approvals.map(\.id), ["own", "homed", "child"])
+  }
+
+  func testASubagentAskingIsReadIntoTheChatsApprovalsWithoutBlockingTheComposer() async throws {
+    let chat = try chat([
+      "GET /api/sessions/chat/approvals": [
+        .init(
+          body:
+            #"{"approvals":[{"requestId":"child","sessionId":"agent","command":"install","subagent":"Rig builder","blocksInput":false}]}"#
+        )
+      ]
+    ])
+    defer { chat.client.signOut() }
+    await chat.loadApprovals()
+    XCTAssertEqual(chat.approvals.map(\.subagent), ["Rig builder"])
+    XCTAssertNotEqual(chat.workStatus, .awaitingInput)
+  }
+
+  func testAReadMadeBeforeADecisionDoesNotBringTheApprovalBack() async throws {
+    let list = "GET /api/sessions/chat/approvals"
+    let chat = try chat([
+      list: [
+        .init(body: #"{"approvals":[{"requestId":"own","command":"deploy"}]}"#),
+        .init(body: #"{"approvals":[]}"#),
+      ],
+      "POST /api/approvals/own": [.init(body: #"{"status":"ok","reply":"Done"}"#)],
+    ])
+    defer { chat.client.signOut() }
+    chat.approvals = try approvals(#"[{"requestId":"own","command":"deploy"}]"#)
+    server.hold(list)
+    let read = Task { await chat.loadApprovals() }
+    try await eventually { self.server.isHeld(list) }
+
+    let approved = await chat.decide(chat.approvals, approved: true)
+    XCTAssertTrue(approved)
+    server.release(list)
+    await read.value
+    XCTAssertTrue(chat.approvals.isEmpty)
+    XCTAssertEqual(server.calls(to: list).count, 2)
   }
 
   func testPendingCredentialDecisionKeepsTheApproval() async throws {

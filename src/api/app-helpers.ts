@@ -1,7 +1,7 @@
 import { recordAuditInBinding, type AuditEvent } from "../audit/audit-log.ts";
 import { recordErrorInBinding, type ErrorEvent } from "../admin/error-log.ts";
 import { type Tenant, ambientTenant } from "../tenants/context.ts";
-import { executesOnApprove, visibleCall } from "../core/orchestrator/approvals.ts";
+import { declinedByReply, executesOnApprove, visibleCall } from "../core/orchestrator/approvals.ts";
 import { replayableRequest } from "../core/orchestrator/turn-helpers.ts";
 import { isSubagentThreadRef } from "../sessions/session-syscalls.ts";
 import type {
@@ -291,12 +291,19 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       deps.sessions.getForParticipants(ids.map((id) => ({ principalId: viewer, sessionId: id }))),
     );
     const askers = new Map(raised.flatMap(({ session: s }) => (s.id === session.id ? [] : [[s.id, s] as const])));
-    const decidedAt = await deps.runs.approvalDecisionsInFlight(
+    const { decided, replies } = await deps.runs.approvalDecisionsInFlight(
       tenant,
       raised.map(({ session: s }) => s.threadRef),
     );
     const awaiting = await pendingApprovals(
-      raised.filter(({ key, record }) => (decidedAt.get(key) ?? -1) < (record.createdAt ?? 0)),
+      raised.filter(({ key, record, session: s }) => {
+        const raisedAt = record.createdAt ?? 0;
+        const replied = replies.some(
+          (reply) =>
+            reply.threadRef === s.threadRef && reply.at >= raisedAt && declinedByReply(record, s.id, reply.actor),
+        );
+        return (decided.get(key) ?? -1) < raisedAt && !replied;
+      }),
       viewer,
     );
     const listed = awaiting.map((approval) => {
