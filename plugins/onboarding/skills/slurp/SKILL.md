@@ -38,10 +38,12 @@ after that app.
 
 ## 2. Checklist
 
-Call `card` with kind `slurp` and one item per row, using the script's id, group, label and
-detail. Merge duplicates, keep the order. Reply with one short line and nothing more: the card
-already lists what you found, with every box checked, and says what setting up each kind does.
-If nothing turned up, say so and offer the regular onboarding instead.
+Call `card` with kind `slurp` and one item per row, exactly as the script printed it: the
+same id, group, label and detail, in the same order. Leave out a row only when its id
+repeats. Never merge, rename or summarize rows: the import looks each id up on their Mac.
+Reply with one short line and nothing more: the card already lists what you found, with
+every box checked, and says what setting up each kind does. If nothing turned up, say so and
+offer the regular onboarding instead.
 
 Their next message lists what to set up, with each item's id in brackets. Nothing it doesn't
 list is opened, read, signed into or imported, even if it looks useful.
@@ -90,16 +92,17 @@ files):
   names, never a value. A row such as `code/.env` stands for that repo's env files, at its
   root and two folders down. From any other file in this group take its file name and nothing
   else. Record which services a project uses.
-- **Files**: upload exactly what `sh "$TMPDIR/slurp-detect.sh" documents '<id>' '<id>'`
-  prints for the checked Files ids, in one call. It lists documents only: never a repo, an
-  env file or anything named like a key or password, which it names on stderr. Those stay on
-  the Mac unless the person asks for one by name, and you say so at the end. Upload without
-  passing the bytes through you. From your computer
-  `POST /v1/files/uploads` with name, size and the base64 SHA-256 of each 64 MiB part
-  (`openssl dgst -sha256 -binary | base64` on their Mac), then for each part
+- **Files**: run `sh "$TMPDIR/slurp-detect.sh" documents '<id>' '<id>'` once with the
+  checked Files ids. It prints one line per document: path, size in bytes, and the base64
+  SHA-256 of each 64 MiB part, comma-separated. Upload exactly those paths and nothing else.
+  Never list, glob, size or hash a folder yourself: the listing is what leaves out repos, env
+  files and anything named like a key or password, which it names on stderr. Those stay on
+  the Mac unless the person asks for one by name, and you say so at the end. If it says it
+  stopped, run it again on the rows or paths it did not finish. Upload without passing the
+  bytes through you. From your computer `POST /v1/files/uploads` with the name,
+  size and checksums from the line, then for each part
   `POST /v1/files/uploads/:id/parts/:part` and run the returned PUT, with its headers, through
-  `curl` on their Mac,
-  then `POST /v1/files/uploads/:id/complete`.
+  `curl` on their Mac, then `POST /v1/files/uploads/:id/complete`.
 
 ## 5. One wrap-up
 

@@ -99,6 +99,28 @@ names() {
   ' "$1"
 }
 
+sized() {
+  late=0
+  while IFS= read -r file; do
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      late=$((late + 1))
+      printf '%s\n' "$file"
+      continue
+    fi
+    size=$(wc -c <"$file" | tr -d ' ')
+    [ -n "$size" ] || continue
+    sums=""
+    part=0
+    while [ "$part" = 0 ] || [ $((part * 67108864)) -lt "$size" ]; do
+      sum=$(dd if="$file" bs=1048576 skip=$((part * 64)) count=64 2>/dev/null | openssl dgst -sha256 -binary | base64)
+      sums="$sums${sums:+,}$sum"
+      part=$((part + 1))
+    done
+    printf '%s\t%s\t%s\n' "$file" "$size" "$sums"
+  done
+  [ "$late" = 0 ] || echo "stopped after $limit seconds to fit one desktop call: $late documents are listed without size and checksum, so pass them to documents again" >&2
+}
+
 timed() {
   out=$1
   shift
@@ -242,7 +264,7 @@ case $1 in
         printf 'file\t%s\n' "$id" >>"$work/found"
       fi
     done
-    look documents search
+    look documents search | sized
     exit 0
     ;;
   envs)
