@@ -11,6 +11,8 @@ import { createInsecureTestServer } from "../src/api/server.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { personalScope } from "../src/types.ts";
+import { ADMIN_RESOURCE_BY_ID } from "../src/api/routes/admin-resources.ts";
+import type { ApiCtx } from "../src/api/routes/route.ts";
 
 const ADMIN = { "content-type": "application/json", "x-admin-actor": "admin-alice@default-org" };
 const ORG = "org:default-org";
@@ -254,6 +256,37 @@ test("a generic resource round-trips through the registry dispatch + read loop",
   } finally {
     await srv.close();
   }
+});
+
+test("a feature-flag sign-off says which feature, which way and for whom", async () => {
+  const members = new Map([["ann@example.com", { principalId: "ann@example.com", displayName: "Ann Lee" }]]);
+  const ask = (body: unknown) =>
+    ADMIN_RESOURCE_BY_ID.get("feature-flags")!.signOff!(
+      {
+        body,
+        tenant: testTenant,
+        app: { directoryMembersFor: async () => members },
+        deps: {
+          identity: { refresh: async () => {} },
+          teams: { namesByIds: async () => new Map([["pilot", "Pilot team"]]) },
+        },
+      } as unknown as ApiCtx,
+      ORG,
+    );
+  assert.equal(
+    await ask({ featureName: "bot-first", scopeId: "personal:ann@example.com", on: true }),
+    "Turn on Bot-first sidebar for Ann Lee",
+  );
+  assert.equal(await ask({ featureName: "inbox_loops", scopeId: "team:pilot" }), "Turn off Inbox Loops for Pilot team");
+  assert.equal(
+    await ask({ featureName: "team_scopes", scopeId: ORG, on: true }),
+    "Turn on Team scopes for the whole organization",
+  );
+  assert.equal(
+    await ask({ featureName: "inbox_loops", scopeId: "personal:nobody", on: true }),
+    "Turn on Inbox Loops for personal:nobody",
+  );
+  assert.equal(await ask({ featureName: "nope", scopeId: ORG }), undefined, "the route's general sentence stands");
 });
 
 test("feature flag table changes one scope live without restart", async () => {
