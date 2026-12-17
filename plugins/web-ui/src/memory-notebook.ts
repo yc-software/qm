@@ -20,7 +20,7 @@ interface Draft {
 
 const oneParagraph = (value: string): string => value.replace(/\s*\n\s*/g, " ");
 
-const day = (at: number): string =>
+export const day = (at: number): string =>
   new Date(at).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
 
 export function createNotebook(options: {
