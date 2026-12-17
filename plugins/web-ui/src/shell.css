@@ -13213,7 +13213,8 @@ button:disabled .qm-switch {
   min-width: 0;
 }
 .ac-summary-top .ac-tool {
-  flex: none;
+  flex: 0 1 auto;
+  max-width: 50%;
   margin-left: auto;
   font-size: 0.81em;
 }
