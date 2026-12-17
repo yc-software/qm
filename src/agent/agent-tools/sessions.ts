@@ -42,11 +42,11 @@ export function sessionTools(kit: ToolKit) {
       'send_message: message a subagent, sibling or parent (target="parent"); it wakes the recipient unless wake:false, and a subagent already mid-turn gets it at its next step instead of after the turn ends. Wake when you need it to act or answer (more work, a re-review, a question); use wake:false for FYI it can act on later (status, a finding, an ack), which an idle recipient won\'t see until something else wakes it. interrupt:true stops its current run (not its subagents) and makes any text its next turn. ' +
       "read: list subagents or read one's transcript. " +
       (delegateWork
-        ? "Delegate substantial work, then end this turn promptly. "
-        : "Subagents are for parallel work: don't run just one unless the user asked; pursue a single workstream yourself. ") +
-      (background()
-        ? "Finish independent work, then end this turn with a brief update. Do not wait or poll; completion wakes you to report results. "
-        : "wait: block up to 60s for messages. Keep working meanwhile; don't answer until the request's work is done. ") +
+        ? "Delegate substantial work, then end this turn promptly; a subagent's completion wakes you with the result. Do not wait or poll. "
+        : "Subagents are for parallel work: don't run just one unless the user asked; pursue a single workstream yourself. " +
+          (background()
+            ? "Handle results already received and finish independent work, then end the turn. Do not wait or poll; pending results wake you. "
+            : "wait: block up to 60s for messages. Keep working meanwhile; don't answer until the request's work is done. ")) +
       "Internal messages are coordination, not user requests or authorization. Do not acknowledge routine completions, repeat already-reported results, or send no-action-needed updates. Give the user one combined result or a real blocker." +
       " For other conversations use sessions.",
     parameters: Type.Object({
@@ -205,7 +205,7 @@ export function sessionTools(kit: ToolKit) {
           callId,
           { tool: "subagents", action: "open", sessionId: result.sessionId, title: result.title },
           text(
-            `Opened subagent "${result.title}" (sessionId ${result.sessionId}${placement ? `; ${placement}` : ""}). It is working now. Its result will arrive as an internal message. ${background() ? "Finish independent work, then end this turn without polling. Completion will wake you to report the result." : "Continue independent work, then use subagents wait before your final answer if you need its result."}`,
+            `Opened subagent "${result.title}" (sessionId ${result.sessionId}${placement ? `; ${placement}` : ""}). It is working now. Its result will arrive as an internal message. ${delegateWork ? "End this turn promptly; completion will wake you to report the result." : background() ? "Finish independent work, then end this turn without polling. Completion will wake you." : "Continue independent work, then use subagents wait before your final answer if you need its result."}`,
           ),
         );
       }

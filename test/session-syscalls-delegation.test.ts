@@ -245,7 +245,7 @@ async function webChildRig(audience: Principal[] = [actor]) {
   const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
     session: room,
     scopeId: scope,
-    request: { surface: "web", conversation: webConversation, actor },
+    request: { surface: "web", conversation: webConversation, actor, origin: { kind: "human" } },
   });
   const opened = await api.open({ task: "inspect logs" });
   assert.ok(opened.ok);

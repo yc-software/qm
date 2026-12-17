@@ -1,5 +1,5 @@
 import { isAgentReply, type Item, proseText } from "./items.ts";
-import { answersPersonInChat, isSessionTurn, sessionTurnOrigin } from "../core/turn-origin.ts";
+import { answersPersonInChat, isPersonAuthored, isSessionTurn, sessionTurnOrigin } from "../core/turn-origin.ts";
 import type { ScopePinResult } from "../api/app-types.ts";
 import type { SessionMailbox, SessionMessage } from "./session-mailbox.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
@@ -981,7 +981,8 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
       return {
         backgroundSubagents:
           binding.request.surface === "web" &&
-          binding.request.origin?.kind !== "automation" &&
+          !!binding.request.origin &&
+          isPersonAuthored(binding.request.origin.kind) &&
           isSidebarSession(binding.session),
         async receive(timeoutMs = 0, signal) {
           const deadline = Date.now() + Math.min(60_000, Math.max(0, timeoutMs));

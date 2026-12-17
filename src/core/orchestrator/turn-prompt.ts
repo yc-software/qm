@@ -166,6 +166,7 @@ export async function rewriteTargets(
   tenant: TurnCapabilities["tenant"],
   personId: string,
   history: readonly Item[],
+  delegatingRunId?: string,
 ): Promise<Item[]> {
   const since = history.slice(history.findLastIndex(typedBy) + 1);
   const replaced = supersededIn(since);
@@ -174,6 +175,7 @@ export async function rewriteTargets(
   const sources = await deps.runs.requestSources(tenant, [...new Set(spoken.map((item) => item.turnId!))]);
   return spoken.filter((item) => {
     const source = sources.get(item.turnId!);
+    if (delegatingRunId && (source?.delegatingRunId ?? item.turnId) !== delegatingRunId) return false;
     return !!source && samePerson(source.actorId, personId) && !firedByPoll(source);
   });
 }
