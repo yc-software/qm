@@ -77,15 +77,8 @@ The release command signs the app, submits an archive using the signed-in Xcode 
 
 The disk image opens as a small Finder window showing the installer over the welcome screen's painting. Two files in `installer/` are copied onto it unchanged:
 
-- `background.jpg`, the window's background: `background.html` rendered at 512×320 and twice the pixel density, saved at 144 dpi so Finder draws it 512 points wide. After editing the HTML, render it again:
-
-  ```sh
-  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless --hide-scrollbars \
-    --force-device-scale-factor=2 --window-size=512,320 --screenshot=background.png "file://$PWD/installer/background.html"
-  sips -s format jpeg -s formatOptions 90 -s dpiWidth 144 -s dpiHeight 144 background.png --out installer/background.jpg
-  ```
-
-- `DS_Store`, the Finder layout. It holds the window (512×336, no toolbar, sidebar, path bar or status bar), icon view with 96-point icons and 13-point labels below them, the installer's icon centred at (256, 112), and a picture background that names `.background.jpg` on a volume called Install QM. Finder finds the picture by those names, so the file works on every rebuilt image. To change the layout, convert a built image to read-write with `hdiutil convert -format UDRW`, open it, arrange the window with Finder's View → Show View Options, eject it, and copy its `.DS_Store` here.
+- `background.jpg`, the window's background: `background.html` rendered at 512×320 and twice the pixel density, saved at 144 dpi so Finder draws it 512 points wide. After editing the HTML, run `npm run installer:background` on a Mac with Chrome to render it again.
+- `DS_Store`, the Finder layout. It holds the window (512×336, no toolbar, sidebar, path bar or status bar), icon view with 96-point icons and 13-point labels below them, the icon of `Install QM.app` centred at (256, 112), and a picture background that names `.background.jpg` on a volume called Install QM. Finder finds the picture by those names, so the file works on every rebuilt image. To change the layout, convert a built image to read-write with `hdiutil convert -format UDRW`, open it, arrange the window with Finder's View → Show View Options, eject it, and copy its `.DS_Store` here.
 
 Packaged Apple Silicon builds check the desktop-only feed on startup and every five minutes. Updates download in the background and restart QM automatically without a confirmation dialog. Restart waits while a composer has a pending submission, file processing, staged attachments, or an open paste editor. Older servers without the update-readiness handshake defer automatic restarts until their web UI is upgraded. Open non-web previews, such as PDFs, also defer restart until closed. Interaction pauses briefly while the app saves restart state. Before restarting, QM flushes saved text drafts and pane layout, saves the current instance page, and flushes its persistent browser session. Server-side agent work continues during restart. QM → Check for Updates triggers an immediate check. Development, Intel, Windows, and Linux builds do not use this Mac feed. Versions 0.1.0 and 0.1.1 require one manual upgrade to receive the updater.
 

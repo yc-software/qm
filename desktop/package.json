@@ -10,6 +10,7 @@
     "test": "node --experimental-test-module-mocks --test test/*.test.mjs",
     "package": "node package.mjs",
     "package:release": "node package.mjs --release",
+    "installer:background": "\"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome\" --headless --user-data-dir=/tmp/qm-installer-background --hide-scrollbars --force-device-scale-factor=2 --window-size=512,320 --screenshot=/tmp/qm-installer-background.png \"file://$PWD/installer/background.html\" && sips -s format jpeg -s formatOptions 90 -s dpiWidth 144 -s dpiHeight 144 /tmp/qm-installer-background.png --out installer/background.jpg",
     "test:electron": "electron test/navigation.electron.mjs",
     "test:runtime": "electron test/runtime.electron.mjs",
     "test:meetings": "electron test/meetings.electron.mjs"
