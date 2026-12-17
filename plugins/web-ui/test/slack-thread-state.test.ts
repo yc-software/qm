@@ -22,7 +22,7 @@ test("Slack replies post in order, clear on their own Slack message, and a rejec
       const ts = `${posted.push(words)}.0`;
       return words === "file" ? undefined : ts;
     };
-    const draft = { text: words, staged: words === "file" ? [shot] : [] };
+    const draft = { text: words, staged: words.endsWith("file") ? [shot] : [] };
     outbox.post({ sessionId: "s", draft, text: words, speaker: "Ann", speakerId: "ann", send }, () => {});
   };
   reply("first");
@@ -50,6 +50,11 @@ test("Slack replies post in order, clear on their own Slack message, and a rejec
   await until(() => outbox.pending("s").length === 1 && !outbox.unsent());
   outbox.confirm("s", []);
   assert.equal(outbox.pending("s").length, 0);
+  reply("text and file");
+  await until(() => !outbox.unsent());
+  const receipt = said("Ann", "text and file", "4.0") as AgentMessage & { attachments?: Attachment[] };
+  outbox.confirm("s", [receipt]);
+  assert.deepEqual([outbox.pending("s").length, receipt.attachments], [0, [shot]]);
 });
 
 test("a reaction lands on the message its full quote names", () => {
