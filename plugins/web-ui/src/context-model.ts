@@ -183,6 +183,14 @@ function contextPicker(scopeId: string) {
   });
 }
 
+export function contextModelSummary(scopeId: string): string {
+  if (contextModelState.scope !== scopeId) return "";
+  const config = contextModelState.config;
+  if (!config) return contextModelState.loading ? "Loading…" : contextModelState.notice;
+  const label = labelForRuntime(config, config.effective);
+  return config.scopeOverride ? label : `${label} (default)`;
+}
+
 export function contextModelSection(scopeId: string): TemplateResult | typeof nothing {
   if (contextModelState.scope !== scopeId) return nothing;
   if (contextModelState.loading)

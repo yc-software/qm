@@ -3,7 +3,7 @@ import { html, nothing, type TemplateResult } from "lit";
 import { keyed } from "lit/directives/keyed.js";
 import { live } from "lit/directives/live.js";
 import { tip } from "./tooltip.ts";
-import { Check, ChevronDown, Download, type IconNode } from "lucide";
+import { Check, ChevronDown, Download, Ellipsis, type IconNode } from "lucide";
 import { icon, iconElement } from "./icons.ts";
 
 export function brandName(): string {
@@ -327,6 +327,71 @@ export function closeFormMenus(): boolean {
     closed = true;
   });
   return closed;
+}
+
+export function menuItemTpl(glyph: IconNode, label: string, run: () => void, danger = false): TemplateResult {
+  return html`<button
+    class="menu-option ${danger ? "danger" : ""}"
+    type="button"
+    role="menuitem"
+    @click=${() => {
+      closeFormMenus();
+      run();
+    }}
+  >
+    ${icon(glyph, 16)}<span class="menu-option-copy"><span class="menu-option-label">${label}</span></span>
+  </button>`;
+}
+
+export function moreActionsMenuTpl(items: TemplateResult | TemplateResult[], className: string): TemplateResult {
+  return html`<div class="menu-control form-menu-control ${className}" data-align="right" data-drop="down">
+    <button
+      class="icon-btn menu-button"
+      type="button"
+      aria-label="More actions"
+      aria-haspopup="menu"
+      aria-expanded="false"
+      @click=${toggleFormMenu}
+    >
+      ${icon(Ellipsis, 18)}
+    </button>
+    <div class="menu-popover" role="menu" hidden>${items}</div>
+  </div>`;
+}
+
+export function filterTabsTpl<T extends string>(
+  label: string,
+  tabs: readonly { value: T; label: string }[],
+  current: T,
+  count: (value: T) => number,
+  select: (value: T) => void,
+  className = "",
+): TemplateResult {
+  return html`<div class="cron-list-controls ${className}" role="tablist" aria-label=${label}>
+    ${tabs.map(
+      (tab) =>
+        html`<button
+          type="button"
+          role="tab"
+          aria-selected=${current === tab.value}
+          class="cron-filter-chip ${current === tab.value ? "active" : ""}"
+          @click=${() => select(tab.value)}
+        >
+          <span>${tab.label}</span><span class="cron-filter-count">${count(tab.value)}</span>
+        </button>`,
+    )}
+  </div>`;
+}
+
+export function foldToggleTpl(label: string, open: boolean, toggle: () => void): TemplateResult {
+  return html`<button
+    class="archived-toggle fold-toggle"
+    type="button"
+    aria-expanded=${open ? "true" : "false"}
+    @click=${toggle}
+  >
+    <span>${label}</span>${icon(ChevronDown, 14)}
+  </button>`;
 }
 
 function placeMenuPopover(menu: HTMLElement): void {

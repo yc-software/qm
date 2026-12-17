@@ -1,6 +1,6 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { repeat } from "lit/directives/repeat.js";
-import { Bot, GitFork, MessageSquare, Share2, Sparkles } from "lucide";
+import { Bot, ChevronRight, GitFork, Share2, Sparkles } from "lucide";
 import "./bots.css";
 import { type CoreSession, type ProjectIcon } from "./core-bridge";
 import { api } from "./core-fetch";
@@ -10,7 +10,7 @@ import { listBackLink, listPageTpl } from "./list-page";
 import { appState, personasState } from "./shell-state";
 import { watchBots } from "./bot-watch";
 import { openPersonaChat } from "./bot-chat";
-import { openSession, renderList, sessionsState, sessionTitle, startChatWithDraft } from "./sessions";
+import { renderList, sessionsState, sessionTitle, startChatWithDraft } from "./sessions";
 import { botDropHandlers } from "./bot-drop";
 import { deepLinkPath, parseDeepLink, UI_BASE } from "./deep-link";
 import { renderSidebarTop, switchView } from "./shell";
@@ -19,24 +19,23 @@ import { projectIconTpl } from "./project-icon";
 import { openShare } from "./share-dialog";
 import { resetContextModel } from "./context-model";
 import { tip } from "./tooltip";
+import { filterTabsTpl, foldToggleTpl, menuItemTpl, relTime } from "./ui";
 import { openSkillById } from "./skills";
 import { cronTitle, openCronById } from "./crons";
 import { drawFiles, openFilesOwnedBy } from "./files";
 import {
-  BOT_STATE_LABELS,
   botAvatarTpl,
   botTintStyle,
   botStatus,
   botStatusText,
   botStatusTpl,
   compareBotStatus,
-  type BotState,
   type BotStatus,
 } from "./bot-presence";
 import { showPersonaDetail } from "./bot-detail";
 import { showNewPersonaForm } from "./bot-new";
 import { focusManageField, personaSaves, showPersonaManage, type ManageDeps } from "./bot-manage";
-import { canEditPersona, ROLE_LABELS, type Flash, type PersonaDetail, type PersonaView } from "./bot-types";
+import { canEditPersona, type Flash, type PersonaDetail, type PersonaView } from "./bot-types";
 
 let loading = false;
 let notice = "";
@@ -47,6 +46,17 @@ let actionError = "";
 let pageHost: HTMLElement | null = null;
 let refreshSeq = 0;
 let viewSeq = 0;
+
+type RosterTab = "all" | "yours" | "shared";
+const ROSTER_TABS: Array<{ value: RosterTab; label: string }> = [
+  { value: "all", label: "All" },
+  { value: "yours", label: "Yours" },
+  { value: "shared", label: "Shared" },
+];
+let rosterTab: RosterTab = "all";
+let quietOpen = false;
+const inRosterTab = (persona: PersonaView, tab: RosterTab): boolean =>
+  tab === "all" || (tab === "yours") === (persona.role === "owner");
 
 function setPersonaList(list: PersonaView[]): void {
   personasState.list = list;
@@ -166,8 +176,7 @@ function presenceKeyOf(personas: readonly Pick<PersonaView, "id" | "crons">[]): 
         text.lead,
         text.subject,
         text.time,
-        status.recent.map((s) => s.id).join(","),
-        status.note?.at ?? "",
+        status.recent.map((s) => (s.unread ? `${s.id}*` : s.id)).join(","),
       ].join("|");
     })
     .join("\n");
@@ -185,10 +194,18 @@ function drawPersonasPage(): void {
   }
   const term = query.trim().toLowerCase();
   const rank = rosterRank();
+  const tabbed = ROSTER_TABS.every(({ value }) => personasState.list.some((persona) => inRosterTab(persona, value)));
+  const tab = tabbed ? rosterTab : "all";
   const visible = personasState.list
+    .filter((persona) => inRosterTab(persona, tab))
     .filter((persona) => !term || `${persona.name} ${persona.description}`.toLowerCase().includes(term))
     .map((persona) => ({ persona, status: statusOf(persona) }))
     .sort((a, b) => (rank.get(a.persona.id) ?? Infinity) - (rank.get(b.persona.id) ?? Infinity));
+  const isQuiet = ({ status }: { status: BotStatus }) =>
+    status.state === "resting" && !status.recent.some((session) => session.unread);
+  const quiet = visible.filter(isQuiet);
+  const folded = !term && quiet.length > 0 && quiet.length < visible.length;
+  const shown = folded ? [...visible.filter((row) => !isQuiet(row)), ...(quietOpen ? quiet : [])] : visible;
   let empty = "No bots yet. Create one to give QM a reusable role you can chat with anywhere.";
   if (loading && !personasState.list.length) empty = "Loading bots…";
   else if (term && personasState.list.length) empty = "No bots match your search.";
@@ -197,10 +214,11 @@ function drawPersonasPage(): void {
     rows.push(
       html`<div class="bot-list">
         ${repeat(
-          visible,
+          shown,
           ({ persona }) => persona.id,
           ({ persona, status }) => botRow(persona, status),
         )}
+        ${folded ? quietToggle(quiet.length) : nothing}
       </div>`,
     );
   render(
@@ -225,7 +243,7 @@ function drawPersonasPage(): void {
           drawPersonasPage();
         },
       },
-      filters: rosterSummary(personasState.list.map(statusOf)),
+      filters: tabbed ? rosterTabs() : undefined,
       rows,
       empty,
     }),
@@ -256,21 +274,29 @@ function rosterRank(): Map<string, number> {
   return new Map(rosterOrder.map((id, index) => [id, index]));
 }
 
-function rosterSummary(statuses: readonly BotStatus[]): TemplateResult {
-  const states: BotState[] = ["working", "waiting", "scheduled", "resting"];
-  const counts = states
-    .map((state) => ({ state, count: statuses.filter((status) => status.state === state).length }))
-    .filter((entry) => entry.count);
-  if (!counts.length) return html``;
-  return html`<div class="bot-roster" aria-label="Bots by status">
-    ${counts.map(
-      ({ state, count }) =>
-        html`<span class="bot-roster-item" data-state=${state}
-          ><span class="bot-roster-dot" aria-hidden="true"></span
-          ><b>${count}</b> ${BOT_STATE_LABELS[state].toLowerCase()}</span
-        >`,
-    )}
-  </div>`;
+function rosterTabs(): TemplateResult {
+  return filterTabsTpl(
+    "Bots",
+    ROSTER_TABS,
+    rosterTab,
+    (value) => personasState.list.filter((persona) => inRosterTab(persona, value)).length,
+    (value) => {
+      rosterTab = value;
+      drawPersonasPage();
+    },
+    "bot-tabs",
+  );
+}
+
+function quietToggle(count: number): TemplateResult {
+  return foldToggleTpl(
+    quietOpen ? "Hide quiet bots" : `Show ${count} quiet ${count === 1 ? "bot" : "bots"}`,
+    quietOpen,
+    () => {
+      quietOpen = !quietOpen;
+      drawPersonasPage();
+    },
+  );
 }
 
 function rowAction(label: string, glyph: Parameters<typeof icon>[0], run: () => void): TemplateResult {
@@ -279,11 +305,11 @@ function rowAction(label: string, glyph: Parameters<typeof icon>[0], run: () => 
   </button>`;
 }
 
-function personaActions(persona: PersonaView): TemplateResult {
-  return html`
-    ${rowAction("Fork", GitFork, () => forkPersona(persona))}
-    ${rowAction("Share", Share2, () => void sharePersona(persona))}
-  `;
+function personaMenuItems(persona: PersonaView): TemplateResult[] {
+  return [
+    menuItemTpl(GitFork, "Fork", () => forkPersona(persona)),
+    menuItemTpl(Share2, "Share", () => void sharePersona(persona)),
+  ];
 }
 
 function sharePersona(persona: PersonaView): Promise<void> {
@@ -299,14 +325,10 @@ function sharePersona(persona: PersonaView): Promise<void> {
   );
 }
 
-function noteTpl(note: NonNullable<BotStatus["note"]>): TemplateResult {
-  return html`<blockquote class="bot-note" dir="auto">
-    <span class="bot-note-text">${note.text}</span>
-  </blockquote>`;
-}
-
 function botRow(persona: PersonaView, status: BotStatus): TemplateResult {
   const drop = botDropHandlers(persona.id);
+  const text = statusTextOf(status);
+  const time = text.time || (status.lastActiveAt ? relTime(status.lastActiveAt) : "");
   return html`
     <article
       class="bot-row"
@@ -323,20 +345,15 @@ function botRow(persona: PersonaView, status: BotStatus): TemplateResult {
         aria-label=${`Open ${persona.name}`}
         @click=${() => void openPersona(persona.id, "", { push: true })}
       ></button>
-      ${botAvatarTpl(persona, 44, status.state)}
+      ${botAvatarTpl(persona, 36, status.state)}
       <div class="bot-row-main">
-        <div class="bot-row-name">
-          <span class="bot-row-title" dir="auto">${persona.name}</span>
-          ${persona.role === "owner" ? nothing : html`<span class="bot-row-role">${ROLE_LABELS[persona.role]}</span>`}
-        </div>
-        <p class="bot-row-description" dir="auto">${persona.description}</p>
+        <span class="bot-row-title" dir="auto">${persona.name}</span>
+        <span class="bot-row-line" dir="auto"
+          >${text.lead || text.subject ? botStatusTpl(text, status.state) : persona.description || "Not used yet"}</span
+        >
       </div>
-      <div class="bot-row-side">
-        ${botStatusTpl(statusTextOf(status), status.state)} ${status.note ? noteTpl(status.note) : nothing}
-      </div>
-      <button class="btn bot-row-chat" type="button" @click=${() => void chatWithPersona(persona)}>
-        ${icon(MessageSquare, 14)}<span>Chat</span>
-      </button>
+      <span class="bot-row-time">${time}</span>
+      <span class="bot-row-chevron" aria-hidden="true">${icon(ChevronRight, 15)}</span>
     </article>
   `;
 }
@@ -360,12 +377,6 @@ function startNewPersonaChat(persona: PersonaView, prompt = ""): Promise<void> {
     async () => void (await openPersonaChat(persona.id, prompt)),
     `Couldn't start a chat with ${persona.name}.`,
   );
-}
-
-function chatWithPersona(persona: PersonaView, prompt = ""): Promise<void> {
-  const pinned = !prompt ? persona.pinnedSessions?.[0] : undefined;
-  if (pinned) return busy(persona, () => openSession(pinned), `Couldn't open that chat with ${persona.name}.`);
-  return startNewPersonaChat(persona, prompt);
 }
 
 function forkPersona(persona: PersonaView): void {
@@ -467,7 +478,7 @@ function manageDeps(): ManageDeps {
       busyId = id;
     },
     busy,
-    personaActions,
+    menuItemsOf: personaMenuItems,
     redraw: () => redrawDetail(),
   };
 }
@@ -519,10 +530,9 @@ async function openPersona(
         updatePins: (personaId, pinnedSessions) => {
           setPersonaList(personasState.list.map((p) => (p.id === personaId ? { ...p, pinnedSessions } : p)));
         },
+        menuItemsOf: personaMenuItems,
         statusOf,
-        statusTextOf,
         presenceKeyOf,
-        noteTpl,
         fetchPersona,
         setRedraw: (draw) => {
           redrawDetail = draw;

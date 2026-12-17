@@ -4,20 +4,11 @@ import { cronNextFire, formatCronDateTime } from "./cron-format";
 import type { CronView } from "./crons";
 import { projectIconTpl, projectIconUrl } from "./project-icon";
 import { activityOf } from "./session-list";
-import { hashOf, relTime, sheenLabel, workingWave } from "./ui";
+import { hashOf, sheenLabel } from "./ui";
 
 export type BotCron = Pick<
   CronView,
-  | "id"
-  | "title"
-  | "action"
-  | "message"
-  | "schedule"
-  | "enabled"
-  | "createdAt"
-  | "nextFireAt"
-  | "lastFiredAt"
-  | "lastFireNote"
+  "id" | "title" | "action" | "message" | "schedule" | "enabled" | "createdAt" | "nextFireAt" | "lastFiredAt"
 >;
 
 export type BotState = "working" | "waiting" | "scheduled" | "resting";
@@ -28,18 +19,10 @@ export interface BotStatus {
   waiting: CoreSession[];
   recent: CoreSession[];
   upcoming: Array<{ cron: BotCron; at: number }>;
-  note: { text: string; at: number; cron: BotCron } | null;
   lastActiveAt: number | null;
 }
 
 const STATE_RANK: Record<BotState, number> = { working: 0, waiting: 1, scheduled: 2, resting: 3 };
-
-export const BOT_STATE_LABELS: Record<BotState, string> = {
-  working: "Working",
-  waiting: "Needs you",
-  scheduled: "On watch",
-  resting: "Idle",
-};
 
 export function botStatus(
   personaId: string,
@@ -56,16 +39,12 @@ export function botStatus(
       return at === null ? [] : [{ cron, at }];
     })
     .sort((a, b) => a.at - b.at);
-  const note =
-    crons
-      .flatMap((cron) => (cron.lastFireNote?.text.trim() ? [{ ...cron.lastFireNote, cron }] : []))
-      .sort((a, b) => b.at - a.at)[0] ?? null;
   const last = Math.max(0, ...mine.map(activityOf), ...crons.map((cron) => cron.lastFiredAt ?? 0));
   let state: BotState = "resting";
   if (working.length) state = "working";
   else if (waiting.length) state = "waiting";
   else if (upcoming.length) state = "scheduled";
-  return { state, working, waiting, recent, upcoming, note, lastActiveAt: last || null };
+  return { state, working, waiting, recent, upcoming, lastActiveAt: last || null };
 }
 
 export function compareBotStatus(a: BotStatus, b: BotStatus): number {
@@ -118,26 +97,18 @@ export function botStatusText(
   }
   if (status.state === "scheduled") {
     const next = status.upcoming[0]!;
-    const lead = `Next run ${nextRunLabel(next.at, next.cron, now)}`;
+    const lead = `Next run ${nextRunLabel(next.at, next.cron, now)}:`;
     return { lead, subject: cronTitleOf(next.cron), time: "" };
   }
-  const lead = status.lastActiveAt ? `Last active ${relTime(status.lastActiveAt)}` : "Not used yet";
-  return { lead, subject: status.recent[0] ? titleOf(status.recent[0]) : "", time: "" };
+  const last = status.recent[0];
+  return { lead: last ? "Last chat:" : "", subject: last ? titleOf(last) : "", time: "" };
 }
 
-export function botStatusTpl(text: BotStatusText, state: BotState, open: (() => void) | null = null): TemplateResult {
-  const body = html`<span class="bot-status-mark"
-      >${state === "working" ? workingWave() : html`<span class="bot-status-dot"></span>`}</span
-    >
-    <span class="bot-status-text" dir="auto"
-      ><span class="bot-status-lead">${state === "working" ? sheenLabel(text.lead, true) : text.lead}</span>${
-        text.subject ? html`<span class="bot-status-subject">${text.subject}</span>` : nothing
-      }</span
-    >
-    ${text.time ? html`<span class="bot-status-time">${text.time}</span>` : nothing}`;
-  return open
-    ? html`<button class="bot-status" type="button" data-state=${state} @click=${open}>${body}</button>`
-    : html`<span class="bot-status" data-state=${state}>${body}</span>`;
+export function botStatusTpl(text: BotStatusText, state: BotState): TemplateResult {
+  const lead = state === "working" ? sheenLabel(text.lead, true) : text.lead;
+  return html`<span class="bot-status" data-state=${state} dir="auto"
+    >${text.lead ? html`<span class="bot-status-lead">${lead}</span> ` : nothing}${text.subject}</span
+  >`;
 }
 
 const FALLBACK_HUES = [8, 28, 46, 96, 150, 174, 198, 220, 248, 272, 306, 338];
@@ -261,6 +232,6 @@ export function botAvatarTpl(
     style=${`${botTintStyle(bot)};--bot-size:${size}px`}
   >
     <span class="bot-avatar-tile">${glyph ?? faceTpl(bot.id, state ?? "scheduled")}</span>
-    ${state ? html`<span class="bot-presence" aria-hidden="true"></span>` : nothing}
+    ${state === "working" || state === "waiting" ? html`<span class="bot-presence" aria-hidden="true"></span>` : nothing}
   </span>`;
 }

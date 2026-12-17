@@ -1,9 +1,9 @@
 import { html, nothing, render, type TemplateResult } from "lit";
-import { Archive, Ellipsis, Pause, Pencil, Play, Plus, RotateCcw, Sparkles, Trash2 } from "lucide";
+import { Archive, Pause, Pencil, Play, Plus, RotateCcw, Sparkles, Trash2 } from "lucide";
 import { openShare, shareButton } from "./share-dialog";
 import { cronDeliveryList } from "./cron-delivery";
 import { draftFromSchedule, schedulePicker, type ScheduleDraft } from "./cron-schedule-picker";
-import { closeFormMenus, relTime, toggleFormMenu } from "./ui";
+import { filterTabsTpl, menuItemTpl as item, moreActionsMenuTpl, relTime } from "./ui";
 import { userSendMessage } from "./core-bridge";
 import { api } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
@@ -315,24 +315,7 @@ function cronTabs(counts: Record<CronTab, number>, hasShared: boolean): Template
   const tabs = CRON_TABS.filter(
     (t) => t.value === "yours" || (t.value === "shared" && hasShared) || counts[t.value] > 0 || cronTab === t.value,
   );
-  return html`
-    <div class="cron-list-controls" role="tablist" aria-label="Cron view">
-      ${tabs.map(
-        (t) => html`
-          <button
-            type="button"
-            role="tab"
-            aria-selected=${cronTab === t.value}
-            class="cron-filter-chip ${cronTab === t.value ? "active" : ""}"
-            @click=${() => setCronTab(t.value)}
-          >
-            <span>${t.label}</span>
-            <span class="cron-filter-count">${counts[t.value]}</span>
-          </button>
-        `,
-      )}
-    </div>
-  `;
+  return filterTabsTpl("Cron view", tabs, cronTab, (value) => counts[value], setCronTab);
 }
 
 function cronDisabledToggle(count: number): TemplateResult {
@@ -640,40 +623,17 @@ function cronSwitch(c: CronView): TemplateResult {
 }
 
 function cronMenu(c: CronView): TemplateResult {
-  const item = (glyph: Parameters<typeof icon>[0], label: string, run: () => void, danger = false) => html`
-    <button
-      class="menu-option ${danger ? "danger" : ""}"
-      type="button"
-      role="menuitem"
-      @click=${() => {
-        closeFormMenus();
-        run();
-      }}
-    >
-      ${icon(glyph, 16)}<span class="menu-option-copy"><span class="menu-option-label">${label}</span></span>
-    </button>
-  `;
   const pause = c.enabled && !c.archived ? item(Pause, "Pause", () => void setCronEnabled(c.id, false)) : nothing;
   const shelve = c.archived
     ? item(RotateCcw, "Unarchive", () => void archiveCron(c.id, false))
     : item(Archive, "Archive", () => void archiveCron(c.id, true));
   const manage = html`${item(Sparkles, "Change with QM…", () => editCronWithAgent(c))}
   ${item(Plus, "New cron", showNewCron)} ${shelve}`;
-  return html`<div class="menu-control form-menu-control cron-more" data-align="right" data-drop="down">
-    <button
-      class="icon-btn menu-button"
-      type="button"
-      aria-label="More actions"
-      aria-haspopup="menu"
-      aria-expanded="false"
-      @click=${toggleFormMenu}
-    >
-      ${icon(Ellipsis, 18)}
-    </button>
-    <div class="menu-popover" role="menu" hidden>
-      ${c.permission === "retire" ? pause : manage} ${item(Trash2, "Delete…", () => showCronDialog("delete", c), true)}
-    </div>
-  </div>`;
+  return moreActionsMenuTpl(
+    html`${c.permission === "retire" ? pause : manage}
+    ${item(Trash2, "Delete…", () => showCronDialog("delete", c), true)}`,
+    "cron-more",
+  );
 }
 
 function cronSummaryLine(c: CronView): TemplateResult {

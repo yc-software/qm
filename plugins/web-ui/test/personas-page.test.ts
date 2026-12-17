@@ -267,19 +267,27 @@ beforeEach(async () => {
   window.history.replaceState(null, "", "/bots");
 });
 
-test("each bot is a row with its role when it isn't the owner, its description and a Chat button", async () => {
+test("each bot is a row that opens it and says what it is for, and the tabs split yours from shared ones", async () => {
   const { main } = await mountPage();
-  const rows = [...main.querySelectorAll(".bot-list .bot-row")].map((row) => ({
-    name: row.querySelector(".bot-row-title")?.textContent?.trim(),
-    role: row.querySelector(".bot-row-role")?.textContent?.trim(),
-    description: row.querySelector(".bot-row-description")?.textContent?.trim(),
-    buttons: [...row.querySelectorAll("button")].map((b) => b.getAttribute("aria-label") ?? b.textContent?.trim()),
-  }));
-  assert.deepEqual(rows, [
-    { name: "Ada", role: undefined, description: "Ada description", buttons: ["Open Ada", "Chat"] },
-    { name: "Bo", role: "Can edit", description: "Bo description", buttons: ["Open Bo", "Chat"] },
-    { name: "Cy", role: "Can chat", description: "Cy description", buttons: ["Open Cy", "Chat"] },
+  const rows = () =>
+    [...main.querySelectorAll(".bot-list .bot-row")].map((row) => ({
+      name: row.querySelector(".bot-row-title")?.textContent?.trim(),
+      line: row.querySelector(".bot-row-line")?.textContent?.trim(),
+      buttons: [...row.querySelectorAll("button")].map((b) => b.getAttribute("aria-label")),
+    }));
+  assert.deepEqual(rows(), [
+    { name: "Ada", line: "Ada description", buttons: ["Open Ada"] },
+    { name: "Bo", line: "Bo description", buttons: ["Open Bo"] },
+    { name: "Cy", line: "Cy description", buttons: ["Open Cy"] },
   ]);
+  const tab = (label: string) =>
+    [...main.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((t) => t.textContent?.includes(label))!;
+  tab("Shared").click();
+  assert.deepEqual(
+    rows().map((r) => r.name),
+    ["Bo", "Cy"],
+  );
+  tab("All").click();
 });
 
 test("a working bot leads the list, and its page lists its chats and starts a new one from the composer", async () => {
@@ -297,11 +305,16 @@ test("a working bot leads the list, and its page lists its chats and starts a ne
   sessionsState.list = [
     chat("s-w", "Counting sheep", { working: true, workingSince: Date.now() - 5_000 }),
     chat("s-a", "Pick a color", { awaitingInput: true }),
+    chat("s-u", "Unread reply", { personaId: "p-ada", unread: true }),
   ];
   try {
     const { main } = await mountPage();
     const first = main.querySelector<HTMLElement>(".bot-row")!;
     assert.deepEqual([first.querySelector(".bot-row-title")?.textContent, first.dataset.state], ["Cy", "working"]);
+    const names = () => [...main.querySelectorAll(".bot-row-title")].map((t) => t.textContent);
+    assert.deepEqual(names(), ["Cy", "Ada"]);
+    button(main, "Show 1 quiet bot").click();
+    assert.deepEqual(names(), ["Cy", "Ada", "Bo"]);
     personaGate = new Promise((resolve) => setTimeout(resolve, 2_100));
     openBot(main, "Cy");
     await personaGate.then(settle);
@@ -311,8 +324,8 @@ test("a working bot leads the list, and its page lists its chats and starts a ne
         row.dataset.state,
       ]),
       [
-        ["Counting sheep", "working"],
         ["Pick a color", "waiting"],
+        ["Counting sheep", "working"],
       ],
     );
     const input = main.querySelector<HTMLTextAreaElement>(".embedded-composer textarea")!;
@@ -349,39 +362,6 @@ test("Browse always offers Bots and the Bots page renders actions without featur
   );
   assert.ok(main.querySelector(".list-page-action"));
   assert.equal(main.querySelectorAll(".bot-row").length, 3);
-});
-
-test("Chat starts a conversation, sets its persona before anything is sent, and opens on the model core started it on", async () => {
-  const { main } = await mountPage();
-  calls = [];
-  button(main, "Chat", "Cy").click();
-  await settle();
-  const writes = calls.filter((c) => c.method !== "GET").map((c) => [c.method, c.path, c.body]);
-  assert.deepEqual(writes.slice(0, 2), [
-    ["POST", "/api/sessions", { scopeId: "personal:tester" }],
-    ["PUT", "/api/sessions/s-new/persona", { personaId: "p-cy" }],
-  ]);
-  assert.equal(
-    calls.some((c) => c.path === "/api/turn"),
-    false,
-  );
-  const { sessionsState } = await vite.ssrLoadModule("/src/sessions.ts");
-  assert.equal(sessionsState.list.find((s: { id: string }) => s.id === "s-new")?.personaId, "p-cy");
-  assert.deepEqual(JSON.parse(dom.window.localStorage.getItem("web-ui:model-picks") ?? "[]"), [
-    ["web:tester:new", "alpha"],
-  ]);
-});
-
-test("the list's buttons still work after the chat they opened is archived from the sidebar, and after a bot is deleted", async () => {
-  const { main } = await mountPage();
-  button(main, "Chat", "Cy").click();
-  await settle();
-  (await vite.ssrLoadModule("/src/shell.ts")).switchView("personas");
-  (await vite.ssrLoadModule("/src/sessions.ts")).archiveSessionById("s-new");
-  await manageBot(main, "Ada");
-  button(main, "Delete bot").click();
-  await settle();
-  assert.equal(button(main, "Chat", "Bo").disabled, false);
 });
 
 test("opening a bot leaves the list at once, before its details arrive", async () => {
@@ -831,7 +811,8 @@ test("an owner changes a person's role and removes them from the row", async () 
 
 test("when Slack refuses the bot's new icon for its Slack app, saving says so and hands the fix to QM", async () => {
   const { main } = await openPersonaPage("Ada");
-  main.querySelector<HTMLButtonElement>('button[aria-label="Change icon"]')!.click();
+  main.querySelector<HTMLButtonElement>('button[aria-label="Change icon and color"]')!.click();
+  button(main, "Choose an icon").click();
   await settle();
   document.querySelector<HTMLButtonElement>(".project-icon-cell")!.click();
   await settle();
@@ -1056,7 +1037,7 @@ test("Share modal renders display names, multiple bot owners, plain channel rows
   dupDialog.remove();
 });
 
-test("bot page shows Pinned above Chats, toggles scope pins for editors only, and Chat opens the pinned thread", async () => {
+test("bot page shows Pinned above Chats and toggles scope pins for editors only", async () => {
   const pinned = {
     id: "s-pin",
     title: "Weekly Ops",
@@ -1080,16 +1061,6 @@ test("bot page shows Pinned above Chats, toggles scope pins for editors only, an
   const { sessionsState } = await vite.ssrLoadModule("/src/sessions.ts");
   sessionsState.list = [pinned, recent];
   personaPins = { "p-ada": [pinned], "p-cy": [{ ...pinned, personaId: "p-cy" }] };
-
-  const { main } = await mountPage();
-  calls = [];
-  button(main, "Chat", "Ada").click();
-  await settle();
-  assert.equal(
-    calls.some((c) => c.method === "POST" && c.path === "/api/sessions"),
-    false,
-  );
-  assert.ok(calls.some((c) => c.path.startsWith("/api/sessions/s-pin")));
 
   const detail = await mountPage("p-ada");
   const groups = [...detail.main.querySelectorAll(".list-group")].map((g) => ({
