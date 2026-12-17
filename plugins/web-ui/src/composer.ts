@@ -1685,8 +1685,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   }
 
   function restoreDraft(text: string, staged: Attachment[]): void {
-    if (text) restoreStagedOnFailure(text, staged, "");
-    else if (staged.length) restageAttachments(staged, "");
+    restoreStagedOnFailure(text, staged, "");
     persistDraft();
     ctx.chat.drawActiveChat();
     focusComposerEnd();
@@ -1694,7 +1693,8 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   function restoreStagedOnFailure(text: string, staged: Attachment[], note: string): void {
     const typedSince = composerState.draft.trim();
-    composerState.draft = !typedSince || typedSince === text ? text : `${text}\n${composerState.draft}`;
+    composerState.draft =
+      !typedSince || typedSince === text ? text : [text, composerState.draft].filter(Boolean).join("\n");
     const { kept, note: capNote } = mergeStagedAttachments(staged, composerState.attachments);
     composerState.attachments = kept;
     composerState.error = combineNote(note, capNote);

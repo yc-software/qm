@@ -6,7 +6,7 @@ import { embeddedComposer } from "./embedded-composer";
 import type { MentionRow } from "./emoji-completion";
 import { reportHandledError } from "./browser-errors.ts";
 import "./slack-account";
-import { onSpeakerAvatars, speakerAvatar } from "./speaker-avatars";
+import { speakerAvatar } from "./speaker-avatars";
 import { avatarTpl } from "./ui";
 import "./slack-reply.css";
 import { toSlackWire } from "./mention-wire";
@@ -58,7 +58,6 @@ export class SlackReply extends LitElement {
   private error = "";
   private text = "";
   private label = "";
-  private stopAvatars: (() => void) | null = null;
 
   protected createRenderRoot(): HTMLElement {
     return this;
@@ -66,14 +65,11 @@ export class SlackReply extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     window.addEventListener("focus", this.refreshOnFocus);
-    this.stopAvatars = onSpeakerAvatars(() => this.requestUpdate());
     this.requestUpdate();
   }
   disconnectedCallback(): void {
     super.disconnectedCallback();
     window.removeEventListener("focus", this.refreshOnFocus);
-    this.stopAvatars?.();
-    this.stopAvatars = null;
   }
   protected willUpdate(changed: Map<string, unknown>): void {
     if (!changed.has("user") || this.connected !== null) return;
