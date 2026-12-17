@@ -266,8 +266,12 @@ struct NativeSkillsView: View {
           Section("\(group.label) · \(group.skills.count)") { ForEach(group.skills) { row($0) } }
         }
       }
-      if !shownArchived.isEmpty {
-        Section("Archived · \(shownArchived.count)") { ForEach(shownArchived) { row($0) } }
+      if !archived.isEmpty {
+        Section {
+          ForEach(shownArchived) { row($0) }
+        } header: {
+          NativeHiddenToggle(noun: "archived", count: archived.count, isOn: $showArchived)
+        }
       }
       if model.loading && !model.loaded && model.error == nil {
         NativeCollectionLoading(label: "Loading skills", symbol: "text.book.closed")
@@ -288,9 +292,6 @@ struct NativeSkillsView: View {
         }
       }
       Section {
-        if !archived.isEmpty {
-          NativeHiddenToggle(noun: "archived", count: archived.count, isOn: $showArchived)
-        }
         Button("Write one by hand", systemImage: "pencil") { creating = true }
       } footer: {
         Text("Type / in any chat to use a skill.")

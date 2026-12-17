@@ -62,8 +62,8 @@ struct NativeApp: Decodable, Identifiable {
   }
   static func emptyMessage(tab: String) -> String {
     tab == "Shared"
-      ? "No apps shared with you."
-      : tab == "Archived" ? "Nothing archived." : "No apps of your own yet."
+      ? "No apps shared with you"
+      : tab == "Archived" ? "Nothing archived" : "No apps of your own yet"
   }
   func tab(user: String) -> String {
     if status == "archived" { return "Archived" }
@@ -115,14 +115,8 @@ struct NativeAppsView: View {
   }
   var body: some View {
     QMList {
-      Picker("Show", selection: $tab) {
-        ForEach(
-          ["Yours", "Shared", "Archived"].filter {
-            $0 == "Yours" || $0 == tab || tabCounts[$0] != nil
-          },
-          id: \.self
-        ) { Text("\($0) \(tabCounts[$0] ?? 0)") }
-      }.pickerStyle(.segmented)
+      NativeCountedTabs(
+        counts: ["Yours", "Shared", "Archived"].map { ($0, tabCounts[$0] ?? 0) }, selection: $tab)
       if let error {
         Text(error).foregroundStyle(.red)
         Button("Try again") { Task { await load() } }.disabled(loading)

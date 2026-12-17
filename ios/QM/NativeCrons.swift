@@ -167,9 +167,10 @@ struct NativeCronsView: View {
     sorted((model.owned + model.shared).filter { $0.archived == true })
   }
   private var tabs: [(name: String, count: Int)] {
-    [("Yours", yours.filter(\.enabled).count)]
-      + (shared.isEmpty ? [] : [("Shared", shared.filter(\.enabled).count)])
-      + (archived.isEmpty && tab != "Archived" ? [] : [("Archived", archived.count)])
+    [
+      ("Yours", yours.filter(\.enabled).count), ("Shared", shared.count),
+      ("Archived", archived.count),
+    ]
   }
   private var crons: [NativeCron] {
     switch tab {
@@ -197,9 +198,7 @@ struct NativeCronsView: View {
   }
   var body: some View {
     QMList {
-      Picker("Show", selection: $tab) {
-        ForEach(tabs, id: \.name) { Text("\($0.name) \($0.count)").tag($0.name) }
-      }.pickerStyle(.segmented)
+      NativeCountedTabs(counts: tabs, selection: $tab)
       if let error = model.error {
         Text(error).foregroundStyle(.red)
         Button("Retry loading") { Task { await model.load() } }.disabled(model.loading)
@@ -208,10 +207,10 @@ struct NativeCronsView: View {
       if model.loaded && model.error == nil && crons.isEmpty && query.isEmpty {
         ContentUnavailableView(
           tab == "Shared"
-            ? "No crons shared with you."
+            ? "No crons shared with you"
             : tab == "Archived"
-              ? "Nothing archived."
-              : disabled.isEmpty ? "None of your own crons yet." : "No active crons.",
+              ? "Nothing archived"
+              : disabled.isEmpty ? "None of your own crons yet" : "No active crons",
           systemImage: "clock")
       }
       if !disabled.isEmpty {
