@@ -61,14 +61,9 @@ struct NativeMotionTests {
     #expect(StreamFade.End(x: 10, top: 64, bottom: 84).follows(item))
   }
 
-  @Test func jumpButtonWaitsForDistanceAndFlagsContentBelow() {
+  @Test func jumpButtonWaitsUntilTheReaderIsWellAwayFromTheLatest() {
     let away = TranscriptGeometry(contentHeight: 900, viewportHeight: 600, distance: 200)
     let near = TranscriptGeometry(contentHeight: 900, viewportHeight: 600, distance: 100)
     #expect(away.away && !near.away && !near.nearLatest)
-    let grew = TranscriptGeometry(contentHeight: 980, viewportHeight: 600, distance: 280)
-    let scrolled = TranscriptGeometry(contentHeight: 900, viewportHeight: 600, distance: 280)
-    let earlier = TranscriptGeometry(contentHeight: 980, viewportHeight: 600, distance: 200)
-    #expect(grew.grewBelow(since: away))
-    #expect(!scrolled.grewBelow(since: away) && !earlier.grewBelow(since: away))
   }
 }

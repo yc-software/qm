@@ -11,10 +11,6 @@ struct TranscriptGeometry: Equatable {
   func sizeChanged(since previous: Self) -> Bool {
     contentHeight != previous.contentHeight || viewportHeight != previous.viewportHeight
   }
-
-  func grewBelow(since previous: Self) -> Bool {
-    contentHeight != previous.contentHeight && distance > previous.distance + 1
-  }
 }
 
 struct NativeJumpToLatest: View {

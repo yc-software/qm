@@ -125,7 +125,10 @@ struct ChatView: View {
         followsLatest = current.nearLatest
       }
       awayFromLatest = !followsLatest && current.away
-      newBelow = awayFromLatest && (newBelow || current.grewBelow(since: previous))
+      if !awayFromLatest { newBelow = false }
+    }
+    .onChange(of: [model.items.last?.seq ?? 0, model.liveActivity.count, model.partial.count]) {
+      newBelow = awayFromLatest
     }
     .onScrollPhaseChange { _, phase in
       readerScrolling = [.tracking, .interacting, .decelerating].contains(phase)
