@@ -159,7 +159,7 @@ export class SlackReply extends LitElement {
       const post: SlackPost = {
         sessionId: this.sessionId,
         draft: { text: draft, staged },
-        text,
+        text: text || options.attachments?.map((a) => a.name).join(", ") || "",
         speaker: this.label || this.user,
         speakerId: this.user,
         send: () => this.send(reply),

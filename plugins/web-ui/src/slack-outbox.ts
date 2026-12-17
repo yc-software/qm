@@ -18,7 +18,6 @@ type Outgoing = {
   onSent: () => void;
   sent: boolean;
   ts?: string;
-  placed?: boolean;
   message: AgentMessage & { sendFailure?: string };
 };
 
@@ -32,13 +31,8 @@ export class SlackOutbox {
   }
 
   post(post: SlackPost, onSent: () => void): void {
-    const { text, speaker, speakerId, draft } = post;
-    const row = { content: text, timestamp: Date.now(), speaker, speakerId };
-    const message = (
-      draft.staged.length
-        ? { ...row, role: "user-with-attachments", attachments: draft.staged }
-        : { ...row, role: "user" }
-    ) as AgentMessage;
+    const { text, speaker, speakerId } = post;
+    const message = { role: "user", content: text, timestamp: Date.now(), speaker, speakerId } as AgentMessage;
     const entry = { post, onSent, sent: false, message };
     this.entries = [...this.entries, entry];
     this.deliver(entry);
@@ -78,22 +72,14 @@ export class SlackOutbox {
   }
 
   confirm(sessionId: string, messages: readonly AgentMessage[]): void {
-    const posted = new Map(messages.map((message) => [(message as { ts?: string }).ts, message]));
-    this.entries = this.entries.filter((entry) => {
-      if (entry.post.sessionId !== sessionId || !entry.sent) return true;
-      const row = entry.ts ? (posted.get(entry.ts) as { attachments?: Attachment[] } | undefined) : undefined;
-      if (!row) return Boolean(entry.ts);
-      const files = entry.post.draft.staged;
-      if (!files.length || (row.attachments?.length && row.attachments !== files)) return false;
-      Object.assign(row, { role: "user-with-attachments", attachments: files });
-      return (entry.placed = true);
-    });
+    const posted = new Set(messages.map((message) => (message as { ts?: string }).ts));
+    this.entries = this.entries.filter(
+      (entry) => entry.post.sessionId !== sessionId || !entry.sent || (entry.ts && !posted.has(entry.ts)),
+    );
   }
 
   pending(sessionId: string): AgentMessage[] {
-    return this.entries
-      .filter((entry) => entry.post.sessionId === sessionId && !entry.placed)
-      .map((entry) => entry.message);
+    return this.entries.filter((entry) => entry.post.sessionId === sessionId).map((entry) => entry.message);
   }
 
   holds(message: AgentMessage): boolean {
