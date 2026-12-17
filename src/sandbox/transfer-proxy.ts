@@ -1,4 +1,4 @@
-import { EGRESS_PROXY_AUD, mintCapabilityToken } from "../auth/capability-token.ts";
+import { CAPABILITY_TTL_MS, EGRESS_PROXY_AUD, mintCapabilityToken } from "../auth/capability-token.ts";
 import { forceThroughProxyEnv } from "./sandbox-env.ts";
 
 export interface TransferNetwork {
@@ -22,7 +22,7 @@ export async function transferProxyConfig(
       scopeId: scope,
       aud: EGRESS_PROXY_AUD,
       egress: { allowedHosts: [new URL(url).hostname], denyPrivateNetworks: true },
-      exp: Date.now() + ttl,
+      exp: Date.now() + Math.min(ttl, CAPABILITY_TTL_MS),
     },
     secret,
   );

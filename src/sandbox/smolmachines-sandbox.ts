@@ -287,7 +287,7 @@ export function createSmolmachinesSandbox(opts: SmolmachinesSandboxOptions): San
   async function execRaw(name: string, script: string, timeoutSec: number): Promise<ExecResult> {
     const guarded = `timeout ${timeoutSec} sh -c ${shq(script)}`;
     if (timeoutSec <= EXEC_SYNC_MAX_SEC) return postExec(name, guarded, timeoutSec);
-    return execDetached("smolmachines", postExec, HOME_DIR, name, guarded, timeoutSec);
+    return execDetached("smolmachines", postExec, "/tmp", name, guarded, timeoutSec);
   }
 
   async function writeAbsBytes(name: string, absPath: string, data: Uint8Array): Promise<void> {
@@ -350,7 +350,6 @@ export function createSmolmachinesSandbox(opts: SmolmachinesSandboxOptions): San
         network: opts,
         prunePaths: [
           ...HOME_SNAPSHOT_PRUNE,
-          "./.qm-exec-*",
           ...ephemeralCredLinkPaths(opts.credentialPaths ?? []).map(({ rel }) => `./${rel}`),
         ],
         store: opts.snapshots,

@@ -109,6 +109,7 @@ test("a home over 2 GiB reaches multipart signing with a size-scaled deadline wi
     async writeFileBytes(_box: Box, _path: string, data: Uint8Array) {
       const lines = Buffer.from(data).toString().trim().split("\n");
       urls = lines.length;
+      assert.ok(lines.every((url) => new URL(url).searchParams.get("X-Amz-SignedHeaders")?.includes("content-length")));
       budget = Number(new URL(lines[0]!).searchParams.get("X-Amz-Expires"));
       throw new Error("stop after signing");
     },
@@ -136,8 +137,8 @@ for (const failure of ["part", "receipts", "complete", "deadline"] as const) {
         const upload = await store.createUpload(scope, signal);
         return {
           ...upload,
-          async sign(n, ttl) {
-            const url = await upload.sign(n, ttl);
+          async sign(n, ttl, bytes) {
+            const url = await upload.sign(n, ttl, bytes);
             return failure === "part" && n === 2 ? url.replace("X-Amz-Signature", "invalid") : url;
           },
           async complete(tags, abortSignal) {
@@ -174,7 +175,7 @@ for (const failure of ["part", "receipts", "complete", "deadline"] as const) {
 test("snapshot and hydrate authorize only the signed storage host through the configured proxy", async () => {
   const store = testSnapshotStore();
   const initial = await store.createUpload("scope", AbortSignal.timeout(5000));
-  const endpoint = new URL(await initial.sign(1, 60));
+  const endpoint = new URL(await initial.sign(1, 60, 1));
   await initial.abort();
   const network = { egressProxyUrl: endpoint.origin, capabilitySecret: randomUUID() };
   let grants = 0;
@@ -267,7 +268,7 @@ test("fresh hydration rejects changed objects, size mismatches and invalid archi
     /412/,
   );
   const upload = await store.createUpload("scope", AbortSignal.timeout(5000));
-  const response = await fetch(await upload.sign(1, 60), { method: "PUT", body: "not an archive" });
+  const response = await fetch(await upload.sign(1, 60, 14), { method: "PUT", body: "not an archive" });
   await upload.complete([response.headers.get("etag")!], AbortSignal.timeout(5000));
   await assert.rejects(ops(target, store).hydrateHome("scope", target), /tar:/);
   assert.deepEqual(readdirSync(target.home), []);

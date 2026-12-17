@@ -22,7 +22,7 @@ import { transferProxyConfig, type TransferNetwork } from "./transfer-proxy.ts";
 
 const SNAPSHOT_PART_BYTES = 64 * 1024 * 1024;
 const S3_MAX_PARTS = 10_000;
-const S3_MAX_PART_BYTES = 5 * 1024 ** 3;
+const MAX_SNAPSHOT_UPLOAD_BYTES = S3_MAX_PARTS * SNAPSHOT_PART_BYTES;
 const PART_TIMEOUT_MS = 10 * 60_000;
 const MEASURED_RELAY_BYTES_PER_SECOND = 3 * 1024 * 1024;
 const MAX_SCOPE_LOCK_MS = 60 * 60_000;
@@ -78,7 +78,7 @@ export async function attemptSnapshot(
 }
 
 interface SnapshotUpload {
-  sign(part: number, expiresIn: number): Promise<string>;
+  sign(part: number, expiresIn: number, bytes: number): Promise<string>;
   complete(tags: string[], signal: AbortSignal): Promise<void>;
   abort(): Promise<void>;
 }
@@ -139,8 +139,11 @@ export function createS3SnapshotStore(opts: {
       if (!UploadId) throw new Error("S3 did not return a home snapshot upload ID");
       const upload = { ...target, UploadId };
       return {
-        sign: (PartNumber, expiresIn) =>
-          getSignedUrl(s3, new UploadPartCommand({ ...upload, PartNumber }), { expiresIn }),
+        sign: (PartNumber, expiresIn, ContentLength) =>
+          getSignedUrl(s3, new UploadPartCommand({ ...upload, PartNumber, ContentLength }), {
+            expiresIn,
+            signableHeaders: new Set(["content-length"]),
+          }),
         async complete(tags, signal) {
           const Parts = tags.map((ETag, i) => ({ PartNumber: i + 1, ETag }));
           await s3.send(new CompleteMultipartUploadCommand({ ...upload, MultipartUpload: { Parts } }), {
@@ -165,7 +168,7 @@ export interface HomeSnapshotSessionIo<S> {
   writeFileBytes(session: S, absPath: string, data: Uint8Array): Promise<void>;
 }
 
-interface HomeSnapshotOpsOptions<S> {
+export interface HomeSnapshotOpsOptions<S> {
   label: string;
   homeDir: string;
   homeTarPath: string;
@@ -181,15 +184,17 @@ interface HomeSnapshotOpsOptions<S> {
 export const JOB_COMPUTER_SCOPE_PREFIX = "job-";
 export const isJobComputerScope = (scope: string): boolean => scope.startsWith(JOB_COMPUTER_SCOPE_PREFIX);
 
-interface HomeSnapshotOps<S> {
+export interface HomeSnapshotOps<S> {
   snapshotHome(scope: string, session: S): Promise<void>;
   hydrateHome(scope: string, session: S): Promise<boolean>;
 }
 
 function deadline(label: string, start: number, baseMs: number, bytes: number) {
   if (!Number.isSafeInteger(bytes) || bytes <= 0) throw new Error(`${label}: invalid snapshot size ${bytes}`);
-  if (bytes > S3_MAX_PARTS * S3_MAX_PART_BYTES)
-    throw new Error(`${label}: ${bytes} bytes exceeds S3 multipart capacity`);
+  if (bytes > MAX_SNAPSHOT_UPLOAD_BYTES)
+    throw new Error(
+      `${label}: ${bytes} bytes exceeds S3 multipart capacity at ${SNAPSHOT_PART_BYTES} bytes per part (${MAX_SNAPSHOT_UPLOAD_BYTES} bytes)`,
+    );
   const end = start + Math.min(MAX_SCOPE_LOCK_MS, baseMs + Math.ceil((bytes * 1000) / MEASURED_RELAY_BYTES_PER_SECOND));
   return () => {
     const left = end - Date.now();
@@ -245,8 +250,10 @@ LC_ALL=C ${tar} --totals -cf /dev/null 2>&1 | awk '$1=="Total" {print $4; next} 
           ),
         );
         const left = deadline(`${label} snapshot`, start, baseMs, size);
-        const partBytes = Math.max(opts.partBytes ?? SNAPSHOT_PART_BYTES, Math.ceil(size / S3_MAX_PARTS));
+        const partBytes = opts.partBytes ?? SNAPSHOT_PART_BYTES;
         const count = Math.ceil(size / partBytes);
+        if (!Number.isSafeInteger(count) || count <= 0 || count > S3_MAX_PARTS)
+          throw new Error(`${label} invalid S3 part count ${count}`);
         const upload = await store.createUpload(scope, AbortSignal.timeout(Math.min(baseMs, left())));
         try {
           const expiresIn = Math.ceil(left() / 1000);
@@ -256,7 +263,7 @@ LC_ALL=C ${tar} --totals -cf /dev/null 2>&1 | awk '$1=="Total" {print $4; next} 
             () =>
               forEachConcurrent(indexes, SIGNING_CONCURRENCY, async (i) => {
                 left();
-                urls[i] = await upload.sign(i + 1, expiresIn);
+                urls[i] = await upload.sign(i + 1, expiresIn, Math.min(partBytes, size - i * partBytes));
               }),
             left(),
             "snapshot signing",
@@ -279,7 +286,7 @@ printf 'url = "%s"\\n' "$url" | curl -q --fail-with-body -sS ${config ? '-K "$d/
   awk -F '[<>]' '{for(i=1;i<NF;i++)if($i=="Code")print $(i+1)}' "$d/response" >&2
   exit 1
 }
-LC_ALL=C awk 'tolower($1)=="etag:" {tag=$2} END{if(!tag)exit 1; print tag}' "$d/headers" >> "$d/tags"`;
+LC_ALL=C awk 'tolower($1)=="etag:" {tag=$2} END{if(!tag){print "S3 part " ENVIRON["FILE"] " missing ETag" > "/dev/stderr";exit 1} print tag}' "$d/headers" >> "$d/tags"`;
           const sent = Number(
             await run(
               `${opts.prepareNetwork ?? ""}

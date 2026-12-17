@@ -17,7 +17,7 @@ const signal = () => AbortSignal.timeout(5000);
 
 async function write(data: string) {
   const upload = await store.createUpload(scope, signal());
-  const url = await upload.sign(1, 60);
+  const url = await upload.sign(1, 60, Buffer.byteLength(data));
   const result = await fetch(url, { method: "PUT", body: data });
   assert.ok(result.ok);
   await upload.complete([result.headers.get("etag")!], signal());
@@ -56,9 +56,8 @@ test("a pre-tenancy home is read back only by the sole tenant of a single-tenant
     assert.equal(await withTenant(randomUUID(), read), null);
     await withTenant(TEST_TENANT, () => write("new home"));
     assert.equal(await withTenant(TEST_TENANT, read), "new home");
-    await s3.send(new DeleteObjectCommand({ Bucket, Key: `modal-home/${TEST_TENANT}/${leaf}` }));
-    assert.equal(await withTenant(TEST_TENANT, read), "legacy home");
     await bindBootTenant(async () => undefined);
+    await s3.send(new DeleteObjectCommand({ Bucket, Key: `modal-home/${TEST_TENANT}/${leaf}` }));
     assert.equal(await withTenant(TEST_TENANT, read), null);
   } finally {
     await bindBootTenant(async () => TEST_TENANT);

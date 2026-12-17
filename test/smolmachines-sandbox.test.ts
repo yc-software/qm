@@ -244,7 +244,7 @@ test("timeouts beyond the API's sync exec ceiling run detached and poll to compl
   assert.equal(r.code, 9);
   assert.equal(r.stdout.trim(), "long-path-ok");
   assert.equal(r.stderr.trim(), "warn");
-  const leftovers = await sandbox.run(h, "ls /root/.qm-exec-*.rc 2>/dev/null | wc -l");
+  const leftovers = await sandbox.run(h, "ls /tmp/.qm-exec-*.rc 2>/dev/null | wc -l");
   assert.equal(leftovers.stdout.trim(), "0");
 });
 
