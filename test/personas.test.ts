@@ -336,7 +336,7 @@ test("credentials attached by an owner reach every turn that uses the persona, a
   assert.ok(!(await sysprompt(BOB, dm)).reply.includes(handle));
 });
 
-test("with bot_memory, a Bot's DMs share only its notebook, written by its editors, and none of the speaker's own memory or keys", async () => {
+test("with bot_memory, a Bot's DMs see only its pages, changed only by its editors, and none of the speaker's own memory or keys", async () => {
   const { built, personas, sysprompt, say } = setup();
   const ada = ok(await personas.create(ALICE, { name: "Ada" }));
   const reader = { scopeId: scopeId("personal", BOB), role: "read" as const };
@@ -344,8 +344,8 @@ test("with bot_memory, a Bot's DMs share only its notebook, written by its edito
   const bot = scopeId("persona", ada.id);
   const bobOwn = credentialHandle(await built.keychain!.save({ ownerId: BOB, service: "bobsvc", secret: "b0b" }));
   await built.memory.capture(scopeId("personal", ALICE), ["Alice's dentist visit is Friday."], Date.now());
-  const withAda = async (who: string, chat = "ada") => {
-    const dm = { kind: "dm" as const, threadRef: `dm:${who}:${chat}` };
+  const withAda = async (who: string) => {
+    const dm = { kind: "dm" as const, threadRef: `dm:${who}:ada` };
     ok(await personas.assign(who, (await built.sessions.get((await sysprompt(who, dm)).sessionId))!, ada.id));
     return dm;
   };
@@ -353,72 +353,35 @@ test("with bot_memory, a Bot's DMs share only its notebook, written by its edito
   const bob = await withAda(BOB);
   assert.match(await say(ALICE, alice, "!memorysearch dentist"), /Friday/);
   assert.ok((await sysprompt(BOB, bob)).reply.includes(bobOwn));
-  await say(BOB, bob, "I prefer tea.");
-  await settle(async () => (await built.memory.read(scopeId("personal", BOB))).includes("tea"));
 
   await built.featureFlags.setEnabled("bot_memory", bot, true, ALICE);
+  await built.memoryPages.create(
+    bot,
+    { name: "Orientation", description: "When orientation runs", type: "project", body: "Tuesdays in the Pier room" },
+    { actorId: ALICE, source: "web" },
+  );
   assert.equal(await say(ALICE, alice, "!memorysearch dentist"), "");
-  assert.equal(await say(ALICE, alice, "!memoryremember Orientation: moved to Tuesday"), "remembered 1");
-  assert.match(await built.memory.read(bot), /Orientation/);
-  assert.doesNotMatch(await built.memory.read(scopeId("personal", ALICE)), /Orientation/);
-  const opened = (await sysprompt(BOB, bob)).reply;
-  assert.match(await say(BOB, bob, "!turnmemory"), /#\d+ \(\d{4}-\d\d-\d\d\) Orientation: moved to Tuesday/);
-  assert.ok(!opened.includes(bobOwn));
-  assert.match(await say(BOB, bob, "!memorysearch Orientation"), /Tuesday/);
-  assert.equal(await say(BOB, bob, "!memoryremember Orientation: cancelled"), "(memory unavailable)");
-  await say(BOB, bob, "I prefer coffee.");
-  await say(ALICE, alice, "I prefer juice.");
-  assert.doesNotMatch(await say(ALICE, alice, "!memorysearch prefer"), /coffee|juice/);
-  assert.doesNotMatch(await built.memory.read(scopeId("personal", BOB)), /coffee/);
-
-  const topic = "Onboarding — when new-member orientation runs";
-  await say(ALICE, alice, `remember ${topic}: Tuesdays at 10am in the Pier room`);
-  await settle(async () => (await built.memory.read(bot)).includes(`${topic} || Tuesdays at 10am in the Pier room (`));
-  const fresh = await withAda(BOB, "fresh");
-  const unrelated = await say(BOB, fresh, "!turnmemory");
-  assert.ok(unrelated.includes(topic) && !unrelated.includes("Pier room"));
-  assert.match(
-    await say(BOB, fresh, "!turnmemory\nwhen is onboarding?"),
-    /relevant topics[\s\S]*Pier room[\s\S]*index/,
-  );
-  await say(BOB, fresh, `remember ${topic}: cancelled`);
-  await say(ALICE, alice, `remember ${topic}: Wednesdays at 9am in the Pier room`);
-  await settle(async () => (await built.memory.read(bot)).includes("Wednesdays"));
-  assert.doesNotMatch(await built.memory.read(bot), /cancelled|Tuesdays/);
-  await say(ALICE, alice, "forget Onboarding");
-  await settle(async () => !(await built.memory.read(bot)).includes("Onboarding"));
-  assert.doesNotMatch(await say(BOB, await withAda(BOB, "later"), "!turnmemory\nonboarding?"), /Onboarding|Pier/);
-  assert.doesNotMatch(await built.memory.read(scopeId("personal", ALICE)), /Onboarding/);
+  const shown = await say(BOB, bob, "!turnmemory");
+  assert.ok(shown.includes("- [Orientation](orientation.md) — When orientation runs") && !shown.includes("Pier room"));
+  assert.ok(!(await sysprompt(BOB, bob)).reply.includes(bobOwn));
+  const notebookIn = async (who: string, dm: typeof alice) => {
+    const held = built.app.turn({
+      surface: "test",
+      actor: { externalId: who },
+      conversation: dm,
+      text: `!hold ${who}`,
+    });
+    await settle(async () => mockHeldTurns.get(who) !== undefined);
+    const { scope, writable } = mockHeldTurns.get(who)!.tools.memoryPages!;
+    mockHeldTurns.release(who);
+    await held;
+    return [scope, writable];
+  };
+  assert.deepEqual(await notebookIn(ALICE, alice), [bot, true]);
+  assert.deepEqual(await notebookIn(BOB, bob), [bot, false]);
 });
 
-test("with bot_memory, a Bot DM's memory edit never overwrites a topic another editor saved after this turn read it", async () => {
-  const { built, personas, sysprompt } = setup();
-  const ada = ok(await personas.create(ALICE, { name: "Ada" }));
-  const bot = scopeId("persona", ada.id);
-  await built.memory.capture(bot, ["Laptops — pickup || IT desk, ask for Priya"], Date.now());
-  await built.featureFlags.setEnabled("bot_memory", bot, true, ALICE);
-  const dm = { kind: "dm" as const, threadRef: `dm:${ALICE}:ada` };
-  ok(await personas.assign(ALICE, (await built.sessions.get((await sysprompt(ALICE, dm)).sessionId))!, ada.id));
-  const [topic] = await built.memory.facts!(bot);
-  const held = built.app.turn({ surface: "test", actor: { externalId: ALICE }, conversation: dm, text: "!hold race" });
-  await settle(async () => mockHeldTurns.get("race") !== undefined);
-  const { tools } = mockHeldTurns.get("race")!;
-  await built.memory.edit!(bot, [{ id: topic!.id, text: `${topic!.text}, bring the offer letter` }]);
-  await assert.rejects(
-    tools.memoryEdit([{ id: topic!.id, text: "Laptops — pickup || IT desk, ask for Omar" }]),
-    /changed since it was read/,
-  );
-  assert.match(await built.memory.read(bot), /offer letter/);
-  await tools.memorySearch("Laptops");
-  await tools.memoryEdit([
-    { id: topic!.id, text: "Laptops — pickup || IT desk, ask for Omar, bring the offer letter" },
-  ]);
-  assert.match(await built.memory.read(bot), /Omar, bring the offer letter/);
-  mockHeldTurns.release("race");
-  await held;
-});
-
-test("with bot_memory, notebook-only turns in a Bot DM never fall back to the speaker's memory, and recall off shows no topics", async () => {
+test("with bot_memory, notebook-only turns in a Bot DM never fall back to the speaker's memory, and recall off shows no index", async () => {
   for (const memoryRecall of ["visible", "off"] as const) {
     const { built, personas, sysprompt, say } = setup({}, undefined, { memoryRecall });
     const ada = ok(await personas.create(ALICE, { name: "Ada" }));
@@ -441,7 +404,10 @@ test("with bot_memory, notebook-only turns in a Bot DM never fall back to the sp
     assert.doesNotMatch(await child("!memorysearch dentist"), /Friday/);
     await child("!memoryremember Alice parks in lot C");
     assert.doesNotMatch(await built.memory.read(scopeId("personal", ALICE)), /lot C/);
-    assert.equal(/Orientation/.test(await say(ALICE, dm, "!turnmemory\norientation?")), memoryRecall !== "off");
+    assert.equal(
+      (await say(ALICE, dm, "!turnmemory")).includes("[Orientation](orientation.md)"),
+      memoryRecall !== "off",
+    );
   }
 });
 

@@ -1493,6 +1493,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const recallFor = async (history: Item[]) => {
         if (appEdit) return { recalled: [], cards: [] };
         if (botNotebook && deps.memoryPages) {
+          if (memoryPolicy.recall === "off") return { recalled: [], cards: [] };
           const index = renderPageIndex(await deps.memoryPages.list(botNotebook.scope));
           return {
             recalled: index.lines.map(({ line }) => ({

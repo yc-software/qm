@@ -5,6 +5,9 @@ import { createPostgresMemoryService } from "../src/memory/postgres-memory-servi
 import { createPostgresPageStore } from "../src/memory/page-store.ts";
 import { PageChanged, PageForgotten, renderPageIndex } from "../src/memory/pages.ts";
 import { scopeId } from "../src/types.ts";
+import { createAgentTools } from "../src/agent/agent-tools.ts";
+import type { Item, NewItem } from "../src/sessions/items.ts";
+import type { ToolContext } from "../src/tools/primitives.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 
 const by = { actorId: "U1", source: "tool" as const };
@@ -119,4 +122,62 @@ test("the index keeps the newest pages within its line and byte limits", () => {
   );
   assert.equal(byLines.omitted, 3);
   assert.equal(renderPageIndex(pages, { maxBytes: 120 }).lines.length, 2);
+});
+
+test("the memory tool edits only pages it has read, never over a newer save or a forget, and only for editors", async () => {
+  const store = createPostgresPageStore(testDatabaseUrl());
+  const bot = scopeId("persona", randomUUID());
+  const results: Record<string, unknown>[] = [];
+  const memoryTool = (writable: boolean) => {
+    const memoryPages = { store, scope: bot, writable, actorId: "U1", seen: new Map<string, number>() };
+    const tool = createAgentTools({
+      current: { memoryPages } as unknown as ToolContext,
+      scopeLabel: bot,
+      emit: async (item: NewItem) => {
+        if (item.kind === "ToolResult") results.push(item.body ?? {});
+        return undefined as Item | undefined;
+      },
+    }).find((t) => t.name === "memory")!;
+    return async (params: Record<string, unknown>) =>
+      (
+        (await (tool.execute as unknown as (id: string, p: unknown) => Promise<unknown>)("call", params)) as {
+          content: Array<{ text: string }>;
+        }
+      ).content[0]!.text;
+  };
+  const ada = memoryTool(true);
+  const page = await store.create(bot, draft("Laptops", "Pick up at the IT desk from Priya."), {
+    ...by,
+    actorId: "U2",
+  });
+  assert.match(
+    await ada({ action: "edit", slug: page.slug, old_text: "Priya", new_text: "Omar" }),
+    /Read laptops before/,
+  );
+  assert.match(await ada({ action: "read", slug: page.slug }), /Pick up at the IT desk from Priya/);
+  assert.deepEqual(results.at(-1)?.memoryPage, { scope: bot, slug: "laptops", version: 1 });
+  await store.write(bot, page.slug, draft("Laptops", "Pick up at the IT desk from Priya. Bring the offer letter."), {
+    ...by,
+    actorId: "U2",
+    ifVersion: 1,
+  });
+  assert.match(
+    await ada({ action: "edit", slug: page.slug, old_text: "Priya", new_text: "Omar" }),
+    /changed since version 1/,
+  );
+  await ada({ action: "read", slug: page.slug });
+  assert.match(await ada({ action: "edit", slug: page.slug, old_text: "Priya", new_text: "Omar" }), /version 3/);
+  assert.equal((await store.get(bot, page.slug))?.body, "Pick up at the IT desk from Omar. Bring the offer letter.");
+
+  await store.forget(bot, page.slug, { ...by, actorId: "U2" });
+  assert.match(
+    await ada({ action: "write", slug: page.slug, name: "Laptops", description: "d", body: "Omar again" }),
+    /forgotten after you read it/,
+  );
+  assert.equal(await store.get(bot, page.slug), undefined);
+  assert.match(
+    await memoryTool(false)({ action: "write", name: "Badges", description: "d", body: "b" }),
+    /can't change/,
+  );
+  assert.deepEqual(await store.list(bot), []);
 });
