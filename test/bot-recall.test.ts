@@ -107,15 +107,16 @@ test("delivery rechecks access and drops pages read or deleted after selection",
   assert.equal(denied.handle.record().reason, "access_revoked");
 
   const { handle, store, seen } = recall(
-    [page("a"), page("b"), page("c")],
-    async () => '{"selected_memories":["a.md","b.md","c.md"]}',
+    [page("a"), page("b"), page("c"), page("long", { body: "y".repeat(5_000) })],
+    async () => '{"selected_memories":["a.md","b.md","c.md","long.md"]}',
   );
   await settle();
   seen.set("a", 1);
   store.delete("b");
   store.set("c", page("c", { version: 2, body: "corrected" }));
   const delivered = await handle.take();
-  assert.deepEqual(handle.record().attached, ["c.md"]);
+  assert.deepEqual(handle.record().attached, ["c.md", "long.md"]);
   assert.match(delivered!.text, /corrected/);
   assert.equal(seen.get("c"), 2);
+  assert.equal(seen.has("long"), false, "a cut page must be read in full before it can be overwritten");
 });
