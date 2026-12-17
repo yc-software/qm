@@ -8,7 +8,7 @@ import {
   type HistorySystemNote,
   type SubagentMailRef,
 } from "./core-bridge.ts";
-import { activityItems, EMPTY_COLUMNS, isHidden, isNarration, retractedReason, type Item } from "./items.ts";
+import { activityItems, EMPTY_COLUMNS, isNarration, retractedReason, type Item } from "./items.ts";
 import { replyVersions } from "./reply-versions.ts";
 import { collectReactions } from "./slack-view.ts";
 import { slackWireToMarkdown, slackWireToPlain, stripSlackDirectives } from "./slack-text.ts";
@@ -56,11 +56,10 @@ function display(message: AgentMessage, slack: boolean): { text: string; copy: s
 }
 
 function narrationRow(item: Item, inlined: Set<number>): Row | null {
-  if (!isNarration(item) || isHidden(item) || item.body.demoted === true || inlined.has(item.seq)) return null;
+  if (!isNarration(item) || inlined.has(item.seq) || !shownNarration(item)) return null;
   const text = item.text ?? "";
   const reason = retractedReason(item);
-  if (reason) return { kind: "retracted", seq: item.seq, reason, text: text.trim() ? text : "" };
-  if (typeof item.body.prodded === "string" || !shownNarration(item)) return null;
+  if (reason) return { kind: "retracted", seq: item.seq, reason, text };
   return { kind: "narration", seq: item.seq, text: mentionLinks(text), copy: plainMentions(text) };
 }
 
