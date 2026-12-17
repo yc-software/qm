@@ -4,9 +4,10 @@ import { errMessage } from "../../util/errors.ts";
 import { isObj } from "../../util/objects.ts";
 import type { SelfApiResponse } from "../../tools/self-api.ts";
 import { text, type ToolKit } from "./kit.ts";
+import { SLURP_GROUPS, type SlurpItem } from "../../../plugins/chassis/src/slurp.ts";
 
-export type CardKind = "apps" | "add_to_slack" | "link_slack";
-type CardDisplay = { kind: CardKind; toolkit?: string };
+export type CardKind = "apps" | "add_to_slack" | "link_slack" | "slurp";
+type CardDisplay = { kind: CardKind; toolkit?: string; items?: SlurpItem[] };
 type Check = { card: CardDisplay; note: string } | { error: string } | { done: string };
 
 const ADD_TO_SLACK_HINT =
@@ -22,7 +23,17 @@ export async function checkCard(
   get: (path: string) => Promise<SelfApiResponse>,
   kind: CardKind,
   toolkit?: string,
+  items?: SlurpItem[],
 ): Promise<Check> {
+  if (kind === "slurp") {
+    if (!items?.length) return { error: "A slurp card needs the items you found. If you found nothing, say so instead." };
+    if (new Set(items.map((item) => item.id)).size !== items.length)
+      return { error: "Every slurp item needs its own id." };
+    return {
+      card: { kind, items },
+      note: "The checklist is shown with your reply, every box checked. Wait for their confirmation message; it names what to set up and what to leave alone.",
+    };
+  }
   if (kind === "apps") {
     if (toolkit === "slack")
       return { error: "Slack has its own card: use link_slack for personal Slack access, add_to_slack to install QM." };
@@ -96,12 +107,29 @@ export function cardTool(kit: ToolKit) {
       "Show a setup card with your web chat reply. QM checks the real state first and returns an error instead of a card that couldn't work; act on that error. " +
       "kind apps: the app picker, or with toolkit (an exact id from GET /v1/composio/toolkits) a single connect card for that app. " +
       "add_to_slack: install QM in the company's Slack (admins only, before it is installed). " +
-      "link_slack: link this person's own Slack account (after QM is installed).",
+      "link_slack: link this person's own Slack account (after QM is installed). " +
+      "slurp: the set-up-everything checklist from the slurp skill, with items.",
     parameters: Type.Object({
-      kind: Type.Union([Type.Literal("apps"), Type.Literal("add_to_slack"), Type.Literal("link_slack")]),
+      kind: Type.Union([
+        Type.Literal("apps"),
+        Type.Literal("add_to_slack"),
+        Type.Literal("link_slack"),
+        Type.Literal("slurp"),
+      ]),
       toolkit: Type.Optional(Type.String({ minLength: 1, description: "apps only: one app's id." })),
+      items: Type.Optional(
+        Type.Array(
+          Type.Object({
+            id: Type.String({ minLength: 1 }),
+            group: Type.Union(SLURP_GROUPS.map((group) => Type.Literal(group))),
+            label: Type.String({ minLength: 1 }),
+            detail: Type.Optional(Type.String()),
+          }),
+          { description: "slurp only: what you found." },
+        ),
+      ),
     }),
-    async execute(callId, params: { kind: CardKind; toolkit?: string }) {
+    async execute(callId, params: { kind: CardKind; toolkit?: string; items?: SlurpItem[] }) {
       const selfApi = ref.current?.selfApi;
       await recordCall(callId, { tool: "card", ...params });
       if (!selfApi)
@@ -117,6 +145,7 @@ export function cardTool(kit: ToolKit) {
           (path) => selfApi("GET", path, undefined, ref.abortSignal),
           params.kind,
           params.kind === "apps" ? params.toolkit : undefined,
+          params.items,
         );
       } catch (error) {
         check = { error: `Couldn't check whether the card would work (${errMessage(error)}). Don't show a card.` };

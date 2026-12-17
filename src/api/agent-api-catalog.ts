@@ -56,7 +56,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/composio/authorize",
         summary:
-          "{toolkit,replaces?} creates a personal consent link; replaces names the account a reconnect will retire",
+          "{toolkit,replaces?,wake?} creates a personal consent link; replaces names the account a reconnect will retire; wake:false skips the follow-up turn the new connection would start",
       },
       {
         method: "POST",
@@ -843,7 +843,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/connectors/oauth/consent/mint",
         summary:
-          "mint a chat-first connect link for an OAuth provider, for YOURSELF (the current actor) only — use $AGENT_OAUTH_CONSENT_TOKEN. To get anyone else connected, don't mint anything: point them at the durable /connect/<provider>/self-connect page on the org's web UI, where signing in as themselves is the identity (no token; a refused mint's error message carries the full URL). A new login stays private to its owner; using it in a shared conversation requires a separate explicit credential grant.",
+          "mint a chat-first connect link for an OAuth provider, for YOURSELF (the current actor) only — use $AGENT_OAUTH_CONSENT_TOKEN; wake:false skips the follow-up turn the new connection would start. To get anyone else connected, don't mint anything: point them at the durable /connect/<provider>/self-connect page on the org's web UI, where signing in as themselves is the identity (no token; a refused mint's error message carries the full URL). A new login stays private to its owner; using it in a shared conversation requires a separate explicit credential grant.",
       },
       {
         method: "POST",
