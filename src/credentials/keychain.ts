@@ -677,6 +677,13 @@ export function createKeychain(deps: {
     }
   }
 
+  async function getCredentials(ids: readonly string[]): Promise<Map<string, KeychainCredentialMeta>> {
+    const unique = [...new Set(ids)];
+    if (!unique.length) return new Map();
+    const recs = await deps.creds.getMany(unique);
+    return new Map(recs.map((rec) => [rec.id, toMeta(rec)]));
+  }
+
   async function activeGrantsFor(scopeId: ScopeId): Promise<KeychainGrant[]> {
     const t = now();
     return (await deps.grants.all()).filter(
@@ -1339,12 +1346,7 @@ export function createKeychain(deps: {
       return rec ? toMeta(rec) : null;
     },
 
-    async getCredentials(ids) {
-      const unique = [...new Set(ids)];
-      if (!unique.length) return new Map();
-      const recs = await deps.creds.getMany(unique);
-      return new Map(recs.map((rec) => [rec.id, toMeta(rec)]));
-    },
+    getCredentials,
 
     async readOwnSecret(ownerId, id) {
       const rec = await getOwned(ownerId, id);
@@ -1404,11 +1406,14 @@ export function createKeychain(deps: {
 
     async grantsForScope(scopeId, opts) {
       const out: Array<{ grant: KeychainGrant; credential: KeychainCredentialMeta }> = [];
-      for (const grant of await activeGrantsFor(scopeId)) {
-        if (!opts?.includePersonGrants && grant.botActor !== true) continue;
-        const cred = await deps.creds.get(grant.credentialId);
-        if (cred && (cred.managed === "connector" || !credExpired(cred, now())))
-          out.push({ grant, credential: toMeta(cred) });
+      const grants = (await activeGrantsFor(scopeId)).filter(
+        (grant) => opts?.includePersonGrants || grant.botActor === true,
+      );
+      const credentials = await getCredentials(grants.map((grant) => grant.credentialId));
+      for (const grant of grants) {
+        const credential = credentials.get(grant.credentialId);
+        if (credential && (credential.managed === "connector" || !credExpired(credential, now())))
+          out.push({ grant, credential });
       }
       return out;
     },
