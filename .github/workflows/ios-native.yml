@@ -31,4 +31,4 @@ jobs:
           device=$(xcrun simctl list devices available -j |
             jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))][0].udid')
           set -o pipefail
-          xcodebuild -project QM.xcodeproj -scheme QM -destination "id=$device" test 2>&1 | tee /tmp/x.log || { grep -E "error:|failed|XCTAssert|Fatal|crash" /tmp/x.log | grep -v "^warning" | head -60 | sed 's/^/::error::/'; exit 1; }
+          xcodebuild -project QM.xcodeproj -scheme QM -destination "id=$device" test 2>&1 | tee /tmp/x.log || { echo "::error::$(grep -E ': error: |Test Case .* failed|Fatal error|crashed' /tmp/x.log | sort -u | head -40 | cut -c1-400 | tr '\n' '|')"; exit 1; }
