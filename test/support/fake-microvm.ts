@@ -1,6 +1,11 @@
 import type { S3Client } from "@aws-sdk/client-s3";
 import { snapshotClient } from "./snapshot-stores.ts";
 import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { after } from "node:test";
+import { hostScript, runOnHost } from "./host-shell.ts";
 import type {
   AwsMicrovmApi,
   MicrovmDescription,
@@ -13,10 +18,8 @@ interface FakeBody {
   id: string;
   endpoint: string;
   state: MicrovmLifecycleState;
-  fs: Map<string, Uint8Array>;
+  root: string;
 }
-
-const enc = (s: string) => Buffer.from(s, "utf8");
 
 export interface FakeMicrovm {
   api: AwsMicrovmApi;
@@ -32,6 +35,8 @@ export interface FakeMicrovm {
 }
 
 export function installFakeMicrovm(): FakeMicrovm {
+  const root = mkdtempSync(join(tmpdir(), "fake-microvm-"));
+  after(() => rmSync(root, { recursive: true, force: true }));
   const bodies = new Map<string, FakeBody>();
   const s3store = new Set<string>();
   let n = 0;
@@ -59,7 +64,8 @@ export function installFakeMicrovm(): FakeMicrovm {
     },
     async runMicrovm(): Promise<MicrovmDescription> {
       const id = `mvm-${++n}`;
-      bodies.set(id, { id, endpoint: `${id}.fake.on.aws`, state: "RUNNING", fs: new Map() });
+      mkdirSync(join(root, id, "root"), { recursive: true });
+      bodies.set(id, { id, endpoint: `${id}.fake.on.aws`, state: "RUNNING", root: join(root, id) });
       self.runCount++;
       return { microvmId: id, endpoint: `${id}.fake.on.aws`, state: "RUNNING" };
     },
@@ -95,53 +101,12 @@ export function installFakeMicrovm(): FakeMicrovm {
     },
   };
 
-  async function exec(body: FakeBody, cmd: string) {
+  function exec(body: FakeBody, cmd: string) {
     self.commands.push(cmd);
-    const ok = { stdout: "", stderr: "", code: 0, timedOut: false };
-    const dir = cmd.split("\nd='")[1]?.split("'")[0];
-    if (dir) {
-      if (cmd.includes("--totals")) return { ...ok, stdout: "10240" };
-      if (cmd.includes("--filter=")) {
-        const url = new URL(
-          Buffer.from(body.fs.get(`${dir}/urls`)!)
-            .toString()
-            .trim(),
-        );
-        const dump: Record<string, string> = {};
-        for (const [path, data] of body.fs)
-          if (path.startsWith("/root/")) dump[path] = Buffer.from(data).toString("base64");
-        const response = await fetch(url, { method: "PUT", body: JSON.stringify(dump) });
-        if (!response.ok) throw new Error(`upload failed: ${response.status}`);
-        body.fs.set(`${dir}/tags`, enc(response.headers.get("etag")!));
-        return { ...ok, stdout: "1" };
-      }
-      if (cmd.includes("size_download")) {
-        const config = Buffer.from(body.fs.get(`${dir}/config`)!).toString();
-        const url = new URL(JSON.parse(config.split("url = ")[1]!.split("\n")[0]!));
-        const response = await fetch(url, { headers: { "If-Match": '"home"' } });
-        if (!response.ok) throw new Error(`download failed: ${response.status}`);
-        const blob = await response.bytes();
-        const dump = JSON.parse(Buffer.from(blob).toString()) as Record<string, string>;
-        for (const [path, data] of Object.entries(dump)) body.fs.set(path, Buffer.from(data, "base64"));
-        return { ...ok, stdout: String(blob.length) };
-      }
-      if (cmd.includes("rm -rf"))
-        for (const path of body.fs.keys()) if (path.startsWith(`${dir}/`)) body.fs.delete(path);
-      return ok;
-    }
-    if (cmd.startsWith("mkdir -p") || cmd.startsWith("rm -f") || cmd.startsWith("rm -rf")) {
-      if (cmd.startsWith("rm -f ")) for (const [, path] of cmd.matchAll(/'([^']+)'/g)) body.fs.delete(path!);
-      return ok;
-    }
-    if (cmd.includes("find ") && cmd.includes("-type f")) {
-      const files = [...body.fs.keys()]
-        .filter((p) => p.startsWith("/root/workspace/"))
-        .map((p) => p.slice("/root/workspace/".length));
-      return { ...ok, stdout: files.join("\n") };
-    }
-    const echo = cmd.match(/echo ([^\n;|&]+)\s*(?:\nQM_CMD_\w+\n\).*)?$/);
-    if (echo) return { ...ok, stdout: `${echo[1]!.trim()}\n` };
-    return ok;
+    const home = join(body.root, "root");
+    const guest = hostScript(cmd.replaceAll("/root", "/guest/root"), home, /\/guest/g, body.root);
+    const { stdout, stderr, exitCode } = runOnHost(body.root, guest);
+    return { stdout: stdout.toString(), stderr: stderr.toString(), code: exitCode, timedOut: false };
   }
 
   const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
@@ -155,14 +120,17 @@ export function installFakeMicrovm(): FakeMicrovm {
     if (!body || body.state !== "RUNNING") return json(502, { error: "not running" });
     if (u.pathname === "/health") return json(200, { ok: true, pid: 1 });
     const payload = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
-    if (u.pathname === "/exec") return json(200, await exec(body, String(payload.cmd).split("; ").slice(1).join("; ")));
+    if (u.pathname === "/exec") return json(200, exec(body, String(payload.cmd).split("; ").slice(1).join("; ")));
+    const path = join(body.root, resolve("/", String(payload.path)));
     if (u.pathname === "/write") {
-      body.fs.set(String(payload.path), Buffer.from(String(payload.b64), "base64"));
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, Buffer.from(String(payload.b64), "base64"));
       return json(200, { ok: true });
     }
     if (u.pathname === "/read") {
-      const v = body.fs.get(String(payload.path));
-      return v ? json(200, { b64: Buffer.from(v).toString("base64") }) : json(404, { error: "not found" });
+      return existsSync(path)
+        ? json(200, { b64: readFileSync(path).toString("base64") })
+        : json(404, { error: "not found" });
     }
     return json(404, { error: "no route" });
   }) as unknown as typeof fetch;

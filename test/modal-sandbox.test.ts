@@ -582,8 +582,8 @@ test("rotation aborts and keeps the old box when terminating it fails", async ()
 });
 
 test("portable homes larger than the file chunk size export and restore through chunked transfers", async () => {
-  const s = make({ fileChunkBytes: 8 * 1024 });
-  const big = Buffer.alloc(50 * 1024 + 7);
+  const s = make({ fileChunkBytes: 5 * 1024 ** 2 });
+  const big = Buffer.alloc(5 * 1024 ** 2 + 7);
   for (let i = 0; i < big.length; i++) big[i] = (i * 31) % 256;
   await seedPortableHome(s, { "big.bin": big });
   const b = await s.provision(scope);

@@ -58,7 +58,7 @@ function ops(b: Box, store: HomeSnapshotStore, extra: Partial<Parameters<typeof 
     prunePaths: ["*/node_modules", "./.creds"],
     store,
     io,
-    partBytes: 4096,
+    partBytes: 5 * 1024 ** 2,
     ...extra,
   });
 }
@@ -66,7 +66,7 @@ function ops(b: Box, store: HomeSnapshotStore, extra: Partial<Parameters<typeof 
 test("only signed requests and receipts cross core; the fresh home has the files and no scratch or pruned paths", async () => {
   const a = box();
   const name = "-quoted ' name\n" + "x".repeat(120);
-  const big = Buffer.alloc(4096 * 8 + 123, 73);
+  const big = Buffer.alloc(5 * 1024 ** 2 + 123, 73);
   writeFileSync(join(a.home, name), big);
   mkdirSync(join(a.home, "node_modules"));
   writeFileSync(join(a.home, "node_modules/dep"), "ignored");
@@ -86,7 +86,7 @@ test("only signed requests and receipts cross core; the fresh home has the files
       },
     },
   }).snapshotHome("scope", a);
-  assert.ok(receipts.length > 8);
+  assert.equal(receipts.length, 2);
   assert.ok(!readdirSync(a.home).some((p) => p.startsWith(".qm-home")));
   const b = box();
   rmdirSync(b.home);
@@ -131,7 +131,7 @@ for (const failure of ["part", "receipts", "complete", "deadline"] as const) {
     const store = testSnapshotStore();
     writeFileSync(join(a.home, "file"), "previous");
     await ops(a, store).snapshotHome("scope", a);
-    writeFileSync(join(a.home, "file"), "replacement");
+    writeFileSync(join(a.home, "file"), failure === "part" ? Buffer.alloc(5 * 1024 ** 2) : "replacement");
     let aborted = false;
     const failing: HomeSnapshotStore = {
       ...store,
@@ -158,7 +158,7 @@ for (const failure of ["part", "receipts", "complete", "deadline"] as const) {
       ...io,
       async readFileBytes(b: Box, path: string) {
         if (failure === "deadline") await new Promise((res) => setTimeout(res, 1100));
-        if (failure === "receipts") return Buffer.from('"first"\n');
+        if (failure === "receipts") return Buffer.from('"first"\n"unexpected"\n');
         return io.readFileBytes(b, path);
       },
     };
@@ -223,7 +223,7 @@ test("snapshot and hydrate authorize only the signed storage host through the co
     b = box();
   writeFileSync(join(a.home, "file"), "proxy");
   writeFileSync(join(a.home, "large"), Buffer.alloc(6 * 1024 ** 2));
-  await ops(a, store, { network, io: checked, timeoutMs: 1000, partBytes: 5 * 1024 ** 2 }).snapshotHome("scope", a);
+  await ops(a, store, { network, io: checked, timeoutMs: 1000 }).snapshotHome("scope", a);
   await ops(b, store, { network, io: checked }).hydrateHome("scope", b);
   assert.equal(readFileSync(join(b.home, "file"), "utf8"), "proxy");
   assert.ok(grants >= 3, "long uploads renew the proxy grant before it expires");

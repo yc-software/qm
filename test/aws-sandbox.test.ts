@@ -136,10 +136,23 @@ test("a body nearing the 8h cap is rotated: snapshot, terminate, relaunch, rehyd
   await sb.teardown(h1);
   await sleep(3);
 
+  const send = fake.s3.send;
+  fake.s3.send = async () => {
+    throw new Error("rotation upload failed");
+  };
+  await assert.rejects(sb.provision(scope), /rotation upload failed/);
+  assert.equal(fake.runCount, 1);
+  assert.equal(fake.bodies.get(h1.id)!.state, "RUNNING");
+  await sb.writeFile(h1, "keep.txt", "after failure");
+  fake.s3.send = send;
   const h2 = await sb.provision(scope);
   assert.notEqual(h2.id, h1.id);
   assert.equal(fake.bodies.get(h1.id)!.state, "TERMINATED", "old body terminated");
-  assert.equal(await sb.readFile(h2, "keep.txt"), "v1", "state carried across the rotation");
+  assert.equal(
+    await sb.readFile(h2, "keep.txt"),
+    "after failure",
+    "the retry used the source home, not its older snapshot",
+  );
 });
 
 test("reapDeepIdle terminates a parked body but keeps its durable S3 state", async () => {

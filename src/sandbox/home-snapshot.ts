@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { CAPABILITY_TTL_MS } from "../auth/capability-token.ts";
 import { measureHomeArchive, uploadHomeArchive, archiveReceipts, extractHomeArchive } from "./home-archive.ts";
 import {
   AbortMultipartUploadCommand,
@@ -23,6 +24,8 @@ import { transferProxyConfig, type TransferNetwork } from "./transfer-proxy.ts";
 
 const SNAPSHOT_PART_BYTES = 64 * 1024 * 1024;
 const S3_MAX_PARTS = 10_000;
+const S3_MIN_PART_BYTES = 5 * 1024 ** 2;
+const S3_MAX_PART_BYTES = 5 * 1024 ** 3;
 const PART_TIMEOUT_MS = 10 * 60_000;
 const MEASURED_RELAY_BYTES_PER_SECOND = 3 * 1024 * 1024;
 const MAX_SCOPE_LOCK_MS = 60 * 60_000;
@@ -115,15 +118,13 @@ export function createS3SnapshotStore(opts: {
   const Bucket = opts.bucket;
   return {
     async open(scope, abortSignal) {
-      const { key, legacy } = keysFor(scope);
-      for (const Key of [key, legacy]) {
-        if (!Key) continue;
+      async function get(Key: string) {
         const target = { Bucket, Key };
         const head = await s3.send(new HeadObjectCommand(target), { abortSignal }).catch((e: unknown) => {
           if (isNoSuchKey(e)) return null;
           throw e;
         });
-        if (!head) continue;
+        if (!head) return null;
         if (!head.ETag) throw new Error("S3 home snapshot missing ETag");
         const url = await getSignedUrl(s3, new GetObjectCommand({ ...target, IfMatch: head.ETag }), {
           expiresIn: PART_TIMEOUT_MS / 1000,
@@ -131,7 +132,8 @@ export function createS3SnapshotStore(opts: {
         });
         return { size: head.ContentLength ?? -1, etag: head.ETag, url };
       }
-      return null;
+      const { key, legacy } = keysFor(scope);
+      return (await get(key)) ?? (legacy === undefined ? null : get(legacy));
     },
     async createUpload(scope, abortSignal) {
       const target = { Bucket, Key: keysFor(scope).key };
@@ -202,9 +204,10 @@ function deadline(label: string, start: number, baseMs: number, bytes: number) {
 export function createHomeSnapshotOps<S>(opts: HomeSnapshotOpsOptions<S>): HomeSnapshotOps<S> {
   const { label, homeDir, homeTarPath, store, io } = opts;
   const baseMs = Math.min(opts.timeoutMs ?? PART_TIMEOUT_MS, PART_TIMEOUT_MS);
+  const grantMs = Math.min(baseMs, CAPABILITY_TTL_MS);
   const partBytes = opts.partBytes ?? SNAPSHOT_PART_BYTES;
-  if (!Number.isSafeInteger(partBytes) || partBytes <= 0 || partBytes > SNAPSHOT_PART_BYTES)
-    throw new Error(`${label} invalid snapshot part size ${partBytes}`);
+  if (!Number.isSafeInteger(partBytes) || partBytes < S3_MIN_PART_BYTES || partBytes > S3_MAX_PART_BYTES)
+    throw new Error(`${label} snapshot part size ${partBytes} is outside S3's 5 MiB to 5 GiB range`);
   const maxUploadBytes = S3_MAX_PARTS * partBytes;
   const network = opts.prepareNetwork ? `${opts.prepareNetwork}\n` : "";
 
@@ -259,7 +262,7 @@ export function createHomeSnapshotOps<S>(opts: HomeSnapshotOpsOptions<S>): HomeS
           );
           const proxyConfig = () =>
             withTimeout(
-              () => transferProxyConfig(opts.network, scope, urls[0]!, Math.min(baseMs, left())),
+              () => transferProxyConfig(opts.network, scope, urls[0]!, Math.min(grantMs, left())),
               Math.min(baseMs, left()),
               "snapshot proxy grant",
             );
@@ -274,18 +277,18 @@ export function createHomeSnapshotOps<S>(opts: HomeSnapshotOpsOptions<S>): HomeS
             "snapshot URL delivery",
           );
           const renewal =
-            config && left() > baseMs
+            config && left() > grantMs
               ? createSweeper(
                   async () => {
                     const next = await proxyConfig();
                     await withTimeout(
                       () => io.writeFileBytes(session, `${dir}/next`, Buffer.from(next)),
-                      Math.min(left(), baseMs / 2),
+                      Math.min(left(), grantMs / 2),
                       "snapshot proxy renewal",
                     );
-                    await run('mv -f "$d/next" "$d/config"', Math.min(left(), baseMs / 2));
+                    await run('mv -f "$d/next" "$d/config"', Math.min(left(), grantMs / 2));
                   },
-                  baseMs / 2,
+                  grantMs / 2,
                   { label: `${label} snapshot proxy` },
                 )
               : undefined;
@@ -312,7 +315,7 @@ export function createHomeSnapshotOps<S>(opts: HomeSnapshotOpsOptions<S>): HomeS
       return transfer(session, "hydrate", async (dir, run) => {
         await run(`mkdir -p ${shq(homeDir)} && mkdir "$d"`, left());
         const config = await withTimeout(
-          () => transferProxyConfig(opts.network, scope, stored.url, Math.min(baseMs, left())),
+          () => transferProxyConfig(opts.network, scope, stored.url, Math.min(grantMs, left())),
           left(),
           "hydrate proxy grant",
         );

@@ -279,11 +279,14 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
         }
         if (alive && stale) {
           endpointById.set(stored.microvmId, stored.endpoint);
-          await ensureRunning(stored.microvmId).catch(swallowAs("aws-sandbox: resume before rotation", undefined));
-          await snapshotHome(scope, stored.microvmId).catch((e) =>
-            reportError("sandbox_snapshot", "rotate_snapshot_failed", errMessage(e), scope),
-          );
-          await api.terminate(stored.microvmId).catch(swallowAs("aws-sandbox: terminate on rotation", undefined));
+          try {
+            await ensureRunning(stored.microvmId);
+            await snapshotHome(scope, stored.microvmId);
+          } catch (e) {
+            reportError("sandbox_snapshot", "rotate_snapshot_failed", errMessage(e), scope);
+            throw e;
+          }
+          await api.terminate(stored.microvmId);
         }
       }
       const body = await launchBody(scope);

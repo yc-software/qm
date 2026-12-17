@@ -15,7 +15,7 @@ LC_ALL=C ${tar} --totals -cf /dev/null 2>&1 | awk '$1=="Total" {print $4; next} 
 export function uploadHomeArchive(homeDir: string, partBytes: number, partMs: number, proxy: boolean) {
   const filter = `set -e
 cat > "$d/home.tar.part"
-IFS= read -r url <&3
+IFS= read -r url <&3 || { echo "Archive grew past the signed part count at $FILE" >&2; exit 1; }
 printf 'url = "%s"\\n' "$url" | curl -q --fail-with-body -sS ${proxy ? '-K "$d/config"' : ""} -K - --max-time ${Math.ceil(partMs / 1000)} -T "$d/home.tar.part" -D "$d/headers" -o "$d/response" || {
   printf 'S3 part %s failed: ' "$FILE" >&2
   awk -F '[<>]' '{for(i=1;i<NF;i++)if($i=="Code")print $(i+1)}' "$d/response" >&2
