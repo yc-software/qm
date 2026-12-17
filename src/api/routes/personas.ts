@@ -726,18 +726,54 @@ async function deletePersonaSlack(ctx: ApiCtx): Promise<void> {
   }
 }
 
+async function botMemoryEditor(ctx: ApiCtx, from: "query" | "body"): Promise<ScopeId | null> {
+  const personas = service(ctx);
+  const principalId = personas && principalOf(ctx, from);
+  if (!personas || !principalId) return null;
+  const role = await personas.role(principalId, ctx.params.id!);
+  if (role !== "owner" && role !== "write") {
+    sendJson(ctx.res, 404, { error: "not_found" });
+    return null;
+  }
+  return scopeId("persona", ctx.params.id!);
+}
+
+async function getBotMemoryJobs(ctx: ApiCtx): Promise<void> {
+  const scope = await botMemoryEditor(ctx, "query");
+  if (scope) sendJson(ctx.res, 200, await ctx.deps.botMemoryJobs.status(tenantOf(ctx), scope));
+}
+
+async function requestBotMemoryJob(ctx: ApiCtx): Promise<void> {
+  const scope = await botMemoryEditor(ctx, "body");
+  if (!scope) return;
+  const run = isObj(ctx.body) ? ctx.body.run : undefined;
+  if (run !== "extract" && run !== "dream")
+    return sendJson(ctx.res, 400, { error: "bad_request", message: 'run must be "extract" or "dream"' });
+  if (!(await ctx.deps.botMemoryJobs.request(tenantOf(ctx), scope, run)))
+    return sendJson(ctx.res, 404, { error: "no_memory_jobs", message: "This Bot has no memory jobs yet." });
+  sendJson(ctx.res, 202, await ctx.deps.botMemoryJobs.status(tenantOf(ctx), scope));
+}
+
 export const personaRoutes: ReadonlyArray<Route<ApiCtx>> = [
   ...withActor("query.principalId", [
     { method: "GET", path: "/v1/personas", browser: true, auth: "either", handle: listPersonas },
     { method: "GET", path: "/v1/personas/:id", browser: true, auth: "either", handle: getPersona },
     { method: "GET", path: "/v1/personas/:id/versions", browser: true, auth: "either", handle: listPersonaVersions },
     { method: "GET", path: "/v1/personas/:id/slack", browser: true, auth: "either", handle: getPersonaSlack },
+    { method: "GET", path: "/v1/personas/:id/memory/jobs", browser: true, auth: "either", handle: getBotMemoryJobs },
   ]),
   ...withActor("body.principalId", [
     { method: "POST", path: "/v1/personas", browser: true, auth: "either", handle: createPersona },
     { method: "POST", path: "/v1/personas/suggest", browser: true, auth: "either", handle: suggestPersona },
     { method: "PATCH", path: "/v1/personas/:id", browser: true, auth: "either", handle: updatePersona },
     { method: "DELETE", path: "/v1/personas/:id", browser: "self", auth: "either", handle: deletePersona },
+    {
+      method: "POST",
+      path: "/v1/personas/:id/memory/jobs",
+      browser: true,
+      auth: "either",
+      handle: requestBotMemoryJob,
+    },
     {
       method: "POST",
       path: "/v1/personas/:id/versions/:version/restore",

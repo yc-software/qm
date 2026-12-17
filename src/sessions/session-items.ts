@@ -146,6 +146,10 @@ export function createSessionItems(deps: {
       params.push(opts.receiptsFor);
       sql += ` AND i.external_id = ANY($${params.length}::text[]) AND i.kind = 'UserMessage' AND ${receipt("i")}`;
     }
+    if (opts?.kinds) {
+      params.push(opts.kinds);
+      sql += ` AND i.kind = ANY($${params.length}::item_kind[])`;
+    }
     if (opts?.messagesOnly === "user") sql += ` AND i.kind IN ${USER_KINDS} AND i.variant IS NULL`;
     else if (opts?.messagesOnly === "chat")
       sql += ` AND (i.kind IN ${USER_KINDS} OR i.kind='AgentMessage' OR (i.kind='ToolCall' AND i.body->>'action'='post'))`;

@@ -399,6 +399,15 @@ CREATE FUNCTION public.claim_do_managed_agents_sandbox_bodies_tenants() RETURNS 
     SET search_path TO 'public', 'pg_temp'
     AS $$ SELECT DISTINCT tenant_id, 'do_managed_agents_sandbox_bodies'::text FROM do_managed_agents_sandbox_bodies WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
 
+CREATE FUNCTION public.claim_due_bot_memory_jobs(now bigint) RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT tenant_id, scope_id FROM bot_memory_jobs
+           WHERE (extract_due_at <= now OR dream_due_at <= now)
+             AND (lease_until IS NULL OR lease_until <= now)
+             AND tenant_id IN (SELECT qm_serving_tenants())
+           ORDER BY tenant_id, scope_id $$;
+
 CREATE FUNCTION public.claim_e2b_sandbox_bodies() RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -2258,6 +2267,33 @@ CREATE TABLE public.blobs (
     CONSTRAINT blobs_storage_key_check CHECK ((storage_key <> ''::text))
 );
 
+CREATE TABLE public.bot_memory_cursors (
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    scope_id text NOT NULL,
+    session_id text NOT NULL,
+    reviewed_seq bigint NOT NULL,
+    noted_seq bigint NOT NULL,
+    eligible_seqs bigint[] NOT NULL,
+    noted_at bigint NOT NULL
+);
+
+CREATE TABLE public.bot_memory_jobs (
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    scope_id text NOT NULL,
+    created_at bigint NOT NULL,
+    extract_due_at bigint,
+    pending_since bigint,
+    extract_attempts integer DEFAULT 0 NOT NULL,
+    dream_due_at bigint NOT NULL,
+    dreamed_at bigint,
+    dream_attempts integer DEFAULT 0 NOT NULL,
+    lease_token text,
+    lease_until bigint,
+    last_extract jsonb,
+    last_dream jsonb,
+    CONSTRAINT bot_memory_jobs_scope_id_check CHECK (starts_with(scope_id, 'persona:'::text))
+);
+
 CREATE TABLE public.branding_configs (
     id text NOT NULL,
     json jsonb NOT NULL,
@@ -3791,6 +3827,12 @@ ALTER TABLE ONLY public.base_model_configs
 ALTER TABLE ONLY public.blobs
     ADD CONSTRAINT blobs_pkey PRIMARY KEY (tenant_id, sha256);
 
+ALTER TABLE ONLY public.bot_memory_cursors
+    ADD CONSTRAINT bot_memory_cursors_pkey PRIMARY KEY (tenant_id, scope_id, session_id);
+
+ALTER TABLE ONLY public.bot_memory_jobs
+    ADD CONSTRAINT bot_memory_jobs_pkey PRIMARY KEY (tenant_id, scope_id);
+
 ALTER TABLE ONLY public.branding_configs
     ADD CONSTRAINT branding_configs_pkey PRIMARY KEY (tenant_id, id);
 
@@ -4324,6 +4366,8 @@ CREATE INDEX auth_broker_sessions_email ON public.auth_broker_sessions USING btr
 
 CREATE INDEX auth_broker_sessions_expiry ON public.auth_broker_sessions USING btree (expires_at);
 
+CREATE INDEX bot_memory_cursors_by_session ON public.bot_memory_cursors USING btree (tenant_id, session_id);
+
 CREATE INDEX budget_spend_by_principal_at ON public.budget_spend USING btree (principal_id, at);
 
 CREATE INDEX channel_messages_bots_by_container ON public.channel_messages USING btree (org_id, container, surface, account, COALESCE(bot_id, author_id), ts) WHERE (bot AND (NOT self));
@@ -4736,6 +4780,15 @@ ALTER TABLE ONLY public.base_model_configs
 
 ALTER TABLE ONLY public.blobs
     ADD CONSTRAINT blobs_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
+ALTER TABLE ONLY public.bot_memory_cursors
+    ADD CONSTRAINT bot_memory_cursors_tenant_id_scope_id_fkey FOREIGN KEY (tenant_id, scope_id) REFERENCES public.bot_memory_jobs(tenant_id, scope_id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.bot_memory_cursors
+    ADD CONSTRAINT bot_memory_cursors_tenant_id_session_id_fkey FOREIGN KEY (tenant_id, session_id) REFERENCES public.sessions(tenant_id, id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.bot_memory_jobs
+    ADD CONSTRAINT bot_memory_jobs_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
 ALTER TABLE ONLY public.branding_configs
     ADD CONSTRAINT branding_configs_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
@@ -5272,6 +5325,10 @@ ALTER TABLE public.base_model_configs ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.blobs ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.bot_memory_cursors ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE public.bot_memory_jobs ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.branding_configs ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.browse_max_steps_configs ENABLE ROW LEVEL SECURITY;
@@ -5583,6 +5640,10 @@ CREATE POLICY tenant_isolation ON public.aws_sandbox_bodies USING ((tenant_id = 
 CREATE POLICY tenant_isolation ON public.base_model_configs USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.blobs USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
+CREATE POLICY tenant_isolation ON public.bot_memory_cursors USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
+CREATE POLICY tenant_isolation ON public.bot_memory_jobs USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.branding_configs USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
@@ -5957,3 +6018,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0053-a
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0054-approval-grants-drop-json-actor-lookup', '17a859552adee08e2a89e89e228eba31ee4c5a227be85c6e173a9ab1e18342b6');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0055-approval-grants-on-the-conversation-root', '574f7d64819cc54b62a52406a7e99959ac121bb6a43cd0e365c89dae0d25f771');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0056-memory-pages', '8f2f7ccc873440bce7586ca316bab8456e5f16e2b59989f51057567cd6b708cc');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0057-bot-memory-jobs', 'cb4d7679c77f853ae4b722c1f545225a5c153f6b3d04f71831022a450e6fd01b');
