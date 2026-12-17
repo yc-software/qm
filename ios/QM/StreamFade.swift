@@ -18,7 +18,7 @@ struct StreamFade: Equatable {
   struct Chunk: Equatable, Identifiable {
     let id: Int
     let from: End
-    let to: End
+    var to: End
     let born: Date
   }
 
@@ -33,6 +33,9 @@ struct StreamFade: Equatable {
     if let end, next.follows(end) {
       grown += 1
       chunks.append(Chunk(id: grown, from: end, to: next, born: now))
+    } else {
+      chunks.removeAll { !next.follows($0.from) }
+      for index in chunks.indices where chunks[index].to.follows(next) { chunks[index].to = next }
     }
     end = next
   }

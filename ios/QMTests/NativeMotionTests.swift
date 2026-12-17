@@ -41,14 +41,15 @@ struct NativeMotionTests {
     #expect(fade.chunks.map(\.from) == [end(140, 64)])
   }
 
-  @Test func aWordPulledBackOntoTheLineAboveLeavesTheFadeRunning() {
+  @Test func textThatMovesBackKeepsTheFadesBeforeItAndEndsThemThere() {
     var fade = StreamFade()
     fade.advance(to: end(280, 40), at: start)
     fade.advance(to: end(127, 64), at: start.addingTimeInterval(0.05))
     fade.advance(to: end(109, 64), at: start.addingTimeInterval(0.1))
-    #expect(fade.chunks.map(\.to) == [end(127, 64)])
+    #expect(fade.chunks.map(\.to) == [end(109, 64)])
     #expect(fade.settled == end(280, 40))
-    #expect(fade.end == end(109, 64))
+    fade.advance(to: end(60, 40), at: start.addingTimeInterval(0.12))
+    #expect(fade.chunks.isEmpty && fade.settled == end(60, 40))
   }
 
   @Test func textBesideATallerNeighbourCountsAsTheSameRow() {
