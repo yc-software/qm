@@ -89,9 +89,10 @@ struct StreamFadeEffect: ViewModifier {
     if active, !reduceMotion {
       content
         .mask {
-          if let settled = fade.settled {
+          if let settled = fade.settled, let end = fade.end {
             ZStack(alignment: .topLeading) {
               StreamReach(to: settled)
+              Rectangle().padding(.top, end.bottom).animation(nil, value: end)
               ZStack {
                 ForEach(fade.chunks) { chunk in
                   StreamReach(from: chunk.from, to: chunk.to).transition(.opacity)
