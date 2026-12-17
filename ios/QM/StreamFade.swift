@@ -98,10 +98,10 @@ struct StreamFadeEffect: ViewModifier {
                 }
               }
               .animation(.easeOut(duration: QMMotion.streamFade), value: fade.chunks.last?.id)
-              ForEach(solids, id: \.self) { solid in
+              ForEach(solids.indices, id: \.self) { index in
                 Rectangle()
-                  .frame(width: solid.width, height: solid.height)
-                  .offset(x: solid.minX, y: solid.minY)
+                  .frame(width: solids[index].width, height: solids[index].height)
+                  .offset(x: solids[index].minX, y: solids[index].minY)
               }
             }
           } else {
