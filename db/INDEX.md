@@ -24,7 +24,7 @@ Terms. A tenant is one row of `tenants`. Most tables carry `tenant_id`, defaulti
 ## Can and can't
 
 - Can: add a migration by adding a `.sql` file to the `migrations` subdirectory. There is no registry; `src/persistence/pg-pool.ts#dbMigrations` lists the directory, keeps names ending in `.sql`, and sorts them. The whole file is sent as one query string.
-- Can't: pass CI with a migration added and `db/schema.sql` not regenerated; the `db:schema` step above fails on any diff.
+- Can't: pass CI with a migration added and `db/schema.sql` not regenerated (see Entry points).
 - Runner rules (ids, checksums, replaces, transactions, concurrent indexes, authority, locking): `src/persistence/INDEX.md`.
 - Can't: edit a migration file that `db/schema.sql` lists; `db/schema.sql` inserts the old checksum, so the checksum check fails on new databases, `npm run db:schema` and the test template database too.
 - `db/migrations/0040-clear-untracked-environment-deltas.sql#must run inside a transaction` asserts it runs in a transaction. Every concurrent-index file here holds exactly one statement.
@@ -141,7 +141,7 @@ Terms. A tenant is one row of `tenants`. Most tables carry `tenant_id`, defaulti
 ## Tests
 
 - Runner and Postgres needs: root `INDEX.md` (Tests). The template database includes `vector` when the server offers pgvector (`scripts/run-pg-tests.mjs#seedTestTenant`).
-- A change under `db/` selects every CI suite (`scripts/select-ci.ts#RUN_ALL`).
+- A change under `db/` selects every CI suite; the full rule list is in `scripts/INDEX.md` (Can and can't).
 - The runner's rules are pinned in `test/postgres-migrations.test.ts` (concurrent-index adoption and retry, mixed files refused, checksum drift, rollback of a failed file, a ledger row inserted by an earlier file in the same run) and `test/app-login-migrations.test.ts` (a login without authority is refused on a bare database).
 - Tests that re-run a file through the runner after deleting its ledger row: `test/postgres-hold-bot-loop-ships-migration.test.ts` (0001), `test/trigger-bots.test.ts` (0009), `test/deploy-store-pg.test.ts` (0039), `test/postgres-store.test.ts` (0049).
 - Tests that execute the file text themselves: `test/scope-pins.test.ts` (0028), `test/projects-to-bots-migration.test.ts` (0037 and both `0036-upgrade-project-*` files), `test/web-run-ownership.test.ts` (0038), `test/postgres-items-contract.test.ts` (0040), `test/tenant-handle-migration.test.ts` (0041, twice, on a bare database).
@@ -157,7 +157,6 @@ Terms. A tenant is one row of `tenants`. Most tables carry `tenant_id`, defaulti
 - `db/migrations/0001-mark-earlier-links.sql#users/v2/0012-mark-earlier-links` returns early when the ledger holds that id. The id is not in `db/schema-replaces.txt`, whose `users/v2/` entries end at `0011-hold-bot-loop-ships`. Both blocks also return when `users` or `user_links` is missing.
 - 0037 is one `DO` block of about 1,680 lines. It creates `project_bot_map` before its early return on an empty `projects`, so the table exists everywhere. It fails pending and running runs of project chats with the reason `Project migrated to Bot during deploy; please retry.`, deletes their approvals and secret drops, and expires pending keychain asks; each is logged to `audit_log` under `project.migration.*`. A project with no assets and no active owner (or a stale org id) is recorded as `skip` and gets no persona.
 - No file outside `db/` and `test/` contains `project_bot_map`, and no file outside `db/` contains `shared_at`.
-- `qm_tenant_for_ando_workspace` and `qm_tenant_for_teams_tenant` have no literal caller; the name is built from a `TenantKey` in `src/tenants/lookup.ts#qm_tenant_for_${key}`.
 - `db/migrations/0040-clear-untracked-environment-deltas.sql#forbid_mutation` redefines `forbid_mutation` twice: first to let `UPDATE` on `items` through while `qm.migration_0040` is `on`, then back to refusing everything. That function backs `db/schema.sql#items_append_only`, `items_no_truncate`, `blobs_immutable` and `blobs_no_truncate`.
 - `channel_messages.memory_claimed` defaults to `true` (`db/migrations/0032-channel-messages-memory-claimed.sql#memory_claimed boolean DEFAULT true`), so rows that existed before 0032 count as claimed. The default does not decide new rows: the ingest path writes the column on every insert (`src/surface-cache/surface-cache.ts#claimMemoryOnIngest`).
 - SQL here repeats text that also lives in TypeScript, and nothing keeps the copies equal. The passive-memory predicate is written in `claim_passive_memory_tenants`, in both partial indexes (0033, 0034) and in `src/surface-cache/surface-cache.ts#PASSIVE_MEMORY_PREDICATE`. `db/schema.sql#claim_pending_returns` repeats the query in `src/runs/run-returns.ts#PENDING_RETURNS` with the prefix `agent:main:subagent:` inlined.

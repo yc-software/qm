@@ -28,7 +28,7 @@ A process session is a long-running command on a sandbox computer, tracked by a 
 
 ## State
 
-- Table `process_sessions` (`db/schema.sql#CREATE TABLE public.process_sessions`), durable: one row per job, primary key `(tenant_id, process_id)`. `status` is `running`, `exited` or `reaped`. `register` writes no `tenant_id`; the column default takes it from the tenant bound to the query and raises when none is bound (`db/schema.sql#No tenant is bound to this query`).
+- Table `process_sessions` (`db/schema.sql#CREATE TABLE public.process_sessions`), durable: one row per job, primary key `(tenant_id, process_id)`. `status` is `running`, `exited` or `reaped`. `register` writes no `tenant_id`; it relies on the bound tenant (see tenant scoping in `src/persistence/INDEX.md`).
 - `credential_files` is JSON kept until credential write-back finishes; `credentialsPending` is true while it is non-null (`src/processes/process-registry.ts#credentialsPending: true`).
 - `bot_actor` is not written by `register`. `claimLiveBotJobs` fills it first: the SQL function sets it from the row's run to the actor id for a bot's run and to `''` otherwise (`db/schema.sql#fill_process_session_bot_actors`). A record has no `botActor` before that.
 - SQL functions `claim_expired_process_sessions` and `claim_live_bot_process_sessions` (`db/schema.sql#claim_expired_process_sessions`): return `(tenant_id, process_id)` across tenants, skipping tenants whose settings say `serving: false` (`db/schema.sql#qm_serving_tenants`).

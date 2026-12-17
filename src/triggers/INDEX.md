@@ -30,7 +30,7 @@ Who the turn runs as:
 
 Running and delivering:
 
-- One fire, one run: the body runs inside `deps.idempotency.once(spec.fireKey, …)`. A repeat with the same fire key returns `ran: false`, plus `inFlight: true` while the first is still running (`src/triggers/run-trigger.ts#inFlight`). A committed key blocks repeats for the store's retention (`src/idempotency/idempotency-store.ts#DEFAULT_RETENTION_MS`). If the body throws, the claim is released and the fire can run again (`src/idempotency/idempotency-store.ts#release claim`).
+- One fire, one run: the body runs inside `deps.idempotency.once(spec.fireKey, …)`. A repeat with the same fire key returns `ran: false`, plus `inFlight: true` while the first is still running (`src/triggers/run-trigger.ts#inFlight`). Retention and release on throw: see `src/INDEX.md` (idempotency `once`).
 - Can: deliver the reply to `spec.destination` when it is the home room and home access passed, or when `src/triggers/run-trigger.ts#export async function destinationVisible` says the owner can see it. Otherwise the turn still runs, the reply is dropped and the outcome becomes `refused` (`src/triggers/run-trigger.ts#notVisibleNote`).
 - `destinationVisible` for a person: when a directory and `deps.resolveRecipient` are wired, a `principal` target must be the owner or resolve to exactly one member with that principal or Slack id (`src/triggers/run-trigger.ts#principalDestinationVisible`); a `web` thread is checked against the scope of its session (`src/triggers/run-trigger.ts#webScopeVisible`); every other target is mapped to a DM, group or channel by `src/triggers/run-trigger.ts#function destinationRoom` and checked with `src/directory/visibility.ts#isVisible`. A target that maps to nothing is not visible.
 - `destinationVisible` for a scope actor: only its home channel or group, or, from a channel or group scope, a `principal` that resolves to exactly one member under the same rule; in both cases the room must pass `resolveScopeActor`. A scope actor of any other scope kind has no visible destination.
@@ -107,6 +107,6 @@ Stores, resumes and notices:
 - `fireAskResolution` throws when the same resolution is already in flight (`src/triggers/keychain-ask.ts#credential approval resume is already running for this request`). The sweep catches any throw and leaves the ask unmarked, so the next tick retries.
 - The sweep records the `keychain.ask.expire` audit event before it fires; an expired ask whose fire throws is recorded again on the next tick (`src/triggers/keychain-ask.ts#keychain.ask.expire`).
 - `createDeduped` returns the row already stored under the content id and discards the new one.
-- `markBotWork` lists `crons`, `loops`, `monitors` and `keychain_asks`; `webhooks` is not in the list.
+- `markBotWork` does not touch `webhooks`.
 - The cron edit notice builds its idempotency key from a random UUID, so two calls for one edit are not deduplicated (`src/triggers/edit-notice.ts#cron-edit-notice:`).
 - `composeCronEditNotice` reads change tokens of the form `key` or `key=value`. Tokens it has no clause for, such as `runtime` and `script`, add nothing; `owner` adds the takeover sentence (`src/triggers/edit-notice.ts#LIFECYCLE_VERB`).

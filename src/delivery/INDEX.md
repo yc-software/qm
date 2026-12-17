@@ -46,7 +46,7 @@ A delivery (`src/types.ts#export interface Delivery {`) is one outbound message:
 ## Already here, don't rebuild
 
 - A sender loop for a new destination type: `src/delivery/relay.ts#createDeliveryRelay`. It claims with `claimDue`, polls every quarter of the claim time, wakes on enqueue, runs each send under the row's tenant, and drains in-flight sends on stop.
-- Three ways to take work: `claimDue` (relays; all serving tenants, head of each target), `claimHead` with `defer` (Slack jobs; one target, `defer` moves the claim expiry), `claimPending` (HTTP poll; current tenant, every row). `pending` reads without claiming.
+- Three ways to take work: `claimDue` (relays), `claimHead` with `defer` (Slack jobs; `defer` moves the claim expiry), `claimPending` (HTTP poll); ordering rules in Can and can't. `pending` reads without claiming.
 - Provenance for a turn's deliveries: `src/delivery/delivery-store.ts#turnDeliveryProvenance`.
 - "Did this run already get a failure entry": `src/delivery/web-transcript-delivery.ts#turnRecordedFailure`. Both the `turn_failure` transcript delivery and `recordRunFailureEntry` use it, so one failed run yields one entry.
 - The "Edited after a reply check" note: `src/delivery/run-result-delivery.ts#replyEditNote`.

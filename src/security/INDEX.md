@@ -57,7 +57,7 @@ Three sets of building blocks; nothing here decides when they run. (1) Posture: 
 ## Tests
 
 - `test/secret-masking.test.ts` is a pure unit test of both maskers, `executionSecretEnv` and `MaskedExecutionError`; `node --test test/secret-masking.test.ts` runs it alone with no database.
-- `test/security-screener.test.ts` (injected `fetch`, no database): proxy request shape, 1,600/256 windows two at a time, the 16,000-character and 64 KiB limits, 429 retry, timeout.
+- `test/security-screener.test.ts` (injected `fetch`, no database): the proxy behaviour listed under Can and can't.
 - `test/security-posture.test.ts`: posture parsing, tighten-only composition, the policy per posture, which inputs become payloads, chunk bounds, verdict parsing, provenance classes. Two of its tests use a config store on real Postgres.
 - `test/security-posture.test.ts` asserts on sentences of `SECURITY_SCREEN_SYSTEM_PROMPT`; rewording them fails the test. It also asserts the class of the names `update_goal`, `create_goal`, `write` and `read`.
 - What callers do with a verdict (approval for flagged input, quarantine for flagged tool output, fail-open on screener errors, observe mode) is pinned by `test/orchestrator-screening.test.ts`, and what the screener is sent by `test/security-screen-context.test.ts` and `test/system-prompt-steering.test.ts`; all three boot the app on Postgres.
@@ -76,5 +76,4 @@ Three sets of building blocks; nothing here decides when they run. (1) Posture: 
 - `executionSecretEnv` has no length floor, so with the exact masker a short env value such as `1` is replaced wherever it occurs in command output. `NON_SECRET_ENV_KEYS` and the review-gate pairs are what keep plumbing values out.
 - The proxy sends its chunk coordinates under `metadata.qm` and again under `metadata.<provider>`, after the caller's metadata, so a provider name equal to a caller metadata key overwrites it. Config rejects only `surface` and `origin` (`src/config.ts#must not collide with a security screen metadata field`).
 - `MaskedExecutionError` copies the original error's `name` and `code` and masks its stack; the masked message is passed in by the caller. It is thrown only when masking changed the message (`src/tools/primitives.ts#MaskedExecutionError`) and is turned into a tool error result in `src/agent/agent-tools/computer.ts#MaskedExecutionError`.
-- `SECURITY_SCREEN_STEP` is `-1`: the step number recorded for screen model calls.
 - A long source label passed to `securityScreenChunks` is halved until it fits `CHUNK_LABEL_ROOM`, so the label in the payload can be shorter than the one passed in.

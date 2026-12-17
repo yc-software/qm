@@ -2,15 +2,14 @@
 
 Covers: `test/`
 
-`test/` holds the root test suite and what it shares. About 950 `test/*.test.ts` files are `node:test` suites that import production `.ts` files directly; each file runs in its own process against its own Postgres database. `test/support/` is what they import: a scripted mock agent, a fake of every sandbox provider, database and tenant helpers, and builders for a wired core. `test/live-slack/` is a separate thing: plain scripts that drive an already running core through a Slack workspace, either real Slack or a "twin" (a stand-in Slack API provisioned through the Arga API, `test/live-slack/arga.ts#ARGA_API_BASE`), and assert on the bot's replies and on core transcripts. `test/e2e/` and `test/integration/` hold env-gated suites; `test/compaction-bench/`, `test/memory-bench/` and `test/fixtures/` hold data. Example: `npm test` clones a migrated database for one test file and starts it through `test/support/boot-tenant-entry.ts` with the test tenant bound; the test calls `buildApp(testConfig())` and sends the turn text `!run echo hi`; the mock agent turns that into an `execute` tool call with no model involved.
+`test/` holds the root test suite and what it shares. The `test/*.test.ts` files are `node:test` suites that import production `.ts` files directly; each file runs in its own process against its own Postgres database. `test/support/` is what they import: a scripted mock agent, a fake of every sandbox provider, database and tenant helpers, and builders for a wired core. `test/live-slack/` is a separate thing: plain scripts that drive an already running core through a Slack workspace, either real Slack or a "twin" (a stand-in Slack API provisioned through the Arga API, `test/live-slack/arga.ts#ARGA_API_BASE`), and assert on the bot's replies and on core transcripts. `test/e2e/` and `test/integration/` hold env-gated suites; `test/compaction-bench/`, `test/memory-bench/` and `test/fixtures/` hold data. Example: `npm test` clones a migrated database for one test file and starts it through `test/support/boot-tenant-entry.ts` with the test tenant bound; the test calls `buildApp(testConfig())` and sends the turn text `!run echo hi`; the mock agent turns that into an `execute` tool call with no model involved.
 
 ## Entry points
 
 Running tests:
 
-- `npm test` (`package.json#"pretest"` builds the connector SDK first) runs `scripts/run-pg-tests.mjs` over `test/*.test.ts`; each file starts through `test/support/boot-tenant-entry.ts`, so it runs with the test tenant bound. One file: `node scripts/run-pg-tests.mjs test/<name>.test.ts`. Runner and Postgres needs: root `INDEX.md` (Tests) and `scripts/INDEX.md`.
-- `npm run test:all` (`package.json#"test:all"`) adds `test/*/*.test.ts` to the same runner. `npm run test:e2e` (`package.json#"test:e2e"`) is plain `node --test test/e2e/*.test.ts`, without the runner.
-- CI runs only top-level `test/*.test.ts` (selection and sharding: `scripts/INDEX.md`). Separate steps run `test/model-overlay-postgres.test.ts`, `test/e2e/memorable-cli.e2e.test.ts` and, under `sudo`, `test/render-deploy-runner.test.ts` (`.github/workflows/cicd.yml#Render runner tests as root`).
+- `npm test` (`package.json#"pretest"` builds the connector SDK first) runs `scripts/run-pg-tests.mjs` over `test/*.test.ts`. One file: `node scripts/run-pg-tests.mjs test/<name>.test.ts`. Runner and Postgres needs: root `INDEX.md` (Tests) and `scripts/INDEX.md`.
+- CI runs only top-level `test/*.test.ts` (selection and sharding: `scripts/INDEX.md`). Separate CI steps run `test/model-overlay-postgres.test.ts` and `test/e2e/memorable-cli.e2e.test.ts`; the root-run step is in `scripts/INDEX.md`.
 
 What test files call:
 
@@ -52,7 +51,7 @@ Root tests and support:
 - `test/support/tenant-map.ts#tenantMap` implements part of `DurableMap`; `select`, `selectEntries`, `claimIds`, `claimTenants`, `deleteBefore`, `claimTenantsWhere`, `merge`, `mutateMany` and `transaction` throw `not used by these tests`.
 - The `fakeSandbox` in `test/support/context-compaction.ts`, `test/support/prompt-modes.ts` and `test/support/system-prompt-order.ts` throws on every sandbox call; `test/support/system-prompt-order.ts#readSandbox` allows `provision`, `readFile` and `teardown`.
 - With `mock.module(...)`, the module under test must be imported dynamically after the mock is registered.
-- Gated by environment: `test/model-overlay-postgres.test.ts` (`MODEL_OVERLAY_TEST_DATABASE_URL`), `test/pg-pool-routing.test.ts` (`DATABASE_POOL_URL`; run by `scripts/test-pgbouncer.sh#test/pg-pool-routing.test.ts`), two tests in `test/render-deploy-runner.test.ts` (uid 0), `test/integration/admin-login.test.ts` (`QM_ADMIN_LOGIN_ENV_FILE`), the `[postgres]` cases of `test/process-registry.test.ts#TEST_DATABASE_URL` (nothing sets that variable, so they never run).
+- Gated by environment: `test/model-overlay-postgres.test.ts` (`MODEL_OVERLAY_TEST_DATABASE_URL`), `test/pg-pool-routing.test.ts` (`DATABASE_POOL_URL`, see `scripts/INDEX.md`), two tests in `test/render-deploy-runner.test.ts` (uid 0), `test/integration/admin-login.test.ts` (`QM_ADMIN_LOGIN_ENV_FILE`), the `[postgres]` cases of `test/process-registry.test.ts#TEST_DATABASE_URL` (nothing sets that variable, so they never run).
 
 Live runner:
 
@@ -113,7 +112,7 @@ Live runner:
   - `test/support/default-sandbox.ts#selectDefaultSandbox` and `test/support/orchestrator-app.ts#selectComputer` do the same job.
   - `sse` and `textReplyEvents` are exported by both `test/support/gateway-stream.ts` and `test/support/anthropic-sse.ts`; the first takes thinking and stop-reason options.
   - Render: `test/support/fake-render.ts#createFakeRender` is a `RenderClient`; `test/support/fake-render.ts#createFakeRenderApi` is a recording `RenderApi` for the deploy code. Managed agents: `test/support/fake-managed-agents.ts#installFakeManagedAgents` is an in-process client; `test/support/fake-managed-agents-service.ts#startFakeManagedAgentsService` is the same provider at wire level. AWS: `test/support/fake-microvm.ts#installFakeMicrovm` (sandbox tests) and `test/support/aws-deploy-fakes.ts#fakeApi` with `test/support/aws-deploy-fakes.ts#fakeS3` (deploy tests) each fake the microVM API and S3.
-  - Live runner: the card helpers `waitFor`, `buttons` and `click` in `test/live-slack/scenarios-credential-approval.ts` are exported and reused by the auto-pilot scenarios; `test/live-slack/scenarios-deploy-access.ts` has private copies (`actionsOf` equals `buttons`; `click` differs, see Traps). `test/live-slack/runtime-handoff.ts` is an assertion helper, not a test file.
+  - Live runner: the card helpers `waitFor`, `buttons` and `click` in `test/live-slack/scenarios-credential-approval.ts` are exported and reused by the auto-pilot scenarios; `test/live-slack/scenarios-deploy-access.ts` has private copies (`actionsOf` equals `buttons`; and its own `click`).
 
 ## Files
 
@@ -227,18 +226,18 @@ Live runner:
 - `test/turn-refusals.test.ts` and `test/memory.test.ts` are typical whole-app tests: `buildApp(testConfig())` on Postgres, mock agent, fake Sprites.
 - Many root tests assert on text rather than behavior, so a rewording or a config edit fails them: prompt and user-facing wording (often read back with `!sysprompt`), workflow YAML (`test/ci-reuse.test.ts`, `test/release-workflows.test.ts`), Dockerfile lines (`test/core-cli-import-closure.test.ts`, `test/sandbox-base-image.test.ts`), and SQL located by its text (`test/postgres-store.test.ts#WITH RECURSIVE ancestry`).
 - Hand-kept lists that a change elsewhere must update: `test/tenant-tables.test.ts#UNTENANTED` (tables allowed without `tenant_id`), `test/admin-browser.test.ts#ADMIN_PAGES` (every admin route), `test/pi-models.test.ts#the curated catalog contains only current model families` (model ids and prices).
-- `test/qm-brand.test.ts` scans the path and content of every file in `git ls-files` with `test/qm-brand.test.ts#findLegacyNames`; a tracked file of any type that matches fails it. It needs a git checkout with the repo root as working directory.
+- `test/qm-brand.test.ts` needs a git checkout with the repo root as working directory (what it rejects: root `INDEX.md` Traps).
 
 ## Traps
 
 - `test/support/settle.ts#settle` never throws. When the condition does not hold within 15 s it returns, and logs only when the last check threw (`test/support/settle.ts#condition never held`). The assertion after it is what fails; a bare `await settle(...)` pins nothing.
-- `testDatabaseUrl`, `testMigratedDatabaseUrl`, `testBareDatabaseUrl` and `testMap` are synchronous: they block the calling thread with `Atomics.wait` for up to 120 s while a worker thread talks to Postgres (`test/support/test-database.ts#Timed out creating a test database`). Each `testConfig()` call without `databaseUrl` creates a database, and `test/support/test-database.ts#testDeployBackings` creates one even when `deployments` and `pg` are passed in.
-- Backends labelled `memory` in root tests are often Postgres, for example `test/run-store.test.ts#backends` and `test/process-registry.test.ts#backends`; `testMap` itself is a Postgres table.
+- `testDatabaseUrl`, `testMigratedDatabaseUrl`, `testBareDatabaseUrl` and `testMap` are synchronous: they block the calling thread with `Atomics.wait` for up to 120 s while a worker thread talks to Postgres (`test/support/test-database.ts#Timed out creating a test database`). `test/support/test-database.ts#testDeployBackings` creates a database even when `deployments` and `pg` are passed in.
+- Backends labelled `memory` in root tests are often Postgres, for example `test/run-store.test.ts#backends` and `test/process-registry.test.ts#backends`.
 - `testMap` tables copy the shape of table `ack_emoji` (`test/support/test-database.ts#LIKE ack_emoji INCLUDING ALL`); a change to that table changes every test map.
 - `test/support/test-tenant.ts#seedTestTenant` deletes every tenant row except `TEST_TENANT` (`test/support/test-tenant.ts#DELETE FROM tenants WHERE id`).
 - `test/run-availability.ts` has no `.test.ts` suffix. It runs only because `test/postgres-store.test.ts` imports it on its first line; removing that import drops its tests without any failure. Four of its cases are skipped without `DATABASE_URL`; the other six throw without it.
 - `test/support/build-app.ts` registers `beforeEach`, `afterEach` and `after` hooks when imported. `test/support/build-app.ts#stopAtEnd` stops an app after the test that built it only when exactly one top-level test is running; otherwise at the end of the file.
-- `test/support/build-app.ts#testCore` sets 19 secret, URL and auth fields to `undefined` after spreading its argument (`test/support/build-app.ts#signingSecret: undefined`), so values passed inside the argument are discarded; add them after the spread.
+- `test/support/build-app.ts#testCore` sets 19 secret, URL and auth fields to `undefined` after spreading its argument (`test/support/build-app.ts#signingSecret: undefined`), so values passed inside the argument are discarded.
 - `test/support/test-config.ts#testConfig` sets `sandboxBackend: "sprites"` with token `test-token`, `securityScreen: "enforce"` and `workers: 2`. A file that builds the app without importing `test/support/auto-fake-sprites.ts` has no fake behind that backend.
 - `test/support/fake-sprites.ts#installRouter` is never undone. `cleanup()` only removes the origin; `fetch` and `WebSocket` stay patched and pass unknown origins to the real implementations.
 - `homeDir(name)` on the Sprites and smolmachines fakes creates the sprite or machine when it does not exist (`test/support/fake-sprites.ts#ensureDir`, `test/support/fake-smolmachines.ts#homeDir`).
@@ -254,7 +253,7 @@ Live runner:
 - `test/support/gbrain-contract.ts#qm-memory-provider/v5.json` reads a JSON file outside `test/` at import; every importer fails to load without it.
 - The delivery contract uses real time: the two expiry functions build stores with `maxAgeMs: 300` and sleep 400 ms several times (`test/delivery-store-contract.ts#exerciseDeliveryExpiry`).
 - Several root test files share one app or server across cases and depend on file order, for example `test/capability-routes.test.ts`, `test/keychain-ask.test.ts`, `test/meeting-routes.test.ts`, `test/session-pins.test.ts`.
-- Nothing in `test/live-slack/` runs under `npm test`: no file there ends in `.test.ts`. No file under `.github/` mentions `live-slack`, `live-e2e` or `LIVE_E2E_`, so the variables above are set by whoever invokes the runner.
+- No file under `.github/` mentions `live-slack`, `live-e2e` or `LIVE_E2E_`, so the variables above are set by whoever invokes the runner.
 - Importing `test/live-slack/scenarios.ts` (as `test/live-slack-release-policy.test.ts` does) loads every `scenarios-*.ts` file except the provider one, plus `harness.ts`, `core.ts`, `slack.ts`, `arga.ts` and `runtime-handoff.ts`; at import these define constants, read env and load two JSON manifests, nothing else. `run.ts`, `actors-verify.ts`, `local-provider.ts` and `screenshots.ts` run their work at import; `arga-provision.ts` runs only when it is the entry script.
 - Provider scenarios carry the `sandbox` tag as well as `provider-execution`, so they are skipped unless the runner's env marks a sandbox available. Under `LIVE_E2E_GATE=1` a named provider scenario that was skipped, or that `LIVE_E2E_SHARD` put in another shard, makes the run throw (`test/live-slack/run.ts#required provider scenario missing from release gate`).
 - The deploy-access scenarios also sign the portal session cookie with the runner's `DEPLOY_APPS_SESSION_SECRET` (`test/live-slack/scenarios-deploy-access.ts#portalSession`), so the runner needs the instance's values.

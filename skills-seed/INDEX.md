@@ -64,13 +64,7 @@ A skill is a directory holding `SKILL.md` (YAML frontmatter with `name`, `descri
 - Fitting an image to Slack's emoji limits: `skills-seed/custom-emoji/scripts/slack-emoji-normalize.py#def normalize_image`.
 - Checking generated guardrail rules: `skills-seed/auto-pilot/scripts/validate-guardrails.mjs#checkRules`.
 - A small app with SQLite and a styled page: the `qm-kit` starter and `skills-seed/qm-kit/kit/theme.css#@theme inline`.
-- Lookalikes, as the skill texts divide the work:
-  - Credentials: `request-access` asks an owner for a credential that is already saved; `secret-drop` collects one nobody has saved; `interactive-login` saves a CLI's device-code login; `use-shared-credential` calls a service through the broker without the secret; `hand-off` is for work that needs another person's whole context.
-  - Connecting apps: `connect-apps` checks `GET /v1/composio/toolkits` and hands over to `composio` when it works; otherwise it mints direct OAuth links. Both describe the Slack cards.
-  - Google: `google-workspace` is Gmail, Calendar and Tasks; `google-drive-sheets` is Drive, Docs, Sheets and Slides; `email-voice-profile` builds the profile that `email-draft-in-voice` uses.
-  - Shipping code: `auto-pilot` (review gate, tier, merge through the broker) and `send` (PR, watcher, merge with `gh` or `glab`). `send`, `github-gitlab` and `coding` each say to follow `auto-pilot` when it is on.
-  - Things in a browser: `publish` is a hosted app; `miniapp` is a one-screen playground from the `miniapp` tool; `ui-canvas` is an overlay inside the QM web UI page; `ui-state` reads that page; `browse` drives a remote browser.
-  - Design: `qm-kit` is components and layout rules; `taste-skill` is process; `popular-web-designs` is brand templates.
+- Lookalikes:
   - `generic-guardrails.md` holds the `SC-*` rules for every repo; `guardrails.md` is the procedure for per-repo rules kept as memory facts.
   - `gmail.py` and `fetch_sent.py` each define their own `call`, `headers_of`, `walk_parts` and `extract_body`; they are not shared and differ (only `gmail.py` has the proxy route).
 

@@ -116,8 +116,8 @@ This directory puts a QM deployment on a host and operates it there. A _target_ 
 
 ## Tests
 
-- Run `npm test` in `cli/` (`cli/package.json#node --test test/*.test.ts`). The tests use fakes: no AWS, Fly or Render account and no Docker daemon. Several need the `git` binary and some spawn child Node processes.
-- Production seams the tests depend on: `AWS_BIN`, `FLY_BIN`, a fake `docker` on `PATH`, `QM_AWS_ROLLOUT_*`, `QM_AWS_LIVE_PROBE_*`, `QM_AWS_LEASE_RENEW_MS`. `AWS_FAKE_*` is read only by the test fake.
+- Runner and fakes: `cli/INDEX.md` (Tests). No AWS, Fly or Render account and no Docker daemon is needed. Several need the `git` binary and some spawn child Node processes.
+- Further production seams the tests depend on: `QM_AWS_ROLLOUT_*`, `QM_AWS_LIVE_PROBE_*`, `QM_AWS_LEASE_RENEW_MS`. `AWS_FAKE_*` is read only by the test fake.
 - `cli/test/aws.test.ts`: the aws operator surface (env and task rendering, preflight refusals before any mutation, deploy order under the lease, candidates, migration, rollback, secrets push, live check, layer requests). Its file-local `fakeAws` and `statefulAws` write an executable script and point `AWS_BIN` at it. `cli/test/aws-public-paths.test.ts`: ALB rules against plugin `publicPaths`.
 - `cli/test/providers.test.ts` pins the registry keys and the exact ordered union of `up` flags; adding a flag fails it until the list is updated.
 - `cli/test/fly-up.test.ts`, `cli/test/fly-secrets.test.ts`, `cli/test/fly-live.test.ts` and `cli/test/deployment-layer-fly.test.ts` drive a fake `fly` script.
@@ -151,6 +151,5 @@ This directory puts a QM deployment on a host and operates it there. A _target_ 
 - `QM_AWS_ROLLOUT_POLL_MS` and `QM_AWS_ROLLOUT_DEADLINE_MS` have different defaults per call site: 15 s and 20 min in `awaitServiceTargets`, 5 s and 30 min in `cli/src/backends/aws.ts#awaitEcsTaskExit`, 30 min in `awsSetBackgroundWork`.
 - aws plugins get no container health check, and in the `--inactive` rollout check a plugin task with health `UNKNOWN` counts as healthy (`cli/src/backends/aws.ts#healthyTask`). Plugins also receive `CORE_SIGNING_SECRET` unless `coreAccess` is `false` (`cli/src/backends/aws.ts#workloadSecrets`).
 - If an aws deploy succeeds but tagging an image with the label fails, the command still succeeds with a warning and leaves the `qm-staging` tag in place (`cli/src/backends/aws.ts#preserving staging tag`). A candidate deploy neither tags nor deletes image tags.
-- `awsUp`'s parameter `_configDir` is used, despite the underscore: for topology, build contexts and layer sync.
 - `awsDoctor` puts `SLACK_BOT_TOKEN` and `SLACK_APP_TOKEN` from Secrets Manager into `process.env` while `doctorCommon` runs, then restores the previous values.
 - `cli/src/backends/aws.ts#awsSetBackgroundWork` (flips `BACKGROUND_WORK_ENABLED` on the core task and records a manifest) is exported, but no code in this repository calls it except `cli/test/aws.test.ts`, and the package exports only `./contract` (`cli/package.json#./contract`).

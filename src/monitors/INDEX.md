@@ -84,4 +84,4 @@ A monitor (the model calls it a watch) ties one running background job to one co
 - Authority for the wake comes from `src/cron/authority.ts#cronTriggerAuthority`, despite the name; it copies `owner`, `ownerScopeId` and `botActor` from the monitor.
 - The store is not the only writer of the table: `src/triggers/trigger-store.ts#markBotWork` sets `botActor` on monitor rows with raw SQL.
 - `finalWakeMonitorId` parses fire keys by splitting on `:`; the key format in the poller and that parser must change together.
-- `start` is ignored while an earlier `stop` is still draining (`src/util/sweeper.ts#if (timer || stopping) return`); the app starts the poller again after the drain (`src/wiring.ts#monitorDrained`).
+- The app starts the poller again after a stop drains (`src/wiring.ts#monitorDrained`); for why, see the Traps in `src/util/INDEX.md`.

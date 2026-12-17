@@ -33,14 +33,13 @@ Small helpers imported across `src/` and by some scripts: async control (timeout
 - `webUiUrl` returns `undefined` unless the base is an `http(s)` URL with no query, fragment or credentials (`src/util/conversation-links.ts#webUiUrl`). The builders in `src/util/admin-links.ts` do no validation and need a defined base.
 - `validIcon` accepts `null` or exactly one of: one RGI emoji, a non-empty custom emoji name, an `https:` image URL. No extra keys; `bg` only from ten named colours (`src/util/icon.ts#ICON_BGS`).
 - `collectBytes` buffers the whole source in memory and has no limit unless `maxBytes` is given (`src/util/bytes.ts#collectBytes`). `boundedResponse` throws at once when `content-length` exceeds the limit, and otherwise errors the body stream when the limit is crossed while reading (`src/util/bytes.ts#boundedResponse`).
-- Code here can't read `process.env`: ESLint forbids it under `src/` outside four boot files (`eslint.config.mjs#process.env is parsed exactly once at the boundary`). `src/util/env.ts` parses values handed to it.
 
 ## State
 
 - In memory only, per process, not durable: the installed public fetch (`src/util/network.ts#configuredPublicFetch`; strict with an empty allow-list until configured), the set of already-reported errors (a `WeakSet`), the tokenizer singleton. Per instance: a keyed queue's tails, a TTL refresher's timestamp, a sweeper's timer and in-flight sweeps, event-bus listeners, admitted work's pending set and paused flag.
 - Process handlers: `shutdownOnUncaught` adds listeners on `process` and returns nothing to remove them with.
 - Disk: only `src/util/judge-bench.ts#readFixtures` reads (a directory of `.json` files, for bench scripts and their tests).
-- Env: none read here. `PRIVATE_NETWORK_ALLOWED_ORIGINS` appears only in error messages.
+- Env: none read here; `src/util/env.ts` parses values handed to it (the `process.env` lint ban: root `INDEX.md`, Can and can't). `PRIVATE_NETWORK_ALLOWED_ORIGINS` appears only in error messages.
 
 ## Already here, don't rebuild
 

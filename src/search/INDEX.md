@@ -47,7 +47,7 @@ Two unrelated helpers. Neither decides who may see what. `core-search.ts` runs o
 ## Tests
 
 - `test/core-search.test.ts`: the first two tests are pure (principals deduplicated and sorted, a failing backend isolated, intersection keeps only hits every principal sees). The rest build the full app on Postgres; one calls `POST /v1/search` over loopback with minted capability tokens, the others call `app.search`. It also pins that ids `U1a` and `U1A` stay two principals.
-- `test/postgres-resource-search.test.ts`: skipped when `DATABASE_URL` is unset. It finds the search statement by the substring `@@ to_tsquery` and asserts that its plan uses a `resource_search_gin` index for each kind, that rows stay small and carry no secrets, that bodies are not searched, and that results follow updates. Changing an expression in `sources` without a matching index change, or rewording that operator, fails it.
+- `test/postgres-resource-search.test.ts`: skipped when `DATABASE_URL` is unset. It finds the search statement by the substring `@@ to_tsquery` and asserts that its plan uses a `resource_search_gin` index for each kind, that rows stay small and carry no secrets, that bodies are not searched, and that results follow updates. Rewording the `@@ to_tsquery` operator fails it.
 - `test/resource-search.test.ts`: `app.searchResources` on the full app. Pins the hit shape (keys `id`, `kind`, `snippet`, `title`), the title and snippet length bounds, and the caller's permission filtering and 8-hit cap.
 
 ## Traps

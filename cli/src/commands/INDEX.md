@@ -83,7 +83,7 @@ All are reached from `cli/src/cli.ts#dispatch` unless noted.
 
 ## Tests
 
-- Unit tests run with `npm test` in `cli/` (`cli/package.json#"test": "node --test test/*.test.ts"`): no database, temp directories. `cli/test/init.test.ts` needs the `git` binary.
+- Runner: `cli/INDEX.md` (Tests). The tests use temp directories; `cli/test/init.test.ts` needs the `git` binary.
 - The infra tests replace the AWS CLI with a fake executable through `AWS_BIN` (`cli/test/infra-image.test.ts`, `cli/test/infra-task-definitions.test.ts`). They pin that account and ownership checks precede any mutation and that task definitions are deleted in batches of at most 10.
 - `cli/test/check.test.ts`: sandbox layer rules, secret-looking values, `secretEnv` collisions, plugin and `sandbox-providers/` layout rules; one test mocks the global `fetch` for the Fly probe.
 - `cli/test/stack-configs.test.ts` runs `runChecks` over every checked-in config under `deploy/stacks/`; a new check rule can fail it.

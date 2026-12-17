@@ -86,7 +86,6 @@ Entry scripts that a person, an npm script in `package.json`, a GitHub workflow 
   - Managed Agents: `scripts/managed-agents-sandbox-smoke.ts` drives the sandbox interface in-process; `scripts/managed-agents-turn-smoke.ts` posts one signed turn to an already running core at `CORE_URL`.
   - E2B and Modal each have a build script (`scripts/e2b-build-template.ts`, `scripts/modal-build-image.ts`) and a raw SDK probe (`scripts/e2b-live-smoke.mjs`, `scripts/modal-live-smoke.mjs`). The E2B probe uses the stock `base` template and imports no QM code; the Modal probe imports only `src/sandbox/modal-image.ts#resolveModalImage`.
   - Each bench with a subdirectory splits the same way: `scripts/steering-bench.ts` and `scripts/auto-pilot-bench.ts` are the runners that call models; `scripts/steering-bench/lib.ts` and `scripts/auto-pilot-bench/lib.ts` hold the case loading and scoring that the tests import.
-  - `npm run dev-instance` and `qm dev` are the two launchers of `scripts/dev/cli.ts`; see scripts/dev/INDEX.md.
 
 ## Files
 

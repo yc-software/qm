@@ -35,7 +35,7 @@ A grant is one row saying "scope G holds `read` or `write` on resource R owned b
 
 ## State
 
-- Table `acl_grants` (`src/acl/postgres-grant-store.ts#acl_grants`), durable: one row per grant, columns `tenant_id`, `owner_scope_id`, `path` (the ref), `grantee_scope_id`, `permission`, `granted_by`. Primary key: tenant, owner, path, grantee, permission (`db/schema.sql#acl_grants_pkey`). In `src`, `plugins`, `cli` and `scripts` only `src/acl/postgres-grant-store.ts` runs SQL on it, apart from the manual re-keying script `scripts/migrate-principals-to-email.mjs#acl_grants`; migrations also write it (`db/migrations/0056-meeting-attendees-to-grants.sql#acl_grants`).
+- Table `acl_grants` (`src/acl/postgres-grant-store.ts#acl_grants`), durable: one row per grant, columns `tenant_id`, `owner_scope_id`, `path` (the ref), `grantee_scope_id`, `permission`, `granted_by`. Primary key: tenant, owner, path, grantee, permission (`db/schema.sql#acl_grants_pkey`). In `src`, `plugins`, `cli` and `scripts` only `src/acl/postgres-grant-store.ts` runs SQL on it, apart from the manual re-keying script `scripts/migrate-principals-to-email.mjs#acl_grants`.
 - Tenant: every statement carries `tenant_id = $1` and runs under the `tenant` argument (`src/acl/postgres-grant-store.ts#forTenant`). The table also has row-level security (`db/schema.sql#CREATE POLICY tenant_isolation ON public.acl_grants`).
 - Secondary index on grantee and `path` with `text_pattern_ops`, the shape of a `find` by grantees and `kind` (`db/schema.sql#acl_grants_by_grantee`).
 - A statement-level trigger bumps a per-tenant counter in `acl_grants_version` on every insert, update, delete or truncate (`db/schema.sql#acl_grants_bump_version`). No product code reads the counter; outside `db/schema.sql` only `test/projects-to-bots-migration.test.ts` names it.
@@ -50,7 +50,7 @@ A grant is one row saying "scope G holds `read` or `write` on resource R owned b
 - Compare-and-swap of a resource's whole grant set: `replaceGrantsIfCurrent`.
 - Lookalike audience rule: the HTTP API decides whether grants reach a room with its own function, `src/api/app-helpers.ts#grantsReachRoom`, over rows it reads with `find` (`src/api/app-helpers.ts#sharedRefs`). It judges all grants on one resource together; `audienceReaches` judges each row alone.
 - Lookalike move: `rehome` moves a resource's grant rows to a new owner scope. The app owner transfer does not call it: it re-grants under the new owner, adds a `write` grant for the old owner scope and revokes the old rows (`src/deploy/deploy-service.ts#transferAppOwner`).
-- Other things called grants, each with its own store: admin roles (`src/admin/admin-grant-store.ts#AdminGrant`), keychain credential grants to an audience scope (`src/credentials/keychain.ts#KeychainGrant`), standing command approvals (`src/types.ts#CommandApprovalGrant`). `src/admin/postgres-admin-grant-store.ts#rowToGrant` is a different function from `src/acl/postgres-grant-store.ts#rowToGrant`.
+- Other things called grants, each with its own store: admin roles (`src/admin/admin-grant-store.ts#AdminGrant`), keychain credential grants to an audience scope (`src/credentials/keychain.ts#KeychainGrant`), standing command approvals (`src/types.ts#CommandApprovalGrant`).
 
 ## Files
 

@@ -126,6 +126,11 @@ Covers: `desktop/desk/`
 | `desktop/desk/tests/manual/focus-witness.swift` | Samples frontmost app, window order and pointer position every 10 ms; prints violations as JSON.                                                                             |
 | `desktop/desk/tests/manual/focus-trace.m`       | Listen-only event tap that logs process notifications and window order to stderr for 20 s.                                                                                   |
 
+## Tests
+
+- CI runs `cargo fmt --check`, `clippy -D warnings`, `cargo test` and a release build on macOS only, for pull requests that touch this directory (`.github/workflows/desk-native.yml#cargo +stable test`, `.github/workflows/desk-native.yml#macos-15`); the clippy, test and build steps pass `--locked`, so a dependency change must update `Cargo.lock`. Unit tests are inline `#[cfg(test)]` modules; those in the macOS-only modules call live macOS APIs (AX, AppKit, the pasteboard), and one turns Secure Input on for its duration (`desktop/desk/src/intervention.rs#EnableSecureEventInput`). `cargo test` runs none of the three files under `tests/manual`: CI only compiles the Swift and Objective-C files (`.github/workflows/desk-native.yml#focus-witness.swift`), and the workflow does not reference `background-input.py`.
+- `activity`, `focus_protocol`, `keys`, `menu`, `outcome` and `tree` compile off macOS only under `cfg(test)` (`desktop/desk/src/main.rs#cfg(any(target_os = "macos", test))`); the binary built there contains none of them.
+
 ## Traps
 
 - A failing action does not produce an `error` reply. `act` returns `acted` with `completed` and `failure` (`desktop/desk/src/mac.rs#Reply::Acted { completed, failure`); `error` comes only from the checks before the action loop.
@@ -146,5 +151,3 @@ Covers: `desktop/desk/`
 - `desktop/desk/src/tree.rs#pub fn render` marks an unchanged line `~` when its id was rebound in this observation.
 - `Focus::finish` always returns `Ok` (`desktop/desk/src/focus.rs#pub fn finish`). The error branches for it in `act` and in `Drop for Focus` cannot run.
 - `Notices.pid` is written at `desktop/desk/src/mac.rs#observer.notices.pid = pid` and read nowhere; the struct is private to `mac.rs`.
-- Tests. CI runs `cargo fmt --check`, `clippy -D warnings`, `cargo test` and a release build on macOS only, for pull requests that touch this directory (`.github/workflows/desk-native.yml#cargo +stable test`, `.github/workflows/desk-native.yml#macos-15`); the clippy, test and build steps pass `--locked`, so a dependency change must update `Cargo.lock`. Unit tests are inline `#[cfg(test)]` modules; those in the macOS-only modules call live macOS APIs (AX, AppKit, the pasteboard), and one turns Secure Input on for its duration (`desktop/desk/src/intervention.rs#EnableSecureEventInput`). `cargo test` runs none of the three files under `tests/manual`: CI only compiles the Swift and Objective-C files (`.github/workflows/desk-native.yml#focus-witness.swift`), and the workflow does not reference `background-input.py`.
-- `activity`, `focus_protocol`, `keys`, `menu`, `outcome` and `tree` compile off macOS only under `cfg(test)` (`desktop/desk/src/main.rs#cfg(any(target_os = "macos", test))`); the binary built there contains none of them.

@@ -48,7 +48,7 @@ This directory stores the secrets QM keeps for people and for the org, and decid
 
 - Table `keychain_credentials` (`src/wiring.ts#keychain_credentials`): one `KeychainCredential` per id, all four families. `secretEnc` is inline ciphertext or a `vault:` reference; connector records also carry `refresh.refreshTokenEnc` and `refresh.idTokenEnc`. Durable.
 - Table `keychain_grants` (`src/wiring.ts#keychain_grants`): `KeychainGrant`, status `active`, `revoked` or `used`. Durable.
-- Table `keychain_asks` (`src/wiring.ts#keychain_asks`): `KeychainAsk`. The sweep deletes notified asks older than 14 days, but keeps the latest ask of a task when it has a thread reference and its credential still exists (`src/credentials/keychain.ts#ASK_PRUNE_AFTER_MS`). Durable. Also written by raw SQL outside the keychain: `src/triggers/trigger-store.ts#markBotWork` sets `botActor` on rows.
+- Table `keychain_asks` (`src/wiring.ts#keychain_asks`): `KeychainAsk`. The sweep deletes notified asks older than 14 days, but keeps the latest ask of a task when it has a thread reference and its credential still exists (`src/credentials/keychain.ts#ASK_PRUNE_AFTER_MS`). Durable. Also written by raw SQL outside the keychain: `src/triggers/trigger-store.ts#markBotWork` (see `src/triggers/INDEX.md`).
 - Table `secret_drops` (`src/wiring.ts#secret_drops`): `SecretDropRecord`, valid 7 days (`src/credentials/secret-drop.ts#SECRET_DROP_TTL_MS`). `redeem` removes the record; `siblings` deletes expired ones it passes.
 - Secret values: without Vault, AES-256-GCM ciphertext stored in the record itself (`src/connectors/connector-client-store.ts#encryptSecret`), under a key derived from `CONNECTOR_SECRET_KEY` (`src/wiring.ts#credentialKey`). With Vault, KV keys `<kvMount>/data/<tenant>/<name>@<uuid>`; each write makes a new key and the replaced one is deleted (`src/credentials/vault-secret-store.ts#secretPath`, `src/credentials/secret-store.ts#deleteReplacedSecrets`).
 - Advisory locks: `keychain-connector-refresh:<id>`, `keychain-file-update:<id>`, `keychain-ask:<id>` (`src/credentials/keychain.ts#lock.withLock`).
@@ -69,7 +69,7 @@ This directory stores the secrets QM keeps for people and for the org, and decid
 - A named keychain credential as process env, cached by revision: `src/credentials/keychain-env-credential.ts#keychainEnvCredential`.
 - Per-user model keys and model subscription logins already live in the keychain: `src/model/user-model-credential-store.ts#createUserModelCredentialStore` saves an env credential with service `model-<provider>`, or a connector token with account type `individual-model`.
 - `SecretSource` and `SecretStore` are different things. `SecretSource` (`src/credentials/secret-source.ts#SecretSource`) reads operator-provided secrets by name from env or AWS Secrets Manager. `SecretStore` (`src/credentials/secret-store.ts#SecretStore`) writes and reads the secrets QM stores itself, inline or in Vault; wiring passes the same factory to the other stores that encrypt (`src/wiring.ts#secrets: secretStore`).
-- Four materialize calls: `prepareMaterialize` (by grant) and `materializeOwnById` (one own credential) serve commands; `materializeOwn` (all own env credentials) is called only by `keychainEnvCredential`; `materializeOwnFiles` only by `src/model/company-chatgpt-auth.ts#materializeOwnFiles`.
+- Four materialize calls: besides `prepareMaterialize` and `materializeOwnById` (above), `materializeOwn` (all own env credentials) is called only by `keychainEnvCredential`; `materializeOwnFiles` only by `src/model/company-chatgpt-auth.ts#materializeOwnFiles`.
 - Two sandbox directories: `/tmp/agent-creds` (`src/credentials/resident-paths.ts#EPHEMERAL_CRED_DIR`) backs home symlinks for CLI logins; `/tmp/qm-credentials.*` (`src/credentials/execute-files.ts#qm-credentials`) holds keychain files for one command.
 - `approvalCardDestination` exists twice. `src/credentials/keychain-approval.ts#approvalCardDestination` takes a `KeychainAsk` and is the one in use. `src/slack/approval-cards.ts#approvalCardDestination` is a different function with no caller outside `test/slack-approval-cards.test.ts`.
 
@@ -109,7 +109,7 @@ This directory stores the secrets QM keeps for people and for the org, and decid
 
 ## Traps
 
-- `VAULT_TOKEN_<HOST>` (`src/credentials/connector-token.ts#envKey`) is the env name of a connector token and is unrelated to HashiCorp Vault. `VAULT_TOKEN` is the Vault auth token (`src/config.ts#VAULT_TOKEN`).
+- `VAULT_TOKEN_<HOST>` is unrelated to HashiCorp Vault; `VAULT_TOKEN` is the Vault auth token (`src/config.ts#VAULT_TOKEN`).
 - Org service credentials and connector tokens share the credentials table with personal ones. `listByOwner`, `listByOwners` and `listAllMetadata` hide them (`src/credentials/keychain.ts#listed`); `getCredential` and `getCredentials` do not.
 - Reading asks writes: `getAsk`, `listAsks` and `createAsk` call `src/credentials/keychain.ts#freshAsk`, which marks overdue pending asks expired and marks an ask approved when its grant already exists. `unnotifiedResolvedAsks` also deletes old asks.
 - `decide` returns before the requesting conversation is resumed: `resume` is not awaited, and on failure `notifiedAt` stays unset so the sweep fires it again (`src/credentials/keychain-approval.ts#native approval resume`).

@@ -84,7 +84,7 @@ Runtime:
 
 Utilities (`src/agent/agent-run.ts#createAgent`):
 
-- `oneShot`, `judge`, `screenSecurity`, `pickAckEmoji`, `generateTitle`, `suggestNextPrompt`, `summarizeApproval`, `summarizeCronEdit` return `undefined` when `routes.utility` finds no usable credential (`src/model/model-route.ts#servable`). `compactHistory` throws instead; `shouldRespond` returns `{ respond: true }` without a model call.
+- The `ModelUtilities` methods (Entry points) other than `contextTokenBudget` return `undefined` when `routes.utility` finds no usable credential (`src/model/model-route.ts#servable`). `compactHistory` throws instead; `shouldRespond` returns `{ respond: true }` without a model call.
 - `pickAckEmoji` has a 2 s timeout and throws when the reply is not a candidate. `generateTitle` reads the first 4,000 transcript characters and throws `TitleRejected` for titles over 60 characters, markdown, or reply-shaped text (`src/agent/session-title-prompt.ts#sanitizeTitle`).
 - Fixed model ids: `src/agent/session-title-prompt.ts#TITLE_MODEL_ID` (overridable by `src/config.ts#PI_TITLE_MODEL`), `src/agent/next-prompt-prompt.ts#NEXT_PROMPT_MODEL_ID`, `src/agent/utility-prompts.ts#CRON_EDIT_SUMMARY_MODEL_ID`. Title and cron-edit summary fall back to the default utility model; next-prompt does not. `judge` uses `src/config.ts#PI_JUDGE_MODEL` when set.
 
@@ -99,7 +99,7 @@ Utilities (`src/agent/agent-run.ts#createAgent`):
 
 ## Already here, don't rebuild
 
-- One model call with no tools: `Agent.oneShot` or `Agent.judge` (they pick the utility route), or the exported `src/agent/agent-run.ts#export async function oneShot` when you have a route.
+- One model call with no tools: `Agent.oneShot` or `Agent.judge` (utility route), or the exported `oneShot` (Entry points) when you have a route.
 - Items to provider messages: `src/agent/replay.ts#reconstructMessagesFromHistory`. Items to a plain text transcript: `src/agent/context-compaction.ts#compactTranscript`.
 - Token estimates for items, cached: `src/agent/context-compaction.ts#estimateHistoryTokens`.
 - The last copy of a snapshot stored on user items: `src/agent/context-snapshot.ts#retainedSnapshot` (callers use it for memory recall, roster, guidance, client-surface and app-source deltas).
@@ -113,7 +113,7 @@ Utilities (`src/agent/agent-run.ts#createAgent`):
   - `src/agent/goal.ts` is the goal state machine and prompts; `src/agent/agent-tools/goal.ts` is the `goal` tool that calls it.
   - `src/agent/agent-tools.ts` assembles and filters tools; the tools themselves are in `src/agent/agent-tools/`.
   - `src/agent/compaction-bench.ts` is the benchmark library (case parsing, judge prompt); `scripts/compaction-bench.ts` runs it.
-  - `src/agent/context-compaction.ts#forModelContext` is the model's view; `src/agent/context-compaction.ts#forSearchView` is the `history` tool's view (no tool results, reasoning or narration).
+  - `src/agent/context-compaction.ts#forSearchView` is the `history` tool's view (no tool results, reasoning or narration), not `forModelContext`.
   - `src/agent/goal.ts#meterGrindCall` counts the current `runTurn`; `src/agent/goal.ts#meterGoalCall` adds to `goal.tokensUsed`, which persists.
 
 ## Files
@@ -185,5 +185,3 @@ Utilities (`src/agent/agent-run.ts#createAgent`):
 - An agent reply with `body.via` replays as a user message tagged `from="agent"`, and `seedPriorTurns` returns user-role messages only, assistant turns included. `priorTurns` are used only when no history item reconstructs (`src/agent/agent-run.ts#seedPriorTurns(priorTurns`).
 - `src/agent/goal.ts#supersedeGoal` replaces a goal by mutating the same object, so every holder sees the new goal.
 - `src/agent/turn-support.ts#recordStoppedTurn` writes nothing when `turn.shutdown` is aborted and the stop was not a user stop.
-- When the summary call fails, `src/core/orchestrator/compaction.ts#compactRecent` writes a recent-only marker; `deterministicCompactSummary` is test-only (see Tests).
-- `src/agent/provider-payload.ts#guardOutputBudget` changes the payload in place; `src/agent/context-compaction.ts#INTERRUPTED_TOOL_RESULT` is also re-exported by `src/agent/replay.ts`.

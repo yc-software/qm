@@ -30,7 +30,7 @@ OAuth:
 - Slack connects as the user: scopes go in `user_scope`, and the exchange keeps the user token, falling back to the bot token (`src/connectors/oauth.ts#slackExchange`). It stores no refresh token or expiry.
 - Token endpoints: unless the caller passes `fetchImpl`, exchange and refresh go through `publicFetch` with a 15-second timeout (`src/connectors/oauth.ts#realFetch`). A token URL that resolves to a private network address is refused unless its exact origin is listed in `PRIVATE_NETWORK_ALLOWED_ORIGINS`; loopback, link-local and cloud metadata addresses are refused even then (`src/util/network.ts#createPublicFetch`).
 - OAuth state lasts ten minutes and is single use. A flow record is deleted by `finish` (`src/connectors/oauth-flow-store.ts#OAUTH_FLOW_TTL_MS`); a sealed blob is age-checked by `src/connectors/oauth.ts#openOAuthState`. For both, the callback claims the state nonce in the replay store (`src/api/routes/connectors.ts#replayDedupe.claim`).
-- Consent links last 24 hours (`src/connectors/consent-link.ts#CONSENT_LINK_TTL_MS`). `peek` leaves the link in place; `redeem` deletes it.
+- Consent links last 24 hours (`src/connectors/consent-link.ts#CONSENT_LINK_TTL_MS`).
 - Who may start and finish a flow, mint a consent link or use a redirect URI is decided in `src/api/routes/connectors.ts`; see `src/api/routes/INDEX.md`.
 
 Secret box:
@@ -46,12 +46,11 @@ Slack emoji:
 
 - An upload uses the caller's saved Slack browser session, or else the session of the principal named in env `SLACK_EMOJI_FALLBACK_PRINCIPAL`; with neither it returns an error result (`src/connectors/emoji-upload-service.ts#chooseEmojiPrincipal`).
 - The workspace is the request's `workspace`, or else the connector workspace passed in. It must be `slack.com` or a subdomain, over `https`, with no credentials, port, path, query or fragment (`src/connectors/emoji-upload-service.ts#normalizeWorkspace`). The name must match `src/connectors/emoji-upload-service.ts#EMOJI_NAME_RE`.
-- Failures, network errors included, come back as `{ ok: false, error }` results, not throws.
-- The routes need an agent capability token.
+- Failures, network errors included, are returned as `{ ok: false, error }` results, not throws.
 
 Background jobs (`src/connectors/background-exec-broker.ts#createBackgroundBroker`):
 
-- The broker exists only when the sandbox supports process sessions; the wiring creates the process registry under the same condition (`src/core/orchestrator/turn-tools.ts#supportsProcessSessions`, `src/wiring.ts#supportsProcessSessions(sandbox)`).
+- When the broker exists: `src/core/orchestrator/INDEX.md` (Sandboxes and tools).
 - `start` needs a non-empty purpose and a computer with a `resourceId` (`src/connectors/background-exec-broker.ts#background jobs need a lasting computer`). It returns once the process exits or after five seconds, with the output read so far.
 - A job's time-to-live is the requested value, or the default, capped at the maximum. The defaults are 1,800 s and 3,600 s; env `BACKGROUND_JOB_TTL_SEC` and `BACKGROUND_JOB_TTL_MAX_SEC` override them (`src/config.ts#BACKGROUND_JOB_TTL_SEC`).
 - `start` reattaches instead of launching when the same starter (tenant, actor, bot or not) already has a running job with the same whitespace-normalized command on the same computer and scope (`src/connectors/background-exec-broker.ts#runningJobStartedBy`). It never reattaches when the start carries credentials, when redaction changed the command, or when the broker has no `starter`.
@@ -78,7 +77,7 @@ Background jobs (`src/connectors/background-exec-broker.ts#createBackgroundBroke
 - Provider lookup that includes public clients: `src/connectors/oauth.ts#oauthProvider`, `src/connectors/oauth.ts#oauthProviderEntries`. Host to provider label: `src/connectors/oauth.ts#connectorHostLabel`.
 - The callback URL for a provider: `src/connectors/oauth.ts#oauthCallbackUrl`. The session id in a return path ending `/s/<id>`: `src/connectors/connection-wake.ts#returnPathSession`.
 - Lookalikes. `exchangeCode` here is for connector tokens; sign-in uses `plugins/portal/src/oidc.ts#exchangeCode`. `oauthCallbackUrl` here builds `/v1/connectors/oauth/<provider>/callback`; `src/surfaces/slack-installation.ts#oauthCallbackUrl` is a local function for the Slack app install. Connections made through Composio are separate code (`src/api/routes/composio.ts#composioRoutes`).
-- Two carriers of OAuth state: the flow store (`src/connectors/oauth-flow-store.ts#createOAuthFlowStore`) and the sealed blob (`src/connectors/oauth.ts#sealOAuthState`). `buildApp` always wires the flow store, so a built app never seals at start (`src/api/routes/connectors.ts#beginOAuthFlow`); the callback still accepts a sealed blob when the store holds no record for the state (`src/api/routes/connectors.ts#resumeOAuthFlow`).
+- Two carriers of OAuth state: the flow store (`src/connectors/oauth-flow-store.ts#createOAuthFlowStore`) and the sealed blob (`src/connectors/oauth.ts#sealOAuthState`). `buildApp` always wires the flow store, so a built app never seals at start (`src/api/routes/connectors.ts#beginOAuthFlow`); the callback also accepts a sealed blob when the store holds no record for the state (`src/api/routes/connectors.ts#resumeOAuthFlow`).
 
 ## Files
 

@@ -126,7 +126,7 @@ Locks, env files, preflight
   - Two lists of sandbox backends: `cli/src/providers.ts#SANDBOX_BACKENDS` holds the 7 ids valid for `sandbox.backend`; `cli/src/sandbox-providers.ts#SANDBOX_BACKEND_NAMES` holds the 11 built-in names, is the source of core's backend-name type (`src/sandbox/sandbox-routing.ts#SandboxBackendName`), and is what custom provider ids are checked against.
   - Two state modules: `cli/src/state.ts` is the Docker state file plus the generic lock; `cli/src/render-state.ts` is the Render resource record.
   - Two Render API clients: `cli/src/render-api.ts#renderClient` is the CLI's; core has its own, `src/deploy/render-api.ts#createRenderApi`.
-  - The cross-tool credential-path rule exists twice: `cli/src/sandbox-layer.ts#layerLinks` for `qm check` and `src/deployment/load-layer.ts#assertDisjointCredentialLinks` in core. The 1,000,000-byte cap also exists twice: `cli/src/deployment-layer.ts#deploymentLayerBody` and `cli/src/sandbox-layer.ts#1_000_000`.
+  - The cross-tool credential-path rule exists twice: `cli/src/sandbox-layer.ts#layerLinks` for `qm check` and `src/deployment/load-layer.ts#assertDisjointCredentialLinks` in core. The 1,000,000-byte cap exists three times: `cli/src/deployment-layer.ts#deploymentLayerBody`, `cli/src/sandbox-layer.ts#1_000_000` and `cli/src/backends/aws.ts#putDeploymentLayerArtifact`.
   - Digest checks: `cli/src/config.ts#isDigestPinned` and `cli/src/manifest.ts#immutableRef` require a full `@sha256:<64 hex>` suffix; `sandbox.baseImage` validation only looks for the substring.
   - `cli/src/credential-paths.ts` holds the constants. `cli/src/tool-descriptor.ts#credentialPathError` checks a tool's credential paths against them; `src/credentials/resident-paths.ts#ephemeralCredLinkScript` is the core code that links those paths.
 
@@ -173,18 +173,18 @@ Locks, env files, preflight
 
 ## Tests
 
-- CLI tests run from `cli/` with `npm test` and `npm run test:e2e` (`cli/package.json#test:e2e`). They need no database or cloud account: provider CLIs are faked through `AWS_BIN`, `FLY_BIN` and a fake `docker` on `PATH`, and `fetch` is stubbed.
+- How to run the tests and what they fake: `cli/INDEX.md` (Tests). `fetch` is stubbed.
 - Config schema: `cli/test/config.test.ts`, `cli/test/config-aws.test.ts`. Secret set and routing: `cli/test/secrets.test.ts`, `cli/test/combined-services.test.ts`. Dispatch, `check --json` clause ids and exit codes: `cli/test/cli-dispatch.test.ts`.
 - `cli/test/tool-descriptor.test.ts`: `tool.json` rules including the backtracking guard; also asserts that core and the CLI export the identical parser functions.
 - `cli/test/deployment-layer.test.ts`: bundle order and hash, junk-file exclusion, the 1 MB cap, signing headers, retry then defer. `cli/test/state.test.ts`: lock release and stale-owner reclaim.
 - `cli/test/scope-storage-key.test.ts` pins four exact persisted key strings.
 - Root tests (runner: root `INDEX.md` (Tests)): `test/core-cli-import-closure.test.ts` is a source-text test that every `cli/src` file core or the egress proxy imports is in its image's `COPY cli/src/` line; `test/secret-schema-drift.test.ts` and `test/secret-schema-conformance.test.ts` pin parity between `cli/src/secrets.ts` and `src/deployment/secret-schema.ts`; `test/web-releases.test.ts` covers `readWebBundleLayout` with core's release code; `test/release-workflows.test.ts` reads `SERVICE_NAMES`; `test/render-minio-scripts.test.ts` runs the MinIO init command against real containers and is skipped without a Docker daemon.
-- `deploy/stacks/acme/test/conformance.test.ts` imports `@yc-software/qm/contract`, so the CLI must be built first. `cli/test/stack-configs.test.ts` loads every checked-in config under `deploy/stacks/`.
+- `cli/test/stack-configs.test.ts` loads every checked-in config under `deploy/stacks/`.
 - Tests filed under another module's name: `canonicalJson` in `cli/test/util.test.ts`, `mintLocalSecret` in `cli/test/setup.test.ts`, `parseSkillFrontmatter` in `cli/test/tool-descriptor.test.ts`.
 
 ## Traps
 
-- Core imports ten of these files by relative path: `canonical-json.ts`, `credential-paths.ts`, `deployment-files.ts`, `frontmatter.ts`, `render-job-command.ts`, `render-source.ts`, `sandbox-providers.ts`, `scope-storage-key.ts`, `tool-descriptor.ts`, `web-release.ts`. Changing them changes server behavior, for example approval keys built from `canonicalJson` (`src/core/approval-id.ts#toolCallApprovalKey`). The core image copies a fixed list of `cli/src` files, those ten plus `log.ts` (`deploy/core/Dockerfile#COPY cli/src/`), and the egress-proxy image copies five (`deploy/egress-proxy/Dockerfile#COPY cli/src/`). An import added to one of them from a `cli/src` file outside the list, for example `cli/src/util.ts`, is missing in the image.
+- Core imports ten of these files by relative path: `canonical-json.ts`, `credential-paths.ts`, `deployment-files.ts`, `frontmatter.ts`, `render-job-command.ts`, `render-source.ts`, `sandbox-providers.ts`, `scope-storage-key.ts`, `tool-descriptor.ts`, `web-release.ts`. Changing them changes server behavior, for example approval keys built from `canonicalJson` (`src/core/approval-id.ts#toolCallApprovalKey`). The core and egress-proxy images copy a fixed list of `cli/src` files (see `deploy/INDEX.md`, Can and can't, Core image). An import added to one of them from a `cli/src` file outside the list, for example `cli/src/util.ts`, is missing in the image.
 - `scripts/` imports `cli/src/util.ts#readEnvFile` and `cli/src/config.ts#validOrgId` (`scripts/dev/cli.ts#validOrgId`), so those are not CLI-private either.
 - `cli/src/scope-storage-key.ts#scopeStorageKey` output is the stored object name of AWS sandbox home snapshots (`src/sandbox/aws-sandbox.ts#s3LeafFor`); changing it changes where existing ones are looked up.
 - Exit code 2 needs the `cli.invocation` clause. An unknown command, a bad `--target`, `dev --ci` with another word, and the top-level usage errors of `slack`, `infra`, `layer`, `proof`, `sandbox` and `secrets` lack it and exit 1 (`cli/src/cli.ts#unknown command`).

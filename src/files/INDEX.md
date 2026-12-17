@@ -75,7 +75,7 @@ A file artifact (a "Files record") is a row in `file_artifacts`: id, owner scope
 
 ## Tests
 
-- Run as described in `INDEX.md` (root Tests).
+- Runner and Postgres needs: root `INDEX.md` (Tests).
 - The four test files that build the S3 byte store or direct uploads use a stub or fake S3 client; none needs a real bucket.
 - `test/postgres-file-artifact-store.test.ts`: `put` idempotent by id, keyset listing and filters, delete fences `publish`, `replaceContent` outcomes, edit-blob reclaim, documents grouped by content hash.
 - `test/file-artifact-store.test.ts`: `files/<sha256>` keys dedupe; delete removes the row, not shared bytes.
