@@ -17,7 +17,14 @@ const draft = (name: string, body: string) => ({ name, description: `About ${nam
 test("pages version on every write, refuse stale edits and stay forgotten", async () => {
   const store = createPostgresPageStore(testDatabaseUrl()).forTenant(testTenant);
   const bot = scopeId("persona", randomUUID());
-  const first = await store.create(bot, draft("Orientation schedule", "Monday at 10. See [[onboarding-buddies]]."), by);
+  const first = await store.create(
+    bot,
+    draft(
+      "Orientation schedule",
+      "Monday at 10. See [[ onboarding-buddies |buddies]], not `[[badges]]`.\n```\n[[desks]]\n```",
+    ),
+    by,
+  );
   assert.equal(first.slug, "orientation-schedule");
   assert.deepEqual(first.links, ["onboarding-buddies"]);
   assert.equal((await store.create(bot, draft("Orientation schedule", "dupe"), by)).slug, "orientation-schedule-2");

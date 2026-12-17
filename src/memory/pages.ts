@@ -93,13 +93,34 @@ export function isPageSlug(slug: string): boolean {
   );
 }
 
-export function pageLinks(body: string): string[] {
+function outsideCode(body: string): string {
+  let fenced = false;
+  const prose: string[] = [];
+  for (const line of body.split("\n")) {
+    const start = line.trimStart();
+    if (start.startsWith("```") || start.startsWith("~~~")) {
+      fenced = !fenced;
+      continue;
+    }
+    if (!fenced)
+      prose.push(
+        line
+          .split("`")
+          .filter((_, i) => i % 2 === 0)
+          .join(" "),
+      );
+  }
+  return prose.join("\n");
+}
+
+export function pageLinks(markdown: string): string[] {
   const links: string[] = [];
+  const body = outsideCode(markdown);
   let at = body.indexOf("[[");
   while (at >= 0) {
     const end = body.indexOf("]]", at + 2);
     if (end < 0) break;
-    const target = body.slice(at + 2, end).split("|")[0] ?? "".trim();
+    const target = (body.slice(at + 2, end).split("|")[0] ?? "").trim();
     const slug = target.endsWith(".md") ? target.slice(0, -3) : target;
     if (isPageSlug(slug) && !links.includes(slug)) links.push(slug);
     at = body.indexOf("[[", end + 2);
