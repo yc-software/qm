@@ -1105,6 +1105,8 @@ describe("/v1/keychain routes (capability-authed)", () => {
     );
     await built.directory.replaceChannels(
       [
+        { channelId: "C_UNSHARED", name: "unshared", isPrivate: false },
+        { channelId: "C_EXTERNAL", name: "external", isPrivate: false, isExternal: true },
         { channelId: "C_SECONDS", name: "seconds", isPrivate: false },
         { channelId: "C_BAD_EXP", name: "bad-exp", isPrivate: false },
         { channelId: "C7", name: "grants", isPrivate: false },
@@ -1114,6 +1116,8 @@ describe("/v1/keychain routes (capability-authed)", () => {
         { channelId: "C8", name: "file-grants", isPrivate: false },
       ],
       [
+        { channelId: "C_UNSHARED", principalId: "A_UNSHARED" },
+        { channelId: "C_EXTERNAL", principalId: "A_UNSHARED" },
         { channelId: "C_SECONDS", principalId: "U_SECONDS" },
         { channelId: "C_BAD_EXP", principalId: "U_BAD_EXP" },
         { channelId: "C7", principalId: "OWNER" },
@@ -1237,6 +1241,12 @@ describe("/v1/keychain routes (capability-authed)", () => {
     assert.equal(await unshared("B_UNSHARED", GROUP, { keychainMembers, botActor: true }), 403);
     assert.equal(await unshared("B_UNSHARED", GROUP, { keychainMembers, internalAudience: false }), 403);
     assert.equal(await unshared("LEFT_UNSHARED", GROUP, { keychainMembers }), 403);
+    const channel = scopeId("channel", "C_UNSHARED");
+    assert.equal(await unshared("B_UNSHARED", channel, { keychainMembers }), 403);
+    assert.deepEqual(await unshared("A_UNSHARED", channel, { keychainMembers }), [
+      { ...listed[0], owner: "A_UNSHARED" },
+    ]);
+    assert.equal(await unshared("A_UNSHARED", scopeId("channel", "C_EXTERNAL"), { keychainMembers }), 403);
     const OWN = personalScope("A_UNSHARED");
     assert.deepEqual(await unshared("A_UNSHARED", OWN, {}), [{ ...listed[0], owner: "A_UNSHARED" }]);
     assert.deepEqual(await unshared("A_UNSHARED", OWN, { ownerConnections: true }), [], "usable own logins");

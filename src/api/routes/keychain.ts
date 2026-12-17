@@ -265,9 +265,11 @@ const listUnshared = keychainRoute(async ({ res, app }, kc, capability) => {
   const { actorId, scopeId, personaScope } = capability;
   if (!mayListUnshared(capability))
     throw new KeychainError(403, "credentials can't be listed in bot-started work or with outside guests present");
-  if (!(await app.belongsToScope(actorId, scopeId)))
-    throw new KeychainError(403, "listing needs current access to this conversation");
   const here = new Set((await app.currentScopeMembers(scopeId))?.map((p) => personKey(p.id)));
+  const { kind } = parseScopeId(scopeId);
+  const member =
+    kind === "channel" || kind === "group" ? here.has(personKey(actorId)) : await app.belongsToScope(actorId, scopeId);
+  if (!member) throw new KeychainError(403, "listing needs current membership in this conversation");
   const keychainMembers = (capability.keychainMembers ?? []).filter((p) => here.has(personKey(p.id)));
   const ids = [actorId, ...keychainMembers.map((p) => p.id)];
   const [entriesByOwner, connectorsByOwner, grants] = await Promise.all([

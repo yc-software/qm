@@ -302,7 +302,7 @@ test("addConversationBlocks omits credentials with unscreened service and strips
     },
   };
   await addConversationBlocks(turn);
-  assert.doesNotMatch(blocks["Credentials"] ?? "", /shared with this conversation/, "bot-started work gets no count");
+  assert.doesNotMatch(blocks["Credentials"] ?? "", /\/v1\/keychain\/unshared/, "bot-started work gets no count");
   await addConversationBlocks({ ...turn, control: { ...turn.control!, botActor: false, ownerConnections: true } });
   const text = blocks["Credentials"] ?? "";
   assert.ok(text.includes("github (own-acct)") && text.includes("linear (team-ok)"));
