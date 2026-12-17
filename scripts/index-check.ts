@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { lockfiles } from "./wall-of-shame-check.ts";
+import { isTest, lockfiles } from "./wall-of-shame-check.ts";
 
 type Repo = { files: string[]; binary: Set<string>; read: (path: string) => string };
 type Index = { path: string; covers: string[]; spans: string[]; rows: string[] };
@@ -25,20 +25,18 @@ const productMarkdown = [
   "cli/templates/",
   ".claude/skills/",
   ".codex/skills/",
-  "vendor/",
 ];
 const generated = ["db/schema.sql", "db/vector.sql"];
 
 const baseName = (file: string) => file.slice(file.lastIndexOf("/") + 1);
-const folders = (file: string) => file.split("/").slice(0, -1);
 const isDoc = (file: string) => docExtensions.some((extension) => file.endsWith(extension));
 const isIndex = (file: string) => baseName(file) === "INDEX.md";
+const exempt = (file: string) => isTest(file) || file.startsWith("vendor/");
 
 function owned(repo: Repo, file: string) {
   const name = baseName(file);
-  if (isDoc(file) || repo.binary.has(file) || generated.includes(file) || file.startsWith("vendor/")) return false;
-  if (name === "package.json" || lockfiles.includes(name) || name.includes(".test.")) return false;
-  return !folders(file).some((folder) => folder === "fixtures" || folder.endsWith("Tests"));
+  if (isDoc(file) || exempt(file) || repo.binary.has(file) || generated.includes(file)) return false;
+  return name !== "package.json" && !lockfiles.includes(name);
 }
 
 function codeSpans(text: string) {
@@ -96,7 +94,7 @@ export function indexProblems(repo: Repo, changed?: string[]) {
   const problems: string[] = [];
   for (const file of repo.files) {
     const kept = keptDocs.includes(file) || productMarkdown.some((prefix) => file.startsWith(prefix));
-    if (isDoc(file) && !isIndex(file) && !kept && !folders(file).includes("fixtures"))
+    if (isDoc(file) && !isIndex(file) && !kept && !exempt(file))
       problems.push(
         `${file}: the only docs are INDEX.md files. Move what it says into the INDEX.md that covers the code.`,
       );
