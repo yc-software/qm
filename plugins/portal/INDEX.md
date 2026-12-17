@@ -91,7 +91,7 @@ Imported by other code: `plugins/portal/src/session.ts` from `src/api/browser-se
   - Two body readers: `plugins/chassis/src/http.ts#readBody` (auth forms; throws `PayloadTooLargeError`) and the local `plugins/portal/src/index.ts#readRequestBody` (secret drop only).
   - Two different `AppTarget` interfaces: `plugins/portal/src/app-handoff.ts#AppTarget` and `plugins/portal/src/proxy.ts#AppTarget`.
   - `FORWARD_OAUTH_HEADERS` and `FORWARD_BROKER_HEADERS` hold the same four names (`plugins/portal/src/proxy.ts#FORWARD_BROKER_HEADERS`).
-  - The admin-login token is written by the CLI with its own HMAC code (`cli/src/commands/admin-login.ts#adminLoginUrl`) and read here with `open` (`plugins/portal/src/admin-login.ts#openAdminLogin`); nothing shares the label or layout between them, and `cli/test/admin-login.test.ts` and `test/admin-login-token.test.ts` catch drift.
+  - The admin-login token is written by the CLI with its own HMAC code (`cli/src/commands/admin-login.ts#adminLoginUrl`) and read here with `open` (`plugins/portal/src/admin-login.ts#openAdminLogin`); nothing shares the label or layout between them (drift tests under Tests).
 
 ## Files
 
@@ -146,8 +146,6 @@ Imported by other code: `plugins/portal/src/session.ts` from `src/api/browser-se
 - `?company=` on `/auth/desktop` changes the workspace of the session handed to the native app without changing the browser cookie (`plugins/portal/src/company-install.ts#companySession`).
 - `settle` with no workspace and no pin finishes sign-in with no `t` claim (`plugins/portal/src/tenant-choice.ts#settle`). The 403 "No workspace" page appears only when core reports a shared deployment (`plugins/portal/src/pages.ts#noWorkspaceHtml`).
 - Card pages take their brand label from the surface-config entry of the empty workspace key, whatever the viewer's workspace: `setCardBrandSource` is wired to `surfaceConfigs.selfLabel()` with no argument (`plugins/portal/src/index.ts#setCardBrandSource`).
-- `nodemailer` is a declared dependency that no file under `plugins/portal/src` or `plugins/portal/test` imports; `knip.json#plugins/portal` lists it under `ignoreDependencies`.
-- `randomToken` returns hex (`plugins/portal/src/session.ts#randomToken`), so desktop token ids are 36 hex characters (`plugins/portal/src/desktop-login.ts#signedInFrom`), while the CLI's admin-login id is 24 base64url characters (`plugins/portal/src/admin-login.ts#openAdminLogin`).
 - `handle` sets `x-frame-options: DENY`, HSTS, `referrer-policy: no-referrer` and `nosniff` on the response before any routing (`plugins/portal/src/index.ts#strict-transport-security`); `proxyToAppHost` removes the frame header again for app hosts (`plugins/portal/src/proxy.ts#x-frame-options`).
 - After `POST /auth/logout` the redirect is `/auth/signed-out` only when a session existed and either there is no broker or the session came from the trusted provider; otherwise `/`. `GET /auth/signed-out` answers 409 while a session exists (`plugins/portal/src/index.ts#/auth/signed-out`).
 - `/connect/<provider>/self-connect?auto=1` starts the connection at most once per principal per browser, then just redirects to `returnTo` (`plugins/portal/src/index.ts#AUTO_CONNECT_COOKIE`). After a primary sign-in with a Microsoft issuer, `finishSignIn` sends the browser there when core reports Microsoft configured but not connected (`plugins/portal/src/index.ts#microsoftUnconnected`).
