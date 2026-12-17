@@ -42,6 +42,7 @@ final class NativeTranscript: @unchecked Sendable {
   struct Tool: Decodable {
     let label: String
     let icon: String
+    let state: String
   }
 
   static let shared = NativeTranscript()
@@ -78,6 +79,10 @@ final class NativeTranscript: @unchecked Sendable {
     }
   }
 
+  func slackPlain(_ wire: String) -> String {
+    call("slackPlain", wire) ?? wire
+  }
+
   func worked(_ seconds: Double) -> String {
     call("worked", seconds) ?? "Worked"
   }
@@ -88,7 +93,7 @@ final class NativeTranscript: @unchecked Sendable {
     let tool =
       self.call("tool", Self.row(call: call, result: result, pending: pending), status)
       .flatMap { try? JSONDecoder().decode(Tool.self, from: Data($0.utf8)) }
-      ?? Tool(label: "Working", icon: "wrench")
+      ?? Tool(label: "Working", icon: "wrench", state: "ok")
     lock.withLock { tools[key] = tool }
     return tool
   }
@@ -97,8 +102,7 @@ final class NativeTranscript: @unchecked Sendable {
     let json = rows.map { row in
       Self.row(
         call: row.work.entry.presentationRole == "tool_call" ? row.work.entry : nil,
-        result: row.work.result,
-        pending: row.active && row.work.state(active: true) == .approval)
+        result: row.work.result, pending: row.active)
     }
     return call("summary", "[" + json.joined(separator: ",") + "]", status) ?? "Thought"
   }

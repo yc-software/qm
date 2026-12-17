@@ -495,18 +495,36 @@ func chatMessages(_ items: [Item], runID: String? = nil, surface: String? = nil)
     } else if let id = entry.turnId {
       currentRunID = id
     }
-    guard let seq = entry.seq else { continue }
+    guard let seq = entry.seq, entry.source != nil else { continue }
     entries[seq] = entry
     runs[seq] = currentRunID
   }
   var messages: [ChatMessage] = []
+  var carried: [Item] = []
   for row in NativeTranscript.shared.rows(items, slack: surface == "slack") {
-    let activity = (row.activity ?? []).compactMap { entries[$0] }.filter(NativeWorkItem.supports)
+    var activity = (row.activity ?? []).compactMap { entries[$0] }.filter(NativeWorkItem.supports)
     let source = row.seq.flatMap { entries[$0] }
     guard let anchor = source ?? (row.activity ?? []).last.flatMap({ entries[$0] }),
       let seq = anchor.seq
-    else { continue }
-    let id = source?.id ?? "activity:\((activity.first ?? anchor).id)"
+    else {
+      if let last = messages.lastIndex(where: { $0.role == "assistant" }) {
+        messages[last].files += (row.files ?? []).map {
+          DeliveredFile(name: $0.name, artifactId: $0.artifactId)
+        }
+      }
+      continue
+    }
+    let workOnly = row.kind == "assistant" && (row.text ?? "").isEmpty && (row.files ?? []).isEmpty
+    if workOnly, source == nil, row.stopped != true {
+      carried += activity
+      continue
+    }
+    if row.kind == "user", row.steered != true { carried = [] }
+    if ["assistant", "narration", "error"].contains(row.kind) {
+      activity = carried + activity
+      carried = []
+    }
+    let id = workOnly ? activity.first.map { "activity:\($0.id)" } ?? anchor.id : anchor.id
     let files = (row.files ?? []).map { DeliveredFile(name: $0.name, artifactId: $0.artifactId) }
     func message(_ role: String, notice: ChatNotice? = nil) -> ChatMessage {
       var message = ChatMessage(
@@ -538,14 +556,17 @@ func chatMessages(_ items: [Item], runID: String? = nil, surface: String? = nil)
       reply.earlier = row.earlier ?? []
       reply.workSeconds = activity.isEmpty ? nil : row.seconds
       let shown = !reply.text.isEmpty || !files.isEmpty || !activity.isEmpty
-      if row.stopped != true || shown { messages.append(reply) }
+      if shown { messages.append(reply) }
       if row.stopped == true {
         messages.append(
           ChatMessage(
             id: shown ? "stopped:\(id)" : id, role: "notice", text: "", runID: reply.runID,
             sequence: seq, createdAt: anchor.createdAt, notice: .stopped))
       }
-    case "error": messages.append(message("error"))
+    case "error":
+      var failure = message("error")
+      failure.activity = activity
+      messages.append(failure)
     case "approval":
       if let approved = row.approved, let command = row.command {
         messages.append(

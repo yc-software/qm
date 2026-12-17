@@ -234,30 +234,26 @@ struct NativeWorkItem: Identifiable {
   }
 
   func state(active: Bool, turnFailed: Bool = false) -> State {
-    guard let result else { return active ? .running : turnFailed ? .failed : .unconfirmed }
-    let payload = result
-    if payload.body?.blocked == "needs_approval" { return .approval }
-    let data = payload.details
-    let completedNonzero =
-      entry.tool == "sandbox" && entry.body?.action == "exec"
-      && data?["code"] != nil && data?["code"] != .number(0)
-      && data?["timedOut"] == .bool(false)
-      && (data?["stdout"]?.string != nil || data?["stderr"]?.string != nil)
-    return (payload.isError == true && !completedNonzero) || payload.body?.error != nil
-      || payload.body?.denied == true || payload.body?.ok == false
-      || data?["timedOut"] == .bool(true) || data?["quarantined"] == .bool(true)
-      ? .failed : .complete
+    switch presentation(active: active, turnFailed: turnFailed).state {
+    case "running": .running
+    case "failed": .failed
+    case "approval": .approval
+    case "attempted": .unconfirmed
+    default: .complete
+    }
   }
 
   var failed: Bool { state(active: false) == .failed }
 
   func presentation(active: Bool, turnFailed: Bool = false) -> NativeTranscript.Tool {
-    if isThinking { return NativeTranscript.Tool(label: "Thinking", icon: "brain") }
+    if isThinking {
+      return NativeTranscript.Tool(
+        label: "Thinking", icon: "brain", state: active ? "running" : "ok")
+    }
     return NativeTranscript.shared.tool(
       call: entry.presentationRole == "tool_call" ? entry : nil,
       result: result ?? (entry.presentationRole == "tool_result" ? entry : nil),
-      status: active ? "working" : turnFailed ? "failed" : "complete",
-      pending: active && state(active: true) == .approval)
+      status: active ? "working" : turnFailed ? "failed" : "complete", pending: active)
   }
 
   func label(active: Bool, turnFailed: Bool = false) -> String {

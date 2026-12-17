@@ -27,10 +27,10 @@ test("the iOS app ships the current web transcript builder, and it runs without 
   ];
   const rows = JSON.parse(runInContext(`transcript.rows(${JSON.stringify(JSON.stringify(items))}, true)`, context));
   assert.deepEqual(
-    rows.map((row: Record<string, unknown>) => [row.kind, row.seq, row.text, row.worked, row.earlier, row.reactions]),
+    rows.map((row: Record<string, unknown>) => [row.kind, row.seq, row.text, row.seconds, row.earlier, row.reactions]),
     [
       ["user", 1, "hi [@Ada](qm-mention:Ada) 🎉", undefined, undefined, []],
-      ["assistant", 3, "New", "Worked for 1h 2m 5s", ["Old"], [{ emoji: "👍", people: ["Ada"] }]],
+      ["assistant", 3, "New", 3725, ["Old"], [{ emoji: "👍", people: ["Ada"] }]],
       ["assistant", 7, "Second", undefined, ["First"], []],
       ["status", 8, "Held", undefined, undefined, undefined],
     ],
@@ -41,6 +41,7 @@ test("the iOS app ships the current web transcript builder, and it runs without 
     {
       label: "Searching for foo in src",
       icon: "search",
+      state: "running",
     },
   );
 });

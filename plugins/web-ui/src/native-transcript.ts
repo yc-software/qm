@@ -16,7 +16,7 @@ import { charForName } from "./emoji-picker.ts";
 import { viaSourceText } from "./via-label.ts";
 import { workSeconds, workedLabel } from "./work-duration.ts";
 import { activityDescription, activityGroupSummary, sessionPresentation } from "./activity-presentation.ts";
-import { rowArgs, rowTool, toolCategory, type ToolRowModel } from "./timeline.ts";
+import { rowArgs, rowTool, toolBody, toolCategory, toolRowKind, type ToolRowModel } from "./timeline.ts";
 import { toolRowText } from "./tool-row-text.ts";
 
 interface UserRow {
@@ -60,23 +60,34 @@ function display(message: AgentMessage, slack: boolean): { text: string; copy: s
   return { text: mentionLinks(raw), copy: plainMentions(raw) };
 }
 
-function workRow(work: AssistantWork["work"]): Row {
-  const activity = activityItems(work?.activity ?? []);
-  if (!work || !activity.length) return { kind: "work", activity: [] };
-  const seconds = workSeconds(work);
-  return { kind: "work", activity: activity.map((item) => item.seq), seconds, worked: workedLabel("Worked", seconds) };
+function narrationRow(item: Item, inlined: Set<number>): Row | null {
+  if (!isNarration(item) || isHidden(item) || item.body.demoted === true || inlined.has(item.seq)) return null;
+  const text = item.text?.trim() ? item.text : "";
+  const reason = retractedReason(item);
+  if (reason) return { kind: "retracted", seq: item.seq, reason, text };
+  if (typeof item.body.prodded === "string" || !text) return null;
+  return { kind: "narration", seq: item.seq, text: mentionLinks(text), copy: plainMentions(text) };
 }
 
-function narrationRows(work: AssistantWork["work"], inlined: Set<number>, reply: string): Row[] {
-  return activityItems(work?.activity ?? []).flatMap((item: Item): Row[] => {
-    if (!isNarration(item) || isHidden(item) || item.body.demoted === true || inlined.has(item.seq)) return [];
-    const text = item.text?.trim() ? item.text : "";
-    if (text.trim() === reply.trim()) return [];
-    const reason = retractedReason(item);
-    if (reason) return [{ kind: "retracted", seq: item.seq, reason, text }];
-    if (typeof item.body.prodded === "string" || !text) return [];
-    return [{ kind: "narration", seq: item.seq, text: mentionLinks(text), copy: plainMentions(text) }];
-  });
+function workRows(
+  work: AssistantWork["work"],
+  inlined: Set<number>,
+): { rows: Row[]; rest: number[]; seconds?: number } {
+  const rows: Row[] = [];
+  let pending: number[] = [];
+  for (const item of activityItems(work?.activity ?? [])) {
+    const row = narrationRow(item, inlined);
+    if (row?.kind === "narration") {
+      rows.push({ ...row, activity: pending });
+      pending = [];
+    } else if (row) rows.push(row);
+    else pending.push(item.seq);
+  }
+  if (!work || !activityItems(work.activity).length) return { rows, rest: pending };
+  const seconds = workSeconds(work);
+  const timed = pending.length ? undefined : rows.findLast((row) => row.activity?.length);
+  if (timed) timed.seconds = seconds;
+  return { rows, rest: pending, ...(timed ? {} : { seconds }) };
 }
 
 function noteRow(note: HistorySystemNote, slack: boolean): Row {
@@ -142,23 +153,23 @@ type WireRow = { call: Partial<Item> | null; result: Partial<Item> | null; pendi
 type Status = NonNullable<AssistantWork["work"]>["status"];
 
 function toolRow({ call, result, pending }: WireRow): ToolRowModel {
-  return {
-    call: call && columns(call),
-    result: result && columns(result),
-    ...(pending ? { pending: { requestId: "", command: "" } } : {}),
-  };
+  const row = { call: call && columns(call), result: result && columns(result) };
+  return pending && toolBody(row.result).blocked === "needs_approval"
+    ? { ...row, pending: { requestId: "", command: "" } }
+    : row;
 }
 
-function toolPresentation(wire: WireRow, status: Status): { label: string; icon: string } {
+function toolPresentation(wire: WireRow, status: Status): { label: string; icon: string; state: string } {
   const row = toolRow(wire);
   const session = sessionPresentation(row, status);
+  const state = toolRowKind(row, status);
   if (session)
-    return { label: [session.label, session.target, session.preview].filter(Boolean).join(" "), icon: "bot" };
+    return { label: [session.label, session.target, session.preview].filter(Boolean).join(" "), icon: "bot", state };
   const icon =
     { search: "search", read: "book-open" }[activityDescription(row).category as string] ??
     TOOL_ICONS[toolCategory(rowTool(row), rowArgs(row))] ??
     "wrench";
-  return { label: toolRowText(row, status).visible, icon };
+  return { label: toolRowText(row, status).visible, icon, state };
 }
 
 function transcriptRows(wire: Array<Partial<Item>>, slack: boolean): Row[] {
@@ -207,15 +218,19 @@ function transcriptRows(wire: Array<Partial<Item>>, slack: boolean): Row[] {
         deliveredFiles?: unknown[];
       };
       const seqs = reply.entrySeqs ?? [];
-      const activity = new Set(activityItems(reply.work?.activity ?? []).map((item) => item.seq));
-      rows.push(...narrationRows(reply.work, versions.inlined, messageText(message)));
+      const activity = new Set(
+        activityItems(reply.work?.activity ?? []).flatMap((item) => (item.body.demoted === true ? [] : [item.seq])),
+      );
+      const work = workRows(reply.work, versions.inlined);
+      rows.push(...work.rows);
       if (reply.stopReason === "error") {
         rows.push({ kind: "error", seq: sources.get(`Error:${timestamp}`), text: reply.errorMessage ?? "", timestamp });
         continue;
       }
       rows.push({
-        ...workRow(reply.work),
         kind: "assistant",
+        activity: work.rest,
+        seconds: work.seconds,
         seq: seqs.find((seq) => !activity.has(seq)),
         ...display(message, slack),
         files: reply.deliveredFiles ?? [],
@@ -249,6 +264,7 @@ Object.assign(globalThis, {
     rows: (json: string, slack: boolean) =>
       JSON.stringify(transcriptRows(JSON.parse(json) as Array<Partial<Item>>, slack)),
     worked: (seconds: number) => workedLabel("Worked", seconds),
+    slackPlain: slackWireToPlain,
     tool: (json: string, status: Status) => JSON.stringify(toolPresentation(JSON.parse(json) as WireRow, status)),
     summary: (json: string, status: Status) =>
       activityGroupSummary(

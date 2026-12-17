@@ -30,10 +30,12 @@ final class NativeActivityPresentationTests: XCTestCase {
         [{"kind":"ToolCall","seq":1,"createdAt":1,"tool":"execute","callId":"command","body":{"purpose":"Check build","command":"build"}},{"kind":"ToolResult","seq":2,"createdAt":2,"tool":"execute","callId":"command","body":{"ok":false,"error":"Build failed"}},{"seq":3,"createdAt":3,"kind":"ToolCall","callId":"file","tool":"files","body":{"action":"read","path":"docs/SPEC.md"}},{"seq":4,"createdAt":4,"kind":"ToolResult","callId":"file","body":{"ok":true}},{"seq":5,"createdAt":5,"kind":"ToolCall","callId":"watch","tool":"background","body":{"action":"watch"}}]
         """#.utf8))
     let work = NativeWorkItem.items(items)
-    XCTAssertEqual(work.map { $0.activityKind?.icon }, ["terminal", "book-open", "terminal"])
+    XCTAssertEqual(
+      work.map { $0.presentation(active: true).icon }, ["terminal", "book-open", "terminal"])
     XCTAssertEqual(work.map { $0.state(active: true) }, [.failed, .complete, .running])
     XCTAssertEqual(
-      work.map { $0.label(active: true) }, ["Check build · Failed", "SPEC.md", "Managing process"])
+      work.map { $0.label(active: true) },
+      ["Check build · Failed · Build failed", "SPEC.md", "Managing process watch"])
   }
 
   func testLatestThoughtReplacesCompletedToolInLiveSummary() throws {

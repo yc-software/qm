@@ -118,7 +118,7 @@ final class TranscriptTests: XCTestCase {
       [Item].self,
       from: Data(
         #"""
-        [{"seq":1,"createdAt":1,"kind":"UserMessage","externalId":"100.1","text":"Ship Friday","body":{"name":"Alice","speakerId":"alice"}},{"seq":2,"createdAt":2,"kind":"UserMessage","externalId":"100.2","text":"Another message","body":{"speakerId":"alice"}},{"seq":3,"createdAt":3,"kind":"Retraction","externalId":"100.1","body":{"action":"edited","text":"Ship Monday","name":"Alice"}},{"seq":4,"createdAt":4,"kind":"Retraction","externalId":"100.1","body":{"action":"deleted","name":"Alice"}},{"seq":5,"createdAt":5,"kind":"Retraction","externalId":"outside-window","body":{"action":"deleted"}}]
+        [{"seq":1,"createdAt":1,"kind":"UserMessage","externalId":"100.1","text":"Ship Friday","body":{"name":"Alice","speakerId":"alice"}},{"seq":2,"createdAt":2,"kind":"UserMessage","externalId":"100.2","text":"Another message","body":{"speakerId":"alice"}},{"seq":3,"createdAt":3,"kind":"Retraction","body":{"ts":"100.1","action":"edited","text":"Ship Monday","name":"Alice"}},{"seq":4,"createdAt":4,"kind":"Retraction","body":{"ts":"100.1","action":"deleted","name":"Alice"}},{"seq":5,"createdAt":5,"kind":"Retraction","body":{"ts":"outside-window","action":"deleted"}}]
         """#.utf8))
     let messages = chatMessages(items)
     XCTAssertEqual(messages.count, 5)
@@ -127,11 +127,11 @@ final class TranscriptTests: XCTestCase {
     XCTAssertTrue(messages[0].deleted)
     XCTAssertFalse(messages[1].edited)
     XCTAssertFalse(messages[1].deleted)
-    guard case .revision(let action, let speaker, let text) = messages[2].notice else {
+    guard case .revision(let action, let label, let text) = messages[2].notice else {
       return XCTFail("Edit note missing")
     }
     XCTAssertEqual(action, "edited")
-    XCTAssertEqual(speaker, "Alice")
+    XCTAssertEqual(label, "Alice edited their message")
     XCTAssertEqual(text, "Ship Monday")
     XCTAssertEqual(messages.last?.role, "notice")
   }
@@ -160,7 +160,7 @@ final class TranscriptTests: XCTestCase {
       [Item].self,
       from: Data(
         #"""
-        [{"seq":1,"createdAt":1,"kind":"UserMessage","text":"Start","body":{"speakerId":"alice"}},{"seq":2,"createdAt":2,"kind":"AgentMessage","text":"Report","body":{"attachments":[{"name":"report.png","artifactId":"old"}]}},{"seq":3,"createdAt":3,"kind":"ElicitationResponse","approved":true,"elicitId":"approval-3","body":{"command":"Continue"}},{"seq":4,"createdAt":4,"kind":"AgentMessage","text":"Same turn [report](attachment://report.png)","body":{}},{"seq":5,"createdAt":5,"kind":"UserMessage","text":"<wake reason=\"subagent\" name=\"Research\" sessionId=\"child\" kind=\"final_answer\" at=\"2026-09-30T22:00:00Z\">Finished.</wake>","body":{}},{"seq":6,"createdAt":6,"kind":"AgentMessage","text":"New turn [report](attachment://report.png)","body":{}}]
+        [{"seq":1,"createdAt":1,"kind":"UserMessage","text":"Start","body":{"speakerId":"alice"}},{"seq":2,"createdAt":2,"kind":"ToolResult","tool":"attach","callId":"attach","body":{"ok":true,"files":[{"name":"report.png","artifactId":"old"}]}},{"seq":3,"createdAt":3,"kind":"AgentMessage","text":"Report","body":{}},{"seq":4,"createdAt":4,"kind":"ElicitationResponse","approved":true,"elicitId":"approval-4","body":{"command":"Continue"}},{"seq":5,"createdAt":5,"kind":"AgentMessage","text":"Same turn [report](attachment://report.png)","body":{}},{"seq":6,"createdAt":6,"kind":"UserMessage","text":"<wake reason=\"subagent\" name=\"Research\" sessionId=\"child\" kind=\"final_answer\" at=\"2026-09-30T22:00:00Z\">Finished.</wake>","body":{}},{"seq":7,"createdAt":7,"kind":"AgentMessage","text":"New turn [report](attachment://report.png)","body":{}}]
         """#.utf8))
     let messages = chatMessages(items)
     XCTAssertEqual(messages[3].referencedFiles.first?.artifactId, "old")
@@ -241,9 +241,8 @@ final class TranscriptTests: XCTestCase {
       """#
     let transcript = try JSONDecoder().decode(Transcript.self, from: Data(source.utf8))
     let messages = chatMessages(transcript.items)
-    XCTAssertEqual(messages[3].referencedFiles.first?.artifactId, "new")
-    XCTAssertEqual(messages[1].referencedFiles.first?.artifactId, "old")
-    XCTAssertTrue(messages[5].referencedFiles.isEmpty)
+    XCTAssertEqual(messages[1].referencedFiles.map(\.artifactId), ["new"])
+    XCTAssertTrue(messages[3].referencedFiles.isEmpty)
   }
 
   func testDeliveredPostTakesPrecedenceOverInternalAssistantSummary() throws {
@@ -253,8 +252,8 @@ final class TranscriptTests: XCTestCase {
     let transcript = try JSONDecoder().decode(Transcript.self, from: Data(source.utf8))
     let messages = chatMessages(transcript.items)
     XCTAssertEqual(
-      messages.map(\.text), ["Visible request", "Here is your report", "The follow-up failed"])
-    XCTAssertEqual(messages[1].files.first?.artifactId, "file-1")
+      messages.map(\.text), ["Visible request", "Here is your report", "", "The follow-up failed"])
+    XCTAssertEqual(messages[2].files.first?.artifactId, "file-1")
   }
 
   func testRejectedPostAndHiddenInputsAreNotPresentedAsDelivered() throws {

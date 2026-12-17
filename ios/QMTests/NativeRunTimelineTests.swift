@@ -87,12 +87,12 @@ final class NativeRunTimelineTests: XCTestCase {
   func testDemotedTextDoesNotBecomePublicCommentary() throws {
     let activity = try items(
       #"""
-      [{"seq":1,"createdAt":1,"kind":"AgentMessage","variant":"narration","text":"Public update","body":{"phase":"commentary"}},{"seq":2,"createdAt":2,"kind":"AgentMessage","variant":"narration","text":"Internal summary","body":{"retracted":true}}]
+      [{"seq":1,"createdAt":1,"kind":"AgentMessage","variant":"narration","text":"Public update","body":{"phase":"commentary"}},{"seq":2,"createdAt":2,"kind":"AgentMessage","variant":"narration","text":"Internal summary","body":{"retracted":"Not the answer"}}]
       """#)
-    XCTAssertEqual(chatMessages(activity).map(\.text), ["Public update"])
+    XCTAssertEqual(chatMessages(activity).map(\.text), ["Public update", ""])
     let timeline = NativeRunTimeline(
       activity: activity, partial: "", startOffset: 0, runID: "run", recorded: [])
-    XCTAssertEqual(timeline.messages.map(\.text), ["Public update", ""])
+    XCTAssertEqual(timeline.messages.map(\.text), ["Public update", "", ""])
   }
 
   func testRepeatedTextInDifferentStepsKeepsFinalReplyBelowLaterWork() throws {
@@ -101,10 +101,10 @@ final class NativeRunTimelineTests: XCTestCase {
       [{"seq":1,"createdAt":1,"kind":"AgentMessage","variant":"narration","text":"Ready","step":0,"body":{"wire":{"message":{"id":"first"}}}},{"seq":2,"createdAt":2,"kind":"Reasoning","text":"Check again","body":{}},{"seq":3,"createdAt":3,"kind":"AgentMessage","text":"Ready","step":0,"body":{"wire":{"message":{"id":"second"}}}}]
       """#)
     let messages = chatMessages(history)
-    XCTAssertEqual(messages.map(\.text), ["Ready", "Ready"])
+    XCTAssertEqual(messages.map(\.text), ["Ready"])
     XCTAssertEqual(messages.last?.activity.compactMap(\.seq), [2])
     let withoutWork = chatMessages([history[0], history[2]])
-    XCTAssertEqual(withoutWork.map(\.text), ["Ready", "Ready"])
+    XCTAssertEqual(withoutWork.map(\.text), ["Ready"])
   }
 
   func testCompletionKeepsLiveCommentaryWhenHistoryHasNotCaughtUp() throws {
