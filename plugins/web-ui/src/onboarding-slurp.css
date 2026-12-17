@@ -1,9 +1,6 @@
 qm-onboarding-slurp {
   display: block;
-  max-width: 640px;
-}
-.streaming-text + qm-onboarding-slurp {
-  margin-top: 1rem;
+  max-width: 560px;
 }
 .connector-widget.slurp-card {
   width: 100%;

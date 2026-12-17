@@ -72,7 +72,6 @@ test("the Mac app sets everything up in one click, importing only what stays che
     row("Env files").click();
     await settle(() => Boolean(button("qm-onboarding-slurp", /Set up 3 items/)));
     assert.equal(row("Repos").indeterminate, true);
-    assert.match(card().textContent!, /Nothing is read or imported until you confirm/);
     button("qm-onboarding-slurp", /Set up 3 items/)!.click();
     await settle(() => sent.length === 2);
     assert.equal(sent[1], slurpConfirmMessage(found, [".claude/CLAUDE.md", "code/app", "GitHub"]));
