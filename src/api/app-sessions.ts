@@ -202,7 +202,6 @@ export function createSessionMethods(
     authorizesCapabilityScope,
     principalManagesArtifactHome,
     rulesForRequest,
-    artifactAuthor,
   } = h;
   const transcripts = createTranscriptSource(deps.sessions);
   const fireOrigins: ReadonlySet<SessionOrigin> = new Set(["cron", "webhook", "monitor", "loop"]);
@@ -1565,7 +1564,7 @@ export function createSessionMethods(
         };
         await deps.deploy.assertShareAllowed(publishedApp, g.granteeScopeId, g.permission, g.grantedBy);
       }
-      await deps.acl.grant(tenant, g, await artifactAuthor(g.ownerScopeId, g.ref));
+      await deps.acl.grant(tenant, g);
       deps.auditLog.record(tenant, {
         at: Date.now(),
         principalId: g.grantedBy,
@@ -1583,14 +1582,7 @@ export function createSessionMethods(
       }));
     },
     async revokeGrant(tenant, ownerScopeId, ref, granteeScopeId, revokedBy) {
-      await deps.acl.revoke(
-        tenant,
-        ownerScopeId,
-        ref,
-        granteeScopeId,
-        revokedBy,
-        await artifactAuthor(ownerScopeId, ref),
-      );
+      await deps.acl.revoke(tenant, ownerScopeId, ref, granteeScopeId);
       deps.auditLog.record(tenant, {
         at: Date.now(),
         principalId: revokedBy,

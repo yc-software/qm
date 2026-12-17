@@ -51,13 +51,7 @@ import {
   ARTIFACT_NOUN,
 } from "./artifact-share.ts";
 import { actsAsScope, parseScopeId, scopeId, type Permission, type ScopeId } from "../types.ts";
-import {
-  administersCron,
-  canAdministerCron,
-  managesPersonaCron,
-  ownsCron,
-  retiresCron,
-} from "./cron-administration.ts";
+import { administersCron, canAdministerCron, ownsCron, retiresCron } from "./cron-administration.ts";
 import { deliversToOwner, withSharing } from "./app-cron-share.ts";
 import type { App, VisibleCron } from "./app.ts";
 import { ambientTenant, type Tenant } from "../tenants/context.ts";
@@ -265,24 +259,28 @@ async function inShareAudience(
   );
 }
 
-async function mayShare(
+async function managesHome(app: App, type: ArtifactType, home: ArtifactHome, actor: ActingClaims): Promise<boolean> {
+  return (
+    (await app.canManageArtifactHome(home.ownerScopeId, home.createdBy, actor.actorId)) ||
+    (type === "skill" ? asScopeAdmin(app, actor, home.ownerScopeId) : asOrgAdmin(app, actor))
+  );
+}
+
+async function canShareArtifact(
   app: App,
   type: ArtifactType,
   home: ArtifactHome,
-  cron: Cron | null,
-  capability: CapabilityClaims,
+  actor: ActingClaims,
 ): Promise<boolean> {
-  if (!(await personOrOwningBot(capability, () => app.samePerson(home.createdBy, capability.actorId), cron)))
-    return false;
-  if (cron)
-    return (
-      (await ownsCron(app, cron, capability.actorId)) ||
-      (!actsAsScope(cron.owner, cron.ownerScopeId) && (await managesPersonaCron(app, cron, capability.actorId))) ||
-      asOrgAdmin(app, capability)
-    );
+  if (type === "deploy") return app.canManageApp(home.id, actor);
+  if (type === "cron") {
+    const cron = await app.getCron(home.id);
+    return cron !== null && administersCron(app, cron, actor);
+  }
+  if (!(await personOrOwningBot(actor, () => app.samePerson(home.createdBy, actor.actorId)))) return false;
   return (
-    (await app.canManageArtifactHome(home.ownerScopeId, home.createdBy, capability.actorId)) ||
-    (type === "skill" ? asScopeAdmin(app, capability, home.ownerScopeId) : asOrgAdmin(app, capability))
+    (await managesHome(app, type, home, actor)) ||
+    (await app.artifactGrantPermission(home.ownerScopeId, home.grantRef, actor.actorId)) === "write"
   );
 }
 
@@ -963,13 +961,13 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       const home = await app.getArtifactHome(type, id);
       if (!home || !(await inShareAudience(app, type, home, capability)))
         return { ok: false, code: "not_found", message: `no ${ARTIFACT_NOUN[type]} "${id}"` };
-      const cron = type === "cron" ? await app.getCron(home.id) : null;
-      if (!(await mayShare(app, type, home, cron, capability)))
+      if (!(await canShareArtifact(app, type, home, capability)))
         return {
           ok: false,
           code: "forbidden",
-          message: `only the ${ARTIFACT_NOUN[type]}'s owner can see and change who it is shared with`,
+          message: `only someone who manages this ${ARTIFACT_NOUN[type]} can see and change who it is shared with`,
         };
+      const cron = type === "cron" ? await app.getCron(home.id) : null;
       const [canSetPublic, baseAccess] = await Promise.all([
         type === "deploy"
           ? app.canSetAppPublic(home.id, { createdBy: capability.actorId, botActor: capability.botActor })
@@ -1054,20 +1052,22 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
           message: "a personal cron runs with your whole keychain, so it can't be shared for editing",
         };
       const ceding = !orgSkillCede || (personAuthority && (await app.administersScope(capability.actorId, toScope)));
-      if (!ceding || !(await mayShare(app, req.type, home, cron, capability))) {
-        const who = {
-          cron: "only the cron's owner can share it",
-          deploy: "only the owner can change who can reach this app",
-          skill: orgSkillCede
-            ? "only an org admin, or an org owner who manages the skill, can promote it org-wide"
-            : undefined,
-        }[req.type as string];
+      if (!ceding)
         return {
           ok: false,
           code: "forbidden",
-          message: who ?? `only the ${req.type}'s owner (or a member of its shared home) can share or move it`,
+          message: "only an org admin, or an org owner who manages the skill, can promote it org-wide",
         };
-      }
+      const noun = ARTIFACT_NOUN[req.type];
+      if (!(await canShareArtifact(app, req.type, home, capability)))
+        return { ok: false, code: "forbidden", message: `only someone who manages this ${noun} can share it` };
+      if (req.move && !(await managesHome(app, req.type, home, capability)))
+        return { ok: false, code: "forbidden", message: `only the ${noun}'s owner can move it; share it instead` };
+      if (
+        toScope === home.ownerScopeId &&
+        !(await app.canManageArtifactHome(home.ownerScopeId, home.createdBy, capability.actorId))
+      )
+        return { ok: false, code: "forbidden", message: `only the ${noun}'s owner can change their own access` };
       if (
         !remove &&
         (toKind === "channel" || toKind === "group" || toKind === "team" || toKind === "persona") &&

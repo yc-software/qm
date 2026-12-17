@@ -21,7 +21,7 @@ import {
 } from "../resolution/scope-membership.ts";
 import type { Cron } from "../triggers/types.ts";
 
-export async function managesPersonaCron(
+async function managesPersonaCron(
   app: Pick<App, "managesScope" | "membershipControlsScope" | "samePerson">,
   cron: Pick<Cron, "owner" | "ownerScopeId" | "loopId" | "botActor">,
   actorId: string,

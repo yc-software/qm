@@ -217,27 +217,27 @@ describe("agent files self-API", async () => {
       seed("org-file", orgScope),
     ]);
     await Promise.all([
-      built.acl.grant(
-        testTenant,
-        { ownerScopeId: u1, ref: granted, granteeScopeId: room, permission: "read", grantedBy: "U1" },
-        "U1",
-      ),
-      built.acl.grant(
-        testTenant,
-        { ownerScopeId: u1, ref: orgGranted, granteeScopeId: orgScope, permission: "read", grantedBy: "U1" },
-        "U1",
-      ),
-      built.acl.grant(
-        testTenant,
-        {
-          ownerScopeId: u1,
-          ref: memberGranted,
-          granteeScopeId: scopeId("personal", "U2"),
-          permission: "read",
-          grantedBy: "U1",
-        },
-        "U1",
-      ),
+      built.acl.grant(testTenant, {
+        ownerScopeId: u1,
+        ref: granted,
+        granteeScopeId: room,
+        permission: "read",
+        grantedBy: "U1",
+      }),
+      built.acl.grant(testTenant, {
+        ownerScopeId: u1,
+        ref: orgGranted,
+        granteeScopeId: orgScope,
+        permission: "read",
+        grantedBy: "U1",
+      }),
+      built.acl.grant(testTenant, {
+        ownerScopeId: u1,
+        ref: memberGranted,
+        granteeScopeId: scopeId("personal", "U2"),
+        permission: "read",
+        grantedBy: "U1",
+      }),
     ]);
     const listIds = async (tok: string, qs = "") => {
       const p = (await (await get(`/v1/files${qs}`, tok)).json()) as {
