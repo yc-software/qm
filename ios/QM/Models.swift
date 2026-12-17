@@ -76,12 +76,10 @@ struct Conversation: Codable, Identifiable, Hashable {
           runningSince.map { max(0, now.timeIntervalSince1970 * 1000 - $0) }
         } ?? 0
       let seconds = Int((((activeMs ?? 0) + running) / 1000).rounded())
+      let units: Set<Duration.UnitsFormatStyle.Unit> =
+        seconds < 3600 ? [.minutes, .seconds] : [.hours, .minutes]
       let elapsed = Duration.seconds(seconds).formatted(
-        .units(
-          allowed: seconds < 3600
-            ? [Duration.UnitsFormatStyle.Unit.minutes, .seconds] : [.hours, .minutes],
-          width: .narrow,
-          fractionalPart: .hide(rounded: .down)))
+        .units(allowed: units, width: .narrow, fractionalPart: .hide(rounded: .down)))
       return floor.map { "\(elapsed) worked · \($0) floor" } ?? "\(elapsed) worked"
     }
   }
