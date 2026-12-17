@@ -27,6 +27,7 @@ import type { Mirror } from "./mirror.ts";
 import type { TurnHandler } from "./turn-handler.ts";
 import { shouldMirrorMessage, isOwnSlackMessage, isOwnStatusEvent, isBotAuthored } from "./message-gating.ts";
 import { mentionsAny, writtenByAny } from "./message-gating.ts";
+import { createUnfurlWaiter } from "./unfurl-wait.ts";
 
 interface EventArgs {
   event: unknown;
@@ -81,6 +82,7 @@ export function registerSlackEvents(
   },
 ): void {
   const { handler, mirror, directory, ids, deduper, allowActor, denyResponder } = deps;
+  const unfurls = createUnfurlWaiter();
   const actorAllowed = async (client: any, userId: string | undefined): Promise<boolean> => {
     if (!allowActor) return true;
     if (!userId) return false;
@@ -158,7 +160,7 @@ export function registerSlackEvents(
         channel: e.channel,
         ts: e.ts,
       });
-      const content = slackMessageContent(e);
+      const content = slackMessageContent(await unfurls.withUnfurls(client, e));
       await dispatch(
         key,
         {
@@ -188,6 +190,7 @@ export function registerSlackEvents(
   app.message(async ({ message, body, client, context }: MessageArgs) => {
     try {
       const m = parseMessageEvent(message);
+      if (m.subtype === "message_changed" && m.message) unfurls.delivered(m.channel, m.message);
       if (isOwnStatusEvent(m, ids.botUserId, ids.ownBotId)) return;
       if (
         m.channel &&
@@ -287,7 +290,7 @@ export function registerSlackEvents(
           channel: m.channel,
           ts: m.ts,
         });
-        const content = slackMessageContent(m);
+        const content = slackMessageContent(await unfurls.withUnfurls(client, m));
         await dispatch(
           key,
           {
@@ -335,7 +338,7 @@ export function registerSlackEvents(
           ts: m.ts,
         });
         const identity = await eventIdentity(client, m);
-        const content = slackMessageContent(m);
+        const content = slackMessageContent(await unfurls.withUnfurls(client, m));
         await dispatch(
           key,
           {
