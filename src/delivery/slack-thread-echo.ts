@@ -18,11 +18,11 @@ async function sourceTitles(
 }
 
 function postOrigin(d: Delivery, threadRef: string, titles: ReadonlyMap<string, string>) {
-  if (d.provenance?.sourceThreadRef === threadRef) return null;
+  const source = d.provenance;
+  if (!source || source.sourceThreadRef === threadRef) return null;
   const persona = d.destination.persona;
-  const fallbackTitle = d.provenance?.sourceSessionId ? titles.get(d.provenance.sourceSessionId) : undefined;
   return {
-    ...viaBody(d, d.provenance?.trigger ?? "conversation", fallbackTitle),
+    ...viaBody(d, source.trigger, source.sourceSessionId ? titles.get(source.sourceSessionId) : undefined),
     ...(persona?.name ? { name: persona.name } : {}),
     ...(persona ? { personaId: persona.id } : {}),
   };
@@ -73,18 +73,11 @@ export async function recordSlackPostInThreadSession(
     channelThreadRef("channel", thread.channel, thread.root),
     channelThreadRef("group", thread.channel, thread.root),
   ]);
-  const elsewhere = refs.filter((ref) => delivery.provenance?.sourceThreadRef !== ref.threadRef);
-  if (!elsewhere.length) return;
   const titles = await sourceTitles(deps.sessions, [delivery]);
-  for (const ref of elsewhere) {
-    if (await hasRunningRun(deps.runs, ref.threadRef)) continue;
-    const item = overheardItem({
-      overheard: true,
-      sourceRole: "agent",
-      ts: messageTs,
-      text: delivery.text,
-      ...postOrigin(delivery, ref.threadRef, titles),
-    });
+  for (const ref of refs) {
+    const origin = postOrigin(delivery, ref.threadRef, titles);
+    if (!origin || (await hasRunningRun(deps.runs, ref.threadRef))) continue;
+    const item = overheardItem({ overheard: true, sourceRole: "agent", ts: messageTs, text: delivery.text, ...origin });
     await appendAndAnnounce(deps.sessions, deps.sessionStateBus, ref, delivery.id, item);
   }
 }

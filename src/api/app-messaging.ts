@@ -675,6 +675,8 @@ export function createMessagingMethods(
       if (input.sessionId && extra.recipient)
         await surfaceFiredSession(deps.sessions, input.sessionId, extra.recipient.principalId);
       const sender = await deps.directory.get(input.senderId).catch(() => null);
+      const sourceSession = input.sessionId ? await deps.sessions.get(input.sessionId) : null;
+      const idempotencyKey = `reach:${randomUUID()}`;
       const { persona } = input.currentDestination ?? {};
       if (persona) baseDestination = wornOn(baseDestination, persona, slackAppOf(input.currentDestination!));
       const delivery = await reachEnqueue({
@@ -688,7 +690,19 @@ export function createMessagingMethods(
           ),
         ),
         text: input.text ?? "",
-        idempotencyKey: `reach:${randomUUID()}`,
+        idempotencyKey,
+        ...(sourceSession
+          ? {
+              provenance: {
+                trigger: "conversation",
+                surface: input.turn?.surface ?? sourceSession.surface ?? "unknown",
+                fireKey: idempotencyKey,
+                sourceScopeId: sourceSession.scopeId,
+                sourceThreadRef: sourceSession.threadRef,
+                sourceSessionId: sourceSession.id,
+              },
+            }
+          : {}),
         ...(input.attachments?.length ? { attachments: input.attachments } : {}),
         ...(!input.react && !input.delete && sender?.displayName ? { attributeAs: sender.displayName } : {}),
       });
