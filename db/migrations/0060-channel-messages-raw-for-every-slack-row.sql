@@ -22,4 +22,5 @@ UPDATE public.channel_messages m
          )
        ))
  WHERE m.raw IS NULL
-   AND m.surface = 'slack';
+   AND m.surface = 'slack'
+   AND (m.author_id IS NOT NULL OR m.bot_id IS NOT NULL OR m.text <> '');
