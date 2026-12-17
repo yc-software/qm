@@ -83,7 +83,7 @@ function egressForwardInstallScript(egressProxyUrl: string): string {
 const EGRESS_FORWARD_ENSURE = [
   `if [ -z "\${HTTPS_PROXY:-\${https_proxy:-}}" ]; then echo "egress: this computer was created before the egress proxy was required, so its traffic can't be forced through it. Retire it and create a new one (export any files you need first)." >&2; exit 1; fi;`,
   `if ! ${FORWARD_RUNNING}; then`,
-  `old=$(cat ${FORWARD_DIR}/pid 2>/dev/null); grep -qs forward- "/proc/$old/cmdline" && ! grep -qs ${FORWARD_SCRIPT} "/proc/$old/cmdline" && kill "$old" && sleep 0.2;`,
+  `old=$(cat ${FORWARD_DIR}/pid 2>/dev/null || true); grep -qs forward- "/proc/$old/cmdline" && ! grep -qs ${FORWARD_SCRIPT} "/proc/$old/cmdline" && kill "$old" && sleep 0.2;`,
   `(setsid nohup node ${FORWARD_DIR}/${FORWARD_SCRIPT} ${FORWARD_DIR} ${EGRESS_FORWARD_PORT} >${FORWARD_DIR}/log 2>&1 </dev/null &);`,
   `i=0; until ${FORWARD_RUNNING} || [ $i -ge ${EGRESS_FORWARD_READY_POLLS} ]; do sleep 0.1; i=$((i+1)); done;`,
   `${FORWARD_RUNNING} || { echo "egress forwarder did not start: $(tail -c 1000 ${FORWARD_DIR}/log 2>/dev/null)" >&2; exit 1; };`,

@@ -6,26 +6,27 @@ import {
   CreateMultipartUploadCommand,
   GetObjectCommand,
   HeadObjectCommand,
-  S3Client,
+  type S3Client,
   UploadPartCommand,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
-import { CAPABILITY_TTL_MS, EGRESS_PROXY_AUD, mintCapabilityToken } from "../auth/capability-token.ts";
 import { shq } from "../util/shell.ts";
 import { errMessage, swallow, swallowAs } from "../util/errors.ts";
-import { withTimeout } from "../util/async.ts";
-import { isNoSuchKey } from "../persistence/s3.ts";
+import { forEachConcurrent, withTimeout } from "../util/async.ts";
+import { isNoSuchKey, s3Client } from "../persistence/s3.ts";
 import { displacedPruneGlobs } from "../credentials/resident-paths.ts";
 import type { TeardownOptions } from "./sandbox.ts";
 import { boundTenant } from "../tenants/context.ts";
 import { bootTenant } from "../tenants/boot.ts";
-import { forceThroughProxyEnv } from "./sandbox-env.ts";
+import { transferProxyConfig, type TransferNetwork } from "./transfer-proxy.ts";
 
 const SNAPSHOT_PART_BYTES = 64 * 1024 * 1024;
 const S3_MAX_PARTS = 10_000;
 const S3_MAX_PART_BYTES = 5 * 1024 ** 3;
 const PART_TIMEOUT_MS = 10 * 60_000;
-const MIN_BYTES_PER_SECOND = 3 * 1024 * 1024;
+const MEASURED_RELAY_BYTES_PER_SECOND = 3 * 1024 * 1024;
+const MAX_SCOPE_LOCK_MS = 60 * 60_000;
+const SIGNING_CONCURRENCY = 8;
 export const HOME_SNAPSHOT_PRUNE = [
   "./.cred-state*",
   ...displacedPruneGlobs(),
@@ -104,10 +105,11 @@ export function homeSnapshotKeys(prefix: string, leaf: string): HomeSnapshotKeys
 export function createS3SnapshotStore(opts: {
   bucket: string;
   prefix: string;
+  region?: string;
   s3?: S3Client;
   leafFor?: (scope: string) => string;
 }): HomeSnapshotStore {
-  const s3 = opts.s3 ?? new S3Client({ requestChecksumCalculation: "WHEN_REQUIRED" });
+  const s3 = opts.s3 ?? s3Client(opts.region, { requestChecksumCalculation: "WHEN_REQUIRED" });
   const leafFor = opts.leafFor ?? ((scope: string): string => `${encodeURIComponent(scope)}.tar`);
   const keysFor = (scope: string): HomeSnapshotKeys => homeSnapshotKeys(opts.prefix, leafFor(scope));
   const Bucket = opts.bucket;
@@ -173,7 +175,7 @@ interface HomeSnapshotOpsOptions<S> {
   partBytes?: number;
   timeoutMs?: number;
   prepareNetwork?: string;
-  network?: { egressProxyUrl?: string; capabilitySecret?: string; signingSecret?: string };
+  network?: TransferNetwork;
 }
 
 export const JOB_COMPUTER_SCOPE_PREFIX = "job-";
@@ -188,34 +190,12 @@ function deadline(label: string, start: number, baseMs: number, bytes: number) {
   if (!Number.isSafeInteger(bytes) || bytes <= 0) throw new Error(`${label}: invalid snapshot size ${bytes}`);
   if (bytes > S3_MAX_PARTS * S3_MAX_PART_BYTES)
     throw new Error(`${label}: ${bytes} bytes exceeds S3 multipart capacity`);
-  const end = start + Math.min(CAPABILITY_TTL_MS, baseMs + Math.ceil((bytes * 1000) / MIN_BYTES_PER_SECOND));
+  const end = start + Math.min(MAX_SCOPE_LOCK_MS, baseMs + Math.ceil((bytes * 1000) / MEASURED_RELAY_BYTES_PER_SECOND));
   return () => {
     const left = end - Date.now();
     if (left <= 0) throw new Error(`${label} exceeded ${end - start}ms`);
     return left;
   };
-}
-
-async function curlConfig(
-  network: HomeSnapshotOpsOptions<unknown>["network"],
-  scope: string,
-  url: string,
-  ttl: number,
-) {
-  if (!network?.egressProxyUrl) return "";
-  const secret = network.capabilitySecret ?? network.signingSecret;
-  if (!secret) throw new Error("Home snapshot proxy requires a capability secret");
-  const token = await mintCapabilityToken(
-    {
-      actorId: "system:home-snapshot",
-      scopeId: scope,
-      aud: EGRESS_PROXY_AUD,
-      egress: { allowedHosts: [new URL(url).hostname], denyPrivateNetworks: true },
-      exp: Date.now() + ttl,
-    },
-    secret,
-  );
-  return `proxy = ${JSON.stringify(forceThroughProxyEnv(network.egressProxyUrl, token, {}).HTTPS_PROXY)}\nnoproxy = ""\n`;
 }
 
 export function createHomeSnapshotOps<S>(opts: HomeSnapshotOpsOptions<S>): HomeSnapshotOps<S> {
@@ -249,6 +229,7 @@ export function createHomeSnapshotOps<S>(opts: HomeSnapshotOpsOptions<S>): HomeS
     }
   }
 
+  const tar = 'tar --format=gnu --no-recursion --null -T "$d/list"';
   return {
     async snapshotHome(scope, session) {
       if (isJobComputerScope(scope)) return;
@@ -258,8 +239,8 @@ export function createHomeSnapshotOps<S>(opts: HomeSnapshotOpsOptions<S>): HomeS
           await run(
             `mkdir "$d"
 cd ${shq(homeDir)}
-find . ${prune}\\( -type d ! -readable -prune \\) -o -fprint0 "$d/list" -printf '%s %p %l\\0' |
-LC_ALL=C awk -v RS='\\0' '{n+=512+int(($1+511)/512)*512; if(length()>100)n+=1024+int((length()+1024)/512)*512} END{printf "%.0f\\n", n+11264}'`,
+find . ${prune}\\( -type d ! -readable -prune \\) -o -print0 > "$d/list"
+LC_ALL=C ${tar} --totals -cf /dev/null 2>&1 | awk '$1=="Total" {print $4; next} {print > "/dev/stderr"}'`,
             baseMs,
           ),
         );
@@ -269,21 +250,35 @@ LC_ALL=C awk -v RS='\\0' '{n+=512+int(($1+511)/512)*512; if(length()>100)n+=1024
         const upload = await store.createUpload(scope, AbortSignal.timeout(Math.min(baseMs, left())));
         try {
           const expiresIn = Math.ceil(left() / 1000);
-          const urls = await withTimeout(
-            () => Promise.all(Array.from({ length: count }, (_, i) => upload.sign(i + 1, expiresIn))),
+          const urls: string[] = [];
+          const indexes = Array.from({ length: count }, (_, i) => i);
+          await withTimeout(
+            () =>
+              forEachConcurrent(indexes, SIGNING_CONCURRENCY, async (i) => {
+                left();
+                urls[i] = await upload.sign(i + 1, expiresIn);
+              }),
             left(),
             "snapshot signing",
           );
-          const config = await curlConfig(opts.network, scope, urls[0]!, left());
+          const config = await transferProxyConfig(opts.network, scope, urls[0]!, left());
           await withTimeout(
-            () => io.writeFileBytes(session, `${dir}/urls`, Buffer.from(config + urls.join("\n") + "\n")),
+            () =>
+              Promise.all([
+                io.writeFileBytes(session, `${dir}/urls`, Buffer.from(urls.join("\n") + "\n")),
+                ...(config ? [io.writeFileBytes(session, `${dir}/config`, Buffer.from(config))] : []),
+              ]),
             left(),
             "snapshot URL delivery",
           );
           const filter = `set -e
 cat > "$d/home.tar.part"
 IFS= read -r url <&3
-printf 'url = "%s"\\n' "$url" | curl -q -fsS -K "$d/config" -K - --max-time ${Math.ceil(baseMs / 1000)} -T "$d/home.tar.part" -D "$d/headers" -o /dev/null
+printf 'url = "%s"\\n' "$url" | curl -q --fail-with-body -sS ${config ? '-K "$d/config"' : ""} -K - --max-time ${Math.ceil(baseMs / 1000)} -T "$d/home.tar.part" -D "$d/headers" -o "$d/response" || {
+  printf 'S3 part %s failed: ' "$FILE" >&2
+  awk -F '[<>]' '{for(i=1;i<NF;i++)if($i=="Code")print $(i+1)}' "$d/response" >&2
+  exit 1
+}
 LC_ALL=C awk 'tolower($1)=="etag:" {tag=$2} END{if(!tag)exit 1; print tag}' "$d/headers" >> "$d/tags"`;
           const sent = Number(
             await run(
@@ -291,8 +286,7 @@ LC_ALL=C awk 'tolower($1)=="etag:" {tag=$2} END{if(!tag)exit 1; print tag}' "$d/
 cd ${shq(homeDir)}
 export d
 exec 3< "$d/urls"
-head -n ${config.split("\n").length - 1} <&3 > "$d/config"
-tar --format=gnu --no-recursion --null -T "$d/list" -cf - | split -b ${partBytes} --filter=${shq(filter)}
+${tar} -cf - | split -b ${partBytes} --numeric-suffixes=1 -a 5 --filter=${shq(filter)} - ''
 wc -l < "$d/tags"`,
               left(),
             ),
@@ -303,12 +297,7 @@ wc -l < "$d/tags"`,
             .trim()
             .split("\n")
             .map((tag) => tag.trim());
-          if (
-            !sent ||
-            sent > count ||
-            tags.length !== sent ||
-            tags.some((tag) => !tag.startsWith('"') || !tag.endsWith('"'))
-          )
+          if (sent !== count || tags.length !== sent || tags.some((tag) => !tag.startsWith('"') || !tag.endsWith('"')))
             throw new Error(`${label} invalid snapshot ETags (${sent} parts)`);
           await upload.complete(tags, AbortSignal.timeout(Math.min(baseMs, left())));
         } catch (e) {
@@ -325,7 +314,7 @@ wc -l < "$d/tags"`,
       const left = deadline(`${label} hydrate`, start, baseMs, stored.size);
       return transfer(session, "hydrate", async (dir, run) => {
         await run('mkdir "$d"', left());
-        const config = await curlConfig(opts.network, scope, stored.url, left());
+        const config = await transferProxyConfig(opts.network, scope, stored.url, left());
         const request = `${config}url = ${JSON.stringify(stored.url)}\nheader = ${JSON.stringify(`If-Match: ${stored.etag}`)}\n`;
         await withTimeout(
           () => io.writeFileBytes(session, `${dir}/config`, Buffer.from(request)),

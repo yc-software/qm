@@ -19,7 +19,7 @@ function makeSandbox(fake: FakeMicrovm, opts: Record<string, unknown> = {}) {
     ...singleProcessDeps(),
     region: "us-west-2",
     imageIdentifier: "img",
-    s3Bucket: "bucket",
+    s3Bucket: fake.bucket,
     api: fake.api,
     s3: fake.s3,
     fetchImpl: fake.fetchImpl,
@@ -315,7 +315,7 @@ for (const writer of ["teardown", "reaper"] as const) {
     }
     const uploading = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
-    const send = fake.s3.send;
+    const send = fake.s3.send.bind(fake.s3);
     fake.s3.send = async (command: Parameters<typeof send>[0]) => {
       if (command?.constructor.name === "CompleteMultipartUploadCommand") {
         uploading.resolve();

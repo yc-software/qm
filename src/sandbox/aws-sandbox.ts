@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { cleanupFailedProvision } from "./sandbox.ts";
-import { DeleteObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { DeleteObjectCommand, type S3Client } from "@aws-sdk/client-s3";
+import { s3Client } from "../persistence/s3.ts";
 import { orgId as configOrgId } from "../config.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
@@ -116,8 +117,7 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
     });
   const s3 =
     opts.s3 ??
-    new S3Client({
-      region,
+    s3Client(region, {
       requestChecksumCalculation: "WHEN_REQUIRED",
       ...(opts.profile ? { profile: opts.profile } : {}),
     });

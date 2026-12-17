@@ -1,4 +1,4 @@
-import { test, after, beforeEach } from "node:test";
+import { test, after, beforeEach, type TestContext } from "node:test";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import assert from "node:assert/strict";
@@ -424,7 +424,7 @@ test("without an egress proxy the session keeps its own network and no forwarder
   assert.ok(fake.execScripts().every((script) => !script.includes("forward.mjs")));
 });
 
-test("with an egress proxy, commands reach it through the forwarder and the session's own proxy", async (t) => {
+async function proxyFor(t: TestContext) {
   const proxy = spawn(
     process.execPath,
     [
@@ -436,7 +436,11 @@ test("with an egress proxy, commands reach it through the forwarder and the sess
     { stdio: ["ignore", "pipe", "inherit"] },
   );
   t.after(() => proxy.kill());
-  const proxyUrl = `http://127.0.0.1:${String((await once(proxy.stdout!, "data"))[0]).trim()}`;
+  return `http://127.0.0.1:${String((await once(proxy.stdout!, "data"))[0]).trim()}`;
+}
+
+test("with an egress proxy, commands reach it through the forwarder and the session's own proxy", async (t) => {
+  const proxyUrl = await proxyFor(t);
   sandbox = make({ egressProxyUrl: proxyUrl });
   assert.equal(sandbox.profile.egressEnforcement, "domain");
   const h = await sandbox.provision(scope, { egressToken: "tok" });
@@ -451,6 +455,35 @@ test("with an egress proxy, commands reach it through the forwarder and the sess
   const r = await sandbox.run(h, "curl -sS -m 10 http://destination.test/path");
   assert.equal(r.code, 0, r.stderr);
   assert.equal(r.stdout, `GET http://destination.test/path Basic ${Buffer.from("x:tok").toString("base64")}`);
+});
+
+test("portable homes start the proxy forwarder on both save and fresh hydrate before the first command", async (t) => {
+  process.env.HTTPS_PROXY = await proxyFor(t);
+  t.after(() => {
+    delete process.env.HTTPS_PROXY;
+  });
+  const snapshots = testSnapshotStore();
+  const upload = await snapshots.createUpload(scope, AbortSignal.timeout(5000));
+  const egressProxyUrl = new URL(await upload.sign(1, 60)).origin;
+  await upload.abort();
+  const options = { snapshots, egressProxyUrl, capabilitySecret: crypto.randomUUID() };
+  const first = make(options);
+  const h = await first.provision(scope);
+  await first.writeFile(h, "saved", "from original");
+  try {
+    await first.persistHomeSnapshot!(scope);
+  } finally {
+    await first.run(h, "kill $(cat /workspace/.qm-egress/pid)");
+  }
+  fake.destroy(scopeName());
+  const second = make(options);
+  const fresh = await second.provision(scope);
+  try {
+    assert.equal(fresh.coldStart, false);
+    assert.equal(await second.readFile(fresh, "saved"), "from original");
+  } finally {
+    await second.run(fresh, "kill $(cat /workspace/.qm-egress/pid)");
+  }
 });
 
 test("session status wire values map onto backend states", () => {

@@ -181,6 +181,7 @@ test("snapshot and hydrate authorize only the signed storage host through the co
   const checked = {
     ...io,
     async writeFileBytes(b: Box, path: string, data: Uint8Array) {
+      if (path.endsWith("/urls")) return io.writeFileBytes(b, path, data);
       const proxy = new URL(JSON.parse(Buffer.from(data).toString().split("\n")[0]!.slice("proxy = ".length)));
       const claims = await verifyCapabilityToken(proxy.password, network.capabilitySecret);
       assert.equal(claims?.aud, EGRESS_PROXY_AUD);
