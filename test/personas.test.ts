@@ -34,6 +34,7 @@ import { TEST_CAPABILITY_SECRET } from "./support/test-config.ts";
 import { holdThread, liveRunClaims, liveRunStore } from "./support/live-run.ts";
 import type { ProvisionOptions } from "../src/sandbox/sandbox.ts";
 import { runNowSettled, settle } from "./support/settle.ts";
+import { mockHeldTurns } from "./support/mock-agent.ts";
 import { encodeRef, serviceCredRef } from "../src/acl/resource-ref.ts";
 import type { DecisionBackend, DecisionRule } from "../src/decisions/decisions.ts";
 import { ownerUrl, testTenant } from "./support/test-tenant.ts";
@@ -398,6 +399,33 @@ test("with bot_memory, a Bot's DMs share only its notebook, written by its edito
   await settle(async () => !(await built.memory.read(bot)).includes("Onboarding"));
   assert.doesNotMatch(await say(BOB, await withAda(BOB, "later"), "!turnmemory\nonboarding?"), /Onboarding|Pier/);
   assert.doesNotMatch(await built.memory.read(scopeId("personal", ALICE)), /Onboarding/);
+});
+
+test("with bot_memory, a Bot DM's memory edit never overwrites a topic another editor saved after this turn read it", async () => {
+  const { built, personas, sysprompt } = setup();
+  const ada = ok(await personas.create(ALICE, { name: "Ada" }));
+  const bot = scopeId("persona", ada.id);
+  await built.memory.capture(bot, ["Laptops — pickup || IT desk, ask for Priya"], Date.now());
+  await built.featureFlags.setEnabled("bot_memory", bot, true, ALICE);
+  const dm = { kind: "dm" as const, threadRef: `dm:${ALICE}:ada` };
+  ok(await personas.assign(ALICE, (await built.sessions.get((await sysprompt(ALICE, dm)).sessionId))!, ada.id));
+  const [topic] = await built.memory.facts!(bot);
+  const held = built.app.turn({ surface: "test", actor: { externalId: ALICE }, conversation: dm, text: "!hold race" });
+  await settle(async () => mockHeldTurns.get("race") !== undefined);
+  const { tools } = mockHeldTurns.get("race")!;
+  await built.memory.edit!(bot, [{ id: topic!.id, text: `${topic!.text}, bring the offer letter` }]);
+  await assert.rejects(
+    tools.memoryEdit([{ id: topic!.id, text: "Laptops — pickup || IT desk, ask for Omar" }]),
+    /changed since it was read/,
+  );
+  assert.match(await built.memory.read(bot), /offer letter/);
+  await tools.memorySearch("Laptops");
+  await tools.memoryEdit([
+    { id: topic!.id, text: "Laptops — pickup || IT desk, ask for Omar, bring the offer letter" },
+  ]);
+  assert.match(await built.memory.read(bot), /Omar, bring the offer letter/);
+  mockHeldTurns.release("race");
+  await held;
 });
 
 test("with bot_memory, notebook-only turns in a Bot DM never fall back to the speaker's memory, and recall off shows no topics", async () => {

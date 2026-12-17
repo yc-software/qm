@@ -2221,6 +2221,13 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           memory: context.memory,
           memoryScopeId: notebookScopeId,
           ...(memoryAccess ? { memoryAccess } : {}),
+          ...(botNotebook
+            ? {
+                memoryReadVersions: loadedFacts.then(
+                  (loaded) => new Map((loaded.get(botNotebook.scope) ?? []).map((fact) => [fact.id, fact.updatedAt])),
+                ),
+              }
+            : {}),
           ...(connectorAccess && deps.mcp ? { mcp: deps.mcp, actAsActor, mcpSource } : {}),
           ...(input.origin.kind !== "automation" && input.origin.id ? { messageId: input.origin.id } : {}),
           ...(turnMcpTools ? { mcpTools: () => context.mcpTools(personAuthority, listConnectorTools()) } : {}),
