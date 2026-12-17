@@ -113,7 +113,6 @@ export function connectorService(link: ConnectorLink): string {
     ["linear", /\blinear\b/],
     ["github", /\bgithub\b/],
     ["dropbox", /\bdropbox\b/],
-    ["microsoft", /\b(outlook|onedrive|microsoft 365)\b/],
     ["x", /\b(?:twitter|x)\b/],
   ];
   const matches = services.filter(([, pattern]) => pattern.test(label));
