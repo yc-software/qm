@@ -32,7 +32,7 @@ export async function checkCard(
       return { error: "Every slurp item needs its own id." };
     return {
       card: { kind, items },
-      note: "The checklist is shown with your reply, every box checked. Wait for their confirmation message; it names what to set up and what to leave alone.",
+      note: "The checklist is shown with your reply, every box checked. Wait for their confirmation message; it names what to set up.",
     };
   }
   if (kind === "apps") {

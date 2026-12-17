@@ -13,7 +13,7 @@ const noApi = async () => ({ status: 500, body: {} });
 test("the slurp card carries the found items and refuses an empty or ambiguous list", async () => {
   assert.deepEqual(await checkCard(noApi, "slurp", undefined, items), {
     card: { kind: "slurp", items },
-    note: "The checklist is shown with your reply, every box checked. Wait for their confirmation message; it names what to set up and what to leave alone.",
+    note: "The checklist is shown with your reply, every box checked. Wait for their confirmation message; it names what to set up.",
   });
   assert.ok("error" in (await checkCard(noApi, "slurp", undefined, [])));
   assert.ok("error" in (await checkCard(noApi, "slurp", undefined, [items[0]!, items[0]!])));

@@ -16,15 +16,12 @@ function line(item: SlurpItem): string {
 export function slurpConfirmMessage(items: readonly SlurpItem[], checkedIds: Iterable<string>): string {
   const checked = new Set(checkedIds);
   const chosen = items.filter((item) => checked.has(item.id));
-  const skipped = items.filter((item) => !checked.has(item.id));
-  return [
-    chosen.length ? `Set these up:\n${chosen.map(line).join("\n")}` : "Set none of these up.",
-    ...(skipped.length ? [`Leave these alone:\n${skipped.map(line).join("\n")}`] : []),
-  ].join("\n\n");
+  if (!chosen.length) return "Set none of these up.";
+  return `Set these up, and leave the rest alone:\n${chosen.map(line).join("\n")}`;
 }
 
 export function slurpConfirmedIds(text: string, items: readonly SlurpItem[]): string[] | null {
-  const head = text.trim().split("\n\n")[0]!;
-  const chosen = items.filter((item) => head.includes(line(item))).map((item) => item.id);
+  const lines = new Set(text.trim().split("\n"));
+  const chosen = items.filter((item) => lines.has(line(item))).map((item) => item.id);
   return slurpConfirmMessage(items, chosen) === text.trim() ? chosen : null;
 }
