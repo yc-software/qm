@@ -16,17 +16,18 @@ Make one `desktop` call with `unsandboxed: true` and say in one line that it che
 their Mac without opening anything. When the approval card offers it, they can allow it for
 the whole conversation; the later sign-in and upload steps then need no more cards.
 
-Run `detect.sh` from this skill's directory on their Mac (pass its text through
-`computer.run("sh -s <<'SLURP'\n" + script + "\nSLURP")`). It prints one tab-separated row per
-thing found: group, id, label, detail. It goes by names and counts only: agent setups, repos,
-documents in Documents and Desktop, and files named like a key or password, which land in
-`env` and never in `files`. Read nothing else yet, not even a file's first line.
+Save `detect.sh` from this skill's directory on their Mac once and run it from there
+(`computer.run("cat > \"$TMPDIR/slurp-detect.sh\" <<'SLURP'\n" + script + "\nSLURP\nsh \"$TMPDIR/slurp-detect.sh\"")`);
+later steps reuse that file. It prints one tab-separated row per thing found: group, id,
+label, detail. It goes by names and counts only: agent setups, repos, documents in Documents
+and Desktop, and files named like a key or password, which land in `env` and never in
+`files`. Read nothing else yet, not even a file's first line.
 
-A `desktop` call ends after 60 seconds and a walk of a whole developer home does not finish
-in that, so the script looks four folders deep for repos, never goes inside one, and stops
-itself after 40 seconds. Its stderr says which lists are partial, which folders it did not
-go further into, and which folders macOS would not let it look into. Tell them, so a short
-or empty group isn't mistaken for nothing there, and offer to look in any folder they name.
+A `desktop` call ends after 60 seconds, so the script works outward from the home folder,
+nearest folders first, never goes inside a repo, and stops itself after 40 seconds. Its
+stderr says when the lists are partial and which folders it did not reach, and which folders
+macOS would not let it look into. Tell them, so a short or empty group isn't mistaken for
+nothing there, and offer to look in any folder they name.
 
 Then, from your own computer, check each `apps` row with `GET /v1/composio/toolkits?toolkit=`,
 `GET /v1/composio/connections` and the configured providers in `GET /v1/connectors/catalog`.
@@ -80,14 +81,16 @@ files):
 - **Shell history**: never read it whole. Count it on their Mac
   (`awk '{print $1}' | sort | uniq -c | sort -rn | head -50`, after stripping zsh's `: time;`
   prefix) and distill the tools and workflows into one topic; never save a command line.
-- **Keys and env files**: never `cat` them. From an env file read only the names
-  (`grep -v '^#' | cut -d= -f1`); from any other file in this group take its file name and
+- **Keys and env files**: never `cat` them. A row such as `code/.env` stands for that repo's
+  env files (root and two folders down); from each read only the names
+  (`grep -v '^#' | cut -d= -f1`). From any other file in this group take its file name and
   nothing else. Record which services a project uses.
-- **Files**: upload what `detect.sh` lists for the checked id (the same script, run as
-  `sh -s documents '<id>'`): the file itself, or each document in the folder. It leaves out
-  repos and anything named like a key or password and names those on stderr; they stay on the
-  Mac, and you say so at the end. If it says a list is partial, run it on each subfolder.
-  Upload without passing the bytes through you. From your computer
+- **Files**: upload what the script lists for the checked ids, all in one call
+  (`sh "$TMPDIR/slurp-detect.sh" list '<id>' '<id>'`; it also lists a repo's env files for a
+  `…/.env` id). It leaves out repos and anything named like a key or password and names those
+  on stderr: they stay on the Mac unless the person asks for one by name, and you say so at
+  the end. If it says the lists are partial, run it on the folders it did not reach. Upload
+  without passing the bytes through you. From your computer
   `POST /v1/files/uploads` with name, size and the base64 SHA-256 of each 64 MiB part
   (`openssl dgst -sha256 -binary | base64` on their Mac), then for each part
   `POST /v1/files/uploads/:id/parts/:part` and run the returned PUT, with its headers, through
