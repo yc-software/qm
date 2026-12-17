@@ -82,12 +82,14 @@ final class BotsModel {
     return result.persona
   }
   func save(_ bot: NativeBot, description: String, instructions: String) async -> Bool {
-    await perform {
-      let _: MutationReceipt = try await client.fetch(
+    let saved: MutationReceipt? = await perform {
+      try await client.fetch(
         "api/personas/\(bot.id.apiComponent)",
         body: ["description": description, "instructions": instructions], method: "PATCH")
-      await load()
-    } != nil
+    }
+    guard saved != nil else { return false }
+    await load()
+    return true
   }
   func startChat(with bot: NativeBot) async -> Conversation? {
     await perform {
