@@ -59,6 +59,8 @@ export interface ExecSandboxBase {
   workspaceDir: string;
   provisionQueue: <T>(key: string, fn: () => Promise<T>) => Promise<T>;
   scopeFor(name: string): string | undefined;
+  forgetScope(name: string): void;
+  isScratch(name: string): boolean;
   provision(scope: string, opts?: ProvisionOptions): Promise<SandboxHandle>;
   run(handle: SandboxHandle, command: string, opts?: ExecOptions): Promise<ExecResult>;
   writeFileBytes(handle: SandboxHandle, relPath: string, data: Uint8Array): Promise<void>;
@@ -213,6 +215,8 @@ export function createExecSandboxBase(deps: ExecSandboxBaseDeps): ExecSandboxBas
     workspaceDir,
     provisionQueue,
     scopeFor: (name) => scopeByName.get(name),
+    forgetScope: (name) => void scopeByName.delete(name),
+    isScratch: (name) => scratchKeyByName.has(name),
     provision,
     run,
     writeFileBytes,
