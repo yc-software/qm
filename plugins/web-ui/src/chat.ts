@@ -1588,7 +1588,8 @@ export function createChatSurface(
             .me=${appState.me}
             .animateWelcome=${animate}
             .onIdea=${(prompt: string) => chatState.agent && ctx.composer.fillSuggestedPrompt(prompt, chatState.agent)}
-            .onSetup=${ctx.composer.readyToSend() ? () => sendSetupText(SLURP_START_PROMPT) : undefined}
+            .onSetup=${() => sendSetupText(SLURP_START_PROMPT)}
+            .setupReady=${ctx.composer.readyToSend()}
             .base=${withBase("")}
           ></qm-onboarding-welcome>
         </div>

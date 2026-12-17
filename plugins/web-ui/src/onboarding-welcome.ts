@@ -56,6 +56,7 @@ export class OnboardingWelcome extends LitElement {
     me: { attribute: false },
     onIdea: { attribute: false },
     onSetup: { attribute: false },
+    setupReady: { type: Boolean },
     settingUp: { state: true },
     animateWelcome: { type: Boolean },
     setupOnly: { type: Boolean },
@@ -78,6 +79,7 @@ export class OnboardingWelcome extends LitElement {
   declare me: Me | null;
   declare onIdea: ((prompt: string) => void) | undefined;
   declare onSetup: (() => Promise<void>) | undefined;
+  declare setupReady: boolean;
   private settingUp = false;
   declare animateWelcome: boolean;
   declare setupOnly: boolean;
@@ -611,7 +613,12 @@ export class OnboardingWelcome extends LitElement {
   private slurp() {
     if (!this.onSetup || !onMacDesktop()) return nothing;
     return html`<div class="welcome-slurp welcome-beat" style="--welcome-delay:800ms">
-      <button type="button" class="btn primary" ?disabled=${this.settingUp} @click=${() => void this.setUp()}>
+      <button
+        type="button"
+        class="btn primary"
+        ?disabled=${this.settingUp || !this.setupReady}
+        @click=${() => void this.setUp()}
+      >
         ${icon(Laptop, 16)} Set up everything for me
       </button>
       <small>Finds your AI tools, repos and apps on this Mac. You pick what to import.</small>
