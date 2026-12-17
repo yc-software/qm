@@ -339,6 +339,7 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
         label: "sprites",
         homeDir: HOME_DIR,
         homeTarPath: HOME_TAR,
+        network: opts,
         prunePaths: [
           ...HOME_SNAPSHOT_PRUNE,
           ...ephemeralCredLinkPaths(opts.credentialPaths ?? []).map(({ rel }) => `./${rel}`),

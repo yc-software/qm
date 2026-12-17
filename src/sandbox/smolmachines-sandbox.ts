@@ -347,8 +347,10 @@ export function createSmolmachinesSandbox(opts: SmolmachinesSandboxOptions): San
         label: "smolmachines",
         homeDir: HOME_DIR,
         homeTarPath: HOME_TAR,
+        network: opts,
         prunePaths: [
           ...HOME_SNAPSHOT_PRUNE,
+          "./.qm-exec-*",
           ...ephemeralCredLinkPaths(opts.credentialPaths ?? []).map(({ rel }) => `./${rel}`),
         ],
         store: opts.snapshots,

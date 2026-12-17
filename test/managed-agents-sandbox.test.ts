@@ -20,7 +20,7 @@ import { scopeId } from "../src/types.ts";
 import { prepareExecutionFiles } from "../src/credentials/execute-files.ts";
 import { installFakeManagedAgents, type FakeManagedAgents } from "./support/fake-managed-agents.ts";
 import type { Sandbox } from "../src/sandbox/sandbox.ts";
-import { createMemorySnapshotStore } from "../src/sandbox/home-snapshot.ts";
+import { testSnapshotStore } from "./support/snapshot-stores.ts";
 import { testMap } from "./support/test-database.ts";
 
 let fake: FakeManagedAgents;
@@ -30,7 +30,7 @@ const scopeName = (): string => sandboxScopeName("qmt", scope);
 
 function make(extra: Record<string, unknown> = {}): Sandbox {
   return createManagedAgentsSandbox({
-    snapshots: createMemorySnapshotStore(),
+    snapshots: testSnapshotStore(),
     store: testMap(),
     client: fake.client,
     namePrefix: "qmt",
@@ -249,7 +249,6 @@ test("a failed home snapshot is reported once and waits out the interval before 
   const failures: string[] = [];
   const snapshots: HomeSnapshotStore = {
     open: async () => null,
-    put: async () => undefined,
     createUpload: async () => {
       uploads.push(1);
       throw new Error("snapshot upload failed");

@@ -145,6 +145,12 @@ export function createManagedAgentsSandbox(opts: ManagedAgentsSandboxOptions): S
         label: "do-managed-agents",
         homeDir: HOME_DIR,
         homeTarPath: HOME_TAR,
+        ...(opts.egressProxyUrl
+          ? {
+              network: { ...opts, egressProxyUrl: `http://127.0.0.1:${EGRESS_FORWARD_PORT}` },
+              prepareNetwork: `${egressForwardInstallScript(opts.egressProxyUrl)}; ${EGRESS_FORWARD_ENSURE}`,
+            }
+          : {}),
         prunePaths: [
           ...SNAPSHOT_PRUNE,
           ...ephemeralCredLinkPaths(opts.credentialPaths ?? []).map(({ rel }) => `./${rel}`),

@@ -206,7 +206,7 @@ export function installFakeSprites(origin = `https://fake-sprites-${++nextOrigin
     const local = script
       .replace(/\bsha256sum -c --status\b/g, "shasum -a 256 -c --status")
       .replace(/\/usr\/local/g, `${home}/.usr-local`);
-    return hostScript(local, home, /\/home\/sprite/g);
+    return hostScript(local, home, /\/home\/sprite/g).replaceAll(`${home}/tmp/.exec-`, `${root}/.exec-`);
   };
 
   const toBuf = (body: unknown): Buffer => {

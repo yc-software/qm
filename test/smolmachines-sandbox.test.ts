@@ -11,8 +11,7 @@ import {
   FAKE_SMOLMACHINES_TOKEN,
   type FakeSmolmachines,
 } from "./support/fake-smolmachines.ts";
-import { instrumentedSnapshotStore } from "./support/snapshot-stores.ts";
-import { createMemorySnapshotStore } from "../src/sandbox/home-snapshot.ts";
+import { instrumentedSnapshotStore, testSnapshotStore } from "./support/snapshot-stores.ts";
 import type { StoredSmolmachinesSandbox } from "../src/sandbox/smolmachines-sandbox.ts";
 import type { Sandbox } from "../src/sandbox/sandbox.ts";
 import { testAdvisoryLock, testMap } from "./support/test-database.ts";
@@ -315,12 +314,12 @@ test("exec requests carry no stdin field", async () => {
 });
 
 test("teardown snapshots the home to the configured store and a lost machine is rehydrated from it", async () => {
-  const snapshots = createMemorySnapshotStore();
+  const snapshots = testSnapshotStore();
   const s = make({ snapshots });
   const a = await s.provision(scope);
   await s.writeFile(a, "notes.txt", "keep me\n");
   await s.teardown(a);
-  assert.ok(await snapshots.open(scope), "teardown stored a home snapshot");
+  assert.ok(await snapshots.open(scope, AbortSignal.timeout(5000)), "teardown stored a home snapshot");
   const status = await s.computerStatus!(scope);
   assert.equal(status.recovery?.strategy, "workspace_snapshot");
   assert.ok(status.recovery?.checkpointAtMs);
@@ -374,12 +373,12 @@ test("a failing snapshot store is recorded in status and a failed hydration neve
 test("persistHomeSnapshot exists only with a snapshot store and stores the home on demand", async () => {
   assert.equal(sandbox.persistHomeSnapshot, undefined);
   assert.equal((await sandbox.computerStatus!(scope)).recovery, undefined);
-  const snapshots = createMemorySnapshotStore();
+  const snapshots = testSnapshotStore();
   const s = make({ snapshots });
   const h = await s.provision(scope);
   await s.writeFile(h, "explicit.txt", "saved\n");
   await s.persistHomeSnapshot!(scope);
-  assert.ok(await snapshots.open(scope));
+  assert.ok(await snapshots.open(scope, AbortSignal.timeout(5000)));
 });
 
 test("computerStatus reports a stopped machine as paused without waking it", async () => {
@@ -439,7 +438,7 @@ test("exec is never retried and its failure names the request id", async () => {
 
 for (const lostResponse of ["disconnect", "503"] as const) {
   test(`accepted replacement create with ${lostResponse} restores the home on the next core`, async () => {
-    const snapshots = createMemorySnapshotStore();
+    const snapshots = testSnapshotStore();
     const store = testMap<StoredSmolmachinesSandbox>();
     const advisoryLock = testAdvisoryLock();
     const first = make({ snapshots, store, advisoryLock });

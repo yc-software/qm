@@ -10,7 +10,7 @@ import {
 } from "../src/sandbox/sprites-sandbox.ts";
 import { sandboxScopeName } from "../src/sandbox/exec-sandbox-base.ts";
 import { execFailureDetail, supportsProcessSessions, supportsBlobStaging } from "../src/sandbox/sandbox.ts";
-import { createMemorySnapshotStore } from "../src/sandbox/home-snapshot.ts";
+import { testSnapshotStore } from "./support/snapshot-stores.ts";
 import { sleep } from "../src/util/async.ts";
 import { createMemoryBlobTransferStore } from "../src/persistence/blob-transfer.ts";
 import { scopeId, personalScope } from "../src/types.ts";
@@ -678,15 +678,15 @@ test("a prep failure that writes nothing still names its cause", () => {
 });
 
 test("destroying a scope exports the home to the snapshot store first and a replacement hydrates from it", async () => {
-  const snapshots = createMemorySnapshotStore();
+  const snapshots = testSnapshotStore();
   const s = make({ snapshots });
   const h = await s.provision(scope);
   await s.run(h, 'printf survivor > "$HOME/notes.txt"');
-  assert.equal(await snapshots.open(scope), null);
+  assert.equal(await snapshots.open(scope, AbortSignal.timeout(5000)), null);
 
   await s.destroyScope!(scope);
   assert.ok(!fake.names().includes(h.id), "the sprite is gone");
-  const stored = await snapshots.open(scope);
+  const stored = await snapshots.open(scope, AbortSignal.timeout(5000));
   assert.ok(stored && stored.size > 0, "but its home was exported before deletion");
 
   const again = await s.provision(scope);
@@ -698,7 +698,7 @@ test("destroying a scope exports the home to the snapshot store first and a repl
 });
 
 test("a job computer's home is never snapshotted, on teardown or destroy", async () => {
-  const snapshots = createMemorySnapshotStore();
+  const snapshots = testSnapshotStore();
   const s = make({ snapshots });
   const jobScope = "job-1234";
   const h = await s.provision(jobScope);
@@ -706,10 +706,10 @@ test("a job computer's home is never snapshotted, on teardown or destroy", async
   await s.teardown(h, { keepWarm: true });
   await s.destroyScope!(jobScope);
   assert.ok(!fake.names().includes(h.id), "the sprite is gone");
-  assert.equal(await snapshots.open(jobScope), null);
+  assert.equal(await snapshots.open(jobScope, AbortSignal.timeout(5000)), null);
 });
 test("a failed export refuses to destroy the sprite", async () => {
-  const snapshots = createMemorySnapshotStore();
+  const snapshots = testSnapshotStore();
   const s = make({ snapshots });
   const h = await s.provision(scope);
   fake.fail502(h.id);
@@ -807,17 +807,17 @@ for (const outcome of ["healthy", "unknown", "403", "503"]) {
 }
 
 test("failed hydration and failed deletion remain pending across adapters without overwriting the saved home", async () => {
-  const snapshots = createMemorySnapshotStore();
+  const snapshots = testSnapshotStore();
   const initializationStore = testMap<{ pending: boolean }>();
   const advisoryLock = testAdvisoryLock();
   let failOpen = false;
   let opens = 0;
   const wrapped = {
     ...snapshots,
-    open: async (id: string) => {
+    open: async (id: string, signal: AbortSignal) => {
       opens++;
       if (failOpen) throw new Error("snapshot unavailable");
-      return snapshots.open(id);
+      return snapshots.open(id, signal);
     },
   };
   const options = { snapshots: wrapped, initializationStore, advisoryLock };

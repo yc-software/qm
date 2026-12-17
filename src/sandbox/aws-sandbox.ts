@@ -96,7 +96,7 @@ export interface AwsSandboxOptions extends BlobStagingOptions {
   credentialPaths?: CredentialPathSpec[];
   onError?: (e: { category: string; code: string; message: string; scopeLabel?: string }) => void;
   api?: AwsMicrovmApi;
-  s3?: Pick<S3Client, "send">;
+  s3?: S3Client;
   fetchImpl?: typeof fetch;
 }
 
@@ -114,8 +114,13 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
       ...(opts.profile ? { profile: opts.profile } : {}),
       ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
     });
-  const s3: Pick<S3Client, "send"> =
-    opts.s3 ?? new S3Client({ region, ...(opts.profile ? { profile: opts.profile } : {}) });
+  const s3 =
+    opts.s3 ??
+    new S3Client({
+      region,
+      requestChecksumCalculation: "WHEN_REQUIRED",
+      ...(opts.profile ? { profile: opts.profile } : {}),
+    });
   const store = opts.store;
   const advisoryLock = opts.advisoryLock;
   const provisionQueue = createKeyedQueue<string>();
@@ -187,6 +192,7 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
     label: "aws",
     homeDir: HOME_DIR,
     homeTarPath: HOME_TAR,
+    network: opts,
     prunePaths: [...SNAPSHOT_PRUNE, ...ephemeralCredLinkPaths(credentialPaths).map(({ rel }) => `./${rel}`)],
     store: createS3SnapshotStore({ bucket: opts.s3Bucket, prefix: s3Prefix, s3, leafFor: s3LeafFor }),
     io: {

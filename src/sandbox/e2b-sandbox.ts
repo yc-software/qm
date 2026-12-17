@@ -125,6 +125,7 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
         label: "e2b",
         homeDir: HOME_DIR,
         homeTarPath: HOME_TAR,
+        network: opts,
         prunePaths: [
           ...SNAPSHOT_PRUNE,
           ...ephemeralCredLinkPaths(opts.credentialPaths ?? []).map(({ rel }) => `./${rel}`),

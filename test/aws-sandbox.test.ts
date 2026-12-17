@@ -316,7 +316,7 @@ for (const writer of ["teardown", "reaper"] as const) {
     const uploading = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     const send = fake.s3.send;
-    fake.s3.send = async (command: unknown) => {
+    fake.s3.send = async (command: Parameters<typeof send>[0]) => {
       if (command?.constructor.name === "CompleteMultipartUploadCommand") {
         uploading.resolve();
         await release.promise;

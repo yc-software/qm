@@ -113,7 +113,6 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
   const snapshotIntervalMs = opts.nativeSnapshotIntervalMs ?? 5 * 60_000;
   const rotateAfterMs = opts.rotateAfterMs ?? 20 * 3600_000;
   const reapIdleMs = opts.reapIdleMs ?? 6 * 3600_000;
-  const fileChunkBytes = opts.fileChunkBytes ?? 64 * 1024 * 1024;
   const rotationHoldMs = opts.rotationHoldMs ?? 10 * 60_000;
   const lifetimeMarginMs = opts.lifetimeMarginMs ?? 30 * 60_000;
   const checkpointRenewMarginMs = opts.checkpointRenewMarginMs ?? 7 * 24 * 3600_000;
@@ -151,6 +150,7 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
         label: "modal",
         homeDir: HOME_DIR,
         homeTarPath: HOME_TAR,
+        network: opts,
         prunePaths: [
           ...SNAPSHOT_PRUNE,
           ...ephemeralCredLinkPaths(opts.credentialPaths ?? []).map(({ rel }) => `./${rel}`),
@@ -161,7 +161,7 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
           readFileBytes: (session, abs) => session.readFileBytes(abs),
           writeFileBytes: (session, abs, data) => session.writeFileBytes(abs, data),
         },
-        partBytes: fileChunkBytes,
+        ...(opts.fileChunkBytes ? { partBytes: opts.fileChunkBytes } : {}),
       })
     : undefined;
 
