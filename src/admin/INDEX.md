@@ -50,7 +50,7 @@ Two jobs share this directory. The first is admin roles: which people hold `org_
 
 ## Already here, don't rebuild
 
-- A new append-only event table needs only a column list: `src/admin/scoped-event-sink.ts#createPostgresEventSink` gives `record`, `flush`, `list` (equality filters, `since`, limit, offset) and `count`. The three sinks above are each about 20 lines on top of it. The table needs `id`, `ts` and `tenant_id` columns (`src/admin/scoped-event-sink.ts#ORDER BY ts DESC, id DESC`).
+- A new append-only event table needs only a column list: `src/admin/scoped-event-sink.ts#createPostgresEventSink` gives `record`, `flush`, `list` (equality filters, `since`, limit, offset) and `count`. The three sinks above are built on it. The table needs `id`, `ts` and `tenant_id` columns (`src/admin/scoped-event-sink.ts#ORDER BY ts DESC, id DESC`).
 - Three sinks with similar names: `createScopedEventSink` (in memory, synchronous), `createTimestampedEventSink` (in memory, stamps `ts`, async `list`), `createPostgresEventSink` (durable). Core builds only Postgres sinks. Outside tests the in-memory pair is reached only through `createEgressAuditSink`, the egress authorizer's last-resort sink (`src/egress-authz-main.ts#createEgressAuditSink()`), and nothing there reads the buffer back.
 - Recording errors without a tenant token: `recordErrorInBinding` (Files row `src/admin/error-log.ts`); audit events: `src/INDEX.md` (Entry points).
 - Role ordering for sorting: `src/admin/admin-grant-store.ts#adminRoleRank`. Stable principal id for an external identity (issuer and subject): `src/admin/admin-service.ts#trustedSubjectPrincipal`.
