@@ -213,6 +213,9 @@ final class ChatModel {
   private var visible = false
   let client: APIClient
   private let drafts: DraftStore
+  private let newChatDraft: DraftStore
+  private var carryingNewChat: Bool
+  private var draftStore: DraftStore { carryingNewChat ? newChatDraft : drafts }
   var attachmentAccount: String { drafts.account }
   private var seededTranscript = false
   private var knownSession: Bool
@@ -245,10 +248,13 @@ final class ChatModel {
       earlierItems = transcript.earlierItems ?? 0
       seededTranscript = true
     }
-    drafts = DraftStore(
-      account: client.baseURL.absoluteString + user, thread: conversation.threadRef)
+    let account = client.baseURL.absoluteString + user
+    drafts = DraftStore(account: account, thread: conversation.threadRef)
+    newChatDraft = DraftStore(account: account, thread: DraftStore.newChat)
+    carryingNewChat =
+      conversation.localOnly == true && !FileManager.default.fileExists(atPath: drafts.file.path)
     if !conversation.isSubagent {
-      let saved = drafts.read()
+      let saved = draftStore.read()
       draft = saved.text
       runtimeSelection = saved.runtime
       pending = saved.pending
@@ -294,7 +300,7 @@ final class ChatModel {
 
   func saveDraft() {
     do {
-      try drafts.write(
+      try draftStore.write(
         .init(
           text: draft, pending: pending, conversation: conversation, attachments: attachments,
           runtime: runtimeSelection))
@@ -495,7 +501,7 @@ final class ChatModel {
         text: text, idempotencyKey: UUID().uuidString.lowercased(), attachments: attachments,
         runtime: runtimeSelection)
     do {
-      try drafts.write(
+      try draftStore.write(
         .init(
           text: draft, pending: saved, conversation: conversation, attachments: attachments,
           runtime: runtimeSelection))
@@ -533,6 +539,10 @@ final class ChatModel {
         .init(
           text: draft, pending: submission, conversation: conversation, attachments: attachments,
           runtime: runtimeSelection))
+      if carryingNewChat {
+        carryingNewChat = false
+        try newChatDraft.write(.init())
+      }
       var body: [String: Any] = [
         "text": submission.text, "idempotencyKey": submission.idempotencyKey,
         "threadRef": conversation.threadRef, "scopeId": conversation.scopeId,
@@ -582,6 +592,14 @@ final class ChatModel {
     } catch {
       if case QMError.rejected = error {
         pending = nil
+        if conversation.localOnly == true, !carryingNewChat {
+          carryingNewChat = true
+          do {
+            try FileManager.default.removeItem(at: drafts.file)
+          } catch {
+            Log.drafts.failure("Clearing a rejected send", error)
+          }
+        }
         saveDraft()
       }
       self.error = error.localizedDescription

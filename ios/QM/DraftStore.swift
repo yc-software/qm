@@ -3,6 +3,7 @@ import SwiftUI
 import os
 
 struct DraftStore {
+  static let newChat = "new-chat"
   let account: String
   let thread: String
   private let epoch: UUID
@@ -24,6 +25,7 @@ struct DraftStore {
     var attachments: [UploadAttachment]?
     var inbox: NativeInboxDraft?
     var runtime: RuntimeSelection?
+    var isEmpty: Bool { text.isEmpty && (attachments ?? []).isEmpty }
   }
 
   private static func hashKey(_ value: String) -> String {
@@ -111,28 +113,44 @@ struct DraftStore {
   static func conversations(_ account: String) -> [Conversation] {
     let files = records(account)
     return files.compactMap { file in
-      guard let record = try? load(file),
-        !record.text.isEmpty || record.pending != nil || !(record.attachments ?? []).isEmpty,
+      guard let record = try? load(file), let pending = record.pending,
         var conversation = record.conversation
       else { return nil }
-      conversation.title = String((record.pending?.text ?? record.text).prefix(80))
+      conversation.title = String(pending.text.prefix(80))
       if conversation.title?.isEmpty == true {
-        conversation.title = record.attachments?.first?.name
+        conversation.title = pending.attachments?.first?.name
       }
       conversation.localOnly = true
       return conversation
     }
   }
 
-  static func adoptPersonalScope(_ scopeId: String, account: String) throws {
-    for file in records(account) {
+  static func settleUnsent(_ account: String, personalScope: String) throws {
+    let carried = DraftStore(account: account, thread: newChat)
+    var carrying = !carried.read().isEmpty
+    let modified = { (file: URL) in
+      (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        ?? .distantPast
+    }
+    let unsent = records(account).filter { $0.lastPathComponent != carried.file.lastPathComponent }
+    for file in unsent.sorted(by: { modified($0) > modified($1) }) {
       guard var record = try? load(file), var conversation = record.conversation,
-        conversation.localOnly == true, conversation.scopeId != scopeId,
-        ScopeKind(scopeId: conversation.scopeId) == .personal
+        conversation.localOnly == true
       else { continue }
-      conversation.scopeId = scopeId
-      record.conversation = conversation
-      try DraftStore(account: account, thread: conversation.threadRef).write(record)
+      if record.pending == nil {
+        if !carrying, !record.isEmpty {
+          try carried.write(
+            .init(text: record.text, attachments: record.attachments, runtime: record.runtime))
+          carrying = true
+        }
+        try FileManager.default.removeItem(at: file)
+      } else if conversation.scopeId != personalScope,
+        ScopeKind(scopeId: conversation.scopeId) == .personal
+      {
+        conversation.scopeId = personalScope
+        record.conversation = conversation
+        try DraftStore(account: account, thread: conversation.threadRef).write(record)
+      }
     }
   }
 

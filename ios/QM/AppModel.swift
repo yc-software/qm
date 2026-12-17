@@ -225,8 +225,8 @@ final class AppModel {
       }
       let account = client.baseURL.absoluteString + user.user
       if cleanedAccount != account {
+        try DraftStore.settleUnsent(account, personalScope: user.personalScope)
         try DraftStore.pruneAttachments(account)
-        try DraftStore.adoptPersonalScope(user.personalScope, account: account)
         cleanedAccount = account
       }
       guard self.client === client, current == client.generation, loadRevision == revision else {
