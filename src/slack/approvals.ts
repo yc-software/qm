@@ -66,6 +66,7 @@ interface SlackApprovalContext {
   grantModes?: { session: boolean; always: boolean };
   grantCovers?: string;
   grantCaution?: string;
+  call?: { tool: string; input: Record<string, unknown> };
   turn: Omit<CoreTurnBody, "approval">;
   allowedTs?: Set<string>;
   slackIdsByPrincipal?: ReadonlyMap<string, string>;
@@ -138,6 +139,7 @@ export function createApprovals(deps: {
         ...(approval.grantModes ? { grantModes: approval.grantModes } : {}),
         ...(approval.grantCovers ? { grantCovers: approval.grantCovers } : {}),
         ...(approval.grantCaution ? { grantCaution: approval.grantCaution } : {}),
+        ...(approval.call ? { call: approval.call } : {}),
       });
     }
   }
@@ -246,6 +248,7 @@ export function createApprovals(deps: {
         ...(rebuilt.grantModes ? { grantModes: rebuilt.grantModes } : {}),
         ...(rebuilt.grantCovers ? { grantCovers: rebuilt.grantCovers } : {}),
         ...(rebuilt.grantCaution ? { grantCaution: rebuilt.grantCaution } : {}),
+        ...(rebuilt.call ? { call: rebuilt.call } : {}),
         recovered: true,
       };
     }

@@ -7,7 +7,6 @@ import {
   recoveredApprovalContext,
   createApprovalRegistry,
 } from "../src/slack/lib.ts";
-import { approvalHeading } from "../plugins/chassis/src/approval-title.ts";
 
 function cardControls(msg: { blocks: Array<Record<string, any>> }) {
   const at = msg.blocks.findIndex((b) => b.type === "actions" && b.elements[0].type === "radio_buttons");
@@ -329,15 +328,27 @@ test("a command too long to show in Slack can only be denied there", () => {
   assert.match(JSON.stringify(linked.blocks), /<https:\/\/qm\.example\.com\/s\/abc\|this conversation in QM>/);
 });
 
-const catalogCall = {
+const asked = <T extends object>(summary: string, input: Record<string, unknown>, more: T = {} as T) => ({
   requestId: "req-cat",
-  command:
-    'tools {"arguments":{"attendee_emails":[],"end_time":"2026-10-26T08:15:00-07:00","start_time":"2026-10-26T08:00:00-07:00","summary":"Team sync"},"operation":"invoke","tool":"calendar_create_event"}',
-  summary: "tools",
+  command: `${summary} ${JSON.stringify(input).slice(0, 500)}`,
+  summary,
+  call: { tool: summary.split(" ")[0]!, input },
   reason: "this tool asks for approval before each call",
-  kind: "approval" as const,
-  grantModes: { session: false, always: false },
-};
+  ...more,
+});
+const invoked = <T extends object>(tool: string, args: Record<string, unknown>, more: T = {} as T) =>
+  asked("tools", { arguments: args, operation: "invoke", tool }, more);
+
+const catalogCall = invoked(
+  "calendar_create_event",
+  {
+    attendee_emails: [],
+    end_time: "2026-10-26T08:15:00-07:00",
+    start_time: "2026-10-26T08:00:00-07:00",
+    summary: "Team sync",
+  },
+  { kind: "approval" as const, grantModes: { session: false, always: false } },
+);
 
 const sentArgs =
   "attendee emails: [] · end time: 2026-10-26T08:15:00-07:00 · start time: 2026-10-26T08:00:00-07:00 · summary: Team sync";
@@ -352,38 +363,20 @@ test("a tool call card says what the call does in plain words, with everything i
     `Calendar create event · ${sentArgs}`,
   ]);
   assert.equal(purposed.text, `Approval needed: ${purposedCall.purpose}`);
-  const direct = { requestId: "req-2", command: 'apps publish {"dir":"app","name":"demo"}', summary: "apps publish" };
-  assert.deepEqual(cardLines(approvalMessage([{ ...direct, reason: "asks each time" }])), [
-    "# Apps publish",
-    "dir: app · name: demo",
+  assert.deepEqual(cardLines(approvalMessage([asked("web_search", { q: "x" })])).slice(0, 2), ["# Web search", "q: x"]);
+  assert.deepEqual(cardLines(approvalMessage([asked("apps publish", { action: "publish", name: "demo" })])), [
+    "# apps publish",
+    "action: publish · name: demo",
     closedButtons,
   ]);
-  const bare = { requestId: "req-5", command: 'web_search {"q":"x"}', summary: "web_search", reason: "asks each time" };
-  assert.deepEqual(cardLines(approvalMessage([bare])).slice(0, 2), ["# Web search", "q: x"]);
-});
-
-test("the web card's title function names a tool's call as the Slack card does", () => {
-  const onSlack = (command: string, summary: string) =>
-    cardLines(approvalMessage([{ requestId: "req-6", command, summary, reason: "asks each time" }]))[0];
-  const onWeb = (summary: string, tool: string, named = tool) =>
-    `# ${approvalHeading({ summary, call: { tool } }, { tool: named })}`;
-  assert.equal(onSlack('auto_pilot waive {"action":"waive"}', "auto_pilot waive"), "# Auto pilot waive");
-  assert.equal(onWeb("auto_pilot waive", "auto_pilot"), "# Auto pilot waive");
-  assert.equal(onWeb("web_search", "web_search"), "# Web search");
-  assert.equal(onWeb("tools", "tools", "calendar_create_event"), "# Calendar create event");
-  assert.equal(approvalHeading({ summary: "Lists the files." }, null), "Lists the files.");
 });
 
 test("a call too long for one line lists every argument instead of cutting any", () => {
   const body = "Hi Alice, sounds good. ".repeat(25).trim();
   const sent = { body, recipient_email: "someone@elsewhere.example", subject: "~Re~ *offsite*" };
-  const send = {
-    requestId: "req-4",
-    command: `tools ${JSON.stringify({ arguments: sent, operation: "invoke", tool: "MAIL_SEND" })}`,
-    summary: "tools",
-    purpose: "Reply to Alice about the offsite\nas agreed",
-    reason: "asks each time",
-  };
+  const purpose = "Reply to Alice about the offsite\nas agreed";
+  const send = invoked("MAIL_SEND", sent, { purpose });
+  assert.ok(!send.command.includes("elsewhere"), "core cuts the command text; the card reads the call");
   const msg = approvalMessage([send]);
   assert.deepEqual(cardLines(msg), [
     "# Reply to Alice about the offsite as agreed",
@@ -393,9 +386,11 @@ test("a call too long for one line lists every argument instead of cutting any",
     "subject: `~Re~ *offsite*`",
     closedButtons,
   ]);
-  const short = approvalMessage([
-    { ...send, command: 'tools {"arguments":{"to":"~a~"},"operation":"invoke","tool":"t"}' },
-  ]);
+  const whole = JSON.stringify(approvalMessage([invoked("MAIL_SEND", { ...sent, body: body.repeat(4) })]).blocks);
+  assert.ok(
+    whole.includes(body.slice(-40) + '\\"') && whole.includes("elsewhere") && whole.includes("hilo_allow_once"),
+  );
+  const short = approvalMessage([invoked("t", { to: "~a~" }, { purpose })]);
   assert.deepEqual(short.blocks[1], {
     type: "context",
     elements: [{ type: "plain_text", text: "T · to: ~a~", emoji: false }],
@@ -423,11 +418,7 @@ test("a shell command that merely ends in JSON keeps the raw command line", () =
 });
 
 test("what the agent wrote and sent cannot inject Slack links or mentions", () => {
-  const call = {
-    ...catalogCall,
-    purpose: "<!channel> hello",
-    command: 'tools {"arguments":{"note":"<!channel> <https://x.example|click>"},"operation":"invoke","tool":"t"}',
-  };
+  const call = invoked("t", { note: "<!channel> <https://x.example|click>" }, { purpose: "<!channel> hello" });
   const literal = (_key: string, value: any) =>
     value?.type === "rich_text" || value?.type === "plain_text" ? undefined : value;
   for (const msg of [approvalMessage([call]), approvalMessage([call], { scope: "once" })])

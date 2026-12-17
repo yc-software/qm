@@ -197,7 +197,9 @@ the tokens, core simply runs without Slack.
   call, or the tool's name in plain words when it gave none. Under the title the card shows what the call
   really sends, as literal text: the tool in plain words when the title is the agent's purpose,
   and every argument, on one small line when they fit in 200 characters and listed one per line
-  when they do not. Nothing is cut to make the short form. **More options** opens the tool's
+  when they do not. Nothing is cut to make the short form, and the card reads the arguments
+  from the structured call core stores with the approval, not from the approval's command
+  text, which core cuts at 500 characters. **More options** opens the tool's
   identifier and the reason it asked, next to the same choices when the tool names what a
   standing grant covers (one connector tool; unsandboxed desktop commands).
   The card offers the choices core allows for that call and

@@ -121,6 +121,7 @@ interface TitledApproval {
   purpose?: string;
   summary?: string;
   kind?: string;
+  call?: PendingApproval["call"];
 }
 
 function isDescribed(p: TitledApproval, view: ToolCallView | null): boolean {
@@ -128,13 +129,12 @@ function isDescribed(p: TitledApproval, view: ToolCallView | null): boolean {
 }
 
 function cardTitle(p: TitledApproval, view: ToolCallView | null): string {
-  if (!view) return approvalHeading(p, null);
-  return approvalHeading({ purpose: p.purpose }, { tool: view.tool ?? view.label });
+  return approvalHeading(p, view && { tool: view.tool ?? view.label });
 }
 
 function toolNamedApartFrom(title: string, view: ToolCallView): string[] {
   const words = toolWords(view.tool ?? view.label);
-  return words.toLowerCase() === title.toLowerCase() ? [] : [words];
+  return words.toLowerCase() === plainWords(title).toLowerCase() ? [] : [words];
 }
 
 function callOnOneLine(view: ToolCallView, title: string): string | null {
@@ -228,7 +228,7 @@ export function approvalMessage(approvals: readonly PendingApproval[], open?: Op
     const viewArgs = view ? argLines(view.args) : [];
     const shownArgs = view !== null && viewArgs.join("\n").length <= INLINE_COMMAND_MAX;
     const longText = view ? JSON.stringify(view.args, null, 2) : p.command;
-    const longCommand = p.kind !== "input" && !shownArgs && p.command.length > INLINE_COMMAND_MAX;
+    const longCommand = p.kind !== "input" && !shownArgs && (view !== null || p.command.length > INLINE_COMMAND_MAX);
     const sections = longCommand ? slackSectionBlocks(longText, { code: true }) : [];
     const reviewable = sections.length <= COMMAND_SECTIONS_MAX;
     const offered = reviewable ? offeredScopes(p) : [];
@@ -323,6 +323,7 @@ export interface StoredApproval {
   grantModes?: { session: boolean; always: boolean };
   grantCovers?: string;
   grantCaution?: string;
+  call?: PendingApproval["call"];
   request?: Record<string, unknown>;
 }
 
@@ -340,13 +341,23 @@ export interface RecoveredApprovalContext {
   grantModes?: { session: boolean; always: boolean };
   grantCovers?: string;
   grantCaution?: string;
+  call?: PendingApproval["call"];
   turn: Record<string, unknown>;
 }
 
 export function recoveredApprovalContext(
   stored: Pick<
     StoredApproval,
-    "command" | "reason" | "purpose" | "summary" | "kind" | "grantModes" | "grantCovers" | "grantCaution" | "request"
+    | "command"
+    | "reason"
+    | "purpose"
+    | "summary"
+    | "kind"
+    | "grantModes"
+    | "grantCovers"
+    | "grantCaution"
+    | "call"
+    | "request"
   >,
   click: { channel: string; threadTs?: string },
 ): RecoveredApprovalContext | null {
@@ -380,6 +391,7 @@ export function recoveredApprovalContext(
     ...(stored.grantModes ? { grantModes: stored.grantModes } : {}),
     ...(stored.grantCovers ? { grantCovers: stored.grantCovers } : {}),
     ...(stored.grantCaution ? { grantCaution: stored.grantCaution } : {}),
+    ...(stored.call ? { call: stored.call } : {}),
     turn,
   };
 }

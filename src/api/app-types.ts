@@ -350,6 +350,7 @@ export interface App {
         grantCovers?: string;
         grantCaution?: string;
         executesOnApprove?: boolean;
+        call?: PendingApproval["call"];
       })
     | null
   >;

@@ -22,6 +22,7 @@ export interface PendingApproval {
   grantCovers?: string;
   grantCaution?: string;
   originUrl?: string;
+  call?: { tool: string; input: Record<string, unknown> };
 }
 
 export interface CardButton {
@@ -146,15 +147,14 @@ export interface ToolCallView {
   args: Record<string, unknown>;
 }
 
-export function toolCallView(p: { command: string; summary?: string; kind?: string }): ToolCallView | null {
-  if (p.kind === "input" || !p.summary || !p.command.startsWith(`${p.summary} {`)) return null;
-  let params: unknown;
-  try {
-    params = JSON.parse(p.command.slice(p.summary.length + 1));
-  } catch {
-    return null;
-  }
-  if (!isObj(params) || Array.isArray(params)) return null;
+export function toolCallView(p: {
+  command: string;
+  summary?: string;
+  kind?: string;
+  call?: PendingApproval["call"];
+}): ToolCallView | null {
+  if (p.kind === "input" || !p.call || !p.summary || !p.command.startsWith(`${p.summary} {`)) return null;
+  const params = p.call.input;
   if (
     params.operation === "invoke" &&
     typeof params.tool === "string" &&
