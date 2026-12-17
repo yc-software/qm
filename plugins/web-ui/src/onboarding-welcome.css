@@ -371,6 +371,29 @@ qm-onboarding-welcome.inline-setup + .streaming-text {
   font-weight: 600;
   text-align: left;
 }
+.welcome-slurp {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 20px;
+}
+.welcome-slurp .btn {
+  padding: 9px 16px;
+  border-radius: 10px;
+  font-size: 14px;
+  font-weight: 550;
+}
+.welcome-slurp small {
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.welcome-seeded > .welcome-slurp {
+  align-items: center;
+  margin-bottom: clamp(20px, 3vh, 32px);
+  text-align: center;
+}
 .welcome-seeded > :not(.welcome-hero, .welcome-section, .connection-preview-label) {
   max-width: 480px;
   margin-inline: auto;
