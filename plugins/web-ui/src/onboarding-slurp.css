@@ -1,0 +1,124 @@
+qm-onboarding-slurp {
+  display: block;
+  width: 100%;
+  max-width: 640px;
+}
+.streaming-text + qm-onboarding-slurp {
+  margin-top: 1rem;
+}
+.slurp-card {
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--background);
+  color: var(--foreground);
+  font-size: var(--font-13);
+  line-height: 1.4;
+}
+.slurp-head {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 14px 16px 12px;
+}
+.slurp-head strong {
+  font-size: 14px;
+  font-weight: 600;
+}
+.slurp-head span,
+.slurp-foot span,
+.slurp-next,
+.slurp-count,
+.slurp-detail,
+.slurp-list summary {
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.slurp-group {
+  padding: 6px 0;
+  border-top: 1px solid var(--border);
+}
+.slurp-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 30px;
+  padding: 3px 16px 3px 41px;
+  cursor: pointer;
+}
+.slurp-group-row {
+  padding-left: 16px;
+}
+.slurp-row:hover {
+  background: color-mix(in srgb, var(--secondary) 60%, transparent);
+}
+.slurp-row input {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--cta);
+  cursor: inherit;
+}
+.slurp-text {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 10px;
+  min-width: 0;
+}
+.slurp-text strong {
+  font-weight: 600;
+}
+.slurp-detail {
+  flex: 1 1 120px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.slurp-count {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+.slurp-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  padding: 12px 16px 14px;
+  border-top: 1px solid var(--border);
+}
+.slurp-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 12px 16px;
+  font-weight: 500;
+}
+.slurp-status > .icon {
+  flex: none;
+  color: var(--success);
+}
+.slurp-status .slurp-detail {
+  flex: none;
+  font-weight: 400;
+}
+.slurp-next {
+  margin: -6px 16px 12px;
+}
+.slurp-list {
+  border-top: 1px solid var(--border);
+}
+.slurp-list summary {
+  padding: 9px 16px;
+  cursor: pointer;
+}
+.slurp-list .slurp-row {
+  cursor: default;
+}
+.slurp-list .slurp-row:hover {
+  background: none;
+}

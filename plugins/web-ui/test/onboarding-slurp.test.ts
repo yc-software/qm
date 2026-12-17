@@ -1,0 +1,90 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { harness, runtimeConfig, settle, SESSION } from "./deep-link-boot-fixture.ts";
+import { item } from "./item-fixture.ts";
+import { SLURP_START_PROMPT, slurpConfirmMessage, type SlurpItem } from "../../chassis/src/slurp.ts";
+
+const found: SlurpItem[] = [
+  { id: ".claude/CLAUDE.md", group: "agents", label: "Claude Code memory", detail: "~/.claude/CLAUDE.md" },
+  { id: "code/app", group: "repos", label: "app", detail: "~/code/app" },
+  { id: "code/api", group: "repos", label: "api", detail: "~/code/api" },
+  { id: "code/app/.env", group: "env", label: ".env", detail: "~/code/app/.env" },
+  { id: "GitHub", group: "apps", label: "GitHub" },
+];
+const session = { ...SESSION, type: "dm" as const, createdAt: 1 };
+const at = Date.now() - 6_000;
+const scanned = [
+  item("UserMessage", { seq: 1, createdAt: at, text: SLURP_START_PROMPT }),
+  item("ToolCall", { seq: 2, createdAt: at, tool: "card", callId: "c1", body: { kind: "slurp" } }),
+  item("ToolResult", {
+    seq: 3,
+    createdAt: at,
+    tool: "card",
+    callId: "c1",
+    body: { display: { kind: "slurp", items: found } },
+  }),
+  item("AgentMessage", { seq: 4, createdAt: at, text: "Here is what I found." }),
+];
+
+test("the Mac app sets everything up in one click, importing only what stays checked", async () => {
+  const sent: string[] = [];
+  const items = [...scanned];
+  const h = await harness({
+    path: "/onboard",
+    session,
+    welcome: true,
+    listSessions: [session],
+    items,
+    api: (path, init) => {
+      if (path.startsWith("/api/runtime-config")) return Response.json(runtimeConfig);
+      if (path !== "/api/turn") return undefined;
+      const { text } = JSON.parse(String(init!.body)) as { text: string };
+      if (sent.push(text) === 2) items.push(item("UserMessage", { seq: 5, createdAt: Date.now(), text }));
+      return undefined;
+    },
+  });
+  const welcome = () => document.querySelector<HTMLElement & { requestUpdate(): void }>("qm-onboarding-welcome");
+  const button = (within: string, label: RegExp) =>
+    [...document.querySelectorAll<HTMLButtonElement>(`${within} button`)].find((b) => label.test(b.textContent!));
+  const card = () => document.querySelector("qm-onboarding-slurp")!;
+  const boxes = () => [...card().querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
+  const row = (label: string) =>
+    [...card().querySelectorAll("label")].find((el) => el.textContent!.includes(label))!.querySelector("input")!;
+  const idle = () => settle(() => h.visibleConversation().state.agent?.state.isStreaming === false);
+  try {
+    h.releaseSessions();
+    await h.boot();
+    await settle(() => Boolean(welcome()?.textContent?.includes("Connect your accounts")));
+    assert.equal(button("qm-onboarding-welcome", /Set up everything/), undefined, "a browser has no Mac to look at");
+    Object.assign(window, { qmDesktop: { platform: "darwin", computer: { call: async () => ({ content: "" }) } } });
+    welcome()!.requestUpdate();
+    await settle(() => Boolean(button("qm-onboarding-welcome", /Set up everything/)));
+    button("qm-onboarding-welcome", /Set up everything/)!.click();
+    await settle(() => sent.length === 1);
+    assert.deepEqual(sent, [SLURP_START_PROMPT]);
+    await idle();
+
+    await h.openSession(session);
+    await settle(() => Boolean(document.querySelector("qm-onboarding-slurp input")));
+    assert.ok(boxes().length === 9 && boxes().every((box) => box.checked), "every group and item starts checked");
+    row("api").click();
+    row("Env files").click();
+    await settle(() => Boolean(button("qm-onboarding-slurp", /Set up 3 items/)));
+    assert.equal(row("Repos").indeterminate, true);
+    assert.match(card().textContent!, /Nothing is read or imported until you confirm/);
+    button("qm-onboarding-slurp", /Set up 3 items/)!.click();
+    await settle(() => sent.length === 2);
+    assert.equal(sent[1], slurpConfirmMessage(found, [".claude/CLAUDE.md", "code/app", "GitHub"]));
+    await idle();
+    await settle(() => /3 items chosen/.test(card().textContent!));
+    assert.match(card().textContent!, /3 items chosen\s*2 left alone/);
+    assert.ok(boxes().every((box) => box.disabled));
+    assert.deepEqual(
+      boxes().map((box) => box.checked),
+      [true, true, false, true, false, false, false, true, true],
+    );
+  } finally {
+    Reflect.deleteProperty(window, "qmDesktop");
+    await h.close();
+  }
+});

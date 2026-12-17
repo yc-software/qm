@@ -9,6 +9,8 @@ import { messageEntrySeqs, highlightMessage } from "./message-link.ts";
 import { appEditSlug } from "../../chassis/src/app-edit";
 import { isConnectionReturn } from "./connection-return";
 import "./onboarding-welcome";
+import "./onboarding-slurp";
+import { SLURP_START_PROMPT, slurpConfirmMessage } from "../../chassis/src/slurp";
 import { MODEL_BUDGET_SPENT } from "./model-connect";
 import { setupCardsIn, type SetupCard } from "./setup-cards";
 import { welcomeLayout } from "./welcome-session";
@@ -1575,6 +1577,7 @@ export function createChatSurface(
             .me=${appState.me}
             .animateWelcome=${animate}
             .onIdea=${(prompt: string) => chatState.agent && ctx.composer.fillSuggestedPrompt(prompt, chatState.agent)}
+            .onSetup=${() => sendSetupText(SLURP_START_PROMPT)}
             .base=${withBase("")}
           ></qm-onboarding-welcome>
         </div>
@@ -2134,7 +2137,8 @@ export function createChatSurface(
       !activityItems(work?.activity ?? []).some(
         (item) => item.kind === "SteeringMessage" || ["session", "sessions", "subagents"].includes(item.tool ?? ""),
       ) &&
-      (!work || ((work.status === "complete" || work.status === "failed") && !work.pendingApprovals?.length));
+      (!work || ((work.status === "complete" || work.status === "failed") && !work.pendingApprovals?.length)) &&
+      !setupCardsIn(work?.activity).some((card) => card.kind === "slurp");
     if (!cacheable) return chatMessage(message, index, isStreaming);
     const forkable = Boolean(!readOnly.active() && chatState.threadRef && chatState.sessionId && chatState.agent);
     const forking = pendingFork !== null;
@@ -2523,6 +2527,29 @@ export function createChatSurface(
     await ctx.composer.sendSuggestedPrompt(`I connected ${name}. Please continue.`, agent);
   }
 
+  async function sendSetupText(text: string): Promise<void> {
+    const agent = chatState.agent;
+    if (!agent) return;
+    if (ctx.composer.readyToSend()) await ctx.composer.sendText(text, agent);
+    else ctx.composer.fillSuggestedPrompt(text, agent);
+  }
+
+  function slurpReply(callId: string): { text: string; latest: boolean } | undefined {
+    const messages = chatState.agent ? visibleMessages(chatState.agent) : [];
+    const card = messages.findIndex((message) =>
+      setupCardsIn((message as AssistantWork).work?.activity).some((found) => found.callId === callId),
+    );
+    const replies = messages
+      .slice(card + 1)
+      .filter(
+        (message) =>
+          (message.role === "user" || message.role === "user-with-attachments") &&
+          !hiddenMessage(message) &&
+          !(message as { subagentMail?: SubagentMailRef }).subagentMail,
+      );
+    return card < 0 || !replies.length ? undefined : { text: messageText(replies[0]!), latest: replies.length === 1 };
+  }
+
   function connectorWidget(link: ConnectorLink): TemplateResult {
     if (link.provider === "slack-bot") return html`<qm-slack-setup></qm-slack-setup>`;
     return connectorCard(link, connectedConnectors.has(link.provider), withReturnTo);
@@ -2616,6 +2643,19 @@ export function createChatSurface(
   }
 
   function setupCard(card: SetupCard): TemplateResult {
+    if (card.kind === "slurp") {
+      const items = card.items ?? [];
+      const reply = slurpReply(card.callId);
+      const streaming = Boolean(chatState.agent?.state.isStreaming);
+      return html`<qm-onboarding-slurp
+        .card=${card.callId}
+        .items=${items}
+        .reply=${reply?.text}
+        .working=${Boolean(reply?.latest) && streaming}
+        .ready=${!streaming && ctx.composer.readyToSend()}
+        .onConfirm=${(checked: string[]) => sendSetupText(slurpConfirmMessage(items, checked))}
+      ></qm-onboarding-slurp>`;
+    }
     return html`<qm-onboarding-welcome
       class="inline-setup"
       .me=${appState.me}
