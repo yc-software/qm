@@ -253,8 +253,7 @@ function flaggedAs(p: ShownApproval): string {
 function facts({ p, view, name, read }: ShownCall): string {
   if (view) return escapeSlackText(name);
   if (p.kind === "input") return flaggedAs(p);
-  const command = escapeSlackText(commandOnCard(name)).replaceAll("`", "'");
-  return `${read ? `${escapeSlackText(read)}\n` : ""}\`${command}\` · ${flaggedAs(p)}`;
+  return `${read ? `${escapeSlackText(read)}\n` : ""}${inlineCode(escapeSlackText(commandOnCard(name)))} · ${flaggedAs(p)}`;
 }
 
 export function alwaysCovers(calls: readonly ShownApproval[]): { covers: string; caution?: string } | null {

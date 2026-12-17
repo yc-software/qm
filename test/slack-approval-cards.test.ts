@@ -306,6 +306,9 @@ test("whatever the card cuts is whole behind Review: a long one-line command, a 
   assert.ok(!JSON.stringify(approvalMessage([wordy]).blocks).includes("the end"));
   const modal = approvalReviewView([wordy, { ...wordy, requestId: "req-2" }], at) as any;
   assert.equal(JSON.stringify(modal.blocks).split("the end").length, 2, "the request the card cut is there once");
+  const text = `${"status ".repeat(100)}ETA is ~2 weeks. ${"more ".repeat(300)}the last sentence`;
+  const sent = approvalReviewView([invoked("slack_send_message", { text })], at) as any;
+  assert.ok(JSON.stringify(sent.blocks).includes("the last sentence"), "a long one-line argument is whole");
 });
 
 const dm = (to: string, more: object = {}) =>
