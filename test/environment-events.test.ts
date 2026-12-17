@@ -252,7 +252,7 @@ test("addConversationBlocks omits credentials with unscreened service and strips
     },
     credential,
   }));
-  await addConversationBlocks({
+  const turn: Parameters<typeof addConversationBlocks>[0] = {
     deps: {} as Parameters<typeof addConversationBlocks>[0]["deps"],
     actor: { id: "U1", type: "internal", displayName: "Bob" },
     conversation: { kind: "channel", threadRef: "ch:C1:t1", channelRef: "C1", audience: [] },
@@ -283,7 +283,7 @@ test("addConversationBlocks omits credentials with unscreened service and strips
       ],
       entriesByOwner: new Map([
         ["U1", [own]],
-        ["U2", shared],
+        ["U2", [...shared, cred("7", "U2", "private-service", "private-label")]],
       ]),
       connectorsByOwner: new Map(),
       asks: [],
@@ -294,10 +294,21 @@ test("addConversationBlocks omits credentials with unscreened service and strips
       ["4", { service: "vercel", label: "vercel (before-edit)" }],
       ["5", { service: "orig-svc", label: "orig-svc (team-ok)" }],
     ]),
-  });
+    control: {
+      actorId: "U1",
+      keychainMembers: [{ id: "U2", type: "internal" }],
+      internalAudience: true,
+      botActor: true,
+    },
+  };
+  await addConversationBlocks(turn);
+  assert.doesNotMatch(blocks["Credentials"] ?? "", /\/v1\/keychain\/unshared/, "bot-started work gets no count");
+  await addConversationBlocks({ ...turn, control: { ...turn.control!, botActor: false, ownerConnections: true } });
   const text = blocks["Credentials"] ?? "";
   assert.ok(text.includes("github (own-acct)") && text.includes("linear (team-ok)"));
   assert.ok(text.includes("`vercel:4` — vercel;") && text.includes("`connector:github.com`"));
   assert.ok(!text.includes("stripe") && !text.includes("unscreened-late") && !text.includes("edited-after"));
   assert.ok(!text.includes("changed-svc"));
+  assert.match(text, /^1 credential is owned by someone here but not shared/m);
+  assert.doesNotMatch(text, /private-service|private-label/);
 });
