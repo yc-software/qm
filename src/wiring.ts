@@ -2622,6 +2622,7 @@ export function buildApp(
         resume: (ask, grant) => askResolution!(ask, grant),
       })
     : undefined;
+  const personNames = createPersonNames({ users, directory });
   const slackAccountLinks =
     config.trustedOidcAdminIssuer && config.publicWebUrl && config.signingSecret
       ? createSlackAccountLinks({
@@ -2631,7 +2632,7 @@ export function buildApp(
           trustedIssuer: config.trustedOidcAdminIssuer,
           boundExternalOrg,
           brand: async () => (await resolveBranding(configStore, orgScope, config.brandingDefault)).selfLabel ?? "QM",
-          label: async (id) => (await createPersonNames({ users, directory }).labels([id])).get(id) ?? id,
+          label: async (id) => (await personNames.labels([id])).get(id) ?? id,
           enqueue: (input) => deliveries.enqueue(input),
           identity,
           directory,

@@ -20,7 +20,7 @@ import { testCore } from "./support/build-app.ts";
 import { testAdvisoryLock, testDatabaseUrl, testMap, testUserStore } from "./support/test-database.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
 
-const FOUNDER = "oidc:idp:founder";
+const FOUNDER = "oidc:idp:member";
 const SLACK = { id: "work@acme.test", type: "internal" } as const;
 const spoke = (externalId: string, turn: Partial<CoreTurnBody> = {}) =>
   ({ actor: { externalId }, origin: { kind: "human" }, ...turn }) as CoreTurnBody;
@@ -157,7 +157,7 @@ test("signing in from the Slack button and confirming joins the accounts once, a
   assert.equal(canonicalPerson(SLACK.id), FOUNDER);
   assert.equal(
     (await f.sent()).at(-1)!.text,
-    "Your Slack account is now connected to QM on the web as Maya (oidc:idp:founder). If that wasn't you, ask your administrator to disconnect it.",
+    "Your Slack account is now connected to QM on the web as Maya (oidc:idp:member). If that wasn't you, ask your administrator to disconnect it.",
   );
   assert.equal((await f.call("GET", ticket)).data.state, "connected");
 

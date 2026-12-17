@@ -35,7 +35,7 @@ async function connectable(ctx: ApiCtx): Promise<Connectable | null> {
     return refuse(ctx, {
       status: 410,
       error: "expired",
-      message: "This link has expired. Send a message in Slack for a new one.",
+      message: "This link has expired.",
     });
   const member = await deps.directory.get(ticket.member);
   if (!member || member.type !== "internal" || member.isBot)
@@ -63,10 +63,10 @@ async function status(ctx: ApiCtx): Promise<void> {
 async function connect(ctx: ApiCtx): Promise<void> {
   const link = await connectable(ctx);
   if (!link) return;
-  const links = ctx.deps.slackAccountLinks!;
-  const refusal =
-    (await links.refusal(link.member.principalId, link.web)) ??
-    (await links.connect({ ...link.ticket, member: link.member.principalId }, link.web));
+  const refusal = await ctx.deps.slackAccountLinks!.connect(
+    { ...link.ticket, member: link.member.principalId },
+    link.web,
+  );
   if (refusal) refuse(ctx, refusal);
   else sendJson(ctx.res, 200, { state: "connected", slack: link.member.displayName });
 }

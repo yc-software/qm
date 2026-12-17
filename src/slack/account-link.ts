@@ -46,9 +46,12 @@ export const SLACK_LINK_NEEDS_ADMIN: LinkRefusal = {
 interface LinkDeps {
   identity: Pick<IdentityService, "refresh" | "classify" | "isInternal">;
   principalLinks: Pick<PrincipalLinkService, "link">;
+  directory: Pick<DirectoryStore, "getMany">;
+  adminGrants(): Promise<readonly AdminGrant[]>;
 }
 
-function ineligible(identity: LinkDeps["identity"], member: string, web: string): LinkRefusal | undefined {
+async function slackLinkRefusal(deps: LinkDeps, member: string, web: string): Promise<LinkRefusal | undefined> {
+  const { identity } = deps;
   if (![member, web].every((id) => identity.isInternal(identity.classify(id))))
     return {
       status: 403,
@@ -61,7 +64,17 @@ function ineligible(identity: LinkDeps["identity"], member: string, web: string)
       error: "already_linked",
       message: "This Slack identity is connected to another QM account. Ask your administrator for help.",
     };
-  return undefined;
+  const mine = [...(await deps.directory.getMany(personIds(web))).values()][0];
+  if (mine)
+    return {
+      status: 409,
+      error: "already_connected",
+      message: `Your account is already connected to the Slack account ${mine.displayName}.`,
+    };
+  const grants = await deps.adminGrants();
+  return linkRaisesAdmin(grants, member, web) || linkRaisesAdmin(grants, web, member)
+    ? SLACK_LINK_NEEDS_ADMIN
+    : undefined;
 }
 
 export async function linkSlackMember(
@@ -69,7 +82,7 @@ export async function linkSlackMember(
   audit: (event: Omit<AuditEvent, "at">) => void,
   { member, web, evidence }: { member: string; web: string; evidence: string },
 ): Promise<LinkRefusal | undefined> {
-  const refusal = ineligible(deps.identity, member, web);
+  const refusal = await slackLinkRefusal(deps, member, web);
   if (refusal) return refusal;
   await deps.principalLinks.link({ principalId: member, canonicalId: web, evidence, linkedBy: web });
   await deps.identity.refresh(true);
@@ -110,8 +123,6 @@ export function createSlackAccountLinks(
     enqueue(input: Pick<EnqueueDeliveryInput, "destination" | "text" | "idempotencyKey">): Promise<Delivery>;
     identity: Pick<IdentityService, "refresh" | "classify" | "isInternal" | "resolve" | "externalMember">;
     principalLinks: Pick<PrincipalLinkService, "link" | "unlink">;
-    directory: Pick<DirectoryStore, "getMany">;
-    adminGrants(): Promise<readonly AdminGrant[]>;
     idempotency: IdempotencyStore;
     auditLog: Pick<AuditLog, "record" | "recordMany">;
   },
@@ -121,25 +132,14 @@ export function createSlackAccountLinks(
   const opened = (jti: string) => `${OFFER}:opened:${jti}`;
   const record = (event: Omit<AuditEvent, "at">) => recordAuditInBinding(deps.auditLog, { at: Date.now(), ...event });
 
-  async function unavailable(member: string, web: string): Promise<LinkRefusal | undefined> {
-    if (!personIds(web).some(isTrustedSubject))
-      return {
-        status: 403,
-        error: "sign_in_required",
-        message: "Sign in with your company account, then open the link again.",
-      };
-    const mine = [...(await deps.directory.getMany(personIds(web))).values()][0];
-    if (mine)
-      return {
-        status: 409,
-        error: "already_connected",
-        message: `Your account is already connected to the Slack account ${mine.displayName}.`,
-      };
-    const grants = await deps.adminGrants();
-    return linkRaisesAdmin(grants, member, web) || linkRaisesAdmin(grants, web, member)
-      ? SLACK_LINK_NEEDS_ADMIN
-      : undefined;
-  }
+  const untrusted = (web: string): LinkRefusal | undefined =>
+    personIds(web).some(isTrustedSubject)
+      ? undefined
+      : {
+          status: 403,
+          error: "sign_in_required",
+          message: "Sign in with your company account, then open the link again.",
+        };
 
   async function claims(token: string) {
     const c = await verifySignedPayload(token, deps.verificationKeys);
@@ -158,7 +158,7 @@ export function createSlackAccountLinks(
   return {
     async refusal(member, web) {
       await deps.identity.refresh();
-      return ineligible(deps.identity, member, web) ?? unavailable(member, web);
+      return untrusted(web) ?? slackLinkRefusal(deps, member, web);
     },
     async offer(turn) {
       if (
@@ -198,13 +198,15 @@ export function createSlackAccountLinks(
     },
     async answer(token, clicker, open) {
       const ticket = await claims(token);
-      if (typeof ticket === "string") return;
+      if (typeof ticket === "string") return swallow("slack account link: click ignored", new Error(ticket));
       await deps.identity.refresh();
-      if (!samePerson(deps.identity.resolve(clicker).id, ticket.member)) return;
+      if (!samePerson(deps.identity.resolve(clicker).id, ticket.member))
+        return swallow("slack account link: click ignored", new Error("clicked by another member"));
       await deps.idempotency.once(open ? opened(ticket.jti) : dismissed(ticket.member), async () => {});
     },
     read: claims,
     async connect({ member, jti }, web) {
+      await deps.identity.refresh();
       if (!(await deps.idempotency.committed(opened(jti))))
         return {
           status: 403,
@@ -215,7 +217,7 @@ export function createSlackAccountLinks(
       const fresh = await deps.idempotency
         .once(`${OFFER}:used:${jti}`, async () => {
           refused =
-            (await unavailable(member, web)) ??
+            untrusted(web) ??
             (await linkSlackMember(deps, record, {
               member,
               web,
@@ -226,6 +228,11 @@ export function createSlackAccountLinks(
               return SLACK_LINK_NEEDS_ADMIN;
             }));
           if (refused) throw new AccountLinkRefusal(refused.message);
+          await deps.enqueue({
+            destination: withSlackUnfurlOption(principalDestination(member, member), false),
+            text: `Your Slack account is now connected to ${await deps.brand()} on the web as ${await deps.label(web)}. If that wasn't you, ask your administrator to disconnect it.`,
+            idempotencyKey: `${OFFER}:connected:${jti}`,
+          });
         })
         .catch((error: unknown) => {
           if (error instanceof AccountLinkRefusal) return false;
@@ -236,13 +243,8 @@ export function createSlackAccountLinks(
         return {
           status: 409,
           error: "used",
-          message: "This link was already used. Send a message in Slack for a new one.",
+          message: "This link was already used.",
         };
-      await deps.enqueue({
-        destination: withSlackUnfurlOption(principalDestination(member, member), false),
-        text: `Your Slack account is now connected to ${await deps.brand()} on the web as ${await deps.label(web)}. If that wasn't you, ask your administrator to disconnect it.`,
-        idempotencyKey: `${OFFER}:connected:${jti}`,
-      });
       return undefined;
     },
     async undo(member, web) {

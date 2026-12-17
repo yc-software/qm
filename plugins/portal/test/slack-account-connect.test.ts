@@ -38,7 +38,7 @@ test.after(() => {
 const now = Math.floor(Date.now() / 1000);
 const cookie = `portal_session=${encodeURIComponent(
   seal(
-    { k: "session", sub: "oidc:idp:founder", org: "acme", iat: now, exp: now + 3600 },
+    { k: "session", sub: "oidc:idp:member", org: "acme", iat: now, exp: now + 3600 },
     deriveKey(sessionSecret, "portal.session.v1"),
   ),
 )}`;
@@ -68,8 +68,8 @@ test("a signed-in person confirms on the page, and another site cannot confirm f
   const undone = await fetch(`${page}/undo`, { method: "POST", headers: { cookie, origin: "http://portal.test" } });
   assert.match(await undone.text(), /Not connected/);
   assert.deepEqual(calls, [
-    "GET /v1/slack/account-link/ticket.one as oidc:idp:founder",
-    "POST /v1/slack/account-link/ticket.one as oidc:idp:founder",
-    "POST /v1/slack/account-link/ticket.one/undo as oidc:idp:founder",
+    "GET /v1/slack/account-link/ticket.one as oidc:idp:member",
+    "POST /v1/slack/account-link/ticket.one as oidc:idp:member",
+    "POST /v1/slack/account-link/ticket.one/undo as oidc:idp:member",
   ]);
 });
