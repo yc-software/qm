@@ -210,7 +210,8 @@ test("Don't show again stops meeting prompts until the File menu turns them back
   const call = async (bundle, title) => {
     seen.microphone([]);
     seen.microphone([{ bundle_id: bundle, pid: 1 }]);
-    while (title && seen.prompts.at(-1) !== title) await new Promise((resolve) => setTimeout(resolve, 5));
+    do await new Promise((resolve) => setTimeout(resolve, 5));
+    while (title && seen.prompts.at(-1) !== title);
   };
   await call("us.zoom.xos", "Zoom call");
   await seen.never();

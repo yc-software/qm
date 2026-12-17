@@ -504,7 +504,10 @@ function dismissPrompt() {
 
 async function setPrompting(on) {
   await saveSettings(() => ({ prompting: on }));
-  if (!on) dismissPrompt();
+  if (!on) {
+    clearTimeout(promptPending);
+    dismissPrompt();
+  }
   render();
 }
 

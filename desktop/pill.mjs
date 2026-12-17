@@ -5,7 +5,6 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const directory = path.dirname(fileURLToPath(import.meta.url));
 const page = path.join(directory, "pill.html");
 const pageUrl = pathToFileURL(page).href;
-const width = 580;
 const height = 64;
 let window;
 let latest;
@@ -36,6 +35,7 @@ export function showPill(state) {
   }
   if (window) return window.webContents.send("qm:pill-state", state);
   const { workArea } = screen.getPrimaryDisplay();
+  const width = state.prompt ? 580 : 470;
   window = new BrowserWindow({
     width,
     height,
