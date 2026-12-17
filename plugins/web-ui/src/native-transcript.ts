@@ -16,9 +16,9 @@ import { mentionName, plainMentions, replaceMentions } from "./mention-wire.ts";
 import { charForName } from "./emoji-picker.ts";
 import { viaSourceText } from "./via-label.ts";
 import { workSeconds, workedLabel } from "./work-duration.ts";
-import { activityDescription, activityGroupSummary, sessionPresentation } from "./activity-presentation.ts";
-import { rowArgs, rowTool, toolBody, toolCategory, toolRowKind, type ToolRowModel } from "./timeline.ts";
-import { TOOL_VERBS, toolRowText } from "./tool-row-text.ts";
+import { activityGroupSummary, sessionPresentation, thinkingPresentation } from "./activity-presentation.ts";
+import { toolBody, toolRowKind, type ToolRowModel } from "./timeline.ts";
+import { toolIconName, toolRowText } from "./tool-row-text.ts";
 import { approvalRecordText } from "./approval-call.ts";
 import { membersChangedText, systemNoteText } from "./system-note-text.ts";
 import { brandName } from "./brand-name.ts";
@@ -119,12 +119,9 @@ function toolPresentation(wire: WireRow, status: Status): { label: string; icon:
   const row = toolRow(wire);
   const session = sessionPresentation(row, status);
   const state = toolRowKind(row, status);
+  const icon = toolIconName(row, Boolean(session));
   if (session)
-    return { label: [session.label, session.target, session.preview].filter(Boolean).join(" "), icon: "bot", state };
-  const icon =
-    { search: "search", read: "book-open" }[activityDescription(row).category as string] ??
-    TOOL_VERBS[toolCategory(rowTool(row), rowArgs(row))]?.icon ??
-    "wrench";
+    return { label: [session.label, session.target, session.preview].filter(Boolean).join(" "), icon, state };
   return { label: toolRowText(row, status).visible, icon, state };
 }
 
@@ -225,6 +222,7 @@ Object.assign(globalThis, {
       JSON.stringify(transcriptRows(JSON.parse(json) as Array<Partial<Item>>, slack)),
     worked: (seconds: number) => workedLabel("Worked", seconds),
     slackPlain: slackWireToPlain,
+    thinking: (text: string, live: boolean) => JSON.stringify(thinkingPresentation(text, live)),
     tool: (json: string, status: Status) => JSON.stringify(toolPresentation(JSON.parse(json) as WireRow, status)),
     summary: (json: string, status: Status) =>
       activityGroupSummary(

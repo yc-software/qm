@@ -1,37 +1,16 @@
 import Foundation
 
-struct NativeThinkingPresentation {
+struct NativeThinkingPresentation: Decodable {
   let title: String
   let body: String
 
+  init(title: String, body: String) {
+    self.title = title
+    self.body = body
+  }
+
   init(text: String, live: Bool) {
-    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    let lines = trimmed.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
-    let first = String(lines.first ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    var heading: String?
-    let hashes = first.prefix(while: { $0 == "#" }).count
-    if (1...6).contains(hashes), first.dropFirst(hashes).hasPrefix(" ") {
-      heading = String(first.dropFirst(hashes + 1))
-      if let suffix = heading?.range(of: " #", options: .backwards),
-        heading?[suffix.upperBound...].allSatisfy({ $0 == "#" }) == true
-      {
-        heading = String(heading![..<suffix.lowerBound])
-      }
-    } else {
-      for marker in ["**", "__"]
-      where first.count > 4
-        && first.hasPrefix(marker) && first.hasSuffix(marker)
-      {
-        heading = String(first.dropFirst(2).dropLast(2))
-      }
-    }
-    if let heading, !heading.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-      title = heading.trimmingCharacters(in: .whitespacesAndNewlines)
-      body = lines.count > 1 ? String(lines[1]).trimmingCharacters(in: .whitespacesAndNewlines) : ""
-    } else {
-      title = live ? "Thinking" : "Thought"
-      body = trimmed
-    }
+    self = NativeTranscript.shared.thinking(text, live: live)
   }
 }
 

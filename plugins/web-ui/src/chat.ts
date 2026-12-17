@@ -14,7 +14,6 @@ import { setupCardsIn, type SetupCard } from "./setup-cards";
 import { welcomeLayout } from "./welcome-session";
 import { connectorCard } from "./connector-widget";
 import {
-  activityDescription,
   activityGroupSummary,
   activityGroups,
   thinkingLabel,
@@ -193,7 +192,7 @@ import {
 } from "./ui";
 import { icon } from "./icons";
 import { animateDetailsToggle } from "./details-motion";
-import { firstLine, TOOL_VERBS, toolDetail, toolRowText, UNKNOWN_TOOL_VERBS } from "./tool-row-text";
+import { firstLine, TOOL_VERBS, toolDetail, toolIconName, toolRowText, UNKNOWN_TOOL_VERBS } from "./tool-row-text";
 import { htmlPreviewCard } from "./html-preview";
 import { filePreviewKind } from "./file-open";
 import { audioPlayer, dataUrl, mediaFeed, mediaKind, openMediaViewer, videoThumb, type MediaItem } from "./media";
@@ -3620,6 +3619,9 @@ export function createChatSurface(
     rocket: Rocket,
     brain: Brain,
     "scroll-text": ScrollText,
+    bot: Bot,
+    search: Search,
+    wrench: Wrench,
   };
   const TOOL_META = Object.fromEntries(
     Object.entries(TOOL_VERBS).map(([category, verbs]) => [category, { ...verbs, icon: TOOL_ICONS[verbs.icon]! }]),
@@ -3711,17 +3713,13 @@ export function createChatSurface(
     const call = toolBody(row.call);
     const result = toolBody(row.result);
     const tool = rowTool(row) ?? "unknown";
-    const meta = TOOL_META[toolCategory(tool, rowArgs(row))] ?? UNKNOWN_TOOL;
     const kind = toolRowKind(row, status);
     const { label, detail, visible } = toolRowText(row, status, stale);
-    const description = activityDescription(row);
     const session = sessionPresentation(row, status);
     const sessionView = session ? sessionToolView(row, sessionsState.list) : null;
     const sessionDetail = [sessionView?.detail, session?.preview].filter(Boolean).join(" · ");
     const sessionText = session ? [session.label, sessionDetail].filter(Boolean).join(" ") : null;
-    const rowIcon = session
-      ? Bot
-      : { search: Search, read: BookOpen, execute: meta.icon, other: meta.icon }[description.category];
+    const rowIcon = TOOL_ICONS[toolIconName(row, Boolean(session))]!;
     const classes = ["tool-row", `tool-${kind}`].join(" ");
     const head = html`<span class="tool-icon">${icon(rowIcon, 15)}</span>
       ${session && sessionView?.chipTitle ? html`<span class="session-action">${session.label}</span>${subagentChip(sessionView.chipTitle, sessionView.sessionId)}${sessionDetail ? html`<span class="tool-label session-message" title=${sessionDetail}>${sessionDetail}</span>` : nothing}` : html`<span class="tool-label" title=${sessionText ?? (detail ? `${label}: ${detail}` : label)}>${sessionText ?? visible}</span>`}`;

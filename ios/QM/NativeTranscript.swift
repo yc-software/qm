@@ -80,6 +80,12 @@ final class NativeTranscript: @unchecked Sendable {
     memoized("slackPlain" + wire) { invoke("slackPlain", [wire]) } ?? wire
   }
 
+  func thinking(_ text: String, live: Bool) -> NativeThinkingPresentation {
+    memoized("thinking\(live)" + text) {
+      decoded(NativeThinkingPresentation.self, "thinking", text, live)
+    } ?? NativeThinkingPresentation(title: live ? "Thinking" : "Thought", body: text)
+  }
+
   func worked(_ seconds: Double) -> String {
     memoized("worked\(seconds)") { invoke("worked", [seconds]) } ?? "Worked"
   }

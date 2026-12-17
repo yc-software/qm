@@ -1,4 +1,4 @@
-import { activityLabel } from "./activity-presentation.ts";
+import { activityDescription, activityLabel } from "./activity-presentation.ts";
 import type { WorkBlock } from "./core-bridge.ts";
 import {
   rowArgs,
@@ -152,4 +152,12 @@ export function toolRowText(
     ? [semantic, why, attempts, stale && kind === "running" ? "interrupted" : ""].filter(Boolean).join(" · ")
     : [label, detail].filter(Boolean).join(" ");
   return { label, detail, visible };
+}
+
+export function toolIconName(row: ToolRowModel, session: boolean): string {
+  if (session) return "bot";
+  const category = activityDescription(row).category;
+  if (category === "search") return "search";
+  if (category === "read") return "book-open";
+  return TOOL_VERBS[toolCategory(rowTool(row), rowArgs(row))]?.icon ?? "wrench";
 }
