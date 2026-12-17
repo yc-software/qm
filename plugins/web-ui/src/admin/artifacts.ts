@@ -15,6 +15,7 @@ import {
 import { VIEW_TITLE, type AdminPage } from "./sections.ts";
 import { orgWide, plural, scopeName, scopeRows, scopeSelect, when } from "./activity.ts";
 import { createNotebook } from "../memory-notebook.ts";
+import { createMemoryPages, memoryPagesPath } from "../memory-pages.ts";
 import { shortName } from "./history.ts";
 import { errChain } from "../../../chassis/src/errors.ts";
 
@@ -392,44 +393,67 @@ async function cronDetail(page: AdminPage, id: string) {
 
 async function memory(page: AdminPage) {
   if (orgWide(page) && page.params.get("mem") !== "edit") return memoryIndex(page);
-  const request = page.api("GET", scoped(page, "memory"));
+  const facts = () => page.api("GET", scoped(page, "memory"));
+  const request = page.scope.startsWith("persona:")
+    ? page.api("GET", memoryPagesPath(page.scope)).then((listed) => (listed.status === 404 ? facts() : listed))
+    : facts();
   const named = orgWide(page)
     ? null
     : await page.api("GET", "/api/scopes?view=picker&scope=" + encodeURIComponent(page.scope));
   if (!page.current()) return;
   const title = named ? named.data?.labels?.[page.scope] || shortName(page.scope) : "Org-wide";
   const header: Header = { back: back(page, "memory", {}), title };
-  const data = await load(page, request, header);
+  const linked = page.params.get("page");
+  const data = await load(page, request, linked ? {} : header);
   if (!data) return;
-  const topics = page.scope.startsWith("persona:");
   let query = "";
   const draw = () =>
     page.current() &&
     render(
-      html`${pageHeader({
-        ...header,
-        context: notebook.count(),
-        search: { placeholder: "Search this notebook", value: query, onInput: (next) => ((query = next), draw()) },
-        actions: html`<button class="btn primary" type="button" @click=${notebook.add}>
-          ${topics ? "Add topic" : "Add fact"}
-        </button>`,
-      })}${notebook.view(query)}`,
+      pages?.reading()
+        ? pages.view(query)
+        : html`${pageHeader({
+            ...header,
+            context: book.count(),
+            search: { placeholder: "Search this notebook", value: query, onInput: (next) => ((query = next), draw()) },
+            actions:
+              !pages || pages.writable
+                ? html`<button class="btn primary" type="button" @click=${book.add}>
+                    ${pages ? "Add page" : "Add fact"}
+                  </button>`
+                : nothing,
+          })}${book.view(query)}`,
       page.host,
     );
-  const notebook = createNotebook({
-    facts: data.facts || [],
-    topics,
-    canEdit: true,
-    change: async (method, body) => {
-      const response = await page.api(method, scoped(page, "memory"), body);
-      if (response.ok) return response.data?.facts || [];
-      throw new Error(
-        response.status === 403 ? "You don't administer this scope." : response.data?.message || "Save failed.",
-      );
-    },
-    redraw: draw,
-  });
-  draw();
+  const href = (slug: string | null) =>
+    page.href("memory", { scope: page.scope, mem: page.params.get("mem"), page: slug });
+  const pages = data.pages
+    ? createMemoryPages({
+        scope: page.scope,
+        owner: title,
+        listing: data,
+        send: page.api,
+        href,
+        go: (slug) => page.go(href(slug)),
+        redraw: draw,
+      })
+    : null;
+  const book =
+    pages ??
+    createNotebook({
+      facts: data.facts || [],
+      canEdit: true,
+      change: async (method, body) => {
+        const response = await page.api(method, scoped(page, "memory"), body);
+        if (response.ok) return response.data?.facts || [];
+        throw new Error(
+          response.status === 403 ? "You don't administer this scope." : response.data?.message || "Save failed.",
+        );
+      },
+      redraw: draw,
+    });
+  if (pages) pages.open(linked);
+  else draw();
 }
 
 async function memoryIndex(page: AdminPage) {

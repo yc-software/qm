@@ -50,26 +50,53 @@ test("memory index links notebooks and a notebook adds, edits and forgets facts"
   f.close();
 });
 
-test("a Bot's notebook is titled with the Bot's name and shows each topic as a name, a description and a body", async () => {
+test("a Bot's notebook is titled with the Bot's name, lists its pages and edits one as Markdown", async () => {
   const bot = "persona:95610d81-0000-4000-8000-000000000001";
+  const badges = {
+    slug: "badges",
+    name: "Badges",
+    description: "Where to get one",
+    type: "reference",
+    version: 2,
+    updatedAt: 1,
+    updatedBy: null,
+    links: [],
+  };
   const f = await mountPage(`/settings/memory?scope=${encodeURIComponent(bot)}`, {
     "/scopes": { labels: { [bot]: "Onboarder" } },
-    "GET /memory": { facts: [{ id: "t1", text: "Badges — where to get one || Front desk, floor 1.", createdAt: 1 }] },
-    "PATCH /memory": ({ body }) => ({ facts: body.facts.map((fact: object) => ({ ...fact, createdAt: 1 })) }),
+    "GET /memory/pages": { index: "- [Badges](badges.md) — Where to get one", pages: [badges], writable: true },
+    "GET /memory/pages/badges": { page: { ...badges, body: "## Desk\n\nFront desk, **floor 1**." }, revisions: [] },
+    "PUT /memory/pages/badges": ({ body }) => ({ page: { ...badges, ...body, version: 3 } }),
   });
   await f.settle();
   assert.equal(f.host.querySelector(".pane-title")!.textContent, "Onboarder");
-  assert.equal(f.host.querySelector(".notebook-entry-name")!.textContent, "Badges");
-  assert.equal(f.host.querySelector(".notebook-entry-hook")!.textContent, "where to get one");
-  assert.doesNotMatch(f.host.textContent ?? "", /\|\||persona:/);
-  f.host.querySelector<HTMLButtonElement>("[aria-label='Edit this topic']")!.click();
-  const [name, hook, body] = f.host.querySelectorAll<HTMLInputElement>(".notebook-entry.editing [name]");
-  assert.deepEqual([name!.value, hook!.value, body!.value], ["Badges", "where to get one", "Front desk, floor 1."]);
-  type(f, hook!, "");
-  type(f, body!, "Security desk,\nfloor 2.");
+  assert.deepEqual(
+    [...f.host.querySelectorAll(".list-row-title")].map((title) => title.textContent),
+    ["Index", "Badges"],
+  );
+  assert.doesNotMatch(f.host.textContent ?? "", /persona:/);
+  f.host.querySelectorAll<HTMLAnchorElement>(".list-row")[1]!.click();
+  await f.settle();
+  assert.equal(f.location(), `/settings/memory?scope=${encodeURIComponent(bot)}&page=badges`);
+  assert.equal(f.host.querySelector(".skill-sheet h2")!.textContent, "Desk");
+  button(f.host, "Edit").click();
+  type(f, f.host.querySelector(".skill-sheet-input")!, "## Desk\n\nSecurity desk,\nfloor 2.");
   button(f.host, "Save").click();
   await f.settle();
-  assert.deepEqual(f.requests.at(-1)!.body, { facts: [{ id: "t1", text: "Badges || Security desk, floor 2." }] });
+  const saved = f.requests.find((request) => request.method === "PUT")!;
+  assert.deepEqual(
+    [saved.url.search, saved.body],
+    [
+      `?scope=${encodeURIComponent(bot)}`,
+      {
+        name: "Badges",
+        description: "Where to get one",
+        type: "reference",
+        body: "## Desk\n\nSecurity desk,\nfloor 2.",
+        ifVersion: 2,
+      },
+    ],
+  );
   f.close();
 });
 
