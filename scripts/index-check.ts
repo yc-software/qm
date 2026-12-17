@@ -1,7 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { marked } from "marked";
 import { isTest, lockfiles } from "./wall-of-shame-check.ts";
 
 type Repo = { files: string[]; binary: Set<string>; read: (path: string) => string };
@@ -43,11 +42,14 @@ function owned(repo: Repo, file: string) {
 }
 
 function codeSpans(text: string) {
-  const spans: string[] = [];
-  marked.walkTokens(marked.lexer(text), (token) => {
-    if (token.type === "codespan") spans.push(token.text);
+  let fenced = false;
+  return text.split("\n").flatMap((line) => {
+    if (line.trimStart().startsWith("```")) {
+      fenced = !fenced;
+      return [];
+    }
+    return fenced ? [] : line.split("`").filter((_, at) => at % 2 === 1);
   });
-  return spans;
 }
 
 function readIndex(repo: Repo, path: string, problems: string[]): Index {
