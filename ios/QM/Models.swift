@@ -48,7 +48,6 @@ struct Conversation: Codable, Identifiable, Hashable {
   var forkBoundarySeq: Int?
   var unread: Bool?
   var mentions: Int?
-  var goal: Goal? = nil
   var subagents: Subagents? = nil
   var approvals: Approvals? = nil
 
@@ -64,9 +63,9 @@ struct Conversation: Codable, Identifiable, Hashable {
 
   struct Goal: Codable, Hashable {
     let objective: String
-    var status: String? = nil
-    var paused: Bool { status == "paused" }
-    var isOpen: Bool { status == nil || status == "active" || paused }
+    let status: String
+    var floor: String? = nil
+    let createdAt: Double
   }
 
   static func draft(user: String, scopeId: String? = nil, channelName: String? = nil)
@@ -286,9 +285,9 @@ struct ChatRunPresentation: Identifiable {
 
 func presentedChatMessages(
   _ items: [Item], runs: [ChatRunPresentation], activeRunID: String?,
-  queuedRunIDs: Set<String> = [], liveActivity: [Item] = [], surface: String? = nil
+  queuedRunIDs: Set<String> = [], liveActivity: [Item] = [], viewer: NativeTranscript.Viewer = .init()
 ) -> [ChatMessage] {
-  var messages = chatMessages(items, surface: surface)
+  var messages = chatMessages(items, viewer: viewer)
   if let activeRunID {
     let indices = messages.indices.filter { messages[$0].runID == activeRunID }
     for entry in liveActivity {
@@ -306,7 +305,7 @@ func presentedChatMessages(
       messages.insert(input.message, at: position)
     }
     let projected =
-      run.finished ? chatMessages(run.activity, runID: run.runID, surface: surface) : []
+      run.finished ? chatMessages(run.activity, runID: run.runID, viewer: viewer) : []
     for var message in projected where !messages.contains(where: { $0.id == message.id }) {
       let presented = Set(messages.flatMap(\.activity).map(\.id))
       message.activity.removeAll { presented.contains($0.id) }
@@ -431,8 +430,13 @@ enum ChatNotice {
   case revision(action: String, label: String, text: String)
   case retracted(reason: String, text: String)
   case subagent(SubagentMail)
-  case stopped
+  case stopped(String)
   case status(String)
+}
+
+enum NativeWorkHeader: Hashable {
+  case worked(String)
+  case stopped(String)
 }
 
 struct ChatMessage: Identifiable {
@@ -458,13 +462,17 @@ struct ChatMessage: Identifiable {
   var via: String? = nil
   var continuing: String? = nil
   var reactions: [NativeTranscript.Row.Reaction] = []
-  var workSeconds: Double? = nil
+  var workHeader: NativeWorkHeader? = nil
+  var connections: [NativeTranscript.Row.Connection] = []
+  var setups: [NativeTranscript.Row.Setup] = []
+  var modelConnect = false
+  var budgetSpent = false
   var posted = false
 }
 
-func chatMessages(_ items: [Item], runID: String? = nil, surface: String? = nil)
-  -> [ChatMessage]
-{
+func chatMessages(
+  _ items: [Item], runID: String? = nil, viewer: NativeTranscript.Viewer = .init()
+) -> [ChatMessage] {
   var entries: [Int: [Item]] = [:]
   var runs: [Int: String?] = [:]
   var currentRunID = runID
@@ -480,7 +488,7 @@ func chatMessages(_ items: [Item], runID: String? = nil, surface: String? = nil)
   }
   var messages: [ChatMessage] = []
   var carried: [Item] = []
-  for row in NativeTranscript.shared.rows(items, slack: surface == "slack") {
+  for row in NativeTranscript.shared.rows(items, viewer: viewer) {
     var seen = Set<String>()
     var activity = Set(row.activity ?? []).sorted().flatMap { entries[$0] ?? [] }
       .filter { NativeWorkItem.supports($0) && seen.insert($0.id).inserted }
@@ -498,8 +506,9 @@ func chatMessages(_ items: [Item], runID: String? = nil, surface: String? = nil)
     }
     let workOnly =
       row.kind == "assistant" && (row.text ?? "").isEmpty && (row.files ?? []).isEmpty
-      && (row.playgrounds ?? []).isEmpty
-    if workOnly, source == nil, row.stopped != true {
+      && (row.playgrounds ?? []).isEmpty && (row.connections ?? []).isEmpty
+      && (row.setups ?? []).isEmpty
+    if workOnly, source == nil, row.stopped == nil, row.stoppedAfter == nil {
       carried += activity
       continue
     }
@@ -547,22 +556,29 @@ func chatMessages(_ items: [Item], runID: String? = nil, surface: String? = nil)
       reply.via = row.via
       reply.continuing = row.continuing
       reply.earlier = row.earlier ?? []
-      reply.workSeconds = activity.isEmpty ? nil : row.seconds
+      reply.connections = row.connections ?? []
+      reply.setups = row.setups ?? []
+      reply.workHeader =
+        activity.isEmpty
+        ? nil : row.stoppedAfter.map(NativeWorkHeader.stopped) ?? row.worked.map(NativeWorkHeader.worked)
       reply.playgrounds = (row.playgrounds ?? []).filter {
         FilePreviewResource.path(for: $0.artifactId) != nil
       }
       let shown =
         !reply.text.isEmpty || !files.isEmpty || !activity.isEmpty || !reply.playgrounds.isEmpty
+        || !reply.connections.isEmpty || !reply.setups.isEmpty
       if shown { messages.append(reply) }
-      if row.stopped == true {
+      if let stopped = row.stopped {
         messages.append(
           ChatMessage(
             id: shown ? "stopped:\(id)" : id, role: "notice", text: "", runID: reply.runID,
-            sequence: seq, createdAt: anchor.createdAt, notice: .stopped))
+            sequence: seq, createdAt: anchor.createdAt, notice: .stopped(stopped)))
       }
     case "error":
       var failure = message("error")
       failure.activity = activity
+      failure.budgetSpent = row.modelConnect != nil
+      failure.modelConnect = row.modelConnect == true
       messages.append(failure)
     case "approval":
       if let approved = row.approved, let verdict = row.verdict, let what = row.what {

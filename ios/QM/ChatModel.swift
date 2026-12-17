@@ -39,6 +39,10 @@ final class ChatModel {
     let stream: StreamShape
   }
 
+  var viewer: NativeTranscript.Viewer {
+    NativeTranscript.Viewer(surface: conversation.surface, user: user, server: client.baseURL)
+  }
+
   private var presentationRevision = 0
   @ObservationIgnored private var cachedPresentation: Presentation?
 
@@ -53,7 +57,7 @@ final class ChatModel {
       + items).sorted { ($0.seq ?? Int.max) < ($1.seq ?? Int.max) }
     let messages = presentedChatMessages(
       transcriptEntries, runs: runPresentations, activeRunID: activeRunID,
-      queuedRunIDs: queuedRunIDs, liveActivity: liveActivity, surface: conversation.surface)
+      queuedRunIDs: queuedRunIDs, liveActivity: liveActivity, viewer: viewer)
     let live = activeRunID.map {
       NativeRunTimeline(
         activity: liveActivity, partial: partial, startOffset: streamStartOffset,
@@ -248,7 +252,6 @@ final class ChatModel {
     self.client = client
     self.knownSession = knownSession
     hasLoadedTranscript = transcript != nil || !knownSession
-    goal = conversation.goal
     if let transcript {
       recordedPromptAt = transcript.latestPromptAt
       goal = transcript.goal
@@ -782,7 +785,7 @@ final class ChatModel {
       let outcome: Outcome = try await client.fetch(
         "api/sessions/\(conversation.id.apiComponent)/goal/resume", body: [:])
       if let resumed = outcome.goal { goal = resumed }
-      draft = "Continue the goal."
+      draft = NativeTranscript.shared.resumePrompt
       await send()
     } catch { self.error = error.localizedDescription }
   }
@@ -790,7 +793,7 @@ final class ChatModel {
   private func observe(_ run: Run) {
     if let startedAt = run.startedAt { activeRunStartedAt = startedAt }
     activeRunStale = run.stale == true
-    if let goal = run.goal { self.goal = goal.isOpen ? goal : nil }
+    if let goal = run.goal { self.goal = goal }
   }
 
   func cancelGoal() async {

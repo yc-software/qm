@@ -2,7 +2,7 @@ import { html, type TemplateResult } from "lit";
 import { ArrowUpRight, Check } from "lucide";
 import { icon } from "./icons";
 import { connectorLogo } from "./connector-logo";
-import { CONNECTOR_LABELS, connectorService, type ConnectorLink } from "./connector-link";
+import { CONNECTOR_LABELS, connectorService, connectorTitle, type ConnectorLink } from "./connector-link";
 
 export function connectorCard(
   link: ConnectorLink,
@@ -28,7 +28,7 @@ export function connectorCard(
   >
     ${connectorLogo(service)}
     <span class="connector-widget-text"
-      ><strong>${(composio && link.label) || `Connect ${name}`}</strong> <small>Authorize access · New tab</small></span
+      ><strong>${connectorTitle(link)}</strong> <small>Authorize access · New tab</small></span
     >
     <span class="connector-widget-action" aria-hidden="true">${icon(ArrowUpRight, 16)}</span>
   </a>`;

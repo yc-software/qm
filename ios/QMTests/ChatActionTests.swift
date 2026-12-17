@@ -14,8 +14,15 @@ final class ChatActionTests: XCTestCase {
     try client.saveSession("test")
     let conversation = Conversation(
       id: "chat", scopeId: "personal:test", threadRef: "web:test:chat", surface: "web",
-      canContinue: true, goal: goal)
-    return ChatModel(conversation: conversation, client: client, user: "test", knownSession: true)
+      canContinue: true)
+    let transcript = try goal.map {
+      try JSONDecoder().decode(
+        Transcript.self,
+        from: Data(#"{"items":[],"goal":"#.utf8) + JSONEncoder().encode($0) + Data("}".utf8))
+    }
+    return ChatModel(
+      conversation: conversation, client: client, user: "test", knownSession: true,
+      transcript: transcript)
   }
 
   private func approvals(_ json: String) throws -> [Approval] {
@@ -329,7 +336,7 @@ final class ChatActionTests: XCTestCase {
   }
 
   func testGoalCancelClearsTheGoalHidesMissingGoalsAndReportsBusy() async throws {
-    let goal = Conversation.Goal(objective: "Ship the release")
+    let goal = Conversation.Goal(objective: "Ship the release", status: "active", createdAt: 1)
     let cancel = "POST /api/sessions/chat/goal/cancel"
     let cancelled = try chat(
       [

@@ -9,7 +9,7 @@ import { messageEntrySeqs, highlightMessage } from "./message-link.ts";
 import { appEditSlug } from "../../chassis/src/app-edit";
 import { isConnectionReturn } from "./connection-return";
 import "./onboarding-welcome";
-import { MODEL_BUDGET_SPENT } from "./model-connect";
+import { MODEL_BUDGET_SPENT } from "./model-budget";
 import { setupCardsIn, type SetupCard } from "./setup-cards";
 import { welcomeLayout } from "./welcome-session";
 import { connectorCard } from "./connector-widget";
@@ -178,7 +178,7 @@ import { fromSomeoneElse, samePrincipal, speakerLayout } from "./speaker-layout"
 import { systemNoteText } from "./system-note-text";
 import { installMarkdownSanitizer } from "./markdown-sanitize";
 import { transcriptModel, defaultEffortForModel } from "./model-options";
-import { attachmentGallery, avatarTpl, brandMark, chipBadge, copyText, relTime, sheenLabel, waveLoader } from "./ui";
+import { attachmentGallery, avatarTpl, brandMark, chipBadge, copyText, sheenLabel, waveLoader } from "./ui";
 import { brandName } from "./brand-name";
 import { formatBytes } from "./format-bytes";
 import { icon } from "./icons";
@@ -208,25 +208,29 @@ import {
   renderList,
   sessionsState,
   sessionSlackUrl,
-  defaultSessionTitle,
   openSession,
   workingMark,
 } from "./sessions";
+import { defaultSessionTitle } from "./session-title";
 import {
   backgroundLabel,
   clearWorking,
   conversationBackground,
   cronRowMeta,
+  cronRowTitle,
   isAbandonedNewChat,
+  jobRowMeta,
   markWorking,
   chatSurfaceOf,
-  watchActivityLabel,
+  watchRowText,
 } from "./session-list";
 import { liveTurnOf } from "./working-dot";
 import {
   GOAL_RESUME_PROMPT,
   goalElapsedLabel,
   goalObjectiveLabel,
+  goalStripShown,
+  goalStripTitle,
   goalWorkedLabel,
   type GoalStripState,
 } from "./goal-strip";
@@ -241,7 +245,7 @@ import { projectIconUrl } from "./project-icon";
 import { base64ToBytes } from "./paste-text";
 import { latestSeq, pageAnchor, storeTranscript, withEarlierItems, withNewerItems } from "./transcript-cache";
 import { tip } from "./tooltip";
-import { goalWorked, workSeconds, workedLabel } from "./work-duration";
+import { goalWorked, STOPPED_LABEL, stoppedLabel, workSeconds, workedLabel } from "./work-duration";
 import { liveWorkDuration } from "./live-work-duration";
 import { coalesceWork, type RowShows } from "./work-rows";
 import { decorateTextCodeBlocks } from "./text-code";
@@ -2328,7 +2332,7 @@ export function createChatSurface(
         !assistantDisplayText(messageText(tail)).trim();
       if (preStep) workView = preStepHead(liveWork);
       if (msg.stopReason === "aborted") {
-        workView = work ? workBlock(work, false, "", "", true) : html`<div class="stopped-head">You stopped</div>`;
+        workView = work ? workBlock(work, false, "", "", true) : html`<div class="stopped-head">${STOPPED_LABEL}</div>`;
       }
       const deliveredFiles = (msg as AssistantWork).deliveredFiles;
       const hasVisibleContent =
@@ -2875,13 +2879,6 @@ export function createChatSurface(
     drawActiveChat();
   }
 
-  function timeLeft(expiresAt: number): string {
-    const mins = Math.round((expiresAt - Date.now()) / 60_000);
-    if (mins <= 0) return "expiring";
-    if (mins < 60) return `${mins}m left`;
-    return `${Math.floor(mins / 60)}h ${mins % 60}m left`;
-  }
-
   function backgroundActivityStrip(): TemplateResult | typeof nothing {
     const counts = conversationBackground(sessionsState.list, chatState.sessionId, chatState.threadRef);
     const row = counts ? backgroundLabel(counts.jobs, counts.watches, counts.crons) : null;
@@ -2925,10 +2922,6 @@ export function createChatSurface(
   function backgroundJobRow(j: SessionBackgroundView["jobs"][number]): TemplateResult {
     const open = bgPanel.openJob === j.processId;
     const out = bgPanel.output.get(j.processId);
-    const status =
-      out?.state === "exited"
-        ? `exited${out.exitCode !== undefined ? ` (${out.exitCode})` : ""}`
-        : timeLeft(j.expiresAt);
     return html`
       <div class="bg-row ${open ? "open" : ""}">
         <button
@@ -2944,7 +2937,7 @@ export function createChatSurface(
               ? html`<span class="bg-row-cmd bg-job-purpose">${j.purpose}</span>`
               : html`<code class="bg-row-cmd">${j.command}</code>`
           }
-          <span class="bg-row-meta">started ${relTime(j.startedAt)} · ${status}</span>
+          <span class="bg-row-meta">${jobRowMeta(j, out)}</span>
           <span class="bg-row-toggle">${icon(ChevronRight, 13)}</span>
         </button>
         ${open ? html`<pre class="bg-row-output">${j.purpose ? `${j.command}\n\n` : ""}${out ? out.text || "(no output yet)" : "Loading output…"}</pre>` : nothing}
@@ -2957,7 +2950,7 @@ export function createChatSurface(
       <div class="bg-row watch">
         <a class="bg-row-head" href=${deepLinkPath(UI_BASE, "crons", null, null, c.id)}>
           ${icon(Clock3, 13)}
-          <span class="bg-row-cmd">Cron: <bdi>${c.title ?? "scheduled task"}</bdi></span>
+          <span class="bg-row-cmd"><bdi>${cronRowTitle(c)}</bdi></span>
           <span class="bg-row-meta">${cronRowMeta(c)}</span>
         </a>
       </div>
@@ -2965,16 +2958,13 @@ export function createChatSurface(
   }
 
   function backgroundWatchRow(w: SessionBackgroundView["watches"][number]): TemplateResult {
-    const what = w.pattern ? `output matching /${w.pattern}/` : "any new output";
-    const note = w.instructions?.trim();
+    const { title, meta } = watchRowText(w);
     return html`
       <div class="bg-row watch">
         <div class="bg-row-head static">
           ${icon(Radar, 13)}
-          <span class="bg-row-cmd">Watch: wakes on ${what}${note ? ` · “${note}”` : ""}</span>
-          <span class="bg-row-meta"
-            >armed ${relTime(w.createdAt)} · ${watchActivityLabel(w)} · ${timeLeft(w.expiresAt)}</span
-          >
+          <span class="bg-row-cmd">${title}</span>
+          <span class="bg-row-meta">${meta}</span>
         </div>
       </div>
     `;
@@ -3222,10 +3212,8 @@ export function createChatSurface(
     const cancelling = goalCancels.has(key);
     const workedMs = goalWorked(messages, goal);
     const paused = goal.status === "paused";
-    if (goal.status !== "active" && !paused) return nothing;
-    let title = "Goal";
-    if (paused) title = "Goal paused";
-    else if (agent.state.isStreaming) title = "Pursuing goal";
+    if (!goalStripShown(goal)) return nothing;
+    const title = goalStripTitle(goal, agent.state.isStreaming);
     const readOnly = opts?.readOnly === true;
     return html`
       <section class="goal-strip ${paused ? "paused" : ""}" aria-live="polite" title=${goal.objective}>
@@ -3452,7 +3440,7 @@ export function createChatSurface(
       let label = last ? workLabel(work) : "Worked";
       if (step) label = step.label;
       if (stopping && last) label = "Stopping…";
-      if (stopped && last) label = `You stopped after ${goalElapsedLabel(0, workSeconds(work) * 1000)}`;
+      if (stopped && last) label = stoppedLabel(workSeconds(work));
       const elapsed = step ? liveWorkDuration(work) : "";
       if (last) liveStepLine.track(step);
       if (

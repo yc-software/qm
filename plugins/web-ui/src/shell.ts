@@ -94,7 +94,6 @@ import {
   openMeetingSession,
   setMeetingsPageOpener,
   resetSessionsState,
-  sessionTitle,
   sessionsState,
   storedFlag,
   storeFlag,
@@ -105,6 +104,7 @@ import {
   openNewChat,
   openConversationIds,
 } from "./sessions";
+import { sessionTitle } from "./session-title";
 import { openCronById, renderCronsPage, resetActiveCron, routeCronsHistory } from "./crons";
 import { renderLoopsPage, resetActiveLoop } from "./loops";
 import { meetingsNavRow } from "./meeting-note";

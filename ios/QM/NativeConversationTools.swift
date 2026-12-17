@@ -15,7 +15,7 @@ struct NativeConversationTools: View {
           ForEach(
             NativeForkPoint.points(
               model.transcriptEntries, inheritedBoundary: model.conversation.forkBoundarySeq,
-              surface: model.conversation.surface)
+              viewer: model.viewer)
           ) { point in
             Text(String(point.title.prefix(70))).tag(point.id)
           }
@@ -199,65 +199,27 @@ struct NativeBackground: Decodable {
     let processId: String
     let command: String
     let purpose: String?
-    let startedAt: Double
-    let expiresAt: Double
     var id: String { processId }
   }
-  struct Watch: Decodable, Identifiable {
-    let id: String
-    let processId: String
-    let command: String
-    let pattern: String?
-    let instructions: String?
-    let createdAt: Double
-    let expiresAt: Double
-    let lastFiredAt: Double?
-
-    var title: String {
-      let what = pattern.map { "output matching /\($0)/" } ?? "any new output"
-      let note = instructions?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-      return "Watch: wakes on \(what)" + (note.isEmpty ? "" : " · “\(note)”")
-    }
-
-    var meta: String {
-      let activity = lastFiredAt.map { "still watching · last check \(NativeBackground.when($0))" }
-      return "armed \(NativeBackground.when(createdAt)) · \(activity ?? "still watching") · "
-        + "ends \(NativeBackground.when(expiresAt))"
-    }
+  struct Entry: Decodable, Identifiable { let id: String }
+  private struct Lists: Decodable {
+    let jobs: [Job]
+    let watches: [Entry]
+    let crons: [Entry]
   }
-  struct Cron: Decodable, Identifiable {
-    struct Fire: Decodable {
-      let firedAt: Double
-      let status: String?
-    }
-    let id: String
-    let title: String?
-    let nextFireAt: Double?
-    let lastFire: Fire?
+  typealias Row = NativeTranscript.Background.Row
+  let jobs: [(job: Job, meta: String)]
+  let watches: [(id: String, row: Row)]
+  let crons: [(id: String, row: Row)]
+  let label: String?
 
-    var meta: String {
-      let next = nextFireAt.map { "next fire \(NativeBackground.when($0))" } ?? "paused"
-      guard let lastFire else { return next }
-      if lastFire.status == "running" { return "\(next) · running now" }
-      return
-        "\(next) · last \(lastFire.status ?? "fired") \(NativeBackground.when(lastFire.firedAt))"
-    }
-  }
-  let jobs: [Job]
-  let watches: [Watch]
-  let crons: [Cron]
-
-  var label: String? {
-    let parts = [
-      jobs.isEmpty ? nil : "\(jobs.count) background job\(jobs.count == 1 ? "" : "s") running",
-      watches.isEmpty ? nil : "\(watches.count) watch\(watches.count == 1 ? "" : "es") armed",
-      crons.isEmpty ? nil : "\(crons.count) cron\(crons.count == 1 ? "" : "s") scheduled here",
-    ].compactMap { $0 }
-    return parts.isEmpty ? nil : parts.joined(separator: " · ")
-  }
-
-  static func when(_ time: Double) -> String {
-    Date(timeIntervalSince1970: time / 1000).formatted(.relative(presentation: .named))
+  init(from decoder: Decoder) throws {
+    let lists = try Lists(from: decoder)
+    let labels = NativeTranscript.shared.background(try NativeActivityValue(from: decoder))
+    jobs = zip(lists.jobs, labels?.jobs ?? []).map { ($0, $1) }
+    watches = zip(lists.watches, labels?.watches ?? []).map { ($0.id, $1) }
+    crons = zip(lists.crons, labels?.crons ?? []).map { ($0.id, $1) }
+    label = labels?.label
   }
 }
 struct NativeBackgroundOutput: Decodable {
@@ -282,7 +244,7 @@ struct NativeBackgroundView: View {
       }
       if let error { Text(error).foregroundStyle(.red) }
       Section("Processes") {
-        ForEach(work?.jobs ?? []) { job in
+        ForEach(work?.jobs ?? [], id: \.job.id) { job, meta in
           NavigationLink {
             NativeProcessOutput(
               client: client, sessionID: conversation.id, processID: job.processId,
@@ -294,17 +256,14 @@ struct NativeBackgroundView: View {
               } else {
                 Text(job.command).font(.body.monospaced())
               }
-              Text(
-                "started \(NativeBackground.when(job.startedAt)) · ends \(NativeBackground.when(job.expiresAt))"
-              )
-              .font(.caption).foregroundStyle(.secondary)
+              Text(meta).font(.caption).foregroundStyle(.secondary)
             }
           }
         }
         if work?.jobs.isEmpty == true { Text("No running processes").foregroundStyle(.secondary) }
       }
       Section("Watches") {
-        ForEach(work?.watches ?? []) { watch in
+        ForEach(work?.watches ?? [], id: \.id) { _, watch in
           VStack(alignment: .leading, spacing: 6) {
             Text(watch.title)
             Text(watch.meta).font(.caption).foregroundStyle(.secondary)
@@ -312,9 +271,9 @@ struct NativeBackgroundView: View {
         }
       }
       Section("Scheduled tasks") {
-        ForEach(work?.crons ?? []) { cron in
+        ForEach(work?.crons ?? [], id: \.id) { _, cron in
           VStack(alignment: .leading, spacing: 6) {
-            Text("Cron: \(cron.title ?? "scheduled task")")
+            Text(cron.title)
             Text(cron.meta).font(.caption).foregroundStyle(.secondary)
           }
         }
@@ -403,7 +362,9 @@ struct NativeForkPoint: Identifiable {
   let id: String
   let title: String
   let cut: String
-  static func points(_ items: [Item], inheritedBoundary: Int? = nil, surface: String? = nil)
+  static func points(
+    _ items: [Item], inheritedBoundary: Int? = nil, viewer: NativeTranscript.Viewer = .init()
+  )
     -> [Self]
   {
     let entriesByID = Dictionary(
@@ -419,7 +380,7 @@ struct NativeForkPoint: Identifiable {
       if hasText || hasAttachments { userSeqs.append(sequence) }
     }
 
-    return chatMessages(items, surface: surface).compactMap { message in
+    return chatMessages(items, viewer: viewer).compactMap { message in
       guard ["user", "assistant"].contains(message.role), let entry = entriesByID[message.id],
         let seq = entry.seq
       else { return nil }

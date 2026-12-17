@@ -29,7 +29,7 @@ struct NativeVoiceTranscript {
   private var eventIDs: Set<String> = []
   private var activity: [String: UUID] = [:]
   private var liveRuns: Set<String> = []
-  private var worked: [UUID: Double] = [:]
+  private var worked: [UUID: NativeWorkHeader] = [:]
   var messages: [(user: Bool, text: String)] {
     items.compactMap { item -> (user: Bool, text: String)? in
       switch item.content {
@@ -55,7 +55,7 @@ struct NativeVoiceTranscript {
       case .activity(let work, let run):
         return NativeChatTimelineItem(
           id: id, content: .work(work), runID: run, sequence: work.entry.seq,
-          active: liveRuns.contains(run), workDuration: worked[item.id])
+          active: liveRuns.contains(run), workHeader: worked[item.id])
       case .status(let text): return message("notice", "", notice: .status(text))
       case .result(let text): return message("assistant", text)
       }
@@ -68,11 +68,12 @@ struct NativeVoiceTranscript {
     liveRuns.insert(runID)
   }
   mutating func finishRun(_ runID: String, worked seconds: Double?) {
+    let header = seconds.map { NativeWorkHeader.worked(NativeTranscript.shared.worked($0)) }
     liveRuns.remove(runID)
     let last = items.last {
       if case .activity(_, let run) = $0.content { run == runID } else { false }
     }
-    if let last { worked[last.id] = seconds }
+    if let last { worked[last.id] = header }
   }
   mutating func endRuns() {
     liveRuns = []

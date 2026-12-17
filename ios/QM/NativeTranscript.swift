@@ -12,6 +12,16 @@ final class NativeTranscript: @unchecked Sendable {
       let emoji: String
       let people: [String]
     }
+    struct Connection: Decodable, Hashable {
+      let service: String
+      let title: String
+      let url: String
+    }
+    struct Setup: Decodable, Hashable {
+      let kind: String
+      let toolkit: String
+      let callId: String
+    }
     let kind: String
     var seq: Int? = nil
     var at: Int? = nil
@@ -25,12 +35,16 @@ final class NativeTranscript: @unchecked Sendable {
     var edited: Bool? = nil
     var deleted: Bool? = nil
     var files: [File]? = nil
-    var stopped: Bool? = nil
+    var stopped: String? = nil
+    var stoppedAfter: String? = nil
+    var worked: String? = nil
+    var connections: [Connection]? = nil
+    var setups: [Setup]? = nil
+    var modelConnect: Bool? = nil
     var continuing: String? = nil
     var via: String? = nil
     var earlier: [String]? = nil
     var reactions: [Reaction]? = nil
-    var seconds: Double? = nil
     var timestamp: Double? = nil
     var approved: Bool? = nil
     var verdict: String? = nil
@@ -50,6 +64,56 @@ final class NativeTranscript: @unchecked Sendable {
     let state: String
   }
 
+  struct Viewer: Encodable, Hashable {
+    var slack = false
+    var user: String? = nil
+    var origin: String? = nil
+
+    init(slack: Bool = false) { self.slack = slack }
+
+    init(surface: String?, user: String, server: URL) {
+      slack = surface == "slack"
+      self.user = user
+      var parts = URLComponents()
+      parts.scheme = server.scheme
+      parts.host = server.host
+      parts.port = server.port
+      origin = parts.string
+    }
+  }
+
+  struct GoalStrip: Decodable {
+    let title: String
+    let objective: String
+    let worked: String
+    let paused: Bool
+  }
+
+  struct Background: Decodable {
+    struct Row: Decodable {
+      let title: String
+      let meta: String
+    }
+    let label: String?
+    let jobs: [String]
+    let watches: [Row]
+    let crons: [Row]
+  }
+
+  struct Swarm: Decodable {
+    let summary: String?
+    let statuses: [String: String]
+  }
+
+  struct Grants: Decodable {
+    struct Grant: Decodable {
+      let id: String
+      let lasts: String
+    }
+    let summary: String
+    let grants: [Grant]
+  }
+
   static let shared = NativeTranscript()
   private static let concurrentTranscripts = 8
   private static let log = Logger(subsystem: "org.qm", category: "transcript")
@@ -64,17 +128,67 @@ final class NativeTranscript: @unchecked Sendable {
 
   private init() {
     rowsMemo.countLimit = Self.concurrentTranscripts
-    transcript = JSContext.bundled("transcript", log: Self.log).objectForKeyedSubscript(
-      "transcript")
+    transcript = JSContext.bundled("transcript", log: Self.log) { context in
+      let parseURL: @convention(block) (String) -> [String: Any]? = { raw in
+        guard let parts = URLComponents(string: raw), let scheme = parts.scheme?.lowercased(),
+          let host = parts.host?.lowercased()
+        else { return nil }
+        let port = parts.port.map { ":\($0)" } ?? ""
+        return [
+          "origin": "\(scheme)://\(host)\(port)", "pathname": parts.path.isEmpty ? "/" : parts.path,
+          "search": parts.query.map { "?\($0)" } ?? "", "username": parts.user ?? "",
+          "password": parts.password ?? "",
+          "params": Dictionary(
+            (parts.queryItems ?? []).map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { first, _ in first }),
+        ]
+      }
+      context.setObject(parseURL, forKeyedSubscript: "parseURL" as NSString)
+    }.objectForKeyedSubscript("transcript")
   }
 
-  func rows(_ items: [Item], slack: Bool) -> [Row] {
-    let key = "\(slack)" + items.map { String($0.sourceHash) }.joined(separator: ",")
+  func rows(_ items: [Item], viewer: Viewer) -> [Row] {
+    let key = "\(viewer)" + items.map { String($0.sourceHash) }.joined(separator: ",")
     if let cached = rowsMemo.object(forKey: key as NSString)?.value as? [Row] { return cached }
-    let json = "[" + items.compactMap(\.source).joined(separator: ",") + "]"
-    guard let rows = decoded([Row].self, "rows", json, slack) else { return [] }
+    guard let rows = decoded([Row].self, "rows", Self.json(items), Self.encoded(viewer)) else {
+      return []
+    }
     rowsMemo.setObject(Memo(rows), forKey: key as NSString)
     return rows
+  }
+
+  func goalStrip(_ items: [Item], goal: Conversation.Goal, streaming: Bool) -> GoalStrip? {
+    let goalJSON = Self.encoded(goal)
+    let key = "goal\(streaming)\(goalJSON)" + items.map { String($0.sourceHash) }.joined(separator: ",")
+    return memoized(key) { decoded(GoalStrip?.self, "goalStrip", Self.json(items), goalJSON, streaming) } ?? nil
+  }
+
+  var resumePrompt: String { memoized("resumePrompt") { invoke("resumePrompt", []) } ?? "" }
+
+  func background(_ work: NativeActivityValue) -> Background? {
+    decoded(Background.self, "background", Self.encoded(work))
+  }
+
+  func swarm(_ view: SwarmView) -> Swarm {
+    let json = Self.encoded(view)
+    return memoized("swarm" + json) { decoded(Swarm.self, "swarm", json) }
+      ?? Swarm(summary: nil, statuses: [:])
+  }
+
+  func grants(_ listing: ApprovalGrantsModel.Listing?) -> Grants? {
+    decoded(Grants.self, "grants", listing.map(Self.encoded) ?? "null")
+  }
+
+  private static func json(_ items: [Item]) -> String {
+    "[" + items.compactMap(\.source).joined(separator: ",") + "]"
+  }
+
+  private static func encoded<T: Encodable>(_ value: T) -> String {
+    do {
+      return String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
+    } catch {
+      log.error("Transcript input: \(String(describing: error), privacy: .public)")
+      return "null"
+    }
   }
 
   func slackPlain(_ wire: String) -> String {

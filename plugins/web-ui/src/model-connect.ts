@@ -10,6 +10,7 @@ import { burstConfetti } from "./effort-confetti";
 import { icon, modelMark } from "./icons";
 import { appState, can } from "./shell-state";
 import { sheenLabel } from "./ui";
+import { MODEL_BUDGET_SPENT } from "./model-budget";
 
 type Provider = "anthropic" | "openai";
 type Source = "company" | Provider;
@@ -62,8 +63,6 @@ const PROVIDERS: ProviderMeta[] = [
     keyConsole: "platform.openai.com",
   },
 ];
-
-export const MODEL_BUDGET_SPENT = "This workspace has used up its included model budget";
 
 const SIGN_IN_FAILED = "Sign-in didn't complete. The code may have expired, so try again.";
 

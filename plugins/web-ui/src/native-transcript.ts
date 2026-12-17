@@ -15,7 +15,7 @@ import { slackWireToMarkdown, slackWireToPlain, stripSlackDirectives } from "./s
 import { copyableText, mentionName, plainMentions, replaceMentions } from "./mention-wire.ts";
 import { charForName } from "./emoji-picker.ts";
 import { viaSourceText } from "./via-label.ts";
-import { workSeconds, workedLabel } from "./work-duration.ts";
+import { goalWorked, STOPPED_LABEL, stoppedLabel, workSeconds, workedLabel } from "./work-duration.ts";
 import { activityGroupSummary, sessionPresentation, thinkingPresentation } from "./activity-presentation.ts";
 import { shownNarration, toolBody, toolRowKind, type ToolRowModel } from "./timeline.ts";
 import { toolIconName, toolRowText } from "./tool-row-text.ts";
@@ -23,6 +23,24 @@ import { approvalRecordText } from "./approval-call.ts";
 import { membersChangedText, systemNoteText } from "./system-note-text.ts";
 import { brandName } from "./brand-name.ts";
 import { playgroundsIn } from "./playground.ts";
+import {
+  connectorLinksIn,
+  connectorService,
+  connectorTitle,
+  stripConnectorLinks,
+  type ConnectorLink,
+} from "./connector-link.ts";
+import { setupCardsIn } from "./setup-cards.ts";
+import { MODEL_BUDGET_SPENT } from "./model-budget.ts";
+import {
+  goalObjectiveLabel,
+  goalStripShown,
+  goalStripTitle,
+  goalWorkedLabel,
+  type GoalStripState,
+} from "./goal-strip.ts";
+import { workLabels } from "./native-work.ts";
+import { installHostURL } from "./native-url.ts";
 
 interface UserRow {
   role: "user" | "user-with-attachments";
@@ -47,12 +65,34 @@ function mentionLinks(text: string): string {
   );
 }
 
-function display(message: AgentMessage, slack: boolean): { text: string; copy: string } {
+interface Viewer {
+  slack: boolean;
+  user?: string;
+  origin?: string;
+}
+
+function display(message: AgentMessage, viewer: Viewer): { text: string; copy: string; links: ConnectorLink[] } {
   const raw = messageText(message);
   const role = (message as { role?: string }).role ?? "";
-  const copy = copyableText(role, raw, slack);
-  if (role === "assistant") return { text: mentionLinks(slack ? stripSlackDirectives(raw) : raw), copy };
-  return { text: mentionLinks(slack ? slackWireToMarkdown(raw, charForName) : raw), copy };
+  const copy = copyableText(role, raw, viewer.slack);
+  if (role !== "assistant")
+    return { text: mentionLinks(viewer.slack ? slackWireToMarkdown(raw, charForName) : raw), copy, links: [] };
+  const shown = viewer.slack ? stripSlackDirectives(raw) : raw;
+  const links = viewer.origin && shown.trim() ? connectorLinksIn(shown, viewer.origin) : [];
+  return { text: mentionLinks(links.length ? stripConnectorLinks(shown, links) : shown), copy, links };
+}
+
+function cards(links: ConnectorLink[], work: AssistantWork["work"]): Record<string, unknown[]> {
+  const slackSetup = (link: ConnectorLink) => link.provider === "slack-bot";
+  return {
+    connections: links
+      .filter((link) => !slackSetup(link))
+      .map((link) => ({ service: connectorService(link), title: connectorTitle(link), url: link.url })),
+    setups: [
+      ...links.filter(slackSetup).map((link) => ({ kind: "add_to_slack", toolkit: "", callId: link.url })),
+      ...setupCardsIn(work?.activity),
+    ],
+  };
 }
 
 function narrationRow(item: Item, inlined: Set<number>): Row | null {
@@ -63,10 +103,13 @@ function narrationRow(item: Item, inlined: Set<number>): Row | null {
   return { kind: "narration", seq: item.seq, text: mentionLinks(text), copy: plainMentions(text) };
 }
 
+type WorkHeader = { worked: string } | { stoppedAfter: string };
+
 function workRows(
   work: AssistantWork["work"],
   inlined: Set<number>,
-): { rows: Row[]; rest: number[]; seconds?: number } {
+  stopped: boolean,
+): { rows: Row[]; rest: number[]; header?: WorkHeader } {
   const rows: Row[] = [];
   const calls = new Map<string, number[]>();
   let pending: number[] = [];
@@ -85,19 +128,20 @@ function workRows(
   }
   if (!work || !activityItems(work.activity).length) return { rows, rest: pending };
   const seconds = workSeconds(work);
+  const header = stopped ? { stoppedAfter: stoppedLabel(seconds) } : { worked: workedLabel("Worked", seconds) };
   const timed = pending.length ? undefined : rows.findLast((row) => row.activity?.length);
-  if (timed) timed.seconds = seconds;
-  return { rows, rest: pending, ...(timed ? {} : { seconds }) };
+  if (timed) Object.assign(timed, header);
+  return { rows, rest: pending, ...(timed ? {} : { header }) };
 }
 
-function noteRow(note: HistorySystemNote): Row {
+function noteRow(note: HistorySystemNote, viewer: Viewer): Row {
   if (note.note !== "members_changed") {
     const { label, preview } = systemNoteText(note, brandName());
     if (note.note === "message_revision")
       return { kind: "revision", action: note.action, ts: note.ts, label, text: preview };
     return { kind: "status", text: [label, preview].filter(Boolean).join(" ") };
   }
-  return { kind: "status", text: membersChangedText(note, undefined) };
+  return { kind: "status", text: membersChangedText(note, viewer.user) };
 }
 
 const columns = (item: Partial<Item>): Item => ({ ...EMPTY_COLUMNS, ...item, body: item.body ?? {} }) as Item;
@@ -122,11 +166,11 @@ function toolPresentation(wire: WireRow, status: Status): { label: string; icon:
   return { label: toolRowText(row, status).visible, icon, state };
 }
 
-function transcriptRows(wire: Array<Partial<Item>>, slack: boolean): Row[] {
-  const items = wire.map(columns);
-  const messages = itemsToMessages(items);
+function transcriptRows(wire: Array<Partial<Item>>, viewer: Viewer): Row[] {
+  const messages = itemsToMessages(wire.map(columns));
   const versions = replyVersions(messages);
-  const reactions = slack
+  const latest = messages.findLast((message) => (message as { role?: string }).role !== "system-note");
+  const reactions = viewer.slack
     ? collectReactions(messages, (message) => messageText(message))
     : { onMessage: new Map<AgentMessage, Map<string, string[]>>(), reactionRows: new Set<AgentMessage>() };
   const rows: Row[] = [];
@@ -146,10 +190,12 @@ function transcriptRows(wire: Array<Partial<Item>>, slack: boolean): Row[] {
         rows.push({ kind: "subagent", seq: user.entrySeq, mail: { title, sessionId, note: subagentMailNote(kind) } });
         continue;
       }
+      const { text, copy } = display(message, viewer);
       rows.push({
         kind: "user",
         seq: user.entrySeq,
-        ...display(message, slack),
+        text,
+        copy,
         speaker: user.speaker,
         speakerId: user.speakerId,
         steered: user.steered === true,
@@ -166,25 +212,36 @@ function transcriptRows(wire: Array<Partial<Item>>, slack: boolean): Row[] {
       const activity = new Set(
         activityItems(reply.work?.activity ?? []).flatMap((item) => (item.body.demoted === true ? [] : [item.seq])),
       );
-      const work = workRows(reply.work, versions.inlined);
+      const stopped = reply.stopReason === "aborted";
+      const work = workRows(reply.work, versions.inlined, stopped);
       rows.push(...work.rows);
       if (reply.stopReason === "error") {
-        rows.push({ kind: "error", seq: reply.entrySeqs?.[0], text: reply.errorMessage ?? "", timestamp });
+        const modelConnect = reply.setupCard === "model_connect";
+        rows.push({
+          kind: "error",
+          seq: reply.entrySeqs?.[0],
+          text: modelConnect ? `${MODEL_BUDGET_SPENT}.` : (reply.errorMessage ?? ""),
+          ...(modelConnect ? { modelConnect: message === latest } : {}),
+          timestamp,
+        });
         continue;
       }
+      const { text, copy, links } = display(message, viewer);
       rows.push({
         kind: "assistant",
         activity: work.rest,
-        seconds: work.seconds,
+        ...work.header,
         seq: seqs.find((seq) => !activity.has(seq)),
         at: seqs.length ? Math.max(...seqs) : undefined,
-        ...display(message, slack),
+        text,
+        copy,
+        ...cards(links, reply.work),
         files: reply.deliveredFiles ?? [],
         playgrounds: playgroundsIn(reply.work?.activity),
-        stopped: reply.stopReason === "aborted",
+        stopped: stopped && !activityItems(reply.work?.activity ?? []).length ? STOPPED_LABEL : undefined,
         continuing: reply.continuing,
         via: reply.via ? viaSourceText(reply.via, reply.viaTitle) : undefined,
-        earlier: (versions.earlier.get(message) ?? []).map((version) => display(version as AgentMessage, slack).text),
+        earlier: (versions.earlier.get(message) ?? []).map((version) => display(version as AgentMessage, viewer).text),
         reactions: reacted,
         timestamp,
       });
@@ -203,16 +260,37 @@ function transcriptRows(wire: Array<Partial<Item>>, slack: boolean): Row[] {
       });
     } else if (role === "system-note") {
       const note = message as unknown as HistorySystemNote;
-      rows.push({ ...noteRow(note), seq: note.entrySeq, timestamp });
+      rows.push({ ...noteRow(note, viewer), seq: note.entrySeq, timestamp });
     }
   }
   return rows;
 }
 
+function goalStrip(
+  wire: Array<Partial<Item>>,
+  goal: GoalStripState,
+  streaming: boolean,
+): { title: string; objective: string; worked: string; paused: boolean } | null {
+  if (!goalStripShown(goal)) return null;
+  return {
+    title: goalStripTitle(goal, streaming),
+    objective: goalObjectiveLabel(goal.objective),
+    worked: goalWorkedLabel(goalWorked(itemsToMessages(wire.map(columns)), goal), goal.floor),
+    paused: goal.status === "paused",
+  };
+}
+
+installHostURL();
+
 Object.assign(globalThis, {
   transcript: {
-    rows: (json: string, slack: boolean) =>
-      JSON.stringify(transcriptRows(JSON.parse(json) as Array<Partial<Item>>, slack)),
+    ...workLabels,
+    rows: (json: string, viewer: string) =>
+      JSON.stringify(transcriptRows(JSON.parse(json) as Array<Partial<Item>>, JSON.parse(viewer) as Viewer)),
+    goalStrip: (json: string, goal: string, streaming: boolean) =>
+      JSON.stringify(
+        goalStrip(JSON.parse(json) as Array<Partial<Item>>, JSON.parse(goal) as GoalStripState, streaming),
+      ),
     worked: (seconds: number) => workedLabel("Worked", seconds),
     slackPlain: slackWireToPlain,
     thinking: (text: string, live: boolean) => JSON.stringify(thinkingPresentation(text, live)),

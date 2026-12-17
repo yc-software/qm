@@ -52,7 +52,7 @@ struct NativeChatMessageView: View {
           Label("Steered the running task", systemImage: "arrow.turn.down.right")
             .font(.caption).foregroundStyle(.secondary)
         }
-        if message.role == "error" {
+        if message.role == "error", !message.budgetSpent {
           Label("Task failed", systemImage: "exclamationmark.circle")
             .font(.subheadline.weight(.medium)).foregroundStyle(.red)
         } else if showSpeaker {
@@ -116,6 +116,7 @@ struct NativeChatMessageView: View {
     ForEach(message.playgrounds) { artifact in
       NativePlaygroundCard(artifact: artifact, client: client)
     }
+    NativeTranscriptCards(message: message, client: client)
     ForEach(Array(message.files.enumerated()), id: \.offset) { _, file in
       FileAttachmentView(file: file, client: client)
     }
@@ -166,8 +167,8 @@ struct NativeChatMessageView: View {
       }
       .font(.caption).foregroundStyle(.secondary)
       .padding(.vertical, 4)
-    case .stopped:
-      Label("You stopped", systemImage: "stop.circle")
+    case .stopped(let label):
+      Label(label, systemImage: "stop.circle")
         .font(.caption).foregroundStyle(.secondary)
         .padding(.vertical, 4)
     case .status(let text):

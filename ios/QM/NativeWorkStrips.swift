@@ -43,9 +43,9 @@ struct NativeWorkStrips: View {
   let openWorkers: () -> Void
 
   var body: some View {
-    if let view = work.swarm.view {
+    if let summary = work.swarm.view?.summary {
       Button(action: openWorkers) {
-        strip(view.summary, systemImage: "person.3")
+        strip(summary, systemImage: "person.3")
       }
       .buttonStyle(.plain)
       .accessibilityIdentifier("swarmStrip")
@@ -59,8 +59,11 @@ struct NativeWorkStrips: View {
       .buttonStyle(.plain)
       .accessibilityIdentifier("backgroundStrip")
     }
-    if let goal = chat.goal, goal.isOpen {
-      goalStrip(goal)
+    if let goal = chat.goal,
+      let shown = NativeTranscript.shared.goalStrip(
+        chat.items, goal: goal, streaming: chat.activeRunID != nil)
+    {
+      goalStrip(shown)
     }
   }
 
@@ -78,7 +81,7 @@ struct NativeWorkStrips: View {
     .padding(.bottom, 10)
   }
 
-  private func goalStrip(_ goal: Conversation.Goal) -> some View {
+  private func goalStrip(_ goal: NativeTranscript.GoalStrip) -> some View {
     HStack(spacing: 10) {
       if chat.conversation.canReply, chat.activeRunID == nil {
         Button {
@@ -93,9 +96,9 @@ struct NativeWorkStrips: View {
         Image(systemName: goal.paused ? "pause.circle" : "target").font(.footnote)
       }
       VStack(alignment: .leading, spacing: 2) {
-        Text(goal.paused ? "Goal paused" : chat.activeRunID == nil ? "Goal" : "Pursuing goal")
-          .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+        Text(goal.title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
         Text(goal.objective).font(.footnote).lineLimit(1)
+        Text(goal.worked).font(.caption2).foregroundStyle(.secondary).monospacedDigit()
       }
       Spacer(minLength: 0)
       if chat.conversation.canReply {

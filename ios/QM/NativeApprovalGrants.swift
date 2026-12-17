@@ -2,27 +2,22 @@ import SwiftUI
 
 @MainActor @Observable
 final class ApprovalGrantsModel {
-  struct Grant: Decodable, Identifiable {
+  struct Grant: Codable, Identifiable {
     let id: String
     let covers: String
     let scope: String
     let createdAt: Double
     let sessionId: String?
   }
-  struct Chat: Decodable {
-    let id: String
-    let title: String?
-    let channelName: String?
-  }
-  private struct Listing: Decodable {
-    let grants: [Grant]
-    let sessions: [Chat]
+  struct Listing: Codable {
+    var grants: [Grant]
+    let sessions: [NativeActivityValue]
   }
   private struct Revoked: Decodable {}
 
   let client: APIClient
-  var grants: [Grant]?
-  var chats: [String: Chat] = [:]
+  private var listing: Listing? { didSet { labels = NativeTranscript.shared.grants(listing) } }
+  private var labels = NativeTranscript.shared.grants(nil)
   var revoking = Set<String>()
   var error: String?
 
@@ -30,9 +25,7 @@ final class ApprovalGrantsModel {
 
   func load() async {
     do {
-      let listing: Listing = try await client.fetch("api/approval-grants")
-      chats = Dictionary(listing.sessions.map { ($0.id, $0) }) { first, _ in first }
-      grants = listing.grants.sorted { $0.createdAt > $1.createdAt }
+      listing = try await client.fetch("api/approval-grants")
       error = nil
     } catch {
       self.error = "Could not load your standing approvals: \(error.localizedDescription)"
@@ -45,30 +38,22 @@ final class ApprovalGrantsModel {
     do {
       let _: Revoked = try await client.fetch(
         "api/approval-grants/\(grant.id.apiComponent)", method: "DELETE")
-      grants?.removeAll { $0.id == grant.id }
+      listing?.grants.removeAll { $0.id == grant.id }
       error = nil
     } catch {
       self.error = "Could not revoke that approval: \(error.localizedDescription)"
     }
   }
 
-  func lasts(_ grant: Grant) -> String {
-    let since = "since " + Date(timeIntervalSince1970: grant.createdAt / 1000).formatted()
-    guard grant.scope == "session", let id = grant.sessionId else {
-      return "Always, in every session · \(since)"
+  var shown: [(grant: Grant, lasts: String)] {
+    let grants = Dictionary(
+      (listing?.grants ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    return (labels?.grants ?? []).compactMap { row in
+      grants[row.id].map { ($0, row.lasts) }
     }
-    let chat = chats[id]
-    let title = chat?.title ?? chat?.channelName.map { "#\($0)" } ?? "a chat"
-    return "Only in \(title) · \(since)"
   }
 
-  var summary: String {
-    if let error { return error }
-    guard let grants else { return "Loading…" }
-    return grants.isEmpty
-      ? "Nothing runs without asking. Choose “This session” or “Always” on an approval card to add one."
-      : "These run without asking. Revoke one and QM asks again."
-  }
+  var summary: String { error ?? labels?.summary ?? "" }
 }
 
 struct NativeApprovalGrantsView: View {
@@ -77,11 +62,11 @@ struct NativeApprovalGrantsView: View {
   var body: some View {
     QMForm {
       Section {
-        ForEach(model.grants ?? []) { grant in
+        ForEach(model.shown, id: \.grant.id) { grant, lasts in
           HStack {
             VStack(alignment: .leading, spacing: 4) {
               Text(grant.covers)
-              Text(model.lasts(grant)).font(.caption).foregroundStyle(.secondary)
+              Text(lasts).font(.caption).foregroundStyle(.secondary)
             }
             Spacer(minLength: 8)
             Button("Revoke") { Task { await model.revoke(grant) } }
