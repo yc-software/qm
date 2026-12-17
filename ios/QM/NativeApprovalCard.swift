@@ -458,7 +458,7 @@ struct NativeApprovalCard: View {
       HStack(alignment: .top, spacing: 2) {
         Button {
           withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : QMMotion.disclosure) {
-            if open { opened.remove(row.id) } else { opened.insert(row.id) }
+            if opened.remove(row.id) == nil { opened.insert(row.id) }
           }
         } label: {
           HStack(alignment: .firstTextBaseline, spacing: 8) {

@@ -157,7 +157,7 @@ struct ModelPicker: View {
     }
     if pick.fast { parts.append(Text("Fast")) }
     guard let first = parts.first else { return nil }
-    return parts.dropFirst().reduce(first) { $0 + Text(" · ") + $1 }
+    return parts.dropFirst().reduce(first) { Text("\($0) · \($1)") }
   }
 
   private func caption(_ configuration: RuntimeConfiguration) -> String? {

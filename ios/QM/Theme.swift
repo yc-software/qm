@@ -111,7 +111,7 @@ enum QMMotion {
 }
 
 extension AnyTransition {
-  static let rise = AnyTransition.opacity.combined(with: .offset(y: 4))
+  static var rise: AnyTransition { .opacity.combined(with: .offset(y: 4)) }
 }
 
 struct QMList<Content: View>: View {
