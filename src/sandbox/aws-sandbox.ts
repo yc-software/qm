@@ -67,6 +67,7 @@ export interface StoredMicrovm extends SnapshotBookkeeping {
   imageVersion?: string;
   createdAtMs: number;
   lastActivityMs?: number;
+  rotationHoldUntilMs?: number;
   provisioning?: boolean;
   orgId?: string;
 }
@@ -263,9 +264,7 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
     }
   }
 
-  const rotationHeld = (stored: StoredMicrovm) =>
-    Date.now() - stored.createdAtMs > rotateAfterMs &&
-    Date.now() - (stored.lastSnapshotAttemptMs ?? 0) < ROTATION_HOLD_MS;
+  const rotationHeld = (stored: StoredMicrovm) => Date.now() < (stored.rotationHoldUntilMs ?? 0);
 
   async function ensureBody(scope: string): Promise<{ id: string; endpoint: string; coldStart: boolean }> {
     return withScopeLock(scope, async () => {
@@ -288,7 +287,7 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
             await snapshotHome(scope, stored.microvmId);
           } catch (e) {
             reportError("sandbox_snapshot", "rotate_snapshot_failed", errMessage(e), scope);
-            await store.merge(scope, { lastSnapshotAttemptMs: Date.now(), homeDirty: true });
+            await store.merge(scope, { rotationHoldUntilMs: Date.now() + ROTATION_HOLD_MS, homeDirty: true });
             return keep();
           }
           await api.terminate(stored.microvmId).catch(swallowAs("aws-sandbox: terminate on rotation", undefined));

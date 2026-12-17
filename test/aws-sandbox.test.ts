@@ -138,6 +138,7 @@ test("a body nearing the 8h cap is rotated: snapshot, terminate, relaunch, rehyd
   await sb.teardown(h1);
   await sleep(3);
 
+  await store.merge(scope, { lastSnapshotAttemptMs: Date.now() });
   const send = fake.s3.send;
   let attempts = 0;
   fake.s3.send = async () => {
@@ -155,7 +156,7 @@ test("a body nearing the 8h cap is rotated: snapshot, terminate, relaunch, rehyd
   assert.equal(attempts, 1);
   assert.equal(fake.runCount, 1);
   fake.s3.send = send;
-  await store.merge(scope, { lastSnapshotAttemptMs: Date.now() - 3600_000 });
+  await store.merge(scope, { rotationHoldUntilMs: Date.now() - 1 });
   const h2 = await next.provision(scope);
   assert.notEqual(h2.id, h1.id);
   assert.equal(fake.bodies.get(h1.id)!.state, "TERMINATED", "old body terminated");
