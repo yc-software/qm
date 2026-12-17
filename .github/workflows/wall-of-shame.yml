@@ -33,3 +33,6 @@ jobs:
         run: |
           set -euo pipefail
           git diff --numstat -z -M HEAD^1 HEAD | node scripts/wall-of-shame-check.ts
+      - name: Check that the code indexes follow the change
+        if: ${{ !cancelled() }}
+        run: node scripts/index-check.ts HEAD^1
