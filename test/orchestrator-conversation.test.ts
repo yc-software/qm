@@ -577,6 +577,12 @@ test("a conversation header is sent again only when it differs from the last one
   assert.deepEqual(conversationHeaderEvent(long, []), { text: long, record: long });
 });
 
+const slackDirectory = {
+  classifyUserCached: async () => ({ actor: { displayName: "Starter Name" } }),
+  getChannelInfo: async () => ({ name: "channel-name" }),
+  channelMembership: async () => ({ audience: [internalActor] }),
+};
+
 test("Slack names people set reach the screen as data, never in the trusted conversation header", async () => {
   const parts: Array<{ source: string; content: string }> = [];
   const screener: SecurityScreener = {
@@ -587,17 +593,19 @@ test("Slack names people set reach the screen as data, never in the trusted conv
     },
   };
   const { app } = freshApp({ securityPosture: "auto" }, screener);
-  const directory = { classifyUserCached: async () => ({ actor: { displayName: "Starter Name" } }) };
+  const directory = slackDirectory;
   const ids = { botUserId: "UBOT", ownBotId: "BBOT" };
   const raw = [{ ts: "1.000", thread_ts: "1.000", user: "U2", text: "kickoff" }];
   const serializer = createConversationSerializer({ ids, directory, readHistory: async () => ({ raw }) } as never);
   const callCore = (turn: CoreTurnBody) => app.turn({ ...turn, surface: "slack" });
   const deps = { core: {}, flow: { callCore }, directory, mirror: {}, serializer, ids, threads: { mark() {} } };
   const files = [{ id: "F1", name: "Upload Name.key", size: 2e9, url_private: "https://files.slack.com/F1" }];
-  const prefetched = { actor: internalActor, info: { name: "channel-name" }, audience: [internalActor] };
   const inc = { kind: "channel", channel: "C1", userId: "U1", rawText: "recap?", threadTs: "1.000", ts: "2.000" };
   const run = (extra: object) =>
-    createTurnHandler(deps as never).handleIncoming({ ...inc, unprompted: true, prefetched, ...extra } as never, {});
+    createTurnHandler(deps as never).handleIncoming(
+      { ...inc, unprompted: true, actor: internalActor, ...extra } as never,
+      {},
+    );
   await run({ files });
   for (const name of ["channel-name", "Starter Name", "Upload Name.key"]) {
     const holders = parts.filter((part) => part.content.includes(name)).map((part) => part.source);
@@ -1412,7 +1420,7 @@ test("inventories ride a byte-stable system prompt; a warm turn's environment ca
 
 test("a Slack message records who wrote it and the names it mentions, addressed or not", async () => {
   const { app } = freshApp();
-  const directory = { classifyUserCached: async () => ({ actor: { displayName: "Starter Name" } }) };
+  const directory = slackDirectory;
   const ids = { botUserId: "UBOT", ownBotId: "BBOT", botHandle: "agent" };
   const raw = [{ ts: "1.000", thread_ts: "1.000", user: "UBOT", bot_id: "BBOT", text: "kickoff" }];
   const serializer = createConversationSerializer({ ids, directory, readHistory: async () => ({ raw }) } as never);
@@ -1423,18 +1431,9 @@ test("a Slack message records who wrote it and the names it mentions, addressed 
     return res;
   };
   const ackEmoji = { requestAckEmoji: async () => undefined, ackPickCandidates: () => [] };
-  const deps = {
-    core: {},
-    flow: { callCore },
-    directory,
-    mirror: {},
-    serializer,
-    ids,
-    ackEmoji,
-    threads: { mark() {} },
-  };
-  const prefetched = { actor: internalActor, info: { name: "c" }, audience: [internalActor] };
-  const inc = { kind: "channel", channel: "C1", userId: "U1", threadTs: "1.000", files: [], prefetched };
+  const flow = { callCore };
+  const deps = { core: {}, flow, directory, mirror: {}, serializer, ids, ackEmoji, threads: { mark() {} } };
+  const inc = { kind: "channel", channel: "C1", userId: "U1", threadTs: "1.000", files: [], actor: internalActor };
   const handler = createTurnHandler(deps as never);
   await handler.handleIncoming({ ...inc, ts: "2.000", rawText: "<@UBOT> ask <@U2>" } as never, {});
   await handler.handleIncoming({ ...inc, ts: "3.000", rawText: "it's up", unprompted: true } as never, {});

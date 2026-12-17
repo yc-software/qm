@@ -1,13 +1,12 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { shouldSurfaceReaction, buildReactionTurnText } from "../src/surfaces/reactions.ts";
 import { EMOJI_NAME_BY_CHAR } from "../src/slack/emoji-map.ts";
 import {
   normalizeReaction,
   normalizeReactions,
   applyReactions,
   summarizeReactions,
-  shouldSurfaceReaction,
-  buildReactionTurnText,
   extractReactions,
   stripReactionDirectives,
   parseReactionGroup,

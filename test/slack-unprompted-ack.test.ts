@@ -9,6 +9,8 @@ const ids = { botUserId: "UBOT", ownBotId: "BBOT", botHandle: "qm" } as BotIdent
 const actor = { externalId: "U1", displayName: "Teammate" };
 const directory = {
   classifyUserCached: async () => ({ actor }),
+  getChannelInfo: async () => ({ id: "C1", name: "eng" }),
+  channelMembership: async () => ({ audience: [actor] }),
 } as unknown as Directory;
 
 function agent(run: (hooks: any) => Promise<unknown>) {
@@ -79,7 +81,6 @@ function agent(run: (hooks: any) => Promise<unknown>) {
     threadTs: "1.000",
     ts: "2.000",
     unprompted: true,
-    prefetched: { actor, info: { id: "C1", name: "eng" } as any, audience: [actor] },
   };
   return { handler, client, followup, reactions, posts, postArgs, turns, acked };
 }
@@ -131,18 +132,6 @@ test("an unprompted followup whose run fails stays quiet and closes its run deli
   await h.handler.handleIncoming(h.followup, h.client);
   assert.deepEqual(h.posts, []);
   assert.deepEqual(h.acked, ["r1"]);
-});
-
-test("synthetic reaction turns never receive ack hooks", async () => {
-  let hooksSeen: string[] = [];
-  const h = agent(async (hooks) => {
-    hooksSeen = Object.keys(hooks).filter((k) => k.startsWith("on") && typeof hooks[k] === "function");
-    return { status: "silent" };
-  });
-  await h.handler.handleIncoming({ ...h.followup, synthetic: true }, h.client);
-  assert.ok(!hooksSeen.includes("onReplying"));
-  assert.ok(!hooksSeen.includes("onFirstBlock"));
-  assert.deepEqual(h.reactions, []);
 });
 
 for (const outcome of [{ status: "silent" }, { status: "react", reactions: ["thumbsup"] }] as const) {

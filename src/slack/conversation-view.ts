@@ -24,7 +24,7 @@ export const RECENT_THREAD_LIMIT = 200;
 export const MAX_NAME_LOOKUPS = 10;
 const RECENT_KEEP_SUBTYPES = new Set(["file_share", "bot_message", "thread_broadcast"]);
 
-export function reactionTallies(raw: unknown): ReactionTally[] {
+function reactionTallies(raw: unknown): ReactionTally[] {
   if (!Array.isArray(raw)) return [];
   return raw
     .map((r: any) => ({ name: String(r?.name ?? ""), count: Number(r?.count) || 0 }))

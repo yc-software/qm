@@ -82,7 +82,10 @@ function fixture(
     }),
     ignoreSelf: false,
   });
-  app.error(async () => {});
+  const errors: unknown[] = [];
+  app.error(async (error) => {
+    errors.push(error);
+  });
   registerSlackEvents(app, {
     ...twoBots,
     ...persona,
@@ -99,9 +102,6 @@ function fixture(
         dispatches.push(args);
       },
       threadFollower: options.stake ?? (async () => undefined),
-      handleReactionEvent: async (...args: any[]) => {
-        dispatches.push(args);
-      },
     } as any,
   });
   async function fire(event: Record<string, unknown>, gate?: ReturnType<typeof createDeferredEnvelopeAck>) {
@@ -112,7 +112,7 @@ function fixture(
     });
     gate?.gate.persisted();
   }
-  return { mirror, events, rooms, dispatches, refreshes, inbox, fire };
+  return { mirror, events, rooms, dispatches, refreshes, inbox, fire, errors };
 }
 
 test("an app records a room when it joins and when it sees a member leave", async () => {
@@ -254,6 +254,24 @@ test("real Bolt ingests own channel/DM messages and edits without responses or s
   assert.equal(f.events[1].editedAt, 3000);
   assert.deepEqual(f.events[1].files, []);
   assert.equal(f.events[0].files[0].fileId, "F1");
+});
+
+test("Slack reaction events neither dispatch a turn nor replace the mirrored message", async () => {
+  const f = fixture();
+  await f.fire({ type: "message", channel: "D1", channel_type: "im", user: "UBOT", ts: "1", text: "Original" });
+  for (const type of ["reaction_added", "reaction_removed"]) {
+    await f.fire({
+      type,
+      user: "U1",
+      item_user: "UBOT",
+      reaction: "eyes",
+      item: { type: "message", channel: "D1", ts: "1" },
+    });
+  }
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.dispatches.length, 0);
+  assert.equal(f.events.length, 1);
+  assert.equal(f.events[0].text, "Original");
 });
 
 test("canonical root snapshots clear parent", async () => {
@@ -563,116 +581,6 @@ test("stake fallback bounds Slack replies while omitted cutoff and negative trac
   assert.equal(calls.length, 1);
   assert.equal(await handler.threadFollower(client, "C1", "5"), undefined);
   assert.deepEqual(calls[1], { channel: "C1", ts: "5", limit: 200 });
-});
-
-test("reaction turns preserve the reacted message in the mirror", async () => {
-  const cache = createPostgresSurfaceCache(testDatabaseUrl());
-  const f = fixture({
-    ingest: async (events) => {
-      await cache.ingest(events);
-    },
-  });
-  const client = { reactions: { get: async () => ({ message: { text: "Original bot answer", user: "UBOT" } }) } };
-  await f.mirror.mirrorMessageEvent(
-    { channel: "D1", channel_type: "im", ts: "100.001", text: "Original bot answer", user: "UBOT" },
-    client,
-    { kind: "dm" },
-  );
-  const before = await cache.readMessages("D1", { limit: 10 });
-  const turns: any[] = [];
-  const handler = createTurnHandler({
-    core: {},
-    flow: {
-      callCore: async (turn: any) => {
-        turns.push(turn);
-        return { status: "silent" };
-      },
-    },
-    directory: { classifyUserCached: async () => ({ actor: { externalId: "U1", displayName: "Teammate" } }) },
-    mirror: f.mirror,
-    ids,
-    threads: createThreadTracker(),
-    deduper: createDeduper(),
-  } as any);
-  for (const added of [true, false]) {
-    await handler.handleReactionEvent(
-      { user: "U1", reaction: "thumbsup", item_user: "UBOT", item: { type: "message", channel: "D1", ts: "100.001" } },
-      `reaction-${added}`,
-      client,
-      added,
-    );
-  }
-  assert.equal(turns.length, 2);
-  assert.match(turns[0].text, /\[Slack reaction\].*reacted/);
-  assert.match(turns[1].text, /\[Slack reaction\].*removed/);
-  assert.deepEqual(await cache.readMessages("D1", { limit: 10 }), before);
-});
-
-test("synthetic reaction turns preserve the canonical message snapshot", async () => {
-  const cache = createPostgresSurfaceCache(testDatabaseUrl());
-  const directory = {
-    getChannelInfo: async () => ({ id: "D1" }),
-    allInternalRosters: async () => new Map([["D1", []]]),
-    classifyUserCached: async (_client: unknown, id: string) => ({
-      ok: true,
-      actor: { externalId: id, displayName: id },
-    }),
-  };
-  const mirror = createMirror({
-    account: "default",
-    core: { ingestSurfaceEvents: cache.ingest } as any,
-    ids,
-    directory: directory as any,
-    externalParticipantsEnabled: async () => false,
-  });
-  await mirror.mirrorMessageEvent(
-    {
-      channel: "D1",
-      channel_type: "im",
-      ts: "2",
-      thread_ts: "1",
-      user: "UAUTHOR",
-      text: "original message",
-      files: [{ id: "F1", name: "report.txt" }],
-    },
-    {},
-    { kind: "dm" },
-  );
-  const before = await cache.readMessages("D1", { at: "2" });
-  assert.equal(before[0]?.files?.length, 1);
-  const stop = new Error("serialization boundary reached");
-  const handler = createTurnHandler({
-    core: {},
-    flow: {},
-    directory,
-    mirror,
-    ids,
-    threads: createThreadTracker(),
-    serializer: {
-      serializeSlackConversation: async () => {
-        throw stop;
-      },
-    },
-    externalParticipantsEnabled: async () => false,
-  } as any);
-  await assert.rejects(
-    handler.handleIncoming(
-      {
-        kind: "dm",
-        channel: "D1",
-        userId: "UREACTOR",
-        ts: "2",
-        threadTs: "1",
-        rawText: "Reactor reacted with thumbs up",
-        files: [],
-        unprompted: true,
-        synthetic: true,
-      },
-      {},
-    ),
-    (error: unknown) => error === stop,
-  );
-  assert.deepEqual(await cache.readMessages("D1", { at: "2" }), before);
 });
 
 test("broadcast metadata survives reduced remirroring and partial edits across HTTP ingestion", async () => {

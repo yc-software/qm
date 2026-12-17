@@ -7,22 +7,19 @@ import {
 import type { SlackRateLimitNotice } from "./rate-limit-notice.ts";
 import type { SlackHistoryReader } from "./history.ts";
 import type { SlackIdentityMode } from "./identity.ts";
-import { errMessage, reportFailure, reportFailureAs, swallowAs } from "../util/errors.ts";
+import { errMessage, reportFailure, swallowAs } from "../util/errors.ts";
 import {
   type ActorAssertion,
   type ChannelMeta,
   type ConversationTurn,
   type OverheardMessage,
-  type ReactionTally,
   type SlackFile,
   DEFAULT_ACK_REACTIONS,
   REACTION_DETECT_GUIDANCE,
   REACTION_INSTRUCTION,
-  buildReactionTurnText,
   createDeduper,
   createThreadTracker,
   decodeSlackEntities,
-  dedupeKey,
   dedupedRun,
   deliveryCandidatesFor,
   channelThreadRef,
@@ -35,7 +32,6 @@ import {
   type SurfaceHeaderClient,
   renderConversationView,
   resolveMentions,
-  shouldSurfaceReaction,
   threadHasBotStake,
   stageSlackFiles,
 } from "./lib.ts";
@@ -49,9 +45,7 @@ import { createSlackTurnTransport } from "./turn-transport.ts";
 import type { BotIdentity, Directory } from "./directory.ts";
 import type { Mirror } from "./mirror.ts";
 import type { ConversationSerializer } from "./conversation-view.ts";
-import { reactionTallies } from "./conversation-view.ts";
-import type { SlackHistoryMessage, SlackMessageEvent, SlackReactionEvent } from "./payloads.ts";
-import { slackMessageContent } from "./message-content.ts";
+import type { SlackHistoryMessage, SlackMessageEvent } from "./payloads.ts";
 import type { AckEmojiPicker } from "./ack-emoji.ts";
 import { slackSurfaceOrigin } from "../surfaces/slack/adapter.ts";
 import { type SlackConversationKind, conversationPlaceLabel } from "./messaging.ts";
@@ -72,23 +66,13 @@ interface Incoming {
   ts: string;
   unprompted?: boolean;
   botAuthored?: boolean;
-  synthetic?: boolean;
   message?: Partial<SlackMessageEvent>;
   ackGate?: AckGate;
-  prefetched?: {
-    actor: ActorAssertion;
-    timezone?: string;
-    info: ChannelMeta | undefined;
-    audience: ActorAssertion[];
-    publishMembers?: ActorAssertion[];
-    slackIdsByPrincipal?: Map<string, string>;
-  };
 }
 
 export interface TurnHandler {
   handleIncoming(inc: Incoming, client: any): Promise<void>;
   dispatch(key: string, inc: Incoming, client: any): Promise<void>;
-  handleReactionEvent(evt: SlackReactionEvent, eventId: string | undefined, client: any, added: boolean): Promise<void>;
   threadFollower(
     client: any,
     channel: string,
@@ -157,10 +141,8 @@ export function createTurnHandler(deps: {
 }): TurnHandler {
   const { core, flow, directory, mirror, serializer, ackEmoji, ids, threads, deduper, externalParticipantsEnabled } =
     deps;
-  const { classifyUserCached, classifyActor, getChannelInfo, channelMembership } = directory;
+  const { classifyUserCached, getChannelInfo, channelMembership } = directory;
   const { mirrorMessageEvent } = mirror;
-
-  const reactionsInFlight = new Set<string>();
 
   async function threadFollower(
     client: any,
@@ -213,20 +195,10 @@ export function createTurnHandler(deps: {
 
   async function handleIncoming(inc: Incoming, client: any): Promise<void> {
     deps.markEvent?.();
-    let classified: { actor: ActorAssertion; timezone?: string };
-    if (inc.actor) classified = { actor: inc.actor };
-    else if (inc.prefetched)
-      classified = {
-        actor: inc.prefetched.actor,
-        ...(inc.prefetched.timezone ? { timezone: inc.prefetched.timezone } : {}),
-      };
-    else classified = await classifyUserCached(client, inc.userId);
-    if (
-      deps.externalAccess &&
-      (classified.actor.isExternalGuest || classified.actor.isBot || !inc.userId || inc.synthetic)
-    )
-      return;
-    if (deps.personaId && inc.synthetic) return;
+    const classified = inc.actor
+      ? { actor: inc.actor, timezone: undefined }
+      : await classifyUserCached(client, inc.userId);
+    if (deps.externalAccess && (classified.actor.isExternalGuest || classified.actor.isBot || !inc.userId)) return;
     if (deps.externalAccess && inc.unprompted) inc = { ...inc, unprompted: false };
     if (deps.allowActor && !deps.allowActor(classified.actor)) return;
     const actor = botAuthoredActor(classified.actor, inc, ids.identityMode);
@@ -260,7 +232,7 @@ export function createTurnHandler(deps: {
     } else {
       channelRef = inc.channel;
       channelObservedAt = Date.now();
-      const info = inc.prefetched ? inc.prefetched.info : await getChannelInfo(client, inc.channel);
+      const info = await getChannelInfo(client, inc.channel);
       channelInfo = info;
       isPrivate = info?.is_private;
       isMpimChannel = isMpim(info);
@@ -291,13 +263,14 @@ export function createTurnHandler(deps: {
     });
 
     if (inc.kind === "channel") {
-      const membership = inc.prefetched
-        ? {
-            audience: inc.prefetched.audience,
-            publishMembers: inc.prefetched.publishMembers,
-            slackIdsByPrincipal: inc.prefetched.slackIdsByPrincipal,
-          }
-        : await channelMembership(client, inc.channel, actor, inc.userId, channelInfo, channelObservedAt);
+      const membership = await channelMembership(
+        client,
+        inc.channel,
+        actor,
+        inc.userId,
+        channelInfo,
+        channelObservedAt,
+      );
       audience = membership.audience;
       publishMembers = membership.publishMembers;
       slackIdsByPrincipal = membership.slackIdsByPrincipal;
@@ -383,7 +356,7 @@ export function createTurnHandler(deps: {
         const serialized = deps.rateLimitNotice
           ? await deps.rateLimitNotice.run(
               client,
-              !inc.unprompted && !inc.synthetic && !actor.isBot && inc.userId
+              !inc.unprompted && !actor.isBot && inc.userId
                 ? { target: encodeDeliveryTarget(inc.channel, replyThreadTs), user: inc.userId }
                 : undefined,
               serialize,
@@ -456,9 +429,7 @@ export function createTurnHandler(deps: {
         ...(attachments.length ? { attachments } : {}),
         ...(issues.length ? { inboundNotes: issues } : {}),
         ...(timezone ? { timezone } : {}),
-        ...(inc.ts && !inc.synthetic
-          ? { redeliveryKey: `slack:${ids.botUserId || "bot"}:${inc.channel}:${inc.ts}` }
-          : {}),
+        ...(inc.ts ? { redeliveryKey: `slack:${ids.botUserId || "bot"}:${inc.channel}:${inc.ts}` } : {}),
       };
       return turn;
     };
@@ -471,7 +442,6 @@ export function createTurnHandler(deps: {
         trigger: inc.ts,
         where: `ch=${inc.channel} ts=${inc.ts}`,
         ...(inc.unprompted ? { unprompted: true } : {}),
-        ...(inc.synthetic ? { synthetic: true } : {}),
         ...(actor.isBot || inc.botAuthored ? { fromBot: true } : {}),
         prepare,
         ackEmoji: {
@@ -535,135 +505,5 @@ export function createTurnHandler(deps: {
     if (!ran) gate?.failed("already in flight on this instance");
   }
 
-  async function getReactedMessage(
-    client: any,
-    channel: string,
-    ts: string,
-    full: boolean,
-  ): Promise<
-    { text: string; threadTs?: string; reactions: ReactionTally[]; authorId?: string; own: boolean } | undefined
-  > {
-    try {
-      const res = await client.reactions.get({ channel, timestamp: ts, full });
-      const m = res?.message;
-      if (!m) return undefined;
-      return {
-        own: isOwnSlackMessage(m, ids.botUserId, ids.ownBotId),
-        text: decodeSlackEntities(slackMessageContent(m).text.trim()),
-        ...(m.thread_ts && m.thread_ts !== ts ? { threadTs: String(m.thread_ts) } : {}),
-        reactions: reactionTallies(m.reactions),
-        ...(m.user ? { authorId: String(m.user) } : {}),
-      };
-    } catch (error) {
-      return swallowAs("slack: reacted message read", undefined)(error);
-    }
-  }
-
-  async function handleReactionEvent(
-    evt: SlackReactionEvent,
-    eventId: string | undefined,
-    client: any,
-    added: boolean,
-  ): Promise<void> {
-    const reactorId = evt.user;
-    const channel = evt.item?.channel;
-    const messageTs = evt.item?.ts;
-    const emoji = evt.reaction;
-    if (!reactorId || !channel || !messageTs || !emoji) return;
-
-    const isDM = channel.startsWith("D");
-    const onFollowedRoot = threads.get(channel, messageTs) === true;
-    const surfaces = (onBotMessage: boolean) =>
-      shouldSurfaceReaction({
-        itemType: evt.item?.type,
-        reactorId,
-        botUserId: ids.botUserId,
-        isDM,
-        onBotMessage,
-        onFollowedRoot,
-      });
-    if (!surfaces(true)) return;
-    const reacted = evt.item_user ? undefined : getReactedMessage(client, channel, messageTs, added);
-    const onBotMessage = evt.item_user
-      ? Boolean(ids.botUserId && evt.item_user === ids.botUserId)
-      : Boolean((await reacted)?.own);
-    if (!surfaces(onBotMessage)) return;
-
-    const flightKey = `${channel}:${messageTs}:${emoji}:${reactorId}:${added ? "+" : "-"}`;
-    if (reactionsInFlight.has(flightKey)) return;
-    reactionsInFlight.add(flightKey);
-    try {
-      const key = dedupeKey({
-        event_id: eventId,
-        channel,
-        ts: `${messageTs}:${emoji}:${added ? "+" : "-"}:${reactorId}:${evt.event_ts ?? ""}`,
-      });
-      await dedupedRun(
-        deduper,
-        key,
-        async () => {
-          const reactorUser = await classifyUserCached(client, reactorId);
-          const reactor = reactorUser.actor;
-          if (reactor.isExternalGuest) return;
-          if (deps.allowActor && !deps.allowActor(reactor)) return;
-          let prefetched: Incoming["prefetched"];
-          if (!isDM) {
-            const observedAt = Date.now();
-            const info = await getChannelInfo(client, channel);
-            const membership = await channelMembership(client, channel, reactor, reactorId, info, observedAt);
-            if (membership.audience.some((a) => a.isExternalGuest) && !(await externalParticipantsEnabled())) return;
-            prefetched = {
-              actor: reactor,
-              ...(reactorUser.timezone ? { timezone: reactorUser.timezone } : {}),
-              info,
-              audience: membership.audience,
-              ...(membership.publishMembers ? { publishMembers: membership.publishMembers } : {}),
-              ...(membership.slackIdsByPrincipal ? { slackIdsByPrincipal: membership.slackIdsByPrincipal } : {}),
-            };
-          }
-          const reactorName = reactor.displayName || "Someone";
-
-          const msg = await (reacted ?? getReactedMessage(client, channel, messageTs, added));
-          let authorName: string | undefined;
-          if (!onBotMessage && msg?.authorId && msg.authorId !== reactorId) {
-            authorName = (await classifyActor(client, msg.authorId)).displayName;
-          }
-
-          const inc: Incoming = {
-            kind: isDM ? "dm" : "channel",
-            channel,
-            userId: reactorId,
-            rawText: buildReactionTurnText({
-              surfaceLabel: "Slack",
-              reactorName,
-              emoji,
-              added,
-              onBotMessage,
-              ...(authorName ? { authorName } : {}),
-              ...(msg?.text ? { messageText: msg.text } : {}),
-              ...(msg?.reactions?.length ? { reactions: msg.reactions } : {}),
-            }),
-            files: [],
-            ...(msg?.threadTs ? { threadTs: msg.threadTs } : {}),
-            ts: messageTs,
-            unprompted: true,
-            synthetic: true,
-            ...(prefetched ? { prefetched } : {}),
-          };
-          let heardWhere = "followed thread";
-          if (isDM) heardWhere = "dm";
-          else if (onBotMessage) heardWhere = "on my message";
-          console.log(
-            `[slack-plugin] heard reaction ${added ? "+" : "-"}:${emoji}: from ${reactorName} (${heardWhere}) → turn`,
-          );
-          await handleIncoming(inc, client);
-        },
-        reportFailureAs("slack: reaction handler", undefined),
-      );
-    } finally {
-      reactionsInFlight.delete(flightKey);
-    }
-  }
-
-  return { handleIncoming, dispatch, handleReactionEvent, threadFollower };
+  return { handleIncoming, dispatch, threadFollower };
 }
