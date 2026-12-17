@@ -180,7 +180,7 @@ export class SlackReply extends LitElement {
     try {
       const response = await this.request("reply", reply);
       const result = await response.json();
-      if (result.sent) return result.ts;
+      if (result.sent || result.error === "transcript_unavailable") return result.ts;
       if (result.connected === false) {
         this.connected = false;
         this.linkAvailable = true;

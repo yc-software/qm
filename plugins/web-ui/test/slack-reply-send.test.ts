@@ -15,6 +15,7 @@ const session = {
 test("Slack replies use the normal composer, show at once, and keep a rejected send in place to retry or edit", async () => {
   const messages: Array<{ clientMessageId: string }> = [];
   let succeed = false;
+  let recorded = true;
   const h = await harness({
     path: "/",
     api: (path, init) => {
@@ -23,6 +24,7 @@ test("Slack replies use the normal composer, show at once, and keep a rejected s
         return Response.json({ matches: [{ principalId: "tester", avatarUrl: "/a.png" }] });
       if (path.endsWith("/slack/reply")) {
         messages.push(JSON.parse(String(init?.body)));
+        if (!recorded) return Response.json({ error: "transcript_unavailable", ts: "1.3" }, { status: 502 });
         return succeed
           ? Response.json({ sent: true, ts: "1.2" })
           : Response.json({ message: "Slack denied this message." }, { status: 403 });
@@ -75,6 +77,15 @@ test("Slack replies use the normal composer, show at once, and keep a rejected s
     assert.doesNotMatch(sent()!.textContent!, /Slack denied/);
     assert.equal(leaveHeld(), false);
     assert.equal(messages.length, 3);
+    recorded = false;
+    const again = widget.querySelector("textarea")!;
+    again.value = "Once more";
+    again.dispatchEvent(new window.Event("input", { bubbles: true }));
+    const beforeUnrecorded = transcriptReads();
+    widget.querySelector("form")!.dispatchEvent(new window.Event("submit", { cancelable: true }));
+    await until(() => messages.length === 4 && transcriptReads() > beforeUnrecorded);
+    assert.equal(document.querySelector(".send-failure"), null);
+    assert.equal(leaveHeld(), false);
     assert.equal(document.querySelectorAll("textarea, .empty-chat").length, 1);
     assert.equal(
       h.requests.some((path) => path === "/api/turn"),

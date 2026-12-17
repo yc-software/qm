@@ -207,7 +207,6 @@ export async function slackReply(ctx: ApiCtx, send: boolean): Promise<void> {
     if (slackConfirmed)
       return sendJson(ctx.res, 502, {
         error: "transcript_unavailable",
-        sent: true,
         ts: confirmedTs,
         message: "Slack sent your message, but its transcript update could not be saved. Do not resend it.",
       });
