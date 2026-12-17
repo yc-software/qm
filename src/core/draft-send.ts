@@ -27,7 +27,7 @@ export interface PreparedSend {
 }
 
 export const DRAFT_CHANGED = "This draft has changed. Check it and try again.";
-const DRAFT_GONE = "This draft can no longer be sent from here.";
+export const DRAFT_GONE = "This draft can no longer be changed from here.";
 const NOT_PREPARED = "No send is prepared for this draft. Ask for it to be sent instead.";
 const INTERRUPTED =
   "The send was interrupted before its result was recorded, so it may or may not have gone. Check before sending again.";

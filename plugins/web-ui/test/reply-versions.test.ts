@@ -76,6 +76,22 @@ test("an edit of an earlier reply replaces its text in place, with the original 
   }
 });
 
+test("what a person typed into a draft card, or sent from it, replaces the reply's text without marking it edited", async () => {
+  const typed = item("Retraction", {
+    seq: 10,
+    createdAt: at + 10_000,
+    targetSeq: 1,
+    body: { action: "edited", text: "First, as Una left it", editedBy: "Una" },
+  });
+  const { h, replies } = await rendered([...transcript(), typed]);
+  try {
+    assert.deepEqual(replies(), ["First, as Una left it", "Second report", "Third report"]);
+    assert.equal(document.querySelector(".reply-versions-toggle"), null);
+  } finally {
+    await h.close();
+  }
+});
+
 test("replies without a supersedes marker, or pointing at one that is not loaded, all stay in place", async () => {
   for (const items of [transcript(), transcript(undefined, 404)]) {
     const { h, replies } = await rendered(items);

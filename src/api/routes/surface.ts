@@ -58,7 +58,7 @@ import { redactWebhook } from "./webhooks.ts";
 import { selfSpend } from "./admin/spend.ts";
 import { tenantOf, usesBrowserSession, withActor, type ApiCtx, type Route } from "./route.ts";
 import { actionApproved, routeSignOff } from "../action-approval.ts";
-import { DRAFT_CHANGED } from "../../core/draft-send.ts";
+import { DRAFT_CHANGED, DRAFT_GONE } from "../../core/draft-send.ts";
 import { signOffForget } from "../../tools/sign-off.ts";
 import {
   ARTIFACT_TYPES,
@@ -651,7 +651,7 @@ async function editReplyDraft(ctx: ApiCtx): Promise<void> {
     { index: index as number, base, text },
     ctx.actor?.n?.trim() || principalId,
   );
-  if (!edit) return sendJson(ctx.res, 404, { error: "not_found" });
+  if (!edit) return sendJson(ctx.res, 404, { error: "not_found", message: DRAFT_GONE });
   if (!edit.ok) return sendJson(ctx.res, 409, { error: edit.reason, message: DRAFT_CHANGED });
   return sendJson(ctx.res, 200, { ok: true });
 }

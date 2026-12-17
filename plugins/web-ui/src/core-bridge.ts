@@ -2208,10 +2208,12 @@ function applyMessageEdit(out: AgentMessage[], edit: Item): void {
       (message as { entrySeqs?: number[] }).entrySeqs?.includes(edit.targetSeq!),
   ) as AssistantWork | undefined;
   if (!target || edit.body.action !== "edited" || !text) return;
-  const replaced = { ...target, edits: undefined, timestamp: target.editedAt ?? target.timestamp };
-  target.edits = [...(target.edits ?? []), replaced];
+  if (typeof edit.body.editedBy !== "string") {
+    const replaced = { ...target, edits: undefined, timestamp: target.editedAt ?? target.timestamp };
+    target.edits = [...(target.edits ?? []), replaced];
+    target.editedAt = edit.createdAt;
+  }
   target.content = [{ type: "text", text }];
-  target.editedAt = edit.createdAt;
 }
 
 function messageRevisionNote(item: Item): MessageRevisionNote | null {
