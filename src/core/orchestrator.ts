@@ -995,7 +995,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const connectorAccess = !external || mcpSource !== undefined;
       const connectorTurn = connectorAccess && !appEdit;
       const listConnectorTools = () =>
-        connectorTurn && deps.mcp
+        connectorTurn
           ? deps.mcp.toolDefsFor(actor.id, audienceScopeId, { actAsActor, botActor: input.botActor, source: mcpSource })
           : undefined;
       const mcpToolsReady = listConnectorTools();
@@ -1267,7 +1267,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         persona,
       });
 
-      await deps.skillsReady?.();
+      await deps.skillsReady();
       const skillSources = tracePhase("turn.skills", () => context.listSkills([scopeId, resolution.orgScopeId]), {
         attributes: countSkills,
       });
@@ -1278,7 +1278,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               swallowAs("orchestrator: configured connector providers", []),
             )
           : [],
-        deps.autoPilot && deps.signingSecret && deps.apiBaseUrl && deps.featureFlags
+        deps.signingSecret && deps.apiBaseUrl && deps.featureFlags
           ? deps.featureFlags.enabled("auto_pilot", personalScope(actor.id))
           : false,
       ]);
@@ -1329,7 +1329,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const transferId = turnFileId(input.runId, input.attempt);
       const turnSessionKey = hashId([conversation.threadRef], 24);
 
-      if (!external && deps.deploymentLayer?.hints.length) {
+      if (!external && deps.deploymentLayer.hints.length) {
         systemPrompt += `\n\n## Deployment tool hints\n${deps.deploymentLayer.hints.map((hint) => `- ${hint}`).join("\n")}`;
       }
       const gatewayBlock = renderGatewayContext(
@@ -1638,7 +1638,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       registerBrokeredTools(credentialCatalog);
       let toolCalls = 0;
       const commandPolicy = resolution.commandPolicy;
-      const layerCommandRules = [...(deps.deploymentLayer?.commandRules ?? [])];
+      const layerCommandRules = [...deps.deploymentLayer.commandRules];
       const turnSandboxResources = external
         ? deps.sandboxResources?.forTurn({
             actorId: actor.id,
@@ -2056,7 +2056,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const turnMcpTools = connectorTurn ? context.mcpTools(personAuthority, mcpToolsReady) : undefined;
         const baseTools = createToolContext({
           tenant,
-          ...(reviewGate && deps.autoPilot ? { autoPilot: deps.autoPilot } : {}),
+          ...(reviewGate ? { autoPilot: deps.autoPilot } : {}),
           desktopCall: mayDriveDesktop(input)
             ? desktopCallFor(
                 { bus: deps.sessionStateBus, uiState: deps.uiState, signals: deps.signals },
@@ -2162,19 +2162,15 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           memory: context.memory,
           memoryScopeId: notebookScopeId,
           ...(memoryAccess ? { memoryAccess } : {}),
-          ...(connectorAccess && deps.mcp ? { mcp: deps.mcp, actAsActor, mcpSource } : {}),
+          ...(connectorAccess ? { mcp: deps.mcp, actAsActor, mcpSource } : {}),
           ...(input.origin.kind !== "automation" && input.origin.id ? { messageId: input.origin.id } : {}),
           ...(turnMcpTools ? { mcpTools: () => context.mcpTools(personAuthority, listConnectorTools()) } : {}),
           ...(audienceScopeId ? { audienceScopeId } : {}),
           ...(surface?.capabilities.nativeActor ? { actingSlackUserId: actor.id } : {}),
-          ...(deps.deploymentLayer
-            ? {
-                layerAuth: {
-                  credentialPaths: deps.deploymentLayer.credentialPaths,
-                  splitEnvTemplates: deps.deploymentLayer.splitEnvTemplates,
-                },
-              }
-            : {}),
+          layerAuth: {
+            credentialPaths: deps.deploymentLayer.credentialPaths,
+            splitEnvTemplates: deps.deploymentLayer.splitEnvTemplates,
+          },
           sessionHistory: (() => {
             const historyView = async () => filterHistory(forSearchView(await deps.sessions.getItems(session.id)));
             return {
