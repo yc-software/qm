@@ -2,7 +2,7 @@
 
 Covers: `src/persistence/`
 
-The storage layer under every store in `src/`. It owns the shared Postgres connection pools and the tenant setting each query runs with, applies the schema migrations in `db/`, and offers four building blocks: a JSON document table (`DurableMap`), cross-process mutual exclusion (advisory lock and leader lease), cross-process events over `LISTEN`/`NOTIFY`, and a staging store for blobs in transit. A tenant is the customer whose rows a query may see; the bound tenant is what `src/tenants/context.ts#boundTenant` returns in the current async context. Example: `monitors.put(id, row)` on a `DurableMap` opens a transaction, sets `qm.tenant_id` to the bound tenant, bumps that table's counter in `durable_map_versions` and upserts `(id, json)`; the row's `tenant_id` comes from the column default `db/schema.sql#qm_bound_tenant`.
+The storage layer under every store in `src/`. It owns the shared Postgres connection pools and the tenant setting each query runs with, applies the schema migrations in `db/`, and offers four building blocks: a JSON document table (`DurableMap`), cross-process mutual exclusion (advisory lock and leader lease), cross-process events over `LISTEN`/`NOTIFY`, and a staging store for blobs in transit. Tenant and binding: `src/tenants/INDEX.md`; the bound tenant is what `src/tenants/context.ts#boundTenant` returns. Example: `monitors.put(id, row)` on a `DurableMap` opens a transaction, sets `qm.tenant_id` to the bound tenant, bumps that table's counter in `durable_map_versions` and upserts `(id, json)`; the row's `tenant_id` comes from the column default `db/schema.sql#qm_bound_tenant`.
 
 ## Entry points
 

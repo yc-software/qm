@@ -50,7 +50,7 @@ A grant is one row saying "scope G holds `read` or `write` on resource R owned b
 - Compare-and-swap of a resource's whole grant set: `replaceGrantsIfCurrent`.
 - Lookalike audience rule: the HTTP API decides whether grants reach a room with its own function, `src/api/app-helpers.ts#grantsReachRoom`, over rows it reads with `find` (`src/api/app-helpers.ts#sharedRefs`). It judges all grants on one resource together; `audienceReaches` judges each row alone.
 - Lookalike move: `rehome` moves a resource's grant rows to a new owner scope. The app owner transfer does not call it: it re-grants under the new owner, adds a `write` grant for the old owner scope and revokes the old rows (`src/deploy/deploy-service.ts#transferAppOwner`).
-- Other things called grants, each with its own store: admin roles (`src/admin/admin-grant-store.ts#AdminGrant`), keychain credential grants to an audience scope (`src/credentials/keychain.ts#KeychainGrant`), standing command approvals (`src/types.ts#CommandApprovalGrant`).
+- Other things called grants, each with its own store: `src/admin/admin-grant-store.ts#AdminGrant`, `src/credentials/keychain.ts#KeychainGrant`, `src/types.ts#CommandApprovalGrant`.
 
 ## Files
 

@@ -8,7 +8,7 @@ A skill is a directory holding `SKILL.md` (YAML frontmatter with `name`, `descri
 
 - Load at wiring: `src/wiring.ts#system:skills-seed` calls `src/skills/seed.ts#readSeedSkills` once on `SKILLS_SEED_DIR` when `SEED_SKILLS` is true, and passes the result to the deployment layer store as `builtinSkills` (`src/config.ts#SKILLS_SEED_DIR`, `src/config.ts#SEED_SKILLS`). A change on disk is picked up at the next start.
 - Read by the model: `skills` action `read` with the frontmatter `name`, and `path` for a sub-file such as `review.md` (`src/skills/turn-skills.ts#useSkill`).
-- `coding` is injected without being asked for: `src/agent/agent-tools/kit.ts#codingSkill` resolves the skill named `coding` and appends its body to the first `execute` or `code` tool result of a run, unless that body is already in context (`src/agent/agent-tools/computer.ts#kit.codingSkill()`, `src/agent/agent-tools/code.ts#codingSkill()`).
+- `coding` is injected without being asked for, by name (`src/agent/agent-tools/kit.ts#codingSkill`; when: `src/agent/agent-tools/INDEX.md` (Traps)).
 - `skills-seed/auto-pilot/generic-guardrails.md` is read directly by core and by `scripts/steering-bench.ts#generic-guardrails.md` (readers: `src/auto-pilot/INDEX.md`).
 - Image builds: `deploy/core/Dockerfile#COPY skills-seed` copies the directory into the core image. `fly/Dockerfile#INSTALL_BROWSER_ENGINE` copies `skills-seed/browse/install-runtime.sh` and runs it only when that build arg is `1`.
 - Scripts the model runs on its computer:

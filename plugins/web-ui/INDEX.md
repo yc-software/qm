@@ -17,7 +17,7 @@ The package root of the browser app: the Vite build and the three HTML pages it 
 - The base path of built asset URLs is fixed at build time by `WEB_UI_BASE`, default `/` (`plugins/web-ui/vite.config.ts#WEB_UI_BASE`). The image build takes it as a build argument (`deploy/core/Dockerfile#WEB_UI_BASE`).
 - The build writes a `.gz` beside every output file of 1024 bytes or more whose extension is in `plugins/web-ui/vite.config.ts#PRECOMPRESS_EXTENSIONS`. `.html` and `.png` are not in that list. The plugin runs only in `vite build` (`plugins/web-ui/vite.config.ts#apply: "build"`). The reader of those files is `src/web/releases.ts#createWebReleaseReader`.
 - The build reads two paths outside this package: `plugins/chassis/src` (imported by the sources) and one image under `docs/images` (`plugins/web-ui/src/slack-setup.ts#slack-app-config-token-setup.gif`).
-- Can't add a build input without touching the image build: it copies only the three pages, the Vite config, `plugins/web-ui/tsconfig.json`, `public`, `src` and the two outside paths (`deploy/core/Dockerfile#COPY plugins/web-ui/index.html`). `scripts/`, `test/` and `plugins/web-ui/tsconfig.test.json` are not in the image.
+- Can't add a build input without adding a COPY line to the image build (`deploy/core/Dockerfile#COPY plugins/web-ui/index.html`).
 - The three pages are templates. Core edits the built HTML by string and regular-expression match, so these exact strings in the pages matter:
   - `</head>` in `plugins/web-ui/index.html` and `plugins/web-ui/file.html`: a `qm-release` meta is inserted before it (`src/web/shell.ts#qm-release`).
   - the `shared-transcript` JSON script holding `null` in `plugins/web-ui/shared.html`: replaced by the transcript (`src/web/shell.ts#sharedSessionHtml`).

@@ -79,7 +79,7 @@ A monitor (the model calls it a watch) ties one running background job to one co
 - An expired watch says nothing about the job, which may still be running (`src/monitors/monitor-poller.ts#the job may still be running`).
 - The exit path does more than wake: it marks the process registry `exited` and calls `onProcessExit` (`src/monitors/monitor-poller.ts#markStatus`), which the app wires to `src/wiring.ts#onProcessExit: finishCredentials`. It does so even if the watch was removed during the wake turn.
 - A monitor whose process record is missing or has no sandbox id, or whose process session is gone from the computer, is reported as lost and disabled (`src/monitors/monitor-poller.ts#reportLost`).
-- The monitor stores the turn's destination only when the watch does not return to a parent session (`src/monitors/monitor-broker.ts#returnsToParent`). With a destination the owner can still reach, `runTrigger` runs the wake turn with `surfaceTools` and `addressed` set and enqueues no reply of its own (`src/triggers/run-trigger.ts#liveDelivery`).
+- The monitor stores the turn's destination only when the watch does not return to a parent session (`src/monitors/monitor-broker.ts#returnsToParent`). How `runTrigger` delivers a wake that has a destination: `src/triggers/INDEX.md` (Can and can't).
 - Authority for the wake comes from `src/cron/authority.ts#cronTriggerAuthority`, despite the name; it copies `owner`, `ownerScopeId` and `botActor` from the monitor.
 - The store is not the only writer of the table: `src/triggers/trigger-store.ts#markBotWork` sets `botActor` on monitor rows with raw SQL.
 - `finalWakeMonitorId` parses fire keys by splitting on `:`; the key format in the poller and that parser must change together.

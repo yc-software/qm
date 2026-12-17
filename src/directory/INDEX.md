@@ -85,7 +85,7 @@ Two things live here. First, the directory store: a Postgres copy of the chat wo
 
 ## Traps
 
-- Building a personal scope id for an unknown person creates a user (`src/directory/person-refs.ts#links?.claim`); see `src/identity/INDEX.md` (Traps).
+- Personal scope ids and user creation: `src/identity/INDEX.md` (Traps).
 - With no resolver installed, `knownUserId` returns a founding id for any non-UUID id; with one installed it returns `undefined` for unknown ids (`src/directory/person-refs.ts#links ? undefined : foundingUserId(key)`).
 - `userPerson` maps a user UUID back to an alias only if the resolver knows it or this process computed that founding id earlier; otherwise it returns the UUID (`src/directory/person-refs.ts#founded.get(userId)`).
 - `src/types.ts` imports `person-refs.ts`, and `person.ts` imports `src/types.ts`. An import of either from `person-refs.ts` is a cycle.

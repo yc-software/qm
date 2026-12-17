@@ -27,7 +27,6 @@ Terms. A tenant is one row of `tenants`. Most tables carry `tenant_id`, defaulti
 - Runner rules (ids, checksums, replaces, transactions, concurrent indexes, authority, locking): `src/persistence/INDEX.md`.
 - Can't: edit a migration file that `db/schema.sql` lists; `db/schema.sql` inserts the old checksum, so the checksum check fails on new databases, `npm run db:schema` and the test template database too.
 - `db/migrations/0040-clear-untracked-environment-deltas.sql#must run inside a transaction` asserts it runs in a transaction. Every concurrent-index file here holds exactly one statement.
-- `db/schema-replaces.txt` and `db/vector-replaces.txt` list the ledger ids that `schema` and `vector` replace.
 - `db/vector.sql` is applied only when the caller passes `vector: true` (`src/persistence/pg-pool.ts#vector-replaces.txt`; callers under Entry points). `startQm` and the run worker do not.
 - Can't: back a durable map with a table that no file here creates. `src/persistence/durable-map.ts#createPostgresMap` issues no DDL, and the only `CREATE TABLE` for a permanent table in `src`, `plugins`, `cli/src` or `scripts` is the ledger (`src/persistence/pg-pool.ts#CREATE TABLE IF NOT EXISTS`).
 - Can't: apply 0037 when `projects` data fails one of its checks; each raises and the transaction rolls back (`db/migrations/0037-migrate-projects-to-bots.sql#policy snapshot conflict`; the cases are pinned in `test/projects-to-bots-migration.test.ts`).
@@ -139,7 +138,7 @@ Terms. A tenant is one row of `tenants`. Most tables carry `tenant_id`, defaulti
 
 - Runner and Postgres needs: root `INDEX.md` (Tests). The template database includes `vector` when the server offers pgvector (`scripts/run-pg-tests.mjs#seedTestTenant`).
 - A change under `db/` selects every CI suite; the full rule list is in `scripts/INDEX.md` (Can and can't).
-- The runner's rules are pinned in `test/postgres-migrations.test.ts` (concurrent-index adoption and retry, mixed files refused, checksum drift, rollback of a failed file, a ledger row inserted by an earlier file in the same run) and `test/app-login-migrations.test.ts` (a login without authority is refused on a bare database).
+- Tests that pin the migration runner: `src/persistence/INDEX.md` (Tests).
 - Tests that re-run a file through the runner after deleting its ledger row: `test/postgres-hold-bot-loop-ships-migration.test.ts` (0001), `test/trigger-bots.test.ts` (0009), `test/deploy-store-pg.test.ts` (0039), `test/postgres-store.test.ts` (0049).
 - Tests that execute the file text themselves: `test/scope-pins.test.ts` (0028), `test/projects-to-bots-migration.test.ts` (0037 and both `0036-upgrade-project-*` files), `test/web-run-ownership.test.ts` (0038), `test/postgres-items-contract.test.ts` (0040), `test/tenant-handle-migration.test.ts` (0041, twice, on a bare database).
 - `test/projects-to-bots-migration.test.ts` pins what 0037 moves where, what stays byte-identical and when it refuses; its pgvector cases run only when the extension is available.

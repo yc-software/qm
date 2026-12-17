@@ -64,7 +64,7 @@ Fly templates (`cli/templates/fly/`):
 Slack manifests:
 
 - `cli/src/slack-manifests.ts#renderSlackManifests` changes only the display name, description and bot display name (from `config.botName`, default `qm`, and `orgId`) and the SSO redirect URL (`<publicUrl>/auth/callback`). Scopes, events and Socket Mode come from the templates. Output is YAML.
-- The SSO manifest is written only when `cli/src/slack-manifests.ts#usesSlackOidc` finds a `slack.com` host in one of four `env.core` OIDC keys; otherwise `qm slack render` deletes a stale `slack-sso-manifest.yml` (`cli/src/commands/outputs.ts#renderSlackFiles`).
+- The SSO manifest is written only when `cli/src/slack-manifests.ts#usesSlackOidc` finds a `slack.com` host in one of four `env.core` OIDC keys.
 - `qm outputs` rules: `cli/src/commands/INDEX.md`.
 
 Deployment skill (`cli/templates/deployment/`):
