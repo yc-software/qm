@@ -331,8 +331,9 @@ final class AppModel {
       async let fetchedContexts: WorkspaceContexts? =
         !contextsLoaded
         ? client.fetch("api/contexts") : nil
+      let checksMeetings = refreshIdentity || meetingsEnabled == nil
       async let fetchedMeetings: MeetingsAvailability? =
-        refreshIdentity || meetingsEnabled == nil ? client.fetch("api/meetings") : nil
+        checksMeetings ? client.fetch("api/meetings") : nil
       let user: Identity
       if !refreshIdentity, let identity {
         user = identity
