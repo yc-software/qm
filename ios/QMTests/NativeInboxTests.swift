@@ -647,6 +647,17 @@ final class NativeInboxTests: XCTestCase {
     XCTAssertEqual(inbox.cc, "")
     XCTAssertEqual(inbox.subject, "")
   }
+  func testInboxRowsUseTheWebsHeadingsAndBadges() throws {
+    let items = try [
+      Self.item("a", state: "held", triage: #"{"priority":"low"}"#),
+      Self.item("b", state: "held", triage: #"{"priority":"urgent"}"#),
+      Self.item("c", state: "actioned"),
+      ##"{"id":"d","loopId":"l1","state":"processed","source":"slack","sourcePayload":{"title":"T","slack":{"channelLabel":"#general"}},"thread":[],"updatedAt":1}"##,
+    ].map { try JSONDecoder().decode(NativeInboxItem.self, from: Data($0.utf8)) }
+    XCTAssertEqual(items.map(\.badge), [nil, "Urgent", "Sent", nil])
+    XCTAssertEqual(items[3].heading(loopName: "Mail").0, "#general")
+    XCTAssertEqual(items[3].heading(loopName: "Mail").1, "Mail")
+  }
   func testSentMailTextDoesNotRenderExecutableOrRemoteHTML() {
     XCTAssertEqual(
       NativeSentEmail.plain(
