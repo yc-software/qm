@@ -736,7 +736,8 @@ export function createSideChatController(ctx: ConvCtx) {
                   if (active?.id !== chat.id) void show(chat);
                 }}
               >
-                ${brandMark()}<span class="side-chat-label"
+                <span class="side-chat-glyph">${icon(MessageSquare, 14)}</span>${brandMark()}<span
+                  class="side-chat-label"
                   ><strong>${brandName()}</strong> · Re:
                   “${choices.has(chat.id) ? chat.title || "Side chat" : chat.sideChat!.quote}”</span
                 >

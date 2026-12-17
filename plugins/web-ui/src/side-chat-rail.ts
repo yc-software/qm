@@ -59,13 +59,15 @@ export function placeCards(
     const line = Math.max(top - origin.top, floor);
     const offset = floating ? Math.max(line, draftSlot) : Math.max(0, line - nextCardTop);
     put(card, "--side-chat-offset", offset);
+    put(card, "--side-chat-span", Math.round(bottom - top));
     const start = floating ? offset : nextCardTop + offset;
     const panel = card.querySelector(":scope > .side-chat-panel")?.getBoundingClientRect().height ?? 0;
     const lifted = floating ? height : panel;
     let lift = origin.top + start - 14;
     if (rail) {
       const beside = origin.width >= 240;
-      const width = Math.round(beside ? origin.width : 320);
+      const room = origin.right - 14 - (host.parentElement?.getBoundingClientRect().left ?? 0);
+      const width = Math.round(beside ? origin.width : Math.min(320, room));
       lift = Math.round(beside ? lift : bottom + 8);
       const left = Math.round(beside ? origin.left : origin.right - 14 - width);
       put(card, "--side-chat-pop-x", left - origin.left - (floating ? 0 : card.clientLeft));
