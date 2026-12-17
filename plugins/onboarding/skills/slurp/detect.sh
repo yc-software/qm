@@ -27,9 +27,13 @@ found .cursor/rules "$(count .cursor/rules -name '*.md*')" "Cursor rules" "rules
 found .cursor/skills "$(count .cursor/skills -mindepth 2 -maxdepth 2 -name SKILL.md)" "Cursor skills" "skills"
 found "Library/Application Support/Cursor/User/workspaceStorage" "$(count "Library/Application Support/Cursor/User/workspaceStorage" -mindepth 2 -maxdepth 2 -name state.vscdb)" "Cursor past chats" "workspaces"
 
-find . \( -name Library -o -name node_modules -o -name Pictures -o -name Music -o -name Movies \) -prune \
+documents=$(mktemp)
+find . -xdev \( -name Library -o -name Downloads -o -name Pictures -o -name Music -o -name Movies -o -name node_modules \
+  -o -name vendor -o -name target -o -name venv -o -name __pycache__ \) -prune \
   -o -type d -name .git -print -prune -o -type d -name '.?*' -prune \
-  -o -type f -name '.env*' ! -name '*.example' ! -name '*.sample' ! -name '*.template' -print |
+  -o -type f -name '.env*' ! -name '*.example' ! -name '*.sample' ! -name '*.template' -print \
+  -o -type f \( -path './Documents/*' -o -path './Desktop/*' \) \( -name '*.md' -o -name '*.txt' -o -name '*.pdf' \
+  -o -name '*.docx' -o -name '*.pages' -o -name '*.key' -o -name '*.pptx' -o -name '*.xlsx' -o -name '*.csv' \) -print |
   sed 's|^\./||' | while IFS= read -r path; do
     case "$path" in
       .git | */.git)
@@ -39,8 +43,8 @@ find . \( -name Library -o -name node_modules -o -name Pictures -o -name Music -
         for file in CLAUDE.md AGENTS.md .cursorrules .cursor/rules; do [ -e "${repo:-.}/$file" ] && rules="$rules $file"; done
         row repos "${repo:-.}" "${repo##*/}" "~/$repo${rules:+ ·$rules}"
         ;;
-      */*) row env "$path" "${path##*/}" "~/${path%/*}" ;;
-      *) row env "$path" "$path" "~" ;;
+      .env* | */.env*) row env "$path" "${path##*/}" "~/${path%/*}" ;;
+      *) printf '%s\n' "$path" >>"$documents" ;;
     esac
   done
 
@@ -48,11 +52,7 @@ for history in .zsh_history .bash_history .local/share/fish/fish_history; do
   [ -s "$history" ] && row shell "$history" "Shell history" "~/$history"
 done
 
-folders=""
-for folder in Documents Desktop; do [ -d "$folder" ] && folders="$folders $folder"; done
-[ -n "$folders" ] && find $folders -type f \( -name '*.md' -o -name '*.txt' -o -name '*.pdf' -o -name '*.docx' -o -name '*.pages' \
-  -o -name '*.key' -o -name '*.pptx' -o -name '*.xlsx' -o -name '*.csv' \) |
-  awk -F/ '{ entry = $1 "/" $2; n[entry]++; dir[entry] = NF > 2 } END { for (e in n) print e "\t" n[e] "\t" dir[e] }' |
+awk -F/ '{ entry = $1 "/" $2; n[entry]++; dir[entry] = NF > 2 } END { for (e in n) print e "\t" n[e] "\t" dir[e] }' "$documents" |
   sort | while IFS="$(printf '\t')" read -r entry n dir; do
     if [ "$dir" = 1 ]; then
       row files "$entry" "${entry##*/}" "~/$entry · $n documents"
@@ -60,6 +60,7 @@ for folder in Documents Desktop; do [ -d "$folder" ] && folders="$folders $folde
       row files "$entry" "${entry##*/}" "~/${entry%/*}"
     fi
   done
+rm -f "$documents"
 
 app() {
   label=$1
