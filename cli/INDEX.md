@@ -11,7 +11,7 @@ Covers: `cli/`
 - Package scripts (`cli/package.json#"scripts"`): `build` (delete `dist`, then `tsc -p tsconfig.build.json`), `prepack` (runs `build`), `typecheck` (`tsrs`), `test`, `test:e2e`, `test:all`, `test:pack`.
 - Who reads each template. Outside tests there is no other reader:
   - `cli/templates/aws/*.tf`: `cli/src/provider-scaffold.ts#awsScaffold`, whose `files` is called only from `qm init`.
-  - `cli/templates/aws/microvm-agent/Dockerfile` and `agent.mjs`: `cli/src/commands/infra.ts#microvmBuildArchive` zips both for `qm infra build-image`; `scripts/aws-build-sandbox-image.ts#AGENT_DIR` zips the same two files; `cli/src/backends/docker.ts#localAgentSource` and `local/Dockerfile#agent.mjs` copy `agent.mjs` into local Docker sandbox images.
+  - `cli/templates/aws/microvm-agent/Dockerfile` and `agent.mjs`: `cli/src/commands/infra.ts#microvmBuildArchive` zips both for `qm infra build-image`; `cli/src/backends/docker.ts#localAgentSource` and `local/Dockerfile#agent.mjs` copy `agent.mjs` into local Docker sandbox images. The second MicroVM zip builder is under Already here.
   - `cli/templates/fly/<service>.toml`: `cli/src/backends/fly.ts#deriveToml`.
   - `cli/templates/slack-manifest.json` and `cli/templates/slack-sso-manifest.json`: `cli/src/slack-manifests.ts#renderSlackManifests`, called by `qm init`, by `qm slack render` (`cli/src/commands/outputs.ts#renderSlackFiles`) and by `qm outputs` (`cli/src/commands/outputs.ts#deploymentOutputs`). `cli/src/backends/doctor.ts#requiredSlackScopes` reads the bot manifest's scopes. Core reads the bot manifest at run time (`src/surfaces/slack-manifest.ts#loadTemplate`), and `deploy/core/Dockerfile#cli/templates/slack-manifest.json` copies it into the core image.
   - `cli/templates/deployment/`: `cli/src/commands/init.ts#scaffoldDeploymentSkill`.
@@ -79,7 +79,7 @@ Package and image manifest:
 
 ## State
 
-- `cli/manifest.json`: image references for `core`, `egress-proxy` and the sandbox base. `.github/workflows/publish-cli.yml#Pin published image digests` overwrites the file with registry digests in the CI workspace before `npm publish`.
+- `cli/manifest.json`: image references for `core`, `egress-proxy` and the sandbox base; how CI pins it at publish: `.github/INDEX.md` (State).
 - `cli/dist/`: build output, ignored by `cli/.gitignore`.
 - Files these templates become in a deployment directory: `infra/main.tf`, `infra/outputs.tf`, `infra/variables.tf`, `infra/versions.tf`, `infra/terraform.tfvars`; `deployment.md`; `.codex/skills/deploy-qm/...`; `slack-app-manifest.yml`, `slack-sso-manifest.yml`; `.generated/fly/<appPrefix>/<service>.fly.toml` (`cli/src/backends/fly.ts#writeDerived`).
 - Durable AWS resources the scaffold declares: RDS instance `<cluster>-core`; the object bucket (versioned; prefixes `deployment/layers/`, `deployment/microvm-images/`, the transfer prefix); Secrets Manager secrets `<secrets_prefix><name>`; DynamoDB table `<cluster>-deploy-locks` (lease rules: `cli/src/INDEX.md` State); CloudWatch log groups `/ecs/<ecs_service>` and `/aws/lambda/microvms/<image>` with 30-day retention.
@@ -157,7 +157,7 @@ Package and image manifest:
 ## Traps
 
 - `cli/manifest.json` in the repository is not usable: registry `registry.invalid`, digests of 64 `a`. Real pins exist only in a published package. From a checkout, the docker target tries to pull that reference unless `--build-from` or `imageOverrides` is set (`cli/src/backends/docker.ts#resolveImage`). `cli/src/manifest.ts#isPlaceholderRef` is how code detects the placeholder.
-- `agent.mjs` sits under `templates/aws/` but is also the daemon of local Docker sandboxes. A change to its protocol affects both sandbox backends, and `src/sandbox/local-sandbox.ts#FINGERPRINT_FIXED_SOURCES` hashes it to warn about a stale local image.
+- `agent.mjs` sits under `templates/aws/` but is also the daemon of local Docker sandboxes. A change to its protocol affects both sandbox backends.
 - The Fly templates are not free-form samples: their `acme` values are what the `acme` stack derives, and `cli/test/fly-derive.test.ts#byte-for-byte` holds template, stack config and `deriveToml` together.
 - In both Fly templates `kill_signal` and `kill_timeout` are written after the `[[vm]]` header with no table header between (`cli/templates/fly/core.toml#kill_timeout`, `cli/templates/fly/egress-proxy.toml#kill_timeout`).
 - `cli/templates/slack-manifest.json` is part of core's runtime: moving or renaming it breaks `src/surfaces/slack-manifest.ts#loadTemplate` and the `COPY` in `deploy/core/Dockerfile`.

@@ -18,7 +18,7 @@ Two OpenAI HTTP calls and the bearer token they use. `transcribe` uploads a reco
 - Needs a credential, and does not decide whether one exists. Whether a credential exists, and the other route gating, is in `src/api/routes/INDEX.md` (`src/api/routes/voice.ts#voiceUsable`).
 - The federated credential mints an AWS web identity token (`src/voice/openai-credential.ts#GetWebIdentityTokenCommand`: audience `https://api.openai.com/v1`, RS256, 1800 s) with the AWS SDK's default credential and region resolution (`src/voice/openai-credential.ts#new STSClient({})`), and exchanges it through the OpenAI SDK's `WorkloadIdentityAuth` with a 300 s refresh buffer (`src/voice/openai-credential.ts#refreshBufferSeconds`). Each STS call and each exchange request has a 30 s timeout (`src/voice/openai-credential.ts#EXCHANGE_TIMEOUT_MS`). The caller's signal ends the wait but does not cancel a running exchange (`src/util/async.ts#withAbort`).
 - The endpoint is the literal `https://api.openai.com/v1/` (`src/voice/voice.ts#api.openai.com`). `voice.ts` imports no config and reads no env, so no base-URL setting or model gateway reaches it. Tests redirect it by mocking the global `fetch`.
-- One request per call, no retry (`src/voice/voice.ts#async function openai`). `redirect: "manual"`, so a 3xx answer is a failure. No timeout of its own: the only bound is `caller.signal`; the route supplies 600 s for transcription and 25 s for a live session (`src/api/routes/voice.ts#TRANSCRIBE_TIMEOUT_MS`, `src/api/routes/voice.ts#LIVE_SESSION_TIMEOUT_MS`).
+- One request per call, no retry (`src/voice/voice.ts#async function openai`). `redirect: "manual"`, so a 3xx answer is a failure. No timeout of its own: the only bound is `caller.signal`; the route supplies the timeouts (`src/api/routes/voice.ts#TRANSCRIBE_TIMEOUT_MS`, `src/api/routes/voice.ts#LIVE_SESSION_TIMEOUT_MS`).
 - Models and voices are constants with no setting: `gpt-transcribe` (`src/voice/voice.ts#TRANSCRIBE_MODEL`, not exported), `gpt-live-1` (`src/voice/voice.ts#LIVE_MODEL`), the 13 entries of `src/voice/voice.ts#LIVE_VOICES`.
 - No input validation here: `sdp`, `briefing`, `voice`, `mimeType` and `size` are used as given. The checks are in the route (`src/api/routes/INDEX.md`).
 - `transcribe` streams the file from disk inside a hand-built multipart body (`src/voice/voice.ts#createReadStream`); it does not load the file into memory.
@@ -39,7 +39,6 @@ Two OpenAI HTTP calls and the bearer token they use. `transcribe` uploads a reco
 - Three things are named `openaiApiKey`: the function here; the string `Config.openaiApiKey`, which also feeds model routing (`src/model/model-route.ts#configRouteOptions`); and the string `ServerDeps.openaiApiKey` (`src/api/deps.ts#openaiApiKey`).
 - Voice wording lives in two places: the live-session instructions here (`src/voice/voice.ts#liveVoiceConfiguration`), and `plugins/chassis/src/voice-prompts.ts#VOICE_PROMPTS`, which the routes send to clients (`src/api/routes/voice.ts#voiceSettings`).
 - Two `retry-after` parsers: `src/voice/voice.ts#wholeSeconds` accepts digits only; `src/util/async.ts#retryAfterMs` also accepts HTTP dates and caps at 30 s, and is not used here.
-- Not every meeting segment goes through `transcribe`: `src/api/routes/meetings.ts#heardText` also accepts text the client already transcribed, sent as JSON.
 
 ## Files
 
@@ -62,6 +61,5 @@ Two OpenAI HTTP calls and the bearer token they use. `transcribe` uploads a reco
 - `transcribe` sets `content-length` from its `size` argument (`src/voice/voice.ts#content-length`), so `size` must be the file's exact byte length.
 - `transcribe` names the upload `dictation.<ext>` from `dictationFormats[mimeType]`; an unlisted type gives `dictation.undefined`.
 - `liveVoiceName` returns the voice id when the value is a known id, otherwise `undefined`; it never returns the display name. `createLiveVoice` sends whatever `voice` it is given.
-- `VoiceProviderError.retryAfterS` is set only when `retry-after` is all digits; an HTTP-date value is ignored (`src/voice/voice.ts#wholeSeconds`).
 - `createLiveVoice` rejects the provider's answer unless `session.id` is a string, `transport.type` is `webrtc` and the SDP starts with `v=0` (`src/voice/voice.ts#Invalid live session response`).
 - `openaiFederatedCredential` captures the global `fetch` when it is created (its default `deps`), while `voice.ts` looks `fetch` up on every call. Mocking `globalThis.fetch` afterwards changes provider calls but not the token exchange.

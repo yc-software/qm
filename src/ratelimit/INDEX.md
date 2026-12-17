@@ -23,7 +23,7 @@ Two independent ways to stop model spend. The budget tracker (`BudgetTracker`) s
 - Spend limit lookup (`src/ratelimit/spend-limits.ts#effectiveLimit`): the scope's own stored limit, taken whole (no per-field merge with the org's); if none and the scope is personal, the org scope's limit as a per-person default (`orgDefault: true`). A non-personal scope with nothing stored has no cap. The org scope's limit is never compared with the sum over scopes.
 - `status` returns `null` when no limit applies or the limit has neither field. `over` is `daily` when today's spend is at or above `dailyUsd`, else `monthly` when month-to-date spend is at or above `monthlyUsd`. Day and month are UTC (`src/ratelimit/spend-limits.ts#Date.UTC`).
 - A stored `{}` means no cap there: a personal scope storing `{}` is not given the org default. `{ inherit: true }` parses to `null`, which deletes the stored row (`src/resolution/config-store.ts#setSpendLimit`).
-- `parseSpendLimit` accepts numbers or numeric strings, finite and not negative; `undefined`, `null` and `""` leave a field unset; other keys are ignored.
+- `parseSpendLimit` accepts numbers or numeric strings, finite and not negative; `undefined`, `null` and `""` leave a field unset; other keys are ignored, so a misspelled key yields `{}`.
 - A failed `status` lookup is logged as `spend_limit_check` and the turn proceeds (`src/core/orchestrator/admit.ts#spend_limit_check`). A spend-limit refusal is audited as `spend_limit.refused` and carries `refusalKind: "model_budget"`; the budget tracker's refusal carries no `refusalKind`.
 
 ## State
@@ -34,7 +34,6 @@ Two independent ways to stop model spend. The budget tracker (`BudgetTracker`) s
 
 ## Already here, don't rebuild
 
-- Two mechanisms with similar names, both run by `handleTurn`: `BudgetTracker` (`deps.budget`) and `createSpendLimits`; compared in the opening paragraph.
 - A third "budget" that uses neither: `src/core/orchestrator/model-budget.ts#handleModelBudgetCap` answers the model provider's own budget error (`src/core/turn-error.ts#isModelBudget`).
 - The window default exists twice. `src/ratelimit/budget.ts#DEFAULT_BUDGET_WINDOW_MS` applies only when `windowMs` is omitted; the wired app always passes `config.budgetWindowMs` (`src/config.ts#budgetWindowMs: 86_400_000`).
 
@@ -58,10 +57,9 @@ Two independent ways to stop model spend. The budget tracker (`BudgetTracker`) s
 ## Traps
 
 - `parseSpendLimit` turns a whitespace-only string into `0`, which is always over, because the blank check runs before the trim (`src/ratelimit/spend-limits.ts#raw === ""`).
-- A body with a misspelled key parses to `{}` (see Can and can't).
-- Spend limits can lag by more than the 60 s cache. `spendReport` answers day-aligned ranges from the `session_spend_days` rollup (`src/sessions/session-spend.ts#session_spend_days`), refreshed by a 5-minute sweeper (`src/wiring.ts#spend:refresh`), and `createSpendLimits` does not read the report's `asOf`.
+- Spend limits can lag by more than the 60 s cache: `spendReport` reads the cached daily rollup (see `src/sessions/INDEX.md`, State), and `createSpendLimits` does not read the report's `asOf`.
 - `status` takes no tenant: its totals are keyed by the ambient tenant binding (`src/tenants/cache.ts#perTenant`). When a cap applies and no tenant is bound it throws `No tenant is bound to this work`; `checkSpendLimit` catches that and lets the turn through. `BudgetTracker` methods take the `Tenant` explicitly.
 - When both caps are exceeded `over` is `daily`, so the refusal says it resets at midnight UTC although the monthly cap still blocks.
-- A principal at their own budget limit is refused before the `@org` sum is read. When `check` allows, its `spentUsd` and `limitUsd` are the `@org` values, not the principal's.
+- When `check` allows, its `spentUsd` and `limitUsd` are the `@org` values, not the principal's.
 - The `@org` row shares the `principal_id` column with real principals (`src/ratelimit/postgres-budget.ts#@org`).
 - The orchestrator call sites fire `record` without awaiting it; only the sandbox route awaits. `record` writes the principal row and the `@org` row as two separate statements, not one transaction.

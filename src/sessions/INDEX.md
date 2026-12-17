@@ -179,5 +179,5 @@ Tool output, retention, other:
 - `markEphemeralExpired` sets `created_at` and `last_activity` to 0, which makes the session match the retention sweep's cutoff (`src/sessions/postgres-session-store.ts#async markEphemeralExpired`, `db/schema.sql#claim_expired_ephemeral_sessions`).
 - Parked tool output is written with `blobs.expires_at` 30 days out, but `read` decides `expired` from the result item's `created_at` (`src/sessions/tool-output.ts#i.created_at <= now() - make_interval`).
 - `ensureWebHomes` returns its map from the input list, not from the rows the query resolved (`src/sessions/postgres-session-store.ts#async ensureWebHomes`).
-- `TENANT` is the SQL text `qm_bound_tenant()`, which raises when no tenant is bound (`src/sessions/items.ts#export const TENANT`, `db/schema.sql#No tenant is bound to this query`).
+- `TENANT` is the SQL text `qm_bound_tenant()` (`src/sessions/items.ts#export const TENANT`); for what happens with no tenant bound, see Tenant scoping in `src/persistence/INDEX.md`.
 - Import cycle: `src/sessions/session-syscalls.ts` imports `src/sessions/subagent-mail.ts` and `src/sessions/subagent-status.ts`; `src/sessions/subagent-status.ts` imports `src/sessions/subagent-mail.ts`, which imports `src/sessions/session-syscalls.ts`. `src/sessions/subagent-runtime.ts` imports only types back from it.

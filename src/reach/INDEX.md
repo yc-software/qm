@@ -63,6 +63,5 @@ Covers: `src/reach/`
 - `src/reach/reach.ts#withWebTranscriptText` changes only destinations of type `web`.
 - `ReachResolution` failures carry an HTTP status (400, 403, 404, 409, 502) and a first-person `message` written to be shown to the requester.
 - In `resolveRoomAudience` a failed directory lookup does not fail the call: a private room then gets `unmappedMembers: true` and no `requiredSlackIds` (`src/reach/room-audience.ts#lookupFailed`). The Slack side treats `unmappedMembers` as a public room (`src/slack/search-floor.ts#unmappedMembers`).
-- In a public room, a channel that is not known to be public and is not the room itself is always `room_not_visible`, even when the actor is a member of it.
 - `checkChannelsForRoom` with `preloadedActorChannels` trusts that list for actor visibility and skips the membership query: a channel not on the list is `not_visible`, public or not (`src/reach/room-audience.ts#preloadedActorChannels`).
 - `room_not_visible` never reaches an HTTP client under that name: `src/api/routes/context.ts#rejectSurfaceChannelVerdict` sends it as 403 `not_visible`.

@@ -124,7 +124,7 @@ Resolution order (`src/model/pi-models.ts#resolveBaseModel`): a `gateway/<group>
 - Custom providers: `test/custom-providers.test.ts`, `test/custom-provider-route.test.ts`, `test/custom-provider-e2e.test.ts`, `test/custom-anthropic-thinking.test.ts`. Their loopback upstreams are reachable only because the tests call `configurePublicFetch(origins, () => false)` (`test/custom-provider-e2e.test.ts#allowUpstream`).
 - Request shapes and cost: `test/agent-run-fast-mode.test.ts`, `test/ultrafast.test.ts`, `test/pi-opus-55.test.ts`, `test/pi-codex-subscription.test.ts`. Error classification: `test/provider-error.test.ts`.
 - Logins and credentials: `test/subscription-oauth.test.ts`, `test/company-chatgpt-auth.test.ts`, `test/user-model-auth-injection.test.ts`, `test/model-credential-route.test.ts`, `test/secret-store.test.ts`.
-- `test/model-overlay-postgres.test.ts` (overlays across three server processes) is skipped unless `MODEL_OVERLAY_TEST_DATABASE_URL` is set; CI sets it (`.github/workflows/cicd.yml#MODEL_OVERLAY_TEST_DATABASE_URL`).
+- `test/model-overlay-postgres.test.ts` (overlays across three server processes) is skipped unless `MODEL_OVERLAY_TEST_DATABASE_URL` is set; the CI job that sets it: `.github/INDEX.md`.
 - `test/public-architecture-docs.test.ts` fails if `.env.example` sets a provider API key, or a `PI_MODEL=` other than `DEFAULT_AGENT_MODEL_ID`. `ios/QMTests/RuntimeControlsTests.swift#testEveryServerEffortLevelHasItsOwnExplanation` holds a hand-copied list equal to `src/model/pi-models.ts#THINKING_LEVELS`; nothing ties the two.
 - No test file names `completeChatRequest`; route tests such as `test/browser-model.test.ts` reach it over HTTP.
 

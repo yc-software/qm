@@ -9,7 +9,7 @@ Covers: `test/`
 Running tests:
 
 - `npm test` (`package.json#"pretest"` builds the connector SDK first) runs `scripts/run-pg-tests.mjs` over `test/*.test.ts`. One file: `node scripts/run-pg-tests.mjs test/<name>.test.ts`. Runner and Postgres needs: root `INDEX.md` (Tests) and `scripts/INDEX.md`.
-- CI runs only top-level `test/*.test.ts` (selection and sharding: `scripts/INDEX.md`). Separate CI steps run `test/model-overlay-postgres.test.ts` and `test/e2e/memorable-cli.e2e.test.ts`; the root-run step is in `scripts/INDEX.md`.
+- CI: `.github/INDEX.md` (which files each job runs) and `scripts/INDEX.md` (selection and sharding).
 
 What test files call:
 
@@ -36,7 +36,7 @@ Root tests and support:
 
 - Root tests are written to reach no model provider, Slack workspace or hosted sandbox provider. The model is the mock agent, or the real agent loop with `fetch` or the gateway stubbed; no `test/*.test.ts` file reads `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY` or `MODEL_GATEWAY_URL` from `process.env`. Slack output is read from the delivery store and HTTP goes to servers the test starts on port 0. A real model runs only in `test/e2e/` (skipped without `ANTHROPIC_API_KEY`, `test/e2e/agent-run.e2e.test.ts#set ANTHROPIC_API_KEY to run live e2e`) and in the live runner.
 - Durable state is real Postgres, not a fake. `testDatabaseUrl()` returns a new migrated database on every call and `testMap()` a new table, so two stores share rows only when built from one URL (`test/support/database-worker.ts#createDatabase`). `test/support/session-syscalls.ts#rig`, for one, puts its session, run and signal stores in three separate databases.
-- Can't: `test/support/test-database.ts#testMigratedDatabaseUrl` throws unless `QM_TEST_TEMPLATE_DATABASE` is set (`test/support/test-database.ts#QM_TEST_TEMPLATE_DATABASE is unset`). That covers `testConfig()` without a `databaseUrl` override, `testUserStore`, `twoTenants` and `test/support/orchestrator-deps.ts#orchestratorTestDeps`. Four `test/e2e/` files call `testConfig` (`agent-run`, `http`, `memorable-provider`, `memory-provider`); once their env gates pass they need the runner, not `npm run test:e2e` (see `scripts/INDEX.md` Traps).
+- Can't: `test/support/test-database.ts#testMigratedDatabaseUrl` throws unless `QM_TEST_TEMPLATE_DATABASE` is set (`test/support/test-database.ts#QM_TEST_TEMPLATE_DATABASE is unset`). That covers `testConfig()` without a `databaseUrl` override, `testUserStore`, `twoTenants` and `test/support/orchestrator-deps.ts#orchestratorTestDeps`. Four `test/e2e/` files call `testConfig` (`agent-run`, `http`, `memorable-provider`, `memory-provider`); once their env gates pass they need the runner, not `npm run test:e2e`.
 - Can't: any helper that creates a database throws unless `DATABASE_URL` is set (`test/support/test-database.ts#baseDatabaseUrl`). The runner always sets it, so `{ skip: !process.env.DATABASE_URL }` guards in test files never fire under `npm test`.
 - Under `test/support/build-app.ts#buildApp`, workers claim runs only after the test calls `runtime.start()`, or while a non-async `app.turn` is waiting; an `async: true` turn stays queued until then (`test/support/build-app.ts#canClaimRuns`). Production ANDs this override with its drain check (`src/wiring.ts#const canClaimRuns`).
 - `buildApp` installs the mock agent unless `overrides.agent` is given. Passing `agent: undefined` removes it and production wiring builds the real agent (`src/wiring.ts#overrides.agent ??`). `modelCalls` is filled only for the default mock agent (`test/support/build-app.ts#recordingModelCalls`).
@@ -51,7 +51,7 @@ Root tests and support:
 - `test/support/tenant-map.ts#tenantMap` implements part of `DurableMap`; `select`, `selectEntries`, `claimIds`, `claimTenants`, `deleteBefore`, `claimTenantsWhere`, `merge`, `mutateMany` and `transaction` throw `not used by these tests`.
 - The `fakeSandbox` in `test/support/context-compaction.ts`, `test/support/prompt-modes.ts` and `test/support/system-prompt-order.ts` throws on every sandbox call; `test/support/system-prompt-order.ts#readSandbox` allows `provision`, `readFile` and `teardown`.
 - With `mock.module(...)`, the module under test must be imported dynamically after the mock is registered.
-- Gated by environment: `test/model-overlay-postgres.test.ts` (`MODEL_OVERLAY_TEST_DATABASE_URL`), `test/pg-pool-routing.test.ts` (`DATABASE_POOL_URL`, see `scripts/INDEX.md`), two tests in `test/render-deploy-runner.test.ts` (uid 0), `test/integration/admin-login.test.ts` (`QM_ADMIN_LOGIN_ENV_FILE`), the `[postgres]` cases of `test/process-registry.test.ts#TEST_DATABASE_URL` (nothing sets that variable, so they never run).
+- Gated by environment: `test/model-overlay-postgres.test.ts` and `test/pg-pool-routing.test.ts` (gates and where CI sets them: `.github/INDEX.md`), two tests in `test/render-deploy-runner.test.ts` (uid 0), `test/integration/admin-login.test.ts` (`QM_ADMIN_LOGIN_ENV_FILE`), the `[postgres]` cases of `test/process-registry.test.ts#TEST_DATABASE_URL` (nothing sets that variable, so they never run).
 
 Live runner:
 
@@ -253,7 +253,7 @@ Live runner:
 - `test/support/gbrain-contract.ts#qm-memory-provider/v5.json` reads a JSON file outside `test/` at import; every importer fails to load without it.
 - The delivery contract uses real time: the two expiry functions build stores with `maxAgeMs: 300` and sleep 400 ms several times (`test/delivery-store-contract.ts#exerciseDeliveryExpiry`).
 - Several root test files share one app or server across cases and depend on file order, for example `test/capability-routes.test.ts`, `test/keychain-ask.test.ts`, `test/meeting-routes.test.ts`, `test/session-pins.test.ts`.
-- No file under `.github/` mentions `live-slack`, `live-e2e` or `LIVE_E2E_`, so the variables above are set by whoever invokes the runner.
+- No workflow runs the live runner (`.github/INDEX.md`), so whoever invokes it sets the variables above.
 - Importing `test/live-slack/scenarios.ts` (as `test/live-slack-release-policy.test.ts` does) loads every `scenarios-*.ts` file except the provider one, plus `harness.ts`, `core.ts`, `slack.ts`, `arga.ts` and `runtime-handoff.ts`; at import these define constants, read env and load two JSON manifests, nothing else. `run.ts`, `actors-verify.ts`, `local-provider.ts` and `screenshots.ts` run their work at import; `arga-provision.ts` runs only when it is the entry script.
 - Provider scenarios carry the `sandbox` tag as well as `provider-execution`, so they are skipped unless the runner's env marks a sandbox available. Under `LIVE_E2E_GATE=1` a named provider scenario that was skipped, or that `LIVE_E2E_SHARD` put in another shard, makes the run throw (`test/live-slack/run.ts#required provider scenario missing from release gate`).
 - The deploy-access scenarios also sign the portal session cookie with the runner's `DEPLOY_APPS_SESSION_SECRET` (`test/live-slack/scenarios-deploy-access.ts#portalSession`), so the runner needs the instance's values.

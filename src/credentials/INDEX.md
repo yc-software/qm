@@ -71,7 +71,7 @@ This directory stores the secrets QM keeps for people and for the org, and decid
 - `SecretSource` and `SecretStore` are different things. `SecretSource` (`src/credentials/secret-source.ts#SecretSource`) reads operator-provided secrets by name from env or AWS Secrets Manager. `SecretStore` (`src/credentials/secret-store.ts#SecretStore`) writes and reads the secrets QM stores itself, inline or in Vault; wiring passes the same factory to the other stores that encrypt (`src/wiring.ts#secrets: secretStore`).
 - Four materialize calls: besides `prepareMaterialize` and `materializeOwnById` (above), `materializeOwn` (all own env credentials) is called only by `keychainEnvCredential`; `materializeOwnFiles` only by `src/model/company-chatgpt-auth.ts#materializeOwnFiles`.
 - Two sandbox directories: `/tmp/agent-creds` (`src/credentials/resident-paths.ts#EPHEMERAL_CRED_DIR`) backs home symlinks for CLI logins; `/tmp/qm-credentials.*` (`src/credentials/execute-files.ts#qm-credentials`) holds keychain files for one command.
-- `approvalCardDestination` exists twice. `src/credentials/keychain-approval.ts#approvalCardDestination` takes a `KeychainAsk` and is the one in use. `src/slack/approval-cards.ts#approvalCardDestination` is a different function with no caller outside `test/slack-approval-cards.test.ts`.
+- `src/slack/approval-cards.ts#approvalCardDestination` is unrelated to the one here; see `src/slack/INDEX.md`.
 
 ## Files
 

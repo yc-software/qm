@@ -21,7 +21,7 @@ Two services build short per-person lists for the web UI: suggested activities (
 - A to-do result is accepted under the same fire and session rules when the reply is a JSON array (empty allowed) whose entries have non-empty `id`, `title`, `prompt`, `source`, a valid `icon` and unique ids (`src/suggestions/todos.ts#todoList`). The 30-item cap and the length limits exist only as prompt text (`src/suggestions/todos.ts#MAX_TODOS`).
 - `get` starts a fire with `scheduler.runNow` only when no fire among the last 10 is running, the cron is enabled, the accepted result is absent or older than 4 hours, and no such refresh was claimed in the last 4 hours (`src/suggestions/activities.ts#lastBootstrapAt`, `src/suggestions/todos.ts#lastRefreshAt`). The call that creates the cron meets these conditions, so it starts the first fire.
 - Activities also starts one fire per batch of dismissals: when no fire is running, the cron is enabled and the newest dismissal is later than the newest fire, on a call that is not a `poll` or that carries `refresh` (`src/suggestions/activities.ts#dismissalRefreshAt`).
-- `skipFire` skips a scheduled fire while the person has not looked since the newest fire (`src/suggestions/activities.ts#no new sessions opened since the last refresh`, `src/suggestions/todos.ts#to-dos not opened since the last refresh`). It is not asked for `runNow` fires.
+- `skipFire` skips a scheduled fire while the person has not looked since the newest fire (`src/suggestions/activities.ts#no new sessions opened since the last refresh`, `src/suggestions/todos.ts#to-dos not opened since the last refresh`).
 - The cron fires nightly at hour 2 (activities) or 3 (to-dos), at a minute hashed from the principal id (`src/cron/managed.ts#nightlyAt`), in the profile's timezone. The timezone is written only when the profile is created; a later call with another timezone changes neither the profile nor the cron.
 - The cron prompt is rewritten on `get`, `dismiss` and `close` when the seeds, the deployment guidance, the dismissals or the closed items changed, but only while the cron still carries a managed prompt: activities accepts the stored `managedAction` or any text starting with `managedPrefix` (`src/suggestions/activities.ts#managedPrefix`); to-dos requires equality with `managedAction` (`src/suggestions/todos.ts#syncAction`). A prompt edited by hand is left alone.
 - `dismiss` needs an existing profile and an id found in the latest accepted list or in the seeds stored by the last `get`; it keeps the last 30 dismissals (`src/suggestions/activities.ts#MAX_DISMISSED`). `close` needs an id in the latest accepted to-do list; the route limits the status to `done` or `dismissed`.
@@ -37,7 +37,7 @@ Two services build short per-person lists for the web UI: suggested activities (
 
 ## Already here, don't rebuild
 
-- One cron per key, created once even under concurrent first calls: `src/cron/managed.ts#claimManagedCron`; `src/cron/managed.ts#personalManagedProfile` recognizes that cron later. Memory tidy is the third user (`src/memory/tidy.ts#claimManagedCron`). Another list of this kind needs `manages` and `skipFire` and a place in `src/wiring.ts#managedCronServices`.
+- Managed-cron helpers: see `src/cron/INDEX.md` (Already here). Memory tidy is the third user (`src/memory/tidy.ts#claimManagedCron`). Another list of this kind needs `manages` and `skipFire` and a place in `src/wiring.ts#managedCronServices`.
 - Icon check (one emoji or a built-in icon name): `plugins/chassis/src/suggested-activities.ts#validIcon`.
 - Two parsers of activity lists. `plugins/chassis/src/suggested-activities.ts#parseSuggestedActivities` is used for the `WEB_UI_SUGGESTED_ACTIVITIES` value, for agent replies, and by the web client on the route's response. `src/suggestions/company-seeds.ts#parseActivitySeeds` (zod) is for admin-set seeds: it also allows `source`, `apps` and `replaces`, and has no slug rule and no title or prompt length cap.
 
@@ -60,7 +60,7 @@ Two services build short per-person lists for the web UI: suggested activities (
 
 ## Traps
 
-- `get` is not a read. A call may create the profile and the cron, stores the current seeds in the profile (activities), may rewrite the cron prompt, and may start a fire.
+- `get` writes: activities stores the current seeds in the profile on every call, besides the creation, prompt sync and fire start described above.
 - A deleted cron is never recreated: the profile keeps its `cronId`, so activities serves seeds and to-dos an empty list from then on. An archived cron gives the same answers. A disabled cron still serves its last result but gets no refresh. The scheduler can delete or disable the cron after a failed owner check (see `src/triggers/INDEX.md`).
 - Skipped fires are stored as fire rows with status `silent` (`src/cron/scheduler.ts#status: "silent"`) and count toward the 10 fires scanned. After ten fires without an accepted result the earlier list is out of reach: `get` serves seeds (to-dos: nothing) until a new fire succeeds.
 - Org seeds pass a looser check than the one the web client applies to the activities response (`plugins/web-ui/src/generated-activities.ts#parseSuggestedActivities`). A seed that fails that parser makes the client reject the whole response.

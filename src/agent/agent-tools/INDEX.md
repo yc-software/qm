@@ -6,7 +6,7 @@ Each file builds pi `ToolDefinition`s (name, description, typebox schema, `execu
 
 ## Entry points
 
-- `src/agent/agent-tools.ts#createAgentTools` is the only caller of these factories outside tests. `src/agent/agent-run.ts#createTurnTools` calls it once per turn with the ref from `src/agent/turn-open.ts#turnToolRef`. It wraps every tool, innermost first: `validateSandboxTool`, `withToolApprovalGate`, `withToolSpan`, `withRuntimeBarrier`, `withTurnClock`, `withSteering`, `withRetrySafety` (page client tools skip the last).
+- `src/agent/agent-tools.ts#createAgentTools` is the only caller of these factories outside tests (its caller: `src/agent/INDEX.md`, Entry points); the ref comes from `src/agent/turn-open.ts#turnToolRef`. It wraps every tool, innermost first: `validateSandboxTool`, `withToolApprovalGate`, `withToolSpan`, `withRuntimeBarrier`, `withTurnClock`, `withSteering`, `withRetrySafety` (page client tools skip the last).
 - `src/agent/agent-tools/kit.ts#createToolKit` builds the `ToolKit` every factory receives: `ref`, `opts`, the recorder functions, `blockOnApproval`, `resourceTool`, `codingSkill`.
 - Tool names the model sees, by factory:
   - `execute`, `sandbox`, `background`: `src/agent/agent-tools/computer.ts#computerTools`.
@@ -72,7 +72,7 @@ Each file builds pi `ToolDefinition`s (name, description, typebox schema, `execu
 - Transcript: `src/agent/agent-tools/record.ts#recordCall` emits a `ToolCall` item and `src/agent/agent-tools/record.ts#logResult` a `ToolResult` item through `ref.emit`. Both write nothing when `ref.emit` or `ref.scopeLabel` is unset.
 - Parked output: over-cap text is saved through `src/sessions/tool-output.ts#parkFullText` and the `ToolResult` item carries its blob sha (`src/agent/agent-tools/record.ts#blobSha`). Retention and the `tool_result_inline_tokens` setting live in `src/sessions/tool-output.ts#ToolOutputStore`.
 - Goal: `ref.goal` is mutated in place and persisted with `ref.saveGoal` (`src/agent/agent-tools/goal.ts#saveGoal`).
-- In memory, per turn, on `ToolContextRef`: `pendingApprovals`, `pausedOnApproval`, `silentRequested`, `runtimeHandoff`, `runtimeMutationPending`, `runtimeInFlight`, `stoppedCalls`, `approvedToolCalls`, `repoGuidesShown`, `repoCheckpoints`, `codingSkillShown`, `goalOpenedThisTurn`, `swarmHeld`.
+- In memory, per turn: the fields of `src/agent/agent-tools.ts#ToolContextRef`.
 - In memory, per `createAgentTools` call: retry marks, the result queue, quarantined mail ids and the last goal-inbox poll time (`src/agent/agent-tools/record.ts#createRecorder`); `$HOME` per sandbox (`src/agent/agent-tools/code.ts#homes`); the connector index, rebuilt after a tool call reports it stale (`src/agent/agent-tools/mcp.ts#relisting`).
 - On the sandbox computer: checkpoint refs in the edited repository; during a call, a temp file beside the target, a `.b64` staging file for payloads over 64 KiB of base64, and `/tmp/.qm-grep-err.$$` (`src/agent/agent-tools/code.ts#PAYLOAD_CHUNK_BYTES`).
 - Settings: exec and background-job timeouts come from `opts`, else `src/config.ts#CONFIG_DEFAULTS`; here they shape descriptions, the `wait_seconds` maximum and the default handed to the turn clock.

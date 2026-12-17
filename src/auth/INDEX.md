@@ -52,7 +52,7 @@ Primitives that prove who is calling core. Nothing here decides which route acce
 - IANA timezone validation: `src/auth/capability-token.ts#isValidCapabilityTimezone`.
 - Audience names are constants in `src/auth/capability-token.ts`: `CONTROL_PLANE_AUD`, `OAUTH_CONSENT_AUD`, `CREDENTIAL_BROKER_AUD`, `EGRESS_PROXY_AUD`, `AUTO_PILOT_REVIEW_AUD`, `BLOB_TRANSFER_AUD`, `SECRET_DROP_AUD`, `MEMORY_BRAIN_DROP_AUD`, `BROWSER_MODEL_AUD`, `SANDBOX_MODEL_AUD`.
 - Two portal identity implementations; see `plugins/chassis/INDEX.md`. Core verifies with `src/auth/portal-identity.ts`.
-- Two `signRequest`. `src/auth/source-auth.ts#signRequest` delegates to `plugins/chassis/src/source-auth-sign.ts#signRequest`, which holds the format.
+- Two `signRequest`; see `plugins/chassis/INDEX.md`.
 
 ## Files
 
@@ -76,7 +76,6 @@ Primitives that prove who is calling core. Nothing here decides which route acce
 - `test/signed-token.test.ts` verifies literal tokens in both two-part HMAC formats. `test/source-auth-sign.test.ts` pins the wire format and that both `signRequest` return the same value.
 - HTTP tests across the repo authenticate with a token from `mintCapabilityToken` signed with the server's capability secret, or with source-auth headers from `signRequest` or `plugins/chassis/src/source-auth-sign.ts#signedRequestHeaders`; a change to either format reaches far beyond the files above.
 - `src/auth/possession-proof.ts` has no test file of its own; `test/desktop-calls.test.ts` covers it through `desktopInstallationIdOf`.
-- The no-expiry test in `test/capability-token.test.ts` asserts four of the six accepted audiences; `sandbox-model` and `auto-pilot-review` are not asserted.
 
 ## Traps
 

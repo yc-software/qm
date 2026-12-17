@@ -84,7 +84,7 @@ A "chat host" is an external chat product that sends QM normalized events (messa
 - `test/generic-chat-tenants.test.ts`: an account routes to the tenant bound to the issuer; posts for another tenant's account are refused; a signed `origin` separates containers and is sent back on posts.
 - `test/generic-chat-files.test.ts` (fake fetch, no core): inbound files become staged attachments or `inboundNotes`; outbound files upload and post on one message; a failed upload still posts the text with the note.
 - `test/discord-inbound.test.ts` and `test/discord-privacy.test.ts` (described in `src/surfaces/discord/INDEX.md`) also exercise this runtime.
-- `test/approval-store.test.ts` covers `genericChatApprovalCardRoute`. `test/surface-post-files.test.ts`: a text-only host refuses reactions, deletes and file posts outside a live turn; a `noFiles` host refuses files even in one.
+- `test/approval-store.test.ts` covers `genericChatApprovalCardRoute`. `test/surface-post-files.test.ts` (described in `src/surfaces/INDEX.md`) covers text-only and `noFiles` chat hosts.
 - These tests assert exact text: the guest notice, card bodies, the upload-failure note and the `ignored` reason codes. Rewording any of them fails a test.
 - `test/generic-chat-surface.test.ts#outboundFor` and `test/generic-chat-surface.test.ts#relayUntil` drain an in-memory `src/delivery/delivery-store.ts#createDeliveryStore` through the real relay and sender; use them to test the sender without a core.
 

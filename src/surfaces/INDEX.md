@@ -125,7 +125,7 @@ Teams:
 - Lookalikes:
   - `src/slack/lib.ts` only re-exports; the refusal, attachment, reaction and presenter helpers it exports live here.
   - `src/slack/approval-cards.ts` and `src/slack/reactions.ts` share file names with files here and import them.
-  - `src/core/attachments.ts` is a different module (collection of outbound files, called from `src/surfaces/surface-tools.ts#collectNamedOutbound`) with its own `src/core/attachments.ts#MAX_ATTACHMENT_BYTES` and `src/core/attachments.ts#MAX_INBOUND_FILES`; a third size cap is `plugins/web-ui/src/core-bridge.ts#MAX_ATTACHMENT_BYTES`.
+  - `src/core/attachments.ts` is a different module (collection of outbound files, called from `src/surfaces/surface-tools.ts#collectNamedOutbound`) with its own `src/core/attachments.ts#MAX_ATTACHMENT_BYTES` and `src/core/attachments.ts#MAX_INBOUND_FILES`. `src/surfaces/attachments.ts#MAX_ATTACHMENT_BYTES` and `MAX_ATTACHMENTS_PER_TURN` are separate literals with the same values; the browser has a third size cap, `plugins/web-ui/src/core-bridge.ts#MAX_ATTACHMENT_BYTES`.
   - `src/surfaces/slack/adapter.ts` is only the Slack `Surface` object; the Slack plugin lives in `src/slack`.
   - Two Slack manifests: this code reads `cli/templates/slack-manifest.json`; the test-only copy is described in `src/slack/INDEX.md`.
   - The reach directory adapter built inline in `src/surfaces/surface-tools.ts#resolveReachTarget(` repeats `src/api/app-helpers.ts#const reachDir`; target resolution itself is `src/reach/reach.ts#resolveReachTarget`.

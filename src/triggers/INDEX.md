@@ -95,7 +95,7 @@ Stores, resumes and notices:
 
 ## Traps
 
-- The outcome flags have side effects in callers. The cron scheduler deletes the cron on `ownerLeft` and disables it on any other `authzFailed` (`src/cron/scheduler.ts#outcome.ownerLeft`); the webhook receiver and the monitor poller disable their row on `authzFailed` (see `src/webhooks/INDEX.md` and `src/monitors/INDEX.md`).
+- The outcome flags have side effects in callers: the cron scheduler, webhook receiver and monitor poller delete or disable their row (see `src/cron/INDEX.md`, `src/webhooks/INDEX.md` and `src/monitors/INDEX.md`).
 - A fire skipped for failed home membership returns `ran: true` with a `note` and no `status`, and its fire key is committed (`src/triggers/run-trigger.ts#if (!homeAccess.ok)`). The cron scheduler records such a fire as `ok` (`src/cron/scheduler.ts#outcome.status ?? (outcome.authzFailed`).
 - The "delivery skipped" note says "cron owner" on every surface (`src/triggers/run-trigger.ts#notVisibleNote`).
 - With no directory wired and a person as owner, `destinationVisible` returns true for channel and group rooms and for `principal` targets. `web` threads and DMs are still checked.

@@ -6,7 +6,7 @@ An MCP server here is a remote tool server that an org admin registers (the prod
 
 ## Entry points
 
-- `src/mcp/mcp-tool-service.ts#createMcpToolService`: built once in `src/wiring.ts#createMcpToolService`; the orchestrator holds it as `mcp`, the API routes as `mcpToolService`. Its state is per tenant (`src/tenants/cache.ts#perTenant`), so the methods that read it throw when no tenant is bound (`src/tenants/context.ts#No tenant is bound to this work`). Methods:
+- `src/mcp/mcp-tool-service.ts#createMcpToolService`: built once in `src/wiring.ts#createMcpToolService`; the orchestrator holds it as `mcp`, the API routes as `mcpToolService`. Its state is per tenant, so its methods need a bound tenant (see `src/tenants/INDEX.md`). Methods:
   - `toolDefsFor(principalId, audienceScopeId, turn)`: the descriptors one turn may see. Caller: `src/core/orchestrator.ts#listConnectorTools`.
   - `call` and `needsApproval`: callers `src/tools/primitives.ts#callMcpTool` and `src/tools/primitives.ts#mcpToolNeedsApproval`. The model-facing tools (one per descriptor, plus `tool_search` and `mcp_call` for deferred ones) are built in `src/agent/agent-tools/mcp.ts#mcpTools`.
   - `toolDefs()`: the whole snapshot, unfiltered; read by `src/api/routes/admin/mcp-servers.ts#getMcpServers`.

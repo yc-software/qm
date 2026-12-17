@@ -84,6 +84,6 @@ Sweep:
 - In `addressedMessages` only the last message gets `trigger="true"`; the messages' own `trigger` flags are ignored there. Recent messages keep theirs.
 - The text of `recentMessagesBlock` is also part of the ambient judge's prompt, so editing its note changes that prompt.
 - `sweep()` has no per-session catch. One rejected `sweepSession`, or a `tenantId` that is not a lowercase uuid (`withTenant` throws), rejects the pass and skips the remaining sessions. On the timer path the sweeper reports it and the timer keeps running (`src/util/sweeper.ts#sweep failed`). `test/wake-sweep.test.ts` asserts that the pass rejects.
-- `WakeSweep.sweep` is the bare pass without the lease. Only tests call it; `src/wiring.ts` calls only `start` and `stop`.
+- `WakeSweep.sweep` is the bare pass without the lease; `src/wiring.ts` calls only `start` and `stop`.
 - The lease is shared across processes but the registry is not. A process that does not win `wake:sweep` skips its pass over its own registry for that tick (`src/persistence/leader-lease.ts#if (!won) return null`).
 - `settle` on run end fires only in the process whose run store made the run terminal (`src/runs/postgres-run-store.ts#terminalListeners`). A session engaged by intake in another process leaves that process's registry only through that process's own sweep, which never starts where background work is off.
