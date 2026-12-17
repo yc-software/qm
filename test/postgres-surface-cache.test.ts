@@ -205,6 +205,10 @@ test("pg surface-cache: mentions JSONB round-trips and survives a mention-less e
     await cache.ingest([{ container: "Cm", ts: "9.0", text: "hi @jordan edited", editedAt: 5, createdAt: 1 }]);
     msgs = await cache.readMessages("Cm");
     assert.deepEqual(msgs[0]!.mentions, { U1: "jordan", U2: "avery" }, "a mention-less edit keeps the prior mentions");
+    await cache.ingest([{ container: "Cm", ts: "10.0", text: "alarm", raw: { ts: "10.0", blocks: [] }, createdAt: 1 }]);
+    await cache.ingest([{ container: "Cm", ts: "10.0", text: "alarm", createdAt: 1 }]);
+    msgs = await cache.readMessages("Cm", { timestamps: ["10.0"] });
+    assert.deepEqual(msgs[0]!.raw, { ts: "10.0", blocks: [] });
   } finally {
     await cache.close();
   }

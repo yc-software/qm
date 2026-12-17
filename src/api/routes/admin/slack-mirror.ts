@@ -65,7 +65,7 @@ export async function listSlackMirrorMessages(ctx: ApiCtx): Promise<void> {
   });
   const names = await mirrorNames(deps);
   const withNames = (rows: Awaited<ReturnType<App["readSurfaceMessages"]>>) =>
-    rows.map((m) => ({
+    rows.map(({ raw: _raw, ...m }) => ({
       ...m,
       authorName: m.authorName ?? names.author(m.authorId),
       mentions: names.mentions(m.text, m.mentions),
