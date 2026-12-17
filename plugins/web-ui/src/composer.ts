@@ -226,7 +226,7 @@ export interface ComposerSubmission {
 }
 
 export interface ComposerOptions {
-  prepareSubmit?: () => (text: string, options: ComposerSubmission) => Promise<void>;
+  prepareSubmit?: () => (text: string, options: ComposerSubmission, staged: Attachment[]) => Promise<void>;
   includeSideChatExcerpt?: () => boolean;
   placeholder?: string;
   preferenceKey?: string;
@@ -1684,12 +1684,11 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     ctx.chat.drawActiveChat(agent);
   }
 
-  function restoreDraft(text: string): void {
-    if (text) {
-      restoreStagedOnFailure(text, [], "");
-      persistDraft();
-      ctx.chat.drawActiveChat();
-    }
+  function restoreDraft(text: string, staged: Attachment[]): void {
+    if (text) restoreStagedOnFailure(text, staged, "");
+    else if (staged.length) restageAttachments(staged, "");
+    persistDraft();
+    ctx.chat.drawActiveChat();
     focusComposerEnd();
   }
 
@@ -1918,8 +1917,8 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       const selection = submission();
       submitting = true;
       try {
-        await sendStaged(agent, draft, (uploaded) =>
-          submit(text, { ...selection, ...(uploaded.length ? { attachments: uploaded } : {}) }),
+        await sendStaged(agent, draft, (uploaded, staged) =>
+          submit(text, { ...selection, ...(uploaded.length ? { attachments: uploaded } : {}) }, staged),
         );
       } finally {
         submitting = false;
@@ -1979,7 +1978,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   async function sendStaged(
     agent: Agent,
     draft: string,
-    send: (uploaded: CoreAttachment[]) => Promise<void>,
+    send: (uploaded: CoreAttachment[], staged: Attachment[]) => Promise<void>,
   ): Promise<void> {
     const attachments = [...composerState.attachments];
     clearActiveDraft();
@@ -1988,7 +1987,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     try {
       const { uploaded, skipped } = await uploadAttachments(attachments);
       if (skipped.length) throw new Error(skipped.map((file) => file.note).join(" "));
-      await send(uploaded);
+      await send(uploaded, attachments);
     } catch (error) {
       restoreStagedOnFailure(draft, attachments, errMessage(error, "Could not send message."));
       persistDraft();

@@ -1,9 +1,12 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import type { Attachment } from "@earendil-works/pi-web-ui";
 import { errMessage } from "../../chassis/src/errors.ts";
+
+export type SlackDraft = { text: string; staged: Attachment[] };
 
 export type SlackPost = {
   sessionId: string;
-  draft: string;
+  draft: SlackDraft;
   text: string;
   speaker: string;
   speakerId: string;
@@ -61,7 +64,7 @@ export class SlackOutbox {
     return Boolean(entry);
   }
 
-  take(message: AgentMessage): string | undefined {
+  take(message: AgentMessage): SlackDraft | undefined {
     const entry = this.entries.find((candidate) => candidate.message === message);
     this.entries = this.entries.filter((candidate) => candidate !== entry);
     this.redraw();

@@ -33,6 +33,7 @@ export type ReadOnlySessionController = {
   pendingSlackMessages: () => AgentMessage[];
   confirmSlackMessages: (messages: AgentMessage[]) => void;
   retrySlackMessage: (message: AgentMessage) => boolean;
+  editableSlackMessage: (message: AgentMessage) => boolean;
   editSlackMessage: (message: AgentMessage) => void;
   consumeFollowSend: () => boolean;
   activate: (s: CoreSession, container: HTMLElement, sameSession: boolean, messages: AgentMessage[]) => void;
@@ -136,10 +137,13 @@ export function createReadOnlySession(deps: ReadOnlySessionDeps): ReadOnlySessio
     },
     retrySlackMessage: (message) => {
       const held = deps.slackOutbox.retry(message);
-      if (held) replyEl?.focus();
+      if (held) replyEl?.restore();
       return held;
     },
-    editSlackMessage: (message) => replyEl?.edit(() => deps.slackOutbox.take(message)),
+    editableSlackMessage: (message) => Boolean(replyEl?.editable) && deps.slackOutbox.holds(message),
+    editSlackMessage: (message) => {
+      if (replyEl?.editable) replyEl.restore(deps.slackOutbox.take(message));
+    },
     consumeFollowSend: () => {
       const value = followSend;
       followSend = false;

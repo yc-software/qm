@@ -20,7 +20,8 @@ test("Slack replies post in order, clear on their own Slack message, and a rejec
       const ts = `${posted.push(words)}.0`;
       return words === "file" ? undefined : ts;
     };
-    outbox.post({ sessionId: "s", draft: words, text: words, speaker: "Ann", speakerId: "ann", send }, () => {});
+    const draft = { text: words, staged: [] };
+    outbox.post({ sessionId: "s", draft, text: words, speaker: "Ann", speakerId: "ann", send }, () => {});
   };
   reply("first");
   reply("second");
@@ -39,7 +40,7 @@ test("Slack replies post in order, clear on their own Slack message, and a rejec
   outbox.confirm("s", [said("Ann", "first", "2.0")]);
   assert.equal(outbox.pending("s").length, 0);
   reply("third");
-  assert.equal(outbox.take(outbox.pending("s")[0]!), "third");
+  assert.equal(outbox.take(outbox.pending("s")[0]!)?.text, "third");
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.deepEqual([posted.length, outbox.pending("s").length], [2, 0]);
   reply("file");

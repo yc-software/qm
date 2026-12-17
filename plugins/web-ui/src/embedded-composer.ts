@@ -89,7 +89,8 @@ class EmbeddedComposer extends AsyncDirective {
       class="embedded-composer"
       ${ref(this.bind)}
       @composer-submit=${(event: CustomEvent<string>) => void ctx.composer.submit(event.detail)}
-      @composer-restore=${(event: CustomEvent<string>) => ctx.composer.restoreDraft(event.detail)}
+      @composer-restore=${({ detail }: CustomEvent<{ text: string; staged: Attachment[] }>) =>
+        ctx.composer.restoreDraft(detail.text, detail.staged)}
       @dragenter=${(event: DragEvent) => ctx.composer.onDragEnter(event)}
       @dragover=${(event: DragEvent) => ctx.composer.onDragOver(event)}
       @dragleave=${(event: DragEvent) => ctx.composer.onDragLeave(event)}

@@ -1,3 +1,4 @@
+import type { Attachment } from "@earendil-works/pi-web-ui";
 import { LitElement, html, nothing } from "lit";
 import { type CoreAttachment } from "./core-bridge";
 import { api, withBase } from "./core-fetch";
@@ -9,7 +10,7 @@ import { onSpeakerAvatars, speakerAvatar } from "./speaker-avatars";
 import { avatarTpl } from "./ui";
 import "./slack-reply.css";
 import { toSlackWire } from "./mention-wire";
-import type { SlackPost } from "./slack-outbox";
+import type { SlackDraft, SlackPost } from "./slack-outbox";
 
 const FOCUS_REFRESH_MS = 60_000;
 const KNOWN_KEY = "qm-slack-reply-known";
@@ -151,7 +152,7 @@ export class SlackReply extends LitElement {
 
   private submit =
     () =>
-    async (draft: string, options: { attachments?: CoreAttachment[] }): Promise<void> => {
+    async (draft: string, options: { attachments?: CoreAttachment[] }, staged: Attachment[]): Promise<void> => {
       const text = toSlackWire(draft, this.wires);
       const reply = {
         sessionId: this.sessionId,
@@ -161,7 +162,7 @@ export class SlackReply extends LitElement {
       };
       const post: SlackPost = {
         sessionId: this.sessionId,
-        draft,
+        draft: { text: draft, staged },
         text: text || options.attachments?.map((a) => a.name).join(", ") || "",
         speaker: this.label || this.user,
         speakerId: this.user,
@@ -170,13 +171,12 @@ export class SlackReply extends LitElement {
       this.dispatchEvent(new CustomEvent("slack-post", { bubbles: true, detail: post }));
     };
 
-  focus(): void {
-    this.edit(() => "");
+  get editable(): boolean {
+    return this.connected === true;
   }
 
-  edit(taken: () => string | undefined): void {
-    const composer = this.querySelector(".embedded-composer");
-    if (composer) composer.dispatchEvent(new CustomEvent("composer-restore", { detail: taken() ?? "" }));
+  restore(draft: SlackDraft = { text: "", staged: [] }): void {
+    this.querySelector(".embedded-composer")?.dispatchEvent(new CustomEvent("composer-restore", { detail: draft }));
   }
 
   private async send(reply: object): Promise<string | undefined> {

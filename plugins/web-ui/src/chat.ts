@@ -2245,7 +2245,7 @@ export function createChatSurface(
               ${icon(RefreshCw, 12)} Retry
             </button>
             ${
-              slackOutbox.holds(message)
+              readOnly.editableSlackMessage(message)
                 ? html`<button class="btn compact" type="button" @click=${() => readOnly.editSlackMessage(message)}>
                     Edit
                   </button>`

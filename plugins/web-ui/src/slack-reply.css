@@ -13,6 +13,11 @@ qm-slack-reply {
     padding-inline: 8px;
   }
 }
+@media (max-width: 860px) {
+  :where(html:not(.desktop-embed)) .slack-reply-box {
+    padding-bottom: calc(8px + env(safe-area-inset-bottom));
+  }
+}
 .slack-reply-box .welcome-slack {
   max-width: none;
   margin-bottom: 0;

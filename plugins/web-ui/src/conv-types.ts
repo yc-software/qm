@@ -155,7 +155,7 @@ export interface ComposerSurface {
   composerApprovalPanel(approvals: PendingApproval[], docked?: boolean): TemplateResult;
   submit(instruction?: string): Promise<void>;
   restageAttachments(attachments: Attachment[], note: string): void;
-  restoreDraft(text: string): void;
+  restoreDraft(text: string, staged: Attachment[]): void;
   state: ComposerState;
   composerForm(agent: Agent): TemplateResult;
   queuedStrip(agent: Agent): TemplateResult | typeof import("lit").nothing;
