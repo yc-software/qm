@@ -6,50 +6,59 @@ import Testing
 @MainActor
 struct NativeMotionTests {
   private let start = Date(timeIntervalSinceReferenceDate: 1_000)
+  private let page = CGRect(x: 0, y: 0, width: 300, height: 200)
 
-  private func inkedPixels(_ tails: [StreamFade.Tail], at now: Date) throws -> (old: Int, new: Int)
-  {
-    let renderer = ImageRenderer(
-      content: Text("MMMMM MMMMM").font(.system(size: 20)).foregroundStyle(.black)
-        .textRenderer(StreamFadeRenderer(tails: tails, now: now)))
-    renderer.scale = 1
-    let image = try #require(renderer.cgImage)
-    let bytes = try #require(image.dataProvider?.data as Data?)
-    let pixel = image.bitsPerPixel / 8
-    var inked = (old: 0, new: 0)
-    for row in 0..<image.height {
-      for column in 0..<image.width {
-        let offset = row * image.bytesPerRow + column * pixel
-        guard bytes[offset..<(offset + pixel)].contains(where: { $0 != 0 }) else { continue }
-        if column < image.width / 2 { inked.old += 1 } else { inked.new += 1 }
-      }
-    }
-    return inked
+  private func extent(_ x: CGFloat, _ top: CGFloat, height: CGFloat? = nil) -> StreamFade.Extent {
+    StreamFade.Extent(
+      end: StreamFade.End(x: x, top: top, bottom: top + 20), height: height ?? top + 20)
   }
 
-  @Test func streamedTextFadesOnlyTheNewTailOfTheLastBlock() {
+  @Test func streamedTextFadesOnlyWhatArrivedSinceTheLastChunk() throws {
     var fade = StreamFade()
-    fade.advance(to: "Intro.\n\n  - First", at: start)
-    #expect(fade.tails(of: "First").isEmpty)
-    let grown = start.addingTimeInterval(0.05)
-    fade.advance(to: "Intro.\n\n  - First item is OK.", at: grown)
-    let tails = fade.tails(of: "First item is OK.")
-    #expect(tails == [StreamFade.Tail(count: 12, born: grown)])
-    #expect(fade.tails(of: "Intro.").isEmpty)
-    #expect(fade.tails(of: "OK.").isEmpty)
-    #expect(StreamFade.opacity(fromEnd: 11, tails: tails, at: grown) < 0.01)
-    #expect(StreamFade.opacity(fromEnd: 12, tails: tails, at: grown) == 1)
-    #expect(StreamFade.opacity(fromEnd: 0, tails: tails, at: grown.addingTimeInterval(0.18)) > 0.99)
-    fade.advance(to: "Intro.\n\n  - First item is OK.", at: grown.addingTimeInterval(0.2))
-    #expect(fade.tails(of: "First item is OK.").isEmpty)
+    fade.advance(to: extent(120, 40), at: start)
+    #expect(fade.chunks.isEmpty)
+    #expect(fade.settled == extent(120, 40).end)
+
+    fade.advance(to: extent(80, 64), at: start.addingTimeInterval(0.05))
+    #expect(fade.settled == extent(120, 40).end)
+    let chunk = try #require(fade.chunks.first)
+    let fresh = StreamReach(from: chunk.from, to: chunk.to).path(in: page)
+    #expect(fresh.contains(CGPoint(x: 200, y: 50)))
+    #expect(fresh.contains(CGPoint(x: 40, y: 74)))
+    #expect(fresh.contains(CGPoint(x: 60, y: 50)) == false)
+    #expect(fresh.contains(CGPoint(x: 200, y: 74)) == false)
+    let shown = StreamReach(to: chunk.from).path(in: page)
+    #expect(shown.contains(CGPoint(x: 60, y: 50)))
+    #expect(shown.contains(CGPoint(x: 290, y: 10)))
+    #expect(shown.contains(CGPoint(x: 200, y: 50)) == false)
+
+    fade.advance(to: extent(140, 64), at: start.addingTimeInterval(0.1))
+    #expect(fade.chunks.count == 2)
+    let sameLine = StreamReach(from: fade.chunks[1].from, to: fade.chunks[1].to).path(in: page)
+    #expect(sameLine.contains(CGPoint(x: 100, y: 74)))
+    #expect(sameLine.contains(CGPoint(x: 100, y: 50)) == false)
+
+    fade.advance(to: extent(140, 64, height: 120), at: start.addingTimeInterval(0.4))
+    #expect(fade.chunks.isEmpty)
+    #expect(fade.settled == extent(140, 64).end)
+    #expect(fade.extent?.height == 120)
   }
 
-  @Test func freshGlyphsStartClearAndSettleOpaque() throws {
-    let tails = [StreamFade.Tail(count: 5, born: start)]
-    let born = try inkedPixels(tails, at: start)
-    #expect(born.old > 0)
-    #expect(born.new == 0)
-    #expect(try inkedPixels(tails, at: start.addingTimeInterval(1)).new > 0)
+  @Test func reflowedTextShowsWithoutFading() {
+    var fade = StreamFade()
+    fade.advance(to: extent(120, 40), at: start)
+    fade.advance(to: extent(160, 40), at: start.addingTimeInterval(0.02))
+    fade.advance(to: extent(90, 40), at: start.addingTimeInterval(0.04))
+    #expect(fade.chunks.isEmpty)
+    #expect(fade.settled == extent(90, 40).end)
+  }
+
+  @Test func textBesideATallerNeighbourCountsAsTheSameRow() {
+    let marker = StreamFade.End(x: 20, top: 43, bottom: 61)
+    let item = StreamFade.End(x: 180, top: 40, bottom: 60)
+    #expect(item.follows(marker))
+    #expect(marker.follows(item) == false)
+    #expect(StreamFade.End(x: 10, top: 64, bottom: 84).follows(item))
   }
 
   @Test func jumpButtonWaitsForDistanceAndFlagsContentBelow() {
@@ -61,34 +70,5 @@ struct NativeMotionTests {
     let earlier = TranscriptGeometry(contentHeight: 980, viewportHeight: 600, distance: 200)
     #expect(grew.grewBelow(since: away))
     #expect(!scrolled.grewBelow(since: away) && !earlier.grewBelow(since: away))
-  }
-
-  @Test func latestPromptSticksOnceItsRowLeavesTheTop() {
-    let below = NativePromptProbe(id: "p", above: false)
-    let above = NativePromptProbe(id: "p", above: true)
-    #expect(NativePromptProbe.stuck("p", probe: nil, openedBelow: "p") == true)
-    #expect(NativePromptProbe.stuck("p", probe: below, openedBelow: "p") == false)
-    #expect(NativePromptProbe.stuck("p", probe: above, openedBelow: nil) == true)
-    #expect(NativePromptProbe.stuck("q", probe: above, openedBelow: "p") == false)
-  }
-
-  @Test func confettiRisesThenFallsAndFades() throws {
-    let piece = NativeConfetti.Piece(
-      color: .red, drift: 40, rise: 30, fall: 20, spin: 200, duration: 0.7)
-    let first = try #require(piece.pose(at: 0))
-    #expect(abs(first.scale - 0.4) < 0.01 && first.opacity < 0.01)
-    let last = try #require(piece.pose(at: 0.69))
-    #expect(last.y > 0 && last.x > 24 && last.opacity < 0.2)
-    #expect(piece.pose(at: 0.7) == nil)
-  }
-
-  @Test func listAnimatesSectionMovesAsWellAsReorders() {
-    let rows = [
-      Conversation(id: "a", scopeId: "personal:test", threadRef: "web:a"),
-      Conversation(id: "b", scopeId: "personal:test", threadRef: "web:b", pinned: true),
-    ]
-    #expect(
-      NativeConversationSection.rowOrder(rows, contexts: [:])
-        == ["pinned", "b", "scope:personal:test", "a"])
   }
 }

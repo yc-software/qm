@@ -12,10 +12,8 @@ struct NativeChatMessageView: View {
   var forking = false
   var streaming = false
   var slack: NativeSlackRowStyle? = nil
-  var pinned = false
 
   @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-  @ScaledMetric(relativeTo: .body) private var pinnedHeight: CGFloat = 156
 
   private var isUser: Bool { message.role == "user" }
 
@@ -63,20 +61,12 @@ struct NativeChatMessageView: View {
         }
         content
       }
-      .modifier(NativePinnedClamp(height: pinned ? pinnedHeight : nil))
       .padding(.horizontal, isUser ? 14 : 0)
       .padding(.vertical, isUser ? 10 : 0)
       .background(
         isUser ? QMTheme.surface.opacity(0.76) : .clear,
         in: RoundedRectangle(cornerRadius: 18)
       )
-      .background {
-        if pinned {
-          RoundedRectangle(cornerRadius: 18).fill(QMTheme.paper)
-            .shadow(color: .black.opacity(0.08), radius: 5, y: 2)
-            .shadow(color: .black.opacity(0.1), radius: 24, y: 8)
-        }
-      }
     }
     .tint(.brown)
     .contextMenu { if !streaming { messageActions } }
@@ -185,18 +175,6 @@ struct NativeChatMessageView: View {
     }
     if let askAbout {
       Button("Ask about this message", systemImage: "text.bubble", action: askAbout)
-    }
-  }
-}
-
-private struct NativePinnedClamp: ViewModifier {
-  let height: CGFloat?
-
-  func body(content: Content) -> some View {
-    if let height {
-      content.frame(maxHeight: height, alignment: .top).clipped()
-    } else {
-      content
     }
   }
 }

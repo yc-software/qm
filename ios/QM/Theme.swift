@@ -97,12 +97,21 @@ enum QMMotion {
   static let disclosure = Animation.timingCurve(0.2, 0, 0, 1, duration: 0.22)
   static let rise = Animation.timingCurve(0.2, 0.7, 0.2, 1, duration: 0.22)
   static let glide = Animation.timingCurve(0.2, 0.8, 0.2, 1, duration: 0.26)
-  static let confetti = UnitCurve.bezier(
-    startControlPoint: UnitPoint(x: 0.2, y: 0.7), endControlPoint: UnitPoint(x: 0.3, y: 1))
+  static let jump = ease(0.16)
+  static let confettiPeak = 0.12
+  static let confettiFall = UnitCurve.bezier(
+    startControlPoint: UnitPoint(x: 0.17, y: 0.69), endControlPoint: UnitPoint(x: 0.37, y: 1))
+  static let receiptIn = 0.26
+  static let receiptHold = 2.028
+  static let receiptOut = 0.572
 
   static func ease(_ duration: Double) -> Animation {
     .timingCurve(0.25, 0.1, 0.25, 1, duration: duration)
   }
+}
+
+extension AnyTransition {
+  static let rise = AnyTransition.opacity.combined(with: .offset(y: 4))
 }
 
 struct QMList<Content: View>: View {

@@ -43,11 +43,8 @@ struct ChatView: View {
   @State private var approvalReceipt: NativeApprovalReceipt?
   @State private var awayFromLatest = false
   @State private var newBelow = false
-  @State private var highlightsTarget: Bool
+  @State private var flashSequence: Int?
   @State private var linkedMessageID: String?
-  @State private var pinsPrompt = true
-  @State private var promptProbe: NativePromptProbe?
-  @State private var openedBelowPromptID: String?
   @Environment(\.shellNavRoom) private var navRoom
 
   init(
@@ -61,7 +58,7 @@ struct ChatView: View {
     self.initialSequence = initialSequence
     _targetSequence = State(initialValue: initialSequence)
     _followsLatest = State(initialValue: initialSequence == nil)
-    _highlightsTarget = State(initialValue: initialSequence != nil)
+    _flashSequence = State(initialValue: initialSequence)
     _inheritedExpanded = State(initialValue: initialSequence != nil)
   }
 
@@ -105,25 +102,12 @@ struct ChatView: View {
     }
   }
 
-  private var pinnedPrompt: ChatMessage? {
-    guard pinsPrompt, verticalSizeClass != .compact, model.conversation.surface != "slack" else {
-      return nil
-    }
-    return model.messages.last { $0.role == "user" && $0.notice == nil }
-  }
-
-  private var showsSpeakers: Bool {
-    model.conversation.isShared
-      || Set(model.messages.filter { $0.role == "user" }.compactMap(\.speaker)).count > 1
-  }
-
   private func transcriptScroll(width: CGFloat, proxy: ScrollViewProxy) -> some View {
     ScrollView {
       transcript
         .frame(width: min(width, QMTheme.conversationWidth), alignment: .leading)
         .frame(maxWidth: .infinity)
     }
-    .coordinateSpace(.transcriptViewport)
     .scrollDismissesKeyboard(.interactively)
     .onScrollGeometryChange(for: TranscriptGeometry.self) { geometry in
       TranscriptGeometry(
@@ -149,12 +133,8 @@ struct ChatView: View {
     .defaultScrollAnchor(initialSequence == nil ? .bottom : .top, for: .initialOffset)
     .defaultScrollAnchor(followsLatest ? .bottom : nil, for: .sizeChanges)
     .defaultScrollAnchor(.top, for: .alignment)
-    .overlay(alignment: .bottomTrailing) { jumpToLatest(proxy) }
-    .overlay(alignment: .top) { stuckPrompt(width: width) }
-    .onChange(of: pinnedPrompt?.id, initial: true) { previous, latest in
-      if previous == nil || previous == latest, initialSequence == nil {
-        openedBelowPromptID = latest
-      }
+    .overlay(alignment: .bottom) {
+      jumpToLatest(proxy).frame(maxWidth: QMTheme.conversationWidth, alignment: .trailing)
     }
     .onChange(of: inheritedExpanded) { _, expanded in
       if expanded { proxy.scrollTo("fork-origin", anchor: .top) }
@@ -178,41 +158,6 @@ struct ChatView: View {
     }
   }
 
-  private func stuckPrompt(width: CGFloat) -> some View {
-    let prompt = pinnedPrompt.flatMap {
-      NativePromptProbe.stuck($0.id, probe: promptProbe, openedBelow: openedBelowPromptID)
-        ? $0 : nil
-    }
-    return ZStack {
-      if let prompt {
-        NativeChatMessageView(
-          message: prompt, client: model.client, showSpeaker: showsSpeakers, user: model.user,
-          pinned: true
-        )
-        .padding(.horizontal, 16).padding(.top, 8)
-        .frame(width: min(width, QMTheme.conversationWidth))
-        .transition(.opacity)
-      }
-    }
-    .frame(maxWidth: .infinity)
-    .animation(reduceMotion ? nil : QMMotion.ease(0.12), value: prompt?.id)
-    .allowsHitTesting(false)
-    .accessibilityHidden(true)
-  }
-
-  @ViewBuilder private func sectionBacking(_ id: String) -> some View {
-    if id == linkedMessageID {
-      NativeLinkedFlash { linkedMessageID = nil }
-    }
-    if id == pinnedPrompt?.id {
-      Color.clear.onGeometryChange(for: Bool.self) {
-        $0.frame(in: .transcriptViewport).minY < 8
-      } action: { above in
-        promptProbe = NativePromptProbe(id: id, above: above)
-      }
-    }
-  }
-
   private func position(_ proxy: ScrollViewProxy) async {
     guard transcriptLaidOut, let targetSequence, !model.transcriptEntries.isEmpty else { return }
     if model.needsEarlierHistory(for: targetSequence) {
@@ -226,9 +171,9 @@ struct ChatView: View {
       } ?? messages.first
     if let target {
       proxy.scrollTo(target.id, anchor: .top)
+      if flashSequence == targetSequence { linkedMessageID = target.id }
       self.targetSequence = nil
-      if highlightsTarget { linkedMessageID = target.id }
-      highlightsTarget = false
+      flashSequence = nil
     }
   }
 
@@ -303,16 +248,6 @@ struct ChatView: View {
     .task {
       if model.conversation.canReply { await model.loadRuntime() }
     }
-    .task {
-      struct Preference: Decodable { let value: Bool? }
-      do {
-        let preference: Preference = try await model.client.fetch(
-          "api/ui-state", query: [URLQueryItem(name: "key", value: "pin-latest-prompt")])
-        pinsPrompt = preference.value ?? true
-      } catch {
-        Log.background.failure("Pinned prompt preference", error)
-      }
-    }
     .onChange(of: showingAgents) { _, expanded in
       if expanded, dictation.busy {
         showingAgents = false
@@ -358,7 +293,7 @@ struct ChatView: View {
     .onChange(of: model.attachments) { _, _ in model.saveDraft() }
     .onChange(of: model.approvals.map(\.id)) { widenedApproval = "once" }
     .task(id: approvalReceipt?.id) {
-      do { try await Task.sleep(for: .milliseconds(2028)) } catch { return }
+      do { try await Task.sleep(for: .seconds(QMMotion.receiptHold)) } catch { return }
       approvalReceipt = nil
     }
     .task(id: phase == .background) {
@@ -462,10 +397,10 @@ struct ChatView: View {
           targetSequence = nil
           proxy.scrollTo("transcript", anchor: .bottom)
         }
-        .transition(.opacity.combined(with: .offset(y: 4)))
+        .transition(.rise)
       }
     }
-    .animation(reduceMotion ? nil : QMMotion.ease(0.16), value: awayFromLatest)
+    .animation(reduceMotion ? nil : QMMotion.jump, value: awayFromLatest)
   }
 
   @ViewBuilder
@@ -487,7 +422,7 @@ struct ChatView: View {
             if let sequence = pin.entrySeq {
               Button("Go to message") {
                 followsLatest = false
-                highlightsTarget = true
+                flashSequence = sequence
                 targetSequence = sequence
               }
             }
@@ -583,7 +518,9 @@ struct ChatView: View {
       visible, activeRunID: model.activeRunID, status: model.workStatus)
     let slack =
       model.conversation.surface == "slack" ? NativeSlackThreadLayout(messages) : nil
-    let showSpeakers = showsSpeakers
+    let showSpeakers =
+      model.conversation.isShared
+      || Set(messages.filter { $0.role == "user" }.compactMap(\.speaker)).count > 1
     return LazyVStack(alignment: .leading, spacing: 16) {
       Group {
         pinsSection
@@ -654,7 +591,9 @@ struct ChatView: View {
             }
           }
           .frame(maxWidth: .infinity, alignment: .leading)
-          .background { sectionBacking(section.id) }
+          .background {
+            if section.id == linkedMessageID { NativeLinkedFlash { linkedMessageID = nil } }
+          }
           .id(section.id)
         }
         if liveTimeline == nil, !model.displayedPartial.isEmpty {
@@ -900,7 +839,7 @@ struct ChatView: View {
         decide(decided, approved: approved, scope: scope)
       }
       .padding(.horizontal, 8).padding(.top, 6).padding(.bottom, 4)
-      .transition(.opacity.combined(with: .offset(y: 4)))
+      .transition(.rise)
       Rectangle().fill(QMTheme.border).frame(height: 1).padding(.horizontal, -8)
         .transition(.opacity)
     } else if let approvalReceipt {
@@ -1003,7 +942,7 @@ struct ChatView: View {
           .disabled(model.sending)
           .transition(.opacity)
           if composerApproves {
-            approveButton.transition(.opacity.combined(with: .offset(y: 4)))
+            approveButton.transition(.rise)
           } else if !dictation.busy, model.activeRunID != nil,
             model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
             model.attachments.isEmpty
@@ -1045,7 +984,8 @@ struct ChatView: View {
     .padding(8)
     .animation(reduceMotion ? nil : QMMotion.rise, value: approvals.map(\.id))
     .animation(
-      reduceMotion ? nil : QMMotion.ease(approvalReceipt == nil ? 0.572 : 0.26),
+      reduceMotion
+        ? nil : QMMotion.ease(approvalReceipt == nil ? QMMotion.receiptOut : QMMotion.receiptIn),
       value: approvalReceipt
     )
     // Behind the content but above the composer fill, so the glow tints the panel from its

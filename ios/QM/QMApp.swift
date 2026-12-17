@@ -43,6 +43,7 @@ struct RootView: View {
 
   private var home: some View {
     let contexts = Dictionary(uniqueKeysWithValues: model.contexts.map { ($0.scopeId, $0) })
+    let sections = NativeConversationSection.grouped(visibleConversations, contexts: contexts)
     return NavigationStack(path: $homePath) {
       Group {
         if let identity = model.identity {
@@ -64,7 +65,7 @@ struct RootView: View {
                 .listRowSeparator(.hidden)
             }
             NativeConversationSections(
-              conversations: visibleConversations, contexts: contexts,
+              sections: sections, contexts: contexts,
               selectedID: selectedConversation?.id, updatingIDs: model.updatingConversationIDs,
               onOpen: open, actions: conversationActions
             )
@@ -79,7 +80,7 @@ struct RootView: View {
           .listRowSpacing(0)
           .animation(
             reduceMotion ? nil : QMMotion.glide,
-            value: NativeConversationSection.rowOrder(visibleConversations, contexts: contexts)
+            value: sections.flatMap { [$0.id] + $0.conversations.map(\.id) }
           )
           .environment(\.defaultMinListRowHeight, 40)
           .frame(maxWidth: QMTheme.conversationWidth)

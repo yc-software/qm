@@ -59,12 +59,6 @@ struct NativeConversationSection: Identifiable {
     }
     return sections
   }
-
-  static func rowOrder(
-    _ conversations: [Conversation], contexts: [String: WorkspaceContext]
-  ) -> [String] {
-    grouped(conversations, contexts: contexts).flatMap { [$0.id] + $0.conversations.map(\.id) }
-  }
 }
 
 struct NativeConversationRow: View {
@@ -183,7 +177,7 @@ struct NativeGroupAvatars: View {
 }
 
 struct NativeConversationSections<Actions: View>: View {
-  let conversations: [Conversation]
+  let sections: [NativeConversationSection]
   let contexts: [String: WorkspaceContext]
   let selectedID: String?
   let updatingIDs: Set<String>
@@ -194,7 +188,7 @@ struct NativeConversationSections<Actions: View>: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
-    ForEach(NativeConversationSection.grouped(conversations, contexts: contexts)) { section in
+    ForEach(sections) { section in
       conversationSection(section, contexts: contexts)
     }
   }

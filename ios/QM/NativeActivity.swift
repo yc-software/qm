@@ -765,8 +765,7 @@ struct NativeTimelineActivityGroup: View {
         binding.wrappedValue.toggle()
       } label: {
         HStack(spacing: 6) {
-          Image("Activity-brain").resizable().renderingMode(.template).scaledToFit()
-            .frame(width: 15, height: 15).accessibilityHidden(true)
+          NativeActivityIcon(name: "brain")
           Text(thought.title).font(.footnote)
             .frame(maxWidth: .infinity, alignment: .leading)
           NativeDisclosureChevron(expanded: binding.wrappedValue)
@@ -814,7 +813,7 @@ struct NativeThinkingLabel: View {
                 startPoint: .leading, endPoint: .trailing
               )
               .frame(width: 46)
-              .offset(x: -56 + (geometry.size.width + 112) * min(phase / 0.46, 1))
+              .offset(x: -56 + (geometry.size.width + 66) * min(phase / 0.46, 1))
             }
           }
         }

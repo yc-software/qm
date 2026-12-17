@@ -1,95 +1,117 @@
 import SwiftUI
 
-struct StreamFade {
-  struct Tail: Equatable {
-    let count: Int
+struct StreamFade: Equatable {
+  struct End: Equatable {
+    var x: CGFloat
+    var top: CGFloat
+    var bottom: CGFloat
+
+    func sharesRow(with other: Self) -> Bool {
+      top < other.bottom - 1 && other.top < bottom - 1
+    }
+
+    func follows(_ other: Self) -> Bool {
+      sharesRow(with: other) ? x > other.x : top > other.top
+    }
+  }
+
+  struct Extent: Equatable {
+    var end: End
+    var height: CGFloat
+  }
+
+  struct Chunk: Equatable, Identifiable {
+    let id: Int
+    let from: End
+    let to: End
     let born: Date
   }
 
-  private var plain = ""
-  private var length = 0
-  private var chunks: [(start: Int, born: Date)] = []
+  private(set) var extent: Extent?
+  private(set) var chunks: [Chunk] = []
+  private var grown = 0
 
-  mutating func advance(to next: String, at now: Date) {
+  var settled: End? { chunks.first?.from ?? extent?.end }
+
+  mutating func advance(to next: Extent, at now: Date = .now) {
     chunks.removeAll { now.timeIntervalSince($0.born) >= QMMotion.streamFade }
-    guard next != plain else { return }
-    if length > 0, next.hasPrefix(plain) {
-      chunks.append((length, now))
+    if let end = extent?.end, next.end != end {
+      if next.end.follows(end) {
+        grown += 1
+        chunks.append(Chunk(id: grown, from: end, to: next.end, born: now))
+      } else {
+        chunks = []
+      }
+    }
+    extent = next
+  }
+}
+
+struct StreamReach: Shape {
+  var from: StreamFade.End?
+  let to: StreamFade.End
+
+  func path(in rect: CGRect) -> Path {
+    let start = from ?? StreamFade.End(x: rect.minX, top: rect.minY, bottom: rect.minY)
+    var path = Path()
+    func add(_ left: CGFloat, _ right: CGFloat, _ top: CGFloat, _ bottom: CGFloat) {
+      if right > left, bottom > top {
+        path.addRect(CGRect(x: left, y: top, width: right - left, height: bottom - top))
+      }
+    }
+    if start.sharesRow(with: to) {
+      add(start.x, to.x, min(start.top, to.top), max(start.bottom, to.bottom))
     } else {
-      chunks = []
+      add(start.x, rect.maxX, start.top, start.bottom)
+      add(rect.minX, rect.maxX, start.bottom, to.top)
+      add(rect.minX, to.x, to.top, to.bottom)
     }
-    plain = next
-    length = next.count
-  }
-
-  func tails(of text: @autoclosure () -> String) -> [Tail] {
-    guard !chunks.isEmpty else { return [] }
-    let block = text()
-    guard plain.hasSuffix(block) else { return [] }
-    let lead = plain.dropLast(block.count).reversed().prefix(while: { $0 != "\n" })
-    guard !lead.contains(where: \.isLetter) else { return [] }
-    return chunks.map { Tail(count: length - $0.start, born: $0.born) }
-  }
-
-  static func opacity(fromEnd: Int, tails: [Tail], at now: Date) -> Double {
-    guard let tail = tails.last(where: { fromEnd < $0.count }) else { return 1 }
-    let progress = now.timeIntervalSince(tail.born) / QMMotion.streamFade
-    return UnitCurve.easeOut.value(at: min(max(progress, 0), 1))
-  }
-}
-
-@MainActor
-final class StreamFadeTracker {
-  private var fade = StreamFade()
-
-  func advance(to plain: String) -> StreamFade {
-    fade.advance(to: plain, at: .now)
-    return fade
-  }
-}
-
-struct StreamFadeRenderer: TextRenderer {
-  let tails: [StreamFade.Tail]
-  let now: Date
-
-  func draw(layout: Text.Layout, in context: inout GraphicsContext) {
-    let runs = layout.flatMap { $0 }
-    let reach = tails.map(\.count).max() ?? 0
-    guard let end = runs.compactMap({ $0.characterIndices.max() }).max() else { return }
-    for run in runs {
-      guard let last = run.characterIndices.max(), last.distance(to: end) < reach else {
-        context.draw(run)
-        continue
-      }
-      for glyph in run {
-        var faded = context
-        if let index = glyph.characterIndices.first {
-          faded.opacity = StreamFade.opacity(
-            fromEnd: index.distance(to: end), tails: tails, at: now)
-        }
-        faded.draw(glyph)
-      }
-    }
+    return path
   }
 }
 
 struct StreamFadeEffect: ViewModifier {
-  let tails: [StreamFade.Tail]
-  @State private var settled = false
+  let active: Bool
+  @State private var fade = StreamFade()
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   func body(content: Content) -> some View {
-    if tails.isEmpty {
+    if active, !reduceMotion {
       content
+        .mask {
+          if let settled = fade.settled, let extent = fade.extent {
+            ZStack(alignment: .top) {
+              StreamReach(to: settled)
+              ForEach(fade.chunks) { chunk in
+                StreamReach(from: chunk.from, to: chunk.to).transition(.opacity)
+              }
+              Rectangle()
+                .frame(height: max(0, extent.height - extent.end.bottom))
+                .offset(y: extent.end.bottom)
+            }
+            .animation(.easeOut(duration: QMMotion.streamFade), value: fade.chunks.last?.id)
+          } else {
+            Rectangle()
+          }
+        }
+        .overlayPreferenceValue(Text.LayoutKey.self) { layouts in
+          GeometryReader { proxy in
+            let end = layouts.compactMap { text -> StreamFade.End? in
+              guard let line = text.layout.last else { return nil }
+              let origin = proxy[text.origin]
+              let bounds = line.typographicBounds.rect.offsetBy(dx: origin.x, dy: origin.y)
+              return StreamFade.End(x: bounds.maxX, top: bounds.minY, bottom: bounds.maxY)
+            }
+            .max { $1.follows($0) }
+            Color.clear.onChange(
+              of: end.map { StreamFade.Extent(end: $0, height: proxy.size.height) }, initial: true
+            ) { _, extent in
+              if let extent { fade.advance(to: extent) }
+            }
+          }
+        }
     } else {
-      TimelineView(.animation(paused: settled)) { timeline in
-        content.textRenderer(
-          StreamFadeRenderer(tails: tails, now: settled ? .distantFuture : timeline.date))
-      }
-      .task(id: tails) {
-        settled = false
-        do { try await Task.sleep(for: .seconds(QMMotion.streamFade)) } catch { return }
-        settled = true
-      }
+      content
     }
   }
 }

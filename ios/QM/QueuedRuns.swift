@@ -319,9 +319,11 @@ struct QueuedRunsView: View {
         } label: {
           Label("Steer", systemImage: "arrow.turn.down.right")
             .font(.footnote.weight(.semibold))
-            .foregroundStyle(QMTheme.paper)
+            .foregroundStyle(QMTheme.ink)
             .padding(.horizontal, 12).frame(minHeight: 32)
-            .background(QMTheme.ink.opacity(model.activeRunID == nil ? 0.25 : 1), in: Capsule())
+            .background(QMTheme.paper, in: Capsule())
+            .overlay(Capsule().strokeBorder(QMTheme.border))
+            .opacity(model.activeRunID == nil ? 0.45 : 1)
             .frame(minHeight: 44)
         }
         .disabled(model.activeRunID == nil || model.mutating || model.retrying)

@@ -457,7 +457,9 @@ struct NativeApprovalCard: View {
     return VStack(alignment: .leading, spacing: 0) {
       HStack(alignment: .top, spacing: 2) {
         Button {
-          if open { opened.remove(row.id) } else { opened.insert(row.id) }
+          withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : QMMotion.disclosure) {
+            if open { opened.remove(row.id) } else { opened.insert(row.id) }
+          }
         } label: {
           HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text("\(index + 1)").font(.footnote).monospacedDigit().foregroundStyle(.secondary)
