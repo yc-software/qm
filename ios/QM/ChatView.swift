@@ -6,6 +6,7 @@ struct ChatView: View {
   var initialSequence: Int? = nil
   @State private var targetSequence: Int?
   @State private var pinsExpanded = false
+  @State private var promptStuck = false
   @State private var dictation: NativeDictationModel
   @State private var suggestions: NativeSuggestedActivitiesModel
   @State private var inheritedExpanded = false
@@ -514,7 +515,13 @@ struct ChatView: View {
     let showSpeakers =
       model.conversation.isShared
       || Set(messages.filter { $0.role == "user" }.compactMap(\.speaker)).count > 1
-    return LazyVStack(alignment: .leading, spacing: 16) {
+    let prompt = sections.lastIndex { $0.isLatestPrompt }
+    let row = { (section: NativeChatTranscriptSection, stuck: Bool?) in
+      sectionRow(
+        section, inherited: inherited, current: current, showSpeakers: showSpeakers,
+        forkable: forkable, slack: slack, stuck: stuck)
+    }
+    return LazyVStack(alignment: .leading, spacing: 16, pinnedViews: [.sectionHeaders]) {
       Group {
         pinsSection
         forkOrigin
@@ -560,31 +567,16 @@ struct ChatView: View {
           // Glide up with the keyboard rather than snapping to the new centre.
           .animation(.smooth(duration: 0.3), value: composerFocused)
         }
-        ForEach(sections) { section in
-          VStack(alignment: .leading, spacing: 16) {
-            if inheritedExpanded, !inherited.isEmpty, section.items.first?.id == current.first?.id {
-              HStack {
-                Rectangle().frame(height: 1)
-                Text("This conversation").font(.caption).fixedSize()
-                Rectangle().frame(height: 1)
-              }.foregroundStyle(.secondary)
-            }
-            if section.isActivity {
-              NativeTimelineActivityGroup(
-                section: section, client: model.client, user: model.user,
-                disclosure: workDisclosure,
-                reasoningText: model.reasoningText,
-                onShowAgents: {
-                  composerFocused = false
-                  showingAgents = true
-                },
-                onInspect: { followsLatest = false })
-            } else if let item = section.items.first {
-              timelineRow(item, showSpeakers: showSpeakers, forkable: forkable, slack: slack)
-            }
+        ForEach(sections[..<(prompt ?? sections.endIndex)]) { row($0, nil) }
+        if let prompt {
+          Section {
+            ForEach(sections[(prompt + 1)...]) { row($0, nil) }
+          } header: {
+            row(sections[prompt], promptStuck)
+              .onGeometryChange(for: Bool.self) { $0.frame(in: .scrollView).minY < 1 } action: {
+                promptStuck = $0
+              }
           }
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .id(section.id)
         }
         if liveTimeline == nil, !model.displayedPartial.isEmpty {
           VStack(alignment: .leading, spacing: 8) {
@@ -599,6 +591,38 @@ struct ChatView: View {
     .id("transcript")
   }
 
+  private func sectionRow(
+    _ section: NativeChatTranscriptSection, inherited: [NativeChatTimelineItem],
+    current: [NativeChatTimelineItem], showSpeakers: Bool, forkable: Set<String>,
+    slack: NativeSlackThreadLayout?, stuck: Bool?
+  ) -> some View {
+    VStack(alignment: .leading, spacing: 16) {
+      if inheritedExpanded, !inherited.isEmpty, section.items.first?.id == current.first?.id {
+        HStack {
+          Rectangle().frame(height: 1)
+          Text("This conversation").font(.caption).fixedSize()
+          Rectangle().frame(height: 1)
+        }.foregroundStyle(.secondary)
+      }
+      if section.isActivity {
+        NativeTimelineActivityGroup(
+          section: section, client: model.client, user: model.user,
+          disclosure: workDisclosure,
+          reasoningText: model.reasoningText,
+          onShowAgents: {
+            composerFocused = false
+            showingAgents = true
+          },
+          onInspect: { followsLatest = false })
+      } else if let item = section.items.first {
+        timelineRow(
+          item, showSpeakers: showSpeakers, forkable: forkable, slack: slack, stuck: stuck)
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .id(section.id)
+  }
+
   private func displayed(_ message: ChatMessage, streaming: Bool) -> ChatMessage {
     guard streaming else { return message }
     var message = message
@@ -608,7 +632,7 @@ struct ChatView: View {
 
   @ViewBuilder private func timelineRow(
     _ item: NativeChatTimelineItem, showSpeakers: Bool, forkable: Set<String>,
-    slack: NativeSlackThreadLayout?
+    slack: NativeSlackThreadLayout?, stuck: Bool?
   ) -> some View {
     switch item.content {
     case .message(let message):
@@ -627,7 +651,8 @@ struct ChatView: View {
               continued: slack.continued.contains(message.id),
               appIconURL: identity?.slackAppIconUrl.flatMap(URL.init(string:)))
             : nil
-        }
+        },
+        stuck: stuck
       )
       .accessibilityIdentifier(item.streaming ? "streamingResponse" : "message-\(item.id)")
     case .work, .reasoning:
