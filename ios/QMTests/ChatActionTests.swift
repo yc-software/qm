@@ -347,6 +347,7 @@ final class ChatActionTests: XCTestCase {
         ]
       ], goal: goal)
     defer { cancelled.client.signOut() }
+    XCTAssertEqual(cancelled.goalStrip?.worked, "0s worked")
     await cancelled.cancelGoal()
     XCTAssertNil(cancelled.goal)
     XCTAssertNil(cancelled.error)

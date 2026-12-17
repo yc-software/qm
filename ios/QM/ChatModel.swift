@@ -786,7 +786,7 @@ final class ChatModel {
   }
 
   func resumeGoal() async {
-    guard goalStrip != nil, !resumingGoal, activeRunID == nil, draft.isEmpty, attachments.isEmpty
+    guard goal != nil, !resumingGoal, activeRunID == nil, draft.isEmpty, attachments.isEmpty
     else { return }
     resumingGoal = true
     defer { resumingGoal = false }
@@ -807,7 +807,7 @@ final class ChatModel {
   }
 
   func cancelGoal() async {
-    guard goalStrip != nil, !cancellingGoal else { return }
+    guard goal != nil, !cancellingGoal else { return }
     cancellingGoal = true
     defer { cancellingGoal = false }
     do {
