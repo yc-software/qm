@@ -5,6 +5,7 @@ import { trimTrailingSlashes } from "../util/text.ts";
 import { canonicalScopeId, type WornPersona } from "../types.ts";
 import { emojiNameOf } from "./emoji-map.ts";
 import { blocksWithContext, escapeSlackText } from "./mrkdwn.ts";
+import { CONVERSATION_READ_MARGIN_SECONDS, findInConversation } from "./payloads.ts";
 import type { CachedMessage, ReadMessagesOpts } from "../surface-cache/types.ts";
 
 export interface SlackReplyArgs {
@@ -528,38 +529,32 @@ export async function findPostedByKey(
   oldest: string,
 ): Promise<{ ts: string; channel: string } | undefined> {
   const channel = args.channel;
-  let cursor: string | undefined;
-  do {
-    const paging = {
-      channel,
-      limit: 100,
-      include_all_metadata: true,
-      oldest,
-      inclusive: true,
-      ...(cursor ? { cursor } : {}),
-    };
-    const scan = args.thread_ts
-      ? await client.conversations.replies({ ...paging, ts: args.thread_ts })
-      : await client.conversations.history(paging);
-    const page = scan as {
-      messages?: Array<{
-        ts?: string;
-        metadata?: { event_type?: string; event_payload?: { idempotency_key?: string } };
-      }>;
-      response_metadata?: { next_cursor?: string };
-    };
-    const hit = (page.messages ?? []).find(
-      (m) => m.metadata?.event_type === "qm_delivery" && m.metadata.event_payload?.idempotency_key === idempotencyKey,
-    );
-    if (hit?.ts) return { ts: String(hit.ts), channel };
-    cursor = page.response_metadata?.next_cursor?.trim() || undefined;
-  } while (cursor);
-  return undefined;
+  type Posted = { ts?: string; metadata?: { event_type?: string; event_payload?: { idempotency_key?: string } } };
+  const ts = await findInConversation(
+    (cursor) => {
+      const paging = {
+        channel,
+        limit: 100,
+        include_all_metadata: true,
+        oldest,
+        inclusive: true,
+        ...(cursor ? { cursor } : {}),
+      };
+      return args.thread_ts
+        ? client.conversations.replies({ ...paging, ts: args.thread_ts })
+        : client.conversations.history(paging);
+    },
+    (page) =>
+      ((page as { messages?: Posted[] }).messages ?? []).find(
+        (m) => m.metadata?.event_type === "qm_delivery" && m.metadata.event_payload?.idempotency_key === idempotencyKey,
+      )?.ts,
+  );
+  return ts ? { ts: String(ts), channel } : undefined;
 }
 
 export function recoveryVerifyOldest(createdAt: number | undefined, editRef: string | undefined): string | undefined {
   const bounds: number[] = [];
-  if (typeof createdAt === "number") bounds.push(createdAt / 1000 - 60);
+  if (typeof createdAt === "number") bounds.push(createdAt / 1000 - CONVERSATION_READ_MARGIN_SECONDS);
   const editRefSec = Number(editRef);
   if (editRef && Number.isFinite(editRefSec)) bounds.push(editRefSec - 5);
   return bounds.length ? String(Math.min(...bounds)) : undefined;

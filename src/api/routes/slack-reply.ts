@@ -1,8 +1,9 @@
 import { nativeSlackConfigured, nativeSlackConnection } from "./slack-native.ts";
 import { composioSlackConnection, hasSlackAccount } from "./slack-composio.ts";
 import { parseSlackThreadRef } from "../../slack/message-gating.ts";
-import { parseMessageList } from "../../slack/payloads.ts";
+import { CONVERSATION_READ_MARGIN_SECONDS, findInConversation, parseMessageList } from "../../slack/payloads.ts";
 import { sendJson } from "../http.ts";
+import { sleep } from "../../util/async.ts";
 import { reportFailure } from "../../util/errors.ts";
 import { activePrincipal } from "./shared.ts";
 import type { ApiCtx } from "./route.ts";
@@ -22,9 +23,7 @@ function slackFiles(raw: unknown): { name: string; blobId: string }[] | null {
 }
 
 type SlackCall = (method: string, payload?: Record<string, unknown>) => Promise<Record<string, unknown> | undefined>;
-const SHARE_LOOKBACK_SECONDS = 60;
-const SHARE_READS = 8;
-const SHARE_READ_GAP_MS = 500;
+const SHARE_READ_GAPS_MS = [500, 1_000, 2_000, 4_000, 8_000];
 
 async function sharedTs(
   connection: { call: unknown },
@@ -32,29 +31,25 @@ async function sharedTs(
   target: { container: string; root?: string },
   oldest: string,
 ): Promise<string> {
-  for (let read = 0; read < SHARE_READS; read++) {
-    let cursor: string | undefined;
-    do {
-      const page = await (connection.call as SlackCall)(
-        target.root ? "conversations.replies" : "conversations.history",
-        {
-          channel: target.container,
-          ...(target.root ? { ts: target.root } : {}),
-          oldest,
-          ...(cursor ? { cursor } : {}),
-        },
-      );
-      if (!page?.ok) throw new Error(`file share lookup: ${String(page?.error ?? "Slack returned no result")}`);
-      const shared = parseMessageList(page).messages.find((message) =>
-        message.files?.some((file) => file.id === fileId),
-      );
-      if (shared?.ts) return shared.ts;
-      cursor = (page.response_metadata as { next_cursor?: string } | undefined)?.next_cursor || undefined;
-    } while (cursor);
-    await new Promise((resolve) => setTimeout(resolve, SHARE_READ_GAP_MS));
+  const readPage = async (cursor: string | undefined) => {
+    const page = await (connection.call as SlackCall)(target.root ? "conversations.replies" : "conversations.history", {
+      channel: target.container,
+      ...(target.root ? { ts: target.root } : {}),
+      oldest,
+      ...(cursor ? { cursor } : {}),
+    });
+    if (!page?.ok) throw new Error(`file share lookup: ${String(page?.error ?? "Slack returned no result")}`);
+    return page;
+  };
+  const shared = (page: unknown) =>
+    parseMessageList(page).messages.find((message) => message.files?.some((file) => file.id === fileId))?.ts;
+  for (const gap of [0, ...SHARE_READ_GAPS_MS]) {
+    await sleep(gap);
+    const ts = await findInConversation(readPage, shared);
+    if (ts) return ts;
   }
   throw new Error(
-    `file share lookup: no message shares ${fileId} in ${target.container} since ${oldest} after ${SHARE_READS} reads`,
+    `file share lookup: no message shares ${fileId} in ${target.container} since ${oldest} after every read in SHARE_READ_GAPS_MS`,
   );
 }
 
@@ -116,8 +111,16 @@ export async function slackReply(ctx: ApiCtx, send: boolean): Promise<void> {
     call: (
       method: string,
       payload?: Record<string, unknown>,
-    ) => Promise<{ ok?: boolean; ts?: string; error?: string } | undefined>;
+    ) => Promise<{ ok?: boolean; ts?: string; error?: string; channel?: { is_archived?: boolean } } | undefined>;
   }) => {
+    const refused = (reason: string) => {
+      reportFailure("slack reply: send", new Error(reason), `session=${body.sessionId}`);
+      return sendJson(ctx.res, 403, {
+        error: "slack_send_failed",
+        message:
+          "Slack could not send your message. Check your account’s conversation access and permission to send messages.",
+      });
+    };
     if (!send)
       return sendJson(ctx.res, 200, { connected: true, user: connection.user, workspace: connection.workspace });
     const conversation = await connection.call("conversations.info", { channel: target.container });
@@ -138,6 +141,7 @@ export async function slackReply(ctx: ApiCtx, send: boolean): Promise<void> {
           error: "slack_files_unsupported",
           message: "Reconnect Slack to attach files.",
         });
+      if (conversation.channel?.is_archived) return refused("is_archived");
       const uploads = [];
       for (const file of files) {
         const blob = await ctx.deps.blobTransfer.open(file.blobId);
@@ -155,7 +159,7 @@ export async function slackReply(ctx: ApiCtx, send: boolean): Promise<void> {
         uploads.push({ id: slot.file_id, title: file.name });
       }
       attemptedSend = true;
-      const beforeShare = String(Math.floor(Date.now() / 1000) - SHARE_LOOKBACK_SECONDS);
+      const beforeShare = String(Math.floor(Date.now() / 1000) - CONVERSATION_READ_MARGIN_SECONDS);
       const done = await connection.call("files.completeUploadExternal", {
         files: JSON.stringify(uploads),
         channel_id: target.container,
@@ -176,18 +180,7 @@ export async function slackReply(ctx: ApiCtx, send: boolean): Promise<void> {
       unfurl_links: false,
       unfurl_media: false,
     });
-    if (!result?.ok) {
-      reportFailure(
-        "slack reply: send",
-        new Error(result?.error ?? "Slack rejected message send"),
-        `session=${body.sessionId}`,
-      );
-      return sendJson(ctx.res, 403, {
-        error: "slack_send_failed",
-        message:
-          "Slack could not send your message. Check your account’s conversation access and permission to send messages.",
-      });
-    }
+    if (!result?.ok) return refused(result?.error ?? "Slack rejected message send");
     return recordReply(result.ts, connection.user ?? ctx.actor!.p);
   };
   try {
