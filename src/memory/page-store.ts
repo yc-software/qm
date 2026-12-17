@@ -3,7 +3,9 @@ import { createPgPool, withPgTransaction } from "../persistence/pg-pool.ts";
 import type { ScopeId } from "../types.ts";
 import {
   checkedDraft,
+  isPageSlug,
   legacyFactDraft,
+  PageInvalid,
   PageChanged,
   PageForgotten,
   pageLinks,
@@ -21,6 +23,16 @@ export interface PageWriter {
   actorId: string;
   source: PageSource;
   sessionId?: string;
+}
+
+export interface PageNotebook {
+  store: PageStore;
+  scope: ScopeId;
+  writable: boolean;
+  actorId: string;
+  sessionId?: string;
+  seen: Map<string, number>;
+  onSeen?: (scope: ScopeId, slug: string, version: number) => void;
 }
 
 export interface PageChange extends PageRevision {
@@ -75,6 +87,7 @@ const forgottenFromRow = (row: Row): ForgottenPage => ({
   name: String(row.name),
   version: Number(row.version),
   at: Number(row.forgotten_at),
+  source: row.source as PageSource,
 });
 
 interface Notebook {
@@ -84,7 +97,13 @@ interface Notebook {
 
 async function readNotebook(db: Db, scope: ScopeId): Promise<Notebook> {
   const [pages, legacy] = await Promise.all([
-    db.query(`SELECT ${PAGE_COLUMNS} FROM memory_pages WHERE scope_id = $1 ORDER BY slug`, [scope]),
+    db.query(
+      `SELECT slug, version, p.name, p.description, p.type, p.body, p.legacy_fact_id, p.created_at, p.updated_at,
+              p.updated_by, p.forgotten_at, r.source FROM memory_pages p
+         LEFT JOIN memory_page_revisions r USING (tenant_id, scope_id, slug, version)
+        WHERE p.scope_id = $1 ORDER BY slug`,
+      [scope],
+    ),
     db.query(
       `SELECT f.id, f.text, f.author, f.created_at, f.updated_at FROM memory_facts f
         WHERE f.scope_id = $1 AND f.deleted_at IS NULL
@@ -259,6 +278,8 @@ export function createPostgresPageStore(connectionString: string): PageStore {
     },
     write(scope, slug, input, by) {
       const draft = checkedDraft(input);
+      if (!isPageSlug(slug))
+        throw new PageInvalid(`${slug} isn't a page slug: use lowercase letters, digits and dashes.`);
       return locked(scope, async (db) => {
         const notebook = await readNotebook(db, scope);
         const current = notebook.live.get(slug);
@@ -326,7 +347,7 @@ export function createPostgresPageStore(connectionString: string): PageStore {
           at,
           by,
         );
-        return { slug, name: current.name, version, at };
+        return { slug, name: current.name, version, at, source: by.source };
       });
     },
   };

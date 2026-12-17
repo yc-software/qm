@@ -1,13 +1,7 @@
 import { messageSource } from "../../plugins/chassis/src/client-surface.ts";
 import { personaPrompt, routedPersonaTurn, threadPersona } from "../personas/persona-service.ts";
-import {
-  botMemoryFor,
-  botMemoryIndex,
-  botMemoryNote,
-  botMemoryTopics,
-  captureBotTopics,
-  selectBotTopics,
-} from "../personas/bot-memory.ts";
+import { botMemoryFor, botMemoryNote } from "../personas/bot-memory.ts";
+import { renderPageIndex } from "../memory/pages.ts";
 import { personLabel } from "../identity/person-names.ts";
 import {
   isAgentReply,
@@ -820,7 +814,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       if (via && (!boundPersona || typeof boundPersona === "string"))
         return { status: "refused", reason: boundPersona ?? "The calling bot no longer has access to this bot." };
       const botMemory = await botMemoryFor(
-        deps.featureFlags,
+        deps.memoryPages && deps.featureFlags,
         deps.personas,
         actor.id,
         boundPersona,
@@ -1068,7 +1062,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const persona = personaTurn && typeof personaTurn === "object" ? personaTurn : null;
       const botNotebook = botMemory && !notebookOnly && persona?.scope === botMemory.scope ? botMemory : undefined;
       const useMemory = !external && input.skipMemory !== true && !ownScopeBotWork && (!botMemory || !!botNotebook);
-      const botMemorySince = Date.now();
       if (persona && !notebookOnly) {
         resolution.readOnlyScopeIds.push(persona.scope);
         resolution.personaScopeId = persona.scope;
@@ -1162,7 +1155,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           ? {
               recall: memoryPolicy.recall === "off" ? "off" : "writable",
               card: "off",
-              capture: botNotebook.writable ? memoryPolicy.capture : "off",
+              capture: "off",
             }
           : memoryPolicy,
         useMemory,
@@ -1495,14 +1488,18 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const recallOutcomes: MemoryProviderOutcome[] = [];
       const loadedFacts = snapshot.then((view) => view.loaded);
       void loadedFacts.catch(() => undefined);
+      const botPagesSeen = new Map<string, number>();
       if (botNotebook && useMemory) turnContextBlocks["Bot memory"] = botMemoryNote(botName, botNotebook.writable);
       const recallFor = async (history: Item[]) => {
         if (appEdit) return { recalled: [], cards: [] };
-        if (botNotebook) {
-          const topics = (await loadedFacts).get(botNotebook.scope) ?? [];
-          const relevant = await selectBotTopics(deps.agent, topics, memoryRecallQuery(input.text, history));
+        if (botNotebook && deps.memoryPages) {
+          const index = renderPageIndex(await deps.memoryPages.list(botNotebook.scope));
           return {
-            recalled: [...botMemoryTopics(botNotebook.scope, relevant), ...botMemoryIndex(botNotebook.scope, topics)],
+            recalled: index.lines.map(({ line }) => ({
+              scope: botNotebook.scope,
+              text: line,
+              source: { provider: "notebook", label: "MEMORY.md", turnLocal: true as const },
+            })),
             cards: [],
           };
         }
@@ -2197,11 +2194,16 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           memory: context.memory,
           memoryScopeId: notebookScopeId,
           ...(memoryAccess ? { memoryAccess } : {}),
-          ...(botNotebook
+          ...(botNotebook && deps.memoryPages
             ? {
-                memoryReadVersions: loadedFacts.then(
-                  (loaded) => new Map((loaded.get(botNotebook.scope) ?? []).map((fact) => [fact.id, fact.updatedAt])),
-                ),
+                memoryPages: {
+                  store: deps.memoryPages,
+                  scope: botNotebook.scope,
+                  writable: botNotebook.writable,
+                  actorId: actor.id,
+                  sessionId: session.id,
+                  seen: botPagesSeen,
+                },
               }
             : {}),
           ...(connectorAccess && deps.mcp ? { mcp: deps.mcp, actAsActor, mcpSource } : {}),
@@ -3282,23 +3284,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const pausing = outcome.paused;
         if (input.runId && !pausing && reply && reply.trim()) deps.turnStream.markReplyDone(input.runId);
         const turnUserSeq = partial?.userSeq ?? emittedEntries.find(isUserItem)?.seq;
-        const captureBot = (ctx: { conversationScopeId?: ScopeId; sessionId?: string }) =>
-          captureBotTopics(
-            { agent: deps.agent, memory: deps.memory },
-            {
-              scope: botNotebook!.scope,
-              actorId: actor.id,
-              speaker: cleanBrandingLabel(actor.displayName, 80) ?? personLabel(actor.id),
-              message: input.text,
-              conversationScopeId: ctx.conversationScopeId ?? scopeId,
-              since: botMemorySince,
-              ...(ctx.sessionId ? { sessionId: ctx.sessionId } : {}),
-            },
-          );
-        const turnEndCapture = botNotebook
-          ? botNotebook.writable && captureBot
-          : memoryStrategy.onTurnEnd?.bind(memoryStrategy);
-        const onTurnEnd = ephemeral || !turnEndCapture ? undefined : turnEndCapture;
+        const onTurnEnd = ephemeral || botNotebook ? undefined : memoryStrategy.onTurnEnd?.bind(memoryStrategy);
         startMemoryCapture({
           tenant,
           deps,

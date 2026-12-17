@@ -49,6 +49,7 @@ export interface ForgottenPage {
   name: string;
   version: number;
   at: number;
+  source: PageSource;
 }
 
 export class PageChanged extends Error {
