@@ -17,7 +17,7 @@ const UNNAMED_MAC = "Unnamed Mac";
 function noDesktop(publicWebUrl?: string): ClientToolResult {
   const url = webUiUrl(publicWebUrl, "/api/desktop/download");
   return {
-    content: `No QM desktop app answered, so nothing ran on the person's Mac. Only if their Mac is needed, offer once in one sentence, naming the step: “I can do that for you via QM’s ${url ? `[desktop app](${url})` : "desktop app"} if you like.” No install request or setup steps unless asked. Don't repeat the offer or make it after a decline.`,
+    content: `No QM desktop app answered, so nothing ran on the person's Mac. Only if their Mac is needed, offer once with this sentence, naming the step in place of “that”: “I can do that for you via QM’s ${url ? `[desktop app](${url})` : "desktop app"} if you like.” Don't ask them to install or open the app, and give no setup steps unless asked. Don't repeat the offer or make it after a decline.`,
     isError: true,
   };
 }
