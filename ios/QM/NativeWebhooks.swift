@@ -14,6 +14,7 @@ struct NativeWebhook: Decodable, Identifiable {
     }
   }
   let id: String
+  let title: String?
   let action: String
   let verification: Verification
   let filters: [Filter]?
@@ -21,7 +22,34 @@ struct NativeWebhook: Decodable, Identifiable {
   let createdAt: Double
   let lastFiredAt: Double?
   let lastError: String?
+  let lastDeliveryId: String?
   let url: String?
+  var displayTitle: String {
+    if let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+      return title
+    }
+    let snippet = action.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    if snippet.isEmpty { return "(no action)" }
+    return snippet.count > 48 ? "\(snippet.prefix(47))…" : snippet
+  }
+  var schemeLabel: String {
+    WebhooksModel.verificationSchemes.first { $0.id == verification.scheme }?.label
+      ?? verification.scheme
+  }
+  var filterText: String {
+    (filters ?? []).map { filter in
+      func plain(_ text: String, _ forbidden: [Character]) -> Bool {
+        !text.isEmpty && text == text.trimmingCharacters(in: .whitespaces)
+          && !text.hasPrefix("{") && !text.contains { forbidden.contains($0) }
+      }
+      if plain(filter.path, [":", "\n"]) && filter.values.allSatisfy({ plain($0, [",", "\n"]) }) {
+        return "\(filter.path): \(filter.values.joined(separator: ", "))"
+      }
+      let data = try? JSONSerialization.data(
+        withJSONObject: ["path": filter.path, "in": filter.values], options: [.sortedKeys])
+      return data.map { String(decoding: $0, as: UTF8.self) } ?? ""
+    }.joined(separator: "\n")
+  }
 }
 struct NativeWebhookList: Decodable { let webhooks: [NativeWebhook] }
 struct NativeWebhookCreated: Decodable {
@@ -45,16 +73,34 @@ struct NativeWebhookScheme: Identifiable {
 final class WebhooksModel {
   static let verificationSchemes = [
     NativeWebhookScheme(
-      id: "hmac-sha256", label: "HMAC-SHA256", guidance: "Leave blank to generate a signing secret."
+      id: "hmac-sha256", label: "Generic HMAC-SHA256",
+      guidance: "Send the digest in X-Signature as hex or sha256=<hex>."),
+    NativeWebhookScheme(
+      id: "github", label: "GitHub",
+      guidance:
+        "Use this URL as the payload URL and the signing secret as GitHub's webhook secret."),
+    NativeWebhookScheme(
+      id: "slack", label: "Slack",
+      guidance:
+        "Use the Slack app signing secret. Requests older than five minutes are rejected."),
+    NativeWebhookScheme(
+      id: "stripe", label: "Stripe",
+      guidance: "Use the endpoint signing secret shown by Stripe for this destination."),
+    NativeWebhookScheme(
+      id: "linear", label: "Linear",
+      guidance:
+        "Use the webhook signing secret shown by Linear. Payloads older than one minute are rejected."
     ),
     NativeWebhookScheme(
-      id: "github", label: "GitHub", guidance: "Leave blank to generate a signing secret."),
+      id: "token", label: "Token (no signature)",
+      guidance:
+        "For senders that cannot sign. Send the secret as Authorization: Bearer <secret>, or add ?token=<secret> to the URL when the sender cannot set headers."
+    ),
     NativeWebhookScheme(
-      id: "slack", label: "Slack", guidance: "Use your Slack app signing secret."),
-    NativeWebhookScheme(
-      id: "stripe", label: "Stripe", guidance: "Use the endpoint signing secret from Stripe."),
-    NativeWebhookScheme(
-      id: "linear", label: "Linear", guidance: "Use the webhook signing secret shown by Linear."),
+      id: "standard-webhooks", label: "Standard Webhooks",
+      guidance:
+        "Use the whsec_ signing secret from the sender. Requests older than five minutes are rejected."
+    ),
   ]
   let client: APIClient
   var webhooks: [NativeWebhook] = []
@@ -89,8 +135,32 @@ final class WebhooksModel {
       await load(afterMutation: true)
     } catch { self.error = error.localizedDescription }
   }
-  func create(action: String, scheme: String, secret: String, filters: String) async
-    -> NativeWebhookCreated?
+  func update(_ webhook: NativeWebhook, title: String, action: String, filters: String) async
+    -> Bool
+  {
+    guard !busy else { return false }
+    busy = true
+    error = nil
+    loader.cancel()
+    defer { busy = false }
+    do {
+      var patch: [String: Any] = [:]
+      if !title.isEmpty && title != webhook.title { patch["title"] = title }
+      if action != webhook.action { patch["action"] = action }
+      if filters != webhook.filterText { patch["filters"] = try Self.parseFilters(filters) }
+      if !patch.isEmpty {
+        let _: MutationReceipt = try await client.fetch(
+          "api/webhooks/\(webhook.id.apiComponent)/update", body: patch)
+        await load(afterMutation: true)
+      }
+      return true
+    } catch {
+      self.error = error.localizedDescription
+      return false
+    }
+  }
+  func create(title: String, action: String, scheme: String, secret: String, filters: String)
+    async -> NativeWebhookCreated?
   {
     guard !busy else { return nil }
     busy = true
@@ -100,11 +170,11 @@ final class WebhooksModel {
     do {
       var verification = ["scheme": scheme]
       if !secret.isEmpty { verification["secret"] = secret }
-      let result: NativeWebhookCreated = try await client.fetch(
-        "api/webhooks",
-        body: [
-          "action": action, "verification": verification, "filters": try Self.parseFilters(filters),
-        ])
+      var body: [String: Any] = [
+        "action": action, "verification": verification, "filters": try Self.parseFilters(filters),
+      ]
+      if !title.isEmpty { body["title"] = title }
+      let result: NativeWebhookCreated = try await client.fetch("api/webhooks", body: body)
       error = nil
       return result
     } catch {
@@ -116,6 +186,14 @@ final class WebhooksModel {
     try text.split(separator: "\n").compactMap { raw in
       let line = raw.trimmingCharacters(in: .whitespaces)
       if line.isEmpty { return nil }
+      if line.hasPrefix("{") {
+        guard
+          let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+          let path = object["path"] as? String, !path.isEmpty,
+          let values = object["in"] as? [String], !values.isEmpty
+        else { throw QMError.message(#"Use {"path": "…", "in": ["…"]} for a JSON filter."#) }
+        return ["path": path, "in": values]
+      }
       guard let colon = line.firstIndex(of: ":") else {
         throw QMError.message("Use path: value1, value2 for each filter.")
       }
@@ -142,7 +220,11 @@ struct NativeWebhooksView: View {
   }
   private var webhooks: [NativeWebhook] {
     model.webhooks
-      .filter { query.isEmpty || $0.action.localizedCaseInsensitiveContains(query) }
+      .filter {
+        query.isEmpty
+          || "\($0.title ?? "") \($0.action) \($0.verification.scheme)"
+            .localizedCaseInsensitiveContains(query)
+      }
       .sorted { $0.createdAt > $1.createdAt }
   }
   var body: some View {
@@ -153,9 +235,16 @@ struct NativeWebhooksView: View {
           NativeWebhookDetail(model: model, original: webhook, user: user)
         } label: {
           VStack(alignment: .leading, spacing: 6) {
-            Text(webhook.action).font(.headline).lineLimit(3)
-            Text("\(webhook.verification.scheme) · \(webhook.enabled ? "Active" : "Disabled")")
-              .font(.caption).foregroundStyle(.secondary)
+            Text(webhook.displayTitle).font(.headline).lineLimit(2)
+            Text(
+              ([webhook.schemeLabel, webhook.enabled ? "Enabled" : "Disabled"]
+                + (webhook.lastFiredAt.map {
+                  [
+                    Date(timeIntervalSince1970: $0 / 1000).formatted(
+                      .relative(presentation: .named))
+                  ]
+                } ?? [])).joined(separator: " · ")
+            ).font(.caption).foregroundStyle(.secondary)
           }.padding(.vertical, 6)
         }
       }
@@ -195,19 +284,23 @@ struct NativeWebhookDetail: View {
   @State private var eventsLoaded = false
   @State private var expandedEvents = Set<Int>()
   @State private var error: String?
+  @State private var editing = false
   private var webhook: NativeWebhook { model.webhooks.first { $0.id == original.id } ?? original }
   var body: some View {
     QMList {
-      Section("Instructions") { Text(webhook.action).textSelection(.enabled) }
+      Section("Action") { Text(webhook.action).textSelection(.enabled) }
       Section("Endpoint") {
         if let url = webhook.url {
           Text(url).font(.footnote.monospaced()).textSelection(.enabled)
           ShareLink("Share URL", item: url)
         }
-        LabeledContent("Signature", value: webhook.verification.scheme)
-        LabeledContent("Status", value: webhook.enabled ? "Active" : "Disabled")
+        LabeledContent("Signature", value: webhook.schemeLabel)
+        LabeledContent("Status", value: webhook.enabled ? "Enabled" : "Disabled")
         if let last = webhook.lastFiredAt {
           LabeledContent("Last event", value: Date(timeIntervalSince1970: last / 1000).formatted())
+        }
+        if let delivery = webhook.lastDeliveryId {
+          LabeledContent("Last delivery ID", value: delivery).textSelection(.enabled)
         }
         if let error = webhook.lastError { Text(error).foregroundStyle(.red) }
         Button {
@@ -257,7 +350,9 @@ struct NativeWebhookDetail: View {
         )
       }
     }
-    .navigationTitle("Webhook").navigationBarTitleDisplayMode(.inline)
+    .navigationTitle(webhook.title ?? "Webhook").navigationBarTitleDisplayMode(.inline)
+    .toolbar { Button("Edit", systemImage: "pencil") { editing = true } }
+    .sheet(isPresented: $editing) { NativeWebhookEditor(model: model, webhook: webhook) }
     .scrollContentBackground(.hidden).background(QMTheme.paper)
     .modifier(
       NativeCollectionRefresh(
@@ -287,6 +382,7 @@ struct NativeWebhookDetail: View {
 struct NativeWebhookCreation: View {
   @Bindable var model: WebhooksModel
   @Environment(\.dismiss) private var dismiss
+  @State private var title = ""
   @State private var action = ""
   @State private var scheme = "hmac-sha256"
   @State private var secret = ""
@@ -313,6 +409,7 @@ struct NativeWebhookCreation: View {
           }
         } else {
           Section("Instructions") {
+            TextField("Title, e.g. GitHub issue triage", text: $title)
             TextEditor(text: $action).frame(minHeight: 140)
             Text("What should QM do when an event arrives?").font(.caption)
           }
@@ -326,8 +423,8 @@ struct NativeWebhookCreation: View {
               .never
             ).autocorrectionDisabled()
             Text(
-              WebhooksModel.verificationSchemes.first { $0.id == scheme }?.guidance
-                ?? "Leave blank to generate a signing secret."
+              (WebhooksModel.verificationSchemes.first { $0.id == scheme }?.guidance ?? "")
+                + " Leave the secret blank to generate one."
             ).font(.caption)
           }
           Section("Filters (optional)") {
@@ -348,6 +445,7 @@ struct NativeWebhookCreation: View {
             Button {
               Task {
                 created = await model.create(
+                  title: title.trimmingCharacters(in: .whitespacesAndNewlines),
                   action: action.trimmingCharacters(in: .whitespacesAndNewlines), scheme: scheme,
                   secret: secret.trimmingCharacters(in: .whitespacesAndNewlines), filters: filters)
                 if created != nil { secret = "" }
@@ -360,6 +458,60 @@ struct NativeWebhookCreation: View {
           }
         }
       }.interactiveDismissDisabled(model.busy || created != nil)
+    }
+  }
+}
+
+struct NativeWebhookEditor: View {
+  @Bindable var model: WebhooksModel
+  let webhook: NativeWebhook
+  @Environment(\.dismiss) private var dismiss
+  @State private var title: String
+  @State private var action: String
+  @State private var filters: String
+  init(model: WebhooksModel, webhook: NativeWebhook) {
+    self.model = model
+    self.webhook = webhook
+    _title = State(initialValue: webhook.title ?? "")
+    _action = State(initialValue: webhook.action)
+    _filters = State(initialValue: webhook.filterText)
+  }
+  private var trimmedAction: String { action.trimmingCharacters(in: .whitespacesAndNewlines) }
+  var body: some View {
+    NavigationStack {
+      QMForm {
+        Section("Title") { TextField("GitHub issue triage", text: $title) }
+        Section("Action") { TextEditor(text: $action).frame(minHeight: 140) }
+        Section {
+          TextEditor(text: $filters).font(.body.monospaced()).frame(minHeight: 100)
+            .textInputAutocapitalization(.never).autocorrectionDisabled()
+        } header: {
+          Text("Filters")
+        } footer: {
+          Text("One per line as path: value1, value2. Leave empty to fire on every event.")
+        }
+        if let error = model.error { Text(error).foregroundStyle(.red) }
+      }
+      .disabled(model.busy).navigationTitle("Edit webhook")
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) {
+          Button("Cancel") { dismiss() }.disabled(model.busy)
+        }
+        ToolbarItem(placement: .confirmationAction) {
+          Button {
+            Task {
+              if await model.update(
+                webhook, title: title.trimmingCharacters(in: .whitespacesAndNewlines),
+                action: trimmedAction, filters: filters)
+              {
+                dismiss()
+              }
+            }
+          } label: {
+            NativeActionLabel(title: "Save", busyTitle: "Saving…", busy: model.busy, compact: true)
+          }.disabled(model.busy || trimmedAction.isEmpty)
+        }
+      }.interactiveDismissDisabled(model.busy)
     }
   }
 }

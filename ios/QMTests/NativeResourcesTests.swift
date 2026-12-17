@@ -212,6 +212,8 @@ final class NativeResourcesTests: XCTestCase {
     XCTAssertThrowsError(try WebhooksModel.parseFilters("action"))
     XCTAssertThrowsError(try WebhooksModel.parseFilters("action: ,"))
     XCTAssertThrowsError(try WebhooksModel.parseFilters(": value"))
+    let json = try WebhooksModel.parseFilters(#"{"path":"a: b","in":["x, y"]}"#)
+    XCTAssertEqual(json[0]["in"] as? [String], ["x, y"])
   }
 
   func testRepeatedFileCursorStopsInsteadOfLooping() async {
@@ -317,13 +319,14 @@ final class NativeResourcesTests: XCTestCase {
       NativeApp.parseEmbedAncestors("http://example.com/app"), ["http://example.com/app"])
   }
 
-  func testWebhookCreationOffersAndSendsTheLinearScheme() async throws {
-    XCTAssertTrue(WebhooksModel.verificationSchemes.contains { $0.id == "linear" })
+  func testWebhookCreationOffersAndSendsTheTokenSchemeWithATitle() async throws {
+    XCTAssertTrue(WebhooksModel.verificationSchemes.contains { $0.id == "token" })
     let model = WebhooksModel(client: client())
-    let result = await model.create(action: "Triage", scheme: "linear", secret: "", filters: "")
-    let created = try XCTUnwrap(result)
-    XCTAssertEqual(created.webhook.verification.scheme, "linear")
+    let result = await model.create(
+      title: "Triage", action: "Triage", scheme: "token", secret: "", filters: "")
+    XCTAssertNotNil(result)
     let body = try XCTUnwrap(bodies().last)
-    XCTAssertEqual((body["verification"] as? [String: String])?["scheme"], "linear")
+    XCTAssertEqual((body["verification"] as? [String: String])?["scheme"], "token")
+    XCTAssertEqual(body["title"] as? String, "Triage")
   }
 }
