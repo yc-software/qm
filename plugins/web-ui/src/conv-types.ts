@@ -1,6 +1,6 @@
 import type { AssistantSidebarContext } from "./assistant-sidebar";
 import type { Agent } from "@earendil-works/pi-agent-core";
-import type { TemplateResult, nothing } from "lit";
+import type { TemplateResult } from "lit";
 import type { DensityTier } from "./density";
 import type { Attachment } from "@earendil-works/pi-web-ui";
 import type {
@@ -156,7 +156,7 @@ export interface ComposerSurface {
   submit(instruction?: string): Promise<void>;
   restageAttachments(attachments: Attachment[], note: string): void;
   state: ComposerState;
-  composerForm(agent: Agent, header?: TemplateResult | typeof nothing): TemplateResult;
+  composerForm(agent: Agent): TemplateResult;
   queuedStrip(agent: Agent): TemplateResult | typeof import("lit").nothing;
   waitingSteers(agent: Agent): SteeringRun[];
   queuedRunsFor(threadRef: string | null): QueuedRun[];

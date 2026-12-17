@@ -12,8 +12,8 @@ const session = {
   createdAt: Date.now(),
   title: "Slack discussion",
 };
-test("Slack composer posts to the Slack endpoint and retains text after a rejected send", async () => {
-  const messages: unknown[] = [];
+test("Slack replies use the normal composer, show at once, and keep a rejected send in place with a retry", async () => {
+  const messages: Array<{ clientMessageId: string }> = [];
   let succeed = false;
   const h = await harness({
     path: "/",
@@ -39,8 +39,9 @@ test("Slack composer posts to the Slack endpoint and retains text after a reject
     await h.openSession(session);
     await until(() => !!document.querySelector("qm-slack-reply textarea"));
     const widget = document.querySelector("qm-slack-reply")!;
-    widget.addEventListener("slack-sent", (e) => e.stopPropagation());
     const field = widget.querySelector("textarea")!;
+    assert.match(widget.querySelector(".composer-wrap")!.textContent!, /Posts to Slack as Alice/);
+    assert.ok(widget.querySelector('[aria-label="Attach files"]'));
     field.value = "Hello Slack";
     field.dispatchEvent(new window.Event("input", { bubbles: true }));
     await h.openSession(session);
@@ -49,23 +50,22 @@ test("Slack composer posts to the Slack endpoint and retains text after a reject
     field.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", shiftKey: true, cancelable: true }));
     field.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", isComposing: true, cancelable: true }));
     assert.equal(messages.length, 0);
+    field.focus();
     field.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", cancelable: true }));
-    await until(() => !!widget.querySelector('[role="alert"]'));
-    assert.equal(field.value, "Hello Slack");
-    assert.equal(messages.length, 1);
-    assert.deepEqual(Object.keys(messages[0] as object).sort(), ["clientMessageId", "sessionId", "text"]);
+    const sent = () => document.querySelector(".sending-row");
+    await until(() => /Hello Slack/.test(sent()?.textContent ?? ""));
+    await until(() => field.value === "" && widget.querySelector<HTMLButtonElement>(".send-btn")!.disabled);
+    await until(() => /Slack denied this message\./.test(sent()?.textContent ?? ""));
+    assert.equal(document.activeElement, widget.querySelector("textarea"));
+    assert.deepEqual(Object.keys(messages[0]!).sort(), ["clientMessageId", "sessionId", "text"]);
     const transcriptReads = () => h.requests.filter((path) => path.startsWith("/api/sessions/slack-chat")).length;
     const beforeSend = transcriptReads();
     succeed = true;
-    field.focus();
-    widget.querySelector("form")!.dispatchEvent(new window.Event("submit", { cancelable: true }));
-    await until(() => /Hello Slack/.test(document.querySelector(".sending-row")?.textContent ?? ""));
-    await until(() => field.value === "");
+    [...sent()!.querySelectorAll("button")].find((button) => /Retry/.test(button.textContent!))!.click();
     await until(() => transcriptReads() > beforeSend);
-    await until(() => document.activeElement === widget.querySelector("textarea"));
-    assert.doesNotMatch(widget.textContent!, /Sending to Slack|Sent to Slack/);
-    assert.equal(widget.querySelector('[role="alert"]'), null);
+    assert.doesNotMatch(sent()!.textContent!, /Slack denied/);
     assert.equal(messages.length, 2);
+    assert.equal(messages[1]!.clientMessageId, messages[0]!.clientMessageId);
     assert.equal(document.querySelectorAll("textarea, .empty-chat").length, 1);
     assert.equal(
       h.requests.some((path) => path === "/api/turn"),

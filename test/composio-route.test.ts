@@ -1550,6 +1550,7 @@ test("a confirmed Slack send is distinguished from a failed transcript write", a
   const result = await f.invoke("/v1/composio/slack/reply", f.message);
   assert.equal(result.status, 502);
   assert.equal(result.data.error, "transcript_unavailable");
+  assert.equal(result.data.sent, true);
   assert.match(result.data.message, /Slack sent your message.*Do not resend/);
 });
 

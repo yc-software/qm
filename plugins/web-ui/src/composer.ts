@@ -4,7 +4,7 @@ import { customEmojiRows } from "./project-icon";
 import { composerInput, imeComposing, modKey, onModifierHeld, resizeComposerInput } from "./composer-input";
 import { composerVoice } from "./composer-voice";
 import { createVoiceCall } from "./voice/call";
-import { slackComposerForm, type SlackSkin } from "./composer-slack";
+import { slackHint, slackInput, type SlackSkin } from "./composer-slack";
 import { reportHandledError } from "./browser-errors.ts";
 import { appEditSlug } from "../../chassis/src/app-edit";
 import { runtimeConfigKey, loadRuntimeConfig, saveRuntimeConfig, subscribeRuntimeConfig } from "./runtime-config-store";
@@ -707,36 +707,20 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       : nothing;
   }
 
-  function slackForm(agent: Agent, slack: NonNullable<ComposerOptions["slack"]>): TemplateResult {
-    return slackComposerForm({
-      ...slack,
-      draft: composerState.draft,
-      status: composerState.processingFiles ? "Preparing files..." : "",
-      error: composerState.error,
-      attachments: attachmentStrip(agent),
-      send: sendButton("Send to Slack"),
-      pasteView: pasteViewDialog(agent),
-      onSubmit: (e) => submitComposer(e, agent),
-      onInput: (e) => onDraftInput(e, agent),
-      onKeydown: (e) => onComposerKeydown(e, agent),
-      onPaste: (e) => void onComposerPaste(e, agent),
-    });
-  }
-
   function allowsFileAttachments(): boolean {
     return !isLinkedRootConversation(ctx.chat.state.forkSession);
   }
 
-  function composerForm(agent: Agent, header: TemplateResult | typeof nothing = nothing): TemplateResult {
-    if (options.slack) return slackForm(agent, options.slack);
+  function composerForm(agent: Agent): TemplateResult {
+    const slack = options.slack;
     const activeRuntimeConfig = getRuntimeConfig(scopeKey());
     const selectedModel = currentModelOption();
-    if (!selectedModel) {
+    if (!selectedModel && !slack) {
       const pausedApprovals = ctx.chat.activePendingApprovals();
       const selected =
         (ctx.chat.state.threadRef ? threadModelPicks.get(ctx.chat.state.threadRef) : undefined) ?? defaultModelId();
       return html`<div class="composer-wrap">
-        ${header} ${pausedApprovals.length ? composerApprovalPanel(pausedApprovals) : nothing}
+        ${pausedApprovals.length ? composerApprovalPanel(pausedApprovals) : nothing}
         <p role="status">
           ${composerState.error || activeRuntimeConfig?.unavailableReason || "Selected model is unavailable. Choose a replacement to continue."}
           ${selected}
@@ -763,7 +747,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     }
     const approvalPauses = ctx.chat.activePendingApprovals().filter((a) => !settling.has(a.requestId));
     const docked = dockedApprovals(agent);
-    const runtimePending = activeRuntimeConfig === null;
+    const runtimePending = !slack && activeRuntimeConfig === null;
     const inputBlocked = runtimePending || ctx.chat.state.resolvingApprovals.size > 0;
     const attachingDisabled = inputBlocked;
     let placeholder =
@@ -793,19 +777,22 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     }
 
     const compact = Boolean(ctx.pane) || isCompactLayout();
-    const turnRuntime = ctx.chat.turnRuntime();
-    const routed =
-      turnRuntime?.change && !switchedDefault(turnRuntime) && turnRuntime.modelId !== selectedModel.model.id
-        ? turnRuntime
-        : undefined;
-    const runtimeControls = modelPicker.render(agent, selectedModel, inputBlocked, routed);
+    let runtimeControls: TemplateResult | typeof nothing = nothing;
+    if (selectedModel && !slack) {
+      const turnRuntime = ctx.chat.turnRuntime();
+      const routed =
+        turnRuntime?.change && !switchedDefault(turnRuntime) && turnRuntime.modelId !== selectedModel.model.id
+          ? turnRuntime
+          : undefined;
+      runtimeControls = modelPicker.render(agent, selectedModel, inputBlocked, routed);
+    }
     return html`
       <form
         class="composer-wrap ${compact ? "compact" : ""} ${docked.length ? "has-approval" : ""} ${voice.active() ? "voice-active" : ""}"
         @submit=${(e: Event) => submitComposer(e, agent)}
         @keydown=${(e: KeyboardEvent) => composerShortcut(e, agent, inputBlocked)}
       >
-        ${header} ${slashMenu(agent)}
+        ${slack ? slackHint(slack) : nothing} ${slashMenu(agent)}
         ${
           !options.prepareSubmit && activeRuntimeConfig?.upgradeAvailable
             ? html`<div class="runtime-upgrade">
@@ -833,7 +820,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
           value: composerState.draft,
           placeholder,
           disabled: inputBlocked,
-          mentions: mentionsOn() ? mentionAdds.source : undefined,
+          ...(slack ? slackInput(slack) : { mentions: mentionsOn() ? mentionAdds.source : undefined }),
           onInput: (e) => onDraftInput(e, agent),
           onKeydown: (e) => onComposerKeydown(e, agent),
           onPaste: (e) => void onComposerPaste(e, agent),
@@ -962,7 +949,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       type="submit"
       aria-label=${label}
       ${tip(label)}
-      ?disabled=${!composerCanSend()}
+      ?disabled=${live(!composerCanSend())}
     >
       ${icon(glyph, 16)}
     </button>`;
@@ -974,7 +961,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       type="submit"
       aria-label=${FIRE_AND_FORGET}
       ${tip(FIRE_AND_FORGET)}
-      ?disabled=${!composerCanSend()}
+      ?disabled=${live(!composerCanSend())}
     >
       ${icon(ChevronsUp, 16)}
     </button>`;
@@ -993,14 +980,15 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     }
     const declining = declinedByReply(docked);
     if (declining.length)
-      return html`<button class="send-btn ac-confirm ac-decline" type="submit" ?disabled=${!composerCanSend()}>
+      return html`<button class="send-btn ac-confirm ac-decline" type="submit" ?disabled=${live(!composerCanSend())}>
         <span>${declining.length > 1 ? `Decline all ${declining.length}, send reply` : "Decline, send reply"}</span
         ><kbd aria-hidden="true">↵</kbd>
       </button>`;
     if (!agent.state.isStreaming) {
       const picking = canPickBot();
       const bot = picking ? botRoute.target() : null;
-      return html`${picking ? botRoute.button() : nothing}${sendButton(bot ? `Send to ${bot.name}` : "Send")}`;
+      const send = options.slack ? "Send to Slack" : "Send";
+      return html`${picking ? botRoute.button() : nothing}${sendButton(bot ? `Send to ${bot.name}` : send)}`;
     }
     if (ctx.chat.isStopping())
       return html`
@@ -2421,7 +2409,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       if (ta.value === autosizedValue) return;
       autosizedValue = ta.value;
       const minHeight = ctx.pane ? 0 : 48;
-      resizeComposerInput(ta, options.slack ? 32 : minHeight);
+      resizeComposerInput(ta, minHeight);
     });
   }
 

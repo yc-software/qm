@@ -1,7 +1,7 @@
 import { Agent, type AgentMessage } from "@earendil-works/pi-agent-core";
 import "./slack-reply";
 import type { SlackReply } from "./slack-reply";
-import { SlackOutbox } from "./slack-outbox";
+import type { SlackOutbox, SlackPost } from "./slack-outbox";
 import {
   runApprovalTurn,
   unresolvedApprovals,
@@ -67,19 +67,14 @@ export function createReadOnlySession(deps: ReadOnlySessionDeps): ReadOnlySessio
         if (speaker && speakerId && speakerId !== replyEl.user) seen.set(speakerId, speaker);
       }
       replyEl.participants = [...seen].map(([id, name]) => ({ id, name }));
-      if (!priorReply) {
-        deps.slackOutbox.listen(replyEl, {
-          queued: () => {
-            deps.onRedraw();
-            deps.onScrollToBottom();
-          },
-          sent: () => {
+      if (!priorReply)
+        replyEl.addEventListener("slack-post", (event) => {
+          deps.slackOutbox.post((event as CustomEvent<SlackPost>).detail, () => {
             followSend = true;
             deps.onDelivery(s.threadRef);
-          },
-          dropped: () => deps.onRedraw(),
+          });
+          deps.onScrollToBottom();
         });
-      }
     }
     deps.slackOutbox.confirm(s.id, messages);
   }

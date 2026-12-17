@@ -1738,6 +1738,9 @@ a.navrow {
   pointer-events: auto;
   transition: box-shadow 120ms ease;
 }
+.message-stack .user-row.latest-prompt > .send-failure {
+  pointer-events: auto;
+}
 
 .message-stack .user-row.stuck > .user-bubble {
   box-shadow: var(--chat-surface-shadow);
@@ -3236,7 +3239,7 @@ qm-markdown .tok-in {
   min-width: 0;
   anchor-scope: --qm-composer;
 }
-.chat-bottom-dock :is(.composer-wrap, .slack-reply-pill) {
+.chat-bottom-dock .composer-wrap {
   anchor-name: --qm-composer;
 }
 .scroll-bottom-btn {
@@ -4565,7 +4568,6 @@ summary.stopped-head:focus-visible {
   width: auto;
   max-width: none;
   padding: 0 0 0 48px;
-  transition: opacity 0.2s ease;
 }
 @media (hover: none) {
   .slack-thread-chat .message-stack > :is(.user-row, .assistant-row) {
@@ -4617,7 +4619,18 @@ summary.stopped-head:focus-visible {
   }
 }
 .slack-thread-chat .message-stack > .sending-row {
-  opacity: 0.5;
+  animation: slack-post-in 180ms ease-out;
+}
+@keyframes slack-post-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .slack-thread-chat .message-stack > .sending-row {
+    animation: none;
+  }
 }
 .slack-thread-chat .message-stack > :is(.user-row, .assistant-row) > .speaker-label {
   align-items: baseline;
@@ -4653,6 +4666,9 @@ summary.stopped-head:focus-visible {
 }
 .slack-thread-chat .message-stack > .user-row > :is(.attachment-gallery, .slack-reactions, .send-failure) {
   order: 1;
+}
+.slack-thread-chat .message-stack > .user-row > .send-failure {
+  justify-content: flex-start;
 }
 .slack-thread-chat .message-stack > .user-row > .attachment-gallery {
   align-items: flex-start;

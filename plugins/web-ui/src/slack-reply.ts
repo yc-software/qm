@@ -9,7 +9,7 @@ import { onSpeakerAvatars, speakerAvatar } from "./speaker-avatars";
 import { avatarTpl } from "./ui";
 import "./slack-reply.css";
 import { toSlackWire } from "./mention-wire";
-import type { SlackSending } from "./slack-outbox";
+import type { SlackPost } from "./slack-outbox";
 
 const FOCUS_REFRESH_MS = 60_000;
 const KNOWN_KEY = "qm-slack-reply-known";
@@ -115,14 +115,11 @@ export class SlackReply extends LitElement {
     this.linkAvailable = true;
     this.error = "";
   }
-  private request(
-    action: string,
-    message?: { text: string; clientMessageId: string; attachments?: CoreAttachment[] },
-  ): Promise<Response> {
+  private request(action: string, body: object = { sessionId: this.sessionId }): Promise<Response> {
     return fetch(withBase(`/api/composio/slack/${action}`), {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ sessionId: this.sessionId, ...message }),
+      body: JSON.stringify(body),
       signal: AbortSignal.timeout(60_000),
     });
   }
@@ -154,40 +151,39 @@ export class SlackReply extends LitElement {
     () =>
     async (draft: string, options: { attachments?: CoreAttachment[] }): Promise<void> => {
       const text = toSlackWire(draft, this.wires);
-      const id = crypto.randomUUID();
-      this.error = "";
-      const sending: SlackSending = {
-        id,
+      const reply = {
+        sessionId: this.sessionId,
+        text,
+        clientMessageId: crypto.randomUUID(),
+        ...(options.attachments ? { attachments: options.attachments } : {}),
+      };
+      const post: SlackPost = {
         sessionId: this.sessionId,
         text: text || options.attachments?.map((a) => a.name).join(", ") || "",
         speaker: this.label || this.user,
         speakerId: this.user,
+        send: () => this.send(reply),
       };
-      this.dispatchEvent(new CustomEvent("slack-sending", { bubbles: true, detail: sending }));
-      let message = "The send outcome is unknown. Check Slack before trying again.";
-      try {
-        const response = await this.request("reply", {
-          text,
-          clientMessageId: id,
-          ...(options.attachments ? { attachments: options.attachments } : {}),
-        });
-        const result = await response.json();
-        if (response.ok && result.sent) {
-          this.dispatchEvent(new CustomEvent("slack-sent", { bubbles: true, detail: { id, ts: result.ts } }));
-          return;
-        }
-        if (result.connected === false) {
-          this.connected = false;
-          this.linkAvailable = true;
-          remember({ user: this.user, connected: false, label: this.label });
-        }
-        message = result.message ?? "Could not send your Slack message.";
-      } catch (error) {
-        reportHandledError("web:slack_reply_send", error);
-      }
-      this.dispatchEvent(new CustomEvent("slack-failed", { bubbles: true, detail: { id } }));
-      throw new Error(message);
+      this.dispatchEvent(new CustomEvent("slack-post", { bubbles: true, detail: post }));
     };
+
+  private async send(reply: object): Promise<string | undefined> {
+    let message = "The send outcome is unknown. Check Slack before trying again.";
+    try {
+      const response = await this.request("reply", reply);
+      const result = await response.json();
+      if (result.sent) return result.ts;
+      if (result.connected === false) {
+        this.connected = false;
+        this.linkAvailable = true;
+        remember({ user: this.user, connected: false, label: this.label });
+      }
+      message = result.message ?? "Could not send your Slack message.";
+    } catch (error) {
+      reportHandledError("web:slack_reply_send", error);
+    }
+    throw new Error(message);
+  }
 
   protected render() {
     if (this.connected === true)
@@ -195,12 +191,8 @@ export class SlackReply extends LitElement {
         ${embeddedComposer(`slack-reply:${this.sessionId}`, {
           prepareSubmit: this.submit,
           runtimeAccount: "company",
-          slack: {
-            label: this.label || "yourself",
-            mentions: this.mentions,
-            avatar: () =>
-              avatarTpl({ key: this.user, name: this.label || this.user, avatarUrl: speakerAvatar(this.user) }),
-          },
+          placeholder: "Reply…",
+          slack: { label: this.label || "yourself", mentions: this.mentions },
         })}
         ${this.error ? html`<div class="composer-error" role="alert">${this.error}</div>` : nothing}
       </div>`;

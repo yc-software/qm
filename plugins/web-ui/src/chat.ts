@@ -382,7 +382,7 @@ export function createChatSurface(
   let liveRow: AgentMessage | undefined;
   let replyDrafts = new Set<Item>();
   let slackReactions = collectReactions([], messageText);
-  const slackOutbox = new SlackOutbox();
+  const slackOutbox = new SlackOutbox(() => drawActiveChat());
   const steerMessageCache = new WeakMap<WorkBlock["activity"], Array<{ seq: number; message: AgentMessage }>>();
 
   function prepareMessageRows(messages: AgentMessage[], live: AgentMessage | undefined): void {
@@ -2092,6 +2092,7 @@ export function createChatSurface(
   }
 
   async function retryFailedSend(message: AgentMessage, index: number): Promise<void> {
+    if (slackOutbox.retry(message)) return;
     const agent = chatState.agent;
     if (!agent || agent.state.isStreaming || agent.state.messages[index] !== message) return;
     const failed = message as AgentMessage & { sendFailure?: string };
@@ -2235,6 +2236,13 @@ export function createChatSurface(
             <button class="btn compact" type="button" @click=${() => void retryFailedSend(message, index)}>
               ${icon(RefreshCw, 12)} Retry
             </button>
+            ${
+              slackOutbox.holds(message)
+                ? html`<button class="btn compact" type="button" @click=${() => slackOutbox.discard(message)}>
+                    Discard
+                  </button>`
+                : nothing
+            }
           </div>`
         : nothing;
       if (ctx.inbox)
@@ -2249,7 +2257,7 @@ export function createChatSurface(
         });
       return html`
         <article
-          class="message-row user-row ${speaker && !sentByViewer(message) ? "named-user-row" : ""} ${inline ? "steered-row" : ""} ${fromSomeoneElse(message, appState.me?.user) ? "others-row" : ""} ${continuedSpeakerRows.has(message) ? "continued-row" : ""} ${slackOutbox.sending(message) ? "sending-row" : ""}"
+          class="message-row user-row ${speaker && !sentByViewer(message) ? "named-user-row" : ""} ${inline ? "steered-row" : ""} ${fromSomeoneElse(message, appState.me?.user) ? "others-row" : ""} ${continuedSpeakerRows.has(message) ? "continued-row" : ""} ${slackOutbox.holds(message) ? "sending-row" : ""}"
           data-index=${index}
           data-entry-seqs=${messageEntrySeqs(message).join(" ")}
         >
