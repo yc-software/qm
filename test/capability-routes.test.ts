@@ -684,9 +684,13 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
     assert.equal((await get(`/v1/crons/${id}`, await capHeader(capFor("U1")))).status, 404);
   });
 
-  it("the runs endpoint reads the fire table", async () => {
+  it("a personal cron's history and manual runs stay in the owner's private conversation", async () => {
     const created = (await (
-      await post("/v1/crons", { schedule: { everyMs: 60_000 }, action: "count things" }, await capHeader(capFor("U1")))
+      await post(
+        "/v1/crons",
+        { schedule: { everyMs: 60_000 }, action: "count things", scope: "personal" },
+        await capHeader(capChannel("U1")),
+      )
     ).json()) as any;
     const id = created.cron.id;
     await built.crons.recordFire(id, {
@@ -706,6 +710,12 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
       reply: "second",
     });
 
+    const channel = await capHeader(capChannel("U1"));
+    assert.equal((await get(`/v1/crons/${id}/runs`, channel)).status, 403);
+    assert.equal((await post(`/v1/crons/${id}/run`, {}, channel)).status, 403);
+    const redirected = await capHeader(capFor("U1", undefined, { audienceScopeId: THREAD.audienceScopeId }));
+    assert.equal((await get(`/v1/crons/${id}/runs`, redirected)).status, 403);
+    assert.equal((await post(`/v1/crons/${id}/run`, {}, redirected)).status, 403);
     const res = await get(`/v1/crons/${id}/runs?limit=1`, await capHeader(capFor("U1")));
     assert.equal(res.status, 200);
     const body = (await res.json()) as any;
@@ -720,6 +730,7 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
       await post("/v1/crons", { schedule: { everyMs: 60_000 }, action: "u1 owned" }, await capHeader(capChannel("U1")))
     ).json()) as any;
     const id = created.cron.id;
+    assert.equal((await get(`/v1/crons/${id}/runs`, await capHeader(capChannel("U1")))).status, 200);
     assert.equal((await get(`/v1/crons/${id}`, await capHeader(capChannel("U2")))).status, 200);
     assert.equal(
       (await patch(`/v1/crons/${id}`, { action: "hijacked" }, await capHeader(capChannel("U2")))).status,
