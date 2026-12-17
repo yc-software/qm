@@ -1639,8 +1639,9 @@ test("native Slack replies upload attachments into the thread as the user", asyn
     f.nativeReplies.push(f.nativeIdentity, { ok: true }, slot, { ok: true }, shared);
     assert.equal((await f.invoke("/v1/composio/slack/reply", reply)).data.ts, "123.999");
     f.nativeReplies.push(f.nativeIdentity, { ok: true }, slot, { ok: true }, { ok: false, error: "missing_scope" });
-    assert.equal((await f.invoke("/v1/composio/slack/reply", reply)).status, 502);
-    assert.match(logged.join("\n"), /file share timestamp.*missing_scope/);
+    const unseen = await f.invoke("/v1/composio/slack/reply", reply);
+    assert.deepEqual([unseen.status, unseen.data.error], [502, "slack_unavailable"]);
+    assert.match(logged.join("\n"), /file share lookup: missing_scope/);
   } finally {
     globalThis.fetch = realFetch;
   }
