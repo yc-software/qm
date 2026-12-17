@@ -603,9 +603,10 @@ test("a tool that declares approval runs once for the exact approved arguments",
     dm(call, { approval: { requestId: again.pendingApprovals![0]!.requestId, approved: false } }),
   );
   assert.equal(denied.status, "refused");
-  const notes = (await sessions.getItems(denied.sessionId!)).filter(
-    (item) => item.kind === "UserMessage" && item.hidden,
-  );
+  const items = await sessions.getItems(denied.sessionId!);
+  const decline = items.find((item) => item.kind === "ElicitationResponse" && item.approved === false);
+  assert.deepEqual(decline?.body.call, { tool: "example_send", input: { to: "a@example.com", body: "hi" } });
+  const notes = items.filter((item) => item.kind === "UserMessage" && item.hidden);
   assert.ok(
     notes.some((item) => /declined this pending operation, so it did not run: example_send/.test(item.text ?? "")),
   );

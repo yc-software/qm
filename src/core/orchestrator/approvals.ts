@@ -23,6 +23,7 @@ import { headSlice } from "../../util/text.ts";
 import { approvalGrantId, replayableRequest } from "./turn-helpers.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
 import { approvalCardId, approvedCallId, isToolGrantKey } from "../approval-id.ts";
+import { approvalStepBody } from "../approval-requester.ts";
 import { canonicalJson } from "../../../cli/src/canonical-json.ts";
 import { redactCommandSecrets } from "../../sandbox/exec-process-session.ts";
 import { isSensitiveKey, redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
@@ -455,9 +456,7 @@ export function createApprovalDecisions(turn: ApprovalDecisionTurn) {
         approved: decided.approved,
         author,
         body: {
-          command: record.command,
-          ...(record.purpose ? { purpose: record.purpose } : {}),
-          ...(record.summary && record.call ? { summary: record.summary } : {}),
+          ...approvalStepBody(record),
           ...(decided.scope ? { scope: decided.scope } : {}),
           ...(record.grant && decided.scope && decided.scope !== "once" ? { grantCovers: record.grant.covers } : {}),
           ...(call && record.approvalKey ? { call, approvalKey: record.approvalKey } : {}),

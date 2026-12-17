@@ -332,7 +332,7 @@ export function approvalRecord(d: ApprovalRecord): TemplateResult {
   const expired = d.declined === "expired";
   let verdict = expired ? "Expired" : "Declined";
   if (d.approved) verdict = APPROVED_LABEL[d.scope ?? "once"] ?? "Approved";
-  const what = call || a.purpose ? approvalHeading(a, call) : d.command;
+  const what = call || approvalAsk(a) ? approvalHeading(a, call) : d.command;
   let mark = X;
   if (d.approved) mark = Check;
   else if (expired) mark = Clock3;

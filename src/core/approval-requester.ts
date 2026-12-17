@@ -52,6 +52,12 @@ export const expiredApprovalNote = (): string =>
 const stepOf = (record: PendingApprovalRecord): string =>
   record.screenedOutput ? record.command : (record.summary ?? record.command);
 
+export const approvalStepBody = (record: PendingApprovalRecord): Record<string, unknown> => ({
+  command: record.command,
+  ...(record.purpose ? { purpose: record.purpose } : {}),
+  ...(record.call ? { call: record.call, ...(record.summary ? { summary: record.summary } : {}) } : {}),
+});
+
 async function appendDeclinedResponse(
   sessions: Pick<SessionStore, "append">,
   requestId: string,
@@ -67,12 +73,7 @@ async function appendDeclinedResponse(
       elicitId: requestId,
       approved: false,
       author,
-      body: {
-        command: record.command,
-        ...(record.purpose ? { purpose: record.purpose } : {}),
-        ...(record.summary && record.call ? { summary: record.summary } : {}),
-        ...body,
-      },
+      body: { ...approvalStepBody(record), ...body },
     },
     client,
   );
