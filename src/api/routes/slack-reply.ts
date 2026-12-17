@@ -1,7 +1,8 @@
 import { nativeSlackConfigured, nativeSlackConnection } from "./slack-native.ts";
 import { composioSlackConnection, hasSlackAccount } from "./slack-composio.ts";
 import { parseSlackThreadRef } from "../../slack/message-gating.ts";
-import { CONVERSATION_READ_MARGIN_SECONDS, findInConversation, parseMessageList } from "../../slack/payloads.ts";
+import { CONVERSATION_READ_MARGIN_SECONDS, findInConversation } from "../../slack/delivery.ts";
+import { parseMessageList } from "../../slack/payloads.ts";
 import { sendJson } from "../http.ts";
 import { sleep } from "../../util/async.ts";
 import { reportFailure } from "../../util/errors.ts";

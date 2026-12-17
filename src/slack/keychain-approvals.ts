@@ -1,10 +1,10 @@
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
 import type { KeychainApprovalView } from "../credentials/keychain-approval.ts";
 import type { Directory } from "./directory.ts";
-import { CONVERSATION_READ_MARGIN_SECONDS, parseBlockAction, parseInteractionBody } from "./payloads.ts";
+import { parseBlockAction, parseInteractionBody } from "./payloads.ts";
 import { updateSlackMessage } from "./messaging.ts";
 import { escapeSlackText } from "./mrkdwn.ts";
-import { findPostedByKey, postWithVerify, slackReplyArgs } from "./delivery.ts";
+import { CONVERSATION_READ_MARGIN_SECONDS, findPostedByKey, postWithVerify, slackReplyArgs } from "./delivery.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
 import { approvalOriginUrl, contextBlock, decisionLine, slackButton, slackLink } from "./approval-cards.ts";
 import {
