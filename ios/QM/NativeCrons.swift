@@ -197,11 +197,9 @@ struct NativeCronsView: View {
   }
   var body: some View {
     QMList {
-      if tabs.count > 1 {
-        Picker("Show", selection: $tab) {
-          ForEach(tabs, id: \.name) { Text("\($0.name) \($0.count)").tag($0.name) }
-        }.pickerStyle(.segmented)
-      }
+      Picker("Show", selection: $tab) {
+        ForEach(tabs, id: \.name) { Text("\($0.name) \($0.count)").tag($0.name) }
+      }.pickerStyle(.segmented)
       if let error = model.error {
         Text(error).foregroundStyle(.red)
         Button("Retry loading") { Task { await model.load() } }.disabled(model.loading)
