@@ -1,4 +1,5 @@
 import { bootTenant, inBootTenant } from "../../tenants/boot.ts";
+import { mcpRoutes } from "./mcp.ts";
 import { browserModelRoutes } from "./browser-model.ts";
 import { sandboxModelRoutes } from "./sandbox-model.ts";
 import { deploymentLiveSmokeRoutes } from "./deployment-live-smoke.ts";
@@ -125,6 +126,7 @@ function closedToNotebookOnly(routes: ReadonlyArray<Route<ApiCtx>>): Route<ApiCt
 }
 
 export const apiRoutes: ReadonlyArray<Route<ApiCtx>> = [
+  ...mcpRoutes,
   ...browserModelRoutes,
   ...browserUploadRoutes,
   ...sandboxModelRoutes,

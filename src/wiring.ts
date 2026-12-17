@@ -547,6 +547,7 @@ export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   principalLinks: PrincipalLinkService;
   slackAccounts: DurableMap<SlackAccountLink>;
   appPins: DurableMap<AppPinsDoc>;
+  mcpTokens: DurableMap<{ digest: string }>;
   composioReturns: DurableMap<ComposioReturn>;
   keychain?: Keychain;
   serviceCreds: ServiceCredentialStore;
@@ -3511,6 +3512,7 @@ export function buildApp(
     principalLinks,
     slackAccounts: artifactMap<SlackAccountLink>("slack_accounts"),
     appPins: artifactMap<AppPinsDoc>("app_pins"),
+    mcpTokens: createPostgresMap(pgArtifactMap.pool, "mcp_tokens", [], { versioned: false }),
     composioReturns,
     memory,
     keychain,
