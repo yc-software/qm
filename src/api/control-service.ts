@@ -259,7 +259,7 @@ async function inShareAudience(
   if (inOwnPrivate) return app.authorizesAudienceScope(capability, capability.scopeId);
   return (
     roomScope !== undefined &&
-    (type !== "file" || home.ownerScopeId === roomScope) &&
+    ((type !== "file" && type !== "meeting") || home.ownerScopeId === roomScope) &&
     (await app.authorizesAudienceScope(capability, roomScope)) &&
     (await app.roomAudience(capability)).internalRoom
   );
@@ -960,7 +960,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     },
 
     async shareAccess(type, id, capability, tenant): Promise<ShareAccessResult> {
-      const home = await app.getArtifactHome(type, id);
+      const home = await app.getArtifactHome(tenant, type, id);
       if (!home || !(await inShareAudience(app, type, home, capability)))
         return { ok: false, code: "not_found", message: `no ${ARTIFACT_NOUN[type]} "${id}"` };
       const cron = type === "cron" ? await app.getCron(home.id) : null;
@@ -1000,7 +1000,8 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       const permission: Permission = req.permission === "write" ? "write" : "read";
       const remove = req.permission === "none";
       const notify = { notify: req.notify };
-      const home = await app.getArtifactHome(req.type, req.id);
+      const tenant = ambientTenant();
+      const home = await app.getArtifactHome(tenant, req.type, req.id);
       if (!home || !(await inShareAudience(app, req.type, home, capability)))
         return {
           ok: false,
@@ -1011,7 +1012,9 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
               : `no ${req.type} "${req.id}"`,
         };
       const sourceWithheld =
-        req.type === "skill" ? capability.botActor === true : req.type === "file" && isOwnScopeBotWork(capability);
+        req.type === "skill"
+          ? capability.botActor === true
+          : (req.type === "file" || req.type === "meeting") && isOwnScopeBotWork(capability);
       if (!loadsScopeContext(capability.actorId, home.ownerScopeId, sourceWithheld))
         return {
           ok: false,
@@ -1051,7 +1054,10 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
         return {
           ok: false,
           code: "bad_request",
-          message: "a personal cron runs with your whole keychain, so it can't be shared for editing",
+          message:
+            req.type === "meeting"
+              ? "a meeting can only be shared for viewing"
+              : "a personal cron runs with your whole keychain, so it can't be shared for editing",
         };
       const ceding = !orgSkillCede || (personAuthority && (await app.administersScope(capability.actorId, toScope)));
       if (!ceding || !(await mayShare(app, req.type, home, cron, capability))) {
@@ -1092,7 +1098,6 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       )
         return { ok: false, code: "approval_required", message: SIGN_OFF_PENDING };
 
-      const tenant = ambientTenant();
       const shared = { type: req.type, id: home.id, target: { scope: toScope, label: target.label }, permission };
       try {
         if (copyTo && remove) await app.unshareCron(home.id, copyTo);
@@ -1191,8 +1196,6 @@ type ArtifactTarget =
   | { kind: "ambiguous"; candidates: Array<{ id: string; label: string }> }
   | { kind: "invalid"; message: string };
 
-const SHARE_NOUN: Record<ArtifactType, string> = { deploy: "app", cron: "cron", skill: "skill", file: "file" };
-
 async function shareSummary(
   app: App,
   req: ShareArtifactRequest,
@@ -1200,7 +1203,7 @@ async function shareSummary(
   toScope: ScopeId,
   label: string,
 ): Promise<string> {
-  const subject = `${SHARE_NOUN[req.type]} ${home.name ? JSON.stringify(home.name) : home.id}`;
+  const subject = `${ARTIFACT_NOUN[req.type]} ${home.name ? JSON.stringify(home.name) : home.id}`;
   const { kind, ref } = parseScopeId(toScope);
   const audience =
     kind === "channel" || kind === "group"
