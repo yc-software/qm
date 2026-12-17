@@ -4,13 +4,15 @@ struct NativeApp: Decodable, Identifiable {
   struct Version: Decodable, Identifiable {
     let version: Int
     let createdAt: Double
-    let commit: String?
     var id: Int { version }
   }
   let id: String
   let status: String?
   let ownerScopeId: String?
   let createdBy: String?
+  let ownerName: String?
+  let createdByName: String?
+  let ownedByCreator: Bool?
   let createdInScope: String?
   let currentVersion: Int?
   let appliedVersion: Int?
@@ -26,6 +28,42 @@ struct NativeApp: Decodable, Identifiable {
     } ?? id
   }
   var canManage: Bool { permission == "write" }
+  var statusLabel: String {
+    if status == "running", let appliedVersion, let currentVersion, appliedVersion != currentVersion
+    {
+      return "Deploying"
+    }
+    let status = status ?? "unknown"
+    return status.prefix(1).localizedUppercase + status.dropFirst()
+  }
+  var latestAt: Double {
+    versions?.first { $0.version == (appliedVersion ?? currentVersion) }?.createdAt
+      ?? versions?.last?.createdAt ?? 0
+  }
+  func ownerLabel(user: String) -> String {
+    guard let ownerScopeId else { return "Shared context" }
+    if ownedByCreator == true && createdBy == user { return "Owned by you" }
+    if ownerScopeId.hasPrefix("personal:") {
+      return "Owned by \(ownerName ?? String(ownerScopeId.dropFirst("personal:".count)))"
+    }
+    return ownerScopeId.hasPrefix("org:") ? "Organization" : "Shared context"
+  }
+  func matches(_ query: String) -> Bool {
+    let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    return query.isEmpty
+      || [title, name ?? id, createdBy, createdInScope, ownerScopeId, status].contains {
+        $0?.localizedCaseInsensitiveContains(query) == true
+      }
+  }
+  static func newestFirst(_ a: NativeApp, _ b: NativeApp) -> Bool {
+    a.latestAt != b.latestAt
+      ? a.latestAt > b.latestAt : a.title.localizedStandardCompare(b.title) == .orderedAscending
+  }
+  static func emptyMessage(tab: String) -> String {
+    tab == "Shared"
+      ? "No apps shared with you."
+      : tab == "Archived" ? "Nothing archived." : "No apps of your own yet."
+  }
   func tab(user: String) -> String {
     if status == "archived" { return "Archived" }
     return ownerScopeId == "personal:\(user)"
@@ -63,14 +101,26 @@ struct NativeAppsView: View {
     apps.filter {
       $0.tab(user: user) == tab
         && (scope == nil || $0.ownerScopeId == scope || $0.createdInScope == scope)
-        && (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query))
+        && $0.matches(query)
     }
-    .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    .sorted(by: NativeApp.newestFirst)
+  }
+  private var tabCounts: [String: Int] {
+    Dictionary(
+      grouping: apps.filter {
+        scope == nil || $0.ownerScopeId == scope || $0.createdInScope == scope
+      }
+    ) { $0.tab(user: user) }.mapValues(\.count)
   }
   var body: some View {
     QMList {
       Picker("Show", selection: $tab) {
-        ForEach(["Yours", "Shared", "Archived"], id: \.self) { Text($0) }
+        ForEach(
+          ["Yours", "Shared", "Archived"].filter {
+            $0 == "Yours" || $0 == tab || tabCounts[$0] != nil
+          },
+          id: \.self
+        ) { Text("\($0) \(tabCounts[$0] ?? 0)") }
       }.pickerStyle(.segmented)
       if let error {
         Text(error).foregroundStyle(.red)
@@ -82,7 +132,7 @@ struct NativeAppsView: View {
         } label: {
           VStack(alignment: .leading, spacing: 6) {
             Text(app.title).font(.headline)
-            Text("\(app.status ?? "Unknown") · \(app.canManage ? "Can manage" : "Can view")").font(
+            Text("\(app.statusLabel) · \(app.canManage ? "Can manage" : "Can view")").font(
               .caption
             ).foregroundStyle(.secondary)
           }.padding(.vertical, 8)
@@ -95,16 +145,7 @@ struct NativeAppsView: View {
           ContentUnavailableView.search(text: query)
         } else {
           ContentUnavailableView(
-            tab == "Shared"
-              ? "No shared apps"
-              : tab == "Archived" ? "No archived apps" : "No apps here yet",
-            systemImage: "square.stack.3d.up",
-            description: Text(
-              tab == "Shared"
-                ? "Apps shared with you will appear here."
-                : tab == "Archived"
-                  ? "Archived apps will appear here."
-                  : "Apps you create with QM will appear here."))
+            NativeApp.emptyMessage(tab: tab), systemImage: "square.stack.3d.up")
         }
       }
     }
@@ -139,21 +180,47 @@ struct NativeAppDetail: View {
   @State private var editingSlug = false
   @State private var editingEmbed = false
   @State private var archive = false
+  @State private var notice: String?
+  @State private var visibleVersions = 10
   private var app: NativeApp { current ?? original }
+  private var versions: [NativeApp.Version] {
+    (app.versions ?? []).sorted { $0.version > $1.version }
+  }
   var body: some View {
     QMList {
       Section {
-        LabeledContent("Status", value: app.status ?? "Unknown")
-        if let version = app.appliedVersion ?? app.currentVersion {
-          LabeledContent("Live version", value: String(version))
+        LabeledContent("Status", value: app.statusLabel)
+        LabeledContent(
+          "Live", value: "v\((app.appliedVersion ?? app.currentVersion).map(String.init) ?? "—")")
+        if let latest = app.currentVersion, let applied = app.appliedVersion, latest != applied {
+          LabeledContent("Latest", value: "v\(latest)")
+        }
+        if app.latestAt > 0 {
+          LabeledContent("Updated") {
+            Text(
+              Date(timeIntervalSince1970: app.latestAt / 1000).formatted(
+                .relative(presentation: .named)))
+          }
         }
         if let url = app.url(base: client.baseURL) {
           if app.status == "running" { Link("Open app in browser", destination: url) }
           ShareLink("Share app URL", item: url)
         }
-        if let owner = app.ownerScopeId { LabeledContent("Owner", value: owner) }
+        Text(app.ownerLabel(user: user))
+        if let createdBy = app.createdBy, app.ownedByCreator != true {
+          Text("Created by \(app.createdByName ?? createdBy)")
+        }
       }
       if let error { Text(error).foregroundStyle(.red) }
+      if let notice {
+        HStack {
+          Text(notice)
+          Spacer()
+          if app.status == "archived" && !busy {
+            Button("Undo") { Task { await mutate("restore") } }
+          }
+        }
+      }
       if app.canManage {
         Section("Settings") {
           Button {
@@ -191,7 +258,11 @@ struct NativeAppDetail: View {
             }
           }
           Button(role: app.status == "archived" ? nil : .destructive) {
-            archive = true
+            if app.status == "archived" {
+              Task { await mutate("restore") }
+            } else {
+              archive = true
+            }
           } label: {
             NativeActionLabel(
               title: app.status == "archived" ? "Restore app" : "Archive app",
@@ -201,15 +272,24 @@ struct NativeAppDetail: View {
         }.disabled(busy)
       }
       Section("Version history") {
-        ForEach((app.versions ?? []).sorted { $0.version > $1.version }) { version in
-          VStack(alignment: .leading, spacing: 6) {
-            Text("v\(version.version)\(version.version == app.appliedVersion ? " · Live" : "")")
-              .font(.headline)
-            Text(Date(timeIntervalSince1970: version.createdAt / 1000), style: .date).font(.caption)
-            if let commit = version.commit {
-              Text(commit).font(.caption.monospaced()).textSelection(.enabled)
+        ForEach(versions.prefix(visibleVersions)) { version in
+          LabeledContent {
+            Text(
+              Date(timeIntervalSince1970: version.createdAt / 1000).formatted(
+                date: .abbreviated, time: .shortened))
+          } label: {
+            HStack {
+              Text("v\(version.version)").font(.headline)
+              if version.version == app.appliedVersion {
+                Text("Live").font(.caption.bold()).foregroundStyle(.green)
+              } else if version.version == app.currentVersion {
+                Text("Latest").font(.caption.bold()).foregroundStyle(.secondary)
+              }
             }
           }
+        }
+        if versions.count > visibleVersions {
+          Button("Show older versions") { visibleVersions += 10 }
         }
         if app.versions?.isEmpty != false && error == nil {
           if loader.loading || current == nil {
@@ -251,19 +331,12 @@ struct NativeAppDetail: View {
     } message: {
       Text("Existing links will stop working. They do not redirect to the new URL.")
     }
-    .confirmationDialog(
-      app.status == "archived" ? "Restore this app?" : "Archive this app?",
-      isPresented: $archive
-    ) {
-      Button(
-        app.status == "archived" ? "Restore" : "Archive",
-        role: app.status == "archived" ? nil : .destructive
-      ) { Task { await mutate(app.status == "archived" ? "restore" : "archive") } }
+    .confirmationDialog("Archive \(app.title)?", isPresented: $archive) {
+      Button("Archive and take offline", role: .destructive) { Task { await mutate("archive") } }
     } message: {
       Text(
-        app.status == "archived"
-          ? "The app will be available again."
-          : "The app will stop being available. You can restore it later.")
+        "This takes the app offline immediately, so its current URL will stop working. Its source and version history are kept, and you can restore it later."
+      )
     }
   }
   @discardableResult
@@ -289,6 +362,10 @@ struct NativeAppDetail: View {
     do {
       let _: MutationReceipt = try await client.fetch(
         "api/apps/\(app.id.apiComponent)/\(action)", body: body)
+      notice =
+        action == "archive"
+        ? "\(app.title) is offline and archived."
+        : action == "restore" ? "\(app.title) is restored and running." : nil
       if await load(afterMutation: true) { mutationAction = nil }
       return true
     } catch {
