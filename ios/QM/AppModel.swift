@@ -21,6 +21,7 @@ final class AppModel {
   var pushToken: String?
   var linkedWorkspace: URL?
   var notifiedConversation: Conversation?
+  private(set) var startedConversation: Conversation?
   private var pushAccount: String?
   var showingInitialConversationLoad: Bool {
     loading && !hasLoadedConversations && conversations.isEmpty && error == nil
@@ -164,10 +165,12 @@ final class AppModel {
     while !Task.isCancelled, self.client === client, client.generation == generation,
       client.hasSession
     {
+      var opened = false
       do {
         try await client.events(
           "api/deliveries/events",
           onOpen: {
+            opened = true
             await self.load(refreshIdentity: false, refreshContexts: refreshContext)
             refreshContext = false
           },
@@ -181,7 +184,9 @@ final class AppModel {
         return resetAfterSessionLoss()
       } catch {
         Log.background.failure("Watching conversation updates", error)
-        if !loading { await load(refreshIdentity: false, refreshContexts: refreshContext) }
+        if !opened, !loading {
+          await load(refreshIdentity: false, refreshContexts: refreshContext)
+        }
       }
       do { try await Task.sleep(for: retry) } catch { return }
     }
@@ -232,6 +237,7 @@ final class AppModel {
 
   func adopt(_ conversation: Conversation) {
     guard conversation.localOnly != true, !conversation.isSubagent else { return }
+    startedConversation = conversation
     conversations.removeAll { $0.threadRef == conversation.threadRef }
     let index = conversations.firstIndex { $0.activityAt <= conversation.activityAt }
     conversations.insert(conversation, at: index ?? conversations.endIndex)
@@ -437,12 +443,9 @@ final class AppModel {
     } catch is CancellationError {
     } catch {
       guard self.client === client, client.generation == generation else { return false }
+      Log.background.failure("Updating a conversation", error)
       self.error = error.localizedDescription
-      if let original {
-        replace(original)
-      } else {
-        conversations.removeAll { $0.id == conversation.id }
-      }
+      await load(refreshIdentity: false)
     }
     return false
   }
@@ -466,6 +469,7 @@ final class AppModel {
       }
       return title
     } catch {
+      Log.background.failure("Refreshing a conversation title", error)
       self.error = error.localizedDescription
       return nil
     }

@@ -128,6 +128,7 @@ struct Conversation: Codable, Identifiable, Hashable {
     "cron": "Cron run", "webhook": "Webhook run", "loop": "Loop run",
   ]
 
+  var isAutomationRun: Bool { surface.map { Self.automationRunLabels[$0] != nil } ?? false }
   var activityAt: Double { lastActivityAt ?? createdAt ?? 0 }
   var needsInput: Bool { awaitingInput == true || (subagents?.waiting ?? 0) > 0 }
   var needsYou: Bool { needsInput || (unread == true && (mentions ?? 0) > 0) }
@@ -935,7 +936,7 @@ enum QMError: LocalizedError {
 struct ConversationUpdate: Decodable { let session: Conversation }
 
 func sidebarConversations(_ conversations: [Conversation]) -> [Conversation] {
-  conversations.filter { !$0.isSubagent && $0.archived != true }
+  conversations.filter { !$0.isSubagent && !$0.isAutomationRun && $0.archived != true }
 }
 
 func hasRecordedRunReply(_ items: [Item], runID: String, includingPosts: Bool = true) -> Bool {

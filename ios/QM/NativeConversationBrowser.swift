@@ -32,6 +32,7 @@ final class ConversationBrowser {
       loaded = true
       error = nil
     } failed: {
+      Log.background.failure("Loading conversations", $0)
       error = $0.localizedDescription
     }
   }
@@ -50,6 +51,7 @@ final class ConversationBrowser {
       nextCursor = page.nextCursor
     } catch is CancellationError {
     } catch {
+      Log.background.failure("Loading more conversations", error)
       self.error = error.localizedDescription
     }
   }
@@ -81,7 +83,7 @@ struct NativeConversationBrowser<MenuItems: View, SwipeItems: View>: View {
   }
 
   var body: some View {
-    QMList {
+    QMList(background: QMTheme.sidebar) {
       Picker("Show", selection: $model.filter) {
         ForEach(ConversationFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
       }
@@ -98,7 +100,9 @@ struct NativeConversationBrowser<MenuItems: View, SwipeItems: View>: View {
             conversation: conversation, selected: selectedThread == conversation.threadRef)
         }
         .buttonStyle(.plain)
+        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
         .listRowSeparator(.hidden)
+        .listRowBackground(QMTheme.sidebar)
         .contextMenu { menu(conversation, model) }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) { swipe(conversation, model) }
       }
@@ -123,7 +127,7 @@ struct NativeConversationBrowser<MenuItems: View, SwipeItems: View>: View {
     .searchable(text: $model.query, prompt: "Filter by title")
     .task(id: [model.filter.rawValue, model.query]) {
       if model.loaded {
-        do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+        do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
       }
       await model.load()
     }

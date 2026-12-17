@@ -5,14 +5,8 @@ extension Conversation {
     ("Red", "#f43f5e"), ("Amber", "#f59e0b"), ("Green", "#10b981"), ("Blue", "#3b82f6"),
     ("Purple", "#8b5cf6"), ("Pink", "#ec4899"),
   ]
-  private static let legacyRowColors = [
-    "#ef4444": "#f43f5e", "#22c55e": "#10b981", "#a855f7": "#8b5cf6",
-  ]
 
-  var rowColor: Color? {
-    guard let raw = color?.lowercased() else { return nil }
-    return NativeThemePalette.RGB.hex(Self.legacyRowColors[raw] ?? raw)?.color
-  }
+  var rowColor: Color? { color.flatMap { NativeThemePalette.RGB.hex($0)?.color } }
 }
 
 struct NativeConversationSection: Identifiable {

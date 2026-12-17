@@ -123,8 +123,13 @@ struct DraftStore {
   }
 
   private static func savedAt(_ file: URL) -> Double? {
-    let values = try? file.resourceValues(forKeys: [.contentModificationDateKey])
-    return values?.contentModificationDate.map { $0.timeIntervalSince1970 * 1000 }
+    do {
+      let values = try file.resourceValues(forKeys: [.contentModificationDateKey])
+      return values.contentModificationDate.map { $0.timeIntervalSince1970 * 1000 }
+    } catch {
+      Log.drafts.failure("Reading when a draft was saved", error)
+      return nil
+    }
   }
 
   static func pruneAttachments(_ account: String) throws {

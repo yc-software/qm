@@ -204,6 +204,11 @@ struct RootView: View {
         isOpen: $showingConversations, selected: selectedConversation, phase: phase, model: model)
     )
     .task(id: webOnly) { await model.narrow(webOnly: webOnly) }
+    .onChange(of: model.startedConversation) { _, started in
+      if let started, started.threadRef == selectedConversation?.threadRef {
+        selectedConversation = started
+      }
+    }
     .onChange(of: model.notifiedConversation, initial: true) { _, conversation in
       guard let conversation else { return }
       model.notifiedConversation = nil
@@ -324,7 +329,7 @@ struct RootView: View {
               knownSession: conversation.localOnly != true))
         }
         .modifier(NavRoom(composer: true))
-        .id(conversation.id)
+        .id(conversation.threadRef)
         .environment(\.scenePhase, homePath.isEmpty ? phase : .background)
       } else {
         QMTheme.paper.ignoresSafeArea()
@@ -333,12 +338,7 @@ struct RootView: View {
     }
   }
 
-  private var blankChat: Bool {
-    guard page == .main, let selected = selectedConversation, selected.localOnly == true else {
-      return false
-    }
-    return !model.conversations.contains { $0.threadRef == selected.threadRef }
-  }
+  private var blankChat: Bool { page == .main && selectedConversation?.localOnly == true }
 
   private func newChat() {
     // Already on a blank chat: just bring it back instead of doing nothing.
@@ -464,7 +464,16 @@ struct RootView: View {
         }
         Menu("Color", systemImage: "paintpalette") {
           ForEach(Conversation.rowColors, id: \.1) { name, color in
-            Button(name) { update(conversation, ["color": color], in: browser) }
+            Button {
+              update(conversation, ["color": color], in: browser)
+            } label: {
+              Label {
+                Text(name)
+              } icon: {
+                Image(systemName: "circle.fill").symbolRenderingMode(.palette)
+                  .foregroundStyle(NativeThemePalette.RGB.hex(color)?.color ?? .clear)
+              }
+            }
           }
           if conversation.color != nil {
             Button("Clear color") { update(conversation, ["color": NSNull()], in: browser) }
