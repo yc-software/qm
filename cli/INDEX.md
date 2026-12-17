@@ -44,7 +44,7 @@ AWS Terraform scaffold (`cli/templates/aws/`):
 - Terraform writes the `DATABASE_URL` secret value only when `DATABASE_URL` is in `secret_names`, with `sslmode=no-verify` (`cli/templates/aws/main.tf#aws_secretsmanager_secret_version`).
 - Destructive defaults are off: `db_skip_final_snapshot`, `ecr_force_delete`, `object_store_force_destroy` default to false and `secret_recovery_window_days` to 7 (`cli/templates/aws/variables.tf#secret_recovery_window_days`). The ALB log bucket is always `force_destroy` (`cli/templates/aws/main.tf#alb_logs`).
 - Provider pins: Terraform `>= 1.7`, AWS provider `>= 6.6, < 7.0`; the provider refuses any account other than `account_id` (`cli/templates/aws/versions.tf#allowed_account_ids`).
-- The CLI never rewrites `infra/*.tf` after `qm init`. The only writer is `cli/src/commands/init.ts#writeIfAbsent`, and `runInit` stops when a config already exists (`cli/src/commands/init.ts#refusing to overwrite`).
+- The CLI never rewrites `infra/*.tf` after `qm init`. The only writer is `cli/src/commands/init.ts#writeIfAbsent`; init refusal rules: `cli/src/commands/INDEX.md`.
 - `qm infra render` rewrites only `infra/terraform.tfvars` (`cli/src/terraform.ts#renderTerraformVars`), and regenerates it whole: variables in `cli/src/terraform.ts#DERIVED_VARS` come from the config (`db_instance_class` keeps the operator's value when `aws.dbInstanceClass` is unset); other variables keep the operator's value only if `infra/variables.tf` declares them or they are in `OPERATOR_DEFAULTS`; anything else in the file, comments included, is dropped (`cli/src/terraform.ts#terraformVars`).
 - The current scaffold version is `cli/templates/aws/main.tf#qm_scaffold_version`; the CLI's minimum-version rule is in `cli/src/INDEX.md` (AWS).
 
@@ -69,12 +69,12 @@ Slack manifests:
 
 Deployment skill (`cli/templates/deployment/`):
 
-- `qm init`, for every target, copies `deployment.md` to the deployment root, and `SKILL.md`, `agents/openai.yaml` and the references `fly`, `aws`, `render`, `slack`, `email` to `.codex/skills/deploy-qm/` (`cli/src/commands/init.ts#scaffoldDeploymentSkill`). Existing files are left untouched, and the CLI never updates a deployment's copies later (see the `runInit` rule above).
+- `qm init`, for every target, copies `deployment.md` to the deployment root, and `SKILL.md`, `agents/openai.yaml` and the references `fly`, `aws`, `render`, `slack`, `email` to `.codex/skills/deploy-qm/` (`cli/src/commands/init.ts#scaffoldDeploymentSkill`). Existing files are left untouched, and the CLI never updates a deployment's copies later.
 
 Package and image manifest:
 
 - Requires Node 24 or later (`cli/package.json#"engines"`). The package ships `dist`, `templates` and `manifest.json` (`cli/package.json#"files"`).
-- `cli/src/manifest.ts#manifestRef` and `sandboxBaseRef` throw unless the reference ends in `@sha256:` plus 64 hex digits. On the docker target a config's `imageOverrides[service]` takes precedence over the manifest (`cli/src/backends/docker.ts#imageRef`).
+- `cli/src/manifest.ts#manifestRef` and `sandboxBaseRef` throw unless the reference ends in `@sha256:` plus 64 hex digits.
 - There is no template directory for the `docker` or `render` target: their scaffolds are inline strings in `cli/src/provider-scaffold.ts#dockerScaffold` and `cli/src/provider-scaffold.ts#renderScaffold`.
 
 ## State
@@ -89,7 +89,7 @@ Package and image manifest:
 
 ## Already here, don't rebuild
 
-- Two builders of the MicroVM image zip: `cli/src/commands/infra.ts#microvmBuildArchive` (used by `qm infra build-image`; in-process zip writer; key `deployment/microvm-images/<sha256>.zip`; records the image version and execution role in the config through `cli/src/commands/infra.ts#recordImagePin`) and `scripts/aws-build-sandbox-image.ts` (shells out to `zip`; configured by `AWS_SANDBOX_*` env; key `deployment/microvm-images/<imageName>.zip`).
+- Two builders of the MicroVM image zip: `cli/src/commands/infra.ts#microvmBuildArchive` (used by `qm infra build-image`; in-process zip writer; key `deployment/microvm-images/<sha256>.zip`) and `scripts/aws-build-sandbox-image.ts` (shells out to `zip`; configured by `AWS_SANDBOX_*` env; key `deployment/microvm-images/<imageName>.zip`).
 - Two builders of the local sandbox image: `cli/src/backends/docker.ts#ensureLocalSandboxImage` (docker target; daemon at `/opt/qm/agent.mjs`) and the repository script (see root `INDEX.md`, Entry points, Sandbox images).
 - Two Slack bot manifests: `cli/templates/slack-manifest.json` is the one the CLI and core use. `src/slack/manifest.json` is read only by tests.
 - Template lookup: each reader has its own two-path resolver, source layout first and built `dist/` layout second (`cli/src/provider-scaffold.ts#template`, `cli/src/commands/init.ts#template`, `cli/src/slack-manifests.ts#template`, `cli/src/commands/infra.ts#asset`, `cli/src/backends/fly.ts#flyTemplateRoot`, `cli/src/manifest.ts#readSibling`, `cli/src/preflight.ts#cliPackagePath`). The `dist/` layout nests one directory deeper; there is no shared helper.

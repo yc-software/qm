@@ -7,7 +7,7 @@ Covers: `cli/src/`
 ## Entry points
 
 - `cli/src/cli.ts#main`: process entry. It prints `error: …` for a `CliError` and exits 2 when the error's clause is `cli.invocation`, otherwise 1. Other errors propagate.
-- `cli/src/cli.ts#dispatch`: the command switch. The command list and usage text are `cli/src/cli.ts#HELP`. `config get`, `layer sync`, `secrets set`, `proof scope-key` and the `infra` routing are implemented here, not in `commands/`. `up`, `plan`, `status`, `logs`, `down`, `rollback`, `doctor`, `migrate`, `secrets push` and `check --live` reach their backend through `hostingProvider(ctx.target).createBackend(ctx)` (`cli/src/cli.ts#deploymentBackend`).
+- `cli/src/cli.ts#dispatch`: the command switch. The command list and usage text are `cli/src/cli.ts#HELP`. `config get`, `layer sync`, `secrets set`, `proof scope-key` and the `infra` routing are implemented here, not in `commands/`. Backend commands reach their target through `cli/src/cli.ts#deploymentBackend` (list: `cli/src/backends/INDEX.md`, Entry points).
 - `qm dev` (without `--ci`), `qm tenant` and `qm db` spawn `scripts/dev/cli.ts`, `scripts/tenant.ts` and `scripts/db.ts` from the git top level with the raw arguments (`cli/src/cli.ts#case "tenant"`); `dev` also sets `DEV_INSTANCE_ORG_ID` (`cli/src/cli.ts#DEV_INSTANCE_ORG_ID`). `qm dev --ci [up|down]` calls `devCiUp` / `devCiDown`.
 - Package export `@yc-software/qm/contract` (see `cli/INDEX.md` Entry points). Its importers in the repo are tests (`deploy/stacks/acme/test/conformance.test.ts`, `cli/test/package.test.ts`).
 - `cli/src/config.ts#loadConfigAt`, `cli/src/config.ts#loadConfigInDir`: read, parse and validate a config file. Also imported by `scripts/aws/rds-restore-drill.ts#loadConfigAt` and `scripts/aws/ecs-blue-green-drill.ts#loadConfigAt`.
@@ -27,7 +27,7 @@ Command line
 
 - Can: override the configured target for one invocation with `--target`; `loadConfigAt` replaces `target` in the raw object before validation (`cli/src/cli.ts#targetFlag`, `cli/src/config.ts#overrides?.target`).
 - Can't: find the config in a parent directory. `cli/src/config.ts#loadConfigInDir` looks only in the current directory (or the `conformance [dir]` argument) unless `--config <path>` is given. `cli/src/config.ts#findConfigPath` walks upward, but only `qm dev` calls it, to read `orgId`.
-- `up` / `plan` accept only the flags in the chosen provider's `upFlags`, after a first pass against the union of all providers (`cli/src/cli.ts#hostingProviderUpFlags`, `cli/src/backends/registry.ts#upFlags`). `plan` is `up` with dry-run forced.
+- `up` / `plan` flag rules and `plan` = `up` with dry run: see `cli/src/backends/INDEX.md` (Entry points).
 - `migrate`, `check --live` and `infra` are routed only to targets that implement them (see `cli/src/backends/INDEX.md`). `sandbox build` is refused for target `render` (`cli/src/cli.ts#sandbox build is not supported`).
 - `secrets set <KEY>` writes one line of `.env` (`--env-file`, else `<configDir>/.env`). The value comes from the argument, `--from-file`, a hidden prompt on a TTY, or stdin; one trailing newline is stripped and an empty value is rejected (`cli/src/cli.ts#secrets set: no value provided`). The config must load first.
 - `check --json` prints one JSON object `{ contract: 1, valid, clauses }`. Exit code is 2 for a `cli.invocation` clause or a non-`CliError`, 1 for other failures (`cli/src/cli.ts#cli.internal`).

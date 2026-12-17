@@ -6,7 +6,7 @@ This directory stores the secrets QM keeps for people and for the org, and decid
 
 ## Entry points
 
-- `src/credentials/keychain.ts#createKeychain`: built once, as `src/wiring.ts#credentialStore`. The one object is the `Keychain`, the `ServiceCredentialStore` and the `ConnectorTokenStore`.
+- `src/credentials/keychain.ts#createKeychain`: built once, as `src/wiring.ts#credentialStore`; the three views wiring makes of it: `src/INDEX.md` (Already here, don't rebuild).
 - Per turn: `src/core/orchestrator/credential-catalog.ts#registerKeychainCredentials` lists the scope's grants and the actor's own credentials and binds each handle. The prompt block comes from `src/credentials/keychain.ts#renderKeychainManifest`, called in `src/core/orchestrator/turn-prompt.ts#renderKeychainManifest`.
 - `src/credentials/execute-files.ts#prepareExecutionFiles`: called by `src/tools/primitives.ts#materializeCredentials` for every command that requests a file credential. `src/credentials/execute-files.ts#finishProcessCredentials` does the read-back when a background job ends, from `src/core/orchestrator/sandboxes.ts#finishProcess` and `src/wiring.ts#finishCredentials`.
 - HTTP: `src/api/routes/keychain.ts#keychainRoutes` (`/v1/keychain/credentials`, `/credentials/:id/writer`, `/grants`, `/grants/:id/revoke`, `/asks`, `/unshared`, `/overview`, `/approvals/:id`).
