@@ -52,7 +52,7 @@ import { turnRuntimePurpose } from "../core/turn-options.ts";
 import { turnModelOptions } from "../agent/runtime-choice.ts";
 import { canonicalPerson, personIds, samePerson } from "../directory/person.ts";
 import { reportFailureAs, swallowAs } from "../util/errors.ts";
-import { APPROVAL_DECISION_SIGNAL_TEXT, executesOnApprove } from "../core/orchestrator/approvals.ts";
+import { APPROVAL_DECISION_SIGNAL_TEXT, executesOnApprove, visibleCall } from "../core/orchestrator/approvals.ts";
 import { sleep } from "../util/async.ts";
 import { APPROVAL_SURFACE } from "../triggers/approval-continuation.ts";
 
@@ -787,7 +787,23 @@ export function createTurnMethods(
         const session = await deps.sessions.get(record.sessionId);
         if (!session || !(await approvalVisibleToViewer(session, viewer, record))) return null;
       }
+      const { cardBatch } = record;
+      let batch;
+      if (cardBatch && record.request) {
+        const leader = cardBatch.leader === requestId ? record : await deps.approvals?.get(cardBatch.leader);
+        const members = leader?.cardBatch?.members;
+        if (members?.includes(requestId)) {
+          const pending = await pendingApprovalForSession(record.sessionId, {
+            blockingOnly: false,
+            viewer: viewer ?? record.request.actor.externalId,
+          });
+          const byId = new Map(pending.filter((p) => p.executesOnApprove).map((p) => [p.requestId, p]));
+          if (!byId.has(requestId)) return null;
+          batch = members.flatMap((id) => byId.get(id) ?? []);
+        }
+      }
       const {
+        cardBatch: _cardBatch,
         call: _call,
         classifiedAttachments: _classifiedAttachments,
         allowedInputBy: _allowedInputBy,
@@ -796,9 +812,11 @@ export function createTurnMethods(
       return {
         requestId,
         ...view,
+        ...(batch && batch.length > 1 ? { batch } : {}),
         ...(record.grant ? { grantCovers: record.grant.covers } : {}),
         ...(record.grant?.caution ? { grantCaution: record.grant.caution } : {}),
         ...executesOnApprove(record),
+        ...visibleCall(record),
       };
     },
 

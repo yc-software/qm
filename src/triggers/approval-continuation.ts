@@ -21,7 +21,11 @@ export function createApprovalContinuation(
   return async (decision, actorId) => {
     const request = (await deps.approvals.get(decision.requestId))?.request;
     if (!request || !samePerson(request.actor.externalId, actorId))
-      return { status: "refused", reason: "that approval request expired — ask again if you still want it to run" };
+      return {
+        status: "refused",
+        reason: "that approval request expired — ask again if you still want it to run",
+        refusalKind: "approval_expired",
+      };
     const origin = request.origin?.kind === "automation" ? request.origin : undefined;
     void runTrigger(deps, {
       owner: request.actor.externalId,

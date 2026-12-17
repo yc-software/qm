@@ -213,7 +213,7 @@ test("Always on one Mac holds from Slack and any chat, runs only on that Mac, an
     await post(`${id}/result`, { desktopClientId: winner.desktopClientId, result: { content: "pushed" } });
   };
   const text = (calls: object[]) =>
-    `!desktop ${JSON.stringify(calls.map((args) => ({ code: "1", unsandboxed: true, ...args })))}`;
+    `!desktop ${JSON.stringify(calls.map((args) => ({ code: "1", unsandboxed: true, purpose: "Run it?", ...args })))}`;
   const slackBody = (calls: object[], more: object, actor: string, thread: string) => ({
     surface: "slack",
     idempotencyKey: randomUUID(),

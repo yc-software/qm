@@ -475,8 +475,12 @@ export function createMessagingMethods(
     },
     async failDelivery(id, reason) {
       const approvalId = (await deps.deliveries.get(id))?.destination.commandApprovalId;
-      if (approvalId && deps.approvals)
-        await declineUnreachableApproval({ approvals: deps.approvals, sessions: deps.sessions }, approvalId, reason);
+      if (approvalId && deps.approvals) {
+        const record = await deps.approvals.get(approvalId);
+        for (const member of record?.cardBatch?.members ?? [approvalId]) {
+          await declineUnreachableApproval({ approvals: deps.approvals, sessions: deps.sessions }, member, reason);
+        }
+      }
       return deps.deliveries.fail(id, reason, Date.now());
     },
     async ackDeliveryByKey(idempotencyKey) {

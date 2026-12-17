@@ -181,15 +181,59 @@ the tokens, core simply runs without Slack.
   emoji-pile can't wake the agent once per emoji. _(Bounded by design: a reaction on someone else's non-root reply
   inside a followed thread isn't surfaced — the message thread-follow path owns that conversation.)_
 - **Commands matching a configured approval rule ask for approval in Slack.** No command-policy
-  rules ship by default. When a tool call hits an administrator-configured `require_approval`
-  rule, the bot posts buttons for **Allow once**, **Allow session**, **Allow always**, and
-  **Deny**. Each grant covers the matched rule, not only the exact command text; deny rules
-  still cannot be bypassed. This works whether the turn _paused_ awaiting
-  approval (`pending_approval`) or _finished with a reply but skipped_ the gated command
-  (collect-mode `ok` + `pendingApprovals`, what the real agent does) — in the latter case
-  the buttons are posted alongside the reply. Clicking re-runs the turn with the command approved.
-  Tool calls that ask for approval get the same buttons when the tool names what a standing grant
-  covers (one connector tool; unsandboxed desktop commands, session only), and the card says so.
+  rules ship by default. Every approval card has the same shape: **the agent asks, QM shows
+  the facts.** The first line is the request in the agent's own words, as plain text that
+  cannot carry Slack formatting, links or mentions. Under it one small line holds what QM
+  itself knows about the request, which the agent cannot word, and then up to four buttons:
+  **Allow**, **Always allow**, **Decline** and **Review details**. There is no heading, no
+  argument list and no confirm dialog.
+  For a command that hits an administrator-configured `require_approval` rule, the request is
+  the purpose the agent gave the command (else core's one-line summary of it), and the small
+  line is core's summary when both exist, the first line of the command and why it was flagged. A command the card cannot show whole gets **Review details**.
+  For a tool call that asks for approval, the request is the `purpose` the agent wrote on the
+  call: one sentence asking for what it wants to do. Core refuses a call that needs approval
+  and has no `purpose`, so the agent asks again with one; `mcp_call` takes `purpose` beside
+  `args`. The small line names the tool as core knows it: what a standing grant for it would
+  cover (`Server / tool`), else the tool's identifier. The arguments stay behind **Review
+  details**, read from the structured call core stores with the approval, not from the
+  approval's command text, which core cuts at 500 characters. A held message or a quarantined
+  tool output the security screen flagged shows the screen's own question and why it was
+  flagged.
+  **Allow** covers only what the card shows. **Always allow** appears only when core offers a
+  standing grant for every call on the card and they all name the same grant, and it grants
+  on the click. For a tool call the small line already names what the grant covers; for any
+  other card, and whenever core sent a caution with the grant, one more small line above the
+  buttons says what **Always allow** covers and carries the caution. Each grant covers the
+  matched rule, not only the exact command text; deny rules still cannot be bypassed. This
+  works whether the turn _paused_ awaiting approval (`pending_approval`) or _finished with a
+  reply but skipped_ the gated command (collect-mode `ok` + `pendingApprovals`, what the real
+  agent does) — in the latter case the card is posted alongside the reply.
+  **Calls core holds together arrive as one card.** When core reports a batch for an approval
+  (independent calls to the same tool held in one turn), Slack posts a single card for all of
+  them: the request once when the calls share it (one line per distinct request when they do
+  not), and the tool with how many calls, as `Server / tool × 12`. One click decides exactly the calls the card shows, in the order shown, in one turn with one reply; **Decline** runs none of them. Core files calls under one card wherever the card goes to a person (a turn in Slack, an automation fire, a card sent to someone's DM from a web session); a chat host still gets one card per call, and a tool that offers no standing grant never shares a card. The system prompt asks, once and only when a connector tool can ask for approval, for such calls to be sent together with one shared `purpose`.
+  The buttons carry the card's request and a digest of the requests it shows. If core holds a
+  different set when an **Allow** or **Always allow** click arrives (some were decided
+  elsewhere), nothing is decided and the card is redrawn with what core holds now.
+  **Review details** opens a Slack modal
+  with every call: the tool, every argument in full, and each call's own request when they
+  differ or the card had to cut it; for a command, the whole command and why it was flagged. The
+  modal is read from core when it opens, shows only to the person who asked, and pages with
+  **Previous** / **Next** when the calls do not fit one view. It opens with a placeholder first
+  because Slack honours a click's trigger for three seconds; opening and paging need no scope
+  beyond the interactivity the buttons already use. A long call is split across the modal's pages, each within Slack's limits for a view (100 blocks, 250 kB), so every call can be read whole and allowed in Slack.
+  The card settles to one small line once core accepts the decision and stays that way: **✅ Allowed
+  ·** the tool and how many calls, then the request when the calls share one; a command shows
+  its request alone, or the command when it has neither purpose nor summary. A standing grant adds what it covers and a link to the Approvals
+  section of web Settings, where it can be revoked. The agent's reply
+  arrives as a new message. A card posted away from where the request was made (asked in a
+  channel or group DM, by a subagent or an automation, or on another surface) carries one
+  small line saying where it came from, linked to the Slack thread when there is one, else to
+  the conversation on the web when chat web links are on, and plain words otherwise. The card
+  is posted with link previews off. The line stays on the card through every redraw and under
+  the decision. When core refuses the turn and still holds the
+  approval, the buttons come back with the reason; when core reports the approval expired,
+  the card reads no longer active. A card that is out of date (its calls changed since it was posted, or it offers a grant core no longer offers) is redrawn on an **Allow** or **Always allow** click with what core holds now, and the next click decides; **Decline** needs no match and declines whatever core still holds under the card. The credential card has the same buttons and receipt: **Allow** is one-time access, **Always allow** is ongoing access, and **Decline**; it asks in QM's own words and never shows the requester's purpose text.
 - **Hand-offs are plain DMs.** When channel work needs another member's own logins, files or
   memory, the agent follows the `hand-off` skill: in Open conversations it uses the requester's own
   access; otherwise it sends that person a DM through `POST /v1/reach` with the full request, and
@@ -268,7 +312,7 @@ your per-dev name + tokens live only in your local app and your gitignored `.env
 | DM channel                                                                                                       | `threadRef` = `dm:<channel>` (one continuous session per DM — channel-scoped; the assistant `thread_ts` only routes the reply + native typing status, never session identity)                                                                                                                                                                                                                                                                                                                                                                                          |
 | channel `thread_ts` (root)                                                                                       | `threadRef` = `ch:<channel>:<root>` (one session per thread)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `TurnResult.reply`                                                                                               | posted in-thread; unprompted `refused` (`security_quarantine` included) → silent, addressed `refused` → requester-only (ephemeral in channels) except addressed `security_quarantine` → fixed in-thread acknowledgement; `pending_approval` (or `ok` + `pendingApprovals`, collect-mode) → Block Kit approval buttons                                                                                                                                                                                                                                                  |
-| Block Kit approval button (`block_actions`)                                                                      | `POST /v1/turns` with `approval` (`once` / `session` / `always` / deny)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Block Kit approval button (`block_actions`)                                                                      | `POST /v1/turns` with `approval` (`once` / `always` / deny; `also` names the card's other calls)                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | Pending `/v1/surface-context` request (hanging long-poll, source-authed)                                         | The agent's mid-turn context pull: core resolved the target (current conversation via the capability's opaque destination, or a directory-resolved public channel) and parked the request; the plugin enforces visibility (public, bot-member, not externally shared — or the current conversation itself, even private), fetches history with `before` paging + `match` filtering, and POSTs the messages back (`buildContextWindow`). The default injected window is small (`MAX_RECENT_MESSAGES`, env `SLACK_RECENT_MESSAGES`); context beyond it is pull, not push |
 
 ## Notes / next

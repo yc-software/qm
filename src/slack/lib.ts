@@ -74,6 +74,7 @@ export {
   type StoredApproval,
   recoveredApprovalContext,
   createApprovalRegistry,
+  withOrigin,
 } from "./approval-cards.ts";
 export {
   encodeTs,
