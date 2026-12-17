@@ -39,6 +39,7 @@ export async function hasGenericChatReply(app: Pick<App, "readSurfaceMessages">,
   if (!ref) return false;
   const post = await findMessage(
     { readMessages: (target, opts) => app.readSurfaceMessages(target, { ...opts, sub: ref.thread ?? null }) },
+    GENERIC_CHAT,
     chatContainer(ref),
     messageId,
     { self: true },
