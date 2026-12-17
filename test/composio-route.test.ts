@@ -1634,9 +1634,10 @@ test("native Slack replies upload attachments into the thread as the user", asyn
   const slotUrl = "https://files.slack.com/upload/1";
   try {
     const slot = { ok: true, upload_url: slotUrl, file_id: "F1" };
-    const shared = { ok: true, messages: [{ ts: "123.456" }, { ts: "123.999", files: [{ id: "F1" }] }] };
+    const earlier = { ok: true, messages: [{ ts: "123.456" }], response_metadata: { next_cursor: "more" } };
+    const shared = { ok: true, messages: [{ ts: "123.999", files: [{ id: "F1" }] }] };
     const reply = { ...f.message, attachments: [{ name: "shot.png", blobId }] };
-    f.nativeReplies.push(f.nativeIdentity, { ok: true }, slot, { ok: true }, shared);
+    f.nativeReplies.push(f.nativeIdentity, { ok: true }, slot, { ok: true }, earlier, shared);
     assert.equal((await f.invoke("/v1/composio/slack/reply", reply)).data.ts, "123.999");
     f.nativeReplies.push(f.nativeIdentity, { ok: true }, slot, { ok: true }, { ok: false, error: "missing_scope" });
     const unseen = await f.invoke("/v1/composio/slack/reply", reply);
@@ -1646,8 +1647,9 @@ test("native Slack replies upload attachments into the thread as the user", asyn
     globalThis.fetch = realFetch;
   }
   assert.deepEqual(uploaded, [slotUrl, slotUrl]);
-  const lookup = f.nativeCalls.find((c) => c.method === "conversations.replies")!;
-  assert.partialDeepStrictEqual(lookup.payload, { channel: "C123", ts: "123.456" });
+  const [lookup, nextPage] = f.nativeCalls.filter((c) => c.method === "conversations.replies");
+  assert.partialDeepStrictEqual(lookup!.payload, { channel: "C123", ts: "123.456" });
+  assert.equal((nextPage!.payload as { cursor?: string }).cursor, "more");
   const complete = f.nativeCalls.find((c) => c.method === "files.completeUploadExternal")!;
   assert.equal(complete.token, "alice-user");
   assert.deepEqual(complete.payload, {

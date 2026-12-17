@@ -23,25 +23,39 @@ function slackFiles(raw: unknown): { name: string; blobId: string }[] | null {
 
 type SlackCall = (method: string, payload?: Record<string, unknown>) => Promise<Record<string, unknown> | undefined>;
 const SHARE_LOOKBACK_SECONDS = 60;
+const SHARE_READS = 8;
+const SHARE_READ_GAP_MS = 500;
 
 async function sharedTs(
   connection: { call: unknown },
   fileId: string,
   target: { container: string; root?: string },
   oldest: string,
-): Promise<{ ts?: string; error?: string }> {
-  for (let attempt = 0; attempt < 8; attempt++) {
-    const page = await (connection.call as SlackCall)(target.root ? "conversations.replies" : "conversations.history", {
-      channel: target.container,
-      ...(target.root ? { ts: target.root } : {}),
-      oldest,
-    });
-    if (!page?.ok) return { error: String(page?.error ?? "Slack returned no result") };
-    const shared = parseMessageList(page).messages.find((message) => message.files?.some((file) => file.id === fileId));
-    if (shared?.ts) return { ts: shared.ts };
-    await new Promise((resolve) => setTimeout(resolve, 500));
+): Promise<string> {
+  for (let read = 0; read < SHARE_READS; read++) {
+    let cursor: string | undefined;
+    do {
+      const page = await (connection.call as SlackCall)(
+        target.root ? "conversations.replies" : "conversations.history",
+        {
+          channel: target.container,
+          ...(target.root ? { ts: target.root } : {}),
+          oldest,
+          ...(cursor ? { cursor } : {}),
+        },
+      );
+      if (!page?.ok) throw new Error(`file share lookup: ${String(page?.error ?? "Slack returned no result")}`);
+      const shared = parseMessageList(page).messages.find((message) =>
+        message.files?.some((file) => file.id === fileId),
+      );
+      if (shared?.ts) return shared.ts;
+      cursor = (page.response_metadata as { next_cursor?: string } | undefined)?.next_cursor || undefined;
+    } while (cursor);
+    await new Promise((resolve) => setTimeout(resolve, SHARE_READ_GAP_MS));
   }
-  return {};
+  throw new Error(
+    `file share lookup: no message shares ${fileId} in ${target.container} since ${oldest} after ${SHARE_READS} reads`,
+  );
 }
 
 export async function slackReply(ctx: ApiCtx, send: boolean): Promise<void> {
@@ -149,12 +163,8 @@ export async function slackReply(ctx: ApiCtx, send: boolean): Promise<void> {
         ...((body.text as string).trim() ? { initial_comment: body.text } : {}),
       });
       if (!done?.ok) throw new Error(done?.error ?? "Slack rejected file share");
-      const shared = await sharedTs(connection, uploads[0]!.id, target, beforeShare);
-      if (!shared.ts)
-        throw new Error(
-          `file share lookup: ${shared.error ?? `no message since ${beforeShare} shares ${uploads[0]!.id} in ${target.container}`}`,
-        );
-      return recordReply(shared.ts, connection.user ?? ctx.actor!.p);
+      const ts = await sharedTs(connection, uploads[0]!.id, target, beforeShare);
+      return recordReply(ts, connection.user ?? ctx.actor!.p);
     }
     attemptedSend = true;
     const result = await connection.call("chat.postMessage", {
