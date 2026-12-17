@@ -22,6 +22,7 @@ import { toolIconName, toolRowText } from "./tool-row-text.ts";
 import { approvalRecordText } from "./approval-call.ts";
 import { membersChangedText, systemNoteText } from "./system-note-text.ts";
 import { brandName } from "./brand-name.ts";
+import { playgroundsIn } from "./playground.ts";
 
 interface UserRow {
   role: "user" | "user-with-attachments";
@@ -188,6 +189,7 @@ function transcriptRows(wire: Array<Partial<Item>>, slack: boolean): Row[] {
         at: seqs.length ? Math.max(...seqs) : undefined,
         ...display(message, slack),
         files: reply.deliveredFiles ?? [],
+        playgrounds: playgroundsIn(reply.work?.activity),
         stopped: reply.stopReason === "aborted",
         continuing: reply.continuing,
         via: reply.via ? viaSourceText(reply.via, reply.viaTitle) : undefined,

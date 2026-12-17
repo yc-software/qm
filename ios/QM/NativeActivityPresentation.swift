@@ -44,11 +44,11 @@ struct NativeActivitySummary {
           title = NativeThinkingPresentation(text: reasoningText(block), live: true).title
           icon = "brain"
         case .message:
-          title = "Thinking"
+          title = NativeTranscript.shared.thinkingLabel(live: true)
           icon = "brain"
         }
       } else {
-        title = "Thinking"
+        title = NativeTranscript.shared.thinkingLabel(live: true)
         icon = "brain"
       }
       return
@@ -59,7 +59,7 @@ struct NativeActivitySummary {
     }
     title =
       tools.isEmpty
-      ? "Thought"
+      ? NativeTranscript.shared.thinkingLabel(live: false)
       : NativeTranscript.shared.summary(
         tools.map { ($0.work, $0.active) },
         status: section.items.contains(where: \.turnFailed) ? "failed" : "complete")

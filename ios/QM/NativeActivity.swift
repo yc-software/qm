@@ -248,7 +248,8 @@ struct NativeWorkItem: Identifiable {
   func presentation(active: Bool, turnFailed: Bool = false) -> NativeTranscript.Tool {
     if isThinking {
       return NativeTranscript.Tool(
-        label: "Thinking", icon: "brain", state: active ? "running" : "ok")
+        label: NativeTranscript.shared.thinkingLabel(live: true), icon: "brain",
+        state: active ? "running" : "ok")
     }
     return NativeTranscript.shared.tool(
       call: entry.presentationRole == "tool_call" ? entry : nil,
@@ -616,7 +617,7 @@ struct NativeTimelineActivityGroup: View {
 }
 
 struct NativeThinkingLabel: View {
-  var text = "Thinking"
+  var text = NativeTranscript.shared.thinkingLabel(live: true)
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {

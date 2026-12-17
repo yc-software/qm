@@ -134,8 +134,6 @@ struct ItemBody: Decodable {
     let message: Message?
   }
   let wire: Wire?
-  struct Display: Decodable { let artifact: NativePlayground? }
-  let playground: NativePlayground?
   let display: String?
   let hidden: Bool?
   let attachments: [DeliveredFile]?
@@ -163,11 +161,6 @@ struct ItemBody: Decodable {
     wire = c.logged(Wire.self, forKey: .wire)
     let fields = try NativeActivityValue(from: decoder)
     display = fields["display"]?.string
-    if case .object = fields["display"] {
-      playground = c.logged(Display.self, forKey: .display)?.artifact
-    } else {
-      playground = nil
-    }
     hidden = c.logged(Bool.self, forKey: .hidden)
     attachments = c.logged([DeliveredFile].self, forKey: .attachments)
     files = c.logged([DeliveredFile].self, forKey: .files)

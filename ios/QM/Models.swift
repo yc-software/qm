@@ -543,7 +543,11 @@ func chatMessages(_ items: [Item], runID: String? = nil, surface: String? = nil)
       reply.continuing = row.continuing
       reply.earlier = row.earlier ?? []
       reply.workSeconds = activity.isEmpty ? nil : row.seconds
-      let shown = !reply.text.isEmpty || !files.isEmpty || !activity.isEmpty
+      reply.playgrounds = (row.playgrounds ?? []).filter {
+        FilePreviewResource.path(for: $0.artifactId) != nil
+      }
+      let shown =
+        !reply.text.isEmpty || !files.isEmpty || !activity.isEmpty || !reply.playgrounds.isEmpty
       if shown { messages.append(reply) }
       if row.stopped == true {
         messages.append(
@@ -577,20 +581,6 @@ func chatMessages(_ items: [Item], runID: String? = nil, surface: String? = nil)
     default:
       Log.decoding.error("Unknown transcript row kind \(row.kind, privacy: .public)")
     }
-  }
-  var shownPlaygrounds = Set<String>()
-  for entry in items {
-    guard entry.tool == "miniapp", entry.presentationRole == "tool_result", entry.succeeded,
-      let seq = entry.seq, let artifact = entry.body?.playground, artifact.kind == "playground",
-      FilePreviewResource.path(for: artifact.artifactId) != nil,
-      !artifact.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-      shownPlaygrounds.insert(artifact.id).inserted
-    else { continue }
-    messages.insert(
-      ChatMessage(
-        id: entry.id, role: "assistant", text: "", playgrounds: [artifact], runID: runs[seq] ?? nil,
-        sequence: seq, createdAt: entry.createdAt),
-      at: messages.firstIndex { ($0.sequence ?? Int.min) > seq } ?? messages.endIndex)
   }
   var references: [String: DeliveredFile] = [:]
   for index in messages.indices {

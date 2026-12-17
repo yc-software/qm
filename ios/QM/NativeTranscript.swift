@@ -41,6 +41,7 @@ final class NativeTranscript: @unchecked Sendable {
     var label: String? = nil
     var reason: String? = nil
     var mail: SubagentMail? = nil
+    var playgrounds: [NativePlayground]? = nil
   }
 
   struct Tool: Decodable {
@@ -85,6 +86,8 @@ final class NativeTranscript: @unchecked Sendable {
       decoded(NativeThinkingPresentation.self, "thinking", text, live)
     } ?? NativeThinkingPresentation(title: live ? "Thinking" : "Thought", body: text)
   }
+
+  func thinkingLabel(live: Bool) -> String { thinking("", live: live).title }
 
   func worked(_ seconds: Double) -> String {
     memoized("worked\(seconds)") { invoke("worked", [seconds]) } ?? "Worked"
