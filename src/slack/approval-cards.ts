@@ -457,9 +457,10 @@ export function approvalDecisionMessage(
 ): SlackApprovalMessage {
   const line = decisionLine(record, decidedNames(approvals).replaceAll("\n", " "));
   const covers = approvals[0]?.grantCovers;
+  const covering = (what: string) => withRevoke(`Covers ${inlineCode(what)} in every conversation.`, settingsUrl);
   const coverage =
     record.decision === "always" && covers && record.state === "done"
-      ? [withRevoke(`Covers ${inlineCode(escapeSlackText(covers))} in every conversation.`, settingsUrl)]
+      ? [covering(clip(escapeSlackText(covers), SLACK_TEXT_MAX_CHARS - covering("…").length))]
       : [];
   return {
     text: [escapeSlackText(line), ...coverage, ...extra].join("\n"),

@@ -452,6 +452,9 @@ test("the decision card is one quiet line: what was decided and what it was", ()
   ]);
   assert.equal(decided("once", "done", covered).length, 1);
   assert.equal(decided("always", "pending", covered).length, 1);
+  const widely = { ...covered, grantCovers: `Commands matching ${"a|".repeat(1_600)}` };
+  const wide = decided("always", "done", widely)[1]!;
+  assert.ok(wide.length <= 3_000 && wide.endsWith("…` in every conversation. Revoke in Settings on the web."));
 
   const shell = approvalDecisionMessage([{ command: "rm *.log <!here>\n" }], { decision: "always", state: "done" }, [
     "Ok.",
