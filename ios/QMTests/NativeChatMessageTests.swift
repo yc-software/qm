@@ -91,7 +91,8 @@ final class NativeConversationToolsTests: XCTestCase {
       client: client, sessionID: "s1",
       about: message(
         role: "assistant", sequence: 7,
-        text: "\n\nThe answer is 42.\nIt always was.\n\nHere is how I worked it out.\n\nDone."))
+        text: "\n\nThe **answer** is [42](https://x.test).\nIt always was.\n\nHere is how.\n\nDone."
+      ))
     XCTAssertEqual(conversation.id, "side1")
     XCTAssertEqual(requests.map(\.path), ["/api/sessions/s1/fork"])
     let anchor = try XCTUnwrap(requests[0].body["sideChat"] as? [String: Any])

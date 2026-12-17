@@ -34,12 +34,16 @@ struct WorkspaceMarkdownImages: MarkdownUI.ImageProvider {
   let client: APIClient
   let files: [DeliveredFile]
 
-  func makeImage(url: URL?) -> some View {
-    WorkspaceMarkdownImage(url: url, client: client, files: files)
+  @ViewBuilder func makeImage(url: URL?) -> some View {
+    if let math = url.flatMap(MessageMath.latex) {
+      NativeMathBlock(latex: math.latex)
+    } else {
+      WorkspaceMarkdownImage(url: url, client: client, files: files)
+    }
   }
 }
 
-private struct WorkspaceMarkdownImage: View {
+struct WorkspaceMarkdownImage: View {
   let url: URL?
   let client: APIClient
   let files: [DeliveredFile]
@@ -74,7 +78,15 @@ private struct WorkspaceMarkdownImage: View {
       {
         NativeMarkdownImageLoading()
       } else if let url, ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
-        Link(destination: url) { Label("Open external image", systemImage: "photo") }
+        AsyncImage(url: url) { phase in
+          if let image = phase.image {
+            image.resizable().scaledToFit()
+          } else if phase.error != nil {
+            Link(destination: url) { Label("Open external image", systemImage: "photo") }
+          } else {
+            NativeMarkdownImageLoading()
+          }
+        }
       } else {
         Label("Image unavailable", systemImage: "photo.badge.exclamationmark")
       }
@@ -150,6 +162,10 @@ struct WorkspaceInlineImages: InlineImageProvider {
   let files: [DeliveredFile]
 
   func image(with url: URL, label: String) async throws -> Image {
+    if let math = MessageMath.latex(url) {
+      return MessageMath.image(math.latex, display: false, fontSize: 17)
+        ?? Image(systemName: "function")
+    }
     guard let path = MarkdownImageResource.path(url, baseURL: client.baseURL, files: files) else {
       return Image(systemName: "photo")
     }

@@ -18,8 +18,10 @@ struct ChatView: View {
   @State private var showingRuntime = false
   @State private var showingAgents = false
   @State private var openedConversation: Conversation?
+  @State private var links = ConversationLinks()
   @State private var startingSideChat = false
   @State private var followsLatest = true
+  @State private var unseenBelow = false
   @State private var transcriptLaidOut = false
   @State private var readerScrolling = false
   // The bottom bar's height with the dictation panel closed, and how far the open panel
@@ -136,6 +138,8 @@ struct ChatView: View {
       }
     }
     .task(id: model.transcriptEntries.count) { await position(proxy) }
+    .onChange(of: model.transcriptEntries.last?.id) { if !followsLatest { unseenBelow = true } }
+    .onChange(of: followsLatest) { _, following in if following { unseenBelow = false } }
     .onChange(of: transcriptLaidOut) { _, laidOut in
       if laidOut { Task { await position(proxy) } }
     }
@@ -211,6 +215,18 @@ struct ChatView: View {
     .toolbarBackground(QMTheme.paper, for: .navigationBar)
     .toolbarBackground(.visible, for: .navigationBar)
     .environment(\.qmSessionID, model.conversation.id)
+    .environment(\.qmConversationLinks, links)
+    .navigationDestination(item: $links.opened) { link in
+      NativeConversationDestination(
+        client: model.client, user: model.user, sessionID: link.id,
+        initialSequence: link.sequence)
+    }
+    .onChange(of: links.jump) { _, sequence in
+      guard let sequence else { return }
+      links.jump = nil
+      followsLatest = false
+      targetSequence = sequence
+    }
     // A blank chat has no title; the greeting says enough.
     .navigationTitle(navigationTitleText)
     .navigationBarTitleDisplayMode(.inline)
@@ -307,6 +323,22 @@ struct ChatView: View {
 
   @ToolbarContentBuilder
   private var conversationToolbar: some ToolbarContent {
+    ToolbarItem(placement: .principal) {
+      VStack(spacing: 0) {
+        HStack(spacing: 6) {
+          Text(navigationTitleText).font(.headline).lineLimit(1)
+          if model.conversation.forkedFrom != nil {
+            Text("fork").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+              .padding(.horizontal, 5).padding(.vertical, 1)
+              .overlay { Capsule().strokeBorder(QMTheme.border) }
+          }
+        }
+        if let context = model.conversation.contextLabel, !navigationTitleText.contains(context) {
+          Text(context).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        }
+      }
+      .accessibilityElement(children: .combine)
+    }
     ToolbarItem(placement: .topBarTrailing) {
       Menu {
         if model.conversation.localOnly != true {
@@ -391,8 +423,13 @@ struct ChatView: View {
           .background(QMTheme.paper, in: Circle())
           .overlay(Circle().strokeBorder(QMTheme.border))
           .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
+          .overlay(alignment: .topTrailing) {
+            if unseenBelow {
+              Circle().fill(QMTheme.unread).frame(width: 10, height: 10)
+            }
+          }
       }
-      .accessibilityLabel("Jump to latest message")
+      .accessibilityLabel(unseenBelow ? "Jump to new messages" : "Jump to latest message")
       .padding(16)
     }
   }
@@ -409,7 +446,7 @@ struct ChatView: View {
       if pinsExpanded {
         ForEach(model.pins) { pin in
           VStack(alignment: .leading, spacing: 6) {
-            Text(pin.text ?? pin.preview ?? "Pinned message").textSelection(.enabled)
+            MessageMarkdown(text: pin.text ?? pin.preview ?? "Pinned message", client: model.client)
             if pin.text != nil, let preview = pin.preview {
               Text(preview).font(.caption).foregroundStyle(.secondary)
             }
@@ -511,8 +548,12 @@ struct ChatView: View {
       visible, activeRunID: model.activeRunID, status: model.workStatus)
     let slack =
       model.conversation.surface == "slack" ? NativeSlackThreadLayout(messages) : nil
+    let othersTyped = messages.contains {
+      $0.role == "user" && $0.speakerID != nil
+        && !MessageSpeakers.same($0.speakerID, identity?.user)
+    }
     let showSpeakers =
-      model.conversation.isShared
+      model.conversation.isShared || othersTyped
       || Set(messages.filter { $0.role == "user" }.compactMap(\.speaker)).count > 1
     return LazyVStack(alignment: .leading, spacing: 16) {
       Group {
@@ -526,7 +567,7 @@ struct ChatView: View {
             Task { await model.loadEarlier() }
           } label: {
             NativeActionLabel(
-              title: "Load earlier messages",
+              title: "Show earlier messages",
               busyTitle: targetSequence != nil
                 ? "Loading selected message…" : "Loading earlier messages…",
               busy: model.loadingEarlier)
