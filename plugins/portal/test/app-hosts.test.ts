@@ -137,6 +137,8 @@ test("a shared-host session hands off to its own company's app host as a host-on
   const claims = open(readCookie(cookie.split(";")[0], "portal_session"), sessionKey);
   assert.equal(claims?.t, alpha);
   assert.equal((await onHost("nitroduck-dash.qm.test", handoff)).status, 400);
+  const relayed = await onHost("mt.qm.test", `/auth/host?to=${encodeURIComponent(to)}`, cookie.split(";")[0]);
+  assert.match(relayed.location, /^\/auth\/login\?returnTo=/);
 });
 
 test("another company's app host gets no handoff and is sent to sign in", async () => {
