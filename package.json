@@ -108,6 +108,7 @@
     "fastify": "^5.12.5",
     "fflate": "0.8.3",
     "jose": "^6.2.3",
+    "light-my-request": "^6.6.0",
     "lru-cache": "^11.5.2",
     "marked": "^18.1.2",
     "modal": "^0.10.1",

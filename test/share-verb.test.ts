@@ -22,7 +22,7 @@ import { createPostgresFileArtifactStore } from "../src/files/postgres-file-arti
 import { testDatabaseUrl, testAdvisoryLock, testMap } from "./support/test-database.ts";
 import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
 import { allGrants } from "./support/acl-grants.ts";
-import { signOffs } from "./support/signed-off-action.ts";
+import { approvedRequest, signOffs } from "./support/signed-off-action.ts";
 import { liveRunClaims, liveRunStore } from "./support/live-run.ts";
 import type { PendingApprovalRecord } from "../src/types.ts";
 import type { Tenant } from "../src/tenants/context.ts";
@@ -801,12 +801,13 @@ function callShareRoute(state: FakeState, capability: CapabilityClaims | null, b
   };
   const signedOff = signOffs({ getItems: async () => [] });
   const run = { actorId: capability?.actorId ?? "", sessionId: "dm:live", runId: `live:${capability?.actorId}` };
-  const headers = capability && signOff ? signedOff.approve(run, { method: "POST", path: "/v1/share", body }) : {};
+  const approved =
+    capability && signOff ? signedOff.approve(run, { method: "POST", path: "/v1/share", body }) : undefined;
   const ctx = {
     res,
     method: "POST",
     url: new URL("http://localhost/v1/share"),
-    req: { headers },
+    req: approvedRequest(approved),
     deps: {
       control: createRefusingControlService(fakeApp(state)),
       runs: liveRunStore(),

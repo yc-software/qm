@@ -61,6 +61,49 @@ function envSlackAccountRuntimes(
   );
 }
 
+export function apiServerDeps(
+  config: Config,
+  env: NodeJS.ProcessEnv,
+  built: ReturnType<typeof buildApp>,
+  tenant: string | undefined,
+  reconcile?: () => Promise<void>,
+) {
+  const slackConfig = slackPluginConfigFromEnv(env);
+  const slackApiUrl = env.SLACK_API_URL?.trim() ? normalizeSlackApiUrl(env.SLACK_API_URL.trim()) : undefined;
+  let slackEnvironmentState: "absent" | "configured" | "partial" =
+    env.SLACK_BOT_TOKEN || env.SLACK_APP_TOKEN ? "partial" : "absent";
+  if (slackConfig) slackEnvironmentState = "configured";
+  return {
+    ...built,
+    slackEnvironmentState: tenant ? slackEnvironmentState : "absent",
+    slackEnvBotToken: tenant ? slackConfig?.botToken : undefined,
+    ...(tenant ? { slackEnvTenant: tenant } : {}),
+    ...(slackApiUrl ? { slackWebClient: slackWebClientFactory(slackApiUrl) } : {}),
+    managedSlack: env.QM_SLACK_SERVICE_URL
+      ? createManagedSlack({
+          serviceUrl: env.QM_SLACK_SERVICE_URL,
+          ...(env.QM_SLACK_SERVICE_TOKEN ? { token: env.QM_SLACK_SERVICE_TOKEN } : {}),
+          appId: env.QM_SLACK_APP_ID ?? "",
+          store: built.slackInstallation,
+          reconcile,
+        })
+      : undefined,
+    openaiApiKey: config.openaiApiKey,
+    ...(config.openaiFederation
+      ? { openaiFederatedCredential: openaiFederatedCredential(config.openaiFederation) }
+      : {}),
+    ...(env.PORTAL_SESSION_SECRET
+      ? {
+          portalSession: {
+            secret: env.PORTAL_SESSION_SECRET,
+            maxAgeSeconds: sessionLifetime(env).max,
+            apiOrigins: parseAllowedOrigins(env.PORTAL_API_ALLOWED_ORIGINS).origins,
+          },
+        }
+      : {}),
+  };
+}
+
 export async function startQm(
   config: Config,
   { env = {}, ...overrides }: Parameters<typeof buildApp>[1] & { env?: NodeJS.ProcessEnv } = {},
@@ -73,20 +116,15 @@ export async function startQm(
       console.error(`[scheduler] misconfiguration: could not install the cron job queue: ${errMessage(error)}`);
     });
   const tenant = await bindBootTenant(() => readBootTenant(config.databaseUrl!));
+  const serverDeps = apiServerDeps(
+    config,
+    env,
+    built,
+    tenant,
+    config.backgroundWorkEnabled ? () => slackRuntime.reconcile() : undefined,
+  );
+  const { managedSlack } = serverDeps;
   const slackConfig = slackPluginConfigFromEnv(env);
-  const slackApiUrl = env.SLACK_API_URL?.trim() ? normalizeSlackApiUrl(env.SLACK_API_URL.trim()) : undefined;
-  let slackEnvironmentState: "absent" | "configured" | "partial" =
-    env.SLACK_BOT_TOKEN || env.SLACK_APP_TOKEN ? "partial" : "absent";
-  if (slackConfig) slackEnvironmentState = "configured";
-  const managedSlack = env.QM_SLACK_SERVICE_URL
-    ? createManagedSlack({
-        serviceUrl: env.QM_SLACK_SERVICE_URL,
-        ...(env.QM_SLACK_SERVICE_TOKEN ? { token: env.QM_SLACK_SERVICE_TOKEN } : {}),
-        appId: env.QM_SLACK_APP_ID ?? "",
-        store: built.slackInstallation,
-        reconcile: config.backgroundWorkEnabled ? () => slackRuntime.reconcile() : undefined,
-      })
-    : undefined;
   const draining = new AbortController();
   const web =
     config.publicPort === undefined
@@ -102,25 +140,7 @@ export async function startQm(
           ),
         };
   const server = createServer(built.app, {
-    ...built,
-    slackEnvironmentState: tenant ? slackEnvironmentState : "absent",
-    slackEnvBotToken: tenant ? slackConfig?.botToken : undefined,
-    ...(tenant ? { slackEnvTenant: tenant } : {}),
-    ...(slackApiUrl ? { slackWebClient: slackWebClientFactory(slackApiUrl) } : {}),
-    managedSlack,
-    openaiApiKey: config.openaiApiKey,
-    ...(config.openaiFederation
-      ? { openaiFederatedCredential: openaiFederatedCredential(config.openaiFederation) }
-      : {}),
-    ...(env.PORTAL_SESSION_SECRET
-      ? {
-          portalSession: {
-            secret: env.PORTAL_SESSION_SECRET,
-            maxAgeSeconds: sessionLifetime(env).max,
-            apiOrigins: parseAllowedOrigins(env.PORTAL_API_ALLOWED_ORIGINS).origins,
-          },
-        }
-      : {}),
+    ...serverDeps,
     ...(web ? { web } : {}),
     draining: draining.signal,
   });

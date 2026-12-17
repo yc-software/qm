@@ -653,13 +653,15 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
     requirePortalIdentity,
     allowUnsignedSourceAuth,
   };
-  const server = createHttpServer((req, res) => {
+  const listener: RequestListener = (req, res) => {
     req.on("error", () => res.destroy());
     res.on("error", () => res.destroy());
     void withRequestContext("core", req, res, () => front(req, res)).catch((err: unknown) =>
       respondError(req, res, err),
     );
-  });
+  };
+  if (deps.inProcessApi) deps.inProcessApi.listener = listener;
+  const server = createHttpServer(listener);
   server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     socket.on("error", () => socket.destroy());
     void upgradeFront(req, socket, head).catch((error: unknown) => failUpgrade(socket, "deployment-websocket", error));

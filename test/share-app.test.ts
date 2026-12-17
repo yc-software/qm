@@ -17,7 +17,7 @@ import { resolveShareTarget as resolveTarget } from "../src/api/artifact-share.t
 import type { ApiCtx } from "../src/api/routes/route.ts";
 import type { CapabilityClaims } from "../src/auth/capability-token.ts";
 import { liveRunClaims, liveRunStore } from "./support/live-run.ts";
-import { signOffs } from "./support/signed-off-action.ts";
+import { approvedRequest, signOffs } from "./support/signed-off-action.ts";
 import type { PendingApprovalRecord } from "../src/types.ts";
 import type { RecipientResolution } from "../src/directory/directory-store.ts";
 import type { Sandbox, SandboxHandle } from "../src/sandbox/sandbox.ts";
@@ -123,13 +123,13 @@ function callManage(
   };
   const url = new URL(`http://localhost/v1/apps/${id}`);
   const action = { method: "POST", path: url.pathname, ...(body === undefined ? {} : { body }) };
-  const headers =
+  const approved =
     capability && signOff
       ? signedOff.approve(
           { actorId: capability.actorId, sessionId: "dm:live", runId: `live:${capability.actorId}` },
           action,
         )
-      : {};
+      : undefined;
   const ctx = {
     res,
     app,
@@ -151,7 +151,7 @@ function callManage(
       publicUrl: "https://web.example",
     },
     url,
-    req: { headers: { host: "localhost", ...headers } },
+    req: approvedRequest(approved, { host: "localhost" }),
   } as unknown as ApiCtx;
   return handle(ctx).then(() => out);
 }

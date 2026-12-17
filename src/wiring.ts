@@ -465,6 +465,7 @@ import { createGenericChatNotices, genericChatRunNotice } from "./surfaces/gener
 import { GENERIC_CHAT, genericChatOrganizationBearer } from "./surfaces/generic-chat/protocol.ts";
 import { automationDestination } from "./core/turn-origin.ts";
 import { type probeModel, type ProviderKeys } from "./model/model-runtime.ts";
+import type { InProcessApi } from "./tools/self-api.ts";
 
 export interface Runtime {
   start(services?: BackgroundServices): void;
@@ -528,6 +529,7 @@ export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   modelGatewayTransport?: ModelGatewayTransportConfig;
   modelRoutes: ModelRoutes;
   modelVerifier: ModelVerifier;
+  inProcessApi?: InProcessApi;
   memoryRegistry: MemoryRegistryStore;
   scheduler: Scheduler;
   loops: LoopServiceDeps;
@@ -2360,6 +2362,7 @@ export function buildApp(
     desktop: () => enabledPeople(featureFlags, "web_notifications"),
     ...(apns ? { push: apns.send } : {}),
   });
+  const inProcessApi: InProcessApi = {};
   const orchestratorDeps: OrchestratorDeps = {
     advisoryLock,
     admittedWork,
@@ -2404,6 +2407,7 @@ export function buildApp(
     capabilitySecret: config.capabilitySecret,
     capabilityTokenCompression: config.capabilityTokenCompression,
     apiBaseUrl: config.apiBaseUrl,
+    inProcessApi,
     publicWebUrl: config.publicWebUrl,
     chatWebUrl: config.chatWebUrl,
     webhookPublicUrl: config.publicUrl,
@@ -3463,6 +3467,7 @@ export function buildApp(
   return {
     ...appDeps,
     ...coreSettings(config, sandbox, drain),
+    inProcessApi,
     baseModelDefault: configuredModel(config) ?? fallback.modelId,
     app,
     checkReadiness: async (signal) => {
