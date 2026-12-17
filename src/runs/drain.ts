@@ -35,7 +35,6 @@ export function createDrainController(opts: {
   let transition: Promise<void> | null = null;
   let reporting = false;
   let ingressOpen = false;
-  let reportedListening = false;
   let ingressChange: Promise<void> = Promise.resolve();
   const setIngress = (open: boolean, current: BackgroundServices): Promise<void> => {
     if (open === ingressOpen) return ingressChange;
@@ -48,10 +47,9 @@ export function createDrainController(opts: {
   };
   let beats: Promise<unknown> = Promise.resolve();
   const beat = (): ReturnType<InstanceRegistry["beat"]> => {
-    const next = beats.then(() => {
-      reportedListening = ingressOpen && (services?.ingressListening() ?? false);
-      return opts.registry.beat(reporting, reportedListening);
-    });
+    const next = beats.then(() =>
+      opts.registry.beat(reporting, ingressOpen && (services?.ingressListening() ?? false)),
+    );
     beats = next.catch(() => {});
     return next;
   };
@@ -123,7 +121,7 @@ export function createDrainController(opts: {
     immediate: true,
   });
   const waitingSweeper: Sweeper = createSweeper(
-    () => (waiting || superseded || (ingressOpen && !reportedListening) ? sweep() : undefined),
+    () => (waiting || (superseded && ingressOpen) ? sweep() : undefined),
     waitingSweepMs,
     { label: "deploy-drain-waiting" },
   );
