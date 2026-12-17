@@ -466,7 +466,7 @@ export async function startSlackPlugin(
     ...(denyResponder ? { denyResponder } : {}),
     ...(cfg.chatWebUrl ? { chatWebUrl: cfg.chatWebUrl } : {}),
     ...(!cfg.externalAccess
-      ? { backfillHistory: (client: unknown, channel: string) => readHistory(client, channel) }
+      ? { backfillHistory: (client: unknown, channel: string) => readHistory.refill(client, channel) }
       : {}),
     ensureHeader,
   });

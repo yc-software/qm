@@ -8,6 +8,7 @@ import { fold } from "../identity/user-tenancy.ts";
 import type {
   CachedMessage,
   ContainerState,
+  HistoryFill,
   LiveFallback,
   IngestEvent,
   RecalledRoomMessage,
@@ -21,6 +22,7 @@ export type {
   ActiveThread,
   CachedMessage,
   ContainerSummary,
+  HistoryFill,
   IngestEvent,
   LiveFallback,
   ReadMessagesOpts,
@@ -115,6 +117,37 @@ export function createPostgresSurfaceCache(
   const liveFallback = opts.liveFallback;
   const claimMemoryOnIngest = opts.claimMemoryOnIngest === true;
 
+  async function recordHistoryFill(
+    client: { query(sql: string, params?: unknown[]): Promise<unknown> },
+    fill: HistoryFill,
+    now: number,
+  ): Promise<void> {
+    const where = [orgId, ...keyOf(fill), fill.container];
+    if (fill.before) {
+      await client.query(
+        `UPDATE channel_history_fills SET
+           oldest_ts = CASE WHEN $6::text IS NULL OR $6::numeric >= oldest_ts::numeric THEN oldest_ts ELSE $6 END,
+           complete = complete OR $7, filled_at = $8
+         WHERE org_id = $1 AND surface = $2 AND account = $3 AND container = $4 AND thread = $5
+           AND oldest_ts::numeric <= $9::numeric`,
+        [...where, fill.thread ?? "", fill.oldestTs ?? null, fill.complete, now, fill.before],
+      );
+      return;
+    }
+    if (fill.resetThreads)
+      await client.query(
+        "DELETE FROM channel_history_fills WHERE org_id = $1 AND surface = $2 AND account = $3 AND container = $4 AND thread <> ''",
+        where,
+      );
+    await client.query(
+      `INSERT INTO channel_history_fills(org_id, surface, account, container, thread, oldest_ts, complete, filled_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+       ON CONFLICT (tenant_id, org_id, surface, account, container, thread) DO UPDATE SET
+         oldest_ts = EXCLUDED.oldest_ts, complete = EXCLUDED.complete, filled_at = EXCLUDED.filled_at`,
+      [...where, fill.thread ?? "", fill.oldestTs ?? null, fill.complete, now],
+    );
+  }
+
   function rowToMessage(r: Record<string, unknown>): CachedMessage {
     return {
       ...(r.surface !== DEFAULT_SURFACE ? { surface: r.surface as string } : {}),
@@ -145,8 +178,9 @@ export function createPostgresSurfaceCache(
   }
 
   return {
-    async ingest(events, { rooms = [], backfill = false } = {}) {
-      if (!events.length && !rooms.length) return { upserted: 0 };
+    async ingest(events, opts = {}) {
+      const { rooms = [], backfill = false, fill } = opts;
+      if (!events.length && !rooms.length && !fill) return { upserted: 0 };
       const now = Date.now();
       let upserted = 0;
       await withPgTransaction(await pool(), async (client) => {
@@ -279,8 +313,24 @@ export function createPostgresSurfaceCache(
             ],
           );
         }
+        if (fill) await recordHistoryFill(client, fill, now);
       });
       return { upserted };
+    },
+
+    async historyFill(container, thread, key) {
+      const rows = await q(
+        "SELECT oldest_ts, complete FROM channel_history_fills WHERE org_id = $1 AND surface = $2 AND account = $3 AND container = $4 AND thread = $5",
+        [orgId, ...keyOf(key), container, thread ?? ""],
+      );
+      const r = rows[0];
+      if (!r) return null;
+      return {
+        container,
+        ...(thread ? { thread } : {}),
+        ...(r.oldest_ts != null ? { oldestTs: r.oldest_ts as string } : {}),
+        complete: r.complete === true,
+      };
     },
 
     async markHandled(container, ts, key) {

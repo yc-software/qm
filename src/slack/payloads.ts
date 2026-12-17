@@ -185,10 +185,19 @@ export interface SlackHistoryMessage {
   files?: SlackFile[];
 }
 
-export function parseMessageList(res: unknown): { messages: SlackHistoryMessage[]; hasMore: boolean } {
+export function parseMessageList(res: unknown): {
+  messages: SlackHistoryMessage[];
+  hasMore: boolean;
+  nextCursor?: string;
+} {
   const r = rec(res);
   const list = r?.messages;
-  return { messages: Array.isArray(list) ? list : [], hasMore: Boolean(r?.has_more) };
+  const nextCursor = coerced(rec(r?.response_metadata)?.next_cursor);
+  return {
+    messages: Array.isArray(list) ? list : [],
+    hasMore: Boolean(r?.has_more),
+    ...(nextCursor ? { nextCursor } : {}),
+  };
 }
 
 function fileIdsOf(entries: unknown): string[] {

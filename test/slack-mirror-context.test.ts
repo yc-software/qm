@@ -19,8 +19,9 @@ function fixture() {
   const cache = createPostgresSurfaceCache(testDatabaseUrl());
   const core = {
     readSurfaceMessages: cache.readMessages,
-    rememberSurfaceHistory: async (events) => {
-      await cache.ingest(events);
+    surfaceHistoryFill: cache.historyFill,
+    rememberSurfaceHistory: async (events, fill) => {
+      await cache.ingest(events, fill ? { fill } : {});
     },
   } as SlackCoreClient;
   const readHistory = createSlackHistoryReader({
@@ -120,17 +121,28 @@ test("a top-level tag after a multi-day gap still sees earlier channel messages"
   assert.equal(earlier?.text, "the Claude key errors when I chat");
 });
 
-test("missing parent falls back once then the returned parent is stored for later turns", async () => {
+test("a thread fill follows reply cursors, is stored, and is retried only while incomplete", async () => {
   const { cache, readHistory, client } = fixture();
-  await cache.ingest([{ container: "C1", ts: "2.000000", sub: "1.000000", text: "reply" }]);
-  let reads = 0;
-  client.conversations.replies = async () => {
-    reads++;
-    return { messages: [{ ts: "1.000000", text: "parent" }], has_more: true } as never;
-  };
+  await cache.ingest([{ container: "C1", ts: "3.000000", sub: "1.000000", text: "latest reply" }]);
+  const cursors: unknown[] = [];
+  let lost = true;
+  client.conversations.replies = (async (args: { cursor?: string }) => {
+    cursors.push(args.cursor);
+    if (!args.cursor)
+      return {
+        messages: [{ ts: "1.000000", text: "parent" }],
+        has_more: true,
+        ...(lost ? {} : { response_metadata: { next_cursor: "page2" } }),
+      } as never;
+    return { messages: [{ ts: "2.000000", text: "middle", thread_ts: "1.000000" }] } as never;
+  }) as never;
   assert.match((await readHistory(client, "C1", "1.000000")).note!, /truncated/);
-  await readHistory(client, "C1", "1.000000");
-  assert.equal(reads, 1);
+  lost = false;
+  const filled = await readHistory(client, "C1", "1.000000");
+  assert.deepEqual(filled.raw.map((m) => m.text).sort(), ["latest reply", "middle", "parent"]);
+  const stored = await readHistory(client, "C1", "1.000000");
+  assert.deepEqual(stored.raw.map((m) => m.text).sort(), ["latest reply", "middle", "parent"]);
+  assert.deepEqual(cursors, [undefined, undefined, "page2"]);
 });
 
 test("partial mirror retains Slack throttling guidance", async () => {
