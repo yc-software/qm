@@ -258,7 +258,7 @@ final class ForegroundSyncTests: XCTestCase {
     defer { model.signOut() }
     let key = client.url("api/sessions").absoluteString
     ForegroundSyncProtocol.held.withLock { $0[key] = 3 }
-    let watch = Task { await model.watchConversations(interval: .milliseconds(20)) }
+    let watch = Task { await model.watchConversations(retry: .milliseconds(20)) }
     try await eventually { model.conversations.count == 2 }
     XCTAssertEqual(model.conversations.count, 2)
     XCTAssertEqual(model.conversations.first { $0.id == "one" }?.working, false)

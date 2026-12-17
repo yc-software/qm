@@ -225,28 +225,39 @@ final class SameOriginRedirects: NSObject, URLSessionTaskDelegate, Sendable {
   }
 
   func stream(_ runID: String, onEvent: (StreamEvent) throws -> Void) async throws {
+    try await events(
+      "api/runs/\(runID)/events",
+      onEvent: { received in
+        let event = try JSONDecoder().decode(StreamEvent.self, from: received.data)
+        try onEvent(event)
+        return event.type == "RUN_FINISHED" || event.run?.isFinished == true
+      })
+  }
+
+  func events(
+    _ path: String, onOpen: () async -> Void = {}, onEvent: (ServerEvent) throws -> Bool
+  ) async throws {
     let current = generation
-    var request = try request("api/runs/\(runID)/events")
+    var request = try request(path)
     request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
     let (bytes, response) = try await session.bytes(for: request, delegate: redirects)
     defer { bytes.task.cancel() }
     try check(response, generation: current)
-    try await Self.readEvents(bytes) { data in
+    await onOpen()
+    try await Self.readEvents(bytes) { event in
       guard current == self.generation else { throw CancellationError() }
-      let event = try JSONDecoder().decode(StreamEvent.self, from: data)
-      try onEvent(event)
-      return event.type == "RUN_FINISHED" || event.run?.isFinished == true
+      return try onEvent(event)
     }
   }
 
   nonisolated private static func readEvents(
-    _ bytes: URLSession.AsyncBytes, onData: @MainActor (Data) throws -> Bool
+    _ bytes: URLSession.AsyncBytes, onEvent: @MainActor (ServerEvent) throws -> Bool
   ) async throws {
     var decoder = EventStreamDecoder()
     for try await byte in bytes {
-      guard let data = decoder.push(byte) else { continue }
+      guard let event = decoder.push(byte) else { continue }
       try Task.checkCancellation()
-      if try await onData(data) { return }
+      if try await onEvent(event) { return }
     }
   }
 

@@ -25,7 +25,7 @@ struct WorkspaceContext: Decodable, Identifiable, Hashable {
   var section: String { isPersonal ? "Personal" : "Shared" }
   var title: String {
     if isPersonal { return "Personal" }
-    return name ?? (scopeKind == .group ? "Group DM" : "Channel")
+    return sharedContextLabel(scopeId: scopeId, name: name) ?? name ?? "Shared workspace"
   }
 }
 
@@ -307,7 +307,7 @@ struct ContextDetailView: View {
               conversation: conversation, client: model.client, user: identity.user,
               knownSession: conversation.localOnly != true))
         } label: {
-          NativeConversationRow(conversation: conversation)
+          NativeConversationRow(conversation: conversation, showsContext: false)
         }
       }
       if model.nextCursors[context.scopeId] != nil {
