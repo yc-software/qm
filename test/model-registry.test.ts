@@ -111,8 +111,8 @@ test("Haiku 5.5 offers every effort, keeps thinking off available, rejects tempe
   assert.equal(safeModelMetadata(id)?.label, "Haiku 5.5");
   assert.deepEqual(safeModelMetadata(id)?.effortLevels, [
     "auto",
-    "default",
     "adaptive",
+    "default",
     "low",
     "medium",
     "high",

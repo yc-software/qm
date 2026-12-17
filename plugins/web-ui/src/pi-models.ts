@@ -1,5 +1,6 @@
 import { getRuntimeConfig } from "./runtime-config-cache.ts";
 import type { Api, Model } from "@earendil-works/pi-ai";
+import type { EffortLevel } from "./runtime-capabilities.ts";
 
 export type ModelMetadata = Pick<
   Model<Api>,
@@ -8,9 +9,13 @@ export type ModelMetadata = Pick<
   label: string;
   buttonLabel: string;
   fastMode: boolean;
-  effortLevels?: string[];
+  efforts: Array<{ value: EffortLevel; label: string }>;
+  nearestEffort: Record<string, EffortLevel>;
   defaultEffort?: string;
   brand?: string;
+  ultrafastOf?: string;
+  releaseOrder: number;
+  latest: boolean;
 };
 
 export function getBaseModel(id: string, metadata?: ModelMetadata): Model<Api> {

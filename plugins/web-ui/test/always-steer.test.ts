@@ -3,6 +3,7 @@ import test from "node:test";
 import type { Agent } from "@earendil-works/pi-agent-core";
 import { browserEnv } from "./browser-env.ts";
 import type { ComposerSurface, ConvCtx } from "../src/conv-types.ts";
+import { efforts } from "./model-metadata.ts";
 
 test("a mid-run send with the steer preference asks core to steer and queues only when core says so", async (t) => {
   let turnId = 0;
@@ -44,6 +45,7 @@ test("a mid-run send with the steer preference asks core to steer and queues onl
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: 100_000,
       maxTokens: 4096,
+      ...efforts(),
     };
     invalidateRuntimeConfigs();
     seedRuntimeConfig("personal:tester", {

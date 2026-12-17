@@ -43,13 +43,23 @@ test("effort levels follow each model's catalog, and unsupported levels fall bac
     { ...getRequiredModel("openrouter/auto"), provider: "qm:gateway", id: "gateway/three", thinkingLevelMap },
   ]);
   const graded = ["low", "medium", "high"];
-  assert.deepEqual(thinkingLevelsFor(adaptiveId), ["auto", "default", "adaptive", ...graded, "max", "ultracode"]);
+  assert.deepEqual(thinkingLevelsFor(adaptiveId), ["auto", "adaptive", "default", ...graded, "max", "ultracode"]);
   assert.deepEqual(thinkingLevelsFor("claude-haiku-4-5"), ["auto", "default", ...graded]);
   assert.deepEqual(thinkingLevelsFor("gateway/three"), ["auto", ...graded]);
   assert.deepEqual(thinkingLevelsFor("gpt-4o"), ["auto", "default"]);
   assert.equal(supportedEffortLevel(adaptiveId, "xhigh"), "max");
   assert.equal(supportedEffortLevel("gateway/three", "ultracode"), "high");
   assert.equal(supportedEffortLevel("gpt-4o", "high"), undefined);
+  const three = safeModelMetadata("gateway/three");
+  assert.deepEqual(
+    three?.efforts.map(({ label }) => label),
+    ["Default", "Low", "Medium", "High"],
+  );
+  assert.deepEqual(
+    ["adaptive", "medium", "xhigh", "ultracode"].map((level) => three?.nearestEffort[level]),
+    ["auto", "medium", "high", "high"],
+  );
+  assert.equal(safeModelMetadata("claude-haiku-4-5")?.nearestEffort.adaptive, "low");
 });
 
 test("mode serialization retains unrelated output configuration and rejects unsupported Auto", () => {

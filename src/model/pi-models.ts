@@ -27,6 +27,7 @@ import { MODEL_REGISTRY, type ModelEntry } from "./model-registry.ts";
 import { MODEL_PROVIDERS, providerBaseUrl, type ModelProvider } from "./provider-endpoints.ts";
 import { type CustomRuntimeModel, isCustomModelId, resolveCustomModel } from "./custom-providers.ts";
 import type { ProviderKeys } from "./model-runtime.ts";
+import { withReleaseOrder } from "./model-releases.ts";
 
 const getModel = getBuiltinModel as unknown as (provider: string, id: string) => Model<Api> | undefined;
 
@@ -61,8 +62,8 @@ export function codexProviderModelId(id: string): string {
 }
 export const THINKING_LEVELS = [
   "auto",
-  "default",
   "adaptive",
+  "default",
   "low",
   "medium",
   "high",
@@ -70,6 +71,31 @@ export const THINKING_LEVELS = [
   "max",
   "ultracode",
 ] as const;
+
+const EFFORT_LABELS: Record<(typeof THINKING_LEVELS)[number], string> = {
+  auto: "Default",
+  adaptive: "Auto",
+  default: "Provider default",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra high",
+  max: "Max",
+  ultracode: "Ultracode",
+};
+
+const GRADED_EFFORTS = THINKING_LEVELS.slice(THINKING_LEVELS.indexOf("low"));
+
+function nearestEfforts(offered: readonly string[], fallback: string): Record<string, string> {
+  return Object.fromEntries(
+    THINKING_LEVELS.map((level) => {
+      const index = GRADED_EFFORTS.indexOf(level);
+      const nearer = index < 0 ? [] : [...GRADED_EFFORTS.slice(index + 1), ...GRADED_EFFORTS.slice(0, index).reverse()];
+      const nearest = [level, ...nearer].find((candidate) => offered.includes(candidate));
+      return [level, nearest ?? (offered.includes(fallback) ? fallback : "auto")];
+    }),
+  );
+}
 
 export function modelSupportsAdaptiveThinking(model: Pick<Model<Api>, "api" | "reasoning" | "compat">): boolean {
   return (
@@ -500,6 +526,8 @@ export function safeModelMetadata(id: string) {
   const named = entry ? name.replace(/^Claude /, "") : name;
   const label = gateway && [id, model.name].includes(named) ? gateway.label : named;
   const buttonLabel = entry?.buttonLabel ?? label;
+  const effortLevels = thinkingLevelsFor(id);
+  const defaultEffort = defaultInteractiveThinkingLevel(model);
   return {
     id,
     name,
@@ -508,7 +536,7 @@ export function safeModelMetadata(id: string) {
     provider: String(model.provider),
     ...(gateway ? { brand: gateway.brand } : {}),
     ...(entry?.request ? { ultrafastOf: entry.request.model } : {}),
-    defaultEffort: defaultInteractiveThinkingLevel(model),
+    defaultEffort,
     api: model.api,
     reasoning: model.reasoning,
     input: [...model.input],
@@ -516,17 +544,18 @@ export function safeModelMetadata(id: string) {
     maxTokens: model.maxTokens,
     cost: structuredClone(model.cost),
     fastMode: modelSupportsFastMode(id),
-    effortLevels: thinkingLevelsFor(id),
+    effortLevels,
+    efforts: THINKING_LEVELS.filter((level) => effortLevels.includes(level)).map((value) => ({
+      value,
+      label: EFFORT_LABELS[value],
+    })),
+    nearestEffort: nearestEfforts(effortLevels, defaultEffort),
   };
 }
 
 export function modelCatalogFor(ids: Iterable<string>) {
-  return Object.fromEntries(
-    [...new Set(ids)].flatMap((id) => {
-      const metadata = safeModelMetadata(id);
-      return metadata ? [[id, metadata]] : [];
-    }),
-  );
+  const models = [...new Set(ids)].flatMap((id) => safeModelMetadata(id) ?? []);
+  return Object.fromEntries(withReleaseOrder(models).map((model) => [model.id, model]));
 }
 
 export function embeddingModelFromDefinition(model: EmbeddingModelDefinition): EmbeddingModel {

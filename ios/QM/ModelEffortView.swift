@@ -11,7 +11,8 @@ struct ModelEffortView: View {
     QMForm {
       if levels.count > 1 {
         Section("Effort") {
-          ForEach(levels, id: \.self) { level in
+          ForEach(levels, id: \.value) { option in
+            let level = option.value
             Button {
               var next = current
               next.effort = level
@@ -19,7 +20,7 @@ struct ModelEffortView: View {
             } label: {
               HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
-                  Text(RuntimeSelection.effortLabel(level))
+                  Text(option.label)
                   Text(Self.explanation(level)).font(.footnote).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 8)
@@ -46,7 +47,12 @@ struct ModelEffortView: View {
                 update(next)
               }))
         } footer: {
-          if configuration.isUltrafast(current.model) { Text("Ultrafast · 6× cost") }
+          if configuration.isUltrafast(current.model) {
+            HStack(spacing: 4) {
+              UltrafastBadge()
+              Text("· 6× cost")
+            }
+          }
         }
       }
       Section {

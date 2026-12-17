@@ -3,6 +3,7 @@ import test from "node:test";
 import type { Agent } from "@earendil-works/pi-agent-core";
 import { browserEnv } from "./browser-env.ts";
 import type { ComposerSurface, ConvCtx } from "../src/conv-types.ts";
+import { efforts } from "./model-metadata.ts";
 
 test("stopping holds a disabled Stopping… button beside Send and queues every submit path without interrupting the live run", async (t) => {
   const requests: string[] = [];
@@ -32,6 +33,7 @@ test("stopping holds a disabled Stopping… button beside Send and queues every 
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: 100_000,
       maxTokens: 4096,
+      ...efforts(),
     };
     seedRuntimeConfig("personal:tester", {
       scopeId: "personal:tester",

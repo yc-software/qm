@@ -7,7 +7,7 @@ final class RuntimeControlsTests: XCTestCase {
     try JSONDecoder().decode(
       RuntimeConfiguration.self,
       from: Data(
-        #"{"scopeId":"personal:alice","models":["dynamic","plain","claude","dynamic-ultrafast"],"modelCatalog":{"dynamic":{"id":"dynamic","label":"New server model","provider":"openai","reasoning":true,"effortLevels":["auto","adaptive","low","high","max"]},"plain":{"id":"plain","label":"Plain","effortLevels":["auto","low"]},"claude":{"id":"claude","label":"Claude","provider":"anthropic","effortLevels":["auto","default","adaptive","low","medium","high"],"defaultEffort":"low"},"dynamic-ultrafast":{"id":"dynamic-ultrafast","label":"Dynamic Ultrafast","effortLevels":["auto"],"ultrafastOf":"dynamic"}},"orgDefault":{"modelId":"dynamic","revision":3},"scopeOverride":null,"effective":{"modelId":"dynamic","effortLevel":"max","fastMode":true},"upgradeAvailable":false,"fastModeModelIds":["dynamic"]}"#
+        #"{"scopeId":"personal:alice","models":["dynamic","plain","claude","dynamic-ultrafast"],"modelCatalog":{"dynamic":{"id":"dynamic","label":"New server model","provider":"openai","reasoning":true,"efforts":[{"value":"auto","label":"Default"},{"value":"max","label":"Max"}],"nearestEffort":{"auto":"auto","max":"max"},"releaseOrder":1,"latest":true},"plain":{"id":"plain","label":"Plain","efforts":[{"value":"auto","label":"Default"},{"value":"low","label":"Low"}],"nearestEffort":{"auto":"auto","low":"low","xhigh":"low"},"releaseOrder":0,"latest":false},"claude":{"id":"claude","label":"Claude","provider":"anthropic","efforts":[{"value":"auto","label":"Default"},{"value":"adaptive","label":"Auto"},{"value":"low","label":"Low"},{"value":"high","label":"High"}],"nearestEffort":{"low":"low","high":"high","max":"high"},"defaultEffort":"low","releaseOrder":2,"latest":true},"dynamic-ultrafast":{"id":"dynamic-ultrafast","label":"Dynamic Ultrafast","efforts":[{"value":"auto","label":"Default"}],"ultrafastOf":"dynamic"}},"orgDefault":{"modelId":"dynamic","revision":3},"scopeOverride":null,"effective":{"modelId":"dynamic","effortLevel":"max","fastMode":true},"upgradeAvailable":false,"fastModeModelIds":["dynamic"]}"#
           .utf8))
   }
 
@@ -17,13 +17,14 @@ final class RuntimeControlsTests: XCTestCase {
     XCTAssertEqual(config.modelCatalog["dynamic"]?.label, "New server model")
   }
 
-  func testEffortsFollowTheWebOrderAndLabels() throws {
+  func testEffortLabelsAndCatalogOrderComeFromTheServer() throws {
     let config = try configuration()
     XCTAssertEqual(
-      config.efforts(model: "claude"), ["auto", "adaptive", "default", "low", "medium", "high"])
-    XCTAssertEqual(
-      config.efforts(model: "claude").map(RuntimeSelection.effortLabel),
-      ["Default", "Auto", "Provider default", "Low", "Medium", "High"])
+      config.efforts(model: "claude").map(\.label), ["Default", "Auto", "Low", "High"])
+    XCTAssertEqual(config.effortLabel("adaptive", model: "claude"), "Auto")
+    let ordered = ModelBrand.newestFirst(["plain", "claude", "dynamic"], config)
+    XCTAssertEqual(ordered.ids, ["dynamic", "claude", "plain"])
+    XCTAssertEqual(ordered.latest, 2)
   }
 
   func testUnpickedEffortUsesTheModelDefault() throws {

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mountPage, type Route } from "./fixture.ts";
+import { efforts } from "../model-metadata.ts";
 
 const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
 const withResolvers = <T>() => {
@@ -439,6 +440,7 @@ const meta = (id: string) => ({
   buttonLabel: id,
   provider: "openai",
   api: "openai-responses",
+  ...efforts(),
 });
 
 test("the models view saves runtime rows chosen in the composer picker", async () => {

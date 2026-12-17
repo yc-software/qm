@@ -4,6 +4,7 @@ import type { Agent } from "@earendil-works/pi-agent-core";
 import { JSDOM } from "jsdom";
 import { testViteServer } from "./vite-server.ts";
 import type { ComposerSurface, ConvCtx } from "../src/conv-types.ts";
+import { efforts } from "./model-metadata.ts";
 
 test("a steered queued message shows in the transcript as waiting until model intake or the run ends", async (t) => {
   const dom = new JSDOM('<!doctype html><div id="app"></div><div id="composer"></div>', {
@@ -57,6 +58,7 @@ test("a steered queued message shows in the transcript as waiting until model in
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: 100_000,
       maxTokens: 4096,
+      ...efforts(),
     };
     seedRuntimeConfig("personal:tester", {
       scopeId: "personal:tester",

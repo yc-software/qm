@@ -11,18 +11,11 @@ struct RuntimeSelection: Codable, Equatable {
     if let fastMode { options["fastMode"] = fastMode }
     return options
   }
+}
 
-  static let effortLevels: KeyValuePairs = [
-    "auto": "Default", "adaptive": "Auto", "default": "Provider default", "low": "Low",
-    "medium": "Medium", "high": "High", "xhigh": "Extra high", "max": "Max",
-    "ultracode": "Ultracode",
-  ]
-
-  static let gradedEfforts = Array(effortLevels.map(\.key).drop(while: { $0 != "low" }))
-
-  static func effortLabel(_ level: String) -> String {
-    effortLevels.first { $0.key == level }?.value ?? level
-  }
+struct EffortOption: Decodable, Hashable {
+  let value: String
+  let label: String
 }
 
 struct RuntimeModelMetadata: Decodable {
@@ -31,9 +24,12 @@ struct RuntimeModelMetadata: Decodable {
   let provider: String?
   let brand: String?
   let reasoning: Bool?
-  let effortLevels: [String]
+  let efforts: [EffortOption]?
+  let nearestEffort: [String: String]?
   let defaultEffort: String?
   let ultrafastOf: String?
+  let releaseOrder: Int?
+  let latest: Bool?
 }
 
 struct RuntimeConfiguration: Decodable {
@@ -47,11 +43,12 @@ struct RuntimeConfiguration: Decodable {
   let upgradeAvailable: Bool
   let fastModeModelIds: [String]
 
-  func efforts(model: String) -> [String] {
-    let advertised = modelCatalog[model]?.effortLevels ?? []
-    return RuntimeSelection.effortLevels.map(\.key).filter {
-      $0 == "auto" || advertised.contains($0)
-    }
+  func efforts(model: String) -> [EffortOption] {
+    modelCatalog[model]?.efforts ?? []
+  }
+
+  func effortLabel(_ effort: String, model: String) -> String {
+    efforts(model: model).first { $0.value == effort }?.label ?? effort
   }
 
   func defaultEffort(model: String) -> String {
@@ -59,15 +56,7 @@ struct RuntimeConfiguration: Decodable {
   }
 
   func offeredEffort(_ effort: String, model: String) -> String {
-    let offered = efforts(model: model)
-    if offered.contains(effort) { return effort }
-    let graded = RuntimeSelection.gradedEfforts
-    let nearer = graded.firstIndex(of: effort).map {
-      Array(graded[($0 + 1)...]) + graded[..<$0].reversed()
-    }
-    let fallback = defaultEffort(model: model)
-    return nearer?.first { offered.contains($0) }
-      ?? (offered.contains(fallback) ? fallback : offered.first ?? "auto")
+    modelCatalog[model]?.nearestEffort?[effort] ?? defaultEffort(model: model)
   }
 
   func supportsFastMode(model: String) -> Bool {
@@ -153,10 +142,8 @@ struct RuntimeControlsView: View {
             }
             if configuration.efforts(model: draft.model).count > 1 {
               Picker("Reasoning effort", selection: effortBinding) {
-                ForEach(
-                  configuration.efforts(model: draft.model), id: \.self
-                ) {
-                  Text(RuntimeSelection.effortLabel($0)).tag($0)
+                ForEach(configuration.efforts(model: draft.model), id: \.value) {
+                  Text($0.label).tag($0.value)
                 }
               }
             }

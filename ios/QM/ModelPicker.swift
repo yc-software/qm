@@ -140,10 +140,12 @@ struct ModelPicker: View {
         HStack(spacing: 6) {
           Text(name).lineLimit(1)
           if pick.value == configuration.effective.modelId {
-            Text("my default").font(.caption).foregroundStyle(.secondary)
+            Text("My default").font(.caption2).foregroundStyle(.secondary)
+              .padding(.horizontal, 5)
+              .background(QMTheme.ink.opacity(0.08), in: Capsule())
           }
         }
-        Text(summary(pick, configuration)).font(.footnote).foregroundStyle(.secondary)
+        details(pick, configuration)
       }
       Spacer(minLength: 8)
       if active {
@@ -168,11 +170,13 @@ struct ModelPicker: View {
     }
   }
 
-  private func summary(_ pick: ModelPick, _ configuration: RuntimeConfiguration) -> String {
-    var parts = [RuntimeSelection.effortLabel(pick.effort)]
-    if configuration.isUltrafast(pick.value) { parts.append("Ultrafast") }
-    if pick.fast { parts.append("Fast") }
-    return parts.joined(separator: " · ")
+  private func details(_ pick: ModelPick, _ configuration: RuntimeConfiguration) -> some View {
+    HStack(spacing: 6) {
+      Text(configuration.effortLabel(pick.effort, model: pick.value))
+      if configuration.isUltrafast(pick.value) { UltrafastBadge() }
+      if pick.fast { Image(systemName: "bolt.fill").accessibilityLabel("Fast") }
+    }
+    .font(.footnote).foregroundStyle(.secondary)
   }
 
   private func caption(_ configuration: RuntimeConfiguration) -> String? {
@@ -272,7 +276,11 @@ struct ModelCatalog: View {
                 VStack(alignment: .leading, spacing: 2) {
                   Text(ModelBrand.label(id, configuration)).lineLimit(1)
                   if configuration.isUltrafast(id) {
-                    Text("Ultrafast · 6× cost").font(.footnote).foregroundStyle(.secondary)
+                    HStack(spacing: 4) {
+                      UltrafastBadge()
+                      Text("· 6× cost").foregroundStyle(.secondary)
+                    }
+                    .font(.footnote)
                   }
                 }
                 Spacer(minLength: 8)
@@ -296,6 +304,16 @@ struct ModelCatalog: View {
     )
     .navigationTitle("Add a model")
     .navigationBarTitleDisplayMode(.inline)
+  }
+}
+
+struct UltrafastBadge: View {
+  var body: some View {
+    HStack(spacing: 3) {
+      Image(systemName: "bolt.fill").imageScale(.small)
+      Text("Ultrafast")
+    }
+    .foregroundStyle(QMTheme.ultrafast)
   }
 }
 

@@ -39,28 +39,12 @@ enum ModelBrand {
   static func newestFirst(_ ids: [String], _ configuration: RuntimeConfiguration) -> (
     ids: [String], latest: Int
   ) {
-    let releases = ids.enumerated().map { index, id in
-      let name = label(id, configuration).split(separator: "/").last.map(String.init) ?? ""
-      let start = name.firstIndex(where: \.isNumber) ?? name.endIndex
-      let end = name[start...].firstIndex { !$0.isNumber && $0 != "." } ?? name.endIndex
-      let family = (name[..<start] + name[end...]).lowercased().filter {
-        $0.isLetter || $0.isNumber
-      }
-      let version = name[start..<end].split(separator: ".").compactMap { Int($0) }
-      return (id: id, index: index, family: family, version: version)
+    let latest = { (id: String) in configuration.modelCatalog[id]?.latest == true }
+    let rank = { (id: String) in
+      (latest(id) ? 0 : 1, configuration.modelCatalog[id]?.releaseOrder ?? Int.max)
     }
-    let width = releases.map(\.version.count).max() ?? 0
-    func padded(_ version: [Int]) -> [Int] {
-      version + Array(repeating: -1, count: width - version.count)
-    }
-    let sorted = releases.sorted { a, b in
-      let (x, y) = (padded(a.version), padded(b.version))
-      return x == y ? a.index < b.index : y.lexicographicallyPrecedes(x)
-    }
-    var families = Set<String>()
-    let latest = sorted.filter { families.insert($0.family).inserted }
-    let older = sorted.filter { release in !latest.contains { $0.id == release.id } }
-    return ((latest + older).map(\.id), latest.count)
+    let sorted = ids.sorted { rank($0) < rank($1) }
+    return (sorted, sorted.filter(latest).count)
   }
 }
 
