@@ -202,9 +202,7 @@ async function oauthCallback(ctx: ApiCtx): Promise<void> {
     });
     const consent =
       state.consentLinkId && deps.consentLinks
-        ? await deps.consentLinks
-            .redeem(state.consentLinkId)
-            .catch(swallowAs("connectors: redeem consent link", null))
+        ? await deps.consentLinks.redeem(state.consentLinkId).catch(swallowAs("connectors: redeem consent link", null))
         : null;
     if (!linkedBefore && !(consent?.ok && consent.rec.wake === false))
       deps.connectionWake({

@@ -26,7 +26,8 @@ export async function checkCard(
   items?: SlurpItem[],
 ): Promise<Check> {
   if (kind === "slurp") {
-    if (!items?.length) return { error: "A slurp card needs the items you found. If you found nothing, say so instead." };
+    if (!items?.length)
+      return { error: "A slurp card needs the items you found. If you found nothing, say so instead." };
     if (new Set(items.map((item) => item.id)).size !== items.length)
       return { error: "Every slurp item needs its own id." };
     return {
