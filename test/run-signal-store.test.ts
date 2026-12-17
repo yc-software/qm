@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { startSignalPoll, waitForClientResult, type RunSignalStore } from "../src/runs/run-signal-store.ts";
 import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { takeSignals } from "./support/build-app.ts";
 
 const stores: RunSignalStore[] = [];
@@ -24,9 +25,13 @@ const until = async (cond: () => boolean, ms = 3_000): Promise<void> => {
 
 test("store: send appends, pending reads in order, acknowledge consumes", async () => {
   const store = signalStore();
-  await store.send("r1", { kind: "steer", text: "a" });
+  await store.send("r1", { kind: "steer", text: "a", ts: "first" });
   await store.send("r1", { kind: "abort" });
   await store.send("other", { kind: "abort" });
+  assert.deepEqual(
+    (await store.chatSignals(testTenant, ["other", "r1"], [])).map((row) => row.kind),
+    ["steer", "abort", "abort"],
+  );
   const rows = await store.pending("r1");
   assert.deepEqual(
     rows.map((r) => r.signal.kind),
@@ -35,6 +40,13 @@ test("store: send appends, pending reads in order, acknowledge consumes", async 
   for (const row of rows) await store.acknowledge("r1", row.id);
   assert.deepEqual(await store.pending("r1"), [], "consumed — second read is empty");
   assert.equal((await store.pending("other")).length, 1, "other run unaffected");
+  assert.deepEqual(
+    (await store.chatSignals(testTenant, ["r1"], [])).map(({ kind, ts, pending }) => [kind, ts, pending]),
+    [
+      ["steer", "first", false],
+      ["abort", null, false],
+    ],
+  );
 });
 
 test("startSignalPoll: a user stop outlives a lease-losing poller, is honored by the reclaiming poller, and dies with the terminal drain", async () => {
@@ -298,6 +310,7 @@ test("startSignalPoll: a legacy durable followUp row is dispatched as a steer du
     await store.send("r1", { kind: "followUp", text: "legacy text" } as never);
     await until(() => seen.length === 1, 500);
     assert.deepEqual(seen, ["legacy text"]);
+    assert.equal((await store.chatSignals(testTenant, ["r1"], [])).at(-1)?.kind, "unknown");
   } finally {
     await stop();
   }

@@ -240,6 +240,7 @@ export interface Session {
   hasEntries?: boolean;
   working?: boolean;
   awaitingInput?: boolean;
+  approvals?: { pending: number; latestAt: number };
   lastTurnFailed?: boolean;
   canContinue?: boolean;
   backgroundJobs?: number;
@@ -278,8 +279,10 @@ export interface Grant {
   grantedBy: string;
 }
 
+export type GrantedHandleSource = "acl_grant" | "open_posture" | "persona";
+
 export interface GrantedHandle {
-  carried?: true;
+  source: GrantedHandleSource;
   handlePath: string;
   ownerScopeId: ScopeId;
   fileId: string;
@@ -442,6 +445,7 @@ export type TurnOrigin =
   | { kind: "ambient"; id?: string; entryTs?: string; live?: boolean }
   | {
       kind: "automation";
+      mixedAmbientBatch?: true;
       screenData?: string;
       destination?: Destination;
       fire?: true;
@@ -554,6 +558,7 @@ export interface PendingApproval {
   call?: ApprovedToolCallSpec;
   grantCovers?: string;
   grantCaution?: string;
+  subagent?: string;
 }
 
 export interface ApprovedToolCallSpec {

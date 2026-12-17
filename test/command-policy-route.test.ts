@@ -105,6 +105,32 @@ test("a pending approval survives a surface restart: GET /v1/approvals/:id retur
   }
 });
 
+test("a subagent approval already carded to the person's home DM is listed there once", async () => {
+  const srv = start();
+  try {
+    const { sessions, approvals } = srv.built;
+    const home = await sessions.getOrCreateByThread("web:U2:direct", "dm", personalScope("U2"));
+    const child = await sessions.getOrCreateByThread("agent:main:subagent:homed", "dm", personalScope("U2"));
+    await sessions.setParentSession(child.id, home.id);
+    for (const { id } of [home, child]) await sessions.addParticipant(id, "U2");
+    const request = {
+      surface: "monitor",
+      actor: { externalId: "U2" },
+      conversation: { kind: "dm" as const, threadRef: home.threadRef },
+      text: "deploy",
+    };
+    await approvals.put("homed", { sessionId: child.id, command: "deploy", cardTo: "U2", createdAt: 1, request });
+    const listed = await fetch(`${srv.base}/v1/sessions/${home.id}/approvals?viewer=U2`);
+    const body = (await listed.json()) as { approvals: { requestId: string; subagent?: string }[] };
+    assert.deepEqual(
+      body.approvals.map((a) => [a.requestId, a.subagent ?? null]),
+      [["homed", null]],
+    );
+  } finally {
+    await srv.close();
+  }
+});
+
 test("GET /v1/sessions/:id/approvals lists the commands the session is still paused on", async () => {
   const srv = start();
   try {

@@ -759,16 +759,19 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const hasRoster = !external && conversation.kind !== "dm";
       const via = delegatedSession?.spawnMeta?.personaVia;
       const baseScopes = [scopeId, ...(allInternal ? resolution.readOnlyScopeIds : [])];
-      const consultationScopes = async () => [
+      const consultationScopes = async (live = false) => [
         ...baseScopes,
         ...(await sharingSourcesForTurn({
-          posture: resolution.sharingPosture,
+          posture:
+            live && !external
+              ? await deps.config.resolveSharingPostureDurable(personalScope(actor.id), scopeId)
+              : resolution.sharingPosture,
           actor,
           personAuthority: personAuthorityTurn || (!!delegated?.readOnly && internalAudience && !input.botActor),
           targetScope: scopeId,
           config: deps.config,
           sessions: deps.sessions,
-          isCurrentSharedScopeMember,
+          isCurrentSharedScopeMember: live ? deps.isCurrentSharedScopeMember : isCurrentSharedScopeMember,
         })),
       ];
       const grantReads = new Map<ScopeId | undefined, ReturnType<CredentialCatalogTurn["scopeKeychainGrants"]>>();
@@ -1141,6 +1144,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         config: deps.config,
         sessions: deps.sessions,
         isCurrentSharedScopeMember,
+        liveSharedScopeMember: deps.isCurrentSharedScopeMember,
         currentScopeMembers: deps.currentScopeMembers,
         resolution,
         memoryPolicy,
@@ -1148,6 +1152,15 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         ownScopeBotWork,
         notebookOnly,
         personas: deps.personas,
+        ...(via
+          ? {
+              personaConsultation: async () => ({
+                tenant,
+                via,
+                scopes: await consultationScopes(true),
+              }),
+            }
+          : {}),
         ...(persona && (actsAsScope(actor.id, persona.scope) || (persona.pinned && allInternal && !notebookOnly))
           ? { sharedNotebook: persona.scope }
           : {}),
@@ -1985,6 +1998,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           provision,
           provisionResource,
           ownScopeBotWork,
+          unlistedReaders: external && conversation.kind === "group" && capabilities?.groupsAreExternal === true,
         });
         const runtimeClaims: CapabilityClaims = controlClaims ?? {
           ...scopeAttestation,
@@ -2053,7 +2067,12 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           ...(reviewGate && deps.autoPilot ? { autoPilot: deps.autoPilot } : {}),
           desktopCall: mayDriveDesktop(input)
             ? desktopCallFor(
-                { bus: deps.sessionStateBus, uiState: deps.uiState, signals: deps.signals },
+                {
+                  bus: deps.sessionStateBus,
+                  uiState: deps.uiState,
+                  signals: deps.signals,
+                  publicWebUrl: deps.publicWebUrl,
+                },
                 {
                   actorId: actor.id,
                   threadRef: conversation.threadRef,

@@ -157,7 +157,7 @@ test("automation approvals route through the fallback route and generic-chat des
     deliveries,
     { slack: slackApprovalCardRoute },
     noSessions,
-    (req) => genericChatApprovalCardRoute(req) ?? slackApprovalCardRoute(req),
+    (req) => genericChatApprovalCardRoute({ surface: GENERIC_CHAT }, req) ?? slackApprovalCardRoute(req),
   );
   const auto = {
     ...record("cron:c1:1"),
@@ -211,7 +211,14 @@ test("an expired approval deletes its posted card and wakes the agent with the e
   const wakes: Array<[string, string]> = [];
   const wake = async (id: string, _record: PendingApprovalRecord, note: string) => wakes.push([id, note]) > 0;
   await expireStaleApprovals(
-    { approvals, sessions, audit: { record: () => {} }, deliveries, wake },
+    {
+      approvals,
+      sessions,
+      runs: { enqueue: async () => ({}) as never, announce: async () => {} },
+      audit: { record: () => {} },
+      deliveries,
+      wake,
+    },
     ambientTenant(),
     "org",
   );

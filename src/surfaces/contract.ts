@@ -65,6 +65,7 @@ export interface SurfaceCapabilities {
   nativeActor: boolean;
   externalParticipants: boolean;
   textOnly: boolean;
+  groupsAreExternal?: true;
 }
 
 export const NON_WEB_PATHS = "skills' non-web paths apply, such as an ordinary authorization link";

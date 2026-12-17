@@ -1033,8 +1033,14 @@ test("the broker queues a reviewed PR on a required queue without issuing a dire
     },
   };
   const held = await brokerCredentialCall({ ...options, reviews: requiresConsent });
-  assert.deepEqual(held.mergeConsent, { owner: "o", repo: "r", number: 7, sha });
-  const queue = () => brokerCredentialCall({ ...options, reviews: requiresConsent, approvedMerge: true });
+  assert.deepEqual(held.mergeConsent, { owner: "o", repo: "r", number: 7, sha, from });
+  const queue = (current = true) =>
+    brokerCredentialCall({
+      ...options,
+      reviews: requiresConsent,
+      approvedMerge: async () =>
+        current ? true : { refusal: { error: "auto_pilot_merge_held", message: "withdrawn" } },
+    });
   const upstream = async () => {
     const result = (await queue()).json as { status: number; body: string };
     return { status: result.status, body: JSON.parse(result.body) };
@@ -1067,6 +1073,7 @@ test("the broker queues a reviewed PR on a required queue without issuing a dire
     allowedPathPrefixes: ["/repos/o/r"],
   });
   assert.equal((await brokerCredentialCall({ ...options, reader: restricted })).status, 403);
+  assert.equal((await queue(false)).status, 403);
   assert.deepEqual(writes, []);
   assert.deepEqual(await upstream(), { status: 202, body: { merged: false, state: "queued", entryId: "entry" } });
   const status = async () => {

@@ -1,7 +1,7 @@
 import "./support/auto-fake-sprites.ts";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { exportJWK, SignJWT } from "jose";
 import type { AddressInfo } from "node:net";
 import { createServer } from "../src/api/server.ts";
@@ -10,12 +10,11 @@ import {
   DESKTOP_CODE_REQUIRED_TEXT,
   desktopCallFor,
   desktopInstallationIdOf,
-  NO_DESKTOP_TEXT,
   NO_MAC_ANSWER_TEXT,
 } from "../src/surfaces/desktop-calls.ts";
 import { uiStateId, UI_STATE_MAX_BYTES } from "../src/surfaces/ui-state.ts";
 import { personKey } from "../src/directory/person.ts";
-import { currentDesktopDownload } from "../src/api/routes/desktop-download.ts";
+import { currentInstaller, installerBytes } from "../src/api/routes/desktop-download.ts";
 import { buildApp, stopAtEnd } from "./support/build-app.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
 import { createAgentTools, type ToolContextRef } from "../src/agent/agent-tools.ts";
@@ -73,7 +72,7 @@ const events: SessionStateEvent[] = [];
 built.sessionStateBus.subscribe((event) => {
   if (event.state === "ui") events.push(event);
 });
-const relay = { bus: built.sessionStateBus, uiState: built.uiState, signals: built.signals };
+const relay = { publicWebUrl: base, bus: built.sessionStateBus, uiState: built.uiState, signals: built.signals };
 const [windowA, windowB] = [randomUUID(), randomUUID()];
 
 const call = (opts: { clientId?: string; signal?: AbortSignal; timeoutMs?: number; args?: unknown } = {}) =>
@@ -139,8 +138,18 @@ test("a call from a desktop app turn is claimable only by the window that sent i
   assert.deepEqual(await pending, { content: "ok" });
 });
 
-test("with no desktop app connected the call ends with a clear error", async () => {
-  assert.deepEqual(await call({ timeoutMs: 500 }), { content: NO_DESKTOP_TEXT, isError: true });
+test("with no desktop app connected the call offers a link to the installer download", async (t) => {
+  const result = await call({ timeoutMs: 500 });
+  const link = typeof result === "object" && result.isError ? result.content.split("](")[1]?.split(")")[0] : undefined;
+  assert.equal(link, `${base}/api/desktop/download`);
+  const original = globalThis.fetch;
+  t.mock.method(console, "error", () => {});
+  t.mock.method(globalThis, "fetch", (input: string | URL | Request, init?: RequestInit) =>
+    String(input).endsWith("/RELEASES.json") ? Promise.resolve(new Response("{}")) : original(input, init),
+  );
+  const response = await fetch(String(link));
+  assert.equal(response.status, 503);
+  assert.match(await response.text(), /installer couldn't be downloaded/);
   const id = await announced();
   assert.equal((await post(`${id}/claim`, { desktopClientId: windowA })).status, 404);
 });
@@ -160,7 +169,8 @@ test("a call pinned to a machine that is gone fails without running elsewhere, a
   const id = await announced();
   assert.equal((await post(`${id}/claim`, { desktopClientId: windowA })).status, 404);
   assert.deepEqual(await gone, { content: NO_MAC_ANSWER_TEXT, isError: true });
-  assert.deepEqual(await call({ args: { list: true } }), { content: NO_DESKTOP_TEXT, isError: true });
+  const empty = await call({ args: { list: true } });
+  assert.ok(typeof empty === "object" && empty.isError && empty.content.includes(`${base}/api/desktop/download`));
   await announced();
   assert.deepEqual(await call({ args: {} }), { content: DESKTOP_CODE_REQUIRED_TEXT, isError: true });
 });
@@ -355,22 +365,124 @@ test("known Macs stay within the ui-state row bound: the earliest is forgotten a
   assert.ok(warned.mock.calls.some((c) => String(c.arguments[1]).includes('"forgotten":["earliest"]')));
 });
 
-test("Download for Mac follows the desktop update feed to its current release", async () => {
-  const zip = "https://github.com/yc-software/qm/releases/download/desktop-v0.1.7/QM-mac-arm64.zip";
+test("Download for Mac follows the desktop update feed to its installer", async () => {
   const feed =
     (body: unknown, status = 200) =>
     async () =>
       new Response(JSON.stringify(body), { status });
-  const current = { currentRelease: "0.1.7", releases: [{ version: "0.1.7", updateTo: { url: zip } }] };
-  assert.equal(await currentDesktopDownload(feed(current)), zip);
-  await assert.rejects(currentDesktopDownload(feed(current, 404)), /HTTP 404/);
+  const installer = "https://github.com/yc-software/qm/releases/download/desktop-v0.1.7/Install-QM.dmg";
+  const sha256 = "a".repeat(64);
+  assert.deepEqual(await currentInstaller(feed({ installer: { url: installer, sha256, size: 9 } })), {
+    url: installer,
+    sha256,
+    size: 9,
+  });
+  for (const [other, reason] of [
+    [undefined, /names no installer/],
+    [{ url: "https://example.com/Install-QM.dmg", sha256, size: 9 }, /invalid installer url/],
+    [{ url: installer, size: 9 }, /no sha256/],
+    [{ url: installer, sha256 }, /invalid size undefined/],
+  ] as const)
+    await assert.rejects(currentInstaller(feed({ installer: other })), reason);
+  await assert.rejects(currentInstaller(feed({}, 404)), /HTTP 404/);
+});
+
+test("every download serves the verified installer or a 503", async (t) => {
+  const installer = "https://github.com/yc-software/qm/releases/download/desktop-v0.1.8/Install-QM.dmg";
+  const bytes = Buffer.from("Install QM 0.1.8");
+  const good = { url: installer, sha256: createHash("sha256").update(bytes).digest("hex"), size: bytes.length };
+  const original = globalThis.fetch;
+  const logged = t.mock.method(console, "error", () => {});
+  let feedStatus = 200;
+  let entry: unknown;
+  let installerStatus = 404;
+  t.mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith("/RELEASES.json"))
+      return new Response(JSON.stringify({ installer: entry }), { status: feedStatus });
+    if (url === installer)
+      return new Response(installerStatus === 200 ? bytes : "missing", { status: installerStatus });
+    return original(input, init);
+  });
+  const outcome = async (path: string) => {
+    const response = await fetch(`${base}${path}`, { redirect: "manual" });
+    const body = await response.text();
+    if (response.status === 200) return body;
+    assert.equal(response.status, 503);
+    assert.match(body, /installer couldn't be downloaded/);
+    assert.equal(response.headers.get("retry-after"), "60");
+    return 503;
+  };
+  const both = async () => [await outcome("/api/desktop/download?company=42"), await outcome("/api/desktop/download")];
+  for (const [broken, reason] of [
+    [undefined, "names no installer"],
+    [{ ...good, sha256: undefined }, "no sha256"],
+    [good, "HTTP 404"],
+  ] as const) {
+    entry = broken;
+    logged.mock.resetCalls();
+    assert.deepEqual(await both(), [503, 503]);
+    assert.ok(logged.mock.calls.some((c) => c.arguments.map(String).join(" ").includes(reason)));
+  }
+  feedStatus = 500;
+  logged.mock.resetCalls();
+  assert.deepEqual(await both(), [503, 503]);
+  assert.ok(logged.mock.calls.some((c) => c.arguments.map(String).join(" ").includes("HTTP 500")));
+  feedStatus = 200;
+  installerStatus = 200;
+  assert.deepEqual(await both(), ["Install QM 0.1.8", "Install QM 0.1.8"]);
+});
+
+test("an installer stream past its feed size is refused without reading it all", async () => {
+  const url = "https://github.com/yc-software/qm/releases/download/desktop-v0.1.7/Install-QM.dmg";
+  const bytes = Buffer.from("installer");
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const once = async () => new Response(new Blob([bytes]).stream());
+  assert.deepEqual(await installerBytes({ url, sha256, size: bytes.length }, once), bytes);
+  await assert.rejects(installerBytes({ url, sha256: "c".repeat(64), size: 4 }, once), /larger than expected/);
+  const chunk = new Uint8Array(1024 * 1024);
+  let pulled = 0;
+  const endless = async () =>
+    new Response(
+      new ReadableStream({
+        pull(controller) {
+          pulled++;
+          controller.enqueue(chunk);
+        },
+      }),
+    );
   await assert.rejects(
-    currentDesktopDownload(
-      feed({ ...current, releases: [{ version: "0.1.7", updateTo: { url: "https://example.com/x.zip" } }] }),
-    ),
-    /no download for 0.1.7/,
+    installerBytes({ url, sha256: "b".repeat(64), size: 3 * chunk.length }, endless),
+    /larger than expected/,
   );
-  const response = await fetch(`${base}/api/desktop/download`, { redirect: "manual" });
-  assert.equal(response.status, 302);
-  assert.ok(response.headers.get("location")?.startsWith("https://github.com/yc-software/qm/releases"));
+  assert.ok(pulled <= 5);
+});
+
+test("a stalled installer download gives up within the retry window", async (t) => {
+  const url = "https://github.com/yc-software/qm/releases/download/desktop-v0.1.9/Install-QM.dmg";
+  const bytes = Buffer.from("installer 0.1.9");
+  const exact = { url, sha256: createHash("sha256").update(bytes).digest("hex"), size: bytes.length };
+  const deadlines: AbortController[] = [];
+  const timeout = t.mock.method(AbortSignal, "timeout", () => {
+    const deadline = new AbortController();
+    deadlines.push(deadline);
+    return deadline.signal;
+  });
+  const trickle = async (_url: string | URL | Request, init?: RequestInit) =>
+    new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(bytes.subarray(0, 1));
+          init?.signal?.addEventListener("abort", () => controller.error(init.signal!.reason));
+        },
+      }),
+    );
+  const stalled = installerBytes(exact, trickle);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(
+    timeout.mock.calls.map((c) => c.arguments[0]),
+    [60_000],
+  );
+  deadlines[0]!.abort(new DOMException("stalled", "TimeoutError"));
+  await assert.rejects(stalled, /stalled/);
 });

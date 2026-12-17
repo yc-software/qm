@@ -100,6 +100,7 @@ export interface DirectoryStore {
   getMany(principalIds: readonly string[]): Promise<Map<string, DirectoryMember>>;
   get(principalId: string): Promise<DirectoryMember | null>;
   getBySlackIds(slackIds: readonly string[]): Promise<Map<string, DirectoryMember>>;
+  membersForSlackUser(slackUserId: string): Promise<DirectoryMember[]>;
   resolve(query: string): Promise<RecipientResolution>;
   resolveChannel(query: string): Promise<ChannelResolution>;
   channelMember(channelId: string, principalId: string): Promise<boolean>;

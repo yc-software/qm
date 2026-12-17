@@ -15,7 +15,7 @@ import { lookupText } from "../memory/mcp-memory-provider.ts";
 import { MaskedExecutionError, executionSecretEnv, createExactSecretValueMasker } from "../security/secret-masking.ts";
 import { withAbort, withTimeout } from "../util/async.ts";
 import type { RuntimeRequest, RuntimeResult } from "../agent/runtime-types.ts";
-import { readContextFile } from "../resolution/context-files.ts";
+import { readContextFile, type SharedFileErrorCode } from "../resolution/context-files.ts";
 import type { TurnContext } from "../resolution/turn-context.ts";
 import { canReadNotebook, readNotebook, searchNotebooks } from "../memory/cross-scope.ts";
 import type { SandboxAccessPlan, SandboxResource, SandboxResources } from "../sandbox/sandbox-resources.ts";
@@ -192,6 +192,8 @@ interface ReadResult {
   sourceScopeId: ScopeId | null;
   shared?: true;
   outsideWorkspace?: true;
+  error?: string;
+  errorCode?: SharedFileErrorCode;
 }
 
 export interface SkillResult {
@@ -555,7 +557,7 @@ export interface ToolContextDeps {
   authorizeCommand: (command: string, approvalKey?: string, exactApprovalKey?: boolean) => boolean;
   restoreCommand?: (command: string) => void;
   grantedHandles: GrantedHandle[];
-  context?: Pick<TurnContext, "memory" | "readFile" | "searchMemory" | "readMemory" | "shownRoomSources">;
+  context?: Pick<TurnContext, "memory" | "readFile" | "liveFiles" | "searchMemory" | "readMemory" | "shownRoomSources">;
   sandboxResources?: SandboxResources;
   invalidateProvision?: () => void;
   deploy: DeployService;
@@ -1064,13 +1066,15 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         return { content, sourceScopeId: deps.memoryScopeId };
       }
       if (posix.normalize(`${path}/`) === "shared/") {
-        const names = [...new Set(deps.grantedHandles.map((handle) => handle.handlePath))].sort();
+        const live = deps.context ? await withAbort(() => deps.context!.liveFiles(), signal) : deps.grantedHandles;
+        const names = [...new Set(live.map((handle) => handle.handlePath))].sort();
         return { content: names.length ? names.join("\n") : "[no files are shared with you]", sourceScopeId: null };
       }
       const sharedFile = deps.context
         ? await withAbort(() => deps.context!.readFile(path), signal)
         : await withAbort(() => readContextFile(path, deps.grantedHandles, deps.files), signal);
-      if (sharedFile && "error" in sharedFile) return { content: sharedFile.error, sourceScopeId: null };
+      if (sharedFile && "error" in sharedFile)
+        return { content: null, sourceScopeId: null, error: sharedFile.error, errorCode: sharedFile.errorCode };
       if (sharedFile) {
         const { grant: granted, bytes } = sharedFile;
         if (bytes === null) return { content: null, sourceScopeId: granted.ownerScopeId };

@@ -17,9 +17,15 @@ import type { ScopeId } from "../types.ts";
 import type { CredentialUsageSink } from "../admin/credential-usage-sink.ts";
 import type { DecryptedServiceCredential, ServiceCredentialReader } from "../credentials/keychain.ts";
 import { credentialInjectionError, credentialRequestHeaders } from "../credentials/credential-injection.ts";
-import { autoPilotMergeCheck, mergeStatus, reviewedHead, type MergeTarget } from "../auto-pilot/merge-gate.ts";
+import {
+  autoPilotMergeCheck,
+  mergeStatus,
+  type ChangesAt,
+  reviewedHead,
+  type ReviewedTarget,
+} from "../auto-pilot/merge-gate.ts";
 import { enqueuePull, markReady, type GitHubRequest } from "../auto-pilot/github-merge.ts";
-import { describeMerge } from "../auto-pilot/merge-consent.ts";
+import { type ConsentCheck, describeMerge } from "../auto-pilot/merge-consent.ts";
 import type { ReviewStore } from "../auto-pilot/review.ts";
 
 export interface BrokerFetchResponse {
@@ -69,8 +75,9 @@ export type BrokerAudit = (e: {
 export interface BrokerResult {
   status: number;
   json: unknown;
-  mergeConsent?: MergeTarget;
-  mergeQuestion?: MergeTarget;
+  mergeConsent?: ReviewedTarget;
+  changesAt?: ChangesAt;
+  mergeQuestion?: ReviewedTarget;
 }
 
 const ALLOWED_CALLER_HEADERS = new Set(["accept", "accept-language", "content-type", "user-agent"]);
@@ -357,7 +364,7 @@ export async function brokerCredentialCall(opts: {
   usage?: CredentialUsageSink;
   audit?: BrokerAudit;
   reviews?: Pick<ReviewStore, "get">;
-  approvedMerge?: true;
+  approvedMerge?: ConsentCheck;
 }): Promise<BrokerResult> {
   const { tenant, claims, body, orgScopeId, reader, fetchImpl } = opts;
   const slug = typeof body.credential === "string" ? body.credential : "";
@@ -469,7 +476,7 @@ export async function brokerCredentialCall(opts: {
     if (typeof review === "string") return deny(403, "auto_pilot_merge_held", review, rec.host);
     return {
       ...deny(403, "auto_pilot_merge_held", "A personal merge question is required.", rec.host),
-      mergeQuestion: target,
+      mergeQuestion: { ...target, from: review.subject.from! },
     };
   }
   if (body.mergeStatusFor !== undefined) {
@@ -484,7 +491,7 @@ export async function brokerCredentialCall(opts: {
           typeof body.body === "string" ? body.body : undefined,
           opts.reviews,
           github,
-          opts.approvedMerge,
+          opts.approvedMerge ? true : undefined,
         )
       : null;
   if (typeof merge === "string") return deny(403, "auto_pilot_merge_held", merge, rec.host);
@@ -492,7 +499,18 @@ export async function brokerCredentialCall(opts: {
     return deny(403, "auto_pilot_merge_held", "Only a reviewed GitHub pull request can use consent.", rec.host);
   if (merge?.needsConsent && !opts.approvedMerge) {
     const reason = `auto-pilot holds this merge: commit ${merge.target.sha} needs a person to approve this merge.`;
-    return { ...deny(403, "auto_pilot_merge_held", reason, rec.host), mergeConsent: merge.target };
+    return {
+      ...deny(403, "auto_pilot_merge_held", reason, rec.host),
+      mergeConsent: merge.target,
+      ...(merge.changesAt ? { changesAt: merge.changesAt } : {}),
+    };
+  }
+  if (opts.approvedMerge && merge) {
+    const current = await opts.approvedMerge(merge.target);
+    if (current !== true) {
+      const { error, message } = current.refusal;
+      return { ...deny(error === "consent_used" ? 409 : 403, error, message, rec.host), json: current.refusal };
+    }
   }
   let result: BrokerResult;
   let action = opts.approvedMerge ? "credential.broker.merge_consent" : undefined;

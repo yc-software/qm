@@ -186,7 +186,6 @@ export interface DeployService {
     actor: AppActor,
     opts?: { notify?: boolean },
   ): Promise<AppGrantee[]>;
-  assertAppOwner(d: PublishedApp, actor: AppActor): Promise<void>;
   assertShareAllowed(
     d: PublishedApp,
     grantee: ScopeId,
@@ -877,7 +876,8 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
 
     async setAppPublic(idOrName, isPublic, actor) {
       return withLockedApp(idOrName, async (d) => {
-        await this.assertAppOwner(d, actor);
+        if (!(await isAppOwner(d, actor)))
+          throw new DeployAccessError("forbidden", `only the owner can make "${d.name ?? d.id}" public or private`);
         if (isPublic && !(await externalSharingAllowed(d.ownerScopeId)))
           throw new DeployAccessError("external_sharing_disabled", EXTERNAL_APP_SHARING_OFF);
         const blocker = isPublic ? publicLinkBlocker(d) : null;
@@ -1117,11 +1117,6 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       );
     },
 
-    async assertAppOwner(d, actor) {
-      if (!(await isAppOwner(d, actor)))
-        throw new DeployAccessError("forbidden", `only the owner can change who can reach "${d.name ?? d.id}"`);
-    },
-
     async canManageApp(idOrName, caller, actingScopeId) {
       const d = await getApp(idOrName);
       if (!d) return false;
@@ -1137,12 +1132,11 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     async shareApp(idOrName, grantee, permission, actor, opts) {
       const d = await getApp(idOrName);
       if (!d) throw new DeployAccessError("not_found", `no such app: ${idOrName}`);
-      await this.assertAppOwner(d, actor);
       grantee = await appShareScope(grantee, permission, deps.canManageEmail);
       await assertShareAllowed(d, grantee, permission, actor.createdBy);
       const ref = appRef(d.id);
       const tenant = ambientTenant();
-      await deps.acl.revoke(tenant, d.ownerScopeId, ref, grantee, actor.createdBy);
+      await deps.acl.revoke(tenant, d.ownerScopeId, ref, grantee);
       if (permission === null) {
         deps.auditLog.record(tenant, {
           at: Date.now(),
@@ -1187,16 +1181,17 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
         const tenant = ambientTenant();
         const prior = await grantsOn(tenant, d);
         const newOwnerId = parseScopeId(toScope).kind === "personal" ? parseScopeId(toScope).ref! : actor.callerId;
-        const oldOwnerId = parseScopeId(fromScope).kind === "personal" ? parseScopeId(fromScope).ref! : actor.callerId;
         for (const g of prior) {
           if (g.granteeScopeId === toScope) continue;
-          await deps.acl.grant(tenant, { ...g, ownerScopeId: toScope, grantedBy: newOwnerId }, d.createdBy);
+          await deps.acl.grant(tenant, { ...g, ownerScopeId: toScope, grantedBy: newOwnerId });
         }
-        await deps.acl.grant(
-          tenant,
-          { ownerScopeId: toScope, ref, granteeScopeId: fromScope, permission: "write", grantedBy: newOwnerId },
-          d.createdBy,
-        );
+        await deps.acl.grant(tenant, {
+          ownerScopeId: toScope,
+          ref,
+          granteeScopeId: fromScope,
+          permission: "write",
+          grantedBy: newOwnerId,
+        });
         const clearedPublic = isPublicApp(d) && !isPersonalOwnerScope(toScope);
         await deps.deployStore.setOwnerScope(d.id, toScope);
         if (clearedPublic) {
@@ -1209,7 +1204,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
             detail: "cleared: the app moved to a non-personal owner",
           });
         }
-        for (const g of prior) await deps.acl.revoke(tenant, fromScope, ref, g.granteeScopeId, oldOwnerId, d.createdBy);
+        for (const g of prior) await deps.acl.revoke(tenant, fromScope, ref, g.granteeScopeId);
         deps.auditLog.record(tenant, {
           at: Date.now(),
           principalId: actor.callerId,

@@ -81,7 +81,7 @@ export function registerComputerRuntime(onReply) {
     if (!commands.has(cmd?.type)) throw new Error("Unsupported desk command");
     if (cmd.type === "act" && (!Array.isArray(cmd.actions) || cmd.actions.length > 20))
       throw new Error("Invalid action batch");
-    const result = desk.request(cmd, active.owner, active.deadline).then(onReply);
+    const result = desk.request(cmd, active.owner, active.deadline).then((reply) => onReply(reply, cmd));
     active.calls.push(result);
     return result;
   });

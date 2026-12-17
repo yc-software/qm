@@ -82,6 +82,7 @@ import { listSecurityFlags } from "./admin/security.ts";
 import { spend } from "./admin/spend.ts";
 import { offboardUser, reactivateUser } from "./admin/offboard.ts";
 import { createPrincipalLink, deletePrincipalLink, listPrincipalLinks } from "./admin/principal-links.ts";
+import { deleteDiscordTenant, getDiscordTenant, putDiscordTenant } from "./admin/discord-tenant.ts";
 
 const timed =
   (handle: (ctx: ApiCtx) => void | Promise<void>) =>
@@ -149,6 +150,27 @@ const routes: Route<ApiCtx>[] = [
       handle: getSlackInstallation,
     },
     { method: "GET", path: "/v1/admin/slack-emoji", auth: "either", admin: { owner: true }, handle: getSlackEmojiList },
+    {
+      method: "GET",
+      path: "/v1/admin/discord-tenant",
+      auth: "either",
+      admin: { owner: true },
+      handle: getDiscordTenant,
+    },
+    {
+      method: "PUT",
+      path: "/v1/admin/discord-tenant",
+      auth: "either",
+      admin: { owner: true },
+      handle: putDiscordTenant,
+    },
+    {
+      method: "DELETE",
+      path: "/v1/admin/discord-tenant",
+      auth: "either",
+      admin: { owner: true },
+      handle: deleteDiscordTenant,
+    },
     {
       method: "PUT",
       path: "/v1/admin/slack-installation",

@@ -2268,6 +2268,70 @@
 #app-view #how-qm-shows-up .settings-card {
   overflow: visible;
 }
+#app-view #card-discord-tenant > .head h2 {
+  color: var(--muted-foreground);
+}
+#app-view #card-discord-tenant .discord-connection {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 8px;
+  border-radius: 8px;
+}
+#app-view #card-discord-tenant h3 {
+  font-size: var(--font-14);
+  font-weight: 500;
+  line-height: 20px;
+}
+#app-view #card-discord-tenant .hint {
+  margin: 2px 0 0;
+}
+#app-view #discord-setup-guide {
+  margin-top: 4px;
+}
+#app-view #discord-setup-guide summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  list-style: none;
+  padding: 9px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+  font-weight: 400;
+  color: var(--muted-foreground);
+}
+#app-view #discord-setup-guide summary::-webkit-details-marker {
+  display: none;
+}
+#app-view #discord-setup-guide summary:hover {
+  background: var(--secondary);
+  color: var(--foreground);
+}
+#app-view #discord-setup-guide[open] .slack-guide-arrow {
+  transform: rotate(90deg);
+}
+#app-view #discord-setup-guide > p,
+#app-view #discord-setup-guide > ol,
+#app-view #discord-setup-guide > button {
+  margin-left: 8px;
+}
+#app-view #discord-setup-guide p,
+#app-view #discord-setup-guide ol {
+  color: var(--muted-foreground);
+  max-width: 760px;
+  line-height: 1.65;
+}
+#app-view #discord-setup-guide li {
+  padding: 4px 0 8px 4px;
+}
+@media (max-width: 640px) {
+  #app-view #card-discord-tenant .discord-connection {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 16px;
+  }
+}
 #app-view #st-slack-installation:empty {
   display: none;
 }
@@ -3103,4 +3167,9 @@ html.dark #app-view dialog.custom-provider-dialog.cd::backdrop {
     right: max(0px, calc((100% - 960px) / 2));
     margin: 0;
   }
+}
+
+#app-view #discord-connection-editor {
+  max-width: 560px;
+  margin-top: 20px;
 }
