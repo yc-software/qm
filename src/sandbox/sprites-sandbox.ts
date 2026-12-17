@@ -362,7 +362,7 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
                     name,
                     `umask 077; setsid timeout -k 5 ${seconds} sh -c ${shq(script)}`,
                     seconds,
-                    (error) => error instanceof SpriteSubmissionUnconfirmed,
+                    { lostLaunchReply: (error) => error instanceof SpriteSubmissionUnconfirmed },
                   );
             return { exitCode: r.code, stdout: r.stdout, stderr: r.stderr };
           },
