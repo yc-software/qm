@@ -16,13 +16,14 @@ final class NativeBotsTests: XCTestCase {
       ]}
       """#)
 
+  private let emoji = NativeRouteProtocol.Reply(
+    body: #"{"emoji":{"scout":"https://emoji.example/scout.png"}}"#)
+
   private func model() -> BotsModel {
     BotsModel(
       client: server.client([
         "GET /api/personas": [list, list],
-        "GET /api/custom-emoji": Array(
-          repeating: .init(body: #"{"emoji":{"scout":"https://emoji.example/scout.png"}}"#),
-          count: 2),
+        "GET /api/custom-emoji": [emoji, emoji],
         "POST /api/sessions": [
           .init(body: #"{"session":{"id":"s 1","scopeId":"personal:alice","threadRef":"web:s1"}}"#)
         ],
