@@ -1,6 +1,7 @@
 import type { InstanceRegistry } from "./instance-registry.ts";
 import { createSweeper, type Sweeper } from "../util/sweeper.ts";
 import { reportFailureAs } from "../util/errors.ts";
+import { sleep } from "../util/async.ts";
 
 export interface BackgroundServices {
   resume(): void;
@@ -23,7 +24,9 @@ export function createDrainController(opts: {
   registry: InstanceRegistry;
   sweepMs?: number;
   waitingSweepMs?: number;
+  handoverMs?: number;
 }): DrainController {
+  const waitingSweepMs = opts.waitingSweepMs ?? WAITING_SWEEP_MS;
   let superseded = false;
   let waiting = false;
   let applied: boolean | undefined;
@@ -32,19 +35,23 @@ export function createDrainController(opts: {
   let transition: Promise<void> | null = null;
   let reporting = false;
   let ingressOpen = false;
+  let reportedListening = false;
   let ingressChange: Promise<void> = Promise.resolve();
   const setIngress = (open: boolean, current: BackgroundServices): Promise<void> => {
     if (open === ingressOpen) return ingressChange;
     ingressOpen = open;
     const change = ingressChange.then(() => (open ? current.openIngress() : current.closeIngress()));
-    ingressChange = change.catch(() => {});
+    ingressChange = change.catch(() => {
+      if (ingressOpen === open) ingressOpen = !open;
+    });
     return change;
   };
   let beats: Promise<unknown> = Promise.resolve();
   const beat = (): ReturnType<InstanceRegistry["beat"]> => {
-    const next = beats.then(() =>
-      opts.registry.beat(reporting, ingressOpen && (services?.ingressListening() ?? false)),
-    );
+    const next = beats.then(() => {
+      reportedListening = ingressOpen && (services?.ingressListening() ?? false);
+      return opts.registry.beat(reporting, reportedListening);
+    });
     beats = next.catch(() => {});
     return next;
   };
@@ -116,10 +123,18 @@ export function createDrainController(opts: {
     immediate: true,
   });
   const waitingSweeper: Sweeper = createSweeper(
-    () => (waiting ? sweep() : undefined),
-    opts.waitingSweepMs ?? WAITING_SWEEP_MS,
+    () => (waiting || superseded || (ingressOpen && !reportedListening) ? sweep() : undefined),
+    waitingSweepMs,
     { label: "deploy-drain-waiting" },
   );
+  const awaitSuccessor = async (): Promise<void> => {
+    const deadline = Date.now() + (opts.handoverMs ?? 0);
+    while (Date.now() < deadline) {
+      const heartbeat = await beat().catch(reportFailureAs("deploy-drain: heartbeat while handing over", undefined));
+      if (heartbeat && (!heartbeat.superseded || heartbeat.newerListening)) return;
+      await sleep(waitingSweepMs, { unref: true });
+    }
+  };
   return {
     start(next) {
       services = next;
@@ -131,17 +146,14 @@ export function createDrainController(opts: {
       const current = services;
       services = undefined;
       await Promise.all([sweeper.stop(), waitingSweeper.stop()]);
-      await Promise.all([
-        current && applied !== true
-          ? current.standDown().catch(reportFailureAs("deploy-drain: stand down on stop", undefined))
-          : undefined,
-        current
-          ? setIngress(false, current).catch(reportFailureAs("deploy-drain: close Slack ingress on stop", undefined))
-          : undefined,
-      ]);
+      if (current && applied !== true)
+        await current.standDown().catch(reportFailureAs("deploy-drain: stand down on stop", undefined));
       reporting = false;
+      if (current && ingressOpen) await awaitSuccessor();
       await beats;
       await opts.registry.retire().catch(reportFailureAs("deploy-drain: retire heartbeat", undefined));
+      if (current)
+        await setIngress(false, current).catch(reportFailureAs("deploy-drain: close Slack ingress on stop", undefined));
     },
     canClaim: () => !superseded && !waiting,
   };

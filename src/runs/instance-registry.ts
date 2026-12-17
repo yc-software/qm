@@ -7,7 +7,7 @@ interface Heartbeat {
 }
 
 export interface InstanceRegistry {
-  beat(running: boolean, listening?: boolean): Promise<Heartbeat>;
+  beat(running: boolean, listening: boolean): Promise<Heartbeat>;
   retire(): Promise<void>;
 }
 
@@ -28,7 +28,7 @@ export function createPostgresInstanceRegistry(
   let beaten = false;
 
   return {
-    async beat(running: boolean, listening = false): Promise<Heartbeat> {
+    async beat(running: boolean, listening: boolean): Promise<Heartbeat> {
       beaten = true;
       const signal = AbortSignal.timeout(Math.max(1_000, Math.floor(livenessMs / 3)));
       await pg.query(

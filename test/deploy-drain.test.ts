@@ -306,3 +306,28 @@ test("Slack listens while waiting for an older build and stays up after superses
   assert.deepEqual(calls.slice(2), ["resume", "standDown", "close", "open"]);
   await drain.stop();
 });
+
+test("a superseded build that is stopped keeps Slack until the newer build listens", async () => {
+  const heartbeat = { superseded: true, olderRunning: false, newerListening: false };
+  const calls: string[] = [];
+  const drain = createDrainController({
+    registry: { beat: async () => ({ ...heartbeat }), retire: async () => void calls.push("retire") },
+    sweepMs: 10,
+    waitingSweepMs: 10,
+    handoverMs: 5_000,
+  });
+  drain.start({
+    resume: () => {},
+    standDown: async () => {},
+    openIngress: () => void calls.push("open"),
+    closeIngress: async () => void calls.push("close"),
+    ingressListening: () => true,
+  });
+  await settle(async () => calls.includes("open"));
+  const stopped = drain.stop();
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(calls, ["open"], "the stopping build waits for a listening successor");
+  heartbeat.newerListening = true;
+  await stopped;
+  assert.deepEqual(calls, ["open", "retire", "close"]);
+});

@@ -8,6 +8,7 @@ import { createServer } from "./api/server.ts";
 import { dockerDaemonFailure } from "./deploy/docker-deploy-provider.ts";
 import { errMessage, reportFailure, reportFailureAs, swallowAs } from "./util/errors.ts";
 import { sleep } from "./util/async.ts";
+import { createSweeper } from "./util/sweeper.ts";
 import {
   normalizeSlackApiUrl,
   slackAccountConfigsFromEnv,
@@ -280,12 +281,16 @@ export async function startQm(
         });
       return inFlight;
     };
+    const personaRetry = createSweeper(() => (personasListening ? undefined : triggerPersonas()), 5_000, {
+      label: "persona slack retry",
+    });
 
     return {
       start() {
         running = true;
         base.start();
         void triggerPersonas();
+        personaRetry.start();
       },
       async reconcile() {
         await Promise.all([base.reconcile(), triggerPersonas()]);
@@ -294,6 +299,7 @@ export async function startQm(
       async stop() {
         running = false;
         personasListening = false;
+        await personaRetry.stop();
         const active = [...personas.values()];
         personas.clear();
         await Promise.all([base.stop(), ...active.map((a) => a.stop())]);

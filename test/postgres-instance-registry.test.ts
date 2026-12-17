@@ -18,7 +18,7 @@ test(
       startedAt: 1000,
       livenessMs: 1_000,
     });
-    assert.equal((await old.beat(true)).superseded, false, "alone: not superseded");
+    assert.equal((await old.beat(true, false)).superseded, false, "alone: not superseded");
 
     const peer = createPostgresInstanceRegistry(pool, {
       instanceId: "i-peer",
@@ -26,8 +26,8 @@ test(
       startedAt: 2000,
       livenessMs: 1_000,
     });
-    await peer.beat(true);
-    assert.equal((await old.beat(true)).superseded, false, "same-sha peer (scale-out) never drains");
+    await peer.beat(true, false);
+    assert.equal((await old.beat(true, false)).superseded, false, "same-sha peer (scale-out) never drains");
 
     const next = createPostgresInstanceRegistry(pool, {
       instanceId: "i-new",
@@ -35,9 +35,9 @@ test(
       startedAt: 3000,
       livenessMs: 1_000,
     });
-    await next.beat(true);
-    assert.equal((await old.beat(true)).superseded, true, "newer build live: superseded");
-    assert.equal((await next.beat(true)).superseded, false, "the newest build itself is not superseded");
+    await next.beat(true, false);
+    assert.equal((await old.beat(true, false)).superseded, true, "newer build live: superseded");
+    assert.equal((await next.beat(true, false)).superseded, false, "the newest build itself is not superseded");
 
     await old.retire();
     await peer.retire();
@@ -47,14 +47,14 @@ test(
       startedAt: 4000,
       livenessMs: 1_000,
     });
-    await next.beat(true);
+    await next.beat(true, false);
     assert.equal(
-      (await replaced.beat(true)).superseded,
+      (await replaced.beat(true, false)).superseded,
       true,
       "a task replacing every stopped task of the older deployment stays behind the newer one",
     );
     assert.equal(
-      (await next.beat(true)).superseded,
+      (await next.beat(true, false)).superseded,
       false,
       "the replacement does not take over from the newer deployment",
     );
@@ -62,14 +62,18 @@ test(
     await pool.query(
       "UPDATE instance_heartbeats SET beat_at = now() - interval '2 hours' WHERE instance_id IN ('i-old', 'i-peer')",
     );
-    await next.beat(true);
+    await next.beat(true, false);
     assert.equal(
-      (await replaced.beat(true)).superseded,
+      (await replaced.beat(true, false)).superseded,
       true,
       "the older deployment keeps its first start while any of its processes is alive, however long ago that start was",
     );
     await next.retire();
-    assert.equal((await old.beat(true)).superseded, false, "a newer build that stops cleanly hands back at once");
+    assert.equal(
+      (await old.beat(true, false)).superseded,
+      false,
+      "a newer build that stops cleanly hands back at once",
+    );
 
     const crashed = createPostgresInstanceRegistry(pool, {
       instanceId: "i-crashed",
@@ -77,11 +81,11 @@ test(
       startedAt: 5000,
       livenessMs: 1_000,
     });
-    await crashed.beat(true);
-    assert.equal((await old.beat(true)).superseded, true, "a newer build drains the old one again");
+    await crashed.beat(true, false);
+    assert.equal((await old.beat(true, false)).superseded, true, "a newer build drains the old one again");
     await new Promise((r) => setTimeout(r, 1_100));
     assert.equal(
-      (await old.beat(true)).superseded,
+      (await old.beat(true, false)).superseded,
       false,
       "the newer build's beats went stale (failed deploy): claiming resumes",
     );
@@ -95,13 +99,25 @@ test("a newer deployment sees an older one running until it stands down, retires
     createPostgresInstanceRegistry(pool, { instanceId, deploymentKey, startedAt, livenessMs: 1_000 });
   const older = registry("i-older", "dep-older", 1000);
   const newer = registry("i-newer", "dep-newer", 2000);
-  await older.beat(true);
+  await older.beat(true, false);
   const idle = { newerListening: false };
-  assert.deepEqual(await newer.beat(false), { superseded: false, olderRunning: true, ...idle }, "older build runs");
-  assert.deepEqual(await older.beat(false), { superseded: true, olderRunning: false, ...idle }, "older stood down");
-  assert.deepEqual(await newer.beat(false), { superseded: false, olderRunning: false, ...idle }, "newer may resume");
   assert.deepEqual(
-    await newer.beat(true),
+    await newer.beat(false, false),
+    { superseded: false, olderRunning: true, ...idle },
+    "older build runs",
+  );
+  assert.deepEqual(
+    await older.beat(false, false),
+    { superseded: true, olderRunning: false, ...idle },
+    "older stood down",
+  );
+  assert.deepEqual(
+    await newer.beat(false, false),
+    { superseded: false, olderRunning: false, ...idle },
+    "newer may resume",
+  );
+  assert.deepEqual(
+    await newer.beat(true, false),
     { superseded: false, olderRunning: false, ...idle },
     "a newer build never waits on itself",
   );
@@ -109,18 +125,26 @@ test("a newer deployment sees an older one running until it stands down, retires
   assert.equal((await older.beat(false, true)).newerListening, true, "the older build sees the newer one listening");
   const peer = registry("i-newer-2", "dep-newer", 2500);
   await peer.beat(true, false);
-  assert.equal((await older.beat(false)).newerListening, false, "every live process of the newer build must listen");
+  assert.equal(
+    (await older.beat(false, false)).newerListening,
+    false,
+    "every live process of the newer build must listen",
+  );
   await peer.retire();
-  assert.equal((await older.beat(false)).newerListening, true, "a retired process no longer holds the build back");
+  assert.equal(
+    (await older.beat(false, false)).newerListening,
+    true,
+    "a retired process no longer holds the build back",
+  );
 
   const rollback = registry("i-older-2", "dep-older", 3000);
-  await rollback.beat(true);
-  assert.equal((await newer.beat(true)).olderRunning, true, "a resumed older build is visible to the newer one");
+  await rollback.beat(true, false);
+  assert.equal((await newer.beat(true, false)).olderRunning, true, "a resumed older build is visible to the newer one");
   await rollback.retire();
-  assert.equal((await newer.beat(true)).olderRunning, false, "a retired process no longer counts as running");
-  await older.beat(true);
+  assert.equal((await newer.beat(true, false)).olderRunning, false, "a retired process no longer counts as running");
+  await older.beat(true, false);
   await new Promise((r) => setTimeout(r, 1_100));
-  assert.equal((await newer.beat(true)).olderRunning, false, "a stale heartbeat no longer counts as running");
+  assert.equal((await newer.beat(true, false)).olderRunning, false, "a stale heartbeat no longer counts as running");
 });
 
 test(

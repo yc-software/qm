@@ -40,7 +40,10 @@ describe("tenant tables", () => {
     owner = createPgPool(ownerUrl(databaseUrl).toString());
     appDatabaseUrl = appUrl(databaseUrl);
     app = createPgPool(appDatabaseUrl);
-    await createPostgresInstanceRegistry(owner, { instanceId: "i", deploymentKey: "k", startedAt: 0 }).beat(false);
+    await createPostgresInstanceRegistry(owner, { instanceId: "i", deploymentKey: "k", startedAt: 0 }).beat(
+      false,
+      false,
+    );
     await createTestMapTables(databaseUrl, { tenant_probe: [] });
     await owner.q("INSERT INTO tenants(id) VALUES ($1), ($2)", [tenantA, tenantB]);
   });

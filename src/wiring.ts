@@ -3104,7 +3104,10 @@ export function buildApp(
           startedAt: Date.now(),
         })
       : createNoopInstanceRegistry();
-  const drain: DrainController = createDrainController({ registry: instanceRegistry });
+  const drain: DrainController = createDrainController({
+    registry: instanceRegistry,
+    handoverMs: config.shutdownDrainMs,
+  });
   const canClaimRuns = () => drain.canClaim() && (overrides.canClaimRuns?.() ?? true);
   const worker = createWorker({
     admittedWork,
