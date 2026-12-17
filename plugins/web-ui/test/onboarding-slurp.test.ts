@@ -100,8 +100,8 @@ test("a Mac browser offers the Mac app and remembers the setup it was downloaded
     Object.defineProperty(navigator, "platform", { value: "MacIntel", configurable: true });
     h.releaseSessions();
     await h.boot();
-    await settle(() => Boolean(button("qm-onboarding-slurp-offer", /Get the Mac app/)));
-    const download = button("qm-onboarding-slurp-offer", /Get the Mac app/) as HTMLAnchorElement;
+    await settle(() => Boolean(button("qm-onboarding-slurp-offer", /Download for Mac/)));
+    const download = button("qm-onboarding-slurp-offer", /Download for Mac/) as HTMLAnchorElement;
     assert.equal(new URL(download.href).pathname, "/api/desktop/download");
     assert.equal(
       button("qm-onboarding-slurp-offer", /Set up everything/),
