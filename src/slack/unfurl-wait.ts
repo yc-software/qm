@@ -5,9 +5,16 @@ import { sleep, withTimeout } from "../util/async.ts";
 
 const UNFURL_WAIT_MS = ACK_CAP_MS - 1_000;
 const REFETCH_DEADLINE_MS = ACK_CAP_MS - 500;
-const EDIT_MEMORY_MS = 30_000;
+const EDIT_MEMORY_MS = 10 * ACK_CAP_MS;
 
-type Message = { channel: string; ts: string; thread_ts?: string; blocks?: unknown; attachments?: unknown };
+type Message = {
+  channel: string;
+  ts: string;
+  thread_ts?: string;
+  bot_id?: string;
+  blocks?: unknown;
+  attachments?: unknown;
+};
 
 function messageLinkKey(url: unknown): string | undefined {
   if (typeof url !== "string" || !URL.canParse(url)) return undefined;
@@ -20,8 +27,9 @@ function messageLinkKey(url: unknown): string | undefined {
 function linkedMessages(node: unknown): string[] {
   if (Array.isArray(node)) return node.flatMap(linkedMessages);
   if (!node || typeof node !== "object") return [];
-  const { url, elements } = node as Record<string, unknown>;
-  const key = messageLinkKey(url);
+  const { type, url, elements } = node as Record<string, unknown>;
+  if (type === "rich_text_preformatted") return [];
+  const key = type === "link" || type === "message_mention" ? messageLinkKey(url) : undefined;
   return [...(key ? [key] : []), ...linkedMessages(elements)];
 }
 
@@ -60,8 +68,12 @@ export function createUnfurlWaiter() {
     },
 
     async withUnfurls<T extends Message>(client: any, m: T, receivedAt: number): Promise<T> {
-      if (!m.channel || !m.ts || !missingSlackUnfurls(m)) return m;
-      const remaining = Math.max(0, receivedAt + UNFURL_WAIT_MS - performance.now());
+      if (!m.channel || !m.ts || m.bot_id || !missingSlackUnfurls(m)) return m;
+      const sincePost = Date.now() - Number(m.ts) * 1000;
+      const remaining = Math.max(
+        0,
+        Math.min(receivedAt + UNFURL_WAIT_MS - performance.now(), UNFURL_WAIT_MS - sincePost),
+      );
       const edited = await Promise.race([slot(`${m.channel}:${m.ts}`).edit, sleep(remaining).then(() => undefined)]);
       const threadTs = m.thread_ts && m.thread_ts !== m.ts ? m.thread_ts : undefined;
       const refetchMs = Math.max(0, receivedAt + REFETCH_DEADLINE_MS - performance.now());
@@ -73,7 +85,7 @@ export function createUnfurlWaiter() {
           "slack: unfurl refetch",
         ).catch(swallowAs("slack: unfurl refetch", undefined)));
       let source = "edit";
-      if (!edited) source = latest ? "refetch" : "refetch-failed";
+      if (!edited) source = latest ? "refetch" : "refetch-miss";
       if (!latest || missingSlackUnfurls({ ...m, attachments: latest.attachments }))
         console.error(
           `[slack-plugin] Slack message link not unfurled ch=${m.channel} ts=${m.ts} via=${source}; turn runs without it`,

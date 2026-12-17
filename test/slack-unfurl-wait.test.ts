@@ -7,7 +7,7 @@ import { createUnfurlWaiter } from "../src/slack/unfurl-wait.ts";
 const url = "https://example.slack.com/archives/C1/p1700000000000100?thread_ts=1700000000.000001&cid=C1";
 const posted = {
   channel: "C1",
-  ts: "1700000001.000200",
+  ts: (Date.now() / 1000).toFixed(6),
   thread_ts: "1700000000.000001",
   text: `same issue: <${url}>`,
   blocks: [
