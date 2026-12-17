@@ -175,12 +175,12 @@ export class SlackReply extends LitElement {
     this.querySelector(".embedded-composer")?.dispatchEvent(new CustomEvent("composer-restore", { detail: draft }));
   }
 
-  private async send(reply: object): Promise<string | undefined> {
+  private async send(reply: object): Promise<string> {
     let message = "The send outcome is unknown. Check Slack before trying again.";
     try {
       const response = await this.request("reply", reply);
       const result = await response.json();
-      if (result.sent || result.error === "transcript_unavailable") return result.ts;
+      if (result.ts) return result.ts;
       if (result.connected === false) {
         this.connected = false;
         this.linkAvailable = true;
