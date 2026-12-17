@@ -2072,10 +2072,10 @@ export function renderKeychainManifest(
     lines.push(`### ${ownerNames.get(owner)}`, ...sorted.map((item) => item.text));
     manifestEntries.push(...sorted);
   }
-  if (!owners.length) lines.push("No credentials available.");
+  if (!owners.length) lines.push("No credentials currently shared with this conversation.");
   if (input.unshared)
     lines.push(
-      `${input.unshared} ${input.unshared === 1 ? "credential" : "credentials"} owned by people here ${input.unshared === 1 ? "isn't" : "aren't"} shared with this conversation — \`GET /v1/keychain/unshared\` lists them; ask for access (request-access skill) rather than assuming one is missing.`,
+      `${input.unshared} ${input.unshared === 1 ? "credential is owned by someone" : "credentials are owned by people"} here but not shared. Before saying a service isn't connected or asking for a new key, check \`GET /v1/keychain/unshared\`. If someone has what you need, request access using the request-access skill.`,
     );
   return { text: lines.join("\n"), entries: manifestEntries };
 }

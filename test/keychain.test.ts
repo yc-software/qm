@@ -927,7 +927,7 @@ test("manifest: explains itself in a bare channel, lists credentials + protocol 
     scopeGrants: [],
   }).text;
   assert.match(empty, /## Credentials/);
-  assert.match(empty, /No credentials available/);
+  assert.match(empty, /No credentials currently shared with this conversation/);
   assert.doesNotMatch(empty, /Teammate keychains/);
   assert.ok(!empty.includes("/v1/keychain/grants"), "no chat-driven approval route");
 
@@ -1081,8 +1081,11 @@ test("manifest: own credentials need no grant but require explicit execution req
       ...view,
       unshared,
     }).text;
-  assert.match(counted(1), /^1 credential owned by people here isn't shared/m);
-  assert.match(counted(listed.length), /^2 credentials owned by people here aren't shared/m);
+  assert.match(counted(1), /^1 credential is owned by someone here but not shared\..*GET \/v1\/keychain\/unshared/m);
+  assert.match(
+    counted(listed.length),
+    /^2 credentials are owned by people here but not shared\..*GET \/v1\/keychain\/unshared/m,
+  );
 });
 
 const SECRET = "keychain-route-secret".repeat(3);

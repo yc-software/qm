@@ -309,6 +309,6 @@ test("addConversationBlocks omits credentials with unscreened service and strips
   assert.ok(text.includes("`vercel:4` — vercel;") && text.includes("`connector:github.com`"));
   assert.ok(!text.includes("stripe") && !text.includes("unscreened-late") && !text.includes("edited-after"));
   assert.ok(!text.includes("changed-svc"));
-  assert.match(text, /^1 credential owned by people here isn't shared/m);
+  assert.match(text, /^1 credential is owned by someone here but not shared/m);
   assert.doesNotMatch(text, /private-service|private-label/);
 });
