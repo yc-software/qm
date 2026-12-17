@@ -310,6 +310,11 @@ final class Installer: NSObject, NSApplicationDelegate {
     title.font = .systemFont(ofSize: 15, weight: .semibold)
     detail.textColor = .secondaryLabelColor
     detail.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+    for label in [title, detail] {
+      label.lineBreakMode = .byWordWrapping
+      label.maximumNumberOfLines = 0
+      label.preferredMaxLayoutWidth = 384
+    }
     bar.isIndeterminate = false
     bar.minValue = 0
     bar.maxValue = 1
