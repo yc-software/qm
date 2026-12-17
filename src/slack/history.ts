@@ -172,8 +172,9 @@ export function createSlackHistoryReader(deps: {
     persist: boolean,
     refill: boolean,
   ): Promise<{ messages: SlackHistoryMessage[]; hasMore: boolean }> {
-    const after = threadTs && prior && !prior.complete ? prior.boundaryTs : undefined;
-    const from = threadTs ? after : before;
+    const resumeAt = threadTs && prior && !prior.complete ? prior.boundaryTs : undefined;
+    const after = threadTs ? (resumeAt ?? threadTs) : undefined;
+    const from = threadTs ? resumeAt : before;
     const page = await slackPage(client, channel, threadTs, threadTs ? { after } : { before });
     const boundaryTs = edgeTs(page.messages, Boolean(threadTs)) ?? after;
     if (persist)

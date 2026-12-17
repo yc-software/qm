@@ -130,18 +130,28 @@ test("a long thread fills one page per read and resumes from its stored boundary
   const from: unknown[] = [];
   client.conversations.replies = (async (args: { oldest?: string }) => {
     from.push(args.oldest);
-    if (!args.oldest) return { messages: [{ ts: "1.000000", text: "parent" }], has_more: true } as never;
+    if (args.oldest === "1.000000")
+      return {
+        messages: [
+          { ts: "1.000000", text: "parent" },
+          { ts: "1.500000", text: "first", thread_ts: "1.000000" },
+        ],
+        has_more: true,
+      } as never;
     if (from.length === 2) throw new Error("timeout");
     return { messages: [{ ts: "2.000000", text: "middle", thread_ts: "1.000000" }] } as never;
   }) as never;
   const partial = await readHistory(client, "C1", "1.000000");
-  assert.deepEqual([partial.raw.map((m) => m.text).sort(), partial.hasMore], [["latest reply", "parent"], true]);
+  assert.deepEqual(
+    [partial.raw.map((m) => m.text).sort(), partial.hasMore],
+    [["first", "latest reply", "parent"], true],
+  );
   assert.match((await readHistory(client, "C1", "1.000000")).note!, /could not be read: timeout/);
   const filled = await readHistory(client, "C1", "1.000000");
-  assert.deepEqual(filled.raw.map((m) => m.text).sort(), ["latest reply", "middle", "parent"]);
+  assert.deepEqual(filled.raw.map((m) => m.text).sort(), ["first", "latest reply", "middle", "parent"]);
   const stored = await readHistory(client, "C1", "1.000000");
-  assert.deepEqual(stored.raw.map((m) => m.text).sort(), ["latest reply", "middle", "parent"]);
-  assert.deepEqual(from, [undefined, "1.000000", "1.000000"]);
+  assert.deepEqual(stored.raw.map((m) => m.text).sort(), ["first", "latest reply", "middle", "parent"]);
+  assert.deepEqual(from, ["1.000000", "1.500000", "1.500000"]);
 });
 
 test("partial mirror retains Slack throttling guidance", async () => {
