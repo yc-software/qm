@@ -45,7 +45,15 @@ export interface JobRelease {
 }
 
 export interface BotMemoryJobStore {
-  noteTurn(tenant: Tenant, scope: ScopeId, sessionId: string, seq: number, now: number): Promise<void>;
+  noteTurn(
+    tenant: Tenant,
+    scope: ScopeId,
+    sessionId: string,
+    fromSeq: number,
+    actorId: string,
+    now: number,
+  ): Promise<void>;
+  renew(tenant: Tenant, scope: ScopeId, token: string, now: number): Promise<boolean>;
   claimDue(now: number): Promise<ClaimedRow[]>;
   lease(tenant: Tenant, scope: ScopeId, token: string, now: number): Promise<BotMemoryJob | undefined>;
   release(tenant: Tenant, scope: ScopeId, token: string, now: number, done: JobRelease): Promise<void>;
@@ -87,25 +95,40 @@ export function createPostgresBotMemoryJobStore(connectionString: string): BotMe
   const pg = createPgPool(connectionString);
   const q = (tenant: Tenant, sql: string, params: unknown[]) => pg.forTenant(tenant).q(sql, [tenant.id, ...params]);
   return {
-    async noteTurn(tenant, scope, sessionId, seq, now) {
+    async noteTurn(tenant, scope, sessionId, fromSeq, actorId, now) {
       await q(
         tenant,
-        `WITH job AS (
+        `WITH said AS (
+           SELECT array_agg(i.seq ORDER BY i.seq) AS seqs FROM items i
+            WHERE i.tenant_id = $1 AND i.session_id = $3 AND i.seq >= $4 AND i.author = $6
+              AND i.kind IN ('UserMessage', 'SteeringMessage')
+         ), job AS (
            INSERT INTO bot_memory_jobs AS j (tenant_id, scope_id, created_at, dream_due_at, pending_since, extract_due_at)
-           VALUES ($1, $2, $5, $5::bigint + ${DREAM_INTERVAL_MS}, $5, $5::bigint + ${EXTRACT_IDLE_MS})
+           SELECT $1, $2, $5, $5::bigint + ${DREAM_INTERVAL_MS}, $5, $5::bigint + ${EXTRACT_IDLE_MS} FROM said WHERE seqs IS NOT NULL
            ON CONFLICT (tenant_id, scope_id) DO UPDATE SET
-             extract_due_at = LEAST($5::bigint + ${EXTRACT_IDLE_MS}, COALESCE(j.pending_since, $5::bigint) + ${EXTRACT_MAX_WAIT_MS}),
+             extract_due_at = CASE WHEN j.extract_attempts > 0 THEN j.extract_due_at
+               ELSE LEAST($5::bigint + ${EXTRACT_IDLE_MS}, COALESCE(j.pending_since, $5::bigint) + ${EXTRACT_MAX_WAIT_MS}) END,
              pending_since = COALESCE(j.pending_since, $5::bigint)
            RETURNING j.tenant_id, j.scope_id
          )
          INSERT INTO bot_memory_cursors AS c (tenant_id, scope_id, session_id, reviewed_seq, noted_seq, eligible_seqs, noted_at)
-         SELECT tenant_id, scope_id, $3, $4::bigint - 1, $4, ARRAY[$4::bigint], $5 FROM job
+         SELECT job.tenant_id, job.scope_id, $3, said.seqs[1] - 1, said.seqs[cardinality(said.seqs)], said.seqs, $5
+           FROM job, said
          ON CONFLICT (tenant_id, scope_id, session_id) DO UPDATE SET
            noted_seq = GREATEST(c.noted_seq, EXCLUDED.noted_seq), noted_at = EXCLUDED.noted_at,
-           eligible_seqs = CASE WHEN $4::bigint = ANY(c.eligible_seqs) THEN c.eligible_seqs
-             ELSE array_append(c.eligible_seqs, $4::bigint) END`,
-        [scope, sessionId, seq, now],
+           eligible_seqs = ARRAY(SELECT DISTINCT s FROM unnest(c.eligible_seqs || EXCLUDED.eligible_seqs) s ORDER BY s)`,
+        [scope, sessionId, fromSeq, now, actorId],
       );
+    },
+
+    async renew(tenant, scope, token, now) {
+      const rows = await q(
+        tenant,
+        `UPDATE bot_memory_jobs SET lease_until = $4 WHERE tenant_id = $1 AND scope_id = $2 AND lease_token = $3
+          RETURNING scope_id`,
+        [scope, token, now + LEASE_MS],
+      );
+      return rows.length > 0;
     },
 
     claimDue(now) {
@@ -133,7 +156,7 @@ export function createPostgresBotMemoryJobStore(connectionString: string): BotMe
           `last_extract = ${param(JSON.stringify(done.extract.outcome))}::jsonb`,
           `extract_attempts = ${done.extract.retryAt === undefined ? "0" : "j.extract_attempts + 1"}`,
           `extract_due_at = CASE WHEN ${PENDING} THEN GREATEST(COALESCE(j.extract_due_at, 0), ${next}::bigint) END`,
-          `pending_since = CASE WHEN ${PENDING} THEN COALESCE(j.pending_since, ${param(now)}::bigint) END`,
+          `pending_since = CASE WHEN ${PENDING} THEN ${param(now)}::bigint END`,
         );
       }
       if (done.dream) {

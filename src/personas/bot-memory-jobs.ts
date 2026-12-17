@@ -27,7 +27,7 @@ interface BotMemoryStatus {
 }
 
 export interface BotMemoryJobs {
-  noteTurn(tenant: Tenant, scope: ScopeId, sessionId: string, seq: number): Promise<void>;
+  noteTurn(tenant: Tenant, scope: ScopeId, sessionId: string, fromSeq: number, actorId: string): Promise<void>;
   sweep(): Promise<void>;
 
   status(tenant: Tenant, scope: ScopeId): Promise<BotMemoryStatus>;
@@ -43,6 +43,8 @@ export interface BotMemoryJobsDeps extends Omit<MemoryJobDeps, "pages"> {
 }
 
 const retryAt = (now: number, attempts: number) => now + Math.min(RETRY_BASE_MS * 2 ** attempts, RETRY_MAX_MS);
+
+class LeaseLost extends Error {}
 
 const errorKind = (e: unknown) => (e instanceof Error ? e.constructor.name : typeof e);
 
@@ -62,12 +64,17 @@ export function createBotMemoryJobs(deps: BotMemoryJobsDeps): BotMemoryJobs {
     scope: ScopeId,
     personaId: string,
     job: BotMemoryJob,
+    held: () => Promise<boolean>,
   ): Promise<JobRelease["extract"]> {
     const started = now();
     const counts: Counts = {};
     let failure: unknown;
     for (const cursor of await deps.store.cursors(tenant, scope)) {
       if (cursor.notedSeq <= cursor.reviewedSeq) continue;
+      if (!(await held())) {
+        failure ??= new LeaseLost(`bot memory: ${scope} lease lost mid-extraction`);
+        break;
+      }
       const session = await botSession(deps.sessions, cursor.sessionId);
       if (!session) {
         await deps.store.drop(tenant, scope, cursor.sessionId);
@@ -143,6 +150,7 @@ export function createBotMemoryJobs(deps: BotMemoryJobsDeps): BotMemoryJobs {
     const job = await deps.store.lease(tenant, scope, token, now());
     if (!job) return;
     const done: JobRelease = {};
+    const held = () => deps.store.renew(tenant, scope, token, now());
     try {
       const personaId = parseScopeId(scope).ref;
       if (!(await deps.flags.enabled("bot_memory", scope)) || !(await deps.personas.get(personaId))) {
@@ -152,16 +160,16 @@ export function createBotMemoryJobs(deps: BotMemoryJobsDeps): BotMemoryJobs {
       }
       const at = now();
       if (job.extractDueAt !== null && job.extractDueAt <= at)
-        done.extract = await extract(tenant, scope, personaId, job);
-      if (job.dreamDueAt <= at) done.dream = await dream(tenant, scope, personaId, job);
+        done.extract = await extract(tenant, scope, personaId, job, held);
+      if (job.dreamDueAt <= at && (await held())) done.dream = await dream(tenant, scope, personaId, job);
     } finally {
       await deps.store.release(tenant, scope, token, now(), done);
     }
   }
 
   return {
-    async noteTurn(tenant, scope, sessionId, seq) {
-      await deps.store.noteTurn(tenant, scope, sessionId, seq, now());
+    async noteTurn(tenant, scope, sessionId, fromSeq, actorId) {
+      await deps.store.noteTurn(tenant, scope, sessionId, fromSeq, actorId, now());
     },
     async sweep() {
       await claimThenBind(
