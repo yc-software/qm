@@ -375,7 +375,7 @@ final class ChatActionTests: XCTestCase {
       server.calls(to: "POST /api/turn").first?.json["text"] as? String, "Continue the goal.")
     XCTAssertEqual(chat.goal?.paused, false)
     XCTAssertEqual(chat.draft, "Half-written")
-    XCTAssertNil(chat.error)
+    XCTAssertFalse(chat.hasActionError)
   }
 
   func testTheNextPromptIsSuggestedOncePerReply() async throws {
