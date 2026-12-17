@@ -15,6 +15,7 @@ import { createToolKit } from "./agent-tools/kit.ts";
 import { computerTools, validateSandboxTool } from "./agent-tools/computer.ts";
 import { turnTools } from "./agent-tools/turn.ts";
 import { cardTool } from "./agent-tools/card.ts";
+import { prepareSendTool } from "./agent-tools/prepare-send.ts";
 import { workspaceTools } from "./agent-tools/workspace.ts";
 import { codeTools } from "./agent-tools/code.ts";
 import { appFileTools } from "./agent-tools/app-files.ts";
@@ -250,7 +251,7 @@ export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions):
       : []),
     ...(controlTools || surfaceTools ? [guidance] : []),
     ...(surfaceTools ? [surface] : [attach]),
-    ...(opts?.surfaceName === "web" ? [cardTool(kit)] : []),
+    ...(opts?.surfaceName === "web" ? [cardTool(kit), prepareSendTool(kit)] : []),
     finishSilently,
     withdrawApproval,
     ...(ref.current?.editSideChatSource ? [editSideChatSource] : []),

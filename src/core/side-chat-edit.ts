@@ -93,10 +93,14 @@ export async function editSideChatSource(
   const reply = entry && (await anchoredReply(deps.sessions, entry));
   if (!reply)
     return fail("This side chat was opened on a message that isn't your reply; only your replies can be edited.");
-  const edit = await editReply(deps, parent, reply, (text) => replaceUnique(text, oldText, newText), {
-    sideChatId: sideChat.id,
-    speakerId,
-  });
+  const edit = await editReply(
+    deps,
+    parent,
+    reply,
+    (text) => replaceUnique(text, oldText, newText),
+    { sideChatId: sideChat.id, speakerId },
+    true,
+  );
   if (!edit.ok) return fail(REFUSALS[edit.reason](edit.text));
   await deps.sessions.updateSideChat(
     sideChat.id,

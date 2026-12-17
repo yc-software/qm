@@ -58,6 +58,7 @@ import { redactWebhook } from "./webhooks.ts";
 import { selfSpend } from "./admin/spend.ts";
 import { tenantOf, usesBrowserSession, withActor, type ApiCtx, type Route } from "./route.ts";
 import { actionApproved, routeSignOff } from "../action-approval.ts";
+import { DRAFT_CHANGED } from "../../core/draft-send.ts";
 import { signOffForget } from "../../tools/sign-off.ts";
 import {
   ARTIFACT_TYPES,
@@ -630,51 +631,29 @@ async function expandSideChat(ctx: ApiCtx): Promise<void> {
   return session ? sendJson(ctx.res, 200, { session }) : sendJson(ctx.res, 404, { error: "not_found" });
 }
 
-export async function saveReplyDraft(
-  ctx: ApiCtx,
-  principalId: string,
-  sessionId: string | undefined,
-  draft: unknown,
-  send: boolean,
-): Promise<boolean> {
-  const { seq, index, base, text } = isObj(draft) ? draft : {};
+async function editReplyDraft(ctx: ApiCtx): Promise<void> {
+  const { principalId, index, base, text } = ctx.body as Record<string, unknown>;
+  const seq = Number(ctx.params.seq);
   if (
+    typeof principalId !== "string" ||
+    !principalId ||
     !Number.isSafeInteger(seq) ||
     !Number.isSafeInteger(index) ||
     typeof base !== "string" ||
     typeof text !== "string" ||
     !text.trim()
-  ) {
-    sendJson(ctx.res, 400, { error: "bad_request", message: "seq, index, base and text required" });
-    return false;
-  }
-  const edit = sessionId
-    ? await ctx.app.editReplyDraft(
-        principalId,
-        sessionId,
-        seq as number,
-        { index: index as number, base, text, send },
-        ctx.actor?.n?.trim() || principalId,
-      )
-    : null;
-  if (edit?.ok) return true;
-  if (!edit) sendJson(ctx.res, 404, { error: "not_found" });
-  else
-    sendJson(ctx.res, 409, {
-      error: edit.reason,
-      message:
-        edit.reason === "busy"
-          ? "The conversation is in the middle of a turn; try again when it finishes."
-          : "This draft has changed. Check it and try again.",
-    });
-  return false;
-}
-
-async function editReplyDraft(ctx: ApiCtx): Promise<void> {
-  const { principalId, ...draft } = ctx.body as Record<string, unknown>;
-  if (typeof principalId !== "string" || !principalId) return sendJson(ctx.res, 400, { error: "bad_request" });
-  if (await saveReplyDraft(ctx, principalId, ctx.params.id, { ...draft, seq: Number(ctx.params.seq) }, false))
-    sendJson(ctx.res, 200, { ok: true });
+  )
+    return sendJson(ctx.res, 400, { error: "bad_request", message: "index, base and text required" });
+  const edit = await ctx.app.editReplyDraft(
+    principalId,
+    ctx.params.id!,
+    seq,
+    { index: index as number, base, text },
+    ctx.actor?.n?.trim() || principalId,
+  );
+  if (!edit) return sendJson(ctx.res, 404, { error: "not_found" });
+  if (!edit.ok) return sendJson(ctx.res, 409, { error: edit.reason, message: DRAFT_CHANGED });
+  return sendJson(ctx.res, 200, { ok: true });
 }
 
 async function listSessionChildren(ctx: ApiCtx): Promise<void> {

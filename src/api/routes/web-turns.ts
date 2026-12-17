@@ -19,7 +19,6 @@ import { meetingHeader, meetingIdOf } from "../meeting-header.ts";
 import { inboxPreviewEnabled } from "./loops.ts";
 import { CLIENT_RESULT_MAX_BODY_BYTES, postRunSignal, postTurn } from "./turns.ts";
 import { isObj } from "./shared.ts";
-import { saveReplyDraft } from "./surface.ts";
 import { freshWebThread, ownsWebThread, samePerson } from "../../directory/person.ts";
 import { type ApiCtx, type Route, tenantOf, usesBrowserSession } from "./route.ts";
 
@@ -183,7 +182,7 @@ async function webTurnSaid(
 function submitTurn(
   ctx: ApiCtx,
   turn: TurnRequest,
-  trusted: Pick<TurnRequest, "linkedWebContinuation" | "surfaceOrigin" | "typedOn"> = {},
+  trusted: Pick<TurnRequest, "linkedWebContinuation" | "surfaceOrigin" | "typedOn" | "draftSend"> = {},
 ): Promise<void> {
   const startedAt = performance.now();
   ctx.res.once("finish", () => {
@@ -208,6 +207,13 @@ function attachmentsOf(raw: unknown): NonNullable<TurnRequest["attachments"]> {
       },
     ];
   });
+}
+
+function draftSendOf(raw: unknown): TurnRequest["draftSend"] {
+  const { seq, index, base, text } = isObj(raw) ? raw : {};
+  if (!Number.isSafeInteger(seq) || !Number.isSafeInteger(index) || typeof base !== "string") return undefined;
+  if (typeof text !== "string" || !text.trim()) return undefined;
+  return { seq: seq as number, index: index as number, base, text };
 }
 
 function approvalOf(raw: unknown): TurnRequest["approval"] {
@@ -253,7 +259,14 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
   const approval = approvalOf(p.approval);
   if (approval && ctx.actor?.imp) return refuseImpersonated(ctx.res);
   const proactiveOpener = p.proactiveOpener === true;
-  if (!text.trim() && attachments.length === 0 && !approval && !proactiveOpener)
+  const draftSend = p.draft === undefined ? undefined : draftSendOf(p.draft);
+  if (p.draft !== undefined && (!draftSend || text.trim() || attachments.length || approval || proactiveOpener))
+    return sendJson(ctx.res, 400, {
+      error: "bad_request",
+      message: "A draft send carries only draft: { seq, index, base, text }.",
+    });
+  if (draftSend && ctx.actor?.imp) return refuseImpersonated(ctx.res);
+  if (!text.trim() && attachments.length === 0 && !approval && !proactiveOpener && !draftSend)
     return sendJson(ctx.res, 400, { error: "empty message" });
   const timezone = trimmed(p.timezone, 64);
   const modelOptions = {
@@ -322,12 +335,17 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
     ? { desktopApp: true as const, window: desktopClientId, ...(installationId ? { installationId } : {}) }
     : { desktopApp: false as const };
   const surfaceBriefing = isObj(p.surfaceBriefing) && !Array.isArray(p.surfaceBriefing) ? p.surfaceBriefing : undefined;
-  if (p.draft !== undefined) {
-    if (ctx.actor?.imp) return refuseImpersonated(ctx.res);
+  if (draftSend) {
     const blocked = await ctx.app.pendingApprovalForThread(threadRef, user);
     if (blocked) return sendJson(ctx.res, 409, { error: "pending_approval", message: blocked.reason });
-    const session = await ctx.deps.sessions.getByThread(threadRef);
-    if (!(await saveReplyDraft(ctx, user, session?.id, p.draft, true))) return;
+    return submitTurn(
+      ctx,
+      {
+        ...(await webTurnSaid(ctx, user, resolved.conversation, threadRef, "")),
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+      },
+      { draftSend },
+    );
   }
   return submitTurn(
     ctx,

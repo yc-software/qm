@@ -573,7 +573,7 @@ export type AssistantWork = AssistantMessage & {
   deliveredFiles?: DeliveredFile[];
   retryableSend?: boolean;
   interruptedRunId?: string;
-  sendBlocked?: "pending_approval" | "resend" | "draft";
+  sendBlocked?: "pending_approval" | "resend";
   setupCard?: "model_connect";
   sendFailed?: "attachments";
   droppedAttachmentIds?: string[];
@@ -747,7 +747,6 @@ async function latestUserTurn(agent: Agent): Promise<{
   text: string;
   attachments: CoreAttachment[];
   idempotencyKey?: string;
-  draft?: DraftSend;
   issues: string[];
   droppedIds: string[];
   retryable: Attachment[];
@@ -778,7 +777,6 @@ async function latestUserTurn(agent: Agent): Promise<{
       text,
       attachments: uploaded,
       idempotencyKey,
-      draft: m.draft,
       issues: skipped.map((s) => s.note),
       droppedIds: skipped.filter((s) => s.permanent).flatMap((s) => (s.id ? [s.id] : [])),
       retryable,
@@ -1266,9 +1264,9 @@ function turnRequestBody(
   text: string,
   model: string | undefined,
   getTurnOptions?: () => TurnOptions,
-  send: { idempotencyKey?: string; attachments?: CoreAttachment[]; draft?: DraftSend } = {},
+  send: { idempotencyKey?: string; attachments?: CoreAttachment[] } = {},
 ): Record<string, unknown> {
-  const { idempotencyKey, attachments = [], draft } = send;
+  const { idempotencyKey, attachments = [] } = send;
   const turnOptions = getTurnOptions?.() ?? {};
   const thinkingLevel = turnOptions.effortLevel;
   const timezone = browserTimezone();
@@ -1288,7 +1286,6 @@ function turnRequestBody(
     ...(turnOptions.spoken ? { spoken: true } : {}),
     ...(attachments.length ? { attachments } : {}),
     ...(idempotencyKey ? { idempotencyKey } : {}),
-    ...(draft ? { draft } : {}),
     ...appPageTurnFields(threadRef),
   };
 }
@@ -1311,6 +1308,10 @@ export async function fireTurn(threadRef: string, text: string, selection: Compo
   await postTurn({ ...turn, fireAndForget: true });
 }
 
+interface SendKeyed {
+  idempotencyKey?: string;
+}
+
 export interface DraftSend {
   seq: number;
   index: number;
@@ -1318,9 +1319,23 @@ export interface DraftSend {
   text: string;
 }
 
-interface SendKeyed {
-  idempotencyKey?: string;
-  draft?: DraftSend;
+const SEND_DRAFT_TOOL = "send_draft";
+
+export async function sendDraft(threadRef: string, draft: DraftSend): Promise<void> {
+  const failed = (reason?: string) => new Error(reason || "Could not send the draft.");
+  const submit = await api<{ runId?: string; reason?: string }>("/api/turn", {
+    method: "POST",
+    body: JSON.stringify({ ...turnRequestBody(threadRef, "", undefined), idempotencyKey: mintSendKey(), draft }),
+  });
+  if (!submit.runId) throw failed(submit.reason);
+  for (;;) {
+    const run = await api<RunPoll>(runPath(submit.runId, ""), { signal: AbortSignal.timeout(RUN_REQUEST_TIMEOUT_MS) });
+    if (runIsTerminal(run)) {
+      if (run.result?.status === "silent") return;
+      throw failed(run.result?.reason);
+    }
+    await sleep(POLL_MS);
+  }
 }
 
 export function mintSendKey(): string {
@@ -1332,15 +1347,11 @@ function sendKeyOf(message: unknown): string | undefined {
   return typeof key === "string" && key ? key : undefined;
 }
 
-export function userSendMessage(text: string, attachments?: unknown[], draft?: DraftSend): AgentMessage {
+export function userSendMessage(text: string, attachments?: unknown[]): AgentMessage {
   const base = attachments?.length
     ? { role: "user-with-attachments", content: text, attachments, timestamp: Date.now() }
     : { role: "user", content: text, timestamp: Date.now() };
-  return {
-    ...base,
-    idempotencyKey: mintSendKey(),
-    ...(draft ? { draft } : {}),
-  } satisfies SendKeyed as unknown as AgentMessage;
+  return { ...base, idempotencyKey: mintSendKey() } satisfies SendKeyed as unknown as AgentMessage;
 }
 
 async function drive(
@@ -1364,7 +1375,7 @@ async function drive(
     stream.push({ type: "start", partial });
     stream.push({ type: "text_start", contentIndex: 0, partial });
 
-    const { text, attachments, idempotencyKey, draft, issues, droppedIds, retryable } = await latestUserTurn(agent);
+    const { text, attachments, idempotencyKey, issues, droppedIds, retryable } = await latestUserTurn(agent);
     if ((!text.trim() && attachments.length === 0) || retryable.length > 0) {
       work.status = "failed";
       work.finishedAt = Date.now();
@@ -1379,7 +1390,7 @@ async function drive(
     if (issues.length) onSendIssues?.(issues, retryable);
 
     const submit = await postTurn<{ status?: string; runId?: string; reply?: string; reason?: string }>({
-      ...turnRequestBody(threadRef, text, model?.id, getTurnOptions, { idempotencyKey, attachments, draft }),
+      ...turnRequestBody(threadRef, text, model?.id, getTurnOptions, { idempotencyKey, attachments }),
       midTurn: "queue",
     });
 
@@ -1418,8 +1429,6 @@ async function drive(
       fail(stream, partial, errorMessage, true);
       return;
     }
-    if (e instanceof ApiError && e.status === 409 && (latestUserMessage(agent) as SendKeyed | undefined)?.draft)
-      (partial as AssistantWork).sendBlocked = "draft";
     fail(stream, partial, errChain(e));
   } finally {
     dropStopForGeneration(slot, gen);
@@ -2419,7 +2428,7 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
     }
     if (isFinishedReplyItem(e)) {
       spillHeldPosts();
-      flushWork(text, e.createdAt, true, undefined, false, [e.seq], e.seq);
+      flushWork(text, e.createdAt, true, undefined, false, [e.seq]);
       const prodded = proddedReason(e);
       const flushed = out.at(-1) as AssistantWork | undefined;
       if (prodded && flushed?.role === "assistant") flushed.continuing = prodded;
@@ -2427,6 +2436,7 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
       continue;
     }
     if (isWorkHistoryItem(e)) {
+      if (e.tool === SEND_DRAFT_TOOL) continue;
       if (e.kind === "ToolCall") {
         const postText = postCallText(e);
         if (postText !== null && e.callId) {
@@ -2485,7 +2495,7 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
       if (typeof e.body.via === "string" && text.trim()) {
         spillHeldPosts();
         flushWork("", e.createdAt);
-        flushWork(text, e.createdAt, true, timing, stopped, [e.seq], e.seq);
+        flushWork(text, e.createdAt, true, timing, stopped, [e.seq]);
         const delivered = out.at(-1) as AssistantWork;
         delivered.via = e.body.via;
         if (typeof e.body.sourceTitle === "string") delivered.viaTitle = e.body.sourceTitle;

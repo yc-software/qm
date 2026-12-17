@@ -46,7 +46,6 @@ import {
   type AssistantWork,
   type CoreAttachment,
   type CoreSession,
-  type DraftSend,
   type PendingApproval,
   type QueuedRun,
   alwaysSteer,
@@ -2052,12 +2051,11 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     text: string,
     draft: string,
     attachments: Attachment[],
-    draftSend?: DraftSend,
   ): Promise<void> {
     try {
       if (ctx.chat.state.normalStreamFn) agent.streamFn = ctx.chat.state.normalStreamFn;
       ctx.chat.scrollToBottom();
-      await agent.prompt(userSendMessage(text, attachments.length ? attachments : undefined, draftSend));
+      await agent.prompt(userSendMessage(text, attachments.length ? attachments : undefined));
       restoreBlockedSend(agent, sentFromThread, draft, attachments);
       restoreFailedAttachments(agent, draft, attachments);
     } catch (err) {
@@ -2116,8 +2114,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     if (ctx.chat.state.threadRef && ctx.chat.state.sessionId === null) dropPendingSession(ctx.chat.state.threadRef);
     renderList();
     const typedSince = composerState.draft.trim();
-    if (last.sendBlocked !== "draft")
-      composerState.draft = !typedSince || typedSince === text ? text : `${text}\n${composerState.draft}`;
+    composerState.draft = !typedSince || typedSince === text ? text : `${text}\n${composerState.draft}`;
     const { kept, note } = mergeStagedAttachments(attachments, composerState.attachments);
     composerState.attachments = kept;
     composerState.error = combineNote(last.errorMessage || PENDING_APPROVAL_REASON, note);
@@ -2516,14 +2513,13 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       await sendPrompt(agent);
     },
     readyToSend: () => !options.prepareSubmit && readyToSend(),
-    sendText: async (text: string, agent: Agent, draft?: DraftSend): Promise<void> => {
+    sendText: async (text: string, agent: Agent): Promise<void> => {
       if (agent !== ctx.chat.state.agent || agent.state.isStreaming || options.prepareSubmit || !readyToSend()) return;
       pendingSubmissions++;
       try {
         const sentFromThread = beginSend();
-        composerState.error = "";
         ctx.chat.drawActiveChat(agent);
-        await deliver(agent, sentFromThread, text, text, [], draft);
+        await deliver(agent, sentFromThread, text, text, []);
       } finally {
         pendingSubmissions--;
         if (disposed && !pendingSubmissions) window.removeEventListener("qm:prepare-update", preventUnsafeUpdate);

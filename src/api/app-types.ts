@@ -446,7 +446,7 @@ export interface App {
     principalId: string,
     sessionId: string,
     seq: number,
-    change: DraftChange,
+    change: Omit<DraftChange, "sent">,
     editedBy: string,
   ): Promise<ReplyEdit | null>;
   sessionChildren(principalId: string, sessionId: string): Promise<Session[] | null>;

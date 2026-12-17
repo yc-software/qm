@@ -1,5 +1,5 @@
 import { Marked } from "marked";
-import { draftBlocks, renderDraftBlock } from "../../plugins/chassis/src/draft-block.ts";
+import { draftBlocks, renderDraftBlock, type DraftBlock } from "../../plugins/chassis/src/draft-block.ts";
 import { hasRunningRun, type RunStore } from "../runs/run-store.ts";
 import type { SessionStateBus } from "../runs/session-state-bus.ts";
 import type { Item } from "../sessions/items.ts";
@@ -19,30 +19,32 @@ export type ReplyEdit =
 
 export type ReplyRewrite = (
   text: string,
-) => { ok: true; at: number; text: string } | { ok: false; reason: "missing" | "repeated" | "conflict" };
+) =>
+  { ok: true; at: number; text: string; unchanged?: true } | { ok: false; reason: "missing" | "repeated" | "conflict" };
 
 export interface DraftChange {
   index: number;
   base: string;
   text: string;
-  send: boolean;
+  sent: boolean;
 }
 
 type EditedSession = Pick<Session, "id" | "threadRef">;
 
+export function draftBlockAt(reply: string, index: number): DraftBlock | undefined {
+  const block = draftBlocks(reply, new Marked().lexer(reply))[index];
+  return block && block.start >= 0 ? block : undefined;
+}
+
 export function rewriteDraft(change: DraftChange): ReplyRewrite {
   return (reply) => {
-    const block = draftBlocks(reply, new Marked().lexer(reply))[change.index];
-    if (!block || block.start < 0 || (change.send && !block.to)) return { ok: false, reason: "missing" };
+    const block = draftBlockAt(reply, change.index);
+    if (!block || (change.sent && !block.to)) return { ok: false, reason: "missing" };
     const reads = (text: string) => text.trimEnd() === block.text.trimEnd();
-    if (!reads(change.text) && (block.sent || !reads(change.base))) return { ok: false, reason: "conflict" };
-    const settled = block.sent || (reads(change.text) && !change.send);
-    const draft = renderDraftBlock({ to: block.to, sent: change.send }, change.text.trimEnd());
-    return {
-      ok: true,
-      at: block.start,
-      text: settled ? reply : reply.slice(0, block.start) + draft + reply.slice(block.end),
-    };
+    if (block.sent || (!reads(change.text) && !reads(change.base))) return { ok: false, reason: "conflict" };
+    if (reads(change.text) && !change.sent) return { ok: true, at: block.start, text: reply, unchanged: true };
+    const draft = renderDraftBlock({ to: block.to, sent: change.sent }, change.text.trimEnd());
+    return { ok: true, at: block.start, text: reply.slice(0, block.start) + draft + reply.slice(block.end) };
   };
 }
 
@@ -52,6 +54,7 @@ export async function editReply(
   reply: Item,
   rewrite: ReplyRewrite,
   by: Pick<MessageRevisionPayload, "speakerId" | "sideChatId" | "editedBy">,
+  idleOnly: boolean,
 ): Promise<ReplyEdit> {
   const current = async () => (await currentVersions(deps.sessions, session.id, [reply])).get(reply.seq)!;
   const version = await current();
@@ -63,8 +66,8 @@ export async function editReply(
   const replaced = rewrite(version.text);
   if (!replaced.ok) return fail(replaced.reason);
   if (!replaced.text.trim()) return fail("empty");
-  if (replaced.text === version.text) return { ok: true, before: version.text, at: replaced.at };
-  if (await hasRunningRun(deps.runs, session.threadRef)) return fail("busy");
+  if (replaced.unchanged) return { ok: true, before: version.text, at: replaced.at };
+  if (idleOnly && (await hasRunningRun(deps.runs, session.threadRef))) return fail("busy");
   const recorded = await deps.sessions.appendEdit(
     { sessionId: session.id },
     {

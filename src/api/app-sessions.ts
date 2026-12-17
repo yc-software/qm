@@ -1076,10 +1076,14 @@ export function createSessionMethods(
       const reply = await deps.sessions.getItem(sessionId, seq);
       if (!reply || !isShownReply(reply)) return null;
       const editDeps = { sessions: deps.sessions, runs: deps.runs, states: deps.sessionStateBus };
-      const edit = await editReply(editDeps, session, reply, rewriteDraft(change), {
-        speakerId: principalId,
-        editedBy,
-      });
+      const edit = await editReply(
+        editDeps,
+        session,
+        reply,
+        rewriteDraft({ ...change, sent: false }),
+        { speakerId: principalId, editedBy },
+        false,
+      );
       if (edit.ok)
         announceReplyEdit(
           editDeps,

@@ -301,6 +301,7 @@ import {
 } from "./orchestrator/credential-catalog.ts";
 import { createSurfaceToolDeps, resolveRunPosts, type SpineState } from "../surfaces/surface-tools.ts";
 import { createAttachStaging } from "./orchestrator/attach-tool.ts";
+import { sendDraft } from "./draft-send.ts";
 import { editSideChatSource } from "./side-chat-edit.ts";
 import { reconcileMessageRevisions, revisionAnchorAt } from "../slack/message-revisions.ts";
 import { type ProviderKeys } from "../model/model-runtime.ts";
@@ -1411,6 +1412,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const wakeTurn = !!wakingChild && input.envelopeWrapped === true;
       const syntheticInput =
         (input.proactiveOpener && !input.text.trim()) ||
+        !!input.draftSend ||
         ((automatedTurn || (sessionTurn && input.envelopeWrapped)) && !delegatedTask);
       const titleText = input.displayText?.trim() || input.text;
       const speakerText = input.envelopeWrapped ? (input.displayText?.trim() ?? "") : titleText;
@@ -1489,7 +1491,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       };
       const importsOverheard = (!input.envelopeWrapped || humanInput) && !!input.overheard?.length;
       const earlyRecall =
-        input.approval || importsOverheard || ambientTurn || input.cronScript
+        input.approval || importsOverheard || ambientTurn || input.cronScript || input.draftSend
           ? undefined
           : contextWindow.then((window) => recallFor(filterHistory(forModelContext(window.items))));
       void earlyRecall?.catch(() => undefined);
@@ -2201,6 +2203,17 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const tools = external ? externalTools(baseTools, accessResource, externalDenial, connectorTurn) : baseTools;
         if (input.shutdown?.aborted)
           return { status: "queued", sessionId: session.id, ...(input.runId ? { runId: input.runId } : {}) };
+        if (input.draftSend)
+          return sendDraft({
+            deps: { sessions: deps.sessions, runs: deps.runs, states: deps.sessionStateBus },
+            session,
+            actor,
+            send: input.draftSend,
+            runId: input.runId ?? randomUUID(),
+            tools,
+            record: (item) => withManagedRosterVersion(() => deps.sessions.append(writer, item)),
+            signal: turnAbort.signal,
+          });
         const script =
           input.surface === "cron" && !input.sessionSenderId && (!isRetry || !input.resumeCause)
             ? input.cronScript

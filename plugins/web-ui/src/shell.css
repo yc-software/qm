@@ -3938,8 +3938,14 @@ qm-draft .draft-card-header {
   min-height: 28px;
   margin: 0 -4px 6px 0;
 }
-qm-draft:focus-within {
-  border-color: color-mix(in srgb, var(--muted-foreground) 55%, var(--border));
+qm-draft:has(textarea:hover) {
+  border-color: color-mix(in srgb, var(--muted-foreground) 30%, var(--border));
+}
+qm-draft:has(textarea:focus) {
+  border-color: color-mix(in srgb, var(--muted-foreground) 60%, var(--border));
+}
+qm-draft:has(textarea:focus) .draft-card-pencil {
+  visibility: hidden;
 }
 qm-draft .draft-card-label {
   display: flex;
@@ -3963,7 +3969,10 @@ qm-draft .draft-card-actions {
   align-items: center;
   gap: 2px;
 }
-qm-draft .draft-card-send {
+qm-draft .draft-card-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   height: 28px;
   padding: 0 8px;
   border: 0;
@@ -3974,13 +3983,18 @@ qm-draft .draft-card-send {
   font-size: 0.9em;
   cursor: pointer;
 }
-qm-draft .draft-card-send:hover:not(:disabled) {
+qm-draft .draft-card-action:hover:not(:disabled) {
   background: var(--secondary);
   color: var(--foreground);
 }
-qm-draft .draft-card-send:disabled {
+qm-draft .draft-card-action:disabled {
   opacity: 0.55;
   cursor: default;
+}
+qm-draft .draft-card-failure {
+  margin-top: 8px;
+  color: var(--destructive);
+  font-size: 0.9em;
 }
 qm-draft .draft-card-edit {
   display: grid;

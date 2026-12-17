@@ -119,7 +119,6 @@ import {
   type ApprovalDecision,
   type AssistantWork,
   type CoreSession,
-  type DraftSend,
   type DeliveredFile,
   type HistorySystemNote,
   type HistoryApprovalDecision,
@@ -136,9 +135,10 @@ import {
   pinLatestPrompt,
   switchedDefault,
 } from "./core-bridge";
-import { withBase, api, fileContentUrl, type ApiError } from "./core-fetch";
+import { withBase, api, fileContentUrl } from "./core-fetch";
 import { approvalRecord } from "./approval-card";
 import type { DraftCard, DraftChange } from "./draft-card";
+import { preparedSendsIn, saveDraftEdit, sendDraftCard } from "./draft-cards";
 import {
   buildTimeline,
   rowArgs,
@@ -701,7 +701,6 @@ export function createChatSurface(
           }
           if (agent !== chatState.agent) return;
           hooks.beforeRefresh?.();
-          await saveDrafts();
           await refreshTranscriptFromItems(agent);
           hooks.afterRefresh?.(wasUnsaved);
           void followNextQueuedRun(agent, threadRef, normalStreamFn, onWork);
@@ -903,9 +902,7 @@ export function createChatSurface(
     const resumed = normalStreamFn && onWork ? resumeTrackedRun(agent, threadRef, normalStreamFn, onWork) : false;
     void Promise.resolve(resumed)
       .then((ok) =>
-        ok || agent !== chatState.agent || agent.state.isStreaming
-          ? undefined
-          : saveDrafts().then(() => refreshTranscriptFromItems(agent)),
+        ok || agent !== chatState.agent || agent.state.isStreaming ? undefined : refreshTranscriptFromItems(agent),
       )
       .finally(() => {
         catchingUp = false;
@@ -1084,36 +1081,6 @@ export function createChatSurface(
   }
 
   let transcriptRefresh: Promise<void> = Promise.resolve();
-  let draftSaves: Promise<void> = Promise.resolve();
-  const unsavedDrafts = new Map<string, DraftSend & { sessionId: string }>();
-
-  function saveDrafts(): Promise<void> {
-    draftSaves = draftSaves.then(async () => {
-      let shown = false;
-      for (const [key, { sessionId, seq, ...draft }] of unsavedDrafts) {
-        const current = sessionId === chatState.sessionId;
-        if (current && chatState.agent?.state.isStreaming) continue;
-        try {
-          await api(`/api/sessions/${encodeURIComponent(sessionId)}/items/${seq}/draft`, {
-            method: "POST",
-            body: JSON.stringify(draft),
-          });
-          const newer = unsavedDrafts.get(key);
-          if (newer) newer.base = draft.text;
-          shown ||= current;
-        } catch (err) {
-          if (((err as ApiError).body as { error?: string } | undefined)?.error === "busy") continue;
-          ctx.composer.state.error = errMessage(err, "Could not save the draft.");
-          shown ||= current;
-        }
-        if (unsavedDrafts.get(key)?.text === draft.text) unsavedDrafts.delete(key);
-      }
-      const agent = chatState.agent;
-      if (shown && agent && !agent.state.isStreaming) await refreshTranscriptFromItems(agent);
-    });
-    return draftSaves;
-  }
-
   function refreshTranscriptFromItems(agent: Agent): Promise<void> {
     const refresh = replaceTranscriptFromItems(agent);
     transcriptRefresh = refresh;
@@ -2656,27 +2623,30 @@ export function createChatSurface(
   }
 
   function draftCardsEditable(message: AssistantMessage, isStreaming: boolean): boolean {
-    return !isStreaming && (message as AssistantWork).replySeq !== undefined && !readOnly.active();
+    return (
+      !isStreaming &&
+      (message as AssistantWork).replySeq !== undefined &&
+      !readOnly.active() &&
+      chatState.threadRef?.startsWith("web:") === true
+    );
   }
 
-  function saveDraftCard(seq: number, event: CustomEvent<DraftChange>): void {
+  function changeDraftCard(seq: number, event: CustomEvent<DraftChange>): void {
     const agent = chatState.agent;
-    const sessionId = chatState.sessionId;
-    if (!agent || !sessionId) return;
+    const { sessionId, threadRef } = chatState;
+    if (!agent || !sessionId || !threadRef) return;
     const card = event.target as DraftCard;
-    const { send, index, base, text } = event.detail;
-    const key = `${sessionId}:${seq}:${index}`;
-    const unsaved = unsavedDrafts.get(key);
-    if (unsaved || text !== base) unsavedDrafts.set(key, { sessionId, seq, index, base: unsaved?.base ?? base, text });
-    const saved = saveDrafts();
-    if (!send) return;
-    void saved
-      .then(() => ctx.composer.sendText(`Send the draft to ${card.to}.`, agent, { seq, index, base: text, text }))
-      .finally(() => {
-        card.sending = false;
-        if (agent !== chatState.agent) return;
-        if (card.sent || agent.state.isStreaming) drawActiveChat(agent);
-        else void refreshTranscriptFromItems(agent);
+    const { send, text } = event.detail;
+    const work = send ? sendDraftCard(threadRef, seq, card, text) : saveDraftEdit(sessionId, seq, card, text);
+    void work
+      .then(
+        () => "",
+        (err: unknown) => errMessage(err, send ? "Could not send the draft." : "Could not save the draft."),
+      )
+      .then(async (failure) => {
+        if (agent === chatState.agent && !agent.state.isStreaming)
+          await refreshTranscriptFromItems(agent).catch((err: unknown) => swallow("web-ui: draft card refresh", err));
+        card.settle(failure);
       });
   }
 
@@ -2701,13 +2671,13 @@ export function createChatSurface(
                 class="streaming-text ${animating ? "live-stream" : ""}"
                 dir="auto"
                 @qm-draft-change=${(event: CustomEvent<DraftChange>) =>
-                  saveDraftCard((message as AssistantWork).replySeq!, event)}
+                  changeDraftCard((message as AssistantWork).replySeq!, event)}
               >
                 ${markdown(
                   body,
                   animating,
                   isStreaming && work ? streamedAnswer(baseline, work) : baseline,
-                  draftCards,
+                  draftCards ? { source: chunk.text, sends: preparedSendsIn(work?.activity) } : undefined,
                 )}
               </div>`,
           ),

@@ -15,13 +15,19 @@ interface MarkdownToken {
   items?: MarkdownToken[];
 }
 
+const words = (text: string): string[] => text.split(/\s+/).filter(Boolean);
+
+export function draftRecipient(to: string): string {
+  return words(to).join(" ");
+}
+
 export function draftBlocks(source: string, tokens: MarkdownToken[]): DraftBlock[] {
   const blocks: DraftBlock[] = [];
   const visit = (token: MarkdownToken, at: number): void => {
-    const words = token.type === "code" ? (token.lang ?? "").split(/\s+/).filter(Boolean) : [];
-    if (words[0]?.toLowerCase() === "draft") {
-      const sent = words[1]?.toLowerCase() === "sent";
-      const rest = words.slice(sent ? 2 : 1);
+    const tag = token.type === "code" ? words(token.lang ?? "") : [];
+    if (tag[0]?.toLowerCase() === "draft") {
+      const sent = tag[1]?.toLowerCase() === "sent";
+      const rest = tag.slice(sent ? 2 : 1);
       const to = rest[0]?.toLowerCase() === "to" ? rest.slice(1).join(" ") : "";
       const known = rest.length === 0 || (to !== "" && !to.includes("`"));
       const start = known ? at : -1;

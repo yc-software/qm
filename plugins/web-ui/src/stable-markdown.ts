@@ -1,12 +1,12 @@
 import "./marked-dedupe.ts";
 import "./mermaid-block.ts";
 import "./draft-card.ts";
-import { draftBlocks, type DraftBlock } from "../../chassis/src/draft-block.ts";
+import { draftBlocks, draftRecipient, type DraftBlock } from "../../chassis/src/draft-block.ts";
 import { MarkdownBlock } from "@mariozechner/mini-lit/dist/MarkdownBlock.js";
 import "@mariozechner/mini-lit/dist/CodeBlock.js";
 import { ReactiveElement, render, type PropertyValues } from "lit";
 import morphdom from "morphdom";
-import { marked, type Tokens } from "marked";
+import { Marked, marked, type Tokens } from "marked";
 
 export class StableMarkdown extends ReactiveElement {
   static properties = {
@@ -15,6 +15,8 @@ export class StableMarkdown extends ReactiveElement {
     isStreaming: { type: Boolean },
     streamingBaseline: {},
     drafts: { type: Boolean },
+    draftSource: {},
+    draftSends: {},
   };
 
   declare content: string;
@@ -22,6 +24,8 @@ export class StableMarkdown extends ReactiveElement {
   declare isStreaming: boolean;
   declare streamingBaseline: string;
   declare drafts: boolean;
+  declare draftSource: string;
+  declare draftSends: string;
   private baselineText = "";
   private renderedText = "";
   private readonly fades = new Map<HTMLElement, ReturnType<typeof setTimeout>>();
@@ -35,6 +39,8 @@ export class StableMarkdown extends ReactiveElement {
     this.isStreaming = false;
     this.streamingBaseline = "";
     this.drafts = false;
+    this.draftSource = "";
+    this.draftSends = "";
     this.renderer.escapeHtml = false;
   }
 
@@ -164,7 +170,7 @@ export class StableMarkdown extends ReactiveElement {
       render(this.renderer.render(), this.staging);
       const target = this.staging.cloneNode(true) as HTMLElement;
       let blocks: DraftBlock[] | undefined;
-      let draftIndex = 0;
+      let nextDraft = 0;
       for (const code of target.querySelectorAll("code-block")) {
         const language = code.getAttribute("language")?.toLowerCase();
         if (language === "draft") {
@@ -173,17 +179,23 @@ export class StableMarkdown extends ReactiveElement {
             Uint8Array.from(atob(code.getAttribute("code") ?? ""), (character) => character.charCodeAt(0)),
           );
           card.setAttribute("text", text);
-          blocks ??= draftBlocks(this.renderer.content, marked.lexer(this.renderer.content));
-          const block = blocks[draftIndex];
-          if (block?.text.trimEnd() === text.trimEnd()) {
+          const source = this.draftSource || this.content;
+          blocks ??= draftBlocks(source, new Marked().lexer(source));
+          const at = blocks.findIndex(
+            (candidate, index) => index >= nextDraft && candidate.text.trimEnd() === text.trimEnd(),
+          );
+          const block = blocks[at];
+          if (block) {
+            nextDraft = at + 1;
             if (block.to) card.setAttribute("to", block.to);
             if (block.sent) card.setAttribute("sent", "");
             if (this.drafts && block.start >= 0 && !block.sent && !this.isStreaming) {
-              card.setAttribute("index", String(draftIndex));
+              card.setAttribute("index", String(at));
               card.setAttribute("editable", "");
+              if (block.to && this.draftSends.split("\n").includes(draftRecipient(block.to).toLowerCase()))
+                card.setAttribute("sendable", "");
             }
           }
-          draftIndex++;
           code.replaceWith(card);
           continue;
         }
@@ -204,7 +216,7 @@ export class StableMarkdown extends ReactiveElement {
         childrenOnly: true,
         onBeforeElUpdated: (current, next) => {
           if (["code-block", "qm-mermaid", "qm-draft"].includes(current.localName)) {
-            for (const name of ["code", "language", "pending", "text", "to", "sent", "index", "editable"]) {
+            for (const name of ["code", "language", "pending", "text", "to", "sent", "index", "editable", "sendable"]) {
               const value = next.getAttribute(name);
               if (value !== current.getAttribute(name)) {
                 if (value === null) current.removeAttribute(name);

@@ -421,7 +421,12 @@ export function reconstructMessagesFromHistory(
     } else if (e.kind === "Retraction") {
       const revision = messageRevision(e);
       const replaced = prior && messageRevision(prior);
-      if (revision && replaced && replaced.targetSeq !== undefined && replaced.targetSeq === revision.targetSeq)
+      if (
+        revision?.editedBy &&
+        replaced?.editedBy &&
+        replaced.targetSeq !== undefined &&
+        replaced.targetSeq === revision.targetSeq
+      )
         raw.pop();
       if (revision) raw.push(userMsg(renderMessageRevision(revision), e.createdAt));
     } else if (e.kind === "Wake") {

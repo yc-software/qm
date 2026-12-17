@@ -523,12 +523,20 @@ export interface TurnRequestFields {
   approval?: { requestId: string; approved: boolean; scope?: ApprovalScope; also?: string[] };
   declinePendingApprovals?: boolean;
   proactiveOpener?: boolean;
+  draftSend?: DraftSend;
   spawned?: boolean;
   idempotencyKey?: string;
   redeliveryKey?: string;
   async?: boolean;
   clientTools?: ClientToolDeclaration[];
   surfaceBriefing?: SurfaceBriefing;
+}
+
+export interface DraftSend {
+  seq: number;
+  index: number;
+  base: string;
+  text: string;
 }
 
 export interface ActorAssertion {

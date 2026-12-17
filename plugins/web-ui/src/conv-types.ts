@@ -171,7 +171,7 @@ export interface ComposerSurface {
   sendSuggestedPrompt(prompt: string, agent: Agent): Promise<void>;
   readyToSend(): boolean;
   keyboardApproval(): (() => void) | null;
-  sendText(text: string, agent: Agent, draft?: import("./core-bridge").DraftSend): Promise<void>;
+  sendText(text: string, agent: Agent): Promise<void>;
   resizeComposer(): void;
   currentModelOption(): ModelOption | undefined;
   followsDefault(): boolean;

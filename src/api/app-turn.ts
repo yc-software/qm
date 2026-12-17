@@ -476,6 +476,7 @@ export function createTurnMethods(
         text: req.text,
         ...(req.gatewayContext ? { gatewayContext: req.gatewayContext } : {}),
         ...(req.proactiveOpener ? { proactiveOpener: true } : {}),
+        ...(req.draftSend && origin.kind === "human" ? { draftSend: req.draftSend } : {}),
         ...(req.conversationHeader ? { conversationHeader: req.conversationHeader } : {}),
         ...(req.priorTurns?.length ? { priorTurns: req.priorTurns } : {}),
         ...(req.overheard?.length ? { overheard: req.overheard } : {}),
@@ -616,7 +617,7 @@ export function createTurnMethods(
         actorId: actor.id,
         modelAccount,
         ...(dedupKey ? { dedupKey } : {}),
-        routed: Boolean(req.approval || req.spawned || replay),
+        routed: Boolean(req.approval || req.spawned || replay || req.draftSend),
         ...(req.botActor ? { bot: true } : {}),
       };
       const notShared = approvedRequest
@@ -833,6 +834,7 @@ export function createTurnMethods(
         !run.request.approval &&
         !run.request.envelopeWrapped &&
         !(run.request.proactiveOpener && !run.request.text.trim()) &&
+        !run.request.draftSend &&
         isPersonAuthored(run.request.origin.kind)
           ? {
               input: {
@@ -890,7 +892,7 @@ export function createTurnMethods(
     },
 
     async activeRunForThread(threadRef, viewer) {
-      const inFlight = await deps.runs.inFlightForThread(threadRef);
+      const inFlight = (await deps.runs.inFlightForThread(threadRef)).filter((run) => !run.request.draftSend);
       const visible = viewer ? await runsVisibleTo(inFlight, viewer) : inFlight;
       const live = visible[0];
       if (!live) return null;
