@@ -11,16 +11,21 @@ private final class ChatScrollProtocol: URLProtocol, @unchecked Sendable {
     initialState: [String: @Sendable () -> Void]())
 
   static func imageHistory() throws -> Data {
-    let items: [[String: Any]] = (1...90).map { sequence in
+    let items: [[String: Any]] = (1...90).flatMap { sequence in
       [
-        "kind": "AgentMessage", "seq": sequence, "createdAt": sequence,
-        "text": "Images from message \(sequence).\n\n"
-          + "![Workspace image](/api/files/markdown-\(sequence)/content)\n\n"
-          + "![Attached image](attachment://figure-\(sequence).png)",
-        "body": [
-          "attachments": [
-            ["name": "figure-\(sequence).png", "artifactId": "attachment-\(sequence)"]
-          ]
+        [
+          "kind": "AgentMessage", "seq": sequence * 2, "createdAt": sequence,
+          "text": "Images from message \(sequence).\n\n"
+            + "![Workspace image](/api/files/markdown-\(sequence)/content)\n\n"
+            + "![Attached image](attachment://figure-\(sequence).png)",
+          "body": [:],
+        ],
+        [
+          "kind": "AgentMessage", "variant": "files_delivered", "seq": sequence * 2 + 1,
+          "createdAt": sequence,
+          "body": [
+            "files": [["name": "figure-\(sequence).png", "artifactId": "attachment-\(sequence)"]]
+          ],
         ],
       ]
     }
