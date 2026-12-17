@@ -714,6 +714,12 @@ test("a lost Sprites exec result during upload does not replay the transfer or p
   assert.ok(!fake.names().includes(h.id));
   const fresh = await s.provision(scope);
   assert.equal((await s.run(fresh, 'cat "$HOME/note"')).stdout, "saved");
+  snapshots.createUpload = async (id, signal) => {
+    const upload = await create(id, signal);
+    return { ...upload, sign: async (...args) => (await upload.sign(...args)).replace("X-Amz-Signature", "invalid") };
+  };
+  await assert.rejects(s.destroyScope!(scope), /S3 part 00001 failed \(curl exit 22, HTTP 403/);
+  assert.ok(fake.names().includes(fresh.id));
 });
 
 test("a job computer's home is never snapshotted, on teardown or destroy", async () => {

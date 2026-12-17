@@ -284,10 +284,12 @@ export function createSmolmachinesSandbox(opts: SmolmachinesSandboxOptions): San
   const filesUrl = (id: string, absPath: string): string =>
     `${machinePath(id)}/files${absPath.split("/").map(encodeURIComponent).join("/")}`;
 
-  async function execRaw(name: string, script: string, timeoutSec: number, spoolDir = HOME_DIR): Promise<ExecResult> {
+  async function execRaw(name: string, script: string, timeoutSec: number, snapshot = false): Promise<ExecResult> {
     const guarded = `timeout ${timeoutSec} sh -c ${shq(script)}`;
     if (timeoutSec <= EXEC_SYNC_MAX_SEC) return postExec(name, guarded, timeoutSec);
-    return execDetached("smolmachines", postExec, spoolDir, name, guarded, timeoutSec);
+    return execDetached("smolmachines", postExec, snapshot ? "/tmp" : HOME_DIR, name, guarded, timeoutSec, {
+      atomicCompletion: snapshot,
+    });
   }
 
   async function writeAbsBytes(name: string, absPath: string, data: Uint8Array): Promise<void> {
@@ -355,7 +357,7 @@ export function createSmolmachinesSandbox(opts: SmolmachinesSandboxOptions): San
         store: opts.snapshots,
         io: {
           runCommand: async (name, script, timeoutMs) => {
-            const r = await execRaw(name, script, Math.ceil(timeoutMs / 1000), "/tmp");
+            const r = await execRaw(name, script, Math.ceil(timeoutMs / 1000), true);
             return { exitCode: r.code, stdout: r.stdout, stderr: r.stderr };
           },
           readFileBytes: readAbsBytes,

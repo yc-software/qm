@@ -50,12 +50,12 @@ export async function execDetached<R extends Settled>(
   name: string,
   command: string,
   timeoutSec: number,
-  recovery?: { lostLaunchReply: (error: unknown) => boolean },
+  options?: { atomicCompletion: boolean; lostLaunchReply?: (error: unknown) => boolean },
 ): Promise<R> {
   const spool = `${homeDir}/.qm-exec-${randomUUID()}`;
   const [out, err, rc] = [`${spool}.out`, `${spool}.err`, `${spool}.rc`];
-  const probe = recovery && { file: out, when: recovery.lostLaunchReply };
-  const publish = recovery ? `echo $? > ${rc}.tmp && mv ${rc}.tmp ${rc}` : `echo $? > ${rc}`;
+  const probe = options?.lostLaunchReply && { file: out, when: options.lostLaunchReply };
+  const publish = options?.atomicCompletion ? `echo $? > ${rc}.tmp && mv ${rc}.tmp ${rc}` : `echo $? > ${rc}`;
   const body = `${command} > ${out} 2> ${err}; ${publish}`;
   await awaitDetached(label, exec, name, body, rc, timeoutSec, probe);
   return exec(name, `__rc=$(cat ${rc}); cat ${out}; cat ${err} >&2; rm -f ${out} ${err} ${rc}; exit $__rc`, 60);
