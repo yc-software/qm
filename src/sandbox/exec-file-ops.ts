@@ -20,6 +20,7 @@ import {
 } from "./sandbox.ts";
 import { trimTrailingSlashes } from "../util/text.ts";
 import { personalScope } from "../types.ts";
+import type { TransferNetwork } from "./transfer-proxy.ts";
 
 export const tempPathBeside = (absPath: string): string =>
   posix.join(posix.dirname(absPath), `.qm-${randomBytes(8).toString("hex")}`);
@@ -303,10 +304,8 @@ interface ExecBlobStaging {
   stageOutAbs(handle: SandboxHandle, abs: string, timeoutSec?: number): Promise<string>;
 }
 
-export interface BlobStagingOptions {
+export interface BlobStagingOptions extends TransferNetwork {
   blobTransfer?: BlobTransferStore;
-  signingSecret?: string;
-  capabilitySecret?: string;
   apiBaseUrl?: string;
 }
 

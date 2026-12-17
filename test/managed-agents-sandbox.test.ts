@@ -490,7 +490,12 @@ test("portable homes start the proxy forwarder on both save and fresh hydrate be
   const upload = await snapshots.createUpload(scope, AbortSignal.timeout(5000));
   const egressProxyUrl = new URL(await upload.sign(1, 60, 1)).origin;
   await upload.abort();
-  const options = { snapshots, egressProxyUrl, capabilitySecret: crypto.randomUUID() };
+  const options = {
+    snapshots,
+    egressProxyUrl,
+    capabilitySecret: crypto.randomUUID(),
+    snapshotEgress: async () => ({ owner: scope, policy: { allowedHosts: [] } }),
+  };
   const first = make(options);
   const h = await first.provision(scope);
   await first.writeFile(h, "saved", "from original");

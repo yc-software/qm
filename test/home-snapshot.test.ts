@@ -24,7 +24,7 @@ import {
   type HomeSnapshotStore,
 } from "../src/sandbox/home-snapshot.ts";
 import { testSnapshotStore } from "./support/snapshot-stores.ts";
-import { CAPABILITY_TTL_MS, EGRESS_PROXY_AUD, verifyCapabilityToken } from "../src/auth/capability-token.ts";
+import { EGRESS_PROXY_AUD, verifyCapabilityToken } from "../src/auth/capability-token.ts";
 import { randomUUID } from "node:crypto";
 
 function box() {
@@ -179,7 +179,11 @@ test("snapshot and hydrate authorize only the signed storage host through the co
   const initial = await store.createUpload("scope", AbortSignal.timeout(5000));
   const endpoint = new URL(await initial.sign(1, 60, 1));
   await initial.abort();
-  const network = { egressProxyUrl: endpoint.origin, capabilitySecret: randomUUID() };
+  const network = {
+    egressProxyUrl: endpoint.origin,
+    capabilitySecret: randomUUID(),
+    snapshotEgress: async () => ({ owner: "personal:owner", policy: { allowedHosts: [] } }),
+  };
   let grants = 0;
   const checked = {
     ...io,
@@ -188,9 +192,14 @@ test("snapshot and hydrate authorize only the signed storage host through the co
       const proxy = new URL(JSON.parse(Buffer.from(data).toString().split("\n")[0]!.slice("proxy = ".length)));
       const claims = await verifyCapabilityToken(proxy.password, network.capabilitySecret);
       assert.equal(claims?.aud, EGRESS_PROXY_AUD);
-      assert.equal(claims?.scopeId, "scope");
-      assert.deepEqual(claims?.egress, { allowedHosts: [endpoint.hostname], denyPrivateNetworks: true });
-      assert.ok(claims.exp <= Date.now() + CAPABILITY_TTL_MS);
+      assert.equal(claims?.scopeId, "personal:owner");
+      assert.equal(claims?.actorId, "system:personal:owner");
+      assert.deepEqual(claims?.egress, {
+        allowedHosts: [endpoint.hostname],
+        deniedHosts: [],
+        denyPrivateNetworks: true,
+      });
+      assert.ok(claims.exp <= Date.now() + 10 * 60_000);
       grants++;
       await io.writeFileBytes(b, path, data);
     },
@@ -202,6 +211,14 @@ test("snapshot and hydrate authorize only the signed storage host through the co
   await ops(b, store, { network, io: checked }).hydrateHome("scope", b);
   assert.equal(readFileSync(join(b.home, "file"), "utf8"), "proxy");
   assert.equal(grants, 2);
+  const blocked = {
+    ...network,
+    snapshotEgress: async () => ({
+      owner: "personal:owner",
+      policy: { allowedHosts: [], deniedHosts: [endpoint.hostname] },
+    }),
+  };
+  await assert.rejects(ops(b, store, { network: blocked }).hydrateHome("scope", b), /egress policy denies/);
 });
 
 test("a guest cannot request more than S3 multipart capacity", async () => {

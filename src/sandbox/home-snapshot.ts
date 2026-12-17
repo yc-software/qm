@@ -256,7 +256,7 @@ export function createHomeSnapshotOps<S>(opts: HomeSnapshotOpsOptions<S>): HomeS
             left(),
             "snapshot signing",
           );
-          const config = await transferProxyConfig(opts.network, scope, urls[0]!, left());
+          const config = await transferProxyConfig(opts.network, scope, urls[0]!, Math.min(baseMs, left()));
           await withTimeout(
             () =>
               Promise.all([
@@ -283,7 +283,7 @@ export function createHomeSnapshotOps<S>(opts: HomeSnapshotOpsOptions<S>): HomeS
       const left = deadline(`${label} hydrate`, start, baseMs, stored.size);
       return transfer(session, "hydrate", async (dir, run) => {
         await run(`mkdir -p ${shq(homeDir)} && mkdir "$d"`, left());
-        const config = await transferProxyConfig(opts.network, scope, stored.url, left());
+        const config = await transferProxyConfig(opts.network, scope, stored.url, Math.min(baseMs, left()));
         const request = `${config}url = ${JSON.stringify(stored.url)}\nheader = ${JSON.stringify(`If-Match: ${stored.etag}`)}\n`;
         await withTimeout(
           () => io.writeFileBytes(session, `${dir}/config`, Buffer.from(request)),
