@@ -16,6 +16,7 @@ function fixture(
     threadRef?: string;
     origin?: unknown;
     posted?: unknown[];
+    hold?: (step: "lookup" | "update") => Promise<void> | undefined;
   },
   surfaceTools = false,
 ) {
@@ -30,7 +31,9 @@ function fixture(
     },
     ackRunDelivery: async (runId: string) => void events.push(`ack:${runId}`),
     getApproval: async () => {
-      if (!submitted.length) throw new Error("the click is answered from memory");
+      const seen = submitted.length;
+      await results.hold?.("lookup");
+      if (!seen) throw new Error("the click is answered from memory");
       return results.held ? { requestId: "req-1" } : null;
     },
   } as unknown as SlackCoreClient;
@@ -68,6 +71,7 @@ function fixture(
   const client = {
     chat: {
       update: async (body: any) => {
+        await results.hold?.("update");
         updates.push(body);
         events.push(`card:${String(body?.text ?? "")}`);
       },
@@ -193,6 +197,23 @@ test("More options and choosing how long an approval lasts only redraw the card;
     ],
     "the receipt is complete when core queues the turn and is not drawn again when the turn ends",
   );
+});
+
+test("a scope redraw that lands after the decision never puts the buttons back", async () => {
+  for (const slow of ["lookup", "update"] as const) {
+    let release = (): void => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let first = true;
+    const hold = (step: string) => (step === slow && first ? ((first = false), held) : undefined);
+    const f = fixture({ submit: { status: "queued", runId: "R13" }, wait: { status: "ok", reply: "" }, hold });
+    const redraw = f.click({ action_id: "hilo_scope", selected_option: { value: "always:req-1" } });
+    await new Promise((resolve) => setImmediate(resolve));
+    const decide = f.clickApprove();
+    for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+    release();
+    await Promise.all([redraw, decide]);
+    assert.equal(f.updates.at(-1).text, "✅ Allowed once · rm -rf /tmp/x", `slow redraw ${slow}`);
+  }
 });
 
 test("a reply that cannot be posted leaves the decision on the card", async () => {

@@ -124,6 +124,17 @@ export function createApprovals(deps: {
   }
 
   const pendingSlackApprovals = createApprovalRegistry<SlackApprovalContext>();
+  const cardWrites = new Map<string, Promise<unknown>>();
+
+  function writeCardInOrder<T>(requestId: string, write: () => Promise<T>): Promise<T> {
+    const turn = (cardWrites.get(requestId) ?? Promise.resolve()).then(write);
+    const tail = turn.catch(() => {});
+    cardWrites.set(requestId, tail);
+    void tail.then(() => {
+      if (cardWrites.get(requestId) === tail) cardWrites.delete(requestId);
+    });
+    return turn;
+  }
 
   function rememberSlackApprovals(
     approvals: NonNullable<TurnResult["pendingApprovals"]>,
@@ -273,9 +284,10 @@ export function createApprovals(deps: {
 
     if (pick) {
       const card = approvalMessage([{ requestId, ...ctx }], { scope: pick.scope, settingsUrl });
-      await updateSlackMessage(client, channel, messageTs, card.text, withOrigin(card.blocks, messageBlocks)).catch(
-        swallowAs("slack: redraw approval scope", undefined),
-      );
+      await writeCardInOrder(requestId, async () => {
+        if (pendingSlackApprovals.busy(requestId) || !pendingSlackApprovals.get(requestId)) return;
+        await updateSlackMessage(client, channel, messageTs, card.text, withOrigin(card.blocks, messageBlocks));
+      }).catch(swallowAs("slack: redraw approval scope", undefined));
       return;
     }
     if (!decide) return;
@@ -319,7 +331,9 @@ export function createApprovals(deps: {
     const draw = async (card: { text: string; blocks?: Array<Record<string, unknown>> }): Promise<void> => {
       if (card.text === drawn) return;
       const blocks = card.blocks && withOrigin(card.blocks, messageBlocks);
-      await updateSlackMessage(client, ctx.approvalChannel, messageTs, card.text, blocks);
+      await writeCardInOrder(requestId, () =>
+        updateSlackMessage(client, ctx.approvalChannel, messageTs, card.text, blocks),
+      );
       drawn = card.text;
     };
     const reopen = (text: string, lead: string, view?: Partial<StoredApproval>) =>
