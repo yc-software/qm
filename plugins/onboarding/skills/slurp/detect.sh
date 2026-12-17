@@ -1,6 +1,7 @@
 #!/bin/sh
 cd "$HOME" || exit 1
-limit=${SLURP_SECONDS:-30}
+limit=${SLURP_SECONDS:-40}
+depth=4
 deadline=$(($(date +%s) + limit))
 raw=$(mktemp "${TMPDIR:-/tmp}/slurp.XXXXXX") || exit 1
 trap 'rm -f "$raw"' EXIT
@@ -20,10 +21,6 @@ found() {
 repo() {
   rules=""
   for file in CLAUDE.md AGENTS.md .cursorrules .cursor/rules; do [ -e "$1/$file" ] && rules="$rules $file"; done
-  if [ -f "$1/.git" ]; then
-    printf 'worktree\t%s\n' "$1"
-    return
-  fi
   printf 'repo\t%s\t%s\n' "$1" "$rules"
   for file in "$1"/.env* "$1"/*/.env* "$1"/*/*/.env*; do
     case "$file" in */node_modules/* | */vendor/*) continue ;; esac
@@ -35,14 +32,17 @@ walk() {
   for entry in "$1"*; do
     [ -L "$entry" ] && continue
     if [ -d "$entry" ]; then
-      case "${entry##*/}" in
-        Library | Applications | Downloads | Pictures | Music | Movies | node_modules | vendor | target | venv | __pycache__) continue ;;
+      case "$3/${entry##*/}" in
+        home/Library | home/Applications | home/Downloads | home/Pictures | home/Music | home/Movies) continue ;;
+        */node_modules | */vendor | */target | */venv | */__pycache__) continue ;;
       esac
       if [ -e "$entry/.git" ]; then
         repo "$entry"
-      elif [ "$entry" = Documents ] || [ "$entry" = Desktop ]; then
+      elif [ "$3/$entry" = home/Documents ] || [ "$3/$entry" = home/Desktop ]; then
         walk "$entry/" "" documents
-      elif [ -z "$2" ] || [ "$2" -gt 1 ]; then
+      elif [ "$2" = 1 ]; then
+        printf 'deeper\t%s\n' "$entry"
+      else
         walk "$entry/" "${2:+$(($2 - 1))}" "${3#home}"
       fi
     elif [ -n "$3" ] && [ -f "$entry" ]; then
@@ -53,7 +53,7 @@ walk() {
 
 disk() {
   for file in .env*; do [ -f "$file" ] && printf 'file\t%s\n' "$file"; done
-  walk "" 4 home
+  walk "" "$depth" home
 }
 
 timed() {
@@ -76,12 +76,12 @@ timed() {
 }
 
 sort_found() {
-  awk -v list="$1" '
+  awk -v list="$1" -v depth="$depth" '
     BEGIN {
       FS = OFS = "\t"
       split("md txt pdf docx pages pptx xlsx csv", types, " ")
       for (i in types) document[types[i]] = 1
-      split("api_key apikey secret password passwd credential _token_ _tokens_", words, " ")
+      split("api_key apikey accesskey privatekey password passwd credential _secret_ _secrets_ _token_ _tokens_", words, " ")
     }
     function name(path,   parts, n) {
       n = split(path, parts, "/")
@@ -98,12 +98,17 @@ sort_found() {
       n = split(tolower(file), parts, ".")
       return n > 1 ? parts[n] : ""
     }
-    function holds_key(file,   lower, i) {
+    function ends(text, tail) {
+      return substr(text, length(text) - length(tail) + 1) == tail
+    }
+    function holds_key(file,   lower, tail, i) {
       lower = tolower(file)
       if (suffix(file) == "example" || suffix(file) == "sample" || suffix(file) == "template") return 0
       if (index(lower, ".env") == 1 || index(lower, ".env.") || suffix(file) == "env") return 1
+      tail = suffix(file) == "" ? "_" : "_" suffix(file) "_"
       lower = "_" lower "_"
       gsub(/[-. ]/, "_", lower)
+      if (ends(lower, "_key" tail) || ends(lower, "_keys" tail)) return 1
       for (i in words) if (index(lower, words[i])) return 1
       return 0
     }
@@ -111,16 +116,10 @@ sort_found() {
       repos[++r] = $2
       detail[$2] = home($2) ($3 == "" ? "" : " ·" $3)
     }
-    $1 == "worktree" {
-      folder = parent($2)
-      if (folder == "") {
-        repos[++r] = $2
-        detail[$2] = home($2) " · worktree"
-      } else {
-        if (!(folder in trees)) folders[++f] = folder
-        trees[folder]++
-        last[folder] = $2
-      }
+    $1 == "deeper" {
+      split($2, parts, "/")
+      if (!(parts[1] in deeper)) tops[++t] = parts[1]
+      deeper[parts[1]]++
     }
     $1 == "file" {
       file = name($2)
@@ -144,24 +143,21 @@ sort_found() {
     END {
       if (list) exit
       for (i = 1; i <= r; i++) print "repos", repos[i], name(repos[i]), detail[repos[i]]
-      for (i = 1; i <= f; i++) {
-        folder = folders[i]
-        if (trees[folder] == 1) print "repos", last[folder], name(last[folder]), home(last[folder]) " · worktree"
-        else print "repos", folder, name(folder), home(folder) " · " trees[folder] " worktrees"
-      }
       for (i = 1; i <= k; i++) print "env", keys[i], name(keys[i]), home(parent(keys[i]))
       for (i = 1; i <= e; i++) {
         entry = entries[i]
-        if (nested[entry]) print "files", entry, name(entry), home(entry) " · " documents[entry] " documents"
+        if (nested[entry]) print "files", entry, name(entry), home(entry) " · " documents[entry] (documents[entry] == 1 ? " document" : " documents")
         else print "files", entry, name(entry), home(parent(entry))
       }
+      for (i = 1; i <= t; i++) folders = folders (i > 1 ? ", " : "") home(tops[i]) " (" deeper[tops[i]] ")"
+      if (t) print "repos: looked " depth " folders deep; folders further down were not checked, under " folders > "/dev/stderr"
     }
   ' "$raw"
 }
 
 if [ "$1" = documents ]; then
   if [ -d "$2" ]; then
-    timed walk "$2/" "" documents || echo "$2: stopped at the ${limit}s limit (SLURP_SECONDS), so this list is partial" >&2
+    timed walk "$2/" "" documents || echo "$2: stopped after ${limit} seconds, so this list is partial" >&2
   else
     printf 'file\t%s\n' "$2" >"$raw"
   fi
@@ -186,7 +182,7 @@ found "Library/Application Support/Cursor/User/workspaceStorage" "$(count "Libra
 for folder in Documents Desktop; do
   [ -d "$folder" ] && ls "$folder" >/dev/null
 done
-timed disk || echo "repos, keys and files: stopped at the ${limit}s limit (SLURP_SECONDS), so these lists are partial" >&2
+timed disk || echo "repos, keys and files: stopped after ${limit} seconds, so these lists are partial" >&2
 sort_found ""
 
 for shell in zsh bash fish; do

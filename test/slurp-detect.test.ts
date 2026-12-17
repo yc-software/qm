@@ -16,10 +16,12 @@ for (const file of [
   "code/node_modules/pkg/.env",
   "code/docs/guide.md",
   "trees/a/.git",
-  "trees/b/.git",
+  "one/two/three/four/five/.git/HEAD",
   "Documents/plan.md",
   "Documents/tokenizer.md",
   "Documents/openai_api_key.txt",
+  "Documents/ssh key.txt",
+  "Documents/Applications/form.md",
   "Documents/Notes/a.txt",
   "Documents/Notes/deep/b.pdf",
   "Desktop/site/.git/HEAD",
@@ -45,19 +47,22 @@ function detect(args: string[] = [], seconds = "30") {
 }
 
 test("the scan lists a dev home by name, stops at repos and keeps key files out of Files", () => {
-  const { group } = detect();
+  const { group, stderr } = detect();
   assert.deepEqual(group("repos"), {
     code: "~/code · CLAUDE.md",
     "Desktop/site": "~/Desktop/site",
-    trees: "~/trees · 2 worktrees",
+    "trees/a": "~/trees/a",
   });
+  assert.match(stderr, /looked 4 folders deep; folders further down were not checked, under ~\/one \(1\)/);
   assert.deepEqual(Object.keys(group("env")).sort(), [
     "Documents/openai_api_key.txt",
+    "Documents/ssh key.txt",
     "cloudflare_worker.env",
     "code/.env",
     "code/apps/web/.env.local",
   ]);
   assert.deepEqual(group("files"), {
+    "Documents/Applications": "~/Documents/Applications · 1 document",
     "Documents/Notes": "~/Documents/Notes · 2 documents",
     "Documents/plan.md": "~/Documents",
     "Documents/tokenizer.md": "~/Documents",
@@ -68,6 +73,7 @@ test("the scan lists a dev home by name, stops at repos and keeps key files out 
 test("a checked folder's upload list leaves out anything named like a key", () => {
   const { lines, stderr } = detect(["documents", "Documents"]);
   assert.deepEqual(lines, [
+    "Documents/Applications/form.md",
     "Documents/Notes/a.txt",
     "Documents/Notes/deep/b.pdf",
     "Documents/plan.md",
@@ -78,7 +84,7 @@ test("a checked folder's upload list leaves out anything named like a key", () =
 
 test("out of time, the scan says which lists are partial and still returns the rest", () => {
   const { group, stderr } = detect([], "0");
-  assert.match(stderr, /repos, keys and files: stopped at the 0s limit \(SLURP_SECONDS\)/);
+  assert.match(stderr, /repos, keys and files: stopped after 0 seconds, so these lists are partial/);
   assert.deepEqual(group("repos"), {});
   assert.deepEqual(group("shell"), { ".zsh_history": "~/.zsh_history" });
 });
