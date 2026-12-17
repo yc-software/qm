@@ -31,8 +31,13 @@ export class SlackOutbox {
   }
 
   post(post: SlackPost, onSent: () => void): void {
-    const { text, speaker, speakerId } = post;
-    const message = { role: "user", content: text, timestamp: Date.now(), speaker, speakerId } as AgentMessage;
+    const { text, speaker, speakerId, draft } = post;
+    const row = { content: text, timestamp: Date.now(), speaker, speakerId };
+    const message = (
+      draft.staged.length
+        ? { ...row, role: "user-with-attachments", attachments: draft.staged }
+        : { ...row, role: "user" }
+    ) as AgentMessage;
     const entry = { post, onSent, sent: false, message };
     this.entries = [...this.entries, entry];
     this.deliver(entry);
