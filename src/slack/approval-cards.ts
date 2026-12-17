@@ -1,5 +1,6 @@
 import { clip, inlineCode } from "./util.ts";
-import { escapeSlackText, slackSectionBlocks } from "./mrkdwn.ts";
+import { safeChunks } from "./safe-cut.ts";
+import { escapeSlackText, plainContext, slackSectionBlocks } from "./mrkdwn.ts";
 import { isSystemActor, wornOn, type Destination, type Session, type TurnRequest } from "../types.ts";
 import { automationDestination } from "../core/turn-origin.ts";
 import { isSubagentThreadRef } from "../sessions/session-syscalls.ts";
@@ -18,7 +19,6 @@ import {
   approvalCardValue,
   replayableTurn,
   argText,
-  grantedCoverage,
   toolCallView,
 } from "../surfaces/approval-cards.ts";
 
@@ -30,11 +30,12 @@ export interface SlackApprovalMessage {
 const APPROVAL_BLOCK_PREFIX = "hilo_approval:";
 const ORIGIN_BLOCK_ID = "hilo_origin";
 const SCREEN_HEADING = "My security screen flagged part of this message. Allow it?";
+const REVIEW = "Review details";
+const NO_REASON = "requires approval";
 const INLINE_COMMAND_MAX = 1_800;
-const COMMAND_SECTIONS_MAX = 6;
-const COMMAND_ON_CARD_MAX = 150;
-const SMALL_LINE_MAX = 1_500;
-const REVIEW_PAGE_BLOCKS = 45;
+const SLACK_TEXT_MAX_CHARS = 3_000;
+const SLACK_VIEW_MAX_BLOCKS = 100;
+const SLACK_VIEW_MAX_BYTES = 250_000;
 
 export function slackLink(url: string | undefined, words: string): string {
   return url && /^https?:\/\//.test(url) ? `<${url.replaceAll("|", "%7C").replaceAll(">", "%3E")}|${words}>` : words;
@@ -185,24 +186,16 @@ function sectionBlock(text: string): Block {
   return { type: "section", text: { type: "mrkdwn", text } };
 }
 
-function contextBlock(text: string): Block {
+export function contextBlock(text: string): Block {
   return { type: "context", elements: [{ type: "mrkdwn", text }] };
 }
 
 function literalContextBlock(text: string): Block {
-  return { type: "context", elements: [{ type: "plain_text", text, emoji: false }] };
-}
-
-function button(actionId: string, label: string, value: string, more: Block = {}): Block {
-  return { type: "button", text: { type: "plain_text", text: label }, action_id: actionId, value, ...more };
+  return { type: "context", elements: [plainContext(text)] };
 }
 
 function withRevoke(line: string, settingsUrl: string | undefined): string {
   return `${line} Revoke in ${settingsUrl ? `<${settingsUrl}|Settings>` : "Settings on the web"}.`;
-}
-
-function tooLong(heading: string, originUrl: string | undefined): string {
-  return `${heading} too long to show in Slack. Open ${slackLink(originUrl, "this conversation in QM")} on the web to review and approve it.`;
 }
 
 interface ShownCall {
@@ -211,27 +204,33 @@ interface ShownCall {
   ask: string;
   read: string;
   name: string;
-  viewArgs: string[];
-  longCommand: boolean;
-  sections: Block[];
-  reviewable: boolean;
+  sent: Block[];
+}
+
+function sentBlocks(p: ShownApproval, view: ToolCallView | null): Block[] {
+  if (p.kind === "input") return [];
+  if (!view) {
+    if (p.command.length > INLINE_COMMAND_MAX) return slackSectionBlocks(p.command, { code: true });
+    return [sectionBlock(inlineCode(p.command))];
+  }
+  const args = argLines(view.args).join("\n");
+  if (args.length > INLINE_COMMAND_MAX) return slackSectionBlocks(JSON.stringify(view.args, null, 2), { code: true });
+  return args ? [sectionBlock(args)] : [];
 }
 
 function shownCall(p: ShownApproval): ShownCall {
   const view = toolCallView(p);
-  const viewArgs = view ? argLines(view.args) : [];
-  const shownArgs = view !== null && viewArgs.join("\n").length <= INLINE_COMMAND_MAX;
-  const longCommand = p.kind !== "input" && !shownArgs && (view !== null || p.command.length > INLINE_COMMAND_MAX);
-  const longText = view ? JSON.stringify(view.args, null, 2) : p.command;
-  const sections = longCommand ? slackSectionBlocks(longText, { code: true }) : [];
   let name = p.command.trim();
   if (p.kind === "input") name = "flagged message";
   else if (view) name = p.grantCovers ?? toolLine(view);
   const said = singleLine(p.purpose ?? "").trim();
   const read = view ? "" : singleLine(p.summary ?? "").trim();
   const ask = p.kind === "input" ? SCREEN_HEADING : said || read;
-  const reviewable = sections.length <= COMMAND_SECTIONS_MAX;
-  return { p, view, ask, read: said ? read : "", name, viewArgs, longCommand, sections, reviewable };
+  return { p, view, ask, read: said ? read : "", name, sent: sentBlocks(p, view) };
+}
+
+function withinSlackText(text: string): string {
+  return clip(text, SLACK_TEXT_MAX_CHARS - 1);
 }
 
 function counted(names: readonly string[]): string {
@@ -240,23 +239,18 @@ function counted(names: readonly string[]): string {
 }
 
 function commandOnCard(command: string): string {
-  const first = clip(singleLine(command.split("\n")[0]!).trim(), COMMAND_ON_CARD_MAX);
-  return first === command || first.endsWith("…") ? first : `${first} …`;
+  const first = singleLine(command.split("\n")[0]!).trim();
+  return first === command && command.length <= INLINE_COMMAND_MAX ? first : `${first} …`;
+}
+
+function flaggedAs(p: ShownApproval): string {
+  return `Flagged as: ${escapeSlackText(p.reason ?? NO_REASON)}`;
 }
 
 function facts({ p, view, name, read }: ShownCall): string {
   if (view) return escapeSlackText(name);
-  const flagged = `Flagged as: ${escapeSlackText(clip(p.reason ?? "requires approval", 200))}`;
-  if (p.kind === "input") return flagged;
-  return `${read ? `${escapeSlackText(read)}\n` : ""}${inlineCode(escapeSlackText(commandOnCard(name)))} · ${flagged}`;
-}
-
-function reviewLabel(calls: readonly ShownCall[]): string {
-  const tools = new Set(calls.map(({ view }) => view && (view.tool ?? view.label)));
-  const [tool] = tools;
-  const words = tools.size === 1 && tool ? tool.toLowerCase().replaceAll("-", "_").split("_") : [];
-  if (!words.includes("send") || !words.includes("message")) return "Review details";
-  return calls.length > 1 ? "Review messages" : "Review message";
+  if (p.kind === "input") return flaggedAs(p);
+  return `${read ? `${escapeSlackText(read)}\n` : ""}${inlineCode(escapeSlackText(commandOnCard(name)))} · ${flaggedAs(p)}`;
 }
 
 export function alwaysCovers(calls: readonly ShownApproval[]): { covers: string; caution?: string } | null {
@@ -270,21 +264,20 @@ export function alwaysCovers(calls: readonly ShownApproval[]): { covers: string;
   return alike ? { covers, ...(caution ? { caution } : {}) } : null;
 }
 
-function controls(cardId: string, calls: readonly ShownCall[], reviewable: boolean, always: boolean): Block {
+function controls(cardId: string, calls: readonly ShownCall[], whole: boolean, always: boolean): Block {
   const value = approvalCardValue(
     cardId,
     calls.map(({ p }) => p.requestId ?? ""),
   );
-  const whole = calls.every(({ p, view, name }) => !view && (p.kind === "input" || commandOnCard(name) === name));
   return {
     type: "actions",
     block_id: `${APPROVAL_BLOCK_PREFIX}${cardId || "unknown"}`.slice(0, 255),
     elements: [
-      ...(reviewable ? [button("hilo_allow_once", "Allow", value, { style: "primary" })] : []),
-      ...(always ? [button("hilo_allow_always", "Always allow", value)] : []),
-      button("hilo_deny", "Decline", value),
-      ...(reviewable && !whole ? [button("hilo_review", reviewLabel(calls), value)] : []),
-    ],
+      { actionId: "hilo_allow_once", label: "Allow", value, style: "primary" as const },
+      ...(always ? [{ actionId: "hilo_allow_always", label: "Always allow", value }] : []),
+      { actionId: "hilo_deny", label: "Decline", value },
+      ...(whole ? [] : [{ actionId: "hilo_review", label: REVIEW, value }]),
+    ].map(slackButton),
   };
 }
 
@@ -292,48 +285,93 @@ export function approvalMessage(
   approvals: readonly PendingApproval[],
   cardId: string = approvals.at(-1)?.requestId ?? "",
 ): SlackApprovalMessage {
-  const calls = (
-    approvals.length ? approvals : [{ requestId: "", command: "unknown command", reason: "requires approval" }]
-  ).map(shownCall);
-  const reviewable = calls.every((call) => call.reviewable);
-  const asked = clip([...new Set(calls.flatMap(({ ask }) => ask || []))].join("\n"), 2900);
-  const shown = clip(counted(calls.map(facts)), SMALL_LINE_MAX);
-  const grant = reviewable ? alwaysCovers(calls.map(({ p }) => p)) : null;
+  const calls = (approvals.length ? approvals : [{ requestId: "", command: "unknown command", reason: NO_REASON }]).map(
+    shownCall,
+  );
+  const said = [...new Set(calls.flatMap(({ ask }) => ask || []))].join("\n");
+  const known = counted(calls.map(facts));
+  const asked = withinSlackText(said);
+  const shown = withinSlackText(known);
+  const whole =
+    asked === said &&
+    shown === known &&
+    calls.every(({ p, view, name }) => !view && (p.kind === "input" || commandOnCard(name) === name));
+  const grant = alwaysCovers(calls.map(({ p }) => p));
   const blocks: Block[] = [...(asked ? [plainBlock(asked)] : []), contextBlock(shown)];
-  if (!reviewable)
-    blocks.push(sectionBlock(tooLong(calls[0]?.view ? "*Arguments:*" : "*Command:*", calls[0]?.p.originUrl)));
   const named = calls.every(({ view }) => view);
   if (grant && (grant.caution || !named)) {
     const covers = `Always allow covers ${named ? "every later one too" : escapeSlackText(grant.covers)}.`;
     const line = grant.caution ? `${covers} ${escapeSlackText(grant.caution)}` : covers;
-    blocks.push(contextBlock(clip(line, SMALL_LINE_MAX)));
+    blocks.push(contextBlock(withinSlackText(line)));
   }
-  blocks.push(controls(cardId, calls, reviewable, grant !== null));
+  blocks.push(controls(cardId, calls, whole, grant !== null));
   return { text: asked ? escapeSlackText(asked) : shown, blocks };
 }
 
 function reviewBlocks(call: ShownCall, index: number, total: number, said: boolean): Block[] {
   const { p, view } = call;
   const heading = view ? call.name : call.ask || "Command";
-  const blocks = [plainBlock(clip(total > 1 ? `${index + 1}. ${heading}` : heading, 2900), true)];
-  if (view && said && call.ask) blocks.push(literalContextBlock(clip(call.ask, SMALL_LINE_MAX)));
-  if (!call.reviewable) blocks.push(sectionBlock(tooLong(view ? "*Arguments:*" : "*Command:*", p.originUrl)));
-  else if (call.longCommand) blocks.push(...call.sections);
-  else if (call.viewArgs.length) blocks.push(sectionBlock(call.viewArgs.join("\n")));
-  else if (!view && p.kind !== "input") blocks.push(sectionBlock(inlineCode(p.command)));
-  if (!view) blocks.push(contextBlock(`Flagged as: ${escapeSlackText(clip(p.reason ?? "requires approval", 200))}`));
-  return blocks;
+  const whole = (text: string) => safeChunks(text, SLACK_TEXT_MAX_CHARS);
+  return [
+    ...whole(total > 1 ? `${index + 1}. ${heading}` : heading).map((chunk) => plainBlock(chunk, true)),
+    ...(view && said && call.ask ? whole(call.ask).map(literalContextBlock) : []),
+    ...call.sent,
+    ...(view ? [] : whole(flaggedAs(p)).map(contextBlock)),
+  ];
 }
 
-function reviewPages(calls: readonly ShownCall[]): Block[][] {
+function pageTurn(at: ApprovalReviewAt, pages: number, calls: number): Block[] {
+  if (pages < 2) return [];
+  return [
+    contextBlock(`Page ${at.page + 1} of ${pages} · ${calls} calls`),
+    {
+      type: "actions",
+      elements: [
+        ...(at.page > 0 ? [{ actionId: "hilo_review_prev", label: "Previous", value: at.card }] : []),
+        ...(at.page < pages - 1 ? [{ actionId: "hilo_review_next", label: "Next", value: at.card }] : []),
+      ].map(slackButton),
+    },
+  ];
+}
+
+function viewBytes(blocks: readonly Block[]): number {
+  return blocks.reduce((sum: number, block) => sum + Buffer.byteLength(JSON.stringify(block)) + 1, 0);
+}
+
+function reviewPages(calls: readonly ShownCall[], at: ApprovalReviewAt): Block[][] {
   const said = new Set(calls.map(({ ask }) => ask)).size > 1;
-  const pages: Block[][] = [[]];
-  calls.forEach((call, index) => {
-    const blocks = reviewBlocks(call, index, calls.length, said);
-    let page = pages.at(-1)!;
-    if (page.length && page.length + blocks.length >= REVIEW_PAGE_BLOCKS) pages.push((page = []));
-    page.push(...(page.length ? [{ type: "divider" }] : []), ...blocks);
-  });
+  const perCall = calls.map((call, index) => reviewBlocks(call, index, calls.length, said));
+  const most = perCall.flat().length;
+  const turn = pageTurn({ ...at, page: most }, most + 2, calls.length);
+  const frame = viewBytes([reviewModal({ ...at, page: most }, turn)]);
+  const pages: Block[][] = [];
+  let page: Block[] = [];
+  let bytes = frame;
+  const fits = (blocks: readonly Block[]) =>
+    page.length + blocks.length + turn.length <= SLACK_VIEW_MAX_BLOCKS &&
+    bytes + viewBytes(blocks) <= SLACK_VIEW_MAX_BYTES;
+  const add = (blocks: readonly Block[]) => {
+    page.push(...blocks);
+    bytes += viewBytes(blocks);
+  };
+  const next = () => {
+    pages.push(page);
+    page = [];
+    bytes = frame;
+  };
+  for (const blocks of perCall) {
+    const after = page.length ? [{ type: "divider" }, ...blocks] : blocks;
+    if (fits(after)) {
+      add(after);
+      continue;
+    }
+    if (page.length) next();
+    for (const block of blocks) {
+      if (page.length && !fits([block])) next();
+      add([block]);
+    }
+  }
+  pages.push(page);
   return pages;
 }
 
@@ -344,11 +382,11 @@ export interface ApprovalReviewAt {
   page: number;
 }
 
-function reviewModal(title: string, at: ApprovalReviewAt, blocks: Block[]): Block {
+function reviewModal(at: ApprovalReviewAt, blocks: Block[]): Block {
   return {
     type: "modal",
     callback_id: "hilo_review",
-    title: { type: "plain_text", text: title },
+    title: { type: "plain_text", text: REVIEW },
     close: { type: "plain_text", text: "Close" },
     private_metadata: JSON.stringify(at),
     blocks,
@@ -356,26 +394,14 @@ function reviewModal(title: string, at: ApprovalReviewAt, blocks: Block[]): Bloc
 }
 
 export function approvalReviewNotice(at: ApprovalReviewAt, text: string): Block {
-  return reviewModal("Review details", at, [sectionBlock(text)]);
+  return reviewModal(at, [sectionBlock(text)]);
 }
 
 export function approvalReviewView(approvals: readonly PendingApproval[], at: ApprovalReviewAt): Block {
   const calls = approvals.map(shownCall);
-  const pages = reviewPages(calls);
-  const page = Math.min(Math.max(at.page, 0), pages.length - 1);
-  const turn = [
-    ...(page > 0 ? [button("hilo_review_prev", "Previous", at.card)] : []),
-    ...(page < pages.length - 1 ? [button("hilo_review_next", "Next", at.card)] : []),
-  ];
-  return reviewModal(reviewLabel(calls), { ...at, page }, [
-    ...pages[page]!,
-    ...(turn.length
-      ? [
-          contextBlock(`Page ${page + 1} of ${pages.length} · ${calls.length} calls`),
-          { type: "actions", elements: turn },
-        ]
-      : []),
-  ]);
+  const pages = reviewPages(calls, at);
+  const here = { ...at, page: Math.min(Math.max(at.page, 0), pages.length - 1) };
+  return reviewModal(here, [...pages[here.page]!, ...pageTurn(here, pages.length, calls.length)]);
 }
 
 export function parseApprovalReviewAt(raw: string | undefined): ApprovalReviewAt | null {
@@ -392,14 +418,12 @@ export function parseApprovalReviewAt(raw: string | undefined): ApprovalReviewAt
 const DECIDING_LABEL: Record<ApprovalDecisionRecord["decision"], string> = {
   deny: "Declining",
   once: "Allowing",
-  session: "Allowing for this conversation",
   always: "Always allowing",
 };
 
 const DECIDED_LABEL: Record<ApprovalDecisionRecord["decision"], string> = {
   deny: "Declined",
   once: "Allowed",
-  session: "Allowed for this conversation",
   always: "Always allowed",
 };
 
@@ -409,15 +433,16 @@ function decidedNames(approvals: readonly ShownApproval[]): string {
   const asks = new Set(calls.flatMap(({ p, ask }) => (p.kind === "input" || !ask ? [] : [ask])));
   const said = asks.size === 1 ? [...asks] : [];
   const named = calls.flatMap(({ p, view, name }) => (view || p.kind === "input" || !said.length ? [name] : []));
-  return clip([counted(named), ...said].filter(Boolean).join(" · "), SMALL_LINE_MAX);
+  return [counted(named), ...said].filter(Boolean).join(" · ");
 }
 
-function approvalDecisionLine(approvals: readonly ShownApproval[], record: ApprovalDecisionRecord): string {
-  const what = ` · ${decidedNames(approvals).replaceAll("\n", " ")}`;
-  if (record.state === "inactive") return `No longer active${what}`;
-  if (record.state === "pending") return `⏳ ${DECIDING_LABEL[record.decision]}${what}…`;
-  const label = `${DECIDED_LABEL[record.decision]}${what}`;
-  return record.decision === "deny" ? label : `✅ ${label}`;
+export function decisionLine(record: ApprovalDecisionRecord, decided: string): string {
+  const what = ` · ${decided}`;
+  let line = `${DECIDED_LABEL[record.decision]}${what}`;
+  if (record.state === "inactive") line = `No longer active${what}`;
+  else if (record.state === "pending") line = `⏳ ${DECIDING_LABEL[record.decision]}${what}…`;
+  else if (record.decision !== "deny") line = `✅ ${line}`;
+  return withinSlackText(line);
 }
 
 export function approvalDecisionMessage(
@@ -426,20 +451,18 @@ export function approvalDecisionMessage(
   extra: string[] = [],
   settingsUrl?: string,
 ): SlackApprovalMessage {
-  const line = approvalDecisionLine(approvals, record);
-  const standing = record.decision === "session" || record.decision === "always" ? record.decision : null;
+  const line = decisionLine(record, decidedNames(approvals).replaceAll("\n", " "));
   const covers = approvals[0]?.grantCovers;
-  let coverage: string[] = [];
-  if (standing && covers && record.state === "done") {
-    const granted = grantedCoverage(standing, inlineCode(escapeSlackText(covers)));
-    coverage = [standing === "always" ? withRevoke(granted, settingsUrl) : granted];
-  }
+  const coverage =
+    record.decision === "always" && covers && record.state === "done"
+      ? [withRevoke(`Covers ${inlineCode(escapeSlackText(covers))} in every conversation.`, settingsUrl)]
+      : [];
   return {
     text: [escapeSlackText(line), ...coverage, ...extra].join("\n"),
     blocks: [
       literalContextBlock(line),
       ...coverage.map(contextBlock),
-      ...(extra.length ? [sectionBlock(clip(extra.join("\n"), 2900))] : []),
+      ...(extra.length ? [sectionBlock(withinSlackText(extra.join("\n")))] : []),
     ],
   };
 }
@@ -461,7 +484,7 @@ export interface StoredApproval {
 
 export function storedApprovalCalls(stored: StoredApproval): PendingApproval[] {
   const { batch, request: _request, ...own } = stored;
-  return batch && batch.length > 1 ? batch : [{ ...own, reason: own.reason ?? "Approval required" }];
+  return batch && batch.length > 1 ? batch : [{ ...own, reason: own.reason ?? NO_REASON }];
 }
 
 export interface RecoveredApprovalContext {
@@ -521,7 +544,7 @@ export function recoveredApprovalContext(
     threadOnly: kind === "channel",
     approvalChannel: click.channel,
     command: stored.command,
-    reason: stored.reason ?? "requires approval",
+    reason: stored.reason ?? NO_REASON,
     ...(stored.purpose ? { purpose: stored.purpose } : {}),
     ...(stored.summary ? { summary: stored.summary } : {}),
     ...(stored.kind ? { kind: stored.kind } : {}),
@@ -541,7 +564,6 @@ export interface ApprovalRegistry<T> {
   busy(id: string): boolean;
   begin(id: string): ApprovalBegin<T>;
   settle(id: string): void;
-  release(id: string): void;
 }
 
 export function createApprovalRegistry<T>(): ApprovalRegistry<T> {
@@ -565,10 +587,6 @@ export function createApprovalRegistry<T>(): ApprovalRegistry<T> {
     },
     settle(id) {
       pending.delete(id);
-    },
-    release(id) {
-      const entry = pending.get(id);
-      if (entry) entry.inFlight = false;
     },
   };
 }

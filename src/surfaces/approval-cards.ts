@@ -24,7 +24,6 @@ export interface PendingApproval {
   grantModes?: { session: boolean; always: boolean };
   grantCovers?: string;
   grantCaution?: string;
-  originUrl?: string;
   call?: { tool: string; input: Record<string, unknown> };
 }
 
@@ -36,24 +35,20 @@ export interface CardButton {
 }
 
 const STANDING_CHOICES = [
-  { mode: "session", label: "Allow session", where: "in this conversation" },
-  { mode: "always", label: "Allow always", where: "in any conversation" },
+  { mode: "session", actionId: "hilo_allow_session", label: "Allow session", where: "in this conversation" },
+  { mode: "always", actionId: "hilo_allow_always", label: "Allow always", where: "in any conversation" },
 ] as const;
 
 const standingChoices = (p: Pick<PendingApproval, "grantModes">) =>
   STANDING_CHOICES.filter((choice) => p.grantModes?.[choice.mode] !== false);
 
-const STANDING_ACTION = { session: "hilo_allow_session", always: "hilo_allow_always" } as const;
-
 export function approvalButtons(p: Pick<PendingApproval, "requestId" | "grantModes">): CardButton[] {
   return [
     { actionId: "hilo_allow_once", value: p.requestId, label: "Allow once", style: "primary" },
-    ...standingChoices(p).map(({ mode, label }) => ({ actionId: STANDING_ACTION[mode], value: p.requestId, label })),
+    ...standingChoices(p).map(({ actionId, label }) => ({ actionId, value: p.requestId, label })),
     { actionId: "hilo_deny", value: p.requestId, label: "Deny", style: "danger" },
   ];
 }
-
-export type GrantScope = Exclude<ApprovalDecision, "deny">;
 
 export function approvalsShown(requestIds: readonly string[]): string {
   return hashId(requestIds, 12);
@@ -66,10 +61,6 @@ export function approvalCardValue(cardId: string, requestIds: readonly string[])
 export function parseApprovalCardValue(value: string): { cardId: string; shown?: string } {
   const [cardId = "", shown] = value.split(":");
   return shown === undefined ? { cardId } : { cardId, shown };
-}
-
-export function grantedCoverage(scope: Exclude<GrantScope, "once">, covers: string): string {
-  return scope === "session" ? `Covers ${covers} in this conversation.` : `Covers ${covers} in every conversation.`;
 }
 
 export function grantCoverageNote(
@@ -105,7 +96,7 @@ export function approvalDecision(actionId: ApprovalActionId): ApprovalDecision {
 }
 
 export interface ApprovalDecisionRecord {
-  decision: ApprovalDecision;
+  decision: Exclude<ApprovalDecision, "session">;
   state: "pending" | "done" | "inactive";
 }
 
@@ -166,6 +157,7 @@ export function keychainDecision(actionId: KeychainActionId): "once" | "standing
 
 export function keychainCardWording(view: KeychainApprovalView): {
   pending: boolean;
+  standing: string;
   duration: string;
   status: string;
 } {
@@ -180,5 +172,5 @@ export function keychainCardWording(view: KeychainApprovalView): {
   let status = "This request expired.";
   if (ask.status === "approved") status = `Approved — ${view.mode === "standing" ? standing : "one-time access"}.`;
   if (ask.status === "declined") status = "Denied.";
-  return { pending, duration, status };
+  return { pending, standing, duration, status };
 }

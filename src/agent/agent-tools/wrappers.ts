@@ -10,7 +10,7 @@ import { isObj } from "../../util/objects.ts";
 import { withAbort } from "../../util/async.ts";
 import type { ApprovalGrantContext, ApprovalGrantUnit } from "../../types.ts";
 import type { ToolContextRef } from "../agent-tools.ts";
-import { BATCH_APPROVALS_GUIDANCE, blockedForApprovalText, type ToolKit } from "./kit.ts";
+import { blockedForApprovalText, type ToolKit } from "./kit.ts";
 
 const RETRY_SAFE_FIELD = "retrySafe";
 
@@ -115,7 +115,7 @@ const CALL_LABEL_FIELD = "purpose";
 export const CALL_LABEL_SCHEMA = Type.Optional(
   Type.String({
     description:
-      'The question you are asking the person, shown as-is on the approval card when this call needs approval: one plain sentence, e.g. "Can I send Ada a Slack DM about the Friday meeting?". Calls you send together share one card, so write the same question on each of them, asking for the whole set, e.g. "Can I send a reminder to each of the 12 founders who have not RSVPed?". It does not change what runs.',
+      'The question you are asking the person, shown as-is on the approval card if this call needs approval, e.g. "Can I send Ada a Slack DM about the Friday meeting?". It does not change what runs.',
   }),
 );
 
@@ -167,10 +167,8 @@ export function withToolApprovalGate(
   const inner = tool.execute.bind(tool);
   const labelledParameters =
     tool.needsApproval === undefined ? null : withInjectedField(tool.parameters, CALL_LABEL_FIELD, CALL_LABEL_SCHEMA);
-  const mayAskApproval = tool.needsApproval === true || typeof tool.needsApproval === "function";
   return {
     ...tool,
-    ...(mayAskApproval ? { description: `${tool.description}\n\n${BATCH_APPROVALS_GUIDANCE}` } : {}),
     ...(labelledParameters ? { parameters: labelledParameters as ToolDefinition["parameters"] } : {}),
     async execute(callId: string, rawParams: unknown) {
       const { params: written, label } = splitCallLabel(rawParams, !!labelledParameters);

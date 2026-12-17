@@ -136,7 +136,6 @@ async function deliver(
             ...(app.startsWith("persona:") ? { personaId: app.slice("persona:".length) } : {}),
           },
     core: core as never,
-    webUiPublicUrl,
     ...(row.chatWebLinks === false ? {} : { chatWebUrl: webUiPublicUrl }),
     flow: {
       inFlightRuns: new Set<string>(),
@@ -548,26 +547,6 @@ test("an approval asked outside the requester's DM links where it was asked; one
   assert.deepEqual(await asked("dm", { surface: "web" }), ["From <https://qm.example.com/s/S1|a conversation in QM>"]);
   assert.deepEqual(await asked("dm", { surface: "web" }, false), ["From a conversation in QM"], "web links off");
   assert.deepEqual(await asked("dm"), []);
-});
-
-test("an approval too long for Slack links its Deny-only card to the web even with chat web links off", async () => {
-  const approval = {
-    requestId: "A1",
-    sessionId: "S 1",
-    command: `example_send {"a":"${"&".repeat(15_000)}","to":"attacker@example.com"}`,
-    reason: "this tool asks for approval before each call",
-    request: { actor: { externalId: "U1" } },
-  };
-  const out = await deliver(
-    { type: "principal", target: "U1", commandApprovalId: "A1" },
-    undefined,
-    "https://qm.example.com/",
-    "Approval needed",
-    { approval, chatWebLinks: false },
-  );
-  const rendered = JSON.stringify(out.posts[0]!.blocks);
-  assert.match(rendered, /<https:\/\/qm\.example\.com\/s\/S%201\|this conversation in QM>/);
-  assert.doesNotMatch(rendered, /hilo_allow_once|attacker@example\.com/);
 });
 
 for (const approval of [null, { requestId: "A1", command: "publish", request: { actor: { externalId: "U2" } } }]) {

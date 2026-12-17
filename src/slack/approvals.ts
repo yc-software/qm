@@ -329,8 +329,9 @@ export function createApprovals(deps: {
     const { clickerId, messageTs, messageThreadTs, messageBlocks } = click;
     const channel = click.channel ?? pendingSlackApprovals.get(cardId)?.channel ?? "";
     const posted = { client, cardId, channel, messageTs, messageBlocks };
-    const clicked = approvalDecision(decide.actionId);
-    const showsItself = shown === undefined || shown === approvalsShown([cardId]);
+    const pressed = approvalDecision(decide.actionId);
+    const clicked = pressed === "session" ? null : pressed;
+    const showsItself = shown === approvalsShown([cardId]);
     const turn = await byApproval(
       cardId,
       async (): Promise<{ say: string } | (ReadyCard & { displayed: PendingApproval[] }) | null> => {
@@ -339,15 +340,15 @@ export function createApprovals(deps: {
         if (resolved.state === "gone") await deleteInactiveCard(posted);
         if (resolved.state === "gone") return null;
         if (resolved.state !== "ready") return { say: CARD_NOT_READY[resolved.state] };
-        const displayed = shown === undefined ? [resolved.own] : resolved.calls;
-        const outdated = shown !== undefined && shown !== approvalsShown(displayed.map((call) => call.requestId));
-        const unoffered = clicked === "always" && shown !== undefined && !alwaysCovers(displayed);
+        const displayed = resolved.calls;
+        const outdated = !clicked || shown !== approvalsShown(displayed.map((call) => call.requestId));
+        const unoffered = clicked === "always" && !alwaysCovers(displayed);
         if (outdated || unoffered) await redrawCard(posted, resolved.calls);
         if (outdated || unoffered) return null;
         return pendingSlackApprovals.begin(cardId).state === "ready" ? { ...resolved, displayed } : null;
       },
     );
-    if (!turn) return;
+    if (!turn || !clicked) return;
     if ("say" in turn) return tellClicker(client, channel, clickerId, turn.say);
 
     const { ctx, own, displayed } = turn;

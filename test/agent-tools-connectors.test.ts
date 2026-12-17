@@ -12,6 +12,7 @@ import { personalScope } from "../src/types.ts";
 import type { McpToolDescriptor } from "../src/mcp/mcp-tool-service.ts";
 import {
   CONNECTORS_TOKENS,
+  connectorApprovalsNote,
   connectorInstructionsNote,
   connectorToolsNote,
   deferredMcpTools,
@@ -532,6 +533,8 @@ test("connector note lists servers by name with their own description and each t
 
 test("connector instructions show each server's whole text once, catalogs included", () => {
   assert.equal(connectorInstructionsNote(shopTools), "");
+  assert.equal(connectorApprovalsNote(shopTools), "", "said only when a connector tool can ask for approval");
+  assert.ok(connectorApprovalsNote([{ ...shopTools[0]!, needsApproval: true }]));
   const told = (serverId: string, serverInstructions: string, extra: Partial<McpToolDescriptor> = {}) =>
     connectorTool(serverId, "", { serverId, serverName: serverId.toUpperCase(), serverInstructions, ...extra });
   const long = `Start here.\n${"y".repeat(9_000)}`;

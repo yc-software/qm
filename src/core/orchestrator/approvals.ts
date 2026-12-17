@@ -255,7 +255,9 @@ export async function supersedeEarlierApprovals(
   if (!calls.size) return;
   const sessions = [...new Set([...records.values()].map((record) => record.sessionId))];
   const rows = await pending.selectEntries({ where: { field: "sessionId", anyOfFold: sessions } });
-  for (const [id, earlier] of rows) if (!records.has(id) && calls.has(approvalCall(earlier))) await pending.take(id);
+  const earlier = rows.filter(([id, row]) => !records.has(id) && calls.has(approvalCall(row)));
+  const filedUnder = ([, row]: (typeof earlier)[number]) => Number(Boolean(row.cardBatch?.members));
+  for (const [id] of earlier.toSorted((a, b) => filedUnder(a) - filedUnder(b))) await pending.take(id);
 }
 
 export interface EarlierApprovals {

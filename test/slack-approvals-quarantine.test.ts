@@ -248,13 +248,6 @@ test("a reply that cannot be posted leaves the decision on the card", async () =
   assert.deepEqual([f.events.includes("ack:R8"), f.flow.inFlightRuns.has("R8")], [false, false], "the poller posts it");
 });
 
-test("a card posted before this change still grants what its button says, for its own request", async () => {
-  const f = fixture({ submit: { status: "queued", runId: "R7" }, wait: { status: "ok", reply: "" } });
-  await f.click({ action_id: "hilo_allow_session", value: "req-1" });
-  assert.deepEqual(f.submitted[0].approval, { requestId: "req-1", approved: true, scope: "session" });
-  assert.match(f.updates.at(-1).text, /^✅ Allowed for this conversation · /);
-});
-
 test("a denied card whose turn continues, as a subagent's does, keeps the denial and posts nothing", async () => {
   const f = fixture({ submit: { status: "queued", runId: "R11" }, wait: { status: "ok", reply: "noted" } });
   await f.click({ action_id: "hilo_deny" });
@@ -343,7 +336,7 @@ test("a recovered approval for a web-started turn settles on its card and posts 
       .handler({
         ack: async () => {},
         body: { user: { id: "U1" }, channel: { id: "D1" }, message: { ts: "1.0" } },
-        action: { action_id: actionId, value: requestId },
+        action: { action_id: actionId, value: approvalCardValue(requestId, [requestId]) },
         client,
       });
     assert.deepEqual(

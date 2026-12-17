@@ -191,7 +191,7 @@ test("a card that no longer shows what core holds is redrawn with what it holds,
 
 test("Review opens Slack's modal at once, then fills it from core, for the person who asked", async () => {
   const f = fixture();
-  f.state.batch = Array.from({ length: 20 }, (_, i) => send(`C${i}`, i === 19 ? "req-1" : `req-${i}`));
+  f.state.batch = Array.from({ length: 40 }, (_, i) => send(`C${i}`, i === 39 ? "req-1" : `req-${i}`));
   await f.click("U2", "hilo_review", showing(f.state.batch));
   const [[opened, loading], [, filled]] = f.views as [[string, any], [string, any]];
   assert.deepEqual([opened, loading.trigger_id, loading.view.blocks[0].text.text], ["open", "T1", "Loading…"]);
@@ -202,7 +202,7 @@ test("Review opens Slack's modal at once, then fills it from core, for the perso
   await f.click("U2", "hilo_review_next", filled.view.private_metadata);
   const next = f.views.at(-1)![1];
   assert.deepEqual([next.view_id, JSON.parse(next.view.private_metadata).page], ["V1", 1]);
-  assert.match(JSON.stringify(next.view.blocks), /channel: `C19`/);
+  assert.match(JSON.stringify(next.view.blocks), /channel: `C39`/);
   for (const page of [0.5, "1", undefined])
     await f.click("U2", "hilo_review_next", JSON.stringify({ card: "req-1", channel: "C1", page }));
   await f.click("U2", "hilo_review_next", "{");
@@ -338,7 +338,7 @@ test("cold delegated approval resumes the child without posting its reply a seco
   assert.match(JSON.stringify(f.updates), /original conversation/);
 });
 
-test("a rejected grant scope preserves the same approval card instead of promising a replacement", async () => {
+test("a decision core hands back as still pending preserves the same approval card instead of promising a replacement", async () => {
   const f = fixture();
   f.state.result = {
     status: "pending_approval",
@@ -351,11 +351,10 @@ test("a rejected grant scope preserves the same approval card instead of promisi
       },
     ],
   };
-  await f.click("U2", "hilo_allow_session", "req-1");
+  await f.click("U2");
   const last = JSON.stringify(f.updates.at(-1));
   assert.match(last, /hilo_allow_once/);
-  assert.doesNotMatch(last, /hilo_allow_session/);
-  assert.doesNotMatch(last, /new command needs approval/);
+  assert.doesNotMatch(last, /needs approval; its card will arrive separately/);
   assert.equal(f.posts.length, 0);
 });
 

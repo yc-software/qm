@@ -46,7 +46,6 @@ import { liveRunHoldsDelivery, runDeliveryId, type TurnFlow } from "../surfaces/
 import { cleanAgentReplyForSlack, stripSlackDirectives } from "./messaging.ts";
 import { cronIdOf } from "../sessions/session-store.ts";
 import { slackErrorCode } from "./payloads.ts";
-import { trimTrailingSlashes } from "../util/text.ts";
 import { SLACK_DELIVERY_CLAIM_MS } from "./delivery-jobs.ts";
 import { slackRetryAfterMs, slackUserIdFor } from "./delivery.ts";
 import type { SlackStatusCard } from "./session-status.ts";
@@ -115,7 +114,6 @@ export function createSlackDeliverer(deps: {
   externalNamespace?: (accountId: string) => string | undefined;
   continuePrivate?: (runId: string, task: string) => Promise<void>;
   core: SlackCoreClient;
-  webUiPublicUrl?: string;
   chatWebUrl?: string;
   flow: TurnFlow;
   threads: ReturnType<typeof createThreadTracker>;
@@ -439,14 +437,7 @@ export function createSlackDeliverer(deps: {
           let card: { text: string; blocks: Array<Record<string, unknown>> } | null = null;
           if (d.destination.deploymentAccess) card = deployAccessMessage(d.destination.deploymentAccess, d.text);
           if (commandApproval) {
-            const originUrl =
-              deps.webUiPublicUrl && commandApproval.sessionId
-                ? `${trimTrailingSlashes(deps.webUiPublicUrl.trim())}/s/${encodeURIComponent(commandApproval.sessionId)}`
-                : undefined;
-            card = approvalMessage(
-              storedApprovalCalls(commandApproval).map((call) => (originUrl ? { ...call, originUrl } : call)),
-              commandApproval.requestId,
-            );
+            card = approvalMessage(storedApprovalCalls(commandApproval), commandApproval.requestId);
             const asked = approvalAskedIn(commandApproval.request);
             if (asked) {
               const origin = { ...asked, sessionId: commandApproval.sessionId };

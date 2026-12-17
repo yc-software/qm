@@ -28,7 +28,6 @@ test("a card offers Allow, Always allow with no dialog, and Decline, and says wh
   const card = { requestId: "req-1", command: "git push", reason: "force push", grantCovers: "Commands matching git*" };
   const value = approvalCardValue("req-1", ["req-1"]);
   assert.deepEqual(parseApprovalCardValue(value), { cardId: "req-1", shown: value.slice(6) });
-  assert.deepEqual(parseApprovalCardValue("req-1"), { cardId: "req-1" }, "a card posted before cards carried one");
   const open = approvalMessage([card]);
   assert.deepEqual(
     buttons(open).map((b) => [b.text.text, b.action_id, b.value, b.style, b.confirm]),
@@ -52,31 +51,18 @@ test("a card offers Allow, Always allow with no dialog, and Decline, and says wh
     assert.deepEqual(offered(card, { ...other, ...narrower }), ["hilo_allow_once", "hilo_deny"]);
 });
 
-test("approvalMessage clamps a huge command so the card never trips Slack's msg_too_long", () => {
-  const huge = "cat > app.py << 'EOF'\n" + "x".repeat(60000) + "\nEOF";
-  const msg = approvalMessage([{ requestId: "req-1", command: huge, reason: "writes files" }]);
-  assert.ok(msg.text.length < 3000, `notification text is ${msg.text.length} chars`);
-  const section = msg.blocks.find((b) => b.type === "section") as any;
-  assert.ok(section.text.text.length < 3000, `section text is ${section.text.text.length} chars`);
-});
-
-test("approvalMessage clamps a huge purpose so the section block stays under Slack's 3000-char limit", () => {
-  const msg = approvalMessage([
-    {
-      requestId: "req-1",
-      command: "x".repeat(60000),
-      reason: "writes files",
-      purpose: "because ".repeat(2000),
-      summary: "y".repeat(5000),
-    },
-  ]);
-  assert.ok(msg.text.length < 3000, `notification text is ${msg.text.length} chars`);
-  const section = msg.blocks.find((b) => b.type === "section") as any;
-  const text: string = section.text.text;
-  assert.ok(text.length <= 3000, `section text is ${text.length} chars`);
-  assert.match(text, /\*Command:\* too long to show in Slack/);
-  assert.ok(msg.blocks.length <= 10);
-  assert.ok(msg.blocks.every((b) => b.type !== "section" || (b.text as { text: string }).text.length <= 3000));
+test("a huge command and request stay within Slack's limits on the card, which can still be allowed", () => {
+  const huge = { requestId: "req-1", command: "x".repeat(60000), reason: "writes files" };
+  const msg = approvalMessage([{ ...huge, purpose: "because ".repeat(2000), summary: "y".repeat(5000) }]);
+  const texts = (value: unknown): string[] => {
+    if (typeof value === "string") return [value];
+    return value && typeof value === "object" ? Object.values(value).flatMap(texts) : [];
+  };
+  assert.ok([msg.text, ...texts(msg.blocks)].every((text) => text.length <= 3000));
+  assert.deepEqual(
+    buttons(msg).map((b) => b.action_id),
+    ["hilo_allow_once", "hilo_deny", "hilo_review"],
+  );
 });
 
 test("a command card leads with what the agent said it is for, then QM's reading, the command and why it was flagged", () => {
@@ -212,7 +198,7 @@ test("recoveredApprovalContext refuses records it cannot replay", () => {
   );
 });
 
-test("createApprovalRegistry: begin marks in-flight (busy on double-click), release retries, settle deletes", () => {
+test("createApprovalRegistry: begin marks in-flight (busy on double-click), settle deletes", () => {
   const reg = createApprovalRegistry<{ command: string }>();
   assert.deepEqual(reg.begin("r1"), { state: "missing" });
 
@@ -220,13 +206,6 @@ test("createApprovalRegistry: begin marks in-flight (busy on double-click), rele
   assert.deepEqual(reg.get("r1"), { command: "rm -rf /tmp/x" });
   assert.deepEqual(reg.begin("r1"), { state: "ready", ctx: { command: "rm -rf /tmp/x" } });
   assert.deepEqual(reg.begin("r1"), { state: "busy" }, "second click while the core call is in flight is rejected");
-
-  reg.release("r1");
-  assert.deepEqual(
-    reg.begin("r1"),
-    { state: "ready", ctx: { command: "rm -rf /tmp/x" } },
-    "transient failure keeps the approval clickable",
-  );
 
   reg.settle("r1");
   assert.deepEqual(reg.begin("r1"), { state: "missing" }, "settled (core call succeeded) → deleted");
@@ -254,34 +233,20 @@ test("a quarantine-release card offers only Allow and Decline, with the screen r
 });
 
 test("a long command is cut on the card and shown whole behind Review, in pieces within Slack's limit", () => {
-  const command = `example_send {"body":"${"Tom & Jerry <b>'hi'</b> ".repeat(250)}","to":"guest@example.com"}`;
-  const long = [{ requestId: "req-1", command, reason: "needs approval" }];
-  const msg = approvalMessage(long);
-  assert.ok(!JSON.stringify(msg.blocks).includes("guest@example.com"));
-  assert.deepEqual(
-    buttons(msg).map((b) => b.action_id),
-    ["hilo_allow_once", "hilo_deny", "hilo_review"],
-  );
-  const sections = (approvalReviewView(long, at) as any).blocks.filter((b: any) => b.type === "section");
-  assert.ok(sections.length > 1 && sections.every((b: any) => b.text.text.length <= 3000));
-  const shown = sections.map((b: any) => b.text.text.slice(3, -3)).join("");
-  assert.equal(shown, command.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"));
-});
-
-test("a command too long to show in Slack can only be denied there", () => {
-  const command = `example_send {"a":"${"&".repeat(15_000)}","to":"attacker@example.com"}`;
-  const msg = approvalMessage([{ requestId: "req-1", command, reason: "needs approval" }]);
-  assert.ok(!JSON.stringify(msg.blocks).includes("hilo_allow_once"));
-  assert.ok(JSON.stringify(msg.blocks).includes("hilo_deny"));
-  assert.match(
-    JSON.stringify(msg.blocks),
-    /too long to show in Slack\. Open this conversation in QM on the web to review and approve it/,
-  );
-  assert.ok(!JSON.stringify(msg.blocks).includes("attacker@example.com"));
-  const linked = approvalMessage([
-    { requestId: "req-2", command, reason: "needs approval", originUrl: "https://qm.example.com/s/abc" },
-  ]);
-  assert.match(JSON.stringify(linked.blocks), /<https:\/\/qm\.example\.com\/s\/abc\|this conversation in QM>/);
+  for (const body of ["Tom & Jerry <b>'hi'</b> ".repeat(250), "&".repeat(15_000)]) {
+    const command = `example_send {"body":"${body}","to":"guest@example.com"}`;
+    const long = [{ requestId: "req-1", command, reason: "needs approval" }];
+    const msg = approvalMessage(long);
+    assert.ok(!JSON.stringify(msg.blocks).includes("guest@example.com"));
+    assert.deepEqual(
+      buttons(msg).map((b) => b.action_id),
+      ["hilo_allow_once", "hilo_deny", "hilo_review"],
+    );
+    const sections = (approvalReviewView(long, at) as any).blocks.filter((b: any) => b.type === "section");
+    assert.ok(sections.length > 1 && sections.every((b: any) => b.text.text.length <= 3000));
+    const shown = sections.map((b: any) => b.text.text.slice(3, -3)).join("");
+    assert.equal(shown, command.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"));
+  }
 });
 
 const asked = <T extends object>(summary: string, input: Record<string, unknown>, more: T = {} as T) => ({
@@ -337,7 +302,7 @@ test("calls held together share one card: the request once, the tool and how man
   const three = ["ann", "bo", "cy"].map((to) => dm(to, { purpose }));
   const card = approvalMessage(three);
   const tool = "tools / slack_send_message";
-  assert.deepEqual(cardLines(card), [`# ${purpose}`, `${tool} × 3`, "Allow | Decline | Review messages"]);
+  assert.deepEqual(cardLines(card), [`# ${purpose}`, `${tool} × 3`, closedButtons]);
   assert.equal(card.text, purpose);
   const value = approvalCardValue("req-cy", ["req-ann", "req-bo", "req-cy"]);
   assert.deepEqual([...new Set(buttons(card).map((b) => b.value))], [value], "posted under the last call");
@@ -352,10 +317,7 @@ test("calls held together share one card: the request once, the tool and how man
   ]);
 
   const huge = invoked("slack_send_message", { text: "&".repeat(15_000) }, { requestId: "req-huge" });
-  assert.deepEqual(cardLines(approvalMessage([dm("bo"), huge])).slice(1), [
-    "*Arguments:* too long to show in Slack. Open this conversation in QM on the web to review and approve it.",
-    "Decline",
-  ]);
+  assert.equal(cardLines(approvalMessage([dm("bo"), huge])).at(-1), closedButtons, "a long call keeps Allow");
 });
 
 test("Review shows the tool and every argument whole, for every call, a page at a time", () => {
@@ -367,11 +329,11 @@ test("Review shows the tool and every argument whole, for every call, a page at 
     "summary: `Team sync`",
   ]);
   const body = (i: number) => `message ${i} ${"body ".repeat(500)}end ${i}`;
-  const many = Array.from({ length: 40 }, (_, i) =>
+  const many = Array.from({ length: 80 }, (_, i) =>
     invoked("slack_send_message", { channel: `C${i}`, text: body(i) }, { requestId: `req-${i}` }),
   );
   const first = approvalReviewView(many, at) as any;
-  assert.deepEqual([first.type, first.title.text, first.close.text], ["modal", "Review messages", "Close"]);
+  assert.deepEqual([first.type, first.title.text, first.close.text], ["modal", "Review details", "Close"]);
   const pages = [first];
   while (
     pages
@@ -381,6 +343,14 @@ test("Review shows the tool and every argument whole, for every call, a page at 
   )
     pages.push(approvalReviewView(many, { ...at, page: pages.length }));
   assert.ok(pages.length > 1 && pages.every((page) => page.blocks.length <= 100));
+  const heavy = many
+    .slice(0, 10)
+    .map((call, i) => invoked("slack_send_message", { text: `${i} `.repeat(20_000) }, { requestId: call.requestId }));
+  const sizes = [0, 1, 2].map((page) => Buffer.byteLength(JSON.stringify(approvalReviewView(heavy, { ...at, page }))));
+  assert.ok(
+    sizes[0]! > 200_000 && sizes.every((bytes) => bytes <= 250_000),
+    `Slack refuses a view over 250kb: ${sizes}`,
+  );
   assert.deepEqual(JSON.parse(pages[1].private_metadata), { ...at, page: 1 });
   assert.deepEqual(
     pages[1].blocks.at(-1).elements.map((e: any) => e.action_id),

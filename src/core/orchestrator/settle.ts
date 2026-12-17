@@ -219,14 +219,13 @@ export async function selectTurnResult(turn: {
         grant: pa.grant,
       });
     }
-    if (input.surface === "slack" && issued.size > 1) {
-      const groups = Map.groupBy(issued, ([, r]) => (r.kind === "approval" && r.call ? r.grant?.key : undefined));
-      for (const [key, group] of groups) {
-        if (!key || group.length < 2) continue;
-        const members = group.map(([id]) => id);
-        const leader = members.at(-1)!;
-        for (const [id, record] of group) record.cardBatch = id === leader ? { leader, members } : { leader };
-      }
+    const sameTool = Map.groupBy(issued, ([, r]) => (r.kind === "approval" && r.call ? r.grant?.key : undefined));
+    sameTool.delete(undefined);
+    for (const group of sameTool.values()) {
+      if (group.length < 2) continue;
+      const members = group.map(([id]) => id);
+      const leader = members.at(-1)!;
+      for (const [id, record] of group) record.cardBatch = id === leader ? { leader, members } : { leader };
     }
     const approvals = await withManagedRosterVersion(() => issueApprovals(issued));
     finalResult = turnCompleted

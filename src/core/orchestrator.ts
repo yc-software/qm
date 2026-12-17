@@ -58,6 +58,7 @@ import { recoveredRuntime } from "../agent/runtime-recovery.ts";
 import { withSpeakerMembership } from "../resolution/scope-membership.ts";
 import { openGoal } from "../agent/goal.ts";
 import {
+  connectorApprovalsNote,
   connectorInstructionsNote,
   connectorToolsNote,
   deferredMcpTools,
@@ -2456,6 +2457,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               systemPrompt,
               connectorToolsNote(deferredMcpTools(mcpTools, strictReadOnly)),
               connectorInstructionsNote(visibleMcpTools(mcpTools, strictReadOnly)),
+              connectorApprovalsNote(visibleMcpTools(mcpTools, strictReadOnly)),
             ]
               .filter((s) => s.trim())
               .join("\n\n");
