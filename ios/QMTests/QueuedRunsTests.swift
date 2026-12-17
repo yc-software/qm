@@ -190,7 +190,7 @@ final class QueuedSteerTests: XCTestCase {
     XCTAssertTrue(model.inputs.isEmpty)
     XCTAssertNil(model.error)
     XCTAssertEqual(model.edit?.text, "Keep my unsaved edit")
-    XCTAssertEqual(model.steering, [input])
+    XCTAssertTrue(model.isSteering(input))
   }
 
   func testSteeringMessageClearsWhenItsRunEndsWithoutRecordingIt() async throws {
@@ -209,7 +209,7 @@ final class QueuedSteerTests: XCTestCase {
     model.steer(model.inputs[0])
     try await settle(model)
     XCTAssertEqual(model.inputs.count, 1)
-    XCTAssertTrue(model.error?.contains("Steering was not confirmed") == true)
+    XCTAssertEqual(model.error, "The queued message changed. Try steering it again.")
   }
 
   func testTerminalReplayIsConfirmedAndQueueReconciles() async throws {
@@ -234,7 +234,7 @@ final class QueuedSteerTests: XCTestCase {
     model.steer(model.inputs[0])
     try await settle(model)
     XCTAssertEqual(model.inputs.first?.runId, "queued")
-    XCTAssertTrue(model.error?.contains("Steering was not confirmed") == true)
+    XCTAssertTrue(model.error?.hasPrefix("Could not confirm steering. Try again.") == true)
   }
 
   func testSteerNeedsLiveRunAndCurrentQueuedInput() throws {

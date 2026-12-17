@@ -41,6 +41,7 @@ struct ChatView: View {
   @State private var micPressed = false
   @State private var widenedApproval = "once"
   @State private var approvalReceipt: NativeApprovalReceipt?
+  @State private var mentionSend: MentionSend?
   @Environment(\.shellNavRoom) private var navRoom
 
   init(
@@ -64,6 +65,17 @@ struct ChatView: View {
 
   private var canSend: Bool {
     hasDraft && !dictation.busy && !model.sending && !model.uploading
+  }
+
+  private var canSteer: Bool {
+    model.activeRunID != nil && !model.conversation.isLinkedRootConversation && !stopping
+  }
+
+  private var willSteer: Bool { model.alwaysSteer && canSteer }
+
+  private func sendLabel(steer: Bool) -> String {
+    if model.activeRunID == nil { return "Send message" }
+    return steer ? "Steer the running task" : "Queue for after this turn"
   }
 
   private var approvals: [Approval] { model.conversation.canReply ? model.approvals : [] }
@@ -235,7 +247,31 @@ struct ChatView: View {
       await swarm?.load()
     }
     .task {
-      if model.conversation.canReply { await model.loadRuntime() }
+      guard model.conversation.canReply else { return }
+      async let runtime: Void = model.loadRuntime()
+      await model.loadComposerContext()
+      await runtime
+    }
+    .confirmationDialog(
+      "Add \(NativeMentionText.names(mentionSend?.people ?? [])) to this chat?",
+      isPresented: Binding {
+        mentionSend != nil
+      } set: {
+        if !$0 { mentionSend = nil }
+      },
+      titleVisibility: .visible, presenting: mentionSend
+    ) { pending in
+      Button("Add and send") { deliver(pending, adding: pending.people) }
+      Button("Send without adding") {
+        model.mentions.decline(pending.people)
+        deliver(pending)
+      }
+      Button("Cancel", role: .cancel) {}
+    } message: { _ in
+      Text(
+        model.conversation.localOnly == true
+          ? "They will be able to read and reply in this chat."
+          : "They will be able to read the whole chat, including earlier messages.")
     }
     .onChange(of: showingAgents) { _, expanded in
       if expanded, dictation.busy {
@@ -360,21 +396,6 @@ struct ChatView: View {
           Image(systemName: "keyboard.chevron.compact.down")
         }
         .accessibilityLabel("Dismiss keyboard")
-      }
-    }
-    if model.conversation.canReply, model.activeRunID != nil,
-      !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        || !model.attachments.isEmpty
-    {
-      ToolbarItem(placement: .topBarTrailing) {
-        Button {
-          Task { await stop() }
-        } label: {
-          Image(systemName: "stop.circle")
-            .modifier(NativeLoadingPulse(active: stopping))
-        }
-        .accessibilityLabel(stopping ? "Stopping response" : "Stop response")
-        .disabled(stopping)
       }
     }
   }
@@ -674,11 +695,13 @@ struct ChatView: View {
       }
       if model.conversation.canReply, !dictation.busy {
         NativeSkillSuggestions(client: model.client, draft: $model.draft).disabled(model.sending)
+        NativeMentionSuggestions(model: model.mentions, draft: $model.draft)
       }
-      if model.conversation.canReply, !composerFocused, !dictation.busy {
+      if model.conversation.canReply, !dictation.busy {
         QueuedRunsView(
           model: model.queue,
-          allowsSteering: !model.conversation.isLinkedRootConversation
+          allowsSteering: !model.conversation.isLinkedRootConversation,
+          compact: composerFocused
         )
       }
       if let error = model.error {
@@ -806,15 +829,30 @@ struct ChatView: View {
     dictation.busy ? .smooth(duration: 0.26) : .smooth(duration: 0.5)
   }
 
-  private func send(_ proxy: ScrollViewProxy, declining declined: [Approval] = []) {
+  private func send(
+    _ proxy: ScrollViewProxy, steer: Bool? = nil, declining declined: [Approval] = []
+  ) {
+    let people = model.mentions.pending(model.draft)
+    let pending = MentionSend(
+      proxy: proxy, steer: steer ?? willSteer, declined: declined, people: people)
+    if people.isEmpty {
+      deliver(pending)
+    } else {
+      mentionSend = pending
+    }
+  }
+
+  private func deliver(_ pending: MentionSend, adding people: [ChatMember] = []) {
     showingAgents = false
-    composerFocused = false
     targetSequence = nil
-    proxy.scrollTo("transcript", anchor: .bottom)
+    pending.proxy.scrollTo("transcript", anchor: .bottom)
+    let declined = pending.declined
     Task {
-      guard await model.send(decliningApprovals: !declined.isEmpty), !declined.isEmpty else {
-        return
-      }
+      guard
+        await model.send(
+          steer: pending.steer, decliningApprovals: !declined.isEmpty, adding: people),
+        !declined.isEmpty
+      else { return }
       approvalReceipt = NativeApprovalReceipt(declined, approved: false, scope: "once")
     }
   }
@@ -848,7 +886,49 @@ struct ChatView: View {
     .buttonStyle(.plain)
     .accessibilityLabel(Approval.approveLabel(shown.count, scope: scope))
     .accessibilityIdentifier("approvalApprove")
+    .keyboardShortcut(.return, modifiers: .command)
     .disabled(model.sending || model.uploading)
+  }
+
+  private func sendButton(_ proxy: ScrollViewProxy) -> some View {
+    let steer = willSteer
+    return Button {
+      send(proxy, steer: steer)
+    } label: {
+      ComposerSendLabel(
+        enabled: canSend, sending: model.sending && !model.deciding,
+        symbol: model.activeRunID == nil
+          ? "arrow.up" : steer ? "arrow.turn.down.right" : "text.append"
+      )
+      .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: model.sending)
+    }
+    .accessibilityLabel(sendLabel(steer: steer))
+    .keyboardShortcut(.return, modifiers: .command)
+    .contextMenu {
+      if canSteer, canSend {
+        Button(
+          sendLabel(steer: !steer),
+          systemImage: steer ? "text.append" : "arrow.turn.down.right"
+        ) {
+          send(proxy, steer: !steer)
+        }
+      }
+    }
+    .disabled(!canSend)
+  }
+
+  private var stopButton: some View {
+    Button {
+      Task { await stop() }
+    } label: {
+      Image(systemName: "stop.fill")
+        .font(.system(size: 12, weight: .bold))
+        .modifier(NativeLoadingPulse(active: stopping))
+        .foregroundStyle(hasDraft ? QMTheme.ink : QMTheme.paper)
+        .composerCircle(hasDraft ? QMTheme.ink.opacity(0.08) : QMTheme.ink)
+    }
+    .accessibilityLabel(stopping ? "Stopping response" : "Stop response")
+    .disabled(stopping)
   }
 
   private func declineAndSendButton(_ proxy: ScrollViewProxy) -> some View {
@@ -869,7 +949,11 @@ struct ChatView: View {
   private var composerPlaceholder: String {
     if model.deciding { return "Sending your decision…" }
     if !declinedByReply.isEmpty { return "Or say what to change" }
-    return model.activeRunID == nil ? "Message QM" : "Queue a message"
+    if model.activeRunID == nil { return "Ask anything" }
+    guard canSteer else { return "Queue a message for after this turn…" }
+    return willSteer
+      ? "Steer the running task… (hold send to queue)"
+      : "Queue a message for after this turn… (hold send to steer)"
   }
 
   private func composer(_ proxy: ScrollViewProxy, viewport: CGFloat) -> some View {
@@ -931,35 +1015,15 @@ struct ChatView: View {
           .transition(.opacity)
           if composerApproves {
             approveButton.transition(.opacity)
-          } else if !dictation.busy, model.activeRunID != nil,
-            model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-            model.attachments.isEmpty
-          {
-            Button {
-              Task { await stop() }
-            } label: {
-              Image(systemName: "stop.fill")
-                .font(.system(size: 12, weight: .bold))
-                .modifier(NativeLoadingPulse(active: stopping))
-                .foregroundStyle(QMTheme.paper)
-                .composerCircle(QMTheme.ink)
+          } else if !dictation.busy {
+            if model.activeRunID != nil {
+              stopButton.transition(.opacity)
             }
-            .accessibilityLabel(stopping ? "Stopping response" : "Stop response")
-            .disabled(stopping)
-            .transition(.opacity)
-          } else if !dictation.busy, hasDraft, !declinedByReply.isEmpty {
-            declineAndSendButton(proxy).transition(.opacity)
-          } else if !dictation.busy, hasDraft || model.sending {
-            // Hidden until there is something to send, so an empty composer shows no dead button.
-            Button {
-              send(proxy)
-            } label: {
-              ComposerSendLabel(enabled: canSend, sending: model.sending && !model.deciding)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: model.sending)
+            if hasDraft, !declinedByReply.isEmpty {
+              declineAndSendButton(proxy).transition(.opacity)
+            } else if hasDraft || model.sending {
+              sendButton(proxy).transition(.opacity)
             }
-            .accessibilityLabel(model.activeRunID == nil ? "Send message" : "Queue message")
-            .disabled(!canSend)
-            .transition(.opacity)
           }
         }
       }
@@ -996,7 +1060,12 @@ struct ChatView: View {
   private var composerTextField: some View {
     let placeholder = composerPlaceholder
     return ComposerField(
-      text: $model.draft, focused: $composerFocused, placeholder: placeholder,
+      text: Binding {
+        model.draft
+      } set: {
+        model.draft = $0
+        if model.hasActionError { model.error = nil }
+      }, focused: $composerFocused, placeholder: placeholder,
       maxLines: verticalSizeClass == .compact ? 1 : dynamicTypeSize.isAccessibilitySize ? 3 : 8,
       acceptsImagePaste: model.conversation.canAttachFiles, onPasteImages: model.addAttachments
     )
@@ -1007,7 +1076,6 @@ struct ChatView: View {
       }
     }
     .padding(.horizontal, 8).padding(.top, 8)
-    .disabled(model.sending)
   }
 
   private var modelSelector: some View {
@@ -1050,6 +1118,7 @@ extension View {
 struct ComposerSendLabel: View {
   let enabled: Bool
   var sending = false
+  var symbol = "arrow.up"
 
   var body: some View {
     Group {
@@ -1057,7 +1126,7 @@ struct ComposerSendLabel: View {
         NativeWave().foregroundStyle(QMTheme.paper)
           .transition(.opacity.combined(with: .scale(scale: 0.8)))
       } else {
-        Image(systemName: "arrow.up").font(.system(size: 14, weight: .bold))
+        Image(systemName: symbol).font(.system(size: 14, weight: .bold))
           .transition(.opacity.combined(with: .scale(scale: 0.8)))
       }
     }
@@ -1074,6 +1143,13 @@ extension View {
       .frame(width: 44, height: 44)
       .contentShape(Rectangle())
   }
+}
+
+private struct MentionSend {
+  let proxy: ScrollViewProxy
+  let steer: Bool
+  let declined: [Approval]
+  let people: [ChatMember]
 }
 
 private struct TranscriptGeometry: Equatable {

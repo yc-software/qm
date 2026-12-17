@@ -725,6 +725,8 @@ struct Submission: Decodable {
   let pendingApprovals: [Approval]?
   var refusalKind: String? = nil
   var stopped: Bool? = nil
+  var steered: Bool? = nil
+  var steerTs: String? = nil
   var isTerminalResult: Bool {
     ["ok", "failed", "refused", "pending_approval", "silent", "react"].contains(status ?? "")
   }

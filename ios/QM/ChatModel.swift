@@ -202,6 +202,8 @@ final class ChatModel {
   var pending: PendingSend?
   var readingSequence: Int?
   var sending = false
+  private(set) var alwaysSteer = false
+  let mentions: NativeMentionModel
   private(set) var deciding = false
   private var settlingSends = 0
   var settling: Bool { settlingSends > 0 }
@@ -249,14 +251,17 @@ final class ChatModel {
       earlierItems = transcript.earlierItems ?? 0
       seededTranscript = true
     }
+    mentions = NativeMentionModel(client: client, user: user)
     drafts = DraftStore(
       account: client.baseURL.absoluteString + user, thread: conversation.threadRef)
     if !conversation.isSubagent {
       let saved = drafts.read()
-      draft = saved.text
+      let inFlight =
+        saved.text.isEmpty && (saved.attachments ?? []).isEmpty ? saved.pending : nil
+      draft = inFlight?.text ?? saved.text
       runtimeSelection = saved.runtime
       pending = saved.pending
-      attachments = saved.attachments ?? saved.pending?.attachments ?? []
+      attachments = inFlight?.attachments ?? saved.attachments ?? saved.pending?.attachments ?? []
     }
   }
 
@@ -289,6 +294,19 @@ final class ChatModel {
     } catch {
       Log.background.failure("Loading runtime settings", error)
     }
+  }
+
+  func loadComposerContext() async {
+    struct Preference: Decodable { let value: Bool? }
+    async let members: Void = mentions.load(conversation, knownSession: knownSession)
+    do {
+      let preference: Preference = try await client.fetch(
+        "api/ui-state", query: [.init(name: "key", value: "always-steer")])
+      alwaysSteer = preference.value == true
+    } catch {
+      Log.background.failure("Loading the steer preference", error)
+    }
+    await members
   }
 
   func selectRuntime(_ selection: RuntimeSelection?) {
@@ -502,25 +520,52 @@ final class ChatModel {
   }
 
   @discardableResult
-  func send(decliningApprovals: Bool = false) async -> Bool {
+  func send(
+    steer: Bool = false, decliningApprovals: Bool = false, adding people: [ChatMember] = []
+  ) async -> Bool {
     guard !sending, !uploading, conversation.canReply else { return false }
-    let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !text.isEmpty || !attachments.isEmpty else { return false }
+    let typed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    let picked = attachments
+    let text = mentions.wire(typed)
+    guard !text.isEmpty || !picked.isEmpty else { return false }
     sending = true
     let accountGeneration = client.generation
     var acceptedSubmission: Submission?
     let saved = pending.flatMap { saved in
-      saved.text == text && (saved.attachments ?? []) == attachments ? saved : nil
+      saved.text == text && (saved.attachments ?? []) == picked ? saved : nil
     }
     var submission =
       saved
       ?? PendingSend(
-        text: text, idempotencyKey: UUID().uuidString.lowercased(), attachments: attachments,
+        text: text, idempotencyKey: UUID().uuidString.lowercased(), attachments: picked,
         runtime: runtimeSelection)
+    let addsFirst = knownSession && !people.isEmpty
+    if addsFirst {
+      do {
+        try await mentions.add(people, to: conversation.id)
+      } catch {
+        self.error =
+          "Couldn’t add \(NativeMentionText.names(people)). \(error.localizedDescription)"
+        sending = false
+        return false
+      }
+    }
+    let optimistic = "sending:\(submission.idempotencyKey)"
+    var posted = false
+    pending = submission
+    draft = ""
+    attachments = []
+    if activeRunID == nil {
+      updatePresentation(id: optimistic) { presentation in
+        presentation.input = RunInput(
+          runId: optimistic, seq: nil, text: typed, createdAt: Date().timeIntervalSince1970 * 1000,
+          attachments: picked.map { .init(name: $0.name) })
+      }
+    }
     do {
       try drafts.write(
         .init(
-          text: draft, pending: saved, conversation: conversation, attachments: attachments,
+          text: draft, pending: submission, conversation: conversation, attachments: attachments,
           runtime: runtimeSelection))
       var staged: [UploadAttachment] = []
       for attachment in submission.attachments ?? [] {
@@ -551,7 +596,7 @@ final class ChatModel {
       }
       guard client.generation == accountGeneration else { throw CancellationError() }
       submission.attachments = staged
-      attachments = staged
+      pending = submission
       try drafts.write(
         .init(
           text: draft, pending: submission, conversation: conversation, attachments: attachments,
@@ -559,7 +604,7 @@ final class ChatModel {
       var body: [String: Any] = [
         "text": submission.text, "idempotencyKey": submission.idempotencyKey,
         "threadRef": conversation.threadRef, "scopeId": conversation.scopeId,
-        "timezone": TimeZone.current.identifier, "midTurn": "queue",
+        "timezone": TimeZone.current.identifier, "midTurn": steer ? "steer" : "queue",
         "attachments": staged.map { attachment -> [String: Any] in
           [
             "name": attachment.name, "mimetype": attachment.mimetype,
@@ -571,7 +616,7 @@ final class ChatModel {
         body.merge(runtime.turnOptions) { _, selected in selected }
       }
       if decliningApprovals { body["declinePendingApprovals"] = true }
-      pending = submission
+      posted = true
       let result: Submission = try await client.fetch("api/turn", body: body)
       if result.runId == nil, result.status == "pending_approval" {
         if let own = result.pendingApprovals { showOwnApprovals(own) }
@@ -582,45 +627,67 @@ final class ChatModel {
         throw QMError.message(
           "QM did not confirm this submission. Retry with the saved message key.")
       }
-      if let id = result.runId, let accepted = pending {
+      runPresentations.removeAll { $0.id == optimistic }
+      let sentFiles = !staged.isEmpty
+      if let id = result.runId, result.steered == true {
+        if let ts = result.steerTs {
+          queue.steered(typed, into: id, recordedAs: ts, hasAttachments: sentFiles)
+        }
+      } else if let id = result.runId {
         if activeRunID == nil || activeRunID == id || result.isTerminalResult {
           updatePresentation(id: id) { presentation in
             presentation.input = RunInput(
-              runId: id, seq: nil, text: accepted.text,
-              createdAt: Date().timeIntervalSince1970 * 1000,
-              attachments: accepted.attachments?.map { .init(name: $0.name) })
+              runId: id, seq: nil, text: typed, createdAt: Date().timeIntervalSince1970 * 1000,
+              attachments: staged.map { .init(name: $0.name) })
           }
         } else if !queue.inputs.contains(where: { $0.runId == id }) {
           let queued = QueuedInput(
-            runId: id, text: accepted.text,
-            hasAttachments: accepted.attachments?.isEmpty == false ? true : nil)
+            runId: id, text: typed, hasAttachments: sentFiles ? true : nil)
           queue.apply(.init(runId: activeRunID, queued: queue.inputs + [queued]))
         }
       }
-      draft = ""
-      attachments = []
       pending = nil
       if decliningApprovals {
         approvalDecisions += 1
         approvals.removeAll { blocksThisChat($0) }
       }
-      try drafts.write(.init(runtime: runtimeSelection))
       error = nil
+      saveDraft()
       acceptedSubmission = result
     } catch {
-      if case QMError.rejected = error {
-        pending = nil
-        saveDraft()
-      }
+      runPresentations.removeAll { $0.id == optimistic }
+      if !posted { pending = saved }
+      if case QMError.rejected = error { pending = nil }
+      draft = draft.isEmpty ? typed : "\(typed)\n\(draft)"
+      let restored = submission.attachments ?? picked
+      attachments = restored + attachments.filter { !restored.contains($0) }
       self.error = error.localizedDescription
+      saveDraft()
     }
     sending = false
     if let acceptedSubmission {
       settlingSends += 1
       await reconcileSubmission(acceptedSubmission)
       settlingSends -= 1
+      if !people.isEmpty, !addsFirst {
+        await addAfterFirstSend(people)
+      }
     }
     return acceptedSubmission != nil
+  }
+
+  private func addAfterFirstSend(_ people: [ChatMember]) async {
+    let failure = "Couldn’t add \(NativeMentionText.names(people))."
+    if !knownSession { await refresh() }
+    guard knownSession else {
+      error = failure
+      return
+    }
+    do {
+      try await mentions.add(people, to: conversation.id)
+    } catch {
+      self.error = "\(failure) \(error.localizedDescription)"
+    }
   }
 
   @discardableResult
