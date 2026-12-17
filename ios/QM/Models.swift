@@ -78,7 +78,9 @@ struct Conversation: Codable, Identifiable, Hashable {
       let seconds = Int((((activeMs ?? 0) + running) / 1000).rounded())
       let elapsed = Duration.seconds(seconds).formatted(
         .units(
-          allowed: seconds < 3600 ? [.minutes, .seconds] : [.hours, .minutes], width: .narrow,
+          allowed: seconds < 3600
+            ? [Duration.UnitsFormatStyle.Unit.minutes, .seconds] : [.hours, .minutes],
+          width: .narrow,
           fractionalPart: .hide(rounded: .down)))
       return floor.map { "\(elapsed) worked · \($0) floor" } ?? "\(elapsed) worked"
     }
