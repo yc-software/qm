@@ -6,10 +6,10 @@ import { z } from "zod";
 import { MCP_AUD, mintCapabilityToken } from "../../auth/capability-token.ts";
 import { personalScope } from "../../types.ts";
 import { reportFailure } from "../../util/errors.ts";
-import { sendJson } from "../http.ts";
+import { readRawBody, sendJson } from "../http.ts";
 import { bearerToken } from "../request-tenant.ts";
 import { connectedAccounts, executeComposio, composioTools, type ComposioReply } from "./composio.ts";
-import { tenantOf, type ApiCtx, type Route } from "./route.ts";
+import { tenantOf, type ApiCtx, type BaseCtx, type Route } from "./route.ts";
 import { audit } from "./shared.ts";
 
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
@@ -55,21 +55,30 @@ function composio([status, data]: ComposioReply): CallToolResult {
   return { ...result(data), isError: data.successful === false };
 }
 
-async function serve(ctx: ApiCtx): Promise<void> {
-  const { req, res, deps, app } = ctx;
-  const { actorId, scopeId } = ctx.capability!;
+async function serve(base: BaseCtx): Promise<void> {
+  const { req, res, deps, app } = base;
+  const capability = base.capability!;
+  const { actorId, scopeId } = capability;
   const token = bearerToken(req);
   if (!token || (await deps.mcpTokens.get(actorId))?.digest !== digest(token))
     return sendJson(res, 401, { error: "invalid_token" });
   if (req.headers.origin !== undefined && req.headers.origin !== deps.portalUrl)
     return sendJson(res, 403, { error: "invalid_origin" });
-  if (ctx.method === "GET") {
+  if (base.method === "GET") {
     res.setHeader("allow", "POST");
     return sendJson(res, 405, { error: "method_not_allowed" });
   }
   if ((await deps.config.getSecurityPostureDurable(scopeId)) === "strict")
     return sendJson(res, 403, { error: "strict_posture" });
 
+  const raw = await readRawBody(req);
+  let body: unknown;
+  try {
+    body = JSON.parse(raw);
+  } catch {
+    return sendJson(res, 400, { error: "invalid_json" });
+  }
+  const ctx = { ...base, capability, body };
   const server = new McpServer({ name: "qm", version: "1" });
   const read = { readOnlyHint: true };
   server.registerTool(
@@ -186,19 +195,18 @@ async function serve(ctx: ApiCtx): Promise<void> {
   await transport.handleRequest(req, res, ctx.body);
 }
 
-export const mcpRoutes: Route[] = [
-  ...["POST", "DELETE"].map((method): Route => ({
-    method,
-    path: "/v1/web/mcp-token",
-    auth: "source",
-    browser: "self",
-    actor: "person",
-    handle: manageToken,
-  })),
-  ...["POST", "GET"].map((method): Route => ({
-    method,
-    path: "/mcp",
-    auth: { aud: MCP_AUD, bearer: true },
-    handle: serve,
-  })),
-];
+export const mcpRoutes = ["POST", "DELETE"].map((method): Route => ({
+  method,
+  path: "/v1/web/mcp-token",
+  auth: "source",
+  browser: "self",
+  actor: "person",
+  handle: manageToken,
+}));
+
+export const mcpRawRoutes = ["POST", "GET"].map((method): Route<BaseCtx> => ({
+  method,
+  path: "/mcp",
+  auth: { aud: MCP_AUD, bearer: true },
+  handle: serve,
+}));
