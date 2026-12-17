@@ -265,7 +265,7 @@ test("a feature-flag sign-off says which feature, which way and for whom", async
   const deps = { identity: { refresh: async () => {} }, teams };
   const ask = (featureName: string, scopeId: string, on = true) => {
     const ctx = { body: { featureName, scopeId, on }, tenant: testTenant, app, deps } as unknown as ApiCtx;
-    return ADMIN_RESOURCE_BY_ID.get("feature-flags")!.signOff!(ctx, ORG);
+    return ADMIN_RESOURCE_BY_ID.get("feature-flags")!.signOffSummary!(ctx);
   };
   assert.equal(await ask("bot-first", "personal:ann@example.com"), "Turn on Bot-first sidebar for Ann Lee");
   assert.equal(await ask("inbox_loops", "team:pilot", false), "Turn off Inbox Loops for Pilot team");

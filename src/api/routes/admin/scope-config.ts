@@ -86,7 +86,7 @@ export async function putScopeConfig(ctx: ApiCtx): Promise<void> {
   if (desc.authz === "org-admin" && actor.role !== "org_admin")
     return sendJson(res, 403, { error: "forbidden", message: "org admin access required" });
   const said = ctx.capability
-    ? await desc.signOff?.(ctx, targetScope).catch(swallowAs(`admin: ${resource} sign-off summary`, undefined))
+    ? await desc.signOffSummary?.(ctx).catch(swallowAs(`admin: ${resource} sign-off summary`, undefined))
     : undefined;
   if (!(await actionApproved(ctx, { summary: said ?? `Change ${resource} for ${targetScope}` }))) return;
   if (desc.refreshesModels) await deps.refreshModels();

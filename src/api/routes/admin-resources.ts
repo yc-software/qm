@@ -85,7 +85,7 @@ export interface AdminResource {
   readKey?: string;
   get?: (deps: ServerDeps, scope: string, tenant: Tenant) => unknown | Promise<unknown>;
   apply: (ctx: ApiCtx, actor: Actor, scope: string) => Promise<ApplyResult>;
-  signOff?: (ctx: ApiCtx, scope: string) => Promise<string | undefined>;
+  signOffSummary?: (ctx: ApiCtx) => Promise<string | undefined>;
   target?: "org" | "any";
   secret?: boolean;
   clearable?: boolean;
@@ -334,7 +334,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
         ...(rows.find((row) => row.featureName === featureName) ?? { featureName, enabledScopes: [] }),
       }));
     },
-    signOff: async (ctx) => {
+    signOffSummary: async (ctx) => {
       const change = flagChange(ctx.body);
       if ("error" in change) return undefined;
       const state = change.on ? "on" : "off";

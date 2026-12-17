@@ -68,6 +68,9 @@ test("a declined sign-off is remembered by what it asked, like an approved one",
 
 test("a request's path is decoded only where it still reads as the same path", () => {
   const read = (path: string) => approvalCall({ call: { tool: "api_request", input: { method: "GET", path } } })?.tool;
-  assert.equal(read("/v1/scopes/org%3Aacme?as=a%3Ab"), "GET /v1/scopes/org:acme?as=a%3Ab");
-  assert.equal(read("/v1/files/a%2Fb/c%3Fd/e%20f/%E0"), "GET /v1/files/a%2Fb/c%3Fd/e%20f/%E0");
+  assert.equal(read("/v1/scopes/org%3Aacme/a%40b?as=a%3Ab"), "GET /v1/scopes/org:acme/a@b?as=a%3Ab");
+  assert.equal(
+    read("/v1/files/a%2Fb/c%3Fd/e%20f/%E0/%E2%80%AE/%7F"),
+    "GET /v1/files/a%2Fb/c%3Fd/e%20f/%E0/%E2%80%AE/%7F",
+  );
 });

@@ -2020,6 +2020,10 @@ a.navrow {
 .approval-record-detail .ac-text {
   font-size: 1em;
 }
+.approval-record-detail .ac-tool {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .system-note-text {
   font-style: italic;
 }

@@ -23,10 +23,8 @@ import { headSlice } from "../../util/text.ts";
 import { approvalGrantId, replayableRequest } from "./turn-helpers.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
 import { approvalCardId, approvedCallId, isToolGrantKey } from "../approval-id.ts";
-import { approvalStepBody } from "../approval-requester.ts";
+import { approvalStepBody, visibleCall } from "../approval-requester.ts";
 import { canonicalJson } from "../../../cli/src/canonical-json.ts";
-import { redactCommandSecrets } from "../../sandbox/exec-process-session.ts";
-import { isSensitiveKey, redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
 
 function grantModesWithin(
   allowed: ApprovalGrantModes,
@@ -88,21 +86,6 @@ export function approvalView(requestId: string, record: PendingApprovalRecord): 
     ...executesOnApprove(record),
     ...visibleCall(record),
   };
-}
-
-function redactedValue(value: unknown): unknown {
-  if (typeof value === "string") return redactCommandSecrets(redactSecrets(value));
-  if (Array.isArray(value)) return value.map(redactedValue);
-  if (value && typeof value === "object")
-    return Object.fromEntries(
-      Object.entries(value).map(([k, v]) => [k, isSensitiveKey(k) ? "[redacted]" : redactedValue(v)]),
-    );
-  return value;
-}
-
-export function visibleCall(record: Pick<PendingApprovalRecord, "call">): Pick<PendingApproval, "call"> {
-  if (!record.call) return {};
-  return { call: { tool: record.call.tool, input: redactedValue(record.call.input) as Record<string, unknown> } };
 }
 
 const APPROVED_CALL_RAN_NOTE =

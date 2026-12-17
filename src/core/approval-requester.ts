@@ -5,10 +5,18 @@ import { lockSession } from "../sessions/session-items.ts";
 import type { EnqueueInput, EnqueueResult, RunStore } from "../runs/run-store.ts";
 import type { AuditEvent, AuditLog } from "../audit/audit-log.ts";
 import type { Tenant } from "../tenants/context.ts";
-import { APPROVAL_LIFETIME_MS, type PendingApprovalRecord, type ScopeId, type TurnResult } from "../types.ts";
+import {
+  APPROVAL_LIFETIME_MS,
+  type PendingApproval,
+  type PendingApprovalRecord,
+  type ScopeId,
+  type TurnResult,
+} from "../types.ts";
 import { deleteApprovalCards } from "../surfaces/approval-store.ts";
 import type { ExpiredApprovalWake } from "../triggers/approval-continuation.ts";
 import { reportFailure, swallowAs } from "../util/errors.ts";
+import { redactCommandSecrets } from "../sandbox/exec-process-session.ts";
+import { isSensitiveKey, redactSecrets } from "../../plugins/chassis/src/redact-secrets.ts";
 
 export const BOT_REQUESTER_APPROVAL_NOTE =
   "This request came from a bot or app, not a person. Only the person who asked can approve a step that needs approval, so no approval was requested and the step did not run. Continue without it, and tell the thread that a person has to ask for this step themselves.";
@@ -52,10 +60,25 @@ export const expiredApprovalNote = (): string =>
 const stepOf = (record: PendingApprovalRecord): string =>
   record.screenedOutput ? record.command : (record.summary ?? record.command);
 
+function redactedValue(value: unknown): unknown {
+  if (typeof value === "string") return redactCommandSecrets(redactSecrets(value));
+  if (Array.isArray(value)) return value.map(redactedValue);
+  if (value && typeof value === "object")
+    return Object.fromEntries(
+      Object.entries(value).map(([k, v]) => [k, isSensitiveKey(k) ? "[redacted]" : redactedValue(v)]),
+    );
+  return value;
+}
+
+export function visibleCall(record: Pick<PendingApprovalRecord, "call">): Pick<PendingApproval, "call"> {
+  if (!record.call) return {};
+  return { call: { tool: record.call.tool, input: redactedValue(record.call.input) as Record<string, unknown> } };
+}
+
 export const approvalStepBody = (record: PendingApprovalRecord): Record<string, unknown> => ({
   command: record.command,
   ...(record.purpose ? { purpose: record.purpose } : {}),
-  ...(record.call ? { call: record.call, ...(record.summary ? { summary: record.summary } : {}) } : {}),
+  ...(record.call ? { ...visibleCall(record), ...(record.summary ? { summary: record.summary } : {}) } : {}),
 });
 
 async function appendDeclinedResponse(

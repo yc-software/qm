@@ -45,10 +45,17 @@ function unwrapCatalog(tool: string, input: Record<string, unknown>): ApprovalCa
 
 const API_REQUEST_TOOL = "api_request";
 
+const PATH_DELIMITERS = "/?#%";
+
+function plainPathChar(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return code > 0x20 && code < 0x7f && !PATH_DELIMITERS.includes(ch);
+}
+
 function readableSegment(segment: string): string {
   try {
     const decoded = decodeURIComponent(segment);
-    return /[/?#%\s]/.test(decoded) ? segment : decoded;
+    return Array.from(decoded).every(plainPathChar) ? decoded : segment;
   } catch {
     return segment;
   }
