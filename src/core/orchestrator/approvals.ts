@@ -244,13 +244,14 @@ function approvalCall(record: PendingApprovalRecord): string | undefined {
 
 export async function supersedeEarlierApprovals(
   pending: DurableMap<PendingApprovalRecord>,
-  requestId: string,
-  record: PendingApprovalRecord,
+  sessionId: string,
+  records: Map<string, PendingApprovalRecord>,
 ): Promise<void> {
-  const call = approvalCall(record);
-  if (!call) return;
-  const rows = await pending.selectEntries({ where: { field: "sessionId", anyOfFold: [record.sessionId] } });
-  for (const [id, earlier] of rows) if (id !== requestId && approvalCall(earlier) === call) await pending.take(id);
+  const calls = new Set([...records.values()].map(approvalCall));
+  calls.delete(undefined);
+  if (!calls.size) return;
+  const rows = await pending.selectEntries({ where: { field: "sessionId", anyOfFold: [sessionId] } });
+  for (const [id, earlier] of rows) if (!records.has(id) && calls.has(approvalCall(earlier))) await pending.take(id);
 }
 
 export interface EarlierApprovals {

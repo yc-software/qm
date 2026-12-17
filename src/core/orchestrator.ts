@@ -695,28 +695,35 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       if (spendRefusal) return spendRefusal;
       const botRequester = input.botActor === true;
       const noApprover = botRequester || isSystemActor(actor.id);
-      const issueApproval = async (
-        requestId: string,
-        fields: Omit<PendingApprovalRecord, "createdAt" | "request">,
-      ): Promise<PendingApproval> => {
-        const record = newApprovalRecord(
-          {
-            ...fields,
-            ...(fields.kind !== "input" && releasedAttachments?.length
-              ? { classifiedAttachments: releasedAttachments }
-              : {}),
-            ...(fields.kind !== "input" && heldInputAllowedBy ? { allowedInputBy: heldInputAllowedBy } : {}),
-            ...(fields.kind !== "input" && heldInputAllowedBy && heldPeople.size ? { people: [...heldPeople] } : {}),
-          },
-          input,
-          resolution.approvalGrantModes,
-          personAuthorityTurn,
-          ownChatReplyRunId,
-        );
-        await supersedeEarlierApprovals(pending, requestId, record);
-        await pending.put(requestId, record);
-        return approvalView(requestId, record);
+      type ApprovalFields = Omit<PendingApprovalRecord, "createdAt" | "request">;
+      const issueApprovals = async (issued: Map<string, ApprovalFields>): Promise<PendingApproval[]> => {
+        const records = new Map<string, PendingApprovalRecord>();
+        for (const [requestId, fields] of issued)
+          records.set(
+            requestId,
+            newApprovalRecord(
+              {
+                ...fields,
+                ...(fields.kind !== "input" && releasedAttachments?.length
+                  ? { classifiedAttachments: releasedAttachments }
+                  : {}),
+                ...(fields.kind !== "input" && heldInputAllowedBy ? { allowedInputBy: heldInputAllowedBy } : {}),
+                ...(fields.kind !== "input" && heldInputAllowedBy && heldPeople.size
+                  ? { people: [...heldPeople] }
+                  : {}),
+              },
+              input,
+              resolution.approvalGrantModes,
+              personAuthorityTurn,
+              ownChatReplyRunId,
+            ),
+          );
+        await supersedeEarlierApprovals(pending, session.id, records);
+        await pending.putTurn(records);
+        return [...records].map(([id, record]) => approvalView(id, record));
       };
+      const issueApproval = async (id: string, fields: ApprovalFields) =>
+        (await issueApprovals(new Map([[id, fields]])))[0]!;
       Object.assign(currentModelRequestContext(), { actorId: actor.id, scopeId });
       const isCurrentSharedScopeMember = withSpeakerMembership(deps.isCurrentSharedScopeMember, {
         actorId: actor.id,
@@ -3291,7 +3298,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           emittedEntries,
           approvalSummary: (summaryScope, command, reason, purpose) =>
             approvalSummary(tenant, summaryScope, command, reason, purpose),
-          issueApproval,
+          issueApprovals,
           ...(noApprover
             ? {
                 refuseApproval: (command: string, reason: string) =>

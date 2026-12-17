@@ -10,7 +10,7 @@ import { isObj } from "../../util/objects.ts";
 import { withAbort } from "../../util/async.ts";
 import type { ApprovalGrantContext, ApprovalGrantUnit } from "../../types.ts";
 import type { ToolContextRef } from "../agent-tools.ts";
-import { blockedForApprovalText, type ToolKit } from "./kit.ts";
+import { BATCH_APPROVALS_GUIDANCE, blockedForApprovalText, type ToolKit } from "./kit.ts";
 
 const RETRY_SAFE_FIELD = "retrySafe";
 
@@ -160,8 +160,10 @@ export function withToolApprovalGate(
   const inner = tool.execute.bind(tool);
   const labelledParameters =
     tool.needsApproval === undefined ? null : withInjectedField(tool.parameters, CALL_LABEL_FIELD, CALL_LABEL_SCHEMA);
+  const mayAskApproval = tool.needsApproval === true || typeof tool.needsApproval === "function";
   return {
     ...tool,
+    ...(mayAskApproval ? { description: `${tool.description}\n\n${BATCH_APPROVALS_GUIDANCE}` } : {}),
     ...(labelledParameters ? { parameters: labelledParameters as ToolDefinition["parameters"] } : {}),
     async execute(callId: string, rawParams: unknown) {
       const { params: written, label } = splitCallLabel(rawParams, !!labelledParameters);

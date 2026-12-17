@@ -123,13 +123,14 @@ interface SlackInteraction {
   messageTs?: string;
   messageThreadTs?: string;
   messageBlocks: Array<Record<string, unknown>>;
-  selectedOptions: string[];
+  triggerId?: string;
+  view?: { id?: string; privateMetadata?: string };
 }
 
 export function parseInteractionBody(body: unknown): SlackInteraction {
   const b = rec(body) ?? {};
   const message = rec(b.message);
-  const controls = Object.values(rec(rec(b.state)?.values) ?? {}).flatMap((block) => Object.values(rec(block) ?? {}));
+  const view = rec(b.view);
   return {
     clickerId: String(rec(b.user)?.id ?? ""),
     channel: coerced(rec(b.channel)?.id),
@@ -138,7 +139,8 @@ export function parseInteractionBody(body: unknown): SlackInteraction {
     messageBlocks: (Array.isArray(message?.blocks) ? message.blocks : [])
       .map(rec)
       .filter((block) => block !== undefined),
-    selectedOptions: controls.flatMap((control) => str(rec(rec(control)?.selected_option)?.value) ?? []),
+    triggerId: str(b.trigger_id),
+    ...(view ? { view: { id: str(view.id), privateMetadata: str(view.private_metadata) } } : {}),
   };
 }
 
@@ -149,9 +151,7 @@ export function parseBlockAction<T extends string>(
   const a = rec(action) ?? {};
   const raw = str(a.action_id);
   const actionId = actionIds.find((id) => id === raw);
-  return actionId === undefined
-    ? undefined
-    : { actionId, value: String(a.value ?? rec(a.selected_option)?.value ?? "") };
+  return actionId === undefined ? undefined : { actionId, value: String(a.value ?? "") };
 }
 
 function slackBotProfileName(m: { bot_profile?: unknown }): string | undefined {

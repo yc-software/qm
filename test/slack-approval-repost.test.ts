@@ -4,7 +4,20 @@ import { createApprovals } from "../src/slack/approvals.ts";
 import { createTurnFlow } from "../src/surfaces/turn-flow.ts";
 import { createThreadTracker } from "../src/slack/lib.ts";
 import type { SlackCoreClient } from "../src/api/slack-core-client.ts";
-import type { TurnResult } from "../src/types.ts";
+import type { PendingApproval, TurnResult } from "../src/types.ts";
+import { approvalCardValue } from "../src/surfaces/approval-cards.ts";
+
+const send = (to: string, requestId = `req-${to}`): PendingApproval => ({
+  requestId,
+  command: `slack_send_message {"channel":"${to}","text":"hi"}`,
+  summary: "slack_send_message",
+  call: { tool: "slack_send_message", input: { channel: to, text: "hi" } },
+  reason: "asks before each call",
+  grantCovers: "Slack / send message",
+});
+const three = [send("ann"), send("bo"), send("cy", "req-1")];
+const ids = (calls: PendingApproval[]) => calls.map((call) => call.requestId);
+const showing = (calls: PendingApproval[]) => approvalCardValue("req-1", ids(calls));
 
 type ActionHandler = (args: any) => Promise<void>;
 
@@ -16,6 +29,7 @@ function fixture() {
     result: TurnResult;
     hold: Promise<void> | null;
     fetchFails: boolean;
+    batch?: PendingApproval[];
   } = {
     stored: { requesterId: "U2", text: "please run it" },
     result: { status: "ok", reply: "done" },
@@ -37,6 +51,7 @@ function fixture() {
             requestId: "req-1",
             command: "rm -rf /tmp/x",
             reason: "destructive",
+            ...(state.batch ? { batch: state.batch } : {}),
             request: {
               actor: { externalId: state.stored.requesterId },
               conversation: {
@@ -63,7 +78,12 @@ function fixture() {
   const ephemerals: any[] = [];
   const updates: any[] = [];
   const deletes: any[] = [];
+  const views: Array<[string, any]> = [];
   const client = {
+    views: {
+      open: async (body: any) => (views.push(["open", body]), { view: { id: "V1" } }),
+      update: async (body: any) => void views.push(["update", body]),
+    },
     chat: {
       delete: async (body: any) => {
         deletes.push(body);
@@ -83,12 +103,19 @@ function fixture() {
       },
     },
   };
-  const click = async (clickerId: string, actionId = "hilo_allow_once"): Promise<void> => {
+  const click = async (
+    clickerId: string,
+    actionId = "hilo_allow_once",
+    value = showing([three[2]!]),
+  ): Promise<void> => {
     const hilo = handlers.find((h) => h.pattern.test(actionId))!;
+    const on = actionId.startsWith("hilo_review_")
+      ? { view: { id: "V1", private_metadata: value } }
+      : { channel: { id: "C1" }, message: { ts: "1.0" }, trigger_id: "T1" };
     await hilo.handler({
       ack: async () => {},
-      body: { user: { id: clickerId }, channel: { id: "C1" }, message: { ts: "1.0" } },
-      action: { action_id: actionId, value: "req-1" },
+      body: { user: { id: clickerId }, ...on },
+      action: { action_id: actionId, value },
       client,
     });
   };
@@ -106,8 +133,93 @@ function fixture() {
       },
     });
   };
-  return { state, submitted, ephemerals, updates, deletes, posts, click, rememberStale };
+  return { state, submitted, ephemerals, updates, deletes, posts, views, click, rememberStale };
 }
+
+test("one click decides every call the card shows, in the order shown, in one turn with one reply", async () => {
+  for (const [actionId, approved, line] of [
+    ["hilo_allow_once", true, "✅ Allowed · Slack send message · 3 calls"],
+    ["hilo_allow_always", true, "✅ Allowed always · Slack send message · 3 calls"],
+    ["hilo_deny", false, "Declined · Slack send message · 3 calls"],
+  ] as const) {
+    const f = fixture();
+    f.state.batch = three;
+    await f.click("U1", actionId, showing(three));
+    assert.equal(f.submitted.length, 0, "only the person who asked decides");
+    await f.click("U2", actionId, showing(three));
+    assert.deepEqual(
+      f.submitted.map((turn) => turn.approval),
+      [
+        {
+          requestId: "req-ann",
+          approved,
+          ...(approved ? { scope: actionId === "hilo_allow_once" ? "once" : "always" } : {}),
+          also: ["req-bo", "req-1"],
+        },
+      ],
+    );
+    assert.equal(f.updates.at(-1).text.split("\n")[0], line);
+    assert.deepEqual(
+      f.posts.map((post) => post.text),
+      approved ? ["done"] : [],
+    );
+  }
+});
+
+test("a card that no longer shows what core holds is redrawn with what it holds, and decides nothing", async () => {
+  const f = fixture();
+  for (const held of [three, three.slice(1), undefined]) {
+    f.state.batch = held;
+    await f.click("U2", "hilo_allow_once", showing([send("dee"), ...three]));
+    assert.equal(f.submitted.length, 0);
+    const redrawn = f.updates.at(-1);
+    assert.match(redrawn.text, /^This request changed after its card was posted\. Review it and choose again\./);
+    const shown = held ? ids(held) : ["req-1"];
+    assert.equal(redrawn.blocks.at(-1).elements[0].value, approvalCardValue("req-1", shown));
+  }
+  f.state.fetchFails = true;
+  const redraws = f.updates.length;
+  await f.click("U2", "hilo_allow_once", showing(three));
+  assert.deepEqual([f.submitted.length, f.updates.length], [0, redraws], "core cannot say what is held: no guess");
+  assert.match(f.ephemerals.at(-1).text, /couldn't check on that approval/);
+  f.state.fetchFails = false;
+  f.state.batch = [three[0]!, { ...three[1]!, grantModes: { session: true, always: false } }, three[2]!];
+  await f.click("U2", "hilo_allow_always", showing(three));
+  assert.equal(f.submitted.length, 0, "a grant one call no longer offers is not asked of core");
+  assert.doesNotMatch(JSON.stringify(f.updates.at(-1).blocks), /hilo_allow_always/);
+});
+
+test("Review opens Slack's modal at once, then fills it from core, for the person who asked", async () => {
+  const f = fixture();
+  f.state.batch = Array.from({ length: 12 }, (_, i) => send(`C${i}`, i === 11 ? "req-1" : `req-${i}`));
+  await f.click("U2", "hilo_review", showing(f.state.batch));
+  const [[opened, loading], [, filled]] = f.views as [[string, any], [string, any]];
+  assert.deepEqual([opened, loading.trigger_id, loading.view.blocks[0].text.text], ["open", "T1", "Loading…"]);
+  assert.equal(filled.view_id, "V1");
+  assert.match(JSON.stringify(filled.view.blocks), /channel: `C0`.*channel: `C8`/);
+  assert.equal(f.updates.length + f.submitted.length, 0, "looking decides and redraws nothing");
+
+  await f.click("U2", "hilo_review_next", filled.view.private_metadata);
+  const next = f.views.at(-1)![1];
+  assert.deepEqual([next.view_id, JSON.parse(next.view.private_metadata).page], ["V1", 1]);
+  assert.match(JSON.stringify(next.view.blocks), /channel: `C11`/);
+  for (const page of [0.5, "1", undefined])
+    await f.click("U2", "hilo_review_next", JSON.stringify({ card: "req-1", channel: "C1", page }));
+  await f.click("U2", "hilo_review_next", "{");
+  assert.equal(f.views.at(-1)![1], next, "a page turn that does not name a card and a whole page shows nothing");
+
+  await f.click("U1", "hilo_review", showing(f.state.batch));
+  assert.deepEqual(f.views.at(-1)![1].view.blocks, [
+    {
+      type: "section",
+      text: { type: "mrkdwn", text: "Only the person who requested this command can approve or deny it." },
+    },
+  ]);
+  f.state.stored = null;
+  await f.click("U2", "hilo_review", showing(f.state.batch));
+  assert.match(JSON.stringify(f.views.at(-1)![1].view.blocks), /no longer active/);
+  assert.deepEqual(f.deletes, [{ channel: "C1", ts: "1.0" }]);
+});
 
 test("a click resumes from the stored record, not from whatever the card registry last cached", async () => {
   const f = fixture();
@@ -202,7 +314,7 @@ test("a sealed-out deny never claims the command was denied", async () => {
   await f.click("U2", "hilo_deny");
   assert.equal(f.submitted.length, 1);
   assert.equal(
-    f.updates.some((u) => /Denied/.test(String(u.text ?? ""))),
+    f.updates.some((u) => /Declined/.test(String(u.text ?? ""))),
     false,
     "the card must not report a denial that never reached the record",
   );
@@ -212,7 +324,7 @@ test("a sealed-out deny never claims the command was denied", async () => {
   f.state.hold = new Promise<void>((resume) => setImmediate(() => ((f.state.stored = null), resume())));
   await f.click("U2", "hilo_deny");
   assert.equal(f.submitted.length, 2, "the restored card still denies once the conversation is unblocked");
-  assert.match(String(f.updates.at(-1)?.text ?? ""), /Denied/);
+  assert.match(String(f.updates.at(-1)?.text ?? ""), /Declined/);
 });
 
 test("cold delegated approval resumes the child without posting its reply a second time", async () => {
@@ -239,7 +351,7 @@ test("a rejected grant scope preserves the same approval card instead of promisi
       },
     ],
   };
-  await f.click("U2", "hilo_allow_session");
+  await f.click("U2", "hilo_allow_session", "req-1");
   const last = JSON.stringify(f.updates.at(-1));
   assert.match(last, /hilo_allow_once/);
   assert.doesNotMatch(last, /hilo_allow_session/);
@@ -257,13 +369,13 @@ test("a deny click replaces the buttons before the resumed turn runs, then recor
   for (let i = 0; i < 20 && !f.submitted.length; i++) await new Promise((resolve) => setImmediate(resolve));
   assert.equal(f.submitted.length, 1, "the resumed turn is in flight");
   assert.equal(f.updates.length, 1, "the card was rewritten before the turn finished");
-  assert.equal(f.updates[0].text, "⏳ Denying · rm -rf /tmp/x…");
+  assert.equal(f.updates[0].text, "⏳ Declining · rm -rf /tmp/x…");
   assert.equal(JSON.stringify(f.updates[0].blocks).includes("hilo_"), false, "no buttons remain to click again");
 
   release();
   await clicked;
   const final = f.updates.at(-1);
-  assert.equal(final.text, "Denied · rm -rf /tmp/x");
+  assert.equal(final.text, "Declined · rm -rf /tmp/x");
   assert.equal(JSON.stringify(final.blocks).includes("hilo_"), false);
   assert.equal(f.ephemerals.length, 0);
 });
@@ -276,12 +388,12 @@ test("an allow click shows the decision in progress, then keeps it on the card a
 
   const clicked = f.click("U2", "hilo_allow_once");
   for (let i = 0; i < 20 && !f.submitted.length; i++) await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(f.updates[0]?.text, "⏳ Allowing once · rm -rf /tmp/x…");
+  assert.equal(f.updates[0]?.text, "⏳ Allowing · rm -rf /tmp/x…");
   assert.equal(JSON.stringify(f.updates[0].blocks).includes("hilo_"), false);
 
   release();
   await clicked;
-  assert.equal(f.updates.at(-1).text, "✅ Allowed once · rm -rf /tmp/x");
+  assert.equal(f.updates.at(-1).text, "✅ Allowed · rm -rf /tmp/x");
   assert.deepEqual(
     f.posts.map((post) => post.text),
     ["Removed it."],
@@ -292,7 +404,7 @@ test("a refused turn leaves the card saying what became of the decision", async 
   const f = fixture();
   const stored = f.state.stored;
   f.state.result = { status: "refused", reason: "this conversation is over its model budget" };
-  await f.click("U2", "hilo_allow_always");
+  await f.click("U2", "hilo_allow_once");
   const reopened = f.updates.at(-1);
   assert.match(reopened.text, /model budget — the approval is still pending/);
   assert.match(JSON.stringify(reopened.blocks), /hilo_allow_once/);
@@ -302,7 +414,7 @@ test("a refused turn leaves the card saying what became of the decision", async 
   await f.click("U2", "hilo_allow_once");
   assert.equal(
     f.updates.at(-1).text,
-    "✅ Allowed once · rm -rf /tmp/x\nI can't continue — this conversation is over its model budget.",
+    "✅ Allowed · rm -rf /tmp/x\nI can't continue — this conversation is over its model budget.",
     "core took the approval before refusing the turn, so the decision stands",
   );
 
@@ -323,7 +435,7 @@ test("a turn that could not be followed calls the approval pending only while co
   assert.match(f.updates.at(-1).text, /the approval is still pending/);
   f.state.hold = new Promise<void>((resume) => setImmediate(() => ((f.state.stored = null), resume())));
   await f.click("U2", "hilo_allow_once");
-  assert.match(f.updates.at(-1).text, /^✅ Allowed once · rm -rf \/tmp\/x\n⚠️ /);
+  assert.match(f.updates.at(-1).text, /^✅ Allowed · rm -rf \/tmp\/x\n⚠️ /);
 });
 
 test("an allowed channel turn that answered through its own post settles the card without a failure note", async () => {
@@ -332,6 +444,6 @@ test("an allowed channel turn that answered through its own post settles the car
 
   await f.click("U2", "hilo_allow_once");
   const final = f.updates.at(-1);
-  assert.equal(final.text, "✅ Allowed once · rm -rf /tmp/x");
+  assert.equal(final.text, "✅ Allowed · rm -rf /tmp/x");
   assert.doesNotMatch(JSON.stringify(final), /can't continue/);
 });

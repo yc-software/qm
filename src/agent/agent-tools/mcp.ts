@@ -4,7 +4,7 @@ import { deferredMcpTools, mcpToolDescription, searchMcpTools, visibleMcpTools }
 import { errMessage } from "../../util/errors.ts";
 import { isObj } from "../../util/objects.ts";
 import { calledTool, type McpToolDescriptor } from "../../mcp/mcp-tool-service.ts";
-import { text, type ToolKit } from "./kit.ts";
+import { BATCH_APPROVALS_GUIDANCE, text, type ToolKit } from "./kit.ts";
 import { withToolApprovalGate } from "./wrappers.ts";
 import { replayText } from "../replay.ts";
 
@@ -76,7 +76,7 @@ export function mcpTools(kit: ToolKit, nativeNames: Set<string>) {
   const mcpCall = defineTool({
     name: "mcp_call",
     label: "mcp_call",
-    description: "Run a connector tool listed under ## Connectors or found with tool_search.",
+    description: `Run a connector tool listed under ## Connectors or found with tool_search. ${BATCH_APPROVALS_GUIDANCE}`,
     parameters: Type.Object({
       server: Type.Optional(Type.String({ description: "Server id, as shown in brackets or by tool_search." })),
       tool: Type.String({ description: "Tool name on that server." }),

@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { createSlackDeliverer } from "../src/slack/deliveries.ts";
 import { setDefaultBotIdentity } from "../src/slack/delivery.ts";
 import { SLACK_POST_SPLIT_LIMIT } from "../src/slack/lib.ts";
+import { approvalCardValue } from "../src/surfaces/approval-cards.ts";
 
 const mixedFiles = [
   { name: "first.png", mimetype: "image/png", sizeBytes: 2, blobId: "B1" },
@@ -508,6 +509,28 @@ for (const target of ["U9", "person@example.com"])
     assert.deepEqual(conversationsOpened, [{ users: "U9" }]);
     assert.match(JSON.stringify(posts[0]!.blocks), /hilo_allow_once/);
   });
+
+test("calls held together reach Slack as one card, posted under the request it was queued for", async () => {
+  const call = (requestId: string) => ({
+    requestId,
+    command: `t {"n":"${requestId}"}`,
+    summary: "t",
+    call: { tool: "t", input: { n: requestId } },
+    reason: "asks before each call",
+  });
+  const approval = { ...call("A2"), request: { actor: { externalId: "U1" } }, batch: [call("A1"), call("A2")] };
+  const destination = { type: "principal", target: "U1", commandApprovalId: "A2" };
+  const { posts } = await deliver(destination, undefined, undefined, "Approval needed", { approval });
+  assert.deepEqual(
+    posts.map((post) => post.text),
+    ["Approval needed: T (2 calls)"],
+  );
+  const controls = (posts[0]!.blocks as Array<Record<string, any>>).at(-1)!.elements;
+  assert.deepEqual(
+    controls.map((button: any) => [button.text.text, button.value]),
+    ["Allow", "Decline", "Review details"].map((label) => [label, approvalCardValue("A2", ["A1", "A2"])]),
+  );
+});
 
 test("an approval asked outside the requester's DM links where it was asked; one asked in the DM does not", async () => {
   const card = async (request: Record<string, unknown>, chatWebLinks = true) => {

@@ -161,7 +161,8 @@ test("parseInteractionBody extracts the clicker, channel, and card message", () 
     user: { id: "U1", username: "josh" },
     channel: { id: "C1", name: "eng" },
     message: { ts: "1723.0002", thread_ts: "1723.0001", text: "card", blocks: [{ type: "context" }, "stray"] },
-    state: { values: { b1: { hilo_scope: { type: "radio_buttons", selected_option: { value: "always:req-1" } } } } },
+    trigger_id: "T1",
+    view: { id: "V1", private_metadata: "page 2", blocks: [] },
   });
   assert.deepEqual(click, {
     clickerId: "U1",
@@ -169,7 +170,8 @@ test("parseInteractionBody extracts the clicker, channel, and card message", () 
     messageTs: "1723.0002",
     messageThreadTs: "1723.0001",
     messageBlocks: [{ type: "context" }],
-    selectedOptions: ["always:req-1"],
+    triggerId: "T1",
+    view: { id: "V1", privateMetadata: "page 2" },
   });
 });
 
@@ -193,8 +195,6 @@ test("parseBlockAction admits only known action ids and stringifies value", () =
     value: "",
   });
   assert.equal(parseBlockAction(undefined, APPROVAL_ACTION_IDS), undefined);
-  const picked = { action_id: "hilo_scope", selected_option: { value: "session:req-1" } };
-  assert.deepEqual(parseBlockAction(picked, ["hilo_scope"]), { actionId: "hilo_scope", value: "session:req-1" });
 });
 
 test("parseMessageList reads messages and has_more, tolerating junk", () => {

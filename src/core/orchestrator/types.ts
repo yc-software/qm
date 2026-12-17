@@ -152,7 +152,9 @@ export interface OrchestratorDeps {
   skills?: SkillStore;
   skillBundles?: SkillBundleStore;
   skillsReady?: () => Promise<void>;
-  approvals: DurableMap<PendingApprovalRecord>;
+  approvals: DurableMap<PendingApprovalRecord> & {
+    putTurn(records: Map<string, PendingApprovalRecord>): Promise<void>;
+  };
   approvalGrants: DurableMap<CommandApprovalGrant>;
   promptSnapshots: DurableMap<PromptSnapshot>;
   errors: ErrorLog;

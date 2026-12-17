@@ -523,6 +523,22 @@ export function createMockAgent(): Agent {
         }
         usedTool = true;
         reply = `ran ${ran}`;
+      } else if (command0.startsWith("!batch ")) {
+        for (const to of command0.slice(7).split(" ")) {
+          const tool = "example_send";
+          const input = { to };
+          collected.push({
+            command: `${tool} ${JSON.stringify(input)}`,
+            summary: tool,
+            reason: "approve send",
+            kind: "approval",
+            approvalKey: toolCallApprovalKey(tool, input),
+            grant: { key: toolGrantKey(tool), covers: tool },
+            call: { tool, input },
+          });
+        }
+        pausedOnApproval = true;
+        reply = "";
       } else if (
         command0.startsWith("!declared ") ||
         command0.startsWith("!declared-noted ") ||

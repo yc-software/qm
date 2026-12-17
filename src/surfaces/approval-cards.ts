@@ -1,9 +1,12 @@
+import { hashId } from "../util/crypto.ts";
 import { isObj } from "../util/objects.ts";
 import { parseScopeId, type PendingApprovalRecord } from "../types.ts";
 import type { KeychainApprovalView } from "../credentials/keychain-approval.ts";
 
 export const APPROVAL_ACTION_IDS = ["hilo_allow_once", "hilo_allow_session", "hilo_allow_always", "hilo_deny"] as const;
 export type ApprovalActionId = (typeof APPROVAL_ACTION_IDS)[number];
+
+export const APPROVAL_REVIEW_ACTION_IDS = ["hilo_review", "hilo_review_prev", "hilo_review_next"] as const;
 
 export const KEYCHAIN_ACTION_IDS = ["keychain_allow_once", "keychain_allow_always", "keychain_deny"] as const;
 export type KeychainActionId = (typeof KEYCHAIN_ACTION_IDS)[number];
@@ -40,57 +43,29 @@ const STANDING_CHOICES = [
 const standingChoices = (p: Pick<PendingApproval, "grantModes">) =>
   STANDING_CHOICES.filter((choice) => p.grantModes?.[choice.mode] !== false);
 
+const STANDING_ACTION = { session: "hilo_allow_session", always: "hilo_allow_always" } as const;
+
 export function approvalButtons(p: Pick<PendingApproval, "requestId" | "grantModes">): CardButton[] {
   return [
-    confirmButton(p.requestId, "once"),
-    ...standingChoices(p).map(({ mode, label }) => ({ ...SCOPE_CONFIRM[mode], value: p.requestId, label })),
-    denyButton(p.requestId),
+    { actionId: "hilo_allow_once", value: p.requestId, label: "Allow once", style: "primary" },
+    ...standingChoices(p).map(({ mode, label }) => ({ actionId: STANDING_ACTION[mode], value: p.requestId, label })),
+    { actionId: "hilo_deny", value: p.requestId, label: "Deny", style: "danger" },
   ];
-}
-
-export function denyButton(requestId: string): CardButton {
-  return { actionId: "hilo_deny", value: requestId, label: "Deny", style: "danger" };
 }
 
 export type GrantScope = Exclude<ApprovalDecision, "deny">;
 
-export const APPROVAL_SCOPE_ACTION_ID = "hilo_scope";
-
-const GRANT_SCOPES = ["once", "session", "always"] as const satisfies readonly GrantScope[];
-
-const SCOPE_CONFIRM: Record<GrantScope, { actionId: ApprovalActionId; label: string }> = {
-  once: { actionId: "hilo_allow_once", label: "Allow once" },
-  session: { actionId: "hilo_allow_session", label: "Allow for this conversation" },
-  always: { actionId: "hilo_allow_always", label: "Allow always" },
-};
-
-export function offeredScopes(p: Pick<PendingApproval, "grantModes" | "grantCovers">): GrantScope[] {
-  return p.grantCovers ? ["once", ...standingChoices(p).map(({ mode }) => mode)] : ["once"];
+export function approvalsShown(requestIds: readonly string[]): string {
+  return hashId(requestIds, 12);
 }
 
-export function confirmButton(requestId: string, scope: GrantScope): CardButton {
-  return { ...SCOPE_CONFIRM[scope], value: requestId, style: "primary" };
+export function approvalCardValue(cardId: string, requestIds: readonly string[]): string {
+  return `${cardId}:${approvalsShown(requestIds)}`;
 }
 
-export function scopeChoiceValue(requestId: string, scope: GrantScope): string {
-  return `${scope}:${requestId}`;
-}
-
-export function parseScopeChoice(value: string | undefined): { scope: GrantScope; requestId: string } | undefined {
-  const cut = value?.indexOf(":") ?? -1;
-  const scope = GRANT_SCOPES.find((known) => known === value?.slice(0, cut));
-  return scope && value ? { scope, requestId: value.slice(cut + 1) } : undefined;
-}
-
-export function narrowerScope(a: GrantScope, b: GrantScope): GrantScope {
-  return GRANT_SCOPES.indexOf(a) <= GRANT_SCOPES.indexOf(b) ? a : b;
-}
-
-export function scopeCoverage(scope: GrantScope, covers: string): string {
-  if (scope === "once") return "Only this exact request.";
-  return scope === "session"
-    ? `${covers} won't ask again in this conversation.`
-    : `${covers} won't ask again in any conversation.`;
+export function parseApprovalCardValue(value: string): { cardId: string; shown?: string } {
+  const [cardId = "", shown] = value.split(":");
+  return shown === undefined ? { cardId } : { cardId, shown };
 }
 
 export function grantedCoverage(scope: Exclude<GrantScope, "once">, covers: string): string {

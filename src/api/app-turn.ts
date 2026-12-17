@@ -765,7 +765,23 @@ export function createTurnMethods(
         const session = await deps.sessions.get(record.sessionId);
         if (!session || !(await approvalVisibleToViewer(session, viewer, record))) return null;
       }
+      const { cardBatch } = record;
+      let batch;
+      if (cardBatch && record.request) {
+        const leader = cardBatch.leader === requestId ? record : await deps.approvals?.get(cardBatch.leader);
+        const members = leader?.cardBatch?.members;
+        if (members?.includes(requestId)) {
+          const pending = await pendingApprovalForSession(record.sessionId, {
+            blockingOnly: false,
+            viewer: viewer ?? record.request.actor.externalId,
+          });
+          const byId = new Map(pending.filter((p) => p.executesOnApprove).map((p) => [p.requestId, p]));
+          if (!byId.has(requestId)) return null;
+          batch = members.flatMap((id) => byId.get(id) ?? []);
+        }
+      }
       const {
+        cardBatch: _cardBatch,
         call: _call,
         classifiedAttachments: _classifiedAttachments,
         allowedInputBy: _allowedInputBy,
@@ -774,6 +790,7 @@ export function createTurnMethods(
       return {
         requestId,
         ...view,
+        ...(batch && batch.length > 1 ? { batch } : {}),
         ...(record.grant ? { grantCovers: record.grant.covers } : {}),
         ...(record.grant?.caution ? { grantCaution: record.grant.caution } : {}),
         ...executesOnApprove(record),

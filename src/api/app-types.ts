@@ -345,7 +345,8 @@ export interface App {
     requestId: string,
     viewer?: string,
   ): Promise<
-    | (Omit<PendingApprovalRecord, "call" | "classifiedAttachments" | "allowedInputBy"> & {
+    | (Omit<PendingApprovalRecord, "call" | "classifiedAttachments" | "allowedInputBy" | "cardBatch"> & {
+        batch?: PendingApproval[];
         requestId: string;
         grantCovers?: string;
         grantCaution?: string;

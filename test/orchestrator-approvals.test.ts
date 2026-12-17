@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { freshApp, internalActor, dm, channel } from "./support/orchestrator-app.ts";
 import { mockHeldTurns } from "./support/mock-agent.ts";
+import { createSlackCoreClient, type SlackCoreClientDeps } from "../src/api/slack-core-client.ts";
 import { approvalCardId } from "../src/core/approval-id.ts";
 import {
   BOT_REQUESTER_APPROVAL_NOTE,
@@ -478,6 +479,55 @@ test("approving a declared call runs the stored call, not whatever the agent pro
     ran.map((item) => item.kind),
     ["ToolCall", "ToolResult"],
     "the approved call is recorded as one call and its result",
+  );
+});
+
+test("Slack posts one card for a turn's sends and replays only the displayed calls in order", async () => {
+  const { app, deliveries, sessions } = freshApp();
+  const request = dm("!batch ada ben cy", { surface: "slack" });
+  const first = await app.turn(request);
+  const cards = await deliveries.pending("principal");
+  assert.equal(cards.length, 1);
+  const core = createSlackCoreClient({ app } as unknown as SlackCoreClientDeps);
+  const card = await core.getApproval(cards[0]!.destination.commandApprovalId!);
+  assert.deepEqual(
+    card?.batch?.map((p) => p.call?.input.to),
+    ["ada", "ben", "cy"],
+  );
+  const [requestId, ...also] = card!.batch!.map((p) => p.requestId);
+  await app.turn({ ...request, approval: { requestId: requestId!, approved: true, also } });
+  const sent = (await sessions.getItems(first.sessionId!)).filter((item) => item.kind === "ToolResult");
+  assert.deepEqual(
+    sent.map((item) => item.text),
+    ["ada", "ben", "cy"].map((to) => `sent ${JSON.stringify({ to })}`),
+  );
+  assert.equal((await deliveries.pending("principal")).length, 1);
+});
+
+test("an undeliverable Slack batch declines every held call without posting replacement cards", async () => {
+  const { app, deliveries } = freshApp();
+  const first = await app.turn(dm("!batch ada ben cy", { surface: "slack" }));
+  const [card] = await deliveries.pending("principal");
+  await app.failDelivery(card!.id, "cannot_dm_bot");
+  for (const held of first.pendingApprovals!) assert.equal(await app.getApproval(held.requestId), null);
+  assert.equal((await deliveries.pending("principal")).length, 0);
+});
+
+test("a separate decision on the Slack batch leader leaves its siblings reachable", async () => {
+  const { app, deliveries } = freshApp();
+  const request = dm("!batch ada ben cy", { surface: "slack" });
+  const first = await app.turn(request);
+  const [card] = await deliveries.pending("principal");
+  await deliveries.ack(card!.id, Date.now());
+  const leader = card!.destination.commandApprovalId!;
+  await app.turn({ ...request, approval: { requestId: leader, approved: false } });
+  const remaining = (await deliveries.pending("principal")).map((d) => d.destination.commandApprovalId);
+  assert.deepEqual(
+    remaining.sort(),
+    first
+      .pendingApprovals!.map((p) => p.requestId)
+      .filter((id) => id !== leader)
+      .sort(),
   );
 });
 

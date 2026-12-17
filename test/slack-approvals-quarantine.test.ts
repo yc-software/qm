@@ -5,6 +5,10 @@ import { createTurnFlow } from "../src/surfaces/turn-flow.ts";
 import { createThreadTracker } from "../src/slack/lib.ts";
 import type { SlackCoreClient } from "../src/api/slack-core-client.ts";
 import type { TurnResult } from "../src/types.ts";
+import { approvalCardValue } from "../src/surfaces/approval-cards.ts";
+
+const shown = approvalCardValue("req-1", ["req-1"]);
+const unconfirmedAlways = { action_id: "hilo_allow_always", value: "req-1" };
 
 type ActionHandler = (args: any) => Promise<void>;
 
@@ -16,7 +20,7 @@ function fixture(
     threadRef?: string;
     origin?: unknown;
     posted?: unknown[];
-    hold?: (step: "lookup" | "update" | "notice") => Promise<void> | undefined;
+    hold?: (step: "lookup" | "update") => Promise<void> | undefined;
   },
   surfaceTools = false,
 ) {
@@ -31,9 +35,9 @@ function fixture(
     },
     ackRunDelivery: async (runId: string) => void events.push(`ack:${runId}`),
     getApproval: async () => {
-      const asked = submitted.length;
+      const seen = submitted.length;
       await results.hold?.("lookup");
-      if (!asked) throw new Error("the click is answered from memory");
+      if (!seen) throw new Error("the click is answered from memory");
       return results.held ? { requestId: "req-1" } : null;
     },
   } as unknown as SlackCoreClient;
@@ -80,25 +84,19 @@ function fixture(
         events.push(`post:${String(body?.text ?? "")}`);
         return { ok: true, ts: "9.9" };
       },
-      postEphemeral: async () => (await results.hold?.("notice"), { ok: true }),
+      postEphemeral: async () => ({ ok: true }),
       delete: async () => void events.push("delete"),
     },
   };
-  const click = async (action: Record<string, unknown>, picked?: string): Promise<void> => {
-    const state = { values: { b: { hilo_scope: { selected_option: { value: `${picked}:req-1` } } } } };
+  const click = async (action: Record<string, unknown>): Promise<void> => {
     await handlers[0]!.handler({
       ack: async () => {},
-      body: {
-        user: { id: "U1" },
-        channel: { id: "D1" },
-        message: { ts: "1.0", blocks: results.posted },
-        ...(picked ? { state } : {}),
-      },
-      action,
+      body: { user: { id: "U1" }, channel: { id: "D1" }, message: { ts: "1.0", blocks: results.posted } },
+      action: { value: shown, ...action },
       client,
     });
   };
-  const clickApprove = (): Promise<void> => click({ action_id: "hilo_allow_once", value: "req-1" });
+  const clickApprove = (): Promise<void> => click({ action_id: "hilo_allow_once" });
   return { flow, client, updates, posts, events, submitted, pinnedDuringWait, click, clickApprove };
 }
 
@@ -155,7 +153,7 @@ test("an approved resume that succeeds leaves no pin behind, and its reply is a 
   );
   assert.deepEqual(
     f.events.filter((e) => !e.startsWith("ack:")),
-    ["card:⏳ Allowing once · rm -rf /tmp/x…", "card:✅ Allowed once · rm -rf /tmp/x", "post:done"],
+    ["card:⏳ Allowing · rm -rf /tmp/x…", "card:✅ Allowed · rm -rf /tmp/x", "post:done"],
     "the card settles once core accepts the decision and is never rewritten into the reply",
   );
 });
@@ -163,35 +161,27 @@ test("an approved resume that succeeds leaves no pin behind, and its reply is a 
 test("the line saying where a request was asked stays on the card through a redraw and the decision", async () => {
   const from = { type: "context", block_id: "hilo_origin", elements: [{ type: "mrkdwn", text: "From <#C5>" }] };
   const f = fixture({ submit: { status: "queued", runId: "R7" }, wait: { status: "ok", reply: "" }, posted: [from] });
-  await f.click({ action_id: "hilo_scope", value: "once:req-1" });
+  await f.click(unconfirmedAlways);
   await f.clickApprove();
-  const [opened, ...decided] = f.updates.map((update) => update.blocks);
-  const choices = opened.findIndex((b: any) => b.type === "actions");
-  assert.equal(opened.indexOf(from) + 1, choices, "above the choices");
+  const [redrawn, ...decided] = f.updates.map((update) => update.blocks);
+  assert.equal(redrawn.indexOf(from), redrawn.length - 2, "above the buttons");
   for (const blocks of decided) assert.equal(blocks.at(-1), from, "under the decision line");
 });
 
-test("More options and choosing how long an approval lasts only redraw the card; the confirm button then grants what it says", async () => {
+test("Allow always is granted only from a card that asked Slack to confirm it", async () => {
   const f = fixture({ submit: { status: "queued", runId: "R6" }, wait: { status: "ok", reply: "" } });
-  await f.click({ action_id: "hilo_scope", value: "once:req-1" });
-  assert.equal(f.updates[0].blocks.at(-3).elements[0].initial_option.value, "once:req-1", "the choices open");
-  await f.click({ action_id: "hilo_scope", selected_option: { value: "always:req-1" } });
-  assert.equal(f.submitted.length, 0, "neither click decides anything");
-  assert.equal(
-    f.updates[1].blocks.at(-2).elements[0].text,
-    "⚠️ `Example / files` won't ask again in any conversation. Example caution. Revoke in <https://qm.example/settings#approvals|Settings>.",
+  await f.click(unconfirmedAlways);
+  assert.equal(f.submitted.length, 0, "a card posted before the confirm existed decides nothing");
+  const [allow, always, decline] = f.updates[0].blocks.at(-1).elements;
+  assert.deepEqual([allow.value, always.value, decline.value], [shown, shown, shown]);
+  assert.match(
+    always.confirm.text.text,
+    /^Example \/ files won't ask again in any conversation: this one and every later one .*\. Example caution\./,
   );
-  assert.deepEqual(
-    f.updates[1].blocks.at(-1).elements.map((e: any) => [e.text.text, e.action_id]),
-    [
-      ["Allow always", "hilo_allow_always"],
-      ["Deny", "hilo_deny"],
-    ],
-  );
-  await f.click({ action_id: "hilo_allow_always", value: "req-1" }, "always");
+  await f.click({ action_id: "hilo_allow_always" });
   assert.deepEqual(f.submitted[0].approval, { requestId: "req-1", approved: true, scope: "always" });
   assert.deepEqual(
-    f.updates.slice(2).map((update) => update.text),
+    f.updates.slice(1).map((update) => update.text),
     [
       "⏳ Allowing always · rm -rf /tmp/x…",
       "✅ Allowed always · rm -rf /tmp/x\nCovers `Example / files` in every conversation. Revoke in <https://qm.example/settings#approvals|Settings>.",
@@ -200,24 +190,46 @@ test("More options and choosing how long an approval lasts only redraw the card;
   );
 });
 
-const tick = () => new Promise((resolve) => setImmediate(resolve));
-
-test("a click that lands after the decision never puts the buttons back or deletes the card", async () => {
-  for (const slow of ["lookup", "update", "notice"] as const) {
+test("a card's redraw that lands after the decision never puts the buttons back", async () => {
+  for (const slow of ["lookup", "update"] as const) {
     let release = (): void => {};
     const held = new Promise<void>((resolve) => (release = resolve));
     let first = true;
     const hold = (step: string) => (step === slow && first ? ((first = false), held) : undefined);
     const f = fixture({ submit: { status: "queued", runId: "R13" }, wait: { status: "ok", reply: "" }, hold });
-    const radio = () => f.click({ action_id: "hilo_scope", selected_option: { value: "always:req-1" } });
-    const clicks =
-      slow === "notice" ? [f.clickApprove(), f.clickApprove(), radio()] : [radio(), tick().then(f.clickApprove)];
-    for (let i = 0; i < 5; i++) await tick();
+    const redraw = f.click(unconfirmedAlways);
+    await new Promise((resolve) => setImmediate(resolve));
+    const decide = f.clickApprove();
+    for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
     release();
-    await Promise.all(clicks);
+    await Promise.all([redraw, decide]);
     assert.equal(f.submitted.length, 1);
-    assert.equal(f.updates.at(-1).text, "✅ Allowed once · rm -rf /tmp/x", `slow redraw ${slow}`);
-    assert.equal(f.events.includes("delete"), false, `slow redraw ${slow}`);
+    assert.equal(f.updates.at(-1).text, "✅ Allowed · rm -rf /tmp/x", `slow redraw ${slow}`);
+  }
+});
+
+test("a click while the card's last write is still landing neither decides again nor deletes the card", async () => {
+  const wait = { status: "refused", reason: "this conversation is over its model budget" } as const;
+  for (const held of [true, false]) {
+    const f = fixture({ submit: { status: "queued", runId: "R14" }, wait, held });
+    let reached = (): void => {};
+    let land = (): void => {};
+    const writing = new Promise<void>((resolve) => (reached = resolve));
+    const landed = new Promise<void>((resolve) => (land = resolve));
+    const update = f.client.chat.update;
+    f.client.chat.update = async (body: any) => {
+      if (body.text.includes("model budget")) await (reached(), landed);
+      return update(body);
+    };
+    const first = f.clickApprove();
+    await writing;
+    await f.clickApprove();
+    assert.deepEqual([f.submitted.length, f.events.includes("delete")], [1, false]);
+    land();
+    await first;
+    assert.match(f.updates.at(-1).text, /model budget/);
+    await f.clickApprove();
+    assert.equal(f.submitted.length, held ? 2 : 1, "a card core still holds answers again once it is back");
   }
 });
 
@@ -225,30 +237,21 @@ test("a reply that cannot be posted leaves the decision on the card", async () =
   const f = fixture({ submit: { status: "queued", runId: "R8" }, wait: { status: "ok", reply: "done" } });
   f.client.chat.postMessage = () => Promise.reject(new Error("channel_not_found"));
   await f.clickApprove();
-  assert.match(f.updates.at(-1).text, /^✅ Allowed once · rm -rf \/tmp\/x\n⚠️ /);
+  assert.match(f.updates.at(-1).text, /^✅ Allowed · rm -rf \/tmp\/x\n⚠️ /);
   assert.deepEqual([f.events.includes("ack:R8"), f.flow.inFlightRuns.has("R8")], [false, false], "the poller posts it");
 });
 
-test("when the choice and the button disagree, the narrower grant is sent", async () => {
-  for (const [button, picked, sent] of [
-    ["hilo_allow_always", "once", "once"],
-    ["hilo_allow_once", "always", "once"],
-    ["hilo_allow_always", "session", "session"],
-  ]) {
-    const f = fixture({ submit: { status: "queued", runId: "R7" }, wait: { status: "ok", reply: "" } });
-    await f.click({ action_id: button, value: "req-1" }, picked);
-    assert.equal(f.submitted[0].approval.scope, sent);
-    assert.match(
-      f.updates.at(-1).text,
-      sent === "once" ? /^✅ Allowed once · / : /^✅ Allowed for this conversation · /,
-    );
-  }
+test("a card posted before this change still grants what its button says, for its own request", async () => {
+  const f = fixture({ submit: { status: "queued", runId: "R7" }, wait: { status: "ok", reply: "" } });
+  await f.click({ action_id: "hilo_allow_session", value: "req-1" });
+  assert.deepEqual(f.submitted[0].approval, { requestId: "req-1", approved: true, scope: "session" });
+  assert.match(f.updates.at(-1).text, /^✅ Allowed for this conversation · /);
 });
 
 test("a denied card whose turn continues, as a subagent's does, keeps the denial and posts nothing", async () => {
   const f = fixture({ submit: { status: "queued", runId: "R11" }, wait: { status: "ok", reply: "noted" } });
-  await f.click({ action_id: "hilo_deny", value: "req-1" });
-  assert.equal(f.updates.at(-1).text, "Denied · rm -rf /tmp/x");
+  await f.click({ action_id: "hilo_deny" });
+  assert.equal(f.updates.at(-1).text, "Declined · rm -rf /tmp/x");
   assert.equal(f.posts.length, 0);
 });
 
@@ -259,10 +262,7 @@ test("a helper's card is complete when core queues the turn: it already says whe
     await f.clickApprove();
     assert.deepEqual(
       f.updates.map((update) => update.text),
-      [
-        "⏳ Allowing once · rm -rf /tmp/x…",
-        "✅ Allowed once · rm -rf /tmp/x\nResults will return to the original conversation.",
-      ],
+      ["⏳ Allowing · rm -rf /tmp/x…", "✅ Allowed · rm -rf /tmp/x\nResults will return to the original conversation."],
       "a helper's results return to its parent, also when the parent runs for an automation",
     );
     assert.equal(f.posts.length, 0);
@@ -273,14 +273,14 @@ test("a card raised by an automation fire says its results go to the destination
   const origin = { kind: "automation", destination: { type: "slack", target: "C9" } };
   const f = fixture({ submit: { status: "queued" }, wait: null, origin });
   await f.clickApprove();
-  assert.equal(f.updates.at(-1).text, "✅ Allowed once · rm -rf /tmp/x\nResults will be delivered to the destination.");
+  assert.equal(f.updates.at(-1).text, "✅ Allowed · rm -rf /tmp/x\nResults will be delivered to the destination.");
   assert.equal(f.posts.length, 0);
 });
 
 test("an approved resume answered with a reaction settles the card", async () => {
   const f = fixture({ submit: { status: "queued", runId: "R10" }, wait: { status: "react", reactions: ["eyes"] } });
   await f.clickApprove();
-  assert.equal(f.updates.at(-1).text, "✅ Allowed once · rm -rf /tmp/x");
+  assert.equal(f.updates.at(-1).text, "✅ Allowed · rm -rf /tmp/x");
 });
 
 test("an approved resume that ends without a reply settles the card and posts nothing", async () => {
@@ -289,7 +289,7 @@ test("an approved resume that ends without a reply settles the card and posts no
     const f = fixture({ submit: { status: "queued", runId: "R3" }, wait }, surfaceTools);
     await f.clickApprove();
     await new Promise((resolve) => setImmediate(resolve));
-    assert.match(String(f.updates.at(-1)?.text ?? ""), /^✅ Allowed once/);
+    assert.match(String(f.updates.at(-1)?.text ?? ""), /^✅ Allowed/);
     assert.deepEqual(
       f.events.filter((e) => e.startsWith("post:")),
       [],
@@ -352,5 +352,5 @@ test("a recovered approval for a web-started turn settles on its card and posts 
   await click("hilo_allow_once", "req-9");
   assert.match(JSON.stringify(calls.at(-1)?.[1]), /Results will return to the original conversation\./);
   await click("hilo_deny", "req-10");
-  assert.match(JSON.stringify(calls.at(-1)?.[1]), /denied/i);
+  assert.match(JSON.stringify(calls.at(-1)?.[1]), /declined/i);
 });

@@ -8,6 +8,7 @@ import {
   approvalMessage,
   approvalOriginBlock,
   approvalOriginUrl,
+  storedApprovalCalls,
   withOrigin,
   type ApprovalRequester,
 } from "./approval-cards.ts";
@@ -438,17 +439,14 @@ export function createSlackDeliverer(deps: {
           let card: { text: string; blocks: Array<Record<string, unknown>> } | null = null;
           if (d.destination.deploymentAccess) card = deployAccessMessage(d.destination.deploymentAccess, d.text);
           if (commandApproval) {
-            card = approvalMessage([
-              {
-                ...commandApproval,
-                reason: commandApproval.reason ?? "Approval required",
-                ...(deps.webUiPublicUrl && commandApproval.sessionId
-                  ? {
-                      originUrl: `${trimTrailingSlashes(deps.webUiPublicUrl.trim())}/s/${encodeURIComponent(commandApproval.sessionId)}`,
-                    }
-                  : {}),
-              },
-            ]);
+            const originUrl =
+              deps.webUiPublicUrl && commandApproval.sessionId
+                ? `${trimTrailingSlashes(deps.webUiPublicUrl.trim())}/s/${encodeURIComponent(commandApproval.sessionId)}`
+                : undefined;
+            card = approvalMessage(
+              storedApprovalCalls(commandApproval).map((call) => (originUrl ? { ...call, originUrl } : call)),
+              commandApproval.requestId,
+            );
             const asked = approvalAskedIn(commandApproval.request);
             if (asked) {
               const origin = { ...asked, sessionId: commandApproval.sessionId };

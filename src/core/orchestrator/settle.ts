@@ -135,10 +135,9 @@ export async function selectTurnResult(turn: {
   turnUserSeq: number | undefined;
   emittedEntries: Item[];
   approvalSummary: (scopeId: ScopeId, command: string, reason: string, purpose?: string) => Promise<string | undefined>;
-  issueApproval: (
-    requestId: string,
-    fields: Omit<PendingApprovalRecord, "createdAt" | "request">,
-  ) => Promise<PendingApproval>;
+  issueApprovals: (
+    issued: Map<string, Omit<PendingApprovalRecord, "createdAt" | "request">>,
+  ) => Promise<PendingApproval[]>;
   refuseApproval?: (command: string, reason: string) => TurnResult;
   withManagedRosterVersion: <T>(work: () => Promise<T>) => Promise<T>;
 }): Promise<TurnResult> {
@@ -160,7 +159,7 @@ export async function selectTurnResult(turn: {
     turnUserSeq,
     emittedEntries,
     approvalSummary,
-    issueApproval,
+    issueApprovals,
     refuseApproval,
     withManagedRosterVersion,
   } = turn;
@@ -184,7 +183,8 @@ export async function selectTurnResult(turn: {
   } else if (refuseApproval && blockedStep) {
     finalResult = refuseApproval(blockedStep.command, blockedStep.reason);
   } else if (result.pendingApprovals?.length || quarantineReleaseApprovals.length) {
-    const issued: Array<[string, Omit<PendingApprovalRecord, "createdAt" | "request">]> = [];
+    type Fields = Omit<PendingApprovalRecord, "createdAt" | "request">;
+    const issued = new Map<string, Fields>();
     const turnApprovals: Array<
       NonNullable<AgentTurnResult["pendingApprovals"]>[number] & {
         summary?: string;
@@ -202,31 +202,33 @@ export async function selectTurnResult(turn: {
         pa.approvalKey,
         input.runId,
       );
-      issued.push([
-        requestId,
-        {
-          sessionId: session.id,
-          command: pa.command,
-          reason: pa.reason,
-          blocksInput: approvalBlocksInput(pa.kind, outcome),
-          grantModes: pa.grantModes,
-          matched: pa.matched,
-          purpose: pa.purpose,
-          summary: pa.summary ?? (await approvalSummary(scopeId, pa.command, pa.reason, pa.purpose)),
-          summaryDetail: pa.summaryDetail,
-          screenedOutput: pa.screenedOutput,
-          approvalKey: pa.approvalKey,
-          kind: pa.kind,
-          call: pa.call,
-          grant: pa.grant,
-        },
-      ]);
+      issued.set(requestId, {
+        sessionId: session.id,
+        command: pa.command,
+        reason: pa.reason,
+        blocksInput: approvalBlocksInput(pa.kind, outcome),
+        grantModes: pa.grantModes,
+        matched: pa.matched,
+        purpose: pa.purpose,
+        summary: pa.summary ?? (await approvalSummary(scopeId, pa.command, pa.reason, pa.purpose)),
+        summaryDetail: pa.summaryDetail,
+        screenedOutput: pa.screenedOutput,
+        approvalKey: pa.approvalKey,
+        kind: pa.kind,
+        call: pa.call,
+        grant: pa.grant,
+      });
     }
-    const approvals = await withManagedRosterVersion(async () => {
-      const issuedApprovals: PendingApproval[] = [];
-      for (const [requestId, fields] of issued) issuedApprovals.push(await issueApproval(requestId, fields));
-      return issuedApprovals;
-    });
+    if (input.surface === "slack" && issued.size > 1) {
+      const groups = Map.groupBy(issued, ([, r]) => (r.kind === "approval" && r.call ? r.grant?.key : undefined));
+      for (const [key, group] of groups) {
+        if (!key || group.length < 2) continue;
+        const members = group.map(([id]) => id);
+        const leader = members.at(-1)!;
+        for (const [id, record] of group) record.cardBatch = id === leader ? { leader, members } : { leader };
+      }
+    }
+    const approvals = await withManagedRosterVersion(() => issueApprovals(issued));
     finalResult = turnCompleted
       ? {
           status: "ok",
