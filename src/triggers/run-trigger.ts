@@ -8,6 +8,7 @@ import type {
   TurnResult,
 } from "../types.ts";
 import type { CronScript } from "./types.ts";
+import type { RunStore } from "../runs/run-store.ts";
 import { actingScope, actsAsScope, isSystemActor, parseScopeId, wornOn } from "../types.ts";
 import type { IdentityService } from "../identity/identity-service.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
@@ -39,7 +40,7 @@ export interface TriggerDeps {
   deliveries: DeliveryStore;
   idempotency: IdempotencyStore;
   identity: IdentityService;
-  run: (req: TurnRequest) => Promise<TurnResult>;
+  run: (req: TurnRequest, queue?: RunStore["enqueue"]) => Promise<TurnResult>;
   currentScopeMembers?: CurrentScopeMembers;
   managedGroups?: Pick<ManagedGroupDirectory, "recognizes" | "members">;
   personas?: Pick<PersonaService, "role">;

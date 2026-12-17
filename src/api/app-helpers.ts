@@ -1,7 +1,7 @@
 import { recordAuditInBinding, type AuditEvent } from "../audit/audit-log.ts";
 import { recordErrorInBinding, type ErrorEvent } from "../admin/error-log.ts";
 import { type Tenant, ambientTenant } from "../tenants/context.ts";
-import { executesOnApprove, visibleCall } from "../core/orchestrator/approvals.ts";
+import { declinedByReply, executesOnApprove, visibleCall } from "../core/orchestrator/approvals.ts";
 import { replayableRequest } from "../core/orchestrator/turn-helpers.ts";
 import { isSubagentThreadRef } from "../sessions/session-syscalls.ts";
 import type {
@@ -45,6 +45,7 @@ import { selfReadAudience } from "../auth/self-read-audience.ts";
 import { isSharedRoomSession, sessionVisibleTo } from "../sessions/session-rows.ts";
 import { filterSessionsByParticipants } from "../sessions/session-participants.ts";
 import type { SessionSearchRoom } from "../sessions/session-store.ts";
+import { subagentTitle } from "../sessions/session-work.ts";
 import { UNLISTED_SESSION_SURFACES } from "../../plugins/chassis/src/session-surfaces.ts";
 import {
   createCanReadScope,
@@ -175,18 +176,23 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     return !!session && approvalCurrentForSession(session, record);
   }
 
-  async function approvalsVisibleToViewer<T extends { record: PendingApprovalRecord }>(
-    session: Session,
+  async function approvalsVisibleToViewer<T extends { record: PendingApprovalRecord; session: Session }>(
     viewer: string,
     candidates: T[],
   ): Promise<T[]> {
     const own = candidates.filter(({ record }) => samePerson(record.request?.actor.externalId, viewer));
     if (!own.length) return [];
-    if ((await managedGroupMembership(session.scopeId, viewer)) === false) return [];
-    const parsed = parseScopeId(session.scopeId);
-    if (parsed.kind !== "group" || !deps.managedGroups.recognizes(parsed.ref)) return own;
-    const participants = await deps.sessions.participantsOf(session.id);
-    return participants.some((principalId) => samePerson(principalId, viewer)) ? own : [];
+    const raisedIn = [...new Map(own.map(({ session }) => [session.id, session])).values()];
+    const member = await managedGroupMemberships(
+      raisedIn.map((session) => session.scopeId),
+      viewer,
+    );
+    const rostered = raisedIn.flatMap(({ id, scopeId }) => (inManagedGroup(scopeId) ? [id] : []));
+    const participants = rostered.length ? await deps.sessions.participantsOfMany(rostered) : null;
+    const joined = (session: Session): boolean =>
+      !rostered.includes(session.id) ||
+      participants?.get(session.id)?.some((principalId) => samePerson(principalId, viewer)) === true;
+    return own.filter(({ session }) => member.get(session.scopeId) !== false && joined(session));
   }
 
   async function approvalVisibleToViewer(
@@ -194,7 +200,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     viewer: string,
     record: PendingApprovalRecord,
   ): Promise<boolean> {
-    return (await approvalsVisibleToViewer(session, viewer, [{ record }])).length === 1;
+    return (await approvalsVisibleToViewer(viewer, [{ record, session }])).length === 1;
   }
 
   async function approvalResumable(
@@ -209,6 +215,31 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     return "ok";
   }
 
+  async function pendingApprovals(
+    raised: Array<{ key: string; record: PendingApprovalRecord; session: Session }>,
+    viewer?: string,
+  ): Promise<PendingApproval[]> {
+    const candidates = await currentApprovals(raised);
+    const visible = viewer ? await approvalsVisibleToViewer(viewer, candidates) : candidates;
+    return visible.map(({ key, record: r, session }) => ({
+      requestId: key,
+      sessionId: session.id,
+      command: r.command,
+      reason: r.reason ?? "requires approval",
+      ...(r.matched ? { matched: r.matched } : {}),
+      ...(r.purpose ? { purpose: r.purpose } : {}),
+      ...(r.summary ? { summary: r.summary } : {}),
+      ...(r.summaryDetail ? { summaryDetail: r.summaryDetail } : {}),
+      ...(r.grantModes ? { grantModes: r.grantModes } : {}),
+      ...(r.grant ? { grantCovers: r.grant.covers } : {}),
+      ...(r.grant?.caution ? { grantCaution: r.grant.caution } : {}),
+      blocksInput: r.blocksInput !== false,
+      ...(r.kind === "approval" ? { kind: r.kind } : {}),
+      ...executesOnApprove(r),
+      ...visibleCall(r),
+    }));
+  }
+
   async function pendingApprovalForSession(
     sessionId: string,
     opts: { blockingOnly: boolean; viewer?: string },
@@ -219,27 +250,67 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       deps.sessions.get(sessionId),
     ]);
     if (!session) return [];
-    const candidates = await currentApprovals(
+    return pendingApprovals(
       entries
-        .filter(([, record]) => record.sessionId === sessionId && !(opts.blockingOnly && record.blocksInput === false))
+        .filter(([, record]) => record.sessionId === session.id && !(opts.blockingOnly && record.blocksInput === false))
         .map(([key, record]) => ({ key, record, session })),
+      opts.viewer,
     );
-    const visible = opts.viewer ? await approvalsVisibleToViewer(session, opts.viewer, candidates) : candidates;
-    return visible.map(({ key, record: r }) => ({
-      requestId: key,
-      sessionId,
-      command: r.command,
-      reason: r.reason ?? "requires approval",
-      ...(r.matched ? { matched: r.matched } : {}),
-      ...(r.purpose ? { purpose: r.purpose } : {}),
-      ...(r.summary ? { summary: r.summary } : {}),
-      ...(r.summaryDetail ? { summaryDetail: r.summaryDetail } : {}),
-      ...(r.grantModes ? { grantModes: r.grantModes } : {}),
-      blocksInput: r.blocksInput !== false,
-      ...(r.kind === "approval" ? { kind: r.kind } : {}),
-      ...executesOnApprove(r),
-      ...visibleCall(r),
-    }));
+  }
+
+  async function approvalsRaisedUnder(
+    roots: readonly Session[],
+    askers: (ids: string[]) => Promise<ReadonlyArray<Session | null>>,
+  ) {
+    const descendants = roots.length ? await deps.sessions.descendantsOf(roots.map(({ id }) => id)) : [];
+    const under = new Set(descendants.map(({ id }) => id));
+    const raisedIn = new Map(roots.map((session) => [session.id, session] as const));
+    const ids = [...new Set([...raisedIn.keys(), ...under])];
+    const entries = ids.length
+      ? ((await deps.approvals?.selectEntries({ where: { field: "sessionId", anyOfFold: ids } })) ?? [])
+      : [];
+    const below = [...new Set(entries.map(([, record]) => record.sessionId))].filter(
+      (id) => under.has(id) && !raisedIn.has(id),
+    );
+    for (const session of below.length ? await askers(below) : []) if (session) raisedIn.set(session.id, session);
+    return {
+      descendants,
+      raised: entries.flatMap(([key, record]) => {
+        const session = raisedIn.get(record.sessionId);
+        return session ? [{ key, record, session }] : [];
+      }),
+    };
+  }
+
+  async function approvalsAwaitingDecision(
+    tenant: Tenant,
+    session: Session,
+    viewer: string,
+  ): Promise<PendingApproval[]> {
+    const { raised } = await approvalsRaisedUnder([session], (ids) =>
+      deps.sessions.getForParticipants(ids.map((id) => ({ principalId: viewer, sessionId: id }))),
+    );
+    const askers = new Map(raised.flatMap(({ session: s }) => (s.id === session.id ? [] : [[s.id, s] as const])));
+    const { decided, replies } = await deps.runs.approvalDecisionsInFlight(
+      tenant,
+      raised.map(({ session: s }) => s.threadRef),
+    );
+    const awaiting = await pendingApprovals(
+      raised.filter(({ key, record, session: s }) => {
+        const raisedAt = record.createdAt ?? 0;
+        const replied = replies.some(
+          (reply) =>
+            reply.threadRef === s.threadRef && reply.at >= raisedAt && declinedByReply(record, s.id, reply.actor),
+        );
+        return (decided.get(key) ?? -1) < raisedAt && !replied;
+      }),
+      viewer,
+    );
+    const listed = awaiting.map((approval) => {
+      const asker = askers.get(approval.sessionId!);
+      return asker ? { ...approval, blocksInput: false, subagent: subagentTitle(asker) } : approval;
+    });
+    return [...listed.filter((approval) => !approval.subagent), ...listed.filter((approval) => approval.subagent)];
   }
 
   async function pendingApprovalResultForThread(
@@ -1243,13 +1314,13 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     if (!matched || "mismatch" in matched) return matched;
     return resolveSteerOutcome(matched.runId, { dedupeKey });
   }
-  async function steerRun(run: Run, sent: RunSignal, queuedRunId?: string): Promise<SteerResult> {
+  async function steerRun(run: Run, sent: RunSignal, queued?: { tenant: Tenant; id: string }): Promise<SteerResult> {
     const request = sent.request;
     const signal = request?.origin
       ? { ...sent, request: { ...request, origin: withMessageId(request.origin, isSessionTurn(request)) } }
       : sent;
-    const signalId = queuedRunId
-      ? await deps.runs.steerQueued(queuedRunId, run.id, signal, deps.signals!)
+    const signalId = queued
+      ? await deps.runs.steerQueued(queued.tenant, queued.id, run.id, signal, deps.signals!)
       : await deps.signals!.send(run.id, signal);
     if (signalId) return resolveSteerOutcome(run.id, { id: signalId });
     if (signal.dedupeKey) {
@@ -1316,6 +1387,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
               attachments: _attachments,
               displayText: _display,
               envelopeWrapped: _wrapped,
+              typedOn: _typedOn,
               ...base
             } = replayableRequest(completed.request);
             turnRequest = {
@@ -1400,9 +1472,11 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     resolveReachTargetFor,
     approvalRecordIsCurrent,
     currentApprovals,
+    approvalsRaisedUnder,
     approvalResumable,
     approvalVisibleToViewer,
     pendingApprovalForSession,
+    approvalsAwaitingDecision,
     pendingApprovalResultForThread,
     awaitRun,
     mayUseSharedScope,

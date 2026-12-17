@@ -63,7 +63,7 @@ test("the single-session read applies the shared-chat membership check the sessi
   assert.ok(await built.sessions.getForParticipant(sessionId, "member"), "the member is a participant of the row");
   assert.ok(await built.app.getSessionForViewer(sessionId, asMember), "a shared-chat member reads the session");
   assert.ok(
-    (await built.app.listSessionApprovals(sessionId, "member")).length,
+    (await built.app.listSessionApprovals(testTenant, sessionId, "member")).length,
     "and reads the pending approval while membership stands",
   );
   assert.ok(

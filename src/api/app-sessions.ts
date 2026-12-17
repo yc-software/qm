@@ -130,6 +130,7 @@ export function createSessionMethods(
   | "sideChats"
   | "expandSideChat"
   | "sessionRow"
+  | "sessionRows"
   | "searchSessions"
   | "sessionBackground"
   | "readSessionBackgroundOutput"
@@ -193,6 +194,7 @@ export function createSessionMethods(
     currentResourceScopesForViewer,
     contextsFor,
     currentApprovals,
+    approvalsRaisedUnder,
     principalCanAccessCurrentScope,
     principalCanWriteScope,
     canContinueOnWeb,
@@ -556,7 +558,7 @@ export function createSessionMethods(
   const ownRunState = (run: Run | undefined) =>
     run ? { working: true as const, workingSince: run.startedAt ?? run.createdAt, workingRun: run.id } : {};
 
-  async function viewableRows(principalId: string, rows: Session[]): Promise<Session[]> {
+  async function viewable(principalId: string, rows: Session[]): Promise<Session[]> {
     const allowed = await managedGroupMemberships(
       rows.map((row) => row.scopeId),
       principalId,
@@ -566,32 +568,17 @@ export function createSessionMethods(
 
   async function decorateSessions(principalId: string, rows: Session[]): Promise<Session[]> {
     const all = rows.map(withoutStoredFacts);
-    const visibleById = new Map(all.map((session) => [session.id, session]));
-    const roots = all.map((session) => session.id);
-    const descendants = roots.length ? await deps.sessions.descendantsOf(roots) : [];
-    const descendantIds = new Set(descendants.map((d) => d.id));
-    const approvalIds = [...visibleById.keys(), ...descendantIds];
-    const approvals = approvalIds.length
-      ? await deps.approvals?.selectEntries({ where: { field: "sessionId", anyOfFold: approvalIds } })
-      : [];
-    const records = (approvals ?? []).map(([, record]) => record);
-    const below = [...new Set(records.map((record) => record.sessionId))].filter(
-      (id) => descendantIds.has(id) && !visibleById.has(id),
+    const { descendants, raised } = await approvalsRaisedUnder(all, (ids) =>
+      deps.sessions.getMany({ ids, threadRefs: [] }),
     );
-    const sessionOf = new Map(
-      [...all, ...(below.length ? await deps.sessions.getMany({ ids: below, threadRefs: [] }) : [])].map(
-        (session) => [session.id, session] as const,
-      ),
-    );
-    const approvalRows = (
-      await currentApprovals(
-        records.flatMap((record) => {
-          const session = sessionOf.get(record.sessionId);
-          return session ? [{ record, session }] : [];
-        }),
-      )
-    ).map(({ record }) => record);
+    const approvalRows = (await currentApprovals(raised)).map(({ record }) => record);
     const waiting = new Set(approvalRows.filter((r) => r.blocksInput !== false).map((r) => r.sessionId));
+    const asked = new Map<string, { pending: number; latestAt: number }>();
+    for (const { sessionId, createdAt = 0, request } of approvalRows) {
+      if (!samePerson(request?.actor.externalId, principalId)) continue;
+      const { pending, latestAt } = asked.get(sessionId) ?? { pending: 0, latestAt: 0 };
+      asked.set(sessionId, { pending: pending + 1, latestAt: Math.max(latestAt, createdAt) });
+    }
     const workingThreadRefs = await workingSessionThreadRefs(deps.sessions, deps.runs, waiting);
     const sharedAccess = new Map<string, Promise<boolean>>(
       all
@@ -684,6 +671,7 @@ export function createSessionMethods(
       subagents.size === 0 &&
       workingThreadRefs.size === 0 &&
       waiting.size === 0 &&
+      asked.size === 0 &&
       failedChildren.size === 0 &&
       jobCounts.size === 0 &&
       watchCounts.size === 0 &&
@@ -694,6 +682,7 @@ export function createSessionMethods(
       ...s,
       ...(workingThreadRefs.has(s.threadRef) ? { working: true } : {}),
       ...(waiting.has(s.id) ? { awaitingInput: true } : {}),
+      ...(asked.has(s.id) ? { approvals: asked.get(s.id)! } : {}),
       ...(failedChildren.has(s.id) ? { lastTurnFailed: true } : {}),
       ...(jobCounts.has(s.threadRef) ? { backgroundJobs: jobCounts.get(s.threadRef)! } : {}),
       ...(watchCounts.has(s.threadRef) ? { watches: watchCounts.get(s.threadRef)! } : {}),
@@ -1033,7 +1022,7 @@ export function createSessionMethods(
         firstPage ? deps.sessions.listParticipantPage(principalId, { ...filter, pinned: true, limit: 200 }) : null,
         firstPage ? deps.sessions.listParticipantPage(principalId, { ...filter, archived: true, limit: 1 }) : null,
       ]);
-      const rows = await viewableRows(principalId, [...(pinned?.sessions ?? []), ...page.sessions]);
+      const rows = await viewable(principalId, [...(pinned?.sessions ?? []), ...page.sessions]);
       let decorated = await decorateSessions(principalId, rows);
       if (query.status === "waiting") decorated = decorated.filter((s) => s.awaitingInput);
       const pinnedIds = new Set(pinned?.sessions.map((s) => s.id) ?? []);
@@ -1069,7 +1058,7 @@ export function createSessionMethods(
         more = page.next !== null;
       }
       const overview = new Set(ids);
-      const sessions = (await decorateSessions(principalId, await viewableRows(principalId, rows))).filter(
+      const sessions = (await decorateSessions(principalId, await viewable(principalId, rows))).filter(
         (s) => overview.has(s.id) || s.working || s.awaitingInput || s.subagents?.running || s.subagents?.waiting,
       );
       const mains = sessions.filter((s) => ownsMainChat(principalId, s, s.personaId));
@@ -1114,8 +1103,26 @@ export function createSessionMethods(
     async sessionChildren(principalId, sessionId) {
       const root = await sessionForViewer(sessionId, principalId);
       if (!root) return null;
-      const children = await deps.sessions.listDescendantsForParticipant(root.id, principalId, MAX_LISTED_CHILDREN);
-      return decorateSessions(principalId, children);
+      const [{ descendants, raised }, active] = await Promise.all([
+        approvalsRaisedUnder([root], (ids) => deps.sessions.getMany({ ids, threadRefs: [] })),
+        deps.runs.activeSessionIds(),
+      ]);
+      if (!descendants.length) return [];
+      const parents = new Map(descendants.map((d) => [d.id, d.parentId]));
+      const working = new Set(active);
+      const asking = new Set(raised.map(({ session }) => session.id));
+      const live = new Set<string>();
+      for (const d of descendants)
+        if (working.has(d.threadRef) || asking.has(d.id))
+          for (let id = d.id; parents.has(id) && !live.has(id); id = parents.get(id)!) live.add(id);
+      const listed = new Set([...descendants.slice(0, MAX_LISTED_CHILDREN).map((d) => d.id), ...live]);
+      return decorateSessions(principalId, await deps.sessions.listDescendantsForParticipant(principalId, [...listed]));
+    },
+
+    async sessionRows(principalId, ids) {
+      const rows = await deps.sessions.getForParticipants(ids.map((sessionId) => ({ principalId, sessionId })));
+      const mine = rows.flatMap((row) => (row ? [row] : []));
+      return (await viewable(principalId, mine)).map(withoutStoredFacts);
     },
 
     async sessionRow(principalId, ref) {

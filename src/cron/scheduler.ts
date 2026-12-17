@@ -5,7 +5,7 @@ import { wornOn, type ScopeId, type TurnRequest, type TurnResult } from "../type
 import type { Cron, CronFireLogEntry, CronFireNote, CronOrigin, CronScript } from "../triggers/types.ts";
 import type { RuntimeChoice } from "../agent/agent.ts";
 import type { IdentityService } from "../identity/identity-service.ts";
-import { isDeferred, type CronStore } from "./cron-store.ts";
+import { cronEnabled, isDeferred, isOneShotSchedule, type CronStore } from "./cron-store.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
 import type { IdempotencyStore } from "../idempotency/idempotency-store.ts";
 import { runTrigger, type TriggerDeps } from "../triggers/run-trigger.ts";
@@ -121,13 +121,13 @@ function cronFireLogReply(s: string): string {
   return truncate(s, CRON_FIRE_REPLY_MAX_CHARS);
 }
 
-function isOneShotSchedule(schedule: Cron["schedule"]): boolean {
-  return schedule.everyMs == null && schedule.cron == null;
+function isBangCommand(task: string): boolean {
+  return /^!(run|scratch)\s/.test(task.trimStart());
 }
 
 export function cronFireReadsNotes(cron: Pick<Cron, "schedule" | "action" | "loopId">): boolean {
   const task = cron.action ?? "";
-  if (cron.loopId || !task.trim() || /^!(run|scratch)\s/.test(task.trimStart())) return false;
+  if (cron.loopId || !task.trim() || isBangCommand(task)) return false;
   return !isOneShotSchedule(cron.schedule);
 }
 
@@ -171,8 +171,7 @@ function renderCronFireInput(
   refusedDelivery?: string,
 ): string {
   const task = cron.action ?? "";
-  if (!task.trim()) return task;
-  if (/^!(run|scratch)\s/.test(task.trimStart())) return task;
+  if (!task.trim() || isBangCommand(task)) return task;
   const readsNotes = cronFireReadsNotes(cron);
   return [
     "[Cron runtime context]",
@@ -241,17 +240,22 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     return deps.advisoryLock.withLock(`cron-lifecycle:${cronId}`, run);
   }
 
+  type FireOutcome = Omit<CronFireLogEntry, "fireKey" | "threadRef" | "firedAt" | "endedAt" | "scheduledAt">;
+  function recordEnded(cronId: string, fireKey: string, t: number, scheduledAt: number | undefined, o: FireOutcome) {
+    return deps.crons.recordFire(cronId, {
+      fireKey,
+      threadRef: cronFireThreadRef(cronId, fireKey),
+      firedAt: t,
+      endedAt: now(),
+      ...(scheduledAt !== undefined ? { scheduledAt } : {}),
+      ...o,
+    });
+  }
+
   async function fire(cron: Cron, t: number, fireKey: string, scheduledAt?: number): Promise<FireResult> {
     const current = await deps.crons.get(cron.id);
-    if (!current || current.archived || !current.enabled) {
-      await deps.crons.recordFire(cron.id, {
-        fireKey,
-        threadRef: cronFireThreadRef(cron.id, fireKey),
-        firedAt: t,
-        endedAt: now(),
-        status: "silent",
-        note: "Cron is no longer enabled",
-      });
+    if (!cronEnabled(current)) {
+      await recordEnded(cron.id, fireKey, t, undefined, { status: "silent", note: "Cron is no longer enabled" });
       return { authzFailed: true };
     }
     const skipped =
@@ -259,15 +263,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
         ? await deps.skipFire?.(current).catch(reportFailureAs(`scheduler: skip check for cron ${cron.id}`, undefined))
         : undefined;
     if (skipped) {
-      await deps.crons.recordFire(cron.id, {
-        fireKey,
-        threadRef: cronFireThreadRef(cron.id, fireKey),
-        firedAt: t,
-        endedAt: now(),
-        scheduledAt,
-        status: "silent",
-        note: skipped,
-      });
+      await recordEnded(cron.id, fireKey, t, scheduledAt, { status: "silent", note: skipped });
       return { authzFailed: false };
     }
     return fireEnabled(current, t, fireKey, scheduledAt);
@@ -297,12 +293,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
         }
       if (result.inFlight) return { authzFailed: false, inFlight: true };
       if (!result.duplicate) {
-        await deps.crons.recordFire(cron.id, {
-          fireKey,
-          threadRef,
-          firedAt: t,
-          endedAt: now(),
-          ...(scheduledAt !== undefined ? { scheduledAt } : {}),
+        await recordEnded(cron.id, fireKey, t, scheduledAt, {
           status: result.status ?? "ok",
           ...(result.note ? { note: truncate(result.note, CRON_FIRE_REPLY_MAX_CHARS) } : {}),
         });
@@ -360,24 +351,14 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       );
     } catch (e) {
       if (e instanceof TransientTurnFailure) throw e;
-      await deps.crons.recordFire(cron.id, {
-        fireKey,
-        threadRef,
-        firedAt: t,
-        endedAt: now(),
-        ...(scheduledAt !== undefined ? { scheduledAt } : {}),
+      await recordEnded(cron.id, fireKey, t, scheduledAt, {
         status: "failed",
         note: truncate(errMessage(e), CRON_FIRE_REPLY_MAX_CHARS),
       });
       throw e;
     }
     if (outcome.ran || outcome.authzFailed) {
-      await deps.crons.recordFire(cron.id, {
-        fireKey,
-        threadRef,
-        firedAt: t,
-        endedAt: now(),
-        ...(scheduledAt !== undefined ? { scheduledAt } : {}),
+      await recordEnded(cron.id, fireKey, t, scheduledAt, {
         status: outcome.status ?? (outcome.authzFailed ? "refused" : "ok"),
         ...(outcome.note ? { note: truncate(outcome.note, CRON_FIRE_REPLY_MAX_CHARS) } : {}),
         ...(outcome.reply !== undefined ? { reply: cronFireLogReply(outcome.reply) } : {}),
@@ -642,7 +623,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       try {
         const preparing = withWork(async (): Promise<RunNowResult> => {
           const cron = await deps.crons.get(cronId);
-          if (!cron || cron.archived || !cron.enabled) return { started: false, reason: "unavailable" };
+          if (!cronEnabled(cron)) return { started: false, reason: "unavailable" };
           const t = now();
           const fireKey = `cron:${cron.id}:manual:${randomUUID()}`;
           const begin = await deps.crons.beginFire(

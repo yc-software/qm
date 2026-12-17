@@ -60,17 +60,22 @@ test("a web turn keeps the client surface it came from on its run", async () => 
 test("a steer that missed its run replays with the client that run came from", async () => {
   const threadRef = "web:alice:client-surface-orphan";
   const response = await postTurn({ clientSurface: "embedded" }, threadRef);
-  const { runId } = (await response.json()) as { runId: string };
-  const claimed = await built.runs.claimById(runId, "worker", 60_000);
-  await built.runs.complete(runId, claimed!.leaseToken!, { status: "ok", reply: "done" });
+  const posted = (await response.json()) as { runId: string };
+  const finish = async (id: string) =>
+    built.runs.complete(id, (await built.runs.claimById(id, "worker", 60_000))!.leaseToken!, { status: "ok" });
+  await finish(posted.runId);
+  const typed = { ...(await built.runs.get(posted.runId))!.request, typedOn: { desktopApp: false as const } };
+  const runId = (await built.runs.enqueue({ sessionId: threadRef, request: typed })).run.id;
+  await finish(runId);
   await built.signals.send(runId, { kind: "steer", text: "one more thing" });
   await built.app.replayOrphanedRunSignals(runId);
   const replays = (await built.runs.inFlightForThread(threadRef)).filter((run) =>
     run.dedupKey?.startsWith("signal-replay:"),
   );
   assert.deepEqual(
-    replays.map((run) => [run.request.surface, run.request.clientSurface]),
-    [["web", "embedded"]],
+    replays.map((run) => [run.request.surface, run.request.clientSurface, run.request.typedOn]),
+    [["web", "embedded", undefined]],
+    "and not as a message the person typed",
   );
 });
 

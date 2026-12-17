@@ -135,7 +135,7 @@ test("workspace paths cannot be granted even when a Files record has that path",
     grantedBy: "U1",
   });
   assert.deepEqual(await acl.handlesFor(tenant, [grantee]), [
-    { handlePath: "shared/notes.txt", ownerScopeId: owner, fileId: file.id, permission: "read" },
+    { source: "acl_grant", handlePath: "shared/notes.txt", ownerScopeId: owner, fileId: file.id, permission: "read" },
   ]);
 });
 

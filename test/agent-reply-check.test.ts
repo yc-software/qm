@@ -4,10 +4,11 @@ import { createAgent } from "../src/agent/agent-run.ts";
 import { createModelRoutes } from "../src/model/model-route.ts";
 import { REPLY_CHECK_LIMITS, replyCheckPrompt, type AgentTurnInput, type ReplyVerdict } from "../src/agent/agent.ts";
 import { storedItem, type Item } from "../src/sessions/items.ts";
-import type { RunSignal, RunSignalStore } from "../src/runs/run-signal-store.ts";
+import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
 import { reconstructMessagesFromHistory } from "../src/agent/replay.ts";
 import { forModelContext } from "../src/agent/context-compaction.ts";
-import { TEST_TENANT } from "./support/test-tenant.ts";
+import { testDatabaseUrl } from "./support/test-database.ts";
+import { sse, textReplyEvents } from "./support/gateway-stream.ts";
 import { personalScope } from "../src/types.ts";
 
 type Sink = { entries: Item[] };
@@ -34,47 +35,12 @@ function turnInput(sessionId: string, sink: Sink, overrides: Partial<AgentTurnIn
   };
 }
 
-function sse(events: Array<Record<string, unknown>>): Response {
-  const body = events.map((event) => `event: ${event.type as string}\ndata: ${JSON.stringify(event)}\n\n`).join("");
-  return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
-}
-
-function textReplyEvents(text: string, thinking?: string): Array<Record<string, unknown>> {
-  const at = thinking ? 1 : 0;
-  return [
-    {
-      type: "message_start",
-      message: {
-        id: "msg_1",
-        type: "message",
-        role: "assistant",
-        content: [],
-        model: "claude-test",
-        stop_reason: null,
-        usage: { input_tokens: 5, output_tokens: 0 },
-      },
-    },
-    ...(thinking
-      ? [
-          { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "" } },
-          { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking } },
-          { type: "content_block_stop", index: 0 },
-        ]
-      : []),
-    { type: "content_block_start", index: at, content_block: { type: "text", text: "" } },
-    { type: "content_block_delta", index: at, delta: { type: "text_delta", text } },
-    { type: "content_block_stop", index: at },
-    { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 3 } },
-    { type: "message_stop" },
-  ];
-}
-
 function fakeModel(replies: string[], thinking?: string) {
   const requests: Array<Array<{ role: string; content: unknown }>> = [];
   const realFetch = globalThis.fetch;
   globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
     requests.push((JSON.parse(String(init?.body ?? "{}")) as { messages?: [] }).messages ?? []);
-    return sse(textReplyEvents(replies[Math.min(requests.length, replies.length) - 1]!, thinking));
+    return sse(textReplyEvents(replies[Math.min(requests.length, replies.length) - 1]!, { thinking }));
   }) as typeof globalThis.fetch;
   return { requests, restore: () => (globalThis.fetch = realFetch) };
 }
@@ -84,37 +50,6 @@ const userText = (message: { content: unknown }) =>
 
 const emDashVerdict: ReplyVerdict = { action: "retry", reason: "em dash", message: "Rewrite it without em dashes." };
 const emDash = async (draft: string) => (draft.includes("\u2014") ? emDashVerdict : undefined);
-
-function memorySignals(): RunSignalStore {
-  const queued = new Map<string, Array<{ id: string; signal: RunSignal }>>();
-  const listeners = new Map<string, Set<() => void>>();
-  let next = 0;
-  return {
-    async send(runId, signal) {
-      const id = String(next++);
-      queued.set(runId, [...(queued.get(runId) ?? []), { id, signal }]);
-      for (const cb of listeners.get(runId) ?? []) cb();
-      return id;
-    },
-    runForDedupeKey: async () => undefined,
-    pending: async (runId) => [...(queued.get(runId) ?? [])],
-    acknowledge: async (runId, id) =>
-      void queued.set(
-        runId,
-        (queued.get(runId) ?? []).filter((s) => s.id !== id),
-      ),
-    outcome: async () => undefined,
-    steerAuthors: async () => [],
-    pendingRuns: async () => [...queued.keys()].map((id) => ({ tenantId: TEST_TENANT, id })),
-    prune: async () => {},
-    onSignal(runId, cb) {
-      const set = listeners.get(runId) ?? new Set();
-      set.add(cb);
-      listeners.set(runId, set);
-      return () => set.delete(cb);
-    },
-  };
-}
 
 test("a reply that fails the check streams, is persisted as retracted, and is rewritten as a new reply", async () => {
   const agent = createAgent({ routes: createModelRoutes({ apiKey: "sk-test" }) });
@@ -254,7 +189,7 @@ test("a check that throws never retracts", async () => {
 });
 
 test("a stop pressed while the check runs keeps the finished reply instead of retracting it", async () => {
-  const signals = memorySignals();
+  const signals = createPostgresRunSignalStore(testDatabaseUrl());
   const agent = createAgent({ routes: createModelRoutes({ apiKey: "sk-test" }), signals });
   const sink: Sink = { entries: [] };
   const model = fakeModel(["draft \u2014 one", "never requested"]);

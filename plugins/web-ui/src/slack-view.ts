@@ -1,5 +1,5 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { stillWorking, THINKING_STEP } from "../../chassis/src/still-working.ts";
+import { THINKING_STEP } from "../../chassis/src/still-working.ts";
 import { deliveredSilence, messageText, SILENCE_TOOLS, type AssistantWork, type CoreSession } from "./core-bridge.ts";
 import { activityItems } from "./items.ts";
 import { REACTION_PREFIX, splitOnce } from "./slack-text.ts";
@@ -144,5 +144,5 @@ export function slackBranchStatus(
   const working = subagentRows(list, rootId).filter((row) => row.state === "working");
   const row = working.find((r) => r.session.purpose?.trim()) ?? working[0];
   if (!row) return null;
-  return { label: stillWorking(row.session.purpose?.trim() || THINKING_STEP), sessionId: row.session.id };
+  return { label: row.session.purpose?.trim() || THINKING_STEP, sessionId: row.session.id };
 }

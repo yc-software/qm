@@ -95,7 +95,9 @@ test("conditional replacement validates file grants before changing persisted ac
 test("shared handles use the Files name and ID and disappear when the file is disabled or deleted", async () => {
   const { files, acl } = await fixture();
   await acl.grant(tenant, grant);
-  const expected = [{ handlePath: "shared/report.md", fileId: "F1", ownerScopeId: owner, permission: "read" }];
+  const expected = [
+    { source: "acl_grant", handlePath: "shared/report.md", fileId: "F1", ownerScopeId: owner, permission: "read" },
+  ];
   assert.deepEqual(await acl.handlesFor(tenant, [recipient]), expected);
   assert.deepEqual(await acl.handlesForAudience(tenant, [bob], recipient, org, entitledScopes), expected);
   assert.deepEqual(await acl.handlesForAudience(tenant, [], recipient, org, entitledScopes), []);

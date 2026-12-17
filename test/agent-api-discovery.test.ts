@@ -126,11 +126,15 @@ test("discovery for an org admin's turn with person authority includes the admin
     assert.deepEqual(body.admin, { isAdmin: true, role: "org_admin" });
     const p = paths(body);
     assert.ok(p.includes("/v1/admin/scopes"));
+    assert.ok(p.includes("/v1/admin/scopes/:scopeId/:resource"));
     assert.ok(p.includes("/v1/admin/users"));
     assert.ok(p.includes("/v1/admin/grants"));
     assert.ok(body.guidance.some((g: string) => g.includes("confirm before any mutation")));
     assert.doesNotMatch(JSON.stringify(body), /DM only|only from a DM|bulk config imports require/);
     assert.equal(p.filter((x: string) => x === "/v1/admin/whoami").length, 1, "whoami listed once, not duplicated");
+    assert.equal(p.filter((x: string) => x === "/v1/admin/scopes").length, 1);
+    const member = await listApis(s.base, await capFor("U1", { personAuthority: true }));
+    assert.ok(!paths(member.body).includes("/v1/admin/scopes"));
   } finally {
     await s.close();
   }
@@ -176,23 +180,6 @@ test("discovery advertises the deployment share endpoint, with guidance", async 
       body.guidance.some((g: string) => g.includes("POST /v1/shares/deploy/:id") && g.includes('scope:"org"')),
       "share guidance is present",
     );
-  } finally {
-    await s.close();
-  }
-});
-
-test("discovery includes admin routes for a verified human thread reply", async () => {
-  const s = await start();
-  try {
-    const { body } = await listApis(s.base, await capFor("admin-alice", { personAuthority: true }));
-    const p = paths(body);
-    assert.ok(p.includes("/v1/admin/scopes/:scopeId/:resource"));
-    assert.equal(p.filter((path) => path === "/v1/admin/whoami").length, 1);
-    assert.equal(p.filter((path) => path === "/v1/admin/scopes").length, 1);
-    assert.ok(body.guidance.some((g: string) => g.includes("confirm before any mutation")));
-    assert.doesNotMatch(JSON.stringify(body), /DM only|only from a DM|bulk config imports require/);
-    const member = await listApis(s.base, await capFor("U1", { personAuthority: true }));
-    assert.ok(!paths(member.body).includes("/v1/admin/scopes"));
   } finally {
     await s.close();
   }

@@ -57,10 +57,24 @@ export function createSlackDeliveryJobs(
   };
 
   const start = async (): Promise<() => Promise<void>> => {
-    const boss = poolBoss(() => pg, { migrate: false, superviseIntervalSeconds: 10, monitorIntervalSeconds: 10 });
-    boss.on("error", (e) => reportFailure("slack delivery jobs", e));
-    const workers: string[] = [];
     let next = 0;
+    const boss = poolBoss(
+      () => ({
+        ...pg,
+        listen: (channel, onNotification, onReconnect) =>
+          pg.listen(channel, (payload) => (payload === QUEUE ? wake() : onNotification(payload)), onReconnect),
+      }),
+      {
+        migrate: false,
+        useListenNotify: true,
+        superviseIntervalSeconds: 10,
+        monitorIntervalSeconds: 10,
+      },
+    );
+    boss.on("error", (e) => reportFailure("slack delivery jobs", e));
+    boss.on("warning", (w) =>
+      reportFailure("slack delivery jobs: warning", new Error(w.message), JSON.stringify(w.data)),
+    );
     const send = (c: Conversation, startAfter?: number): Promise<string | null> => {
       const key = `${c.tenantId}:${c.type}:${c.target}`;
       return boss.send(QUEUE, c, {
@@ -69,20 +83,29 @@ export function createSlackDeliveryJobs(
         ...(startAfter ? { startAfter: new Date(startAfter) } : {}),
       });
     };
-    const wake = (): void => {
-      if (workers.length) boss.notifyWorker(workers[next++ % workers.length]!);
-    };
-    const enqueue = async (c: Conversation, startAfter?: number): Promise<void> => {
-      await send(c, startAfter);
-      if (startAfter) setTimeout(() => workers.forEach(wake), startAfter - Date.now() + 1_000).unref();
-      else wake();
+    const wake = (busyOnly = false): void => {
+      const active = boss.getWipData().filter((w) => w.name === QUEUE && w.state === "active");
+      if (!busyOnly && active.length) {
+        for (let i = 0; i < active.length; i++) {
+          const idx = (next + i) % active.length;
+          if (active[idx]!.count === 0) {
+            next = (idx + 1) % active.length;
+            boss.notifyWorker(active[idx]!.id);
+            return;
+          }
+        }
+      }
+      for (const w of busyOnly ? active.filter((w) => w.count > 0) : active) boss.notifyWorker(w.id);
     };
     const deliver = async ([job]: Job<Conversation>[]): Promise<void> => {
       const c = job!.data;
       try {
         const until = await inTenant(c.tenantId, (tenant) => drain(tenant, c));
-        if (until) await enqueue(c, until);
-        wake();
+        if (until) {
+          await send(c, until);
+          setTimeout(() => wake(), Math.max(0, until - Date.now()) + 1_000).unref();
+        }
+        wake(true);
       } catch (e) {
         if (!errorAlreadyReported(e))
           reportFailure("slack delivery job failed", e, `${c.tenantId} ${c.type} ${c.target}`);
@@ -93,21 +116,32 @@ export function createSlackDeliveryJobs(
       const heads = await store.pendingHeads(SLACK_DELIVERY_TYPES);
       if (!heads.length) return;
       await Promise.all(heads.map((c) => send(c)));
-      workers.forEach(wake);
     };
     let unsubscribe = (): void => {};
     try {
       await boss.start();
-      await boss.createQueue(QUEUE, { policy: "short", retryDelay: Math.ceil(claimMs / 1000), heartbeatSeconds: 10 });
+      await boss.createQueue(QUEUE, {
+        policy: "short",
+        retryDelay: Math.ceil(claimMs / 1000),
+        heartbeatSeconds: 10,
+        notify: true,
+      });
+      if (!(await boss.getQueue(QUEUE))?.notify) await boss.updateQueue(QUEUE, { notify: true });
       await boss.createQueue(SWEEP, { policy: "short" });
       await boss.schedule(SWEEP, "* * * * *");
-      for (let i = 0; i < SLACK_DELIVERY_WORKERS; i++)
-        workers.push(
-          await boss.work<Conversation>(QUEUE, { pollingIntervalSeconds: 10, groupConcurrency: 1 }, deliver),
-        );
+      await boss.work<Conversation>(
+        QUEUE,
+        {
+          pollingIntervalSeconds: 10,
+          notifyPollingIntervalSeconds: 10,
+          groupConcurrency: 1,
+          localConcurrency: SLACK_DELIVERY_WORKERS,
+        },
+        deliver,
+      );
       unsubscribe = store.onEnqueue((type, target, tenantId) => {
         if (SLACK_DELIVERY_TYPES.includes(type))
-          void enqueue({ tenantId, type, target }).catch((e: unknown) =>
+          void send({ tenantId, type, target }).catch((e: unknown) =>
             reportFailure("slack delivery: not queued; the next sweep queues it", e, `${tenantId} ${type} ${target}`),
           );
       });

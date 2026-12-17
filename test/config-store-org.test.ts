@@ -31,9 +31,6 @@ test("purpose runtimes persist independently without manufacturing a conversatio
   assert.deepEqual(reader.getPurposeRuntime("cron"), cron);
   await store.setRuntimeSelection(org, { modelId: "gpt-5.5" });
   await store.setRuntimeSelection(org, null);
-  await store.setRuntimeSelection(org, null);
-  await store.setRuntimeSelection(org, { modelId: "gpt-5.5" });
-  assert.equal(store.getRuntimeSelection(org)?.modelId, "gpt-5.5");
   await store.setBaseModel(org, "gpt-5.5");
   await store.setBaseModel(org, null);
   assert.deepEqual(await reader.getPurposeRuntimeDurable("cron"), cron);

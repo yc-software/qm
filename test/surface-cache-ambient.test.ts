@@ -1404,6 +1404,8 @@ test("a person's ask that degrades to proactive beside a Slack bot's worker runs
   assert.deepEqual(alone.signals, [], "the person's ask left the bot's worker alone");
   assert.ok(alone.next && !alone.next.request.botActor, "the person's ask runs as its own unmarked worker");
   const deploy = { container, ts: "730.3", authorId: "U-deploybot", bot: true, text: "deploy queued", createdAt: 3 };
+  const together = await wakeBesideLiveWorker("!engage", first, [ask, deploy, plusOne]);
+  assert.equal(together.signals[0].request.origin.mixedAmbientBatch, true);
   const mixed = await wakeBesideLiveWorker("!engage-asked", first, [ask, deploy, plusOne]);
   await settle(async () => {
     mixed.signals.push(...(await takeSignals(mixed.built.signals, mixed.live.id)));
@@ -1411,6 +1413,7 @@ test("a person's ask that degrades to proactive beside a Slack bot's worker runs
     return mixed.signals.length > 0 && Boolean(mixed.next);
   });
   assert.equal(mixed.signals.map((s) => s.kind).join(), "steer", "the bot's post joins the bot's worker");
+  assert.equal(mixed.signals[0].request.origin.mixedAmbientBatch, undefined);
   assert.ok(!mixed.next.request.botActor, "the person's ask runs as its own unmarked worker");
   assert.ok(!mixed.next.request.text.includes("deploy queued"), "the bot's post doesn't reach the person's worker");
 });

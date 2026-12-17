@@ -57,13 +57,13 @@ import {
   getSlackConfigToken,
   putSlackConfigToken,
   deleteSlackConfigToken,
-  getSlackEmojiList,
   getSlackInstallation,
   putSlackInstallation,
   createSlackInstallation,
   slackOAuthCallback,
   startSlackInstallation,
 } from "./admin/slack-installation.ts";
+import { getSlackEmojiList } from "./admin/slack-emoji.ts";
 import { managedSlackEvent, managedSlackRequest } from "./admin/slack-relay.ts";
 import { deleteModelProvider, getModelProviders, putModelProvider } from "./admin/model-providers.ts";
 import { deleteCustomProvider, getCustomProviders, putCustomProvider } from "./admin/custom-providers.ts";

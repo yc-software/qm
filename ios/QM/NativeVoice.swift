@@ -641,7 +641,7 @@ final class NativeVoiceModel: NSObject {
           "text": text, "threadRef": threadRef, "scopeId": scopeID,
           "timezone": TimeZone.current.identifier,
           "idempotencyKey": Self.submissionKey(revision: current, delegation: delegation),
-          "fastMode": true,
+          "fastMode": true, "spoken": true,
         ])
       guard current == revision, !Task.isCancelled else { return }
       if let id = submission.runId {
@@ -673,7 +673,7 @@ final class NativeVoiceModel: NSObject {
         "api/runs/\(run.apiComponent)/signal",
         body: [
           "kind": "steer", "text": text, "threadRef": threadRef, "scopeId": scopeID,
-          "remark": remark,
+          "remark": remark, "spoken": true,
         ],
         accepting: [409])
       guard current == revision, !Task.isCancelled else { return }
@@ -707,20 +707,12 @@ final class NativeVoiceModel: NSObject {
     }
     guard followed.insert(runID).inserted else { return }
     var latest: Run?
-    var reported = -Double.infinity
     do {
       try await client.stream(runID.apiComponent) { event in
         guard current == revision else { throw CancellationError() }
         guard let run = event.run else { return }
         latest = run
         transcript.appendActivity(run.activity ?? [], runID: runID)
-        if Self.clock - reported >= 4,
-          let item = NativeWorkItem.items(run.activity ?? []).last(where: { !$0.isThinking })
-        {
-          reported = Self.clock
-          bridge.progress(String(item.label(active: true).prefix(160)), run: runID)
-          flushEvents()
-        }
       }
     } catch {
       Log.background.failure("Following voice hand-off events", error)
@@ -922,14 +914,14 @@ struct VoiceView: View {
     .sensoryFeedback(.selection, trigger: model.muted)
     .background(QMTheme.paper).navigationBarTitleDisplayMode(.inline)
     .alert(
-      "Talk to this agent directly?", isPresented: $confirmingAgentVoice
+      "Talk to this subagent directly?", isPresented: $confirmingAgentVoice
     ) {
       Button("Start voice", action: startVoice)
       Button("Cancel", role: .cancel) {}
     } message: {
       if let conversation = model.conversation {
         Text(
-          "You’ll be speaking directly to \(NativeAgentBranch.name(conversation)), a delegated agent. Spoken requests may change the work it reports to its parent conversation."
+          "You’ll be speaking directly to \(NativeAgentBranch.name(conversation)), a delegated subagent. Spoken requests may change the work it reports to its parent conversation."
         )
       }
     }

@@ -1,5 +1,9 @@
 import "./support/auto-fake-sprites.ts";
 import { test } from "node:test";
+import { randomUUID } from "node:crypto";
+import { installPrincipalLinks } from "../src/directory/person.ts";
+import { chatBefore } from "../src/auto-pilot/merge-chat.ts";
+import { PARENT_INTERRUPT, USER_STOP } from "../src/sessions/session-syscalls.ts";
 import assert from "node:assert/strict";
 import { Readable, PassThrough } from "node:stream";
 import { finished } from "node:stream/promises";
@@ -19,8 +23,8 @@ import { withoutGitHubTokens } from "../src/core/orchestrator/credential-catalog
 import { personalCredentialId } from "../src/credentials/personal-git.ts";
 import type { ServerDeps } from "../src/api/deps.ts";
 import { newApprovalRecord } from "../src/core/orchestrator/approvals.ts";
-import { APPROVAL_LIFETIME_MS, scopeId, type TurnRequest } from "../src/types.ts";
-import type { BrokerFetch } from "../src/api/credential-broker.ts";
+import { scopeId, type TurnRequest } from "../src/types.ts";
+import type { BrokerFetch, BrokerRequest } from "../src/api/credential-broker.ts";
 
 const actor = { externalId: "U1" };
 
@@ -77,7 +81,90 @@ async function call(path: string, claims: CapabilityClaims, deps: ServerDeps) {
   return { status: res.statusCode, body: Buffer.concat(chunks).toString("utf8") };
 }
 
-test("a casual reply to QM's merge question merges only that PR and head, using the approver's own credential", async () => {
+async function mergeSession() {
+  const built = buildApp(signedConfig());
+  const threadRef = randomUUID();
+  const scope = scopeId("personal", "U1");
+  const { id: sessionId } = await built.sessions.getOrCreateByThread(threadRef, "dm", scope, undefined, "web");
+  return { built, sessionId, threadRef };
+}
+
+test("a submission claim checks the transcript, queue, lease and question in the same statement", async () => {
+  const { built, sessionId, threadRef } = await mergeSession();
+  const { runs, signals, sessions, mergeQuestions: questions } = built;
+  assert.ok(questions);
+  const actor = { id: "U1", type: "internal" as const };
+  const q = {
+    key: `chat-pr-question:${randomUUID()}`,
+    actorId: actor.id,
+    threadRef,
+    owner: "example",
+    repo: "app",
+    number: 1,
+    from: "b".repeat(40),
+    sha: "a".repeat(40),
+  };
+  assert.ok(await questions.record(testTenant, q));
+  const { run } = await runs.enqueue({
+    sessionId: threadRef,
+    request: {
+      actor,
+      origin: { kind: "human" },
+      conversation: { kind: "dm", threadRef, audience: [actor] },
+      text: "yes",
+    },
+  });
+  const live = await runs.claimById(run.id, "worker", 60000);
+  assert.ok(live?.leaseToken);
+  const read = () => signals.chatSignals(testTenant, [run.id], [threadRef]);
+  const before = await read();
+  const append = (turnId: string, text: string) =>
+    sessions.append({ sessionId, turnId }, { kind: "UserMessage", text, body: { speakerId: actor.id } });
+  const last = await append(run.id, "yes");
+  const recorded = await questions.matches(testTenant, q, run.createdAt);
+  assert.ok(recorded && typeof recorded !== "string");
+  const claim = (snapshot: typeof before, lease = live) =>
+    questions.claim(testTenant, recorded, lease, run, snapshot, last);
+  await signals.send(run.id, { kind: "steer", text: "yes", ts: "repeat" });
+  assert.equal(await claim(before), "changed");
+  const fresh = await read();
+  assert.equal(await claim(fresh, { ...live, leaseToken: "superseded" }), "expired");
+  assert.deepEqual((await Promise.all([claim(fresh), claim(fresh)])).sort(), ["claimed", "used"]);
+  await append(randomUUID(), "wait");
+  assert.equal(await claim(fresh), "changed");
+  await questions.record(testTenant, { ...q, number: 2 });
+  assert.equal(await claim(fresh), "expired");
+  await runs.noteTurnUserSeq(run.id, last.seq);
+  await runs.complete(run.id, live.leaseToken, { status: "ok", reply: "done" });
+  const completed = (seq: number) => signals.chatSignals(testTenant, [], [threadRef], { [run.id]: seq });
+  assert.equal((await completed(last.seq)).at(-1)?.kind, "done");
+  assert.deepEqual(await completed(last.seq + 1), []);
+});
+
+test("a split merge question keeps the scope stated before a long tool run", async () => {
+  const {
+    built: { sessions },
+    sessionId,
+    threadRef: thread,
+  } = await mergeSession();
+  const turnId = randomUUID(),
+    id = randomUUID();
+  await sessions.appendMany({ sessionId, turnId }, [
+    { kind: "UserMessage", text: "status?", body: {} },
+    { kind: "ToolCall", callId: "scope", body: { action: "post", text: "Only this revision." } },
+    { kind: "ToolResult", callId: "scope", body: { ok: true } },
+    { kind: "SteeringMessage", text: "Understood.", body: { speakerId: "U1" } },
+    ...Array.from({ length: 105 }, (_, i) => ({ kind: "ToolCall" as const, callId: String(i), body: {} })),
+    { kind: "UserMessage", text: "A tool was approved.", hidden: true, body: {} },
+    { kind: "ToolCall", callId: "question", body: { action: "post", text: "Merge it?" } },
+    { kind: "ToolResult", callId: "question", body: { ok: true } },
+  ]);
+  const reply = await sessions.append({ sessionId, turnId: id }, { kind: "UserMessage", text: "yes", body: {} });
+  const chat = await chatBefore(sessions, { id, sessionId: thread, turnUserSeq: reply.seq });
+  assert.equal(chat?.text, "QM: Only this revision.\n\nPerson: Understood.\n\nQM: Merge it?");
+});
+
+test("chat consent follows one PR through reviewed fixes, using the approver's own credential", async () => {
   const { built, github } = await setup();
   const sha = "c".repeat(40);
   const judged: string[] = [];
@@ -111,14 +198,38 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   const writes: { url: string; body?: string }[] = [];
   let mergeAnswer = { status: 200, body: { merged: true } as object };
   let reviewVerdict = "accept";
-  const reviewedBase = "a".repeat(40);
+  let reviewedBase = "a".repeat(40);
   let currentBase = reviewedBase;
   let headRefOid = sha;
+  let mergeStateStatus = "BLOCKED";
   let replyAge = 0;
+  let replyTime = 0;
+  let changeTimestamp = false;
+  let editDuringJudgment = false;
+  let edited = false;
+  let speaker = actorId;
   let questionRun = "question";
+  let capabilityReply = "";
+  let pending = "";
+  let controlSignals: object[] = [];
+  let queued = "";
+  let superseded = false;
+  let steerOnRefresh = 0;
+  let withdrawOnRead = 0;
+  let instruction = "wait";
+  let sender = actorId;
+  let withdrawDuringJudgment = false;
+  let replaceDuringJudgment = false;
+  let deliverDuringJudgment = false;
+  let revision = "";
   const upstream: BrokerFetch = async (url, init) => {
     assert.equal(init.headers.Authorization, "Bearer ghp-owner-token");
     if (url.endsWith("/graphql") && JSON.parse(init.body!).query.startsWith("query")) {
+      if (steerOnRefresh && --steerOnRefresh === 0) pending = instruction;
+      const contexts = {
+        nodes: [{ __typename: "StatusContext", context: "smoke", state: "SUCCESS" }],
+        pageInfo: { hasNextPage: false, endCursor: null },
+      };
       const pullRequest = {
         id: "P",
         state: "OPEN",
@@ -126,31 +237,93 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
         baseRefOid: currentBase,
         isMergeQueueEnabled: false,
         isInMergeQueue: false,
+        mergeStateStatus,
+        statusCheckRollup: { commit: { oid: headRefOid }, contexts },
+        reviewThreads: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
       };
       return { status: 200, text: async () => JSON.stringify({ data: { repository: { pullRequest } } }) };
     }
     if (init.method === "GET") {
       assert.ok(url.includes("/compare/"));
-      const answer = { merge_base_commit: { sha: currentBase } };
+      const original = url.includes(`${"a".repeat(40)}...${sha}`);
+      const patch = original ? "round prices" : revision;
+      const answer = {
+        merge_base_commit: { sha: original && revision ? "a".repeat(40) : currentBase },
+        files: [
+          {
+            filename: "total.ts",
+            status: "modified",
+            patch:
+              patch &&
+              `${original ? "" : "@@ -1 +1 @@\n+inserted\n"}@@ -${original ? 1 : 6} +8 @@\n+unchanged\n${Array.from({ length: 1000 }, (_, i) => `+shared context ${i}\n`).join("")}${original ? "+removed\n" : ""}+${patch}`,
+          },
+        ],
+      };
       return { status: 200, text: async () => JSON.stringify(answer) };
     }
     writes.push({ url, body: init.body });
     return { status: mergeAnswer.status, text: async () => JSON.stringify(mergeAnswer.body) };
   };
+  const receipt = (runId: string) => ({
+    kind: "steer",
+    runId,
+    actorId,
+    surface: request.surface,
+    origin: request.origin,
+    threadRef: claims.threadRef,
+    conversationKind: "dm",
+    pending: true,
+  });
   const deps = {
     ...testCore(),
     keychain: built.keychain,
     idempotency: built.idempotency,
-    mergeQuestions: createMergeQuestionStore(testPgPool()),
+    mergeQuestions: {
+      ...createMergeQuestionStore(testPgPool()),
+      claim: async (_t: unknown, _q: unknown, _run: unknown, reply: { id: string }) =>
+        (await built.idempotency.once(`chat-merge:${reply.id}:acme/repo#1`, async () => {})) ? "claimed" : "used",
+    },
+    signals: {
+      chatSignals: async (_tenant: typeof testTenant, ids: string[]) => {
+        const source = receipt(ids[1]!);
+        const saved = later
+          .flatMap((item) => {
+            const { ts } = item.body as { ts?: string };
+            if (!ts || (ts === "first" && pending)) return [];
+            const position = ["z-late", "tied"].indexOf(ts) + 1;
+            return [
+              {
+                ...source,
+                ts,
+                runId: item.turnId,
+                text: item.text,
+                pending: false,
+                actorId: ts === "synthetic" ? null : actorId,
+                createdAt: ts === "transferred" || ts === "z-late" ? 1 : 2,
+                queuedRunId: position ? ts : null,
+                queuedSeq: position ? String(position) : null,
+              },
+            ];
+          })
+          .sort((a, b) => a.ts.localeCompare(b.ts));
+        return [
+          ...(pending ? [{ ...source, actorId: sender, ts: "first", text: pending, createdAt: 2 }] : []),
+          ...saved,
+          ...controlSignals,
+          ...(queued ? [{ ...receipt("other"), kind: "pending", text: queued, createdAt: 3, queuedSeq: "3" }] : []),
+        ];
+      },
+    },
     brokerFetch: upstream,
     runs: {
       get: async (id: string) => ({
         id,
         sessionId: id.startsWith("delegated") ? "child" : "dm:U1:git",
+        turnUserSeq: 10,
         status: "running",
-        leaseToken: "lease",
+        leaseToken: superseded ? "reclaimed" : "lease",
         leaseExpiresAt: Date.now() + 10_000,
-        createdAt: Date.now() - replyAge,
+        createdAt: replyTime,
         request: {
           ...request,
           ...(id.endsWith("continuation") ? { text: "yes", approval: { requestId: "log-card", approved: true } } : {}),
@@ -163,26 +336,75 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
     sessions: {
       get: async () => ({ threadRef: "agent:main:subagent:worker", parentSessionId: "s1", scopeId: claims.scopeId }),
       getByThread: async () => ({ id: "s1", threadRef: claims.threadRef, scopeId: claims.scopeId }),
-      getItems: async (_: string, opts: { turnId?: string; sinceSeq?: number }) => {
-        if (opts.turnId) return [{ kind: "UserMessage", seq: 9, text: request.text, body: {} }];
-        if (opts.sinceSeq) return later;
+      getItems: async (
+        _: string,
+        opts: { turnId?: string; beforeSeq?: number; sinceSeq?: number; seqs?: number[]; resultsFor?: string[] },
+      ) => {
+        const original = {
+          kind: "UserMessage",
+          seq: 10,
+          turnId: opts.turnId ?? capabilityReply,
+          text: edited ? "wait" : request.text,
+          body: { speakerId: speaker },
+        };
+        if (opts.turnId) {
+          assert.deepEqual(opts.seqs, [10]);
+          return [original];
+        }
+        if (opts.resultsFor)
+          return [
+            { kind: "ToolResult", seq: 6, turnId: questionRun, callId: "p", body: { ok: true } },
+            { kind: "ToolResult", seq: 8, turnId: questionRun, callId: "c", body: { ok: true } },
+          ];
+        if (opts.sinceSeq && !opts.beforeSeq) {
+          if (withdrawOnRead && --withdrawOnRead === 0) queued = "wait";
+          return [original, ...later.filter((item) => item.seq > opts.sinceSeq!)];
+        }
         return [
-          { kind: "UserMessage", seq: 5, text: "fix the flaky test", body: {} },
-          { kind: "UserMessage", seq: 6, text: "A delegated task finished.", hidden: true, body: {} },
+          { kind: "UserMessage", seq: 3, text: "fix the flaky test", body: {} },
+          { kind: "UserMessage", seq: 4, text: "A delegated task finished.", hidden: true, body: {} },
+          { kind: "ToolCall", seq: 5, callId: "p", body: { action: "post", text: "acme/repo#1 is green." } },
           {
             kind: "ToolCall",
             seq: 7,
             callId: "c",
-            body: { action: "post", text: "CI is green. Merge acme/repo#1?" },
+            body: { action: "post", text: "Merge it?" },
           },
-          { kind: "ToolResult", seq: 8, turnId: questionRun, callId: "c", body: { ok: true } },
-          { kind: "AgentMessage", seq: 8, text: "I asked whether to merge.", body: {} },
+          { kind: "AgentMessage", seq: 9, text: "I asked whether to merge.", body: {} },
         ];
       },
     },
     autoPilotAsk: async (_system: string, prompt: string) => {
       judged.push(prompt);
-      const consent = prompt.includes("<merge>acme/repo#1 ") && /<reply>\n(ship it|yes)/.test(prompt);
+      if (changeTimestamp) replyTime--;
+      if (editDuringJudgment) edited = true;
+      if (withdrawDuringJudgment && prompt.includes("yes, go ahead")) later = [{ ...steer, turnId: "continuation" }];
+      if (replaceDuringJudgment && prompt.includes("yes, go ahead")) {
+        later = [{ ...steer, turnId: "continuation", text: pending }];
+        pending = "";
+      }
+      if (deliverDuringJudgment && prompt.includes("yes, go ahead")) {
+        later = ["first", "second", "tied", "z-late"].map((ts, i) => ({
+          ...steer,
+          seq: 12 + i,
+          turnId: "continuation",
+          text: pending,
+          body: { speakerId: actorId, ts },
+        }));
+        pending = "";
+      }
+      if (request.text === "ship it after review") superseded = true;
+      if (prompt.includes("<revisions>"))
+        return {
+          answer: JSON.stringify({ routine: !prompt.includes("charge customer"), reason: "would charge customer" }),
+          model: "m",
+        };
+      if (prompt.includes("would charge customer"))
+        return { answer: JSON.stringify({ consent: "ask", reason: "missing disclosure" }), model: "m" };
+      if (prompt.includes("only that revision"))
+        return { answer: JSON.stringify({ consent: "ask", reason: "revision changed" }), model: "m" };
+      const consent =
+        prompt.includes("<merge>acme/repo#1 ") && /<reply>\n(ship it|yes)/.test(prompt) && !prompt.includes("wait");
       return { answer: JSON.stringify({ consent, reason: consent ? "agreed" : "no approval" }), model: "m" };
     },
     autoPilotReviews: {
@@ -193,8 +415,10 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
       }),
     },
   };
-  let later: object[] = [];
-  async function run(body = input, capability: CapabilityClaims = claims, replyRun?: string) {
+  let later: { seq: number; kind: string; turnId?: string; text: string; body: object; hidden?: boolean }[] = [];
+  async function run(body: BrokerRequest = input, capability: CapabilityClaims = claims, replyRun?: string) {
+    replyTime = Date.now() - replyAge;
+    capabilityReply = replyRun ?? `r${turn}`;
     let status = 0;
     let response: unknown;
     await initial.handle({
@@ -222,24 +446,45 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   }
   const { chatReplyRunId: _, ...unspoken } = claims;
   const question = { ...unspoken, runId: questionRun };
-  assert.equal((await run(input, question)).status, 403);
+  const prepare = { credential: github, url: input.url, method: "GET", mergeQuestionFor: sha };
+  assert.equal((await run({ ...prepare, method: "PUT" }, question)).status, 400);
+  const changed = await run({ ...prepare, mergeQuestionFor: "b".repeat(40) }, question);
+  assert.equal((changed.response as { error: string }).error, "auto_pilot_merge_held");
+  reviewVerdict = "request-changes";
+  const rejected = await run(prepare, question);
+  assert.equal((rejected.response as { error: string }).error, "auto_pilot_merge_held");
+  reviewVerdict = "accept";
+  const ask = await run(prepare, question);
+  assert.equal(ask.status, 403);
+  assert.equal((ask.response as { error: string }).error, "merge_consent_required");
+  request.text = "yes";
+  assert.equal((await run()).status, 403);
+  assert.equal(judged.length, 0);
+  assert.equal(writes.length, 0);
+  mergeStateStatus = "CLEAN";
   const second = { ...input, url: input.url.replace("/1/", "/2/") };
+  assert.equal((await run(prepare, { ...claims, runId: "ask-only" })).status, 403);
+  assert.equal(writes.length, 0);
+  assert.equal(judged.length, 0);
   const ambiguous = { ...question, runId: "multiple" };
   assert.equal((await run(input, ambiguous)).status, 403);
   const secondHold = await run(second, ambiguous);
   assert.equal(secondHold.status, 403);
+  assert.equal((secondHold.response as { error: string }).error, "auto_pilot_merge_held");
   assert.equal((secondHold.response as { pullRequest: string }).pullRequest, `acme/repo#2 at ${sha}`);
+  assert.ok((secondHold.response as { reason: string }).reason.includes("does not answer"));
   questionRun = ambiguous.runId;
   request.text = "yes";
   assert.equal((await run()).status, 403);
   assert.equal((await run(second)).status, 403);
   assert.equal(judged.length, 0);
   questionRun = question.runId;
-  request.text = "what's left on it?";
+  request.text = "do not merge";
   const held = await run();
   assert.equal(held.status, 403);
+  assert.equal((held.response as { error: string }).error, "auto_pilot_merge_held");
   assert.equal((held.response as { pullRequest: string }).pullRequest, `acme/repo#1 at ${sha}`);
-  assert.ok(judged[0]!.includes(`<chat_before>\nQM: CI is green. Merge acme/repo#1?\n</chat_before>`));
+  assert.ok(judged[0]!.includes(`<chat_before>\nQM: acme/repo#1 is green.\n\nQM: Merge it?\n</chat_before>`));
   request.text = "ship it";
   assert.equal((await run(input, unspoken)).status, 403);
   const priorJudgments = judged.length;
@@ -267,8 +512,12 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   turn++;
   const child = { ...claims, runId: "delegated", threadRef: "child" };
   questionRun = "unbound";
-  assert.equal((await run(input, child, "root-question")).status, 403);
+  const delegatedAsk = await run(prepare, child, "root-question");
+  assert.equal((delegatedAsk.response as { error: string }).error, "merge_consent_required");
   questionRun = "handback";
+  controlSignals = [{ kind: "steer", text: "wait", ts: "child-stop", request: { ...request, text: "wait" } }];
+  assert.equal((await run(input, child, "web-reply")).status, 403);
+  controlSignals = [];
   assert.equal((await run(input, child, "web-reply")).status, 200);
   questionRun = "unbound";
   assert.equal((await run(second, { ...child, runId: "delegated-other" }, "root-question")).status, 403);
@@ -288,27 +537,255 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   assert.equal((await run(input, continuation, "delegated")).status, 403);
   const childCard = { ...claims, runId: "delegated-continuation", threadRef: "child" };
   assert.equal((await run(input, childCard, "web-reply")).status, 403);
-  replyAge = APPROVAL_LIFETIME_MS + 1;
+  replyAge = 60_000;
   assert.equal((await run(input, continuation, "slack-reply")).status, 403);
   replyAge = 0;
   questionRun = "another-question";
   assert.equal((await run(input, continuation, "slack-reply")).status, 403);
   questionRun = "question";
+  revision = "charge customer";
+  currentBase = reviewedBase = "b".repeat(40);
+  const retargeted = await run(input, { ...claims, runId: "retargeted" });
+  assert.equal((retargeted.response as { reason: string }).reason, "would charge customer");
+  currentBase = reviewedBase = "a".repeat(40);
+  revision = "";
   headRefOid = "d".repeat(40);
-  request.text = `ship it. Separate note: acme/repo#1 at ${headRefOid}`;
-  assert.equal(
-    (await run({ ...input, body: input.body.replace(sha, headRefOid) }, continuation, "slack-reply")).status,
-    403,
-  );
-  headRefOid = sha;
+  const updated = { ...input, body: input.body.replace(sha, headRefOid) };
+  reviewVerdict = "request-changes";
+  assert.equal((await run(updated, continuation, "slack-reply")).status, 403);
+  reviewVerdict = "accept";
+  assert.equal((await run(updated, { ...claims, runId: "missing-diff" })).status, 403);
+  revision = "charge customer";
+  assert.equal((await run({ ...prepare, mergeQuestionFor: headRefOid }, question)).status, 403);
+  const different = await run(updated, { ...claims, runId: "different-work" });
+  assert.equal((different.response as { error: string }).error, "merge_consent_required");
+  questionRun = "different-work";
+  const undisclosed = await run(updated, { ...claims, runId: "generic" });
+  assert.equal((undisclosed.response as { reason: string }).reason, "would charge customer\nmissing disclosure");
+  questionRun = "question";
+  request.text = "yes, only that revision";
+  const both = await run(updated, { ...claims, runId: "pinned-and-material" });
+  assert.equal((both.response as { reason: string }).reason, "revision changed\nwould charge customer");
+  revision = "round cents";
+  const changedScope = await run(updated, { ...claims, runId: "scope-question" });
+  assert.equal((changedScope.response as { error: string }).error, "merge_consent_required");
   request.text = "ship it";
-  assert.equal((await run(input, continuation, "slack-reply")).status, 200);
+  questionRun = "scope-question";
+  assert.equal((await run(updated)).status, 200);
+  turn++;
+  questionRun = "question";
+  const count = judged.length;
+  assert.equal((await run(updated, continuation, "slack-reply")).status, 200);
+  assert.equal(judged.length, count + 2);
+  assert.doesNotMatch(judged[count]!, /round cents/);
+  assert.match(judged.at(-1)!, /-\+round prices.*\+\+round cents/s);
+  assert.doesNotMatch(judged.at(-1)!, /shared context 500/);
+  assert.equal(judged.at(-1)!.split("unchanged").length, 2);
+  assert.match(judged.at(-1)!, /-@@ -1 .*\+@@ -6 /s);
+  assert.match(judged.at(-1)!, /inserted/);
+  assert.match(judged.at(-1)!, /-\+removed/);
+  assert.equal(writes.at(-1)?.body, updated.body);
+  headRefOid = sha;
   turn++;
   assert.deepEqual(await run(input, claims, "slack-reply"), {
     status: 409,
     response: { error: "consent_used", message: "This reply already approved a merge. Ask again for another one." },
   });
-  assert.equal(writes.length, 2);
+  assert.equal(writes.length, 3);
+  await testPgPool()
+    .forTenant(testTenant)
+    .q(`UPDATE idempotency SET json = jsonb_set(json, '{at}', to_jsonb($3::bigint)) WHERE tenant_id = $1 AND id = $2`, [
+      testTenant.id,
+      "chat-pr-question:question",
+      Date.now() - 30 * 3600_000,
+    ]);
+  replyAge = 25 * 3600_000;
+  request.text = "actually wait";
+  assert.equal((await run(input, continuation, "withdrawn-reply")).status, 403);
+  request.text = "ship it";
+  assert.equal((await run(input, continuation, "reassessed-reply")).status, 200);
+  replyAge = 0;
+  request.text = "what is left?";
+  pending = "ship it";
+  assert.equal((await run()).status, 403);
+  assert.doesNotMatch(judged.at(-1)!, /ship it/);
+  pending = "";
+  const steer = {
+    kind: "SteeringMessage",
+    turnId: `r${turn}`,
+    seq: 12,
+    text: "actually wait",
+    body: { speakerId: actorId, ts: "second" },
+  };
+  later = [{ ...steer, text: "ship it", body: { ...steer.body, ts: "tied" } }];
+  assert.equal((await run()).status, 403);
+  assert.doesNotMatch(judged.at(-1)!, /ship it/);
+  later = [];
+  later = [{ ...steer, text: "ship it" }];
+  assert.equal((await run()).status, 403);
+  assert.doesNotMatch(judged.at(-1)!, /ship it/);
+  later = [];
+  request.text = "ship it";
+  controlSignals = [
+    {
+      ...receipt(steer.turnId),
+      text: "yes",
+      ts: "ambient",
+      origin: { kind: "ambient", live: true },
+      conversationKind: "channel",
+    },
+  ];
+  assert.equal((await run()).status, 403);
+  controlSignals = [];
+  later = [steer];
+  assert.equal((await run()).status, 403);
+  controlSignals = [
+    { kind: "steer", text: "[approval decision]", isApproval: true },
+    { kind: "steer", text: "session update", origin: request.origin, sessionSenderId: "another-session" },
+    { kind: "steer", text: "ambient update", origin: { kind: "automation" }, botActor: true },
+    { ...receipt("bot"), kind: "pending", botActor: true, text: "bot says wait" },
+    { kind: "abort", runId: "bot", botRunsOnly: true, reason: USER_STOP, scope: "session" },
+    { kind: "running", runId: "wake", text: "automated wake", origin: { kind: "automation" } },
+    { kind: "abort", runId: "wake", reason: PARENT_INTERRUPT, scope: "run" },
+  ];
+  pending = request.text;
+  later = [{ ...steer, seq: 11, text: pending, body: { ...steer.body, ts: "first" } }, steer];
+  const beforeWithdrawal = judged.length;
+  assert.equal((await run()).status, 403);
+  assert.equal(judged.length, beforeWithdrawal + 2);
+  assert.match(judged.at(-1)!, /<reply>\nship it\n<\/reply>\n<pending>\n.*actually wait/);
+  later = [steer];
+  assert.equal((await run()).status, 403);
+  later.push({ ...steer, seq: 13, text: pending, body: { ...steer.body, ts: "first" } });
+  pending = "";
+  assert.equal((await run()).status, 403);
+  assert.equal(judged.length, beforeWithdrawal + 2);
+  later = [steer, { ...steer, seq: 13, text: "ship it", body: { speakerId: actorId, ts: "transferred" } }];
+  assert.equal((await run()).status, 403);
+  assert.equal(judged.length, beforeWithdrawal + 2);
+  for (const ts of ["tied", "z-late"]) {
+    const before: number = judged.length;
+    later = [steer, { ...steer, seq: 13, text: "ship it", body: { speakerId: actorId, ts } }];
+    assert.equal((await run()).status, 403);
+    assert.equal(judged.length, before + 2);
+    assert.match(judged.at(-1)!, /<pending>\n.*ship it.*actually wait/);
+  }
+  later = [{ ...steer, text: "yes", body: { speakerId: actorId, ts: "synthetic" } }];
+  assert.equal((await run()).status, 403);
+  later = [{ ...steer, text: request.text, body: { ...steer.body, ts: "first", attachments: [] } }];
+  pending = request.text;
+  controlSignals.push({
+    kind: "steer",
+    text: "yes",
+    origin: { kind: "direct" },
+    surface: "web",
+    conversationKind: "dm",
+  });
+  assert.equal((await run()).status, 403);
+  controlSignals.pop();
+  controlSignals.push({ kind: "abort", runId: "bot", reason: USER_STOP, scope: "session" });
+  assert.equal((await run()).status, 403);
+  controlSignals.pop();
+  controlSignals.push({ kind: "abort", runId: "wake", reason: USER_STOP, scope: "session" });
+  assert.equal((await run()).status, 403);
+  controlSignals.pop();
+  controlSignals.push({ kind: "abort" });
+  assert.equal((await run()).status, 403);
+  controlSignals.pop();
+  controlSignals.push({
+    ...receipt(steer.turnId),
+    botActor: true,
+    origin: { kind: "automation", mixedAmbientBatch: true },
+    text: "Bot: ready. Person: wait.",
+  });
+  assert.equal((await run()).status, 403);
+  controlSignals.pop();
+  queued = "wait";
+  assert.equal((await run()).status, 403);
+  queued = "yes, go ahead";
+  const queuedFollowUp = { ...receipt("other"), ts: "queued", createdAt: 3, text: "wait" };
+  controlSignals.push(queuedFollowUp);
+  assert.equal((await run()).status, 403);
+  assert.match(judged.at(-1)!, /<pending>\n.*yes, go ahead.*wait/);
+  queuedFollowUp.text = queued;
+  const replay = { ...queuedFollowUp, runId: `r${turn}`, ts: "redelivery", pending: false, replayedTo: "other" };
+  controlSignals.push(replay);
+  replay.text = "wait";
+  assert.equal((await run()).status, 403);
+  replay.text = queued;
+  controlSignals.push(
+    { ...replay, ts: "replay", replayedTo: "promoted" },
+    { ...queuedFollowUp, runId: replay.runId, queuedRunId: "promoted", queuedSeq: "4" },
+  );
+  assert.equal((await run()).status, 200);
+  queued = "";
+  assert.match(judged.at(-1)!, /<pending>\n.*yes, go ahead/);
+  assert.doesNotMatch(judged.at(-1)!, /approval decision|session update|ambient update/);
+  controlSignals = [];
+  turn++;
+  later = [];
+  request.text = "ship it after review";
+  assert.equal((await run()).status, 403);
+  superseded = false;
+  request.text = "ship it";
+  turn++;
+  pending = "";
+  const beforeMismatch = judged.length;
+  speaker = "someone-else";
+  assert.equal((await run()).status, 403);
+  speaker = actorId;
+  edited = true;
+  assert.equal((await run()).status, 403);
+  assert.equal(judged.length, beforeMismatch);
+  edited = false;
+  changeTimestamp = true;
+  assert.equal((await run(input, continuation, "changed-time")).status, 403);
+  changeTimestamp = false;
+  replyAge = 0;
+  editDuringJudgment = true;
+  assert.equal((await run(input, continuation, "edited")).status, 403);
+  editDuringJudgment = false;
+  edited = false;
+  withdrawOnRead = 2;
+  assert.equal((await run(input, continuation, "late-queue")).status, 403);
+  assert.equal(await built.idempotency.committed("chat-merge:late-queue:acme/repo#1"), false);
+  queued = "";
+  steerOnRefresh = 2;
+  assert.equal((await run(input, continuation, "old-reply")).status, 403);
+  assert.equal(await built.idempotency.committed("chat-merge:old-reply:acme/repo#1"), false);
+  assert.equal(writes.length, 5);
+  pending = "";
+  instruction = "yes, go ahead";
+  steerOnRefresh = 2;
+  const beforeRepeat = judged.length;
+  deliverDuringJudgment = true;
+  sender = "linked";
+  installPrincipalLinks({
+    canonical: (key) => (key === "linked" ? actorId : undefined),
+    aliases: () => [],
+    userId: () => undefined,
+    claim: () => {},
+  });
+  try {
+    assert.equal((await run(input, continuation, "repeated-reply")).status, 200);
+  } finally {
+    installPrincipalLinks(null);
+    sender = actorId;
+  }
+  assert.equal(judged.length, beforeRepeat + 2);
+  assert.match(judged.at(-1)!, /ship it\n<\/reply>\n<pending>\n.*yes, go ahead/);
+  assert.equal(writes.length, 6);
+  deliverDuringJudgment = false;
+  later = [];
+  pending = instruction;
+  replaceDuringJudgment = true;
+  assert.equal((await run(input, continuation, "replaced-reply")).status, 403);
+  replaceDuringJudgment = false;
+  later = [];
+  pending = instruction;
+  withdrawDuringJudgment = true;
+  assert.equal((await run(input, continuation, "changed-reply")).status, 403);
+  assert.equal(writes.length, 6);
 });
 
 test("tool approval keeps the original chat run on the resumed GitHub broker token", async () => {

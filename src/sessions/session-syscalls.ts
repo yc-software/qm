@@ -663,6 +663,7 @@ export async function stopSessionRuns(
       kind: "abort",
       ...(stop.reason ? { reason: stop.reason } : {}),
       ...(stop.scope ? { scope: stop.scope } : {}),
+      ...(stop.botRunsOnly ? { botRunsOnly: true } : {}),
     });
     const withdrawn =
       run.status === "pending" && (await deps.runs.withdraw(run.id, { unstartedOnly: sparesDescendants(stop.scope) }));

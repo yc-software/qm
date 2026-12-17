@@ -28,10 +28,11 @@ interface CreateEnvironmentInput {
 export interface EnvironmentStore {
   create(input: CreateEnvironmentInput): Promise<Environment>;
   get(id: string): Promise<Environment | null>;
-  list(): Promise<Environment[]>;
+  list(name?: string): Promise<Environment[]>;
   attach(scopeId: ScopeId, environmentId: string, attachedBy: string): Promise<void>;
   getAttachment(scopeId: ScopeId): Promise<EnvironmentAttachment | null>;
   attachmentsFor(environmentId: string): Promise<EnvironmentAttachment[]>;
+  attachmentsOf(environmentIds: readonly string[]): Promise<EnvironmentAttachment[]>;
   targetScopes(tenant: Tenant): Promise<string[]>;
 }
 
@@ -68,6 +69,10 @@ export function createPostgresEnvironmentStore(
   const now = opts.now ?? (() => Date.now());
   const pg = createPgPool(connectionString);
   const { q } = pg;
+  const attachmentsOf = async (environmentIds: readonly string[]) =>
+    (await q("SELECT * FROM environment_attachments WHERE environment_id = ANY($1::text[])", [environmentIds])).map(
+      rowToAttachment,
+    );
   return {
     async create(input): Promise<Environment> {
       const ts = now();
@@ -83,8 +88,11 @@ export function createPostgresEnvironmentStore(
       const rows = await q("SELECT * FROM environments WHERE id = $1", [id]);
       return rows[0] ? rowToEnvironment(rows[0]) : null;
     },
-    async list(): Promise<Environment[]> {
-      const rows = await q("SELECT * FROM environments WHERE org_id = $1 ORDER BY updated_at DESC", [configOrgId()]);
+    async list(name): Promise<Environment[]> {
+      const rows = await q(
+        "SELECT * FROM environments WHERE org_id = $1 AND ($2::text IS NULL OR name = $2) ORDER BY updated_at DESC",
+        [configOrgId(), name ?? null],
+      );
       return rows.map(rowToEnvironment);
     },
     async attach(scopeId, environmentId, attachedBy): Promise<void> {
@@ -100,10 +108,8 @@ export function createPostgresEnvironmentStore(
       const rows = await q("SELECT * FROM environment_attachments WHERE scope_id = $1", [scopeId]);
       return rows[0] ? rowToAttachment(rows[0]) : null;
     },
-    async attachmentsFor(environmentId): Promise<EnvironmentAttachment[]> {
-      const rows = await q("SELECT * FROM environment_attachments WHERE environment_id = $1", [environmentId]);
-      return rows.map(rowToAttachment);
-    },
+    attachmentsFor: (environmentId) => attachmentsOf([environmentId]),
+    attachmentsOf,
     async targetScopes(tenant) {
       const rows = await pg.forTenant(tenant).q(
         `SELECT id AS scope_id FROM environments WHERE tenant_id = $1 AND org_id = $2

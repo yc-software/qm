@@ -1,4 +1,5 @@
 import type { App } from "../../api/app-types.ts";
+import { withoutGuestNamespace } from "../../resolution/guest-audience.ts";
 import type { IngestEvent } from "../../surface-cache/types.ts";
 import type { SurfaceAction } from "../contract.ts";
 import type { GenericChatClient } from "./client.ts";
@@ -9,6 +10,7 @@ import {
   genericChatAction,
   genericChatMessageId,
   genericChatTs,
+  parseGenericChatRef,
   type GenericChatRef,
 } from "./protocol.ts";
 
@@ -29,6 +31,18 @@ function ownPost(deps: GenericChatMessages, container: string, messageId: string
     messageId,
     { self: true, includeDeleted: true },
   );
+}
+
+export async function hasGenericChatReply(app: Pick<App, "readSurfaceMessages">, threadRef: string, messageId: string) {
+  const ref = parseGenericChatRef(withoutGuestNamespace(threadRef));
+  if (!ref) return false;
+  const post = await findMessage(
+    { readMessages: (target, opts) => app.readSurfaceMessages(target, { ...opts, sub: ref.thread ?? null }) },
+    chatContainer(ref),
+    messageId,
+    { self: true },
+  );
+  return post !== undefined;
 }
 
 function ownEvent(container: string, ts: string, createdAt: number): IngestEvent {

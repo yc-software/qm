@@ -422,7 +422,9 @@ function projectMenuKey(scopeId: string): string {
   return `project:${scopeId}`;
 }
 
-export function defaultSessionTitle(s: CoreSession): string {
+export type TitledSession = Pick<CoreSession, "id" | "title" | "type" | "surface" | "channelName">;
+
+export function defaultSessionTitle(s: TitledSession): string {
   const automation = automationRunLabel(s);
   if (automation) return automation;
   const surface = surfaceOf(s);
@@ -432,7 +434,7 @@ export function defaultSessionTitle(s: CoreSession): string {
   return surface === "chat" ? "Direct message" : "Untitled chat";
 }
 
-function channelLabel(s: CoreSession): string | null {
+function channelLabel(s: TitledSession): string | null {
   return s.channelName && s.channelName.trim() ? `#${s.channelName.replace(/^#/, "")}` : null;
 }
 
@@ -447,7 +449,7 @@ export function groupDmTitle(s: CoreSession): TemplateResult | string {
   </span>`;
 }
 
-export function sessionTitle(s: CoreSession): string {
+export function sessionTitle(s: TitledSession): string {
   return s.title && s.title.trim() ? s.title : defaultSessionTitle(s);
 }
 

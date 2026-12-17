@@ -20,7 +20,8 @@ export interface Me {
   slackWorkspaceUrl?: string | null;
   slackAppIconUrl?: string | null;
   slackConnected?: boolean;
-  chatSurfaces?: { kind: string; label: string; mark?: string }[];
+  appConnections?: boolean;
+  chatSurfaces?: { kind: string; label: string; mark?: string; url?: string }[];
   impersonatedBy?: string | null;
   displayName?: string | null;
   hasSentWebMessage?: boolean;

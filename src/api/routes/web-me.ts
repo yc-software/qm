@@ -17,6 +17,7 @@ import { webNotificationsOn } from "../../notifications/reply-notifications.ts";
 import { personalScope, scopeId } from "../../types.ts";
 import { voiceUsable } from "./voice.ts";
 import { personIds } from "../../directory/person.ts";
+import { isUsableComposioKey } from "../../credentials/keychain.ts";
 import { botFirstEnabled } from "../../sessions/main-chat.ts";
 
 export interface WebMeConfig {
@@ -64,8 +65,8 @@ async function me(ctx: ApiCtx): Promise<void> {
   const config = deps.web?.me;
   if (!actor || !config) return sendJson(res, 404, { error: "not_found" });
   const user = actor.p;
-  const [permissions, slack, slackInstalled, auth, branding, starters, teammate, hasSentWebMessage] = await Promise.all(
-    [
+  const [permissions, slack, slackInstalled, auth, branding, starters, teammate, hasSentWebMessage, appConnections] =
+    await Promise.all([
       permissionsOf(ctx, user),
       app.directoryMeta().catch(swallowAs("web: /me directory meta", { workspaceUrl: null, appIconUrl: null })),
       workspaceSlackConfigured(deps, tenantOf(ctx).id).catch(swallowAs("web: /me slack installation", false)),
@@ -76,8 +77,11 @@ async function me(ctx: ApiCtx): Promise<void> {
       deps.sessions
         .personHasSentWebMessage(tenantOf(ctx), personIds(user))
         .catch(swallowAs("web: /me web message history", true)),
-    ],
-  );
+      deps.serviceCreds
+        .listServiceCredentials(scopeId("org", orgId()))
+        .then((creds) => creds.some(isUsableComposioKey))
+        .catch(swallowAs("web: /me app connections", false)),
+    ]);
   const slackConnected = Boolean(slackInstalled);
   const generated = Boolean(deps.suggestedActivities);
   return sendJson(res, 200, {
@@ -93,6 +97,7 @@ async function me(ctx: ApiCtx): Promise<void> {
     slackWorkspaceUrl: slack.workspaceUrl,
     slackAppIconUrl: slack.appIconUrl,
     ...(slackConnected ? { slackConnected: true } : {}),
+    ...(appConnections ? { appConnections: true } : {}),
     chatSurfaces: app.chatSurfaces(),
     individualModelAuth: auth.individualModelAuth,
     modelAuthConnected: auth.connections.some(

@@ -198,6 +198,7 @@ import {
   createCanReadScope,
   createCanManageScope,
   createCanWriteScope,
+  createCanWriteAnyScope,
   createCurrentScopeMembers,
   createIsCurrentSharedScopeMember,
   createManagesArtifactHome,
@@ -367,7 +368,7 @@ import { claimThenBind } from "./tenants/claim.ts";
 import { expireStaleApprovals } from "./core/approval-requester.ts";
 import type { RunSignalStore } from "./runs/run-signal-store.ts";
 import { createPostgresRunSignalStore } from "./runs/postgres-run-signal-store.ts";
-import { isTerminal, type Run, type RunStore } from "./runs/run-store.ts";
+import { isTerminal, type EnqueueInput, type EnqueueResult, type Run, type RunStore } from "./runs/run-store.ts";
 import { createRunPreemption, createWorker, SHUTDOWN_RELEASE_MS } from "./runs/worker.ts";
 import {
   createNoopInstanceRegistry,
@@ -1681,14 +1682,12 @@ export function buildApp(
       })),
     );
   };
-  const runs: RunStore = {
-    ...runStore.runs,
-    async enqueue(input) {
+  const announceQueued = async (input: EnqueueInput, result: EnqueueResult): Promise<void> => {
+    if (result.deduped) return;
+    try {
       const known = await sessions.getByThread(input.sessionId);
       const participants = known ? await sessions.participantsOf(known.id) : [];
       const ancestors = known?.parentSessionId ? await workingAncestors(known) : [];
-      const result = await runStore.runs.enqueue(input);
-      if (result.deduped) return result;
       sessionStateBus.emit({
         threadRef: input.sessionId,
         ...(known ? { sessionId: known.id } : {}),
@@ -1704,6 +1703,15 @@ export function buildApp(
           at: result.run.createdAt,
           participants: ancestor.participants,
         });
+    } catch (error) {
+      reportFailure("runs: announce working", error, `thread=${input.sessionId}`);
+    }
+  };
+  const runs: RunStore = {
+    ...runStore.runs,
+    async enqueue(input, client) {
+      const result = await runStore.runs.enqueue(input, client);
+      if (!client) await announceQueued(input, result);
       return result;
     },
   };
@@ -1958,6 +1966,8 @@ export function buildApp(
     },
   });
   const managedGroups = sharedChats.directory;
+  const currentSharedScopes = (principalId: string, scopes: readonly ScopeId[]) =>
+    currentSharedScopesOf({ managedGroups, directory, identity }, principalId, scopes);
   const personaStore = createPostgresPersonaStore(databaseUrl);
   const personas = createPersonaService({
     store: personaStore,
@@ -1965,8 +1975,7 @@ export function buildApp(
     teams,
     sessions,
     isActive: isActiveMember,
-    memberOf: (principalId, scopes) =>
-      currentSharedScopesOf({ managedGroups, directory, identity }, principalId, scopes),
+    memberOf: currentSharedScopes,
     config: configStore,
     settingModelId: async (scope) => {
       const settings = await readChatRuntimeSettings(configStore, runtimeOrgScope, scope, fallback);
@@ -1988,7 +1997,8 @@ export function buildApp(
     auditLog,
   });
   const canReadScope = createCanReadScope({ managedGroups, directory, identity, teams, sessions, personas });
-  const canWriteScope = createCanWriteScope({ managedGroups, directory, identity, teams, personas });
+  const writeMembership = { managedGroups, directory, identity, teams, personas };
+  const canWriteScope = createCanWriteScope(writeMembership);
   const isOrgAdmin = async (principalId: string): Promise<boolean> =>
     (await admin.adminStatusOf(ambientTenant(), identity.classify(principalId))).role === "org_admin";
   const canManageScope = createCanManageScope({ managedGroups, directory, identity, sessions, personas });
@@ -1997,7 +2007,10 @@ export function buildApp(
     canManageScope,
   );
   const currentScopeMembers = createCurrentScopeMembers({ managedGroups, directory, identity });
-  const isCurrentSharedScopeMember = createIsCurrentSharedScopeMember({ managedGroups, directory, identity });
+  const isCurrentSharedScopeMember = Object.assign(
+    createIsCurrentSharedScopeMember({ managedGroups, directory, identity }),
+    { many: currentSharedScopes },
+  );
   membership.canReadScope = canReadScope;
   membership.canManageScope = canManageScope;
   membership.canUseSandboxScope = async (actorId, scopeId) =>
@@ -2028,7 +2041,7 @@ export function buildApp(
     leaderLease,
     advisoryLock,
     canReadScope,
-    canWriteScope,
+    canWriteAnyScope: createCanWriteAnyScope(writeMembership),
     externalSharingAllowed: (ownerScopeId) => externalAppSharingAllowed(featureFlags, ownerScopeId),
     canManageEmail: async (email) =>
       (await vouchedInternalEmail(email)) ||
@@ -2129,6 +2142,9 @@ export function buildApp(
     artifactMap<Webhook>("webhooks", ["ownerScopeId"]),
     artifactMap<WebhookHistory>("webhook_history"),
   );
+  const approvalGrants = createPostgresMap<CommandApprovalGrant>(pgArtifactMap.pool, "approval_grants", [], {
+    foldColumns: { actorId: "actor_id", sessionId: "session_id" },
+  });
   const approvals = createApprovalStore(
     artifactMap<PendingApprovalRecord>("approvals", ["sessionId", "cardTo"]),
     deliveries,
@@ -2279,6 +2295,7 @@ export function buildApp(
               surfaceCache: cachedMessages,
               ...(config.genericChat.label ? { label: config.genericChat.label } : {}),
               ...(config.genericChat.mark ? { mark: config.genericChat.mark } : {}),
+              url: config.genericChat.url,
             }),
           ]
         : []),
@@ -2368,7 +2385,7 @@ export function buildApp(
     serviceCreds,
     deliveries,
     approvals,
-    approvalGrants: artifactMap<CommandApprovalGrant>("approval_grants", ["actorId"]),
+    approvalGrants,
     promptSnapshots,
     processes,
     monitors,
@@ -2574,6 +2591,7 @@ export function buildApp(
     sandbox,
     files,
     approvals,
+    approvalGrants,
     continueApproval: (decision, actorId) => continueApproval(decision, actorId),
     sessionStateBus,
     ledgerEventBus,
@@ -2832,13 +2850,13 @@ export function buildApp(
   orchestratorDeps.channelPolicy = channelPolicy;
   orchestratorDeps.surfaceCache = surfaceCache;
   const resolveRecipient = (query: string) => app.resolveRecipient(query);
-  const runTriggered = async (req: TurnRequest): Promise<TurnResult> => {
+  const runTriggered = async (req: TurnRequest, queue?: RunStore["enqueue"]): Promise<TurnResult> => {
     const session = req.surfaceOrigin ? undefined : await sessions.getByThread(req.conversation.threadRef);
     const bound = session?.surface === "slack" ? session.surfaceBinding : undefined;
-    if (!bound) return app.turn(req);
-    if (bound.audience === "internal") return app.turn({ ...req, surfaceOrigin: bound });
+    if (!bound) return app.turn(req, undefined, queue);
+    if (bound.audience === "internal") return app.turn({ ...req, surfaceOrigin: bound }, undefined, queue);
     const { access: _access, ...internal } = bound;
-    return app.turn({ ...req, surfaceOrigin: { ...internal, audience: "internal" } });
+    return app.turn({ ...req, surfaceOrigin: { ...internal, audience: "internal" } }, undefined, queue);
   };
   const triggerDeps = {
     deliveries,
@@ -3151,7 +3169,14 @@ export function buildApp(
     () =>
       claimThenBind(approvals.claimTenants, (_id, tenant) =>
         expireStaleApprovals(
-          { approvals, sessions, audit: auditLog, deliveries, wake: expiredApprovalWake },
+          {
+            approvals,
+            sessions,
+            runs: { enqueue: runs.enqueue, announce: announceQueued },
+            audit: auditLog,
+            deliveries,
+            wake: expiredApprovalWake,
+          },
           tenant,
           orgScope,
         ),
