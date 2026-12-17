@@ -233,8 +233,13 @@ struct ChatView: View {
     }
     .task(id: model.activeRunID) {
       guard model.conversation.localOnly != true else { return }
-      background = try? await model.client.fetch(
-        "api/sessions/\(model.conversation.id.apiComponent)/background")
+      do {
+        let loaded: NativeBackground = try await model.client.fetch(
+          "api/sessions/\(model.conversation.id.apiComponent)/background")
+        background = loaded
+      } catch {
+        Log.background.failure("Background work load", error)
+      }
       let workers = self.swarm ?? SwarmModel(client: model.client, sessionID: model.conversation.id)
       self.swarm = workers
       await workers.load()
