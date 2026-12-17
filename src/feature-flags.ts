@@ -26,7 +26,7 @@ export const FEATURES = {
   team_scopes: { label: "Team scopes", orgOnly: true },
   bot_memory: {
     label: "One Bot, one memory (trial)",
-    hint: "Target a Bot's persona scope. Every DM that Bot is in reads and writes only the Bot's own notebook: it starts from an index of the Bot's topics, saves only what the Bot explicitly writes, and recalls none of the speaker's personal memory, rooms or brains. The speaker's own keychain and connected apps are withheld; the Bot's granted credentials stay. Turning it off returns those DMs to the speaker's memory on their next turn.",
+    hint: "Target a Bot's persona scope. Every DM that Bot is in reads and writes only the Bot's own notebook: it starts from an index of the Bot's topics plus up to five relevant topics in full, durable facts and corrections its owners and editors state are saved to it automatically and are visible to every member, and it recalls none of the speaker's personal memory, rooms or brains. The speaker's own keychain and connected apps are withheld; the Bot's granted credentials stay. Turning it off returns those DMs to the speaker's memory on their next turn.",
   },
   ui_canvas: {
     label: "UI canvas and UI state (agent code runs in the page)",
