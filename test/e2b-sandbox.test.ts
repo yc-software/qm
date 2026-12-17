@@ -310,6 +310,28 @@ test("a failing snapshot store fails the fallback provision instead of cold-star
   assert.equal(await s.readFile(b, "precious.txt"), "irreplaceable\n", "snapshot survives the outage");
 });
 
+test("an incomplete restore that survived a failed kill cannot be adopted or saved on another core", async () => {
+  const store = testMap<StoredE2bSandbox>();
+  const flaky = instrumentedSnapshotStore();
+  const options = {
+    store,
+    snapshots: flaky.store,
+    client: {
+      ...fake.client,
+      kill: async () => {
+        throw new Error("cleanup failed");
+      },
+    },
+  };
+  flaky.failReads(true);
+  await assert.rejects(make(options).provision(scope), /hydration failed/);
+  flaky.failReads(false);
+  const restarted = make(options);
+  await assert.rejects(restarted.provision(scope), /incompletely hydrated/);
+  await assert.rejects(restarted.persistHomeSnapshot!(scope), /incompletely hydrated/);
+  assert.equal(flaky.puts(), 0);
+});
+
 test("blob staging is advertised only when the channel is actually wired", async () => {
   assert.equal(
     supportsBlobStaging(make()),

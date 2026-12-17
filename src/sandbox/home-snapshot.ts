@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { basename } from "node:path/posix";
+import { measureHomeArchive, uploadHomeArchive, archiveReceipts, extractHomeArchive } from "./home-archive.ts";
 import {
   AbortMultipartUploadCommand,
   CompleteMultipartUploadCommand,
@@ -22,7 +22,6 @@ import { transferProxyConfig, type TransferNetwork } from "./transfer-proxy.ts";
 
 const SNAPSHOT_PART_BYTES = 64 * 1024 * 1024;
 const S3_MAX_PARTS = 10_000;
-const MAX_SNAPSHOT_UPLOAD_BYTES = S3_MAX_PARTS * SNAPSHOT_PART_BYTES;
 const PART_TIMEOUT_MS = 10 * 60_000;
 const MEASURED_RELAY_BYTES_PER_SECOND = 3 * 1024 * 1024;
 const MAX_SCOPE_LOCK_MS = 60 * 60_000;
@@ -191,10 +190,6 @@ export interface HomeSnapshotOps<S> {
 
 function deadline(label: string, start: number, baseMs: number, bytes: number) {
   if (!Number.isSafeInteger(bytes) || bytes <= 0) throw new Error(`${label}: invalid snapshot size ${bytes}`);
-  if (bytes > MAX_SNAPSHOT_UPLOAD_BYTES)
-    throw new Error(
-      `${label}: ${bytes} bytes exceeds S3 multipart capacity at ${SNAPSHOT_PART_BYTES} bytes per part (${MAX_SNAPSHOT_UPLOAD_BYTES} bytes)`,
-    );
   const end = start + Math.min(MAX_SCOPE_LOCK_MS, baseMs + Math.ceil((bytes * 1000) / MEASURED_RELAY_BYTES_PER_SECOND));
   return () => {
     const left = end - Date.now();
@@ -206,10 +201,11 @@ function deadline(label: string, start: number, baseMs: number, bytes: number) {
 export function createHomeSnapshotOps<S>(opts: HomeSnapshotOpsOptions<S>): HomeSnapshotOps<S> {
   const { label, homeDir, homeTarPath, store, io } = opts;
   const baseMs = Math.min(opts.timeoutMs ?? PART_TIMEOUT_MS, PART_TIMEOUT_MS);
-  const prunePaths = homeTarPath.startsWith(`${homeDir}/`)
-    ? [...opts.prunePaths, `./${basename(homeTarPath)}*`]
-    : opts.prunePaths;
-  const prune = prunePaths.length ? `\\( ${prunePaths.map((p) => `-path ${shq(p)}`).join(" -o ")} \\) -prune -o ` : "";
+  const partBytes = opts.partBytes ?? SNAPSHOT_PART_BYTES;
+  if (!Number.isSafeInteger(partBytes) || partBytes <= 0 || partBytes > SNAPSHOT_PART_BYTES)
+    throw new Error(`${label} invalid snapshot part size ${partBytes}`);
+  const maxUploadBytes = S3_MAX_PARTS * partBytes;
+  const network = opts.prepareNetwork ? `${opts.prepareNetwork}\n` : "";
 
   async function transfer<T>(
     session: S,
@@ -234,26 +230,18 @@ export function createHomeSnapshotOps<S>(opts: HomeSnapshotOpsOptions<S>): HomeS
     }
   }
 
-  const tar = 'tar --format=gnu --no-recursion --null -T "$d/list"';
   return {
     async snapshotHome(scope, session) {
       if (isJobComputerScope(scope)) return;
       const start = Date.now();
       await transfer(session, "snapshot", async (dir, run) => {
-        const size = Number(
-          await run(
-            `mkdir "$d"
-cd ${shq(homeDir)}
-find . ${prune}\\( -type d ! -readable -prune \\) -o -print0 > "$d/list"
-LC_ALL=C ${tar} --totals -cf /dev/null 2>&1 | awk '$1=="Total" {print $4; next} {print > "/dev/stderr"}'`,
-            baseMs,
-          ),
-        );
+        const size = Number(await run(measureHomeArchive(homeDir, homeTarPath, opts.prunePaths), baseMs));
         const left = deadline(`${label} snapshot`, start, baseMs, size);
-        const partBytes = opts.partBytes ?? SNAPSHOT_PART_BYTES;
+        if (size > maxUploadBytes)
+          throw new Error(
+            `${label}: ${size} bytes exceeds S3 multipart capacity at ${partBytes} bytes per part (${maxUploadBytes} bytes)`,
+          );
         const count = Math.ceil(size / partBytes);
-        if (!Number.isSafeInteger(count) || count <= 0 || count > S3_MAX_PARTS)
-          throw new Error(`${label} invalid S3 part count ${count}`);
         const upload = await store.createUpload(scope, AbortSignal.timeout(Math.min(baseMs, left())));
         try {
           const expiresIn = Math.ceil(left() / 1000);
@@ -278,35 +266,9 @@ LC_ALL=C ${tar} --totals -cf /dev/null 2>&1 | awk '$1=="Total" {print $4; next} 
             left(),
             "snapshot URL delivery",
           );
-          const filter = `set -e
-cat > "$d/home.tar.part"
-IFS= read -r url <&3
-printf 'url = "%s"\\n' "$url" | curl -q --fail-with-body -sS ${config ? '-K "$d/config"' : ""} -K - --max-time ${Math.ceil(baseMs / 1000)} -T "$d/home.tar.part" -D "$d/headers" -o "$d/response" || {
-  printf 'S3 part %s failed: ' "$FILE" >&2
-  awk -F '[<>]' '{for(i=1;i<NF;i++)if($i=="Code")print $(i+1)}' "$d/response" >&2
-  exit 1
-}
-LC_ALL=C awk 'tolower($1)=="etag:" {tag=$2} END{if(!tag){print "S3 part " ENVIRON["FILE"] " missing ETag" > "/dev/stderr";exit 1} print tag}' "$d/headers" >> "$d/tags"`;
-          const sent = Number(
-            await run(
-              `${opts.prepareNetwork ?? ""}
-cd ${shq(homeDir)}
-export d
-exec 3< "$d/urls"
-${tar} -cf - | split -b ${partBytes} --numeric-suffixes=1 -a 5 --filter=${shq(filter)} - ''
-wc -l < "$d/tags"`,
-              left(),
-            ),
-          );
+          await run(network + uploadHomeArchive(homeDir, partBytes, baseMs, !!config), left());
           const data = await withTimeout(() => io.readFileBytes(session, `${dir}/tags`), left(), "snapshot receipts");
-          const tags = Buffer.from(data ?? [])
-            .toString()
-            .trim()
-            .split("\n")
-            .map((tag) => tag.trim());
-          if (sent !== count || tags.length !== sent || tags.some((tag) => !tag.startsWith('"') || !tag.endsWith('"')))
-            throw new Error(`${label} invalid snapshot ETags (${sent} parts)`);
-          await upload.complete(tags, AbortSignal.timeout(Math.min(baseMs, left())));
+          await upload.complete(archiveReceipts(data, count), AbortSignal.timeout(Math.min(baseMs, left())));
         } catch (e) {
           await upload.abort().catch(swallowAs(`${label}-sandbox: snapshot upload abort`, undefined));
           throw e;
@@ -328,16 +290,7 @@ wc -l < "$d/tags"`,
           left(),
           "hydrate URL delivery",
         );
-        const bytes = Number(
-          await run(
-            `${opts.prepareNetwork ?? ""}
-mkdir -p ${shq(homeDir)}
-cd ${shq(homeDir)}
-exec 3>&1
-curl -q -fsS -K "$d/config" --speed-limit 1 --speed-time ${Math.ceil(baseMs / 1000)} --max-time ${Math.ceil(left() / 1000)} -o /dev/fd/4 -w '%{size_download}' 4>&1 >&3 | { tar -xBf -; cat >/dev/null; }`,
-            left(),
-          ),
-        );
+        const bytes = Number(await run(network + extractHomeArchive(homeDir, baseMs, left()), left()));
         if (bytes !== stored.size)
           throw new Error(`${label} hydrate: received ${bytes} bytes, expected ${stored.size}`);
         return true;

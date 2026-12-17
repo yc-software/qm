@@ -20,7 +20,7 @@ import { scopeId } from "../src/types.ts";
 import { prepareExecutionFiles } from "../src/credentials/execute-files.ts";
 import { installFakeManagedAgents, type FakeManagedAgents } from "./support/fake-managed-agents.ts";
 import type { Sandbox } from "../src/sandbox/sandbox.ts";
-import { testSnapshotStore } from "./support/snapshot-stores.ts";
+import { instrumentedSnapshotStore, testSnapshotStore } from "./support/snapshot-stores.ts";
 import { testMap } from "./support/test-database.ts";
 
 let fake: FakeManagedAgents;
@@ -242,6 +242,30 @@ test("with a home backup store, restart backs up the home and replaces the sessi
   assert.notEqual((await store.get(scope))?.sessionId, before?.sessionId);
   assert.equal(again.coldStart, false);
   assert.equal((await sandbox.run(again, "cat ~/kept.txt")).stdout.trim(), "after");
+});
+
+test("a surviving partial restore is refused and restart discards it without saving", async () => {
+  const store = testMap<StoredManagedAgentsSandbox>();
+  const flaky = instrumentedSnapshotStore();
+  const options = {
+    store,
+    snapshots: flaky.store,
+    client: {
+      ...fake.client,
+      kill: async () => {
+        throw new Error("cleanup failed");
+      },
+    },
+  };
+  flaky.failReads(true);
+  await assert.rejects(make(options).provision(scope), /hydration failed/);
+  flaky.failReads(false);
+  const restarted = make(options);
+  await assert.rejects(restarted.provision(scope), /incompletely hydrated/);
+  await assert.rejects(restarted.persistHomeSnapshot!(scope), /incompletely hydrated/);
+  await restarted.restartComputer!(scope);
+  assert.equal(flaky.puts(), 0);
+  assert.equal((await restarted.provision(scope)).coldStart, true);
 });
 
 test("a failed home snapshot is reported once and waits out the interval before it retries", async () => {

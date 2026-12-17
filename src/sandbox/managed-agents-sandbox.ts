@@ -96,6 +96,7 @@ function transfersDirectly(absPath: string): boolean {
 
 export interface StoredManagedAgentsSandbox extends SnapshotBookkeeping {
   sessionId: string;
+  hydrationPending?: boolean;
   sandboxId: string;
   preservationState?: "running" | "paused" | "pause_failed";
   preservationError?: string;
@@ -219,11 +220,12 @@ export function createManagedAgentsSandbox(opts: ManagedAgentsSandboxOptions): S
   const hydrateHome = async (scope: string, session: ManagedAgentsSession): Promise<boolean> =>
     homeSnapshots ? homeSnapshots.hydrateHome(scope, session) : false;
 
-  const recordSession = (scope: string, session: ManagedAgentsSession, createdAtMs: number): Promise<void> =>
+  const recordSession = (scope: string, session: ManagedAgentsSession, hydrationPending = false): Promise<void> =>
     store.put(scope, {
+      ...(hydrationPending ? { hydrationPending } : {}),
       sessionId: session.sessionId,
       sandboxId: session.sandboxId,
-      createdAtMs,
+      createdAtMs: Date.now(),
       preservationState: "running",
     });
 
@@ -251,6 +253,8 @@ export function createManagedAgentsSandbox(opts: ManagedAgentsSandboxOptions): S
         try {
           onStatus?.("Resuming the sandbox…");
           const session = await client.connect(stored.sessionId);
+          if (stored.hydrationPending)
+            throw new Error("do-managed-agents: refusing to adopt an incompletely hydrated home");
           return await adopt(session);
         } catch (err) {
           if (!(err instanceof ManagedAgentsSandboxGoneError)) throw err;
@@ -260,7 +264,9 @@ export function createManagedAgentsSandbox(opts: ManagedAgentsSandboxOptions): S
       for (const summary of await client.list(name)) {
         try {
           const session = await client.connect(summary.sessionId);
-          await recordSession(scope, session, Date.now());
+          if (stored?.hydrationPending && session.sessionId === stored.sessionId)
+            throw new Error("do-managed-agents: refusing to adopt an incompletely hydrated home");
+          await recordSession(scope, session);
           return await adopt(session);
         } catch (err) {
           if (!(err instanceof ManagedAgentsSandboxGoneError)) throw err;
@@ -270,11 +276,11 @@ export function createManagedAgentsSandbox(opts: ManagedAgentsSandboxOptions): S
       onStatus?.("Creating the sandbox…");
       const template = await opts.imageFor?.(scope);
       const session = await client.create({ name, ...egressAllow, ...(template ? { template } : {}) });
-      sessionByName.set(name, session);
-      await recordSession(scope, session, Date.now());
+      await recordSession(scope, session, !!homeSnapshots);
       let hydrated: boolean;
       try {
         hydrated = await hydrateHome(scope, session);
+        if (homeSnapshots) await store.merge(scope, { hydrationPending: undefined });
       } catch (e) {
         reportError("sandbox_hydrate", "hydrate_failed", errMessage(e), scope);
         sessionByName.delete(name);
@@ -288,6 +294,7 @@ export function createManagedAgentsSandbox(opts: ManagedAgentsSandboxOptions): S
           },
         );
       }
+      sessionByName.set(name, session);
       return { session, coldStart: !hydrated };
     });
   }
@@ -562,7 +569,7 @@ export function createManagedAgentsSandbox(opts: ManagedAgentsSandboxOptions): S
             }
           }
           if (session) {
-            await snapshotHome(scopeId, session);
+            if (!stored.hydrationPending) await snapshotHome(scopeId, session);
             await session.kill();
           }
           sessionByName.delete(name);

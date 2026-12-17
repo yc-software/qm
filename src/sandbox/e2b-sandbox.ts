@@ -62,6 +62,7 @@ const DEFAULT_NATIVE_SNAPSHOT_INTERVAL_MS = 5 * 60_000;
 
 export interface StoredE2bSandbox extends SnapshotBookkeeping {
   sandboxId: string;
+  hydrationPending?: boolean;
   nativePause?: boolean;
   preservationState?: "running" | "paused" | "pause_failed";
   preservationError?: string;
@@ -167,6 +168,7 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
       if (stored) {
         try {
           const session = await client.connect(stored.sandboxId);
+          if (stored.hydrationPending) throw new Error("e2b: refusing to adopt an incompletely hydrated home");
           const info = await client.info?.(session.sandboxId);
           noteInfo(info);
           return await adopt(session, info ? { nativePause: info.onTimeout === "pause" } : {});
@@ -179,6 +181,8 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
       for (const summary of listed) {
         try {
           const session = await client.connect(summary.sandboxId);
+          if (stored?.hydrationPending && session.sandboxId === stored.sandboxId)
+            throw new Error("e2b: refusing to adopt an incompletely hydrated home");
           const info = await client.info?.(session.sandboxId);
           noteInfo(info);
           await store.put(scope, { ...stored, sandboxId: session.sandboxId, createdAtMs: Date.now() });
@@ -211,25 +215,28 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
       onStatus?.("Creating the sandbox…");
       const template = await opts.imageFor?.(scope);
       const session = await client.create({ metadata: { name }, autoPause: true, ...(template ? { template } : {}) });
-      sessionByName.set(name, session);
       await store.put(scope, {
         sandboxId: session.sandboxId,
         createdAtMs: Date.now(),
+        ...(homeSnapshots ? { hydrationPending: true } : {}),
         nativePause: false,
         preservationState: "running",
       });
       let hydrated: boolean;
       try {
         hydrated = await hydrateHome(scope, session);
+        await store.merge(scope, { nativePause: client.nativePause, hydrationPending: undefined });
       } catch (e) {
         reportError("sandbox_hydrate", "hydrate_failed", errMessage(e), scope);
         sessionByName.delete(name);
-        await client.kill(session.sandboxId).catch(() => undefined);
+        await client
+          .kill(session.sandboxId)
+          .catch((err: unknown) => reportError("sandbox_hydrate", "orphan_kill_failed", errMessage(err), scope));
         throw new Error(`e2b provision: home hydration failed (${errMessage(e)}); not risking the stored snapshot`, {
           cause: e,
         });
       }
-      await store.merge(scope, { nativePause: client.nativePause });
+      sessionByName.set(name, session);
       noteInfo(await client.info?.(session.sandboxId).catch(() => undefined));
       return { session, coldStart: !hydrated };
     });
