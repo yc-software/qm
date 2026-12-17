@@ -59,8 +59,8 @@ export {
   MAX_ATTACHMENTS_PER_TURN,
   processInboundFiles,
 } from "../surfaces/attachments.ts";
+export type { SlackFile } from "./message-content.ts";
 export {
-  type SlackFile,
   isTrustedSlackHost,
   downloadSlackFile,
   stageSlackFiles,

@@ -1,5 +1,12 @@
-import type { SlackFile } from "./attachments.ts";
+import type { InboundFile } from "../surfaces/attachments.ts";
 import { decodeSlackEntities, escapeSlackText } from "./mrkdwn.ts";
+
+export interface SlackFile extends InboundFile {
+  filetype?: string;
+  url_private?: string;
+  url_private_download?: string;
+  mode?: string;
+}
 
 type SlackNode = Record<string, unknown>;
 
