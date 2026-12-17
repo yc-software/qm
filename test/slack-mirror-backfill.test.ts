@@ -6,6 +6,7 @@ import type { BotIdentity } from "../src/slack/directory.ts";
 import { registerSlackEvents } from "../src/slack/events.ts";
 import { createDeduper } from "../src/slack/lib.ts";
 import { createPostgresSurfaceCache } from "../src/surface-cache/surface-cache.ts";
+import { ambientTenant } from "../src/tenants/context.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 
 const ids = { botUserId: "UBOT", ownBotId: "BBOT" } as BotIdentity;
@@ -16,7 +17,7 @@ function fixture(fail?: Error, opts: { externalAccess?: boolean; externalOn?: bo
   const reads: string[] = [];
   const core = {
     readSurfaceMessages: (c: string, o?: any) => (reads.push(c), cache.readMessages(c, o)),
-    surfaceHistoryFill: cache.historyFill,
+    surfaceHistoryFill: (c: string, t?: string) => cache.historyFill(ambientTenant(), c, t),
     rememberSurfaceHistory: async (events, fill) => void (await cache.ingest(events, fill ? { fill } : {})),
   } as SlackCoreClient;
   const calls: string[] = [];
@@ -170,7 +171,7 @@ test("readHistory skips the Postgres cache for externalAccess and gated rooms", 
   const chs = ["C_EXT", "C_GUEST", "C_ERR", "C_INT"];
   for (const ch of chs) await g.readHistory({}, ch);
   assert.deepEqual(await Promise.all(chs.map((c) => g.cache.readMessages(c).then((r) => r.length))), [0, 0, 0, 2]);
-  assert.deepEqual(await Promise.all(chs.map((c) => g.cache.historyFill(c).then((f) => f !== null))), [
+  assert.deepEqual(await Promise.all(chs.map((c) => g.cache.historyFill(ambientTenant(), c).then((f) => f !== null))), [
     false,
     false,
     false,

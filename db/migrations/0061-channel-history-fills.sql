@@ -5,7 +5,7 @@ CREATE TABLE public.channel_history_fills (
   account text NOT NULL,
   container text NOT NULL,
   thread text NOT NULL,
-  oldest_ts text,
+  boundary_ts text,
   complete boolean NOT NULL,
   filled_at bigint NOT NULL,
   PRIMARY KEY (tenant_id, org_id, surface, account, container, thread)

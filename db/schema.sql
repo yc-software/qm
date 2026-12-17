@@ -2363,7 +2363,7 @@ CREATE TABLE public.channel_history_fills (
     account text NOT NULL,
     container text NOT NULL,
     thread text NOT NULL,
-    oldest_ts text,
+    boundary_ts text,
     complete boolean NOT NULL,
     filled_at bigint NOT NULL
 );
@@ -5974,4 +5974,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0057-d
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0058-user-link-origin', '934c41147c8ecd4bdf1b2140e562d2b3d7909efcb6fe75cee4b1ade830385caf');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0059-ando-workspace', 'd7c6fdfa2c6ff3adb7ba11b8d4e91b80926a801b0a05b8dd69585e7869955be9');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0060-teams-tenant', 'c7d5347780196c2e8e2d87d04d42c11fa9e128cf93caf4a2b0e2f524c9e58dc4');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0061-channel-history-fills', 'd6ebc5fbed3d5338446125427d27b0f2fd638579b55c9e7e385ddadf8f004ce0');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0061-channel-history-fills', '32c4d5b0ed936848513b27dc066e7d59fe5df0bdff3e3526502aa2bf758fe430');

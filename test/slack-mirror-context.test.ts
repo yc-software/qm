@@ -6,6 +6,7 @@ import { renderConversationView } from "../src/slack/conversation.ts";
 import type { SlackCoreClient } from "../src/api/slack-core-client.ts";
 import type { BotIdentity, Directory } from "../src/slack/directory.ts";
 import { createPostgresSurfaceCache } from "../src/surface-cache/surface-cache.ts";
+import { ambientTenant } from "../src/tenants/context.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { testSurfaces } from "./support/single-process.ts";
 
@@ -19,7 +20,7 @@ function fixture() {
   const cache = createPostgresSurfaceCache(testDatabaseUrl());
   const core = {
     readSurfaceMessages: cache.readMessages,
-    surfaceHistoryFill: cache.historyFill,
+    surfaceHistoryFill: (c: string, t?: string) => cache.historyFill(ambientTenant(), c, t),
     rememberSurfaceHistory: async (events, fill) => {
       await cache.ingest(events, fill ? { fill } : {});
     },
@@ -121,28 +122,23 @@ test("a top-level tag after a multi-day gap still sees earlier channel messages"
   assert.equal(earlier?.text, "the Claude key errors when I chat");
 });
 
-test("a thread fill follows reply cursors, is stored, and is retried only while incomplete", async () => {
+test("a long thread fill keeps each stored page and resumes after a failure", async () => {
   const { cache, readHistory, client } = fixture();
   await cache.ingest([{ container: "C1", ts: "3.000000", sub: "1.000000", text: "latest reply" }]);
-  const cursors: unknown[] = [];
-  let lost = true;
-  client.conversations.replies = (async (args: { cursor?: string }) => {
-    cursors.push(args.cursor);
-    if (!args.cursor)
-      return {
-        messages: [{ ts: "1.000000", text: "parent" }],
-        has_more: true,
-        ...(lost ? {} : { response_metadata: { next_cursor: "page2" } }),
-      } as never;
+  const from: unknown[] = [];
+  client.conversations.replies = (async (args: { oldest?: string }) => {
+    from.push(args.oldest);
+    if (!args.oldest) return { messages: [{ ts: "1.000000", text: "parent" }], has_more: true } as never;
+    if (from.length === 2) throw new Error("timeout");
     return { messages: [{ ts: "2.000000", text: "middle", thread_ts: "1.000000" }] } as never;
   }) as never;
-  assert.match((await readHistory(client, "C1", "1.000000")).note!, /truncated/);
-  lost = false;
+  const partial = await readHistory(client, "C1", "1.000000");
+  assert.deepEqual([partial.raw.map((m) => m.text).sort(), partial.hasMore], [["latest reply", "parent"], true]);
   const filled = await readHistory(client, "C1", "1.000000");
   assert.deepEqual(filled.raw.map((m) => m.text).sort(), ["latest reply", "middle", "parent"]);
   const stored = await readHistory(client, "C1", "1.000000");
   assert.deepEqual(stored.raw.map((m) => m.text).sort(), ["latest reply", "middle", "parent"]);
-  assert.deepEqual(cursors, [undefined, undefined, "page2"]);
+  assert.deepEqual(from, [undefined, "1.000000", "1.000000"]);
 });
 
 test("partial mirror retains Slack throttling guidance", async () => {

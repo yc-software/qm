@@ -100,9 +100,10 @@ for (const { managed, historyLimit } of [
     });
     const channel = await reader(client, "C1", undefined, "10.0", true);
     const thread = await reader(client, "C1", "1.0");
-    assert.equal(calls.length, 2);
-    assert.ok(calls.some((call) => call.method === "history"));
-    assert.ok(calls.some((call) => call.method === "replies"));
+    assert.deepEqual(
+      calls.map((call) => `${call.method}:${call.args.oldest ?? ""}`),
+      ["history:", "replies:", "replies:1.0"],
+    );
     assert.ok(calls.every((call) => call.args.limit === (managed ? 15 : (historyLimit ?? 200))));
     assert.equal(calls[0]!.args.latest, "10.0");
     assert.equal(calls[0]!.args.inclusive, false);

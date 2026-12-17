@@ -40,9 +40,9 @@ export interface CachedMessage extends SurfaceKey {
 export interface HistoryFill extends SurfaceKey {
   container: string;
   thread?: string;
-  oldestTs?: string;
+  boundaryTs?: string;
   complete: boolean;
-  before?: string;
+  from?: string;
   resetThreads?: boolean;
 }
 
@@ -181,7 +181,7 @@ export interface SurfaceCache {
     events: IngestEvent[],
     opts?: { rooms?: readonly RoomHold[]; backfill?: boolean; fill?: HistoryFill },
   ): Promise<{ upserted: number }>;
-  historyFill(container: string, thread?: string, key?: SurfaceKey): Promise<HistoryFill | null>;
+  historyFill(tenant: Tenant, container: string, thread?: string, key?: SurfaceKey): Promise<HistoryFill | null>;
   markHandled(container: string, ts: string, key?: SurfaceKey): Promise<void>;
   claimForAmbient(container: string, timestamps: string[], key?: SurfaceKey): Promise<string[]>;
   claimPassiveMemoryTenants(): Promise<ClaimedRow[]>;

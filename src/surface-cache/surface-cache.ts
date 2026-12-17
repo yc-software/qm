@@ -123,14 +123,17 @@ export function createPostgresSurfaceCache(
     now: number,
   ): Promise<void> {
     const where = [orgId, ...keyOf(fill), fill.container];
-    if (fill.before) {
+    if (fill.from) {
       await client.query(
         `UPDATE channel_history_fills SET
-           oldest_ts = CASE WHEN $6::text IS NULL OR $6::numeric >= oldest_ts::numeric THEN oldest_ts ELSE $6 END,
+           boundary_ts = CASE
+             WHEN $6::text IS NULL THEN boundary_ts
+             WHEN $10 = ($6::numeric > boundary_ts::numeric) THEN $6
+             ELSE boundary_ts END,
            complete = complete OR $7, filled_at = $8
          WHERE org_id = $1 AND surface = $2 AND account = $3 AND container = $4 AND thread = $5
-           AND oldest_ts::numeric <= $9::numeric`,
-        [...where, fill.thread ?? "", fill.oldestTs ?? null, fill.complete, now, fill.before],
+           AND CASE WHEN $10 THEN boundary_ts::numeric >= $9::numeric ELSE boundary_ts::numeric <= $9::numeric END`,
+        [...where, fill.thread ?? "", fill.boundaryTs ?? null, fill.complete, now, fill.from, Boolean(fill.thread)],
       );
       return;
     }
@@ -140,11 +143,11 @@ export function createPostgresSurfaceCache(
         where,
       );
     await client.query(
-      `INSERT INTO channel_history_fills(org_id, surface, account, container, thread, oldest_ts, complete, filled_at)
+      `INSERT INTO channel_history_fills(org_id, surface, account, container, thread, boundary_ts, complete, filled_at)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
        ON CONFLICT (tenant_id, org_id, surface, account, container, thread) DO UPDATE SET
-         oldest_ts = EXCLUDED.oldest_ts, complete = EXCLUDED.complete, filled_at = EXCLUDED.filled_at`,
-      [...where, fill.thread ?? "", fill.oldestTs ?? null, fill.complete, now],
+         boundary_ts = EXCLUDED.boundary_ts, complete = EXCLUDED.complete, filled_at = EXCLUDED.filled_at`,
+      [...where, fill.thread ?? "", fill.boundaryTs ?? null, fill.complete, now],
     );
   }
 
@@ -318,17 +321,19 @@ export function createPostgresSurfaceCache(
       return { upserted };
     },
 
-    async historyFill(container, thread, key) {
-      const rows = await q(
-        "SELECT oldest_ts, complete FROM channel_history_fills WHERE org_id = $1 AND surface = $2 AND account = $3 AND container = $4 AND thread = $5",
-        [orgId, ...keyOf(key), container, thread ?? ""],
-      );
+    async historyFill(tenant, container, thread, key) {
+      const rows = await pg
+        .forTenant(tenant)
+        .q(
+          "SELECT boundary_ts, complete FROM channel_history_fills WHERE tenant_id = $1 AND org_id = $2 AND surface = $3 AND account = $4 AND container = $5 AND thread = $6",
+          [tenant.id, orgId, ...keyOf(key), container, thread ?? ""],
+        );
       const r = rows[0];
       if (!r) return null;
       return {
         container,
         ...(thread ? { thread } : {}),
-        ...(r.oldest_ts != null ? { oldestTs: r.oldest_ts as string } : {}),
+        ...(r.boundary_ts != null ? { boundaryTs: r.boundary_ts as string } : {}),
         complete: r.complete === true,
       };
     },

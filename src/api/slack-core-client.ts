@@ -268,7 +268,7 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
     },
 
     async surfaceHistoryFill(container, thread) {
-      return (await deps.surfaceCache?.historyFill(container, thread)) ?? null;
+      return (await deps.surfaceCache?.historyFill(ambientTenant(), container, thread)) ?? null;
     },
 
     async readSurfaceMessages(container, opts) {
