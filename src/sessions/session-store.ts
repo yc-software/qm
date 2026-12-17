@@ -7,6 +7,7 @@ import type { ScopeId, Session, SessionType, SpawnMeta } from "../types.ts";
 import type { GoalRecord } from "../agent/goal.ts";
 import type { FoundMeeting, Meeting, MeetingSearch, NewMeeting } from "./session-meetings.ts";
 import { isUserItem, placedSeq, ROOM_SOURCES_FIELD, type Item, type NewItem } from "./items.ts";
+import type { ItemKind } from "./items-schema.ts";
 import { plainMentions } from "./mention-text.ts";
 
 export const LLM_CAPTURE_RETENTION_MS = 30 * 24 * 60 * 60_000;
@@ -70,6 +71,7 @@ export interface GetItemsOptions {
   seqs?: readonly number[];
   targetSeqs?: readonly number[];
   messagesOnly?: boolean | "user" | "chat";
+  kinds?: readonly ItemKind[];
   resultsFor?: readonly string[];
   transcript?: boolean;
   turnId?: string;

@@ -1,3 +1,4 @@
+import type { BotMemoryJobs } from "../../personas/bot-memory-jobs.ts";
 import type { AutoPilotTurn } from "../../auto-pilot/service.ts";
 import type { PersonaService } from "../../personas/persona-service.ts";
 import type { UiStateStore } from "../../surfaces/ui-state.ts";
@@ -148,6 +149,7 @@ export interface OrchestratorDeps {
   admin?: AdminService;
   memory: MemoryService;
   memoryPages?: PageStores;
+  botMemoryJobs?: Pick<BotMemoryJobs, "noteTurn">;
   mcp?: McpToolService;
   memoryPolicy?: MemoryPolicy;
   memoryStrategy?: MemoryStrategy;
