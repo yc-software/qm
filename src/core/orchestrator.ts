@@ -2000,6 +2000,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           provision,
           provisionResource,
           ownScopeBotWork,
+          unlistedReaders: external && conversation.kind === "group" && capabilities?.groupsAreExternal === true,
         });
         const runtimeClaims: CapabilityClaims = controlClaims ?? {
           ...scopeAttestation,
@@ -2069,7 +2070,12 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           ...(reviewGate && deps.autoPilot ? { autoPilot: deps.autoPilot } : {}),
           desktopCall: mayDriveDesktop(input)
             ? desktopCallFor(
-                { bus: deps.sessionStateBus, uiState: deps.uiState, signals: deps.signals },
+                {
+                  bus: deps.sessionStateBus,
+                  uiState: deps.uiState,
+                  signals: deps.signals,
+                  publicWebUrl: deps.publicWebUrl,
+                },
                 {
                   actorId: actor.id,
                   threadRef: conversation.threadRef,

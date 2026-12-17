@@ -3,13 +3,15 @@ import { parseSuggestedActivities } from "../../../plugins/chassis/src/suggested
 import { overheardItem } from "../../agent/replay.ts";
 import { isValidCapabilityTimezone } from "../../auth/capability-token.ts";
 import { samePerson } from "../../directory/person.ts";
+import { parseRef } from "../../acl/resource-ref.ts";
+import { selfReadAudience } from "../../auth/self-read-audience.ts";
 import { tokenFor } from "../../loops/sources/adapter.ts";
 import { searchTerms } from "../../sessions/entry-search.ts";
 import { isOverheard, type Item } from "../../sessions/items.ts";
 import type { HeardLine, Meeting } from "../../sessions/session-meetings.ts";
 import { isTerminal, type Run } from "../../runs/run-store.ts";
 import { ACTIVITY_FIELDS } from "../../suggestions/activities.ts";
-import { scopeId, type TurnRequest, type TurnRequestFields } from "../../types.ts";
+import { personalScope, scopeId, type TurnRequest, type TurnRequestFields } from "../../types.ts";
 import { uuidSchema } from "../../util/ids.ts";
 import { readRawBody, sendJson } from "../http.ts";
 import {
@@ -19,7 +21,7 @@ import {
   type CalendarMatch,
   type MeetingAttendee,
 } from "../meeting-calendar.ts";
-import { MEETING_CHECK_IN, meetingThread, shareableAttendees, sharedWith } from "../meeting-header.ts";
+import { MEETING_CHECK_IN, meetingResource, meetingThread } from "../meeting-header.ts";
 import { type ApiCtx, type Route, tenantOf } from "./route.ts";
 import { isObj, requirePersonAuthority, resolveSelfRead } from "./shared.ts";
 import { transcribeUpload, voiceCredential } from "./voice.ts";
@@ -81,13 +83,19 @@ async function recordingPerson(ctx: ApiCtx, id: unknown): Promise<{ user: string
   return undefined;
 }
 
-async function openMeeting(ctx: ApiCtx, id: unknown, attendees = false): Promise<Opened | undefined> {
+const inOwnPrivate = (ctx: ApiCtx, user: string): boolean => selfReadAudience(ctx.capability, user).inOwnPrivate;
+
+async function readable(ctx: ApiCtx, meeting: Meeting, user: string): Promise<boolean> {
+  if (inOwnPrivate(ctx, user) && (await ctx.deps.sessions!.getForParticipant(meeting.sessionId, user))) return true;
+  return ctx.app.sharedResourceForViewer(tenantOf(ctx), meetingResource(meeting), user, ctx.capability);
+}
+
+async function openMeeting(ctx: ApiCtx, id: unknown, readers = false): Promise<Opened | undefined> {
   const person = await recordingPerson(ctx, id);
   if (!person) return undefined;
-  const sessions = ctx.deps.sessions!;
-  const meeting = await sessions.getMeeting(tenantOf(ctx), person.id);
-  const own = Boolean(meeting && samePerson(meeting.owner, person.user));
-  if (meeting && (own || (attendees && (await sessions.getForParticipant(meeting.sessionId, person.user)))))
+  const meeting = await ctx.deps.sessions!.getMeeting(tenantOf(ctx), person.id);
+  const own = Boolean(meeting && samePerson(meeting.owner, person.user) && inOwnPrivate(ctx, person.user));
+  if (meeting && (own || (readers && (await readable(ctx, meeting, person.user)))))
     return { user: person.user, meeting, own };
   sendJson(ctx.res, 404, { error: "not_found" });
   return undefined;
@@ -412,10 +420,6 @@ async function meetingView(ctx: ApiCtx, opened: Opened, transcript: Promise<Item
     live: recorderLive(meeting, Date.now()),
     lastSeenAt: meeting.lastSeenAt,
     calendar: opened.own ? calendar.calendar : null,
-    shareable:
-      opened.own && !meeting.sharedAt && calendar.calendar === "found"
-        ? shareableAttendees(calendar).map((a) => a.name ?? a.email)
-        : [],
     event:
       calendar.calendar === "found"
         ? {
@@ -429,7 +433,8 @@ async function meetingView(ctx: ApiCtx, opened: Opened, transcript: Promise<Item
         : null,
     brief: !briefs || started?.result?.status === "silent" ? null : (started?.result?.reply ?? null),
     briefing: briefs && Boolean(started && !isTerminal(started.status)),
-    notes: meeting.notes[opened.user] ?? "",
+    notes: inOwnPrivate(ctx, opened.user) ? (meeting.notes[opened.user] ?? "") : "",
+    canShare: opened.own,
     transcript: items.filter(isOverheard).map(heardLine),
     flags: flags
       .filter((run) => run.result?.status === "ok" && run.result.reply)
@@ -448,17 +453,6 @@ async function meetingNote(ctx: ApiCtx): Promise<void> {
   const sinceSeq = Number.isSafeInteger(after) ? after + 1 : 0;
   const items = ctx.deps.sessions!.getItems(opened.meeting.sessionId, { messagesOnly: true, sinceSeq });
   return sendJson(ctx.res, 200, await meetingView(ctx, opened, items));
-}
-
-async function shareMeeting(ctx: ApiCtx): Promise<void> {
-  const opened = await openMeeting(ctx, ctx.params.id);
-  if (!opened) return;
-  await ctx.deps.sessions!.addMeetingAttendees(
-    tenantOf(ctx),
-    opened.meeting.sessionId,
-    sharedWith(opened.meeting.calendar),
-  );
-  return sendJson(ctx.res, 200, {});
 }
 
 async function saveNotes(ctx: ApiCtx): Promise<void> {
@@ -503,14 +497,12 @@ async function eventNow(ctx: ApiCtx): Promise<void> {
   return sendJson(ctx.res, 200, { title: event?.title ?? null, id: event?.id ?? null, next });
 }
 
-function inOwnPrivateConversation(ctx: ApiCtx): boolean {
-  const capability = ctx.capability;
-  if (!capability) {
+function agentReader(ctx: ApiCtx): boolean {
+  if (!ctx.capability) {
     sendJson(ctx.res, 401, { error: "capability_required", message: "this endpoint is for the agent self-API" });
     return false;
   }
-  const privateOnlyMessage = "Meeting recordings can be read only from the person's own private conversation.";
-  return Boolean(resolveSelfRead(ctx, { privateOnlyMessage })) && requirePersonAuthority(ctx);
+  return Boolean(resolveSelfRead(ctx)) && requirePersonAuthority(ctx);
 }
 
 function pageSize(raw: string | null, fallback: number): number | undefined {
@@ -522,7 +514,7 @@ function instant(raw: string | null): number | null | undefined {
 }
 
 async function searchMeetings(ctx: ApiCtx): Promise<void> {
-  if (!inOwnPrivateConversation(ctx)) return;
+  if (!agentReader(ctx)) return;
   const user = await meetingUser(ctx);
   if (!user) return sendJson(ctx.res, 404, { error: "meetings_disabled", message: MEETINGS_DISABLED });
   const params = ctx.url.searchParams;
@@ -541,8 +533,10 @@ async function searchMeetings(ctx: ApiCtx): Promise<void> {
       message:
         "limit must be a positive integer; from and to an ISO date-time or epoch ms; before a nextBefore from a previous page.",
     });
-  const found = await ctx.deps.sessions!.searchMeetings(tenantOf(ctx), user, {
+  const shared = await ctx.app.sharedRefsForViewer(tenantOf(ctx), "meeting", user, ctx.capability);
+  const found = await ctx.deps.sessions!.searchMeetings(tenantOf(ctx), inOwnPrivate(ctx, user) ? user : null, {
     limit,
+    shared: shared.map((ref) => parseRef(ref.id).id),
     ...(q ? { query: q } : {}),
     ...(from !== null ? { from } : {}),
     ...(to !== null ? { to } : {}),
@@ -568,8 +562,29 @@ async function searchMeetings(ctx: ApiCtx): Promise<void> {
   });
 }
 
+async function sharedMeetings(ctx: ApiCtx): Promise<void> {
+  const user = await meetingUser(ctx);
+  if (!user) return sendJson(ctx.res, 404, { error: "meetings_disabled", message: MEETINGS_DISABLED });
+  const shared = (await ctx.app.sharedRefsForViewer(tenantOf(ctx), "meeting", user))
+    .filter((ref) => ref.ownerScopeId !== personalScope(user))
+    .map((ref) => parseRef(ref.id).id);
+  const found = shared.length
+    ? await ctx.deps.sessions!.searchMeetings(tenantOf(ctx), null, { limit: shared.length, shared })
+    : [];
+  return sendJson(ctx.res, 200, {
+    meetings: found.map(({ meeting, title }) => ({
+      id: meeting.id,
+      sessionId: meeting.sessionId,
+      threadRef: meeting.threadRef,
+      title,
+      owner: meeting.owner,
+      startedAt: meeting.startedAt,
+    })),
+  });
+}
+
 async function readMeeting(ctx: ApiCtx): Promise<void> {
-  if (!inOwnPrivateConversation(ctx)) return;
+  if (!agentReader(ctx)) return;
   const limit = pageSize(ctx.url.searchParams.get("limit"), TRANSCRIPT_ITEMS_PER_PAGE);
   const rawBefore = ctx.url.searchParams.get("beforeSeq");
   const before = rawBefore === null ? null : positiveInt(rawBefore);
@@ -606,10 +621,10 @@ export const meetingRoutes: ReadonlyArray<Route<ApiCtx>> = [
   route("POST", "/v1/web/meetings", startMeeting),
   route("GET", "/v1/web/meeting-calendar", eventNow),
   route("GET", "/v1/web/meeting-agenda", agenda),
+  route("GET", "/v1/web/shared-meetings", sharedMeetings),
   { ...route("POST", "/v1/web/meetings/:id/speech", meetingSpeech), streamBody: true },
   route("POST", "/v1/web/meetings/:id/stop", stopMeeting),
   route("POST", "/v1/web/meetings/:id/alive", meetingAlive),
   route("GET", "/v1/web/meetings/:id", meetingNote),
   route("PUT", "/v1/web/meetings/:id/notes", saveNotes),
-  route("POST", "/v1/web/meetings/:id/share", shareMeeting),
 ];

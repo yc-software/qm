@@ -28,6 +28,8 @@ import { audit, isObj, requirePersonAuthority, resolveSelfRead } from "./shared.
 import type { ApiCtx, BaseCtx, Route } from "./route.ts";
 import { forInboxLoopsPeople } from "./loops.ts";
 import { returnPathSession } from "../../connectors/connection-wake.ts";
+import { slackApiCall } from "../../slack/web-client.ts";
+import { linkSlackIdentity, type SlackAuthTest } from "./slack-link.ts";
 
 const OAUTH_STATE_MAX_AGE_MS = 10 * 60_000;
 function oauthStateKeys(deps: ServerDeps, signingKeys: string[] | undefined): string[] {
@@ -73,7 +75,7 @@ function safeReturnTo(value: unknown): string | undefined {
 }
 
 const APP_RETURN_CONTEXT = ["composioReturn", "slackReturn", "view", "session", "scope", "seq", "tab"];
-const APP_RETURN_OUTCOME = ["status", "error", "connectedAccountId", "connector"];
+const APP_RETURN_OUTCOME = ["status", "error", "connectedAccountId", "connector", "slackLink"];
 
 export function appReturnPath(body: Record<string, unknown>, returnTo: string): string | null {
   if (body.mobileReturn !== true) return returnTo;
@@ -146,6 +148,23 @@ async function connectorProviderStatus(
   return Object.fromEntries(entries);
 }
 
+async function linkNativeSlack(ctx: ApiCtx, principal: string, token: string): Promise<string | null> {
+  const linked = await slackApiCall<SlackAuthTest>(token, "auth.test", undefined, ctx.deps.slackWebClient)
+    .then((identity) => linkSlackIdentity(ctx, principal, identity, "native OAuth"))
+    .catch((error: unknown) => {
+      reportFailure("connectors: native Slack link", error);
+      return { error: "link_unavailable" };
+    });
+  if (!("error" in linked)) return null;
+  audit(ctx, {
+    principalId: principal,
+    action: "connector.oauth.slack_link_refused",
+    resource: linked.error,
+    scopeLabel: principal,
+  });
+  return linked.error;
+}
+
 async function oauthCallback(ctx: ApiCtx): Promise<void> {
   const { deps, url, res } = ctx;
   const actor = personKey(ctx.actor?.p);
@@ -200,6 +219,7 @@ async function oauthCallback(ctx: ApiCtx): Promise<void> {
       resource: provider,
       scopeLabel: state.principalId,
     });
+    const slackLink = provider === "slack" ? await linkNativeSlack(ctx, state.principalId, token.accessToken) : null;
     if (!linkedBefore)
       deps.connectionWake({
         principal: state.principalId,
@@ -214,9 +234,16 @@ async function oauthCallback(ctx: ApiCtx): Promise<void> {
       const dest = new URL(state.returnTo, "http://localhost");
       dest.searchParams.set("connector", provider);
       dest.searchParams.set("status", "connected");
+      if (slackLink) dest.searchParams.set("slackLink", slackLink);
       return sendRedirect(res, `${dest.pathname}${dest.search}${dest.hash}`);
     }
-    return sendJson(res, 200, { ok: true, provider, principalId: state.principalId, hosts });
+    return sendJson(res, 200, {
+      ok: true,
+      provider,
+      principalId: state.principalId,
+      hosts,
+      ...(slackLink ? { slackLink } : {}),
+    });
   } catch (e) {
     return sendJson(res, 400, { error: "oauth_callback_failed", message: errMessage(e) });
   }

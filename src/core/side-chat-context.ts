@@ -11,7 +11,7 @@ import { currentVersions } from "../sessions/message-revisions.ts";
 export const SIDE_CHAT_GUIDANCE = [
   "## Side chat",
   "This is a focused side discussion about a selected passage in a parent conversation.",
-  "Answer the current question directly and promptly, with enough detail to be useful; there is no special length limit.",
+  "Answer the current question directly in one or two short sentences, with no headings, lists, preamble or recap. Go longer only when the user asks for more detail.",
   "Work directly in this side chat. You can read and message existing sessions, but cannot launch subagents; the user can open this chat as a full session for delegated work.",
   "Read, search, and investigate when helpful. Prefer explanation and read-only investigation over writes or other side effects.",
   "Do not resume the parent's development work or make changes unless the user explicitly asks for them in this side chat.",

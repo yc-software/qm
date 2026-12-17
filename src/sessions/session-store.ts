@@ -461,14 +461,13 @@ interface SessionFacts {
 export interface SessionStore {
   tenantLookup: TenantLookup;
   openMeeting(tenant: Tenant, meeting: NewMeeting): Promise<Meeting>;
-  addMeetingAttendees(tenant: Tenant, sessionId: string, principalIds: readonly string[]): Promise<void>;
   getMeeting(tenant: Tenant, id: string): Promise<Meeting | null>;
   meetingRan(tenant: Tenant, id: string, step: "start" | "stop", runId: string): Promise<void>;
   meetingSeen(tenant: Tenant, id: string, at: number): Promise<boolean>;
   claimCheckIn(tenant: Tenant, id: string, slot: number): Promise<boolean>;
   endMeeting(tenant: Tenant, id: string, endedAt: number): Promise<number>;
   saveMeetingNotes(tenant: Tenant, id: string, person: string, notes: string): Promise<void>;
-  searchMeetings(tenant: Tenant, person: string, search: MeetingSearch): Promise<FoundMeeting[]>;
+  searchMeetings(tenant: Tenant, person: string | null, search: MeetingSearch): Promise<FoundMeeting[]>;
   getOrCreateByThread(
     threadRef: string,
     type: SessionType,

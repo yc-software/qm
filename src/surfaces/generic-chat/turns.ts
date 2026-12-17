@@ -8,7 +8,7 @@ import { reactionDetectGuidance, reactionInstruction } from "../reactions.ts";
 import { createRunWaiter } from "../run-wait.ts";
 import { HANDOFF_INSTRUCTION, runSurfaceTurn, type SurfaceTurnBody } from "../turn-driver.ts";
 import { createTurnFlow, drivenLive, liveRunHoldsDelivery, runDeliveryId } from "../turn-flow.ts";
-import { GENERIC_CHAT, type GenericChatRef } from "./protocol.ts";
+import type { GenericChatRef } from "./protocol.ts";
 import { createGenericChatTransport, type GenericChatTransportDeps } from "./transport.ts";
 
 const ACK_PICKS = [...CURATED_ACK_EMOJI, ...DEFAULT_ACK_REACTIONS];
@@ -49,9 +49,10 @@ export function createGenericChatTurns(
     shutdown?: () => AbortSignal;
   },
 ) {
+  const { surface } = deps.client;
   const flow = createTurnFlow(
     {
-      submitTurn: (body) => deps.app.turn({ ...body, surface: GENERIC_CHAT }),
+      submitTurn: (body) => deps.app.turn({ ...body, surface }),
       waitRun: createRunWaiter({
         runs: deps.runs,
         turnStream: deps.turnStream,
@@ -60,7 +61,7 @@ export function createGenericChatTurns(
       }),
       ackRunDelivery: (runId) => deps.app.ackDeliveryByKey(`run:${runId}`),
     },
-    GENERIC_CHAT,
+    surface,
   );
   const reportEditRef = async (runId: string, editRef: string): Promise<void> => {
     if (!(await deps.app.setRunDeliveryState(runId, { editRef }))) throw new Error(`run ${runId} not found`);
@@ -77,7 +78,7 @@ export function createGenericChatTurns(
     const label = `chat=${where.chat} at=${turn.trigger}`;
     const transport = createGenericChatTransport(deps, turn);
     return new Promise<void>((resolve, reject) => {
-      const done = runSurfaceTurn({ flow, label: GENERIC_CHAT, reportEditRef }, transport, {
+      const done = runSurfaceTurn({ flow, label: surface, reportEditRef }, transport, {
         kind: where.kind === "dm" ? "dm" : "channel",
         trigger: turn.trigger,
         where: label,
@@ -96,7 +97,7 @@ export function createGenericChatTurns(
         onRejected: (reason) => reject(new Error(reason)),
       });
       done.then(resolve, reject);
-      done.catch(reportFailureAs("generic-chat: turn", undefined, label));
+      done.catch(reportFailureAs(`${surface}: turn`, undefined, label));
     });
   }
 

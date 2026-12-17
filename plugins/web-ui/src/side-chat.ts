@@ -1,28 +1,18 @@
 import "./side-chat.css";
-import { cachedTranscript, refreshCachedTranscript, storeTranscript } from "./transcript-cache";
 import { passageOccurrence, passageRange } from "./passage-range";
 import { html, nothing } from "lit";
 import { markdown } from "./message-markdown";
-import { retractedReason } from "./items";
-import { messageWorkTimeline } from "./timeline";
 import { ref } from "lit/directives/ref.js";
 import { repeat } from "lit/directives/repeat.js";
 import { ArrowUp, ArrowUpRight, Maximize2, Minimize2, Minus, MessageSquare, X } from "lucide";
 import { tip } from "./tooltip";
-import {
-  fetchTranscript,
-  forkCutSeq,
-  forkCutSinceSeq,
-  forkSession,
-  itemsToMessages,
-  messageText,
-  type AssistantWork,
-  type CoreSession,
-} from "./core-bridge";
+import { fetchTranscript, forkCutSeq, forkCutSinceSeq, forkSession, type CoreSession } from "./core-bridge";
 import { api } from "./core-fetch";
 import { createConversation, disposeConversation, ensureDeliveryStream, escapePane } from "./conversations";
 import { openSession, openSessionInto, refreshSessions, workingMark } from "./sessions";
 import { markWorking } from "./session-list";
+import { createSideChatPreviews } from "./side-chat-preview";
+import { fitPanel, inRail, passageLines, placeCards, reserveBelow } from "./side-chat-rail";
 import { liveWorkDuration } from "./live-work-duration";
 import { liveTurnOf } from "./working-dot";
 import type { Conversation, ConvCtx } from "./conv-types";
@@ -31,12 +21,6 @@ import { icon } from "./icons";
 import { brandMark, brandName, sheenLabel } from "./ui";
 import { errMessage } from "../../chassis/src/errors";
 import { reportHandledError } from "./browser-errors";
-
-const PREVIEW_NOTE = {
-  loading: "Loading…",
-  ready: "No reply.",
-  failed: "Could not load preview. Open the side chat to retry.",
-};
 
 export function createSideChatController(ctx: ConvCtx) {
   let sourceId: string | null = null;
@@ -56,14 +40,13 @@ export function createSideChatController(ctx: ConvCtx) {
   let pendingAnchor: SelectionAnchor | null = null;
   let pendingQuote: string | null = null;
   let pendingDraft = "";
-  let sendOnOpen = false;
   let maximized = false;
   let includeExcerpt = true;
-  const previews = new Map<string, { text: string; state: keyof typeof PREVIEW_NOTE }>();
-  let previewFrame: number | null = null;
+  let loadingId: string | null = null;
   let error = "";
   let epoch = 0;
   const redraw = () => ctx.chat.drawActiveChat();
+  const previews = createSideChatPreviews(redraw, () => pendingQuote !== null);
   const panelId = `side-chat-${crypto.randomUUID()}`;
   const panelHost = () =>
     ctx.chat.state.host?.querySelector<HTMLElement>(`#${panelId} > .side-chat-conversation`) ?? null;
@@ -81,9 +64,27 @@ export function createSideChatController(ctx: ConvCtx) {
   }
   let hovered: string | undefined;
   let choices = new Set<string>();
+  let pressedOutside: number | null = null;
   const highlightResize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => paintHighlights());
+  let watched = new WeakSet<Element>();
+  function watch(element: Element) {
+    if (watched.has(element)) return;
+    watched.add(element);
+    highlightResize?.observe(element);
+  }
+  function openCard() {
+    const panel = panelHost()?.parentElement;
+    return panel?.closest<HTMLElement>(".side-chat-card") ?? panel ?? null;
+  }
   function paintHighlights() {
-    for (const [host, entries] of anchors) {
+    let railBottom = Number.NEGATIVE_INFINITY;
+    let reach = Number.NEGATIVE_INFINITY;
+    let stack: HTMLElement | null = null;
+    const hosts = [...anchors.keys()].sort((a, b) =>
+      a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1,
+    );
+    for (const host of hosts) {
+      const entries = anchors.get(host)!;
       if (!host.isConnected) {
         highlightResize?.unobserve(host);
         const row = observedRows.get(host);
@@ -93,57 +94,40 @@ export function createSideChatController(ctx: ConvCtx) {
         continue;
       }
       const origin = host.getBoundingClientRect();
-      const shapes = entries.flatMap(({ session, range }) => {
-        const lines: Array<{ left: number; right: number; top: number; bottom: number }> = [];
-        for (const rect of Array.from(range.getClientRects?.() ?? [])) {
-          if (!rect.width || !rect.height) continue;
-          const line = lines.find(
-            (line) => Math.abs(line.top - rect.top) < 3 && rect.left <= line.right + 2 && rect.right >= line.left - 2,
-          );
-          if (line) {
-            line.left = Math.min(line.left, rect.left);
-            line.right = Math.max(line.right, rect.right);
-            line.bottom = Math.max(line.bottom, rect.bottom);
-          } else lines.push({ left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom });
-        }
-        return lines.map((line, index) => ({ session, index, line }));
-      });
-      let nextCardTop = 0;
-      const gap = Number.parseFloat(getComputedStyle(host).rowGap) || 0;
-      const cards = Array.from(
-        host.querySelectorAll<HTMLElement>(":scope > .side-chat-card, :scope > .side-chat-panel"),
-        (card) => {
-          const firstLine = shapes.find(({ session }) => session.id === card.dataset.sideChatId)?.line;
-          const draftRange =
-            !card.dataset.sideChatId && pendingAnchor && observedRows.get(host)
-              ? passageRange(observedRows.get(host)!, pendingAnchor.quote, pendingAnchor.occurrence)
-              : null;
-          return {
-            card,
-            top: firstLine?.top ?? draftRange?.getClientRects?.()[0]?.top ?? origin.top,
-            height: card.getBoundingClientRect().height,
-            marginBottom: Number.parseFloat(getComputedStyle(card).marginBottom) || 0,
-          };
-        },
+      const row = observedRows.get(host);
+      const draft =
+        pendingAnchor && row && host.querySelector(":scope > .side-chat-panel")
+          ? passageRange(row, pendingAnchor.quote, pendingAnchor.occurrence)
+          : null;
+      const passages = entries.map(({ session, range }) => ({ id: session.id, range }));
+      if (draft) passages.push({ id: "", range: draft });
+      const shapes = passages.flatMap(({ id, range }) =>
+        passageLines(range).map((line, index) => ({ id, index, line })),
       );
-      for (const { card, top, height, marginBottom } of cards) {
-        const offset = Math.max(0, top - origin.top - nextCardTop);
-        const value = `${offset}px`;
-        if (card.style.getPropertyValue("--side-chat-offset") !== value)
-          card.style.setProperty("--side-chat-offset", value);
-        nextCardTop += offset + height + marginBottom + gap;
-      }
+      const ahead = new Set(
+        draft
+          ? entries
+              .filter(({ range }) => range.compareBoundaryPoints(draft.START_TO_START, draft) <= 0)
+              .map(({ session }) => session.id)
+          : [],
+      );
+      for (const card of host.querySelectorAll<HTMLElement>(":scope > .side-chat-card"))
+        card.classList.toggle("hovered", Boolean(hovered) && card.dataset.sideChatId === hovered);
+      const placed = placeCards(host, origin, shapes, railBottom, ahead);
+      railBottom = placed.bottom;
+      reach = Math.max(reach, placed.reach);
+      stack = host.parentElement;
       const existing = new Map(
         Array.from(host.querySelectorAll<HTMLElement>(":scope > .side-chat-highlight")).map((element) => [
           element.dataset.key,
           element,
         ]),
       );
-      for (const { session, index, line } of shapes) {
-        const key = `${session.id}:${index}`;
+      for (const { id, index, line } of shapes) {
+        const key = `${id}:${index}`;
         const element = existing.get(key) ?? document.createElement("span");
         element.dataset.key = key;
-        element.className = `side-chat-highlight${session.id === active?.id ? " active" : ""}${session.id === hovered ? " hovered" : ""}`;
+        element.className = `side-chat-highlight${id === (active?.id ?? "") ? " active" : ""}${id === hovered ? " hovered" : ""}`;
         element.setAttribute("aria-hidden", "true");
         element.style.left = `${line.left - origin.left - 3}px`;
         element.style.top = `${line.top - origin.top - 1}px`;
@@ -154,6 +138,11 @@ export function createSideChatController(ctx: ConvCtx) {
       }
       for (const element of existing.values()) element.remove();
     }
+    if (stack) reserveBelow(stack, Math.max(railBottom, reach));
+  }
+  function besideRow(card: HTMLElement | null) {
+    const row = card?.closest(".side-chat-markers")?.previousElementSibling;
+    return row instanceof HTMLElement ? row : undefined;
   }
   function anchorsAt(event: MouseEvent) {
     return [...anchors.values()]
@@ -176,10 +165,17 @@ export function createSideChatController(ctx: ConvCtx) {
     redraw();
   }
 
-  function dismiss() {
-    const target = returnFocus;
+  function collapse() {
+    const card = openCard();
+    if (card) ctx.chat.holdTranscript(besideRow(card));
     close();
     redraw();
+  }
+
+  function dismiss() {
+    if (busy && pendingQuote !== null) return;
+    const target = returnFocus;
+    collapse();
     if (target?.isConnected) target.focus({ preventScroll: true });
     else ctx.composer.focusComposerEnd();
   }
@@ -213,70 +209,40 @@ export function createSideChatController(ctx: ConvCtx) {
     select(event, ctx.chat.state.host?.querySelector<HTMLElement>(".chat-scroll") ?? null);
     if (!selected || busy || !sourceId) return;
     event.preventDefault();
-    void discuss(false, event.key);
+    discuss(event.key);
   }
 
   function pendingKeydown(event: KeyboardEvent) {
     if (event.isComposing || event.keyCode === 229 || event.key !== "Enter" || event.shiftKey) return;
     event.preventDefault();
-    if (!pendingDraft.trim()) return;
-    sendOnOpen = true;
-    redraw();
+    void create();
   }
 
-  async function loadPreview(session: CoreSession) {
-    const id = sourceId;
-    const preview = { ...(previews.get(session.id) ?? { text: "", state: "loading" as const }) };
-    previews.set(session.id, preview);
-    try {
-      const page = await fetchTranscript(session.id, { tailTurns: 1 });
-      const { items } = page;
-      if (sourceId !== id || previews.get(session.id) !== preview) return;
-      if (pendingQuote === null && !cachedTranscript(session.id)) storeTranscript(session.id, page);
-      else refreshCachedTranscript(session.id);
-      const messages = itemsToMessages(items.filter((item) => item.seq > (session.forkBoundarySeq ?? -1))).filter(
-        (message): message is AssistantWork => message.role === "assistant",
-      );
-      const replies = messages.map(messageText).filter(Boolean);
-      const work = messages.at(-1)?.work;
-      if (!replies.length && work)
-        replies.push(
-          ...messageWorkTimeline(work, "").flatMap((part) =>
-            part.kind === "text" && !retractedReason(part.item) ? [part.item.text!] : [],
-          ),
-        );
-      preview.text = replies.join("\n\n");
-      preview.state = "ready";
-    } catch (cause) {
-      reportHandledError("web:side_chat_preview", cause);
-      if (sourceId !== id || previews.get(session.id) !== preview) return;
-      preview.text = "";
-      preview.state = "failed";
-    }
-    if (previewFrame === null)
-      previewFrame = window.requestAnimationFrame(() => {
-        previewFrame = null;
-        if (sourceId === id) redraw();
-      });
+  function settlePreview() {
+    const messages = conversation?.state.agent?.state.messages;
+    if (active && messages) previews.settle(active, messages);
   }
 
-  function collapsedBody(chat: CoreSession) {
-    const preview = previews.get(chat.id);
-    const state = preview?.state ?? "loading";
-    const text = preview?.text || (chat.working && state !== "failed" ? "" : PREVIEW_NOTE[state]);
-    return html`${text ? html` <div class="side-chat-preview">${markdown(text)}</div> ` : nothing}${
-      chat.working
-        ? html`<div class="side-chat-working work-head">
-            ${workingMark()}${sheenLabel("Working", true)}${
-              chat.workingSince === undefined
-                ? nothing
-                : html`<span class="work-elapsed"
-                    >${liveWorkDuration({ status: "working", startedAt: chat.workingSince, activity: [] })}</span
-                  >`
-            }
-          </div>`
-        : nothing
-    }`;
+  function note(chat: CoreSession) {
+    const question = previews.question(chat.id);
+    const text = previews.text(chat);
+    return html`<div class="side-chat-note">
+      ${question ? html`<div class="side-chat-question">${question}</div>` : nothing}${
+        text ? html` <div class="side-chat-preview">${markdown(text)}</div> ` : nothing
+      }${
+        chat.working
+          ? html`<div class="side-chat-working work-head">
+              ${workingMark()}${sheenLabel("Working", true)}${
+                chat.workingSince === undefined
+                  ? nothing
+                  : html`<span class="work-elapsed"
+                      >${liveWorkDuration({ status: "working", startedAt: chat.workingSince, activity: [] })}</span
+                    >`
+              }
+            </div>`
+          : nothing
+      }
+    </div>`;
   }
 
   function refreshHighlights(fresh: readonly string[] = []) {
@@ -289,11 +255,14 @@ export function createSideChatController(ctx: ConvCtx) {
         const finished = new Set(chats.filter((chat) => chat.working).map((chat) => chat.id));
         const changed = (chat: CoreSession) => fresh.includes(chat.id) || (finished.has(chat.id) && !chat.working);
         const loaded = listed.filter((chat) => chat.id !== active?.id && changed(chat));
-        await Promise.all(loaded.map(loadPreview));
+        await Promise.all(loaded.map((chat) => previews.load(chat)));
         if (loaded.length) await new Promise((resolve) => window.requestAnimationFrame(resolve));
         if (sourceId !== id) return;
         const order = new Map(chats.map((chat, position) => [chat.id, position]));
-        chats = listed.toSorted((left, right) => (order.get(left.id) ?? Infinity) - (order.get(right.id) ?? Infinity));
+        const kept = chats.filter((chat) => chat.id === active?.id && !listed.some((row) => row.id === chat.id));
+        chats = [...listed, ...kept].toSorted(
+          (left, right) => (order.get(left.id) ?? Infinity) - (order.get(right.id) ?? Infinity),
+        );
         redraw();
       },
       (cause) => {
@@ -307,19 +276,20 @@ export function createSideChatController(ctx: ConvCtx) {
 
   function close() {
     if (active) {
-      const chat = active;
+      const leaving = active;
       const id = sourceId;
       const state = conversation?.state;
       const live = state && liveTurnOf(state);
+      settlePreview();
       if (live) chats = markWorking(chats, live);
       void Promise.resolve(state?.agent?.waitForIdle())
         .catch((cause) => reportHandledError("web:side_chat_close", cause))
-        .then(() => sourceId === id && refreshHighlights([chat.id]));
+        .then(() => sourceId === id && refreshHighlights([leaving.id]));
     }
+    loadingId = null;
     pendingQuote = null;
     pendingAnchor = null;
     pendingDraft = "";
-    sendOnOpen = false;
     epoch++;
     busy = false;
     choices.clear();
@@ -334,20 +304,21 @@ export function createSideChatController(ctx: ConvCtx) {
     document.addEventListener("selectionchange", selectionChanged);
     document.addEventListener("mousedown", selectionStarted, true);
     document.addEventListener("mouseup", selectionEnded, true);
+    document.addEventListener("pointerdown", pressStarted, true);
+    document.addEventListener("click", clickedOutside);
     const id = ctx.chat.state.sessionId;
     if (id === sourceId) return;
     close();
-    if (previewFrame !== null) window.cancelAnimationFrame(previewFrame);
-    previewFrame = null;
+    previews.reset();
     sourceId = id;
     highlightResize?.disconnect();
+    watched = new WeakSet();
     observedRows.clear();
     for (const host of anchors.keys())
       host.querySelectorAll(":scope > .side-chat-highlight").forEach((element) => element.remove());
     anchors.clear();
     paintHighlights();
     chats = [];
-    previews.clear();
     error = "";
     busy = false;
     refreshHighlights();
@@ -363,6 +334,23 @@ export function createSideChatController(ctx: ConvCtx) {
     const wasSelecting = selecting;
     selecting = false;
     if (wasSelecting) selectionChanged(new Event("selectionchange"));
+  }
+
+  function pressStarted(event: PointerEvent) {
+    const card = openCard();
+    pressedOutside = card && !(event.target instanceof Node && card.contains(event.target)) ? epoch : null;
+  }
+
+  function clickedOutside(event: MouseEvent) {
+    const pressed = pressedOutside;
+    pressedOutside = null;
+    const target = event.target;
+    if (pressed !== epoch || event.button !== 0 || choices.size) return;
+    if (pendingQuote !== null && (busy || pendingDraft.trim())) return;
+    if (!(target instanceof Element) || !ctx.chat.state.host?.contains(target)) return;
+    if (target.closest(".side-chat-card, .side-chat-discuss, .side-chat-error, dialog, [popover]")) return;
+    if (window.getSelection()?.toString().trim()) return;
+    collapse();
   }
 
   const selectionChanged = (event: Event) =>
@@ -433,9 +421,35 @@ export function createSideChatController(ctx: ConvCtx) {
     redraw();
   }
 
+  function reveal() {
+    const card =
+      [...(ctx.chat.state.host?.querySelectorAll<HTMLElement>(".side-chat-card") ?? [])].find(
+        (element) => element.dataset.sideChatId === loadingId,
+      ) ?? null;
+    ctx.chat.holdTranscript(besideRow(card));
+    loadingId = null;
+    redraw();
+    conversation?.drawActiveChat();
+    bringIntoView();
+  }
+
+  function bringIntoView() {
+    const panel = panelHost()?.parentElement;
+    if (!panel || !inRail(panel)) return;
+    scheduleHighlights();
+    window.requestAnimationFrame(() => {
+      const question = panel.isConnected ? fitPanel(panel) : undefined;
+      if (question) conversation?.holdTranscript(question);
+    });
+  }
+
   async function show(session: CoreSession, creating = false) {
-    if (!creating) close();
+    if (!creating) {
+      if (busy && pendingQuote !== null) return;
+      collapse();
+    }
     active = session;
+    loadingId = creating ? null : session.id;
     includeExcerpt = true;
     maximized = false;
     const opening = epoch;
@@ -457,6 +471,7 @@ export function createSideChatController(ctx: ConvCtx) {
     await Promise.resolve();
     if (!panelHost() || opening !== epoch) return;
     redraw();
+    if (conversation) disposeConversation(conversation);
     const conv = createConversation(
       {
         pane: true,
@@ -477,48 +492,51 @@ export function createSideChatController(ctx: ConvCtx) {
       if (conversation === conv) {
         if (!loaded) throw new Error("Could not load side chat. Try again.");
         if (creating) conv.composer.state.draft = pendingDraft;
-        const send = creating && sendOnOpen;
         pendingQuote = null;
         pendingDraft = "";
-        sendOnOpen = false;
-        redraw();
-        conv.drawActiveChat();
+        reveal();
         conv.composer.focusComposerEnd();
-        if (send) void conv.composer.submit();
+        if (creating) void conv.composer.submit();
       }
     } catch (cause) {
       reportHandledError("web:side_chat_open", cause);
       if (opening !== epoch) return;
-      sendOnOpen = false;
+      loadingId = null;
       error = errMessage(cause, "Could not open side chat.");
       redraw();
     }
   }
 
-  async function discuss(retry = false, initialDraft = "") {
-    const anchor = retry ? pendingAnchor : selected;
+  function discuss(initialDraft = "") {
+    const anchor = selected;
     if (!anchor || !sourceId || busy) return;
-    const draft = retry ? pendingDraft : initialDraft;
-    const created = retry ? active : null;
-    const id = sourceId;
-    const messages = [...ctx.chat.state.inheritedMessages, ...(ctx.chat.state.agent?.state.messages ?? [])];
-    close();
-    const opening = epoch;
+    collapse();
     pendingAnchor = anchor;
     pendingQuote = anchor.quote;
-    pendingDraft = draft;
+    pendingDraft = initialDraft;
     maximized = false;
     window.getSelection()?.removeAllRanges();
-    busy = true;
     error = "";
     redraw();
     panelHost()
       ?.closest(".side-chat-panel")
       ?.querySelector<HTMLTextAreaElement>("textarea")
       ?.focus({ preventScroll: true });
+    bringIntoView();
+  }
+
+  async function create() {
+    const anchor = pendingAnchor;
+    if (!anchor || !sourceId || busy || !pendingDraft.trim()) return;
+    const id = sourceId;
+    const opening = epoch;
+    const messages = [...ctx.chat.state.inheritedMessages, ...(ctx.chat.state.agent?.state.messages ?? [])];
+    busy = true;
+    error = "";
+    redraw();
     try {
-      if (created) {
-        await show(created, true);
+      if (active) {
+        await show(active, true);
         return;
       }
       const floor = Math.max(
@@ -535,17 +553,13 @@ export function createSideChatController(ctx: ConvCtx) {
         quote: anchor.quote,
         occurrence: anchor.occurrence,
       });
-      if (sourceId !== id) return;
-      if (opening !== epoch) return;
+      if (sourceId !== id || opening !== epoch) return;
       ctx.composer.carryModelPick(ctx.chat.state.threadRef, result.session.threadRef);
       chats = [...chats.filter((chat) => chat.id !== result.session.id), result.session];
       await show(result.session, true);
     } catch (cause) {
       reportHandledError("web:side_chat_create", cause);
-      if (opening === epoch) {
-        error = errMessage(cause, "Could not start side chat.");
-        sendOnOpen = false;
-      }
+      if (opening === epoch) error = errMessage(cause, "Could not start side chat.");
     } finally {
       if (opening === epoch) {
         busy = false;
@@ -605,16 +619,18 @@ export function createSideChatController(ctx: ConvCtx) {
       document.removeEventListener("selectionchange", selectionChanged);
       document.removeEventListener("mousedown", selectionStarted, true);
       document.removeEventListener("mouseup", selectionEnded, true);
+      document.removeEventListener("pointerdown", pressStarted, true);
+      document.removeEventListener("click", clickedOutside);
       selecting = false;
       close();
       sourceId = null;
-      if (previewFrame !== null) window.cancelAnimationFrame(previewFrame);
-      previewFrame = null;
+      previews.reset();
       for (const host of anchors.keys())
         host.querySelectorAll(":scope > .side-chat-highlight").forEach((element) => element.remove());
       anchors.clear();
       observedRows.clear();
       highlightResize?.disconnect();
+      watched = new WeakSet();
     },
     hover(event: MouseEvent) {
       const card = (event.target as Element).closest<HTMLElement>(".side-chat-card");
@@ -644,7 +660,7 @@ export function createSideChatController(ctx: ConvCtx) {
           const host = element as HTMLElement;
           queueMicrotask(() => {
             if (!host.isConnected) return;
-            for (const chat of matches) if (!previews.has(chat.id)) void loadPreview(chat);
+            for (const chat of matches) if (!previews.has(chat.id)) void previews.load(chat);
             const row = host.previousElementSibling;
             anchors.set(
               host,
@@ -670,10 +686,11 @@ export function createSideChatController(ctx: ConvCtx) {
               redraw();
               return;
             }
-            highlightResize?.observe(host);
+            watch(host);
+            for (const card of host.querySelectorAll(":scope > .side-chat-card, :scope .side-chat-panel")) watch(card);
             if (row) {
               observedRows.set(host, row as HTMLElement);
-              highlightResize?.observe(row);
+              watch(row);
             }
             scheduleHighlights();
           });
@@ -682,9 +699,11 @@ export function createSideChatController(ctx: ConvCtx) {
         ${repeat(
           matches,
           (chat) => chat.id,
-          (chat) =>
-            html` <div
-              class="side-chat-card ${active?.id === chat.id ? "" : "collapsed"}"
+          (chat) => {
+            const open = active?.id === chat.id;
+            const shown = open && loadingId !== chat.id;
+            return html` <div
+              class="side-chat-card ${shown ? "" : "collapsed"} ${open && !shown ? "opening" : ""}"
               @click=${(event: MouseEvent) => {
                 if (
                   active?.id === chat.id ||
@@ -692,11 +711,12 @@ export function createSideChatController(ctx: ConvCtx) {
                   window.getSelection()?.toString()
                 )
                   return;
-                returnFocus = (event.currentTarget as HTMLElement).querySelector("button");
+                returnFocus = (event.currentTarget as HTMLElement).querySelector(":scope > .side-chat-marker");
                 void show(chat);
               }}
               data-side-chat-id=${chat.id}
               @focusin=${() => {
+                if (chat.id === active?.id) return;
                 hovered = chat.id;
                 paintHighlights();
               }}
@@ -721,20 +741,21 @@ export function createSideChatController(ctx: ConvCtx) {
                   “${choices.has(chat.id) ? chat.title || "Side chat" : chat.sideChat!.quote}”</span
                 >
                 ${chat.sideChat!.expanded ? icon(ArrowUpRight, 13) : nothing}
-                ${active?.id !== chat.id ? html`<b class="side-chat-more" aria-hidden="true">…</b>` : nothing}
+                ${shown ? nothing : html`<b class="side-chat-more" aria-hidden="true">…</b>`}
               </button>
-              ${active?.id === chat.id ? this.card() : collapsedBody(chat)}
-            </div>`,
+              ${note(chat)}${open ? this.card() : nothing}
+            </div>`;
+          },
         )}
         ${pending && !matches.some((chat) => chat.id === active?.id) ? this.card() : nothing}
       </div>`;
     },
     view() {
-      return html`${selected ? html`<button class="side-chat-discuss" type="button" style=${`left:${selected.left}px;top:${selected.top}px`} @mousedown=${(event: MouseEvent) => event.preventDefault()} @click=${() => void discuss()} ?disabled=${busy} aria-busy=${busy}>${icon(MessageSquare, 15)} <span>Ask about</span></button>` : nothing}
+      return html`${selected ? html`<button class="side-chat-discuss" type="button" style=${`left:${selected.left}px;top:${selected.top}px`} @mousedown=${(event: MouseEvent) => event.preventDefault()} @click=${() => discuss()} ?disabled=${busy} aria-busy=${busy}>${icon(MessageSquare, 15)} <span>Ask about</span></button>` : nothing}
       ${
         error
           ? html`<div class="side-chat-error" role="alert">
-              ${error}${pendingQuote !== null ? html`<button @click=${() => void discuss(true)} ?disabled=${busy}>Retry</button>` : nothing}<button
+              ${error}<button
                 @click=${() => {
                   error = "";
                   redraw();
@@ -761,6 +782,7 @@ export function createSideChatController(ctx: ConvCtx) {
                   class="icon-btn subtle compact"
                   aria-label=${maximized ? "Collapse side chat" : "Expand side chat"}
                   @click=${() => {
+                    ctx.chat.holdTranscript(panelHost()?.parentElement ?? undefined);
                     maximized = !maximized;
                     redraw();
                   }}
@@ -808,18 +830,27 @@ export function createSideChatController(ctx: ConvCtx) {
               ${
                 pendingQuote !== null
                   ? html`<div class="side-chat-pending">
-                      <div class="side-chat-draft">
+                      <div class="side-chat-draft ${busy ? "sending" : ""}">
                         <textarea
                           aria-label="Ask about"
                           placeholder="Ask about…"
+                          rows="1"
                           .value=${pendingDraft}
-                          ?readonly=${sendOnOpen}
+                          ?readonly=${busy}
                           @keydown=${pendingKeydown}
                           @input=${(event: Event) => {
+                            const empty = !pendingDraft.trim();
                             pendingDraft = (event.target as HTMLTextAreaElement).value;
+                            if (empty !== !pendingDraft.trim()) redraw();
                           }}
                         ></textarea>
-                        <button class="send-btn" type="button" disabled aria-label="Send message">
+                        <button
+                          class="send-btn"
+                          type="button"
+                          ?disabled=${busy || !pendingDraft.trim()}
+                          aria-label="Send message"
+                          @click=${() => void create()}
+                        >
                           ${icon(ArrowUp, 18)}
                         </button>
                       </div>

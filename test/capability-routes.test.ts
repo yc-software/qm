@@ -403,7 +403,7 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
     ];
     for (const ref of [theirs, `skill:${theirSkill}`]) {
       const grant = { ownerScopeId: scopeId("personal", "U6"), ref, granteeScopeId: own, permission: "read" } as const;
-      await built.acl.grant(testTenant, { ...grant, grantedBy: "U6" }, "U6");
+      await built.acl.grant(testTenant, { ...grant, grantedBy: "U6" });
     }
     const as = async (botActor: boolean) => ({
       "x-agent-capability": await capFor("U5", own, botActor ? { botActor } : {}),
