@@ -12,12 +12,10 @@ struct NativeChatMessageView: View {
   var forking = false
   var streaming = false
   var slack: NativeSlackRowStyle? = nil
-  var stuck: Bool? = nil
+  var pin: NativePromptPin? = nil
 
   @Environment(\.horizontalSizeClass) private var horizontalSizeClass
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @ScaledMetric(relativeTo: .body) private var lineHeight: CGFloat = 25
-  @State private var promptExpanded = false
 
   private var isUser: Bool { message.role == "user" }
 
@@ -68,11 +66,11 @@ struct NativeChatMessageView: View {
       .padding(.horizontal, isUser ? 14 : 0)
       .padding(.vertical, isUser ? 10 : 0)
       .background(
-        isUser ? QMTheme.surface.opacity(stuck == nil ? 0.76 : 1) : .clear,
+        isUser ? QMTheme.surface.opacity(pin?.stuck == true ? 1 : 0.76) : .clear,
         in: RoundedRectangle(cornerRadius: 18)
       )
-      .shadow(color: .black.opacity(stuck == true ? 0.12 : 0), radius: 8, y: 2)
-      .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: stuck)
+      .shadow(color: .black.opacity(pin?.stuck == true ? 0.12 : 0), radius: 8, y: 2)
+      .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: pin?.stuck)
     }
     .tint(.brown)
     .contextMenu { if !streaming { messageActions } }
@@ -85,15 +83,10 @@ struct NativeChatMessageView: View {
 
   @ViewBuilder private var content: some View {
     if !message.text.isEmpty {
-      if stuck == nil {
-        text
-      } else if promptExpanded {
-        ScrollView { text }.frame(maxHeight: lineHeight * 18)
-          .onTapGesture { promptExpanded = false }
+      if let pin {
+        NativePinnedPromptText(pin: pin) { text }
       } else {
-        text.frame(maxHeight: lineHeight * 6, alignment: .top).clipped()
-          .contentShape(Rectangle())
-          .onTapGesture { promptExpanded = true }
+        text
       }
     }
     if message.deleted || message.edited {

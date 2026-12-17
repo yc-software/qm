@@ -514,10 +514,12 @@ struct ChatView: View {
       model.conversation.isShared
       || Set(messages.filter { $0.role == "user" }.compactMap(\.speaker)).count > 1
     let prompt = sections.lastIndex { $0.isPrompt }
-    let row = { (section: NativeChatTranscriptSection, stuck: Bool?) in
+    let divides = { (section: NativeChatTranscriptSection) in
+      inheritedExpanded && !inherited.isEmpty && section.items.first?.id == current.first?.id
+    }
+    let row = { (section: NativeChatTranscriptSection, pin: NativePromptPin?) in
       sectionRow(
-        section, inherited: inherited, current: current, showSpeakers: showSpeakers,
-        forkable: forkable, slack: slack, stuck: stuck)
+        section, showSpeakers: showSpeakers, forkable: forkable, slack: slack, pin: pin)
     }
     return LazyVStack(alignment: .leading, spacing: 16, pinnedViews: [.sectionHeaders]) {
       Group {
@@ -565,10 +567,19 @@ struct ChatView: View {
           // Glide up with the keyboard rather than snapping to the new centre.
           .animation(.smooth(duration: 0.3), value: composerFocused)
         }
-        ForEach(sections[..<(prompt ?? sections.endIndex)]) { row($0, nil) }
+        ForEach(sections[..<(prompt ?? sections.endIndex)]) { section in
+          if divides(section) { conversationDivider }
+          row(section, nil)
+        }
         if let prompt {
-          NativePinnedPrompt { row(sections[prompt], $0) } reply: {
-            ForEach(sections[(prompt + 1)...]) { row($0, nil) }
+          if divides(sections[prompt]) { conversationDivider }
+          NativePinnedPrompt(spacing: 16) { pin in
+            row(sections[prompt], pin)
+          } reply: {
+            ForEach(sections[(prompt + 1)...]) { section in
+              if divides(section) { conversationDivider }
+              row(section, nil)
+            }
             streamingReply
           }
         } else {
@@ -582,6 +593,14 @@ struct ChatView: View {
     .id("transcript")
   }
 
+  private var conversationDivider: some View {
+    HStack {
+      Rectangle().frame(height: 1)
+      Text("This conversation").font(.caption).fixedSize()
+      Rectangle().frame(height: 1)
+    }.foregroundStyle(.secondary)
+  }
+
   @ViewBuilder private var streamingReply: some View {
     if model.liveTimeline == nil, !model.displayedPartial.isEmpty {
       VStack(alignment: .leading, spacing: 8) {
@@ -591,20 +610,10 @@ struct ChatView: View {
   }
 
   private func sectionRow(
-    _ section: NativeChatTranscriptSection, inherited: [NativeChatTimelineItem],
-    current: [NativeChatTimelineItem], showSpeakers: Bool, forkable: Set<String>,
-    slack: NativeSlackThreadLayout?, stuck: Bool?
+    _ section: NativeChatTranscriptSection, showSpeakers: Bool, forkable: Set<String>,
+    slack: NativeSlackThreadLayout?, pin: NativePromptPin?
   ) -> some View {
     VStack(alignment: .leading, spacing: 16) {
-      if stuck == nil, inheritedExpanded, !inherited.isEmpty,
-        section.items.first?.id == current.first?.id
-      {
-        HStack {
-          Rectangle().frame(height: 1)
-          Text("This conversation").font(.caption).fixedSize()
-          Rectangle().frame(height: 1)
-        }.foregroundStyle(.secondary)
-      }
       if section.isActivity {
         NativeTimelineActivityGroup(
           section: section, client: model.client, user: model.user,
@@ -617,7 +626,7 @@ struct ChatView: View {
           onInspect: { followsLatest = false })
       } else if let item = section.items.first {
         timelineRow(
-          item, showSpeakers: showSpeakers, forkable: forkable, slack: slack, stuck: stuck)
+          item, showSpeakers: showSpeakers, forkable: forkable, slack: slack, pin: pin)
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -633,7 +642,7 @@ struct ChatView: View {
 
   @ViewBuilder private func timelineRow(
     _ item: NativeChatTimelineItem, showSpeakers: Bool, forkable: Set<String>,
-    slack: NativeSlackThreadLayout?, stuck: Bool?
+    slack: NativeSlackThreadLayout?, pin: NativePromptPin?
   ) -> some View {
     switch item.content {
     case .message(let message):
@@ -653,7 +662,7 @@ struct ChatView: View {
               appIconURL: identity?.slackAppIconUrl.flatMap(URL.init(string:)))
             : nil
         },
-        stuck: stuck
+        pin: pin
       )
       .accessibilityIdentifier(item.streaming ? "streamingResponse" : "message-\(item.id)")
     case .work, .reasoning:
