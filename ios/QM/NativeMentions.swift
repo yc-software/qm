@@ -53,43 +53,6 @@ enum NativeMentionText {
     return String(draft.dropLast(query.count + 1)) + "@\(label) "
   }
 
-  static func mentions(in text: String, labels: some Sequence<String>) -> [(
-    range: Range<String.Index>, label: String
-  )] {
-    let longestFirst = labels.sorted { $0.count > $1.count }
-    var found: [(range: Range<String.Index>, label: String)] = []
-    var from = text.startIndex
-    while let sign = text[from...].firstIndex(of: "@") {
-      let rest = text[text.index(after: sign)...]
-      let label =
-        opens(sign > text.startIndex ? text[text.index(before: sign)] : nil)
-        ? longestFirst.first {
-          rest.hasPrefix($0) && !isWordCharacter(rest.dropFirst($0.count).first)
-        }
-        : nil
-      guard let label else {
-        from = rest.startIndex
-        continue
-      }
-      let end = text.index(rest.startIndex, offsetBy: label.count)
-      found.append((sign..<end, label))
-      from = end
-    }
-    return found
-  }
-
-  static func wire(_ text: String, people: [String: ChatMember]) -> String {
-    var wired = ""
-    var from = text.startIndex
-    for mention in mentions(in: text, labels: people.keys) {
-      guard let person = people[mention.label] else { continue }
-      let label = String(mention.label.filter { !"<>|\n".contains($0) })
-      wired += text[from..<mention.range.lowerBound] + "<@\(person.principalId)|\(label)>"
-      from = mention.range.upperBound
-    }
-    return wired + text[from...]
-  }
-
   static func names(_ people: [ChatMember]) -> String {
     ListFormatter.localizedString(byJoining: people.map(\.displayName))
   }
@@ -168,19 +131,17 @@ final class NativeMentionModel {
 
   func pick(_ person: ChatMember) { known[person.displayName] = person }
 
-  func pending(_ draft: String) -> [ChatMember] {
-    guard let room, room.canAdd, !known.isEmpty else { return [] }
-    var skipped = Set(room.members.map(\.principalId)).union(declined)
-    return NativeMentionText.mentions(in: draft, labels: known.keys).compactMap { mention in
-      guard let person = known[mention.label], skipped.insert(person.principalId).inserted else {
-        return nil
-      }
-      return person
+  func mentioned(_ draft: String) -> [ChatMember] {
+    known.values.compactMap { person in
+      draft.range(of: "@" + person.displayName).map { ($0.lowerBound, person) }
     }
+    .sorted { $0.0 < $1.0 }.map(\.1)
   }
 
-  func wire(_ text: String) -> String {
-    known.isEmpty ? text : NativeMentionText.wire(text, people: known)
+  func pending(_ draft: String) -> [ChatMember] {
+    guard let room, room.canAdd else { return [] }
+    let skipped = Set(room.members.map(\.principalId)).union(declined)
+    return mentioned(draft).filter { !skipped.contains($0.principalId) }
   }
 
   func decline(_ people: [ChatMember]) { declined.formUnion(people.map(\.principalId)) }

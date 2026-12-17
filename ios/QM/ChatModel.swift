@@ -493,19 +493,21 @@ final class ChatModel {
     let fromComposer = message == nil
     let typed = (message ?? draft).trimmingCharacters(in: .whitespacesAndNewlines)
     let picked = fromComposer ? attachments : []
-    let text = mentions.wire(typed)
-    guard !text.isEmpty || !picked.isEmpty else { return false }
+    let mentioned = mentions.mentioned(typed)
+    guard !typed.isEmpty || !picked.isEmpty else { return false }
     sending = true
     let accountGeneration = client.generation
     var acceptedSubmission: Submission?
     let saved = pending.flatMap { saved in
-      saved.text == text && (saved.attachments ?? []) == picked ? saved : nil
+      saved.text == typed && (saved.mentions ?? []) == mentioned && (saved.attachments ?? []) == picked
+        ? saved : nil
     }
     var submission =
       saved
       ?? PendingSend(
-        text: text, idempotencyKey: UUID().uuidString.lowercased(),
-        typed: fromComposer ? typed : nil, attachments: picked, runtime: runtimeSelection)
+        text: typed, idempotencyKey: UUID().uuidString.lowercased(),
+        typed: fromComposer ? typed : nil, mentions: mentioned, attachments: picked,
+        runtime: runtimeSelection)
     if let failure = await mentions.adding(people, to: knownSession ? conversation.id : nil) {
       error = failure
       sending = false
@@ -535,6 +537,9 @@ final class ChatModel {
       try writeDraft()
       var body: [String: Any] = [
         "text": submission.text, "idempotencyKey": submission.idempotencyKey,
+        "mentions": (submission.mentions ?? []).map {
+          ["principalId": $0.principalId, "label": $0.displayName]
+        },
         "threadRef": conversation.threadRef, "scopeId": conversation.scopeId,
         "timezone": TimeZone.current.identifier, "midTurn": steer ? "steer" : "queue",
         "attachments": staged.map { attachment -> [String: Any] in

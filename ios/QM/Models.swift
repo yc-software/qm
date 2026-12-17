@@ -732,6 +732,7 @@ struct PendingSend: Codable {
   let text: String
   let idempotencyKey: String
   var typed: String? = nil
+  var mentions: [ChatMember]? = nil
   var attachments: [UploadAttachment]? = nil
   var runtime: RuntimeSelection? = nil
 }
