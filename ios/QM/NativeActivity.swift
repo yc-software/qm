@@ -644,7 +644,7 @@ struct NativeTimelineWorkRow: View {
           item: item, client: client, user: user, onShowAgents: onShowAgents, onInspect: onInspect
         )
         .padding(.leading, 21).padding(.bottom, 8)
-        .transition(.opacity.combined(with: .offset(y: -4)))
+        .transition(.fold)
       }
     }
     .clipped()
@@ -706,7 +706,7 @@ struct NativeTimelineActivityGroup: View {
             }
           }
           .padding(.top, 4)
-          .transition(.opacity.combined(with: .offset(y: -4)))
+          .transition(.fold)
         }
       }
     }
@@ -782,7 +782,7 @@ struct NativeTimelineActivityGroup: View {
         .padding(.leading, 10)
         .overlay(alignment: .leading) { Rectangle().fill(QMTheme.border).frame(width: 2) }
         .padding(.leading, 21).padding(.bottom, 8)
-        .transition(.opacity.combined(with: .offset(y: -4)))
+        .transition(.fold)
       }
     }
     .clipped()

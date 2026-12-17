@@ -15,11 +15,6 @@ struct StreamFade: Equatable {
     }
   }
 
-  struct Extent: Equatable {
-    var end: End
-    var height: CGFloat
-  }
-
   struct Chunk: Equatable, Identifiable {
     let id: Int
     let from: End
@@ -27,23 +22,23 @@ struct StreamFade: Equatable {
     let born: Date
   }
 
-  private(set) var extent: Extent?
+  private(set) var end: End?
   private(set) var chunks: [Chunk] = []
   private var grown = 0
 
-  var settled: End? { chunks.first?.from ?? extent?.end }
+  var settled: End? { chunks.first?.from ?? end }
 
-  mutating func advance(to next: Extent, at now: Date = .now) {
+  mutating func advance(to next: End, at now: Date = .now) {
     chunks.removeAll { now.timeIntervalSince($0.born) >= QMMotion.streamFade }
-    if let end = extent?.end, next.end != end {
-      if next.end.follows(end) {
+    if let end, next != end {
+      if next.follows(end) {
         grown += 1
-        chunks.append(Chunk(id: grown, from: end, to: next.end, born: now))
+        chunks.append(Chunk(id: grown, from: end, to: next, born: now))
       } else {
         chunks = []
       }
     }
-    extent = next
+    end = next
   }
 }
 
@@ -70,28 +65,54 @@ struct StreamReach: Shape {
   }
 }
 
+struct StreamSolidKey: PreferenceKey {
+  static var defaultValue: [Anchor<CGRect>] { [] }
+
+  static func reduce(value: inout [Anchor<CGRect>], nextValue: () -> [Anchor<CGRect>]) {
+    value += nextValue()
+  }
+}
+
+extension View {
+  func streamSolid() -> some View {
+    anchorPreference(key: StreamSolidKey.self, value: .bounds) { [$0] }
+  }
+}
+
 struct StreamFadeEffect: ViewModifier {
   let active: Bool
   @State private var fade = StreamFade()
+  @State private var solids: [CGRect] = []
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   func body(content: Content) -> some View {
     if active, !reduceMotion {
       content
         .mask {
-          if let settled = fade.settled, let extent = fade.extent {
-            ZStack(alignment: .top) {
+          if let settled = fade.settled {
+            ZStack(alignment: .topLeading) {
               StreamReach(to: settled)
-              ForEach(fade.chunks) { chunk in
-                StreamReach(from: chunk.from, to: chunk.to).transition(.opacity)
+              ZStack {
+                ForEach(fade.chunks) { chunk in
+                  StreamReach(from: chunk.from, to: chunk.to).transition(.opacity)
+                }
               }
-              Rectangle()
-                .frame(height: max(0, extent.height - extent.end.bottom))
-                .offset(y: extent.end.bottom)
+              .animation(.easeOut(duration: QMMotion.streamFade), value: fade.chunks.last?.id)
+              ForEach(solids, id: \.self) { solid in
+                Rectangle()
+                  .frame(width: solid.width, height: solid.height)
+                  .offset(x: solid.minX, y: solid.minY)
+              }
             }
-            .animation(.easeOut(duration: QMMotion.streamFade), value: fade.chunks.last?.id)
           } else {
             Rectangle()
+          }
+        }
+        .overlayPreferenceValue(StreamSolidKey.self) { anchors in
+          GeometryReader { proxy in
+            Color.clear.onChange(of: anchors.map { proxy[$0] }, initial: true) { _, bounds in
+              solids = bounds
+            }
           }
         }
         .overlayPreferenceValue(Text.LayoutKey.self) { layouts in
@@ -103,10 +124,8 @@ struct StreamFadeEffect: ViewModifier {
               return StreamFade.End(x: bounds.maxX, top: bounds.minY, bottom: bounds.maxY)
             }
             .max { $1.follows($0) }
-            Color.clear.onChange(
-              of: end.map { StreamFade.Extent(end: $0, height: proxy.size.height) }, initial: true
-            ) { _, extent in
-              if let extent { fade.advance(to: extent) }
+            Color.clear.onChange(of: end, initial: true) { _, end in
+              if let end { fade.advance(to: end) }
             }
           }
         }

@@ -17,6 +17,34 @@ struct RuntimeSelection: Codable, Equatable {
   }
 }
 
+extension RuntimeSelection {
+  private static let peaks: Set<String> = ["xhigh", "max", "ultracode"]
+  private static let rainbow = LinearGradient(
+    colors: zip(
+      [
+        "#cf361f", "#af5614", "#8a6b07", "#607825", "#317e43", "#347a78", "#2b769f", "#5465d4",
+        "#a72aec",
+      ],
+      [
+        "#e45d49", "#e8843a", "#f6cc46", "#abcc59", "#5cc074", "#55b7b5", "#5ba9d3", "#7b88de",
+        "#c46bf5",
+      ]
+    ).map { light, dark in
+      Color(
+        uiColor: UIColor { traits in
+          let tone = NativeThemePalette.RGB.hex(traits.userInterfaceStyle == .dark ? dark : light)
+          return UIColor(
+            red: tone?.red ?? 0, green: tone?.green ?? 0, blue: tone?.blue ?? 0, alpha: 1)
+        })
+    },
+    startPoint: .leading, endPoint: .trailing)
+
+  static func effortText(_ level: String) -> Text {
+    let text = Text(effortLabel(level))
+    return peaks.contains(level) ? text.foregroundStyle(rainbow) : text
+  }
+}
+
 struct RuntimeModelMetadata: Decodable {
   let id: String
   let label: String

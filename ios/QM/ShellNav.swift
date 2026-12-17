@@ -181,11 +181,13 @@ struct ShellChrome: ViewModifier {
 
 /// Shrinks on touch-down so a tap registers immediately.
 struct NavPressStyle: ButtonStyle {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
       .scaleEffect(configuration.isPressed ? 0.88 : 1)
       .opacity(configuration.isPressed ? 0.7 : 1)
-      .animation(.snappy(duration: 0.12), value: configuration.isPressed)
+      .animation(reduceMotion ? nil : .snappy(duration: 0.12), value: configuration.isPressed)
   }
 }
 

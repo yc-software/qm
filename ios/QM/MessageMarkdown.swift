@@ -47,6 +47,7 @@ struct MessageMarkdown: View {
           }
         }
         .background(QMTheme.surface, in: RoundedRectangle(cornerRadius: 10))
+        .streamSolid()
         .markdownMargin(top: 0, bottom: 16)
       }
       .markdownBlockStyle(\.table) { configuration in

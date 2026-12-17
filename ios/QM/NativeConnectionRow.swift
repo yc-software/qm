@@ -78,7 +78,7 @@ private struct NativeRemoteLogo: View {
 
 extension View {
   func primaryConnectionAction() -> some View {
-    buttonStyle(.borderedProminent).foregroundStyle(QMTheme.paper)
+    buttonStyle(.borderedProminent).tint(QMTheme.cta).foregroundStyle(QMTheme.onCTA)
   }
 }
 

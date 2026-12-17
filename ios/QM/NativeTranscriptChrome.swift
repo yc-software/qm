@@ -3,10 +3,15 @@ import SwiftUI
 struct TranscriptGeometry: Equatable {
   let contentHeight: CGFloat
   let viewportHeight: CGFloat
-  let distance: CGFloat
+  let nearLatest: Bool
+  let away: Bool
 
-  var nearLatest: Bool { distance <= 44 }
-  var away: Bool { distance > 160 }
+  init(contentHeight: CGFloat, viewportHeight: CGFloat, distance: CGFloat) {
+    self.contentHeight = contentHeight
+    self.viewportHeight = viewportHeight
+    nearLatest = distance <= 44
+    away = distance > 160
+  }
 
   func sizeChanged(since previous: Self) -> Bool {
     contentHeight != previous.contentHeight || viewportHeight != previous.viewportHeight
@@ -14,8 +19,9 @@ struct TranscriptGeometry: Equatable {
 }
 
 struct NativeJumpToLatest: View {
-  let newBelow: Bool
+  let model: ChatModel
   let action: () -> Void
+  @State private var newBelow = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
@@ -39,6 +45,11 @@ struct NativeJumpToLatest: View {
     .accessibilityValue(newBelow ? "New messages below" : "")
     .accessibilityIdentifier("jumpToLatest")
     .padding(10)
+    .onChange(
+      of: [model.items.last?.seq ?? 0, model.liveActivity.count, model.partial.utf8.count]
+    ) {
+      if zip($0, $1).contains(where: <) { newBelow = true }
+    }
   }
 }
 

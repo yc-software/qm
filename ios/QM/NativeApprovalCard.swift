@@ -496,7 +496,9 @@ struct NativeApprovalCard: View {
         rowDecision(row, approved: true)
         rowDecision(row, approved: false)
       }
-      if open { detail(row.approval).padding(.leading, 24).padding(.bottom, 12) }
+      if open {
+        detail(row.approval).padding(.leading, 24).padding(.bottom, 12).transition(.fold)
+      }
     }
   }
 

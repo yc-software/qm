@@ -42,7 +42,6 @@ struct ChatView: View {
   @State private var widenedApproval = "once"
   @State private var approvalReceipt: NativeApprovalReceipt?
   @State private var awayFromLatest = false
-  @State private var newBelow = false
   @State private var flashSequence: Int?
   @State private var linkedMessageID: String?
   @Environment(\.shellNavRoom) private var navRoom
@@ -125,10 +124,6 @@ struct ChatView: View {
         followsLatest = current.nearLatest
       }
       awayFromLatest = !followsLatest && current.away
-      if !awayFromLatest { newBelow = false }
-    }
-    .onChange(of: [model.items.last?.seq ?? 0, model.liveActivity.count, model.partial.count]) {
-      newBelow = awayFromLatest
     }
     .onScrollPhaseChange { _, phase in
       readerScrolling = [.tracking, .interacting, .decelerating].contains(phase)
@@ -396,8 +391,9 @@ struct ChatView: View {
   private func jumpToLatest(_ proxy: ScrollViewProxy) -> some View {
     ZStack {
       if awayFromLatest {
-        NativeJumpToLatest(newBelow: newBelow) {
+        NativeJumpToLatest(model: model) {
           targetSequence = nil
+          flashSequence = nil
           proxy.scrollTo("transcript", anchor: .bottom)
         }
         .transition(.rise)
@@ -595,7 +591,9 @@ struct ChatView: View {
           }
           .frame(maxWidth: .infinity, alignment: .leading)
           .background {
-            if section.id == linkedMessageID { NativeLinkedFlash { linkedMessageID = nil } }
+            if section.id == linkedMessageID {
+              NativeLinkedFlash { if linkedMessageID == section.id { linkedMessageID = nil } }
+            }
           }
           .id(section.id)
         }
@@ -823,6 +821,7 @@ struct ChatView: View {
     showingAgents = false
     composerFocused = false
     targetSequence = nil
+    flashSequence = nil
     proxy.scrollTo("transcript", anchor: .bottom)
     Task {
       guard await model.send(decliningApprovals: !declined.isEmpty), !declined.isEmpty else {
