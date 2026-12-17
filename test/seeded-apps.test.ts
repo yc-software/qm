@@ -35,6 +35,7 @@ function fakeDeploy() {
         createdBy: input.createdBy,
         ...(input.seed ? { seed: input.seed } : {}),
         ...(input.seedHash ? { seedHash: input.seedHash } : {}),
+        ...(input.seedLoan ? { connectors: input.seedLoan.hosts } : {}),
         currentVersion: 1,
         status: "running",
         endpoint: null,
@@ -52,7 +53,6 @@ function fakeDeploy() {
     setAppDisplayName: async (id: string, displayName: string) => Object.assign(apps.get(id)!, { displayName }),
     setAppEmbedAncestors: async (id: string, embedAncestors: string[]) =>
       Object.assign(apps.get(id)!, { embedAncestors }),
-    setAppConnectors: async (id: string, connectors: string[]) => Object.assign(apps.get(id)!, { connectors }),
   } as unknown as DeployService;
   const lock = { withLock: (_key: string, fn: () => Promise<unknown>) => fn() } as unknown as AdvisoryLock;
   return { deps: { deploy, lock, publicWebUrl: "https://qm.example.com/ui" }, calls };
@@ -77,6 +77,8 @@ test("a person's seeded calendar is created once, lent Google, and reset in plac
   );
   assert.ok(first.paths?.includes("server.mjs") && first.paths.includes("public/app.js"));
   assert.equal((await ensureSeededApp(deps, "ada@example.com", "calendar", { signOff })).app.id, first.id);
+  delete first.connectors;
+  assert.equal((await ensureSeededApp(deps, "ada@example.com", "calendar", { signOff })).app.connectors, undefined);
   first.displayName = "My week";
   assert.equal((await ensureSeededApp(deps, "ada@example.com", "calendar", { reset: true, signOff })).app.id, first.id);
   assert.equal(first.displayName, "My week", "a reset keeps the name its owner gave the app");
@@ -136,15 +138,22 @@ test("a seeded calendar follows QM's version until the person changes it, then w
     }));
 
   const first = await open();
+  assert.deepEqual(first.app.connectors, ["www.googleapis.com"]);
   const original = await fingerprint(first.app.id);
   assert.equal(first.app.seedHash, original, "the copy remembers which QM version it came from");
   assert.deepEqual([first.customized, first.updateAvailable], [false, false]);
+  const reopened = await ensureSeededApp(deps, "Ada@Example.com", "calendar", { signOff });
+  assert.equal(reopened.app.id, first.app.id);
+  assert.equal(reopened.customized, false);
 
+  await deploy.setAppConnectors(first.app.id, [], { createdBy: ada, signOff });
+  assert.equal((await open()).app.connectors, undefined);
   await edit(first.app.id, "body { color: teal; }\n");
   await deploy.setAppSeedHash(first.app.id, await fingerprint(first.app.id));
   const followed = await open();
   assert.deepEqual([followed.app.id, followed.customized, followed.updateAvailable], [first.app.id, false, false]);
   assert.equal(await fingerprint(first.app.id), original, "it now runs QM's current calendar");
+  assert.equal(followed.app.connectors, undefined);
 
   await edit(first.app.id, "body { color: plum; }\n");
   const mine = await open();
@@ -159,4 +168,32 @@ test("a seeded calendar follows QM's version until the person changes it, then w
   const reset = await open(true);
   assert.deepEqual([reset.app.id, reset.customized, reset.updateAvailable], [first.app.id, false, false]);
   assert.equal(await fingerprint(first.app.id), original);
+  assert.equal(reset.app.connectors, undefined);
+});
+
+test("a calendar with custom launch settings waits for reset, which keeps Google disconnected", async () => {
+  const { deploy, deps } = realDeploy();
+  const open = (reset = false) => ensureSeededApp(deps, "ada@example.com", "calendar", { signOff, reset });
+  const { app } = await open();
+  const { tree } = (await deploy.source(app.id))!;
+  const { files } = (await deploy.source(
+    app.id,
+    tree.map((f) => f.path),
+  ))!;
+  await deploy.redeploy(app.id, {
+    actor: "bo@example.com",
+    files,
+    entrypoint: "node alternate.mjs",
+    env: { THEME: "teal" },
+    homeFiles: [{ path: "theme", data: "teal" }],
+  });
+  const reopened = await open();
+  assert.equal(reopened.customized, true);
+  assert.equal(reopened.app.connectors, undefined);
+  const { app: reset } = await open(true);
+  const version = reset.versions.at(-1)!;
+  assert.equal(version.entrypoint, "node server.mjs");
+  assert.deepEqual(version.env, { QM_APP_OWNER: "ada@example.com" });
+  assert.equal(version.homeDir, undefined);
+  assert.equal(reset.connectors, undefined);
 });
