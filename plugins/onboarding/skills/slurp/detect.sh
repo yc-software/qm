@@ -71,6 +71,29 @@ env_files() {
   done <"$work/found"
 }
 
+names() {
+  awk -v file="$1" '
+    inside {
+      if (index($0, quote)) inside = 0
+      next
+    }
+    {
+      line = $0
+      sub(/^[ \t]*(export[ \t]+)?/, "", line)
+      at = index(line, "=")
+      if (!at) next
+      name = substr(line, 1, at - 1)
+      sub(/[ \t]+$/, "", name)
+      first = substr(line, at + 1, 1)
+      if ((first == "\"" || first == "\047") && !index(substr(line, at + 2), first)) {
+        inside = 1
+        quote = first
+      }
+      if (name ~ /^[A-Za-z_][A-Za-z0-9_]*$/) print file "\t" name
+    }
+  ' "$1"
+}
+
 timed() {
   out=$1
   shift
@@ -213,9 +236,16 @@ case $1 in
   envs)
     shift
     for id in "$@"; do
-      [ "$id" != "${id%/.env}" ] && [ -e "${id%/.env}/.git" ] && repo "${id%/.env}"
-    done >>"$work/found"
-    look envs
+      if [ "$id" != "${id%/.env}" ] && [ -e "${id%/.env}/.git" ]; then
+        repo "${id%/.env}" >>"$work/found"
+      else
+        case "${id##*/}" in
+          .env* | *.env | *.env.*) [ -f "$id" ] && names "$id" ;;
+          *) echo "$id: not an env file" >&2 ;;
+        esac
+      fi
+    done
+    look envs | while IFS= read -r file; do names "$file"; done
     exit 0
     ;;
   from)

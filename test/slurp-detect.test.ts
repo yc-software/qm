@@ -6,6 +6,8 @@ import path from "node:path";
 import { test } from "node:test";
 
 const script = path.resolve("plugins/onboarding/skills/slurp/detect.sh");
+const env =
+  '# OLD=1\nexport API_URL=https://x\nSTRIPE_KEY="sk_live_abc"\nPEM="-----BEGIN\nQx7abc==\n-----END"\nlast=1\n';
 const home = mkdtempSync(path.join(tmpdir(), "slurp-home-"));
 for (const file of [
   "code/.git/HEAD",
@@ -30,7 +32,7 @@ for (const file of [
   ".zsh_history",
 ]) {
   mkdirSync(path.join(home, path.dirname(file)), { recursive: true });
-  writeFileSync(path.join(home, file), "x");
+  writeFileSync(path.join(home, file), file === "code/.env" ? env : "x");
 }
 
 function detect(args: string[] = [], bin = "") {
@@ -77,7 +79,12 @@ test("the upload list never carries a key file, an env file, a repo or anything 
   assert.deepEqual(lines, ["Documents/Notes/a.txt", "Documents/Notes/deep/b.pdf", "Documents/plan.md"]);
   assert.match(stderr, /Documents\/openai_api_key\.txt: left out/);
   for (const id of others) assert.ok(stderr.includes(`${id}: not a Files row`));
-  assert.deepEqual(detect(["envs", "code/.env", ...rows]).lines, ["code/.env", "code/apps/web/.env.local"]);
+  const names = detect(["envs", "code/.env", "cloudflare_worker.env", ...rows]);
+  assert.deepEqual(
+    names.lines,
+    ["API_URL", "PEM", "STRIPE_KEY", "last"].map((name) => `code/.env\t${name}`),
+  );
+  for (const id of rows) assert.ok(names.stderr.includes(`${id}: not an env file`));
 });
 
 test("out of time, the scan says the lists are partial, where to resume, and still returns the rest", () => {
