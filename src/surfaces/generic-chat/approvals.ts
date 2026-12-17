@@ -30,7 +30,7 @@ import type { GenericChatClient } from "./client.ts";
 import { deleteGenericChatMessage, editGenericChatMessage, postGenericChatMessage } from "./messages.ts";
 import { genericChatUserIds, parseGenericChatAccount, parseGenericChatRef } from "./protocol.ts";
 
-type ApprovalSubject = Pick<PendingApproval, "command" | "summary" | "kind">;
+type ApprovalSubject = Pick<PendingApproval, "command" | "summary" | "kind" | "call">;
 
 interface Card {
   body: string;

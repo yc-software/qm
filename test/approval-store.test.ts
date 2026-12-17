@@ -185,6 +185,41 @@ test("automation approvals route through the fallback route and generic-chat des
   );
 });
 
+test("calls filed under one card share its delivery wherever the card goes to a person; a chat host gets a card each", async () => {
+  const cards = async (request: PendingApprovalRecord["request"], first = request) => {
+    const deliveries = createDeliveryStore();
+    const store = createRoutedApprovalStore(
+      testMap<PendingApprovalRecord>(),
+      deliveries,
+      { slack: slackApprovalCardRoute },
+      noSessions,
+      (req) => genericChatApprovalCardRoute({ surface: GENERIC_CHAT }, req) ?? slackApprovalCardRoute(req),
+    );
+    const held = { ...record("dm:D1"), kind: "approval" as const, request };
+    await store.putTurn(
+      new Map([
+        ["b1", { ...held, request: first, cardBatch: { leader: "b2" } }],
+        ["b2", { ...held, cardBatch: { leader: "b2", members: ["b1", "b2"] } }],
+      ]),
+    );
+    const posted = [...(await deliveries.pending("principal")), ...(await deliveries.pending(GENERIC_CHAT))];
+    const shared = (await Promise.all(["b1", "b2"].map((id) => store.get(id)))).some((held) => held?.cardBatch);
+    return [posted.map((d) => d.destination.commandApprovalId).sort(), shared];
+  };
+  const asked = withoutClient(record("dm:D1").request!);
+  assert.deepEqual(await cards(asked), [["b2"], true], "a Slack turn");
+  const fire = (surface: string, destination?: object) => ({
+    ...asked,
+    surface,
+    origin: { kind: "automation" as const, ...(destination ? { destination } : {}) },
+  });
+  for (const surface of ["cron", "webhook", "loop"])
+    assert.deepEqual(await cards(fire(surface) as never), [["b2"], true], surface);
+  const chat = fire("cron", { type: GENERIC_CHAT, target: "acc:room" });
+  assert.deepEqual(await cards(chat as never), [["b1", "b2"], false], "a chat host shows one call per card");
+  assert.deepEqual(await cards(asked, chat as never), [["b1", "b2"], false], "one card for all, or one each");
+});
+
 test("a fire's approval reaches its owner's DM whatever surface the run came from", async () => {
   for (const surface of ["cron", "webhook", "loop", "approval"]) {
     const deliveries = createDeliveryStore();

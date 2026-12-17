@@ -157,6 +157,11 @@ export function connectorToolsNote(tools: readonly McpToolDescriptor[]): string 
   ].join("\n");
 }
 
+export function connectorApprovalsNote(tools: readonly McpToolDescriptor[]): string {
+  if (!tools.some((tool) => tool.needsApproval || tool.catalog)) return "";
+  return "When several independent connector calls need the person's approval, send them together as parallel tool calls in one message, and give each the same `purpose`: one question asking for the whole set.";
+}
+
 export function connectorInstructionsNote(tools: readonly McpToolDescriptor[]): string {
   const servers = [...Map.groupBy(tools, (tool) => tool.serverId).values()]
     .map((group) => group[0]!)

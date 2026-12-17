@@ -248,13 +248,16 @@ function approvalCall(record: PendingApprovalRecord): string | undefined {
 
 export async function supersedeEarlierApprovals(
   pending: DurableMap<PendingApprovalRecord>,
-  requestId: string,
-  record: PendingApprovalRecord,
+  records: Map<string, PendingApprovalRecord>,
 ): Promise<void> {
-  const call = approvalCall(record);
-  if (!call) return;
-  const rows = await pending.selectEntries({ where: { field: "sessionId", anyOfFold: [record.sessionId] } });
-  for (const [id, earlier] of rows) if (id !== requestId && approvalCall(earlier) === call) await pending.take(id);
+  const calls = new Set([...records.values()].map(approvalCall));
+  calls.delete(undefined);
+  if (!calls.size) return;
+  const sessions = [...new Set([...records.values()].map((record) => record.sessionId))];
+  const rows = await pending.selectEntries({ where: { field: "sessionId", anyOfFold: sessions } });
+  const earlier = rows.filter(([id, row]) => !records.has(id) && calls.has(approvalCall(row)));
+  const filedUnder = ([, row]: (typeof earlier)[number]) => Number(Boolean(row.cardBatch?.members));
+  for (const [id] of earlier.toSorted((a, b) => filedUnder(a) - filedUnder(b))) await pending.take(id);
 }
 
 export interface EarlierApprovals {
@@ -511,6 +514,7 @@ export function createApprovalDecisions(turn: ApprovalDecisionTurn) {
       status: "refused",
       sessionId: session.id,
       reason: "that approval request expired — ask again if you still want it to run",
+      refusalKind: "approval_expired",
     };
   };
   return { grantOnce, recordApprovalDecision, alreadyDecided };
@@ -587,6 +591,7 @@ async function decideApproval(
       status: "refused",
       sessionId: session.id,
       reason: "that approval request expired — ask again if you still want it to run",
+      refusalKind: "approval_expired",
     };
   }
   const requesterId = p.request?.actor.externalId;

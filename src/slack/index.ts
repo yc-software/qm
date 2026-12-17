@@ -503,7 +503,6 @@ export async function startSlackPlugin(
     flow,
     threads,
     clientForIdentity,
-    webUiPublicUrl: cfg.webUiPublicUrl,
     chatWebUrl: cfg.chatWebUrl,
     card: statusCard,
   });
