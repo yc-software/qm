@@ -41,7 +41,7 @@ type Step =
   | ((turn: AgentTurnInput) => Promise<void>)
   | { search: string }
   | { memory: string }
-  | { call: { server?: string; tool: string; args?: Row } }
+  | { call: { server?: string; tool: string; args?: Row; purpose?: string } }
   | "revoke"
   | "crash";
 interface Call {
@@ -875,8 +875,10 @@ test("a lookup outlasts recall's timeout, and a refusal or failure answers with 
 test("strict posture holds a brain lookup for approval, and dangerous runs it", async (t) => {
   const { built, acme, turn } = await brainApp(t);
   await built.config.setSecurityPosture(personalScope("U1"), "strict");
-  assert.match((await turn([whois]))!.texts[0]!, /needs human approval/);
-  assert.deepEqual(lookups(acme), [VOLUNTEER]);
+  assert.match((await turn([whois]))!.texts[0]!, /Call again with `purpose`/, "a held call asks in the agent's words");
+  const asked = { call: { ...whois.call, purpose: "Can I look up Priya Raman?" } };
+  assert.match((await turn([asked]))!.texts[0]!, /needs human approval/);
+  assert.deepEqual(lookups(acme), [VOLUNTEER, VOLUNTEER]);
   await built.config.setSecurityPosture(personalScope("U1"), "dangerous");
   assert.match((await turn([whois]))!.texts[0]!, /"query":"Priya Raman"/);
 });
