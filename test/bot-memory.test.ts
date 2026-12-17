@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { captureBotTopics } from "../src/personas/bot-memory.ts";
-import type { MemoryFact } from "../src/memory/facts.ts";
+import { MemoryFactsMissing, type MemoryFact } from "../src/memory/facts.ts";
 import type { MemoryService } from "../src/memory/memory-service.ts";
 import { scopeId } from "../src/types.ts";
 
@@ -27,11 +27,11 @@ function notebook(texts: string[]) {
       return added.length;
     },
     edit: async (_scope, edits) => {
-      for (const { id, text } of edits)
-        Object.assign(
-          facts.find((f) => f.id === id)!,
-          { text, updatedAt: 3 },
-        );
+      for (const { id, text } of edits) {
+        const fact = facts.find((f) => f.id === id);
+        if (!fact) throw new MemoryFactsMissing([id]);
+        Object.assign(fact, { text, updatedAt: 3 });
+      }
     },
     delete: async (_scope, ids) => void facts.splice(0, facts.length, ...facts.filter((f) => !ids.includes(f.id))),
   };
@@ -39,6 +39,8 @@ function notebook(texts: string[]) {
 }
 
 const input = { scope: bot, actorId: "U1", speaker: "Jo", message: "Orientation moved", conversationScopeId: bot };
+
+const today = `(Jo, ${new Date().toISOString().slice(0, 10)})`;
 
 test("an editor's capture never rewrites a topic body it was not shown, nor one changed meanwhile, and still adds", async () => {
   const { facts, memory } = notebook([
@@ -60,9 +62,45 @@ test("an editor's capture never rewrites a topic body it was not shown, nor one 
   assert.deepEqual(
     facts.map((f) => f.text),
     [
-      "Orientation — when it runs || Tuesdays, Pier room, host Sam",
-      "Badges — pickup || desk",
-      "Parking — where to park || Lot B (Jo, " + new Date().toISOString().slice(0, 10) + ")",
+      `Orientation — when it runs || Tuesdays, Pier room, host Sam Wednesdays ${today}`,
+      `Badges — pickup || desk lobby ${today}`,
+      `Parking — where to park || Lot B ${today}`,
+    ],
+  );
+});
+
+test("an editor's capture appends to a same-named topic, skips what this turn already saved, and survives a topic deleted meanwhile", async () => {
+  const { facts, memory } = notebook([
+    "Orientation — when it runs || Tuesdays",
+    "Lunch — what the team orders || Tacos on Friday",
+    "Parking — where to park || Lot B",
+  ]);
+  facts[1]!.updatedAt = 50;
+  const agent = {
+    oneShot: async (system: string) => {
+      if (system.startsWith("You choose")) return '["3"]';
+      return JSON.stringify([
+        { op: "add", topic: "Orientation — schedule", body: "Host is Sam" },
+        { op: "add", topic: "Lunch — what the team orders", body: "Tacos on Friday" },
+        { op: "update", id: "3", topic: "Parking — where to park", body: "Lot C" },
+        { op: "add", topic: "Badges — pickup", body: "desk" },
+      ]);
+    },
+  };
+  const deleting = {
+    ...memory,
+    edit: async (...args: Parameters<NonNullable<typeof memory.edit>>) => {
+      await memory.delete!(bot, facts.some((f) => f.id === "3") ? ["3"] : []);
+      return memory.edit!(...args);
+    },
+  };
+  await captureBotTopics({ agent, memory: deleting }, { ...input, since: 50 });
+  assert.deepEqual(
+    facts.map((f) => f.text),
+    [
+      `Orientation — when it runs || Tuesdays Host is Sam ${today}`,
+      "Lunch — what the team orders || Tacos on Friday",
+      `Badges — pickup || desk ${today}`,
     ],
   );
 });

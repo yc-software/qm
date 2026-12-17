@@ -48,13 +48,18 @@ const ALICE = "U_ALICE";
 const BOB = "U_BOB";
 const CAROL = "U_CAROL";
 
-function setup(overrides: Parameters<typeof buildApp>[1] = {}, maxAttempts?: number) {
+function setup(
+  overrides: Parameters<typeof buildApp>[1] = {},
+  maxAttempts?: number,
+  config: Parameters<typeof testConfig>[0] = {},
+) {
   const built = buildApp(
     testConfig({
       dataDir: mkdtempSync(join(tmpdir(), "personas-")),
       signingSecret: "test-secret",
       ...(maxAttempts ? { maxAttempts } : {}),
       apiBaseUrl: "https://core.example.com",
+      ...config,
     }),
     overrides,
   );
@@ -393,6 +398,33 @@ test("with bot_memory, a Bot's DMs share only its notebook, written by its edito
   await settle(async () => !(await built.memory.read(bot)).includes("Onboarding"));
   assert.doesNotMatch(await say(BOB, await withAda(BOB, "later"), "!turnmemory\nonboarding?"), /Onboarding|Pier/);
   assert.doesNotMatch(await built.memory.read(scopeId("personal", ALICE)), /Onboarding/);
+});
+
+test("with bot_memory, notebook-only turns in a Bot DM never fall back to the speaker's memory, and recall off shows no topics", async () => {
+  for (const memoryRecall of ["visible", "off"] as const) {
+    const { built, personas, sysprompt, say } = setup({}, undefined, { memoryRecall });
+    const ada = ok(await personas.create(ALICE, { name: "Ada" }));
+    const bot = scopeId("persona", ada.id);
+    await built.memory.capture(scopeId("personal", ALICE), ["Alice's dentist visit is Friday."], Date.now());
+    await built.memory.capture(bot, ["Orientation — when it runs || Tuesdays"], Date.now());
+    await built.featureFlags.setEnabled("bot_memory", bot, true, ALICE);
+    const dm = { kind: "dm" as const, threadRef: `dm:${ALICE}:ada` };
+    ok(await personas.assign(ALICE, (await built.sessions.get((await sysprompt(ALICE, dm)).sessionId))!, ada.id));
+    const child = async (text: string) =>
+      (
+        await built.app.turn({
+          surface: "test",
+          actor: { externalId: ALICE },
+          conversation: dm,
+          text,
+          memoryNotebookOnly: true,
+        })
+      ).reply ?? "";
+    assert.doesNotMatch(await child("!memorysearch dentist"), /Friday/);
+    await child("!memoryremember Alice parks in lot C");
+    assert.doesNotMatch(await built.memory.read(scopeId("personal", ALICE)), /lot C/);
+    assert.equal(/Orientation/.test(await say(ALICE, dm, "!turnmemory\norientation?")), memoryRecall !== "off");
+  }
 });
 
 test("a consulted bot can use its own credential grant until it is revoked", async () => {

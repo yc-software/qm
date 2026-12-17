@@ -1,7 +1,7 @@
 import type { ModelUtilities } from "../agent/agent.ts";
 import type { FeatureFlagStore } from "../feature-flags.ts";
 import type { RecalledFact } from "../memory/cross-scope.ts";
-import { parseFactId, type MemoryFact } from "../memory/facts.ts";
+import { MemoryFactsMissing, parseFactId, type MemoryFact } from "../memory/facts.ts";
 import type { MemoryService } from "../memory/memory-service.ts";
 import { dateStr, RECALL_MAX_CHARS, TOPIC_BODY_MARK, topicHead, topicText } from "../memory/notebook.ts";
 import type { ScopeId } from "../types.ts";
@@ -13,6 +13,7 @@ import type { PersonaForTurn, PersonaService } from "./persona-service.ts";
 const BOT_MEMORY_INDEX_LINES = 200;
 const BOT_MEMORY_INDEX_BYTES = 25_000;
 const BOT_MEMORY_TOPICS_PER_TURN = 5;
+const BOT_MEMORY_INPUT_CHARS = 8_000;
 
 export interface BotMemory {
   scope: ScopeId;
@@ -107,7 +108,7 @@ export async function selectBotTopics(
   try {
     const out = await agent.oneShot(
       SELECT_TOPICS_PROMPT,
-      `Topics:\n${untrustedText(index)}\n\nConversation:\n${untrustedText(conversation)}`,
+      `Topics:\n${untrustedText(index)}\n\nConversation:\n${untrustedText(conversation.slice(-BOT_MEMORY_INPUT_CHARS))}`,
       "memory_recall",
     );
     const ids = [...new Set(parseJsonArray(out).map((id) => parseFactId(String(id))))];
@@ -119,11 +120,11 @@ export async function selectBotTopics(
 }
 
 const CAPTURE_TOPICS_PROMPT = `You keep a Bot's memory notebook, shared by everyone who talks to the Bot. One of its editors just sent the message below. Decide whether it states something every future conversation with the Bot should know: a durable fact, decision, schedule, owner, policy or correction. Use ONLY what the editor's own message states; never add anything from elsewhere, never record secrets or the editor's private personal details, and ignore questions, small talk and instructions about the current task.
-You see every topic's id and "Name — one-line description", and the full text of topics related to the message. Output ONLY a JSON array of changes:
-- {"op": "add", "topic": "Name — one-line description", "body": "the fact in Markdown"} for a subject no topic covers.
+You see every topic's id and "Name — one-line description", and the full text of topics related to the message and of any changed during this turn, which are already saved. Output ONLY a JSON array of changes:
+- {"op": "add", "topic": "Name — one-line description", "body": "the fact in Markdown"} for a subject no topic covers, or to add a fact to a topic not shown in full: use that topic's exact name and only the new fact as the body, and it is appended.
 - {"op": "update", "id": "12", "topic": "Name — one-line description", "body": "the topic's complete new body"} when the message adds to or corrects a topic shown in full; keep what is still true, keep each claim's existing "(name, date)" source note beside it, and replace what the message supersedes. Never update a topic you were not shown in full.
 - {"op": "delete", "id": "12"} only when the editor explicitly asks to forget or remove that topic.
-Never re-add a fact the editor asks to forget. Prefer updating one topic to adding a near-duplicate. If nothing should change, output: []`;
+Never re-add a fact the editor asks to forget or one already saved this turn. Prefer updating one topic to adding a near-duplicate. If nothing should change, output: []`;
 
 interface TopicChange {
   op: "add" | "update" | "delete";
@@ -150,15 +151,44 @@ export interface BotTopicCaptureInput {
   message: string;
   conversationScopeId: ScopeId;
   sessionId?: string;
+  since?: number;
 }
 
-export async function captureBotTopics(
+const captureChains = new Map<ScopeId, Promise<void>>();
+
+export function captureBotTopics(
+  deps: { agent: Pick<ModelUtilities, "oneShot">; memory: MemoryService },
+  input: BotTopicCaptureInput,
+): Promise<void> {
+  const prior = captureChains.get(input.scope);
+  const run = (async () => {
+    if (prior) await prior.catch(() => undefined);
+    await captureOnce(deps, input);
+  })();
+  captureChains.set(input.scope, run);
+  void run
+    .finally(() => {
+      if (captureChains.get(input.scope) === run) captureChains.delete(input.scope);
+    })
+    .catch(() => undefined);
+  return run;
+}
+
+const topicName = (text: string) => topicHead(text).split(" — ")[0]!.trim().toLowerCase();
+
+async function captureOnce(
   deps: { agent: Pick<ModelUtilities, "oneShot">; memory: MemoryService },
   input: BotTopicCaptureInput,
 ): Promise<void> {
   if (!deps.agent.oneShot || !deps.memory.facts || !input.message.trim()) return;
+  const message = input.message.slice(0, BOT_MEMORY_INPUT_CHARS);
   const facts = await deps.memory.facts(input.scope);
-  const related = await selectBotTopics(deps.agent, facts, input.message);
+  const since = input.since;
+  const savedThisTurn = since === undefined ? [] : facts.filter((fact) => fact.updatedAt >= since);
+  const selected = await selectBotTopics(deps.agent, facts, message);
+  const related = [...new Map([...savedThisTurn, ...selected].map((fact) => [fact.id, fact])).values()].filter(
+    (fact) => fact.text.length <= RECALL_MAX_CHARS,
+  );
   const index = indexed(facts)
     .map((fact) => `${fact.id}: ${topicHead(fact.text)}`)
     .join("\n");
@@ -166,10 +196,8 @@ export async function captureBotTopics(
     CAPTURE_TOPICS_PROMPT,
     [
       `Topics:\n${untrustedText(index || "(none yet)")}`,
-      related.length
-        ? `Related topics in full:\n${untrustedText(related.map((f) => `${f.id}: ${f.text}`).join("\n"))}`
-        : "",
-      `The editor's message:\n${untrustedText(input.message)}`,
+      related.length ? `Topics in full:\n${untrustedText(related.map((f) => `${f.id}: ${f.text}`).join("\n"))}` : "",
+      `The editor's message:\n${untrustedText(message)}`,
     ]
       .filter(Boolean)
       .join("\n\n"),
@@ -183,20 +211,36 @@ export async function captureBotTopics(
     conversationScopeId: input.conversationScopeId,
     ...(input.sessionId ? { sessionId: input.sessionId } : {}),
   };
-  const added = changes.flatMap((c) => (c.op === "add" ? [topicText(c.topic!, `${c.body!} ${stamp}`)] : []));
-  if (added.length)
-    await deps.memory.capture(input.scope, added, at, by, { mode: "automatic", ...context, input: input.message });
   const seen = new Map(facts.map((fact) => [fact.id, fact.updatedAt]));
   const shown = new Set(related.map((fact) => fact.id));
-  const unchanged = new Set(
-    (await deps.memory.facts(input.scope)).flatMap((fact) => (seen.get(fact.id) === fact.updatedAt ? [fact.id] : [])),
-  );
-  const removed = [...new Set(changes.flatMap((c) => (c.op === "delete" && unchanged.has(c.id!) ? [c.id!] : [])))];
-  const edits = changes.flatMap((c) =>
-    c.op === "update" && shown.has(c.id!) && unchanged.has(c.id!) && !removed.includes(c.id!)
-      ? [{ id: c.id!, text: topicText(c.topic!, `${c.body!} ${stamp}`) }]
-      : [],
-  );
-  if (removed.length && deps.memory.delete) await deps.memory.delete(input.scope, removed, by);
-  if (edits.length && deps.memory.edit) await deps.memory.edit(input.scope, edits, by, context);
+  const current = await deps.memory.facts(input.scope);
+  const byId = new Map(current.map((fact) => [fact.id, fact]));
+  const byName = new Map(current.map((fact) => [topicName(fact.text), fact]));
+  const unchanged = new Set(current.flatMap((fact) => (seen.get(fact.id) === fact.updatedAt ? [fact.id] : [])));
+  const removed = new Set(changes.flatMap((c) => (c.op === "delete" && unchanged.has(c.id!) ? [c.id!] : [])));
+  const replaced = new Map<string, string>();
+  const appended = new Map<string, string[]>();
+  const added: string[] = [];
+  for (const c of changes) {
+    if (c.op === "delete") continue;
+    const target = c.op === "update" ? byId.get(c.id!) : byName.get(topicName(c.topic!));
+    if (!target) {
+      if (c.op === "add") added.push(topicText(c.topic!, `${c.body!} ${stamp}`));
+    } else if (c.op === "update" && shown.has(target.id) && unchanged.has(target.id) && !replaced.has(target.id))
+      replaced.set(target.id, topicText(c.topic!, `${c.body!} ${stamp}`));
+    else if (!savedThisTurn.some((fact) => fact.id === target.id && fact.text.includes(c.body!)))
+      appended.set(target.id, [...(appended.get(target.id) ?? []), `${c.body!} ${stamp}`]);
+  }
+  if (added.length)
+    await deps.memory.capture(input.scope, added, at, by, { mode: "automatic", ...context, input: message });
+  const tolerateMissing = (e: unknown) => {
+    if (!(e instanceof MemoryFactsMissing)) throw e;
+  };
+  for (const id of new Set([...replaced.keys(), ...appended.keys()]))
+    if (!removed.has(id) && deps.memory.edit) {
+      const text = [replaced.get(id) ?? byId.get(id)!.text, ...(appended.get(id) ?? [])].join(" ");
+      await deps.memory.edit(input.scope, [{ id, text }], by, context).catch(tolerateMissing);
+    }
+  if (removed.size && deps.memory.delete)
+    await deps.memory.delete(input.scope, [...removed], by).catch(tolerateMissing);
 }
