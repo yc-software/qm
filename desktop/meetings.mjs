@@ -45,6 +45,7 @@ const meetingOverAfterMicReleasedMs = 20_000;
 const detectionNoticeWaitsForCalendarTitleMs = 2_000;
 const heartbeatEvery = 30_000;
 const calendarEvery = 60_000;
+const promptingLabel = "Offer to Take Meeting Notes";
 const transient = new Set([408, 429, 500, 503, 504]);
 const unusableSegment = new Set([
   "bad_request",
@@ -609,7 +610,7 @@ export function meetingMenu() {
     },
     {
       id: "meeting-prompting",
-      label: "Offer to Take Meeting Notes",
+      label: promptingLabel,
       type: "checkbox",
       checked: prompting,
       visible: enabled,
@@ -637,8 +638,7 @@ export function configureMeetings(options) {
     dismiss: dismissPrompt,
     never: () =>
       setPrompting(false).then(
-        () =>
-          notify("QM won't offer to take meeting notes", "Turn this back on in File → Offer to Take Meeting Notes."),
+        () => notify("QM won't offer to take meeting notes", `Turn this back on in File → ${promptingLabel}.`),
         settingNotSaved,
       ),
   });
