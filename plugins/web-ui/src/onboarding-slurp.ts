@@ -180,12 +180,12 @@ export class OnboardingSlurp extends LitElement {
     unchecked.set(this.card, skipped);
     this.requestUpdate();
   }
-  private fold(group: Group, open: boolean): void {
-    const groups = unfolded.get(this.card) ?? new Set<Group>();
-    if (open) groups.add(group);
-    else groups.delete(group);
-    unfolded.set(this.card, groups);
+  private async unfold(group: Group): Promise<void> {
+    unfolded.set(this.card, new Set(unfolded.get(this.card)).add(group));
     this.requestUpdate();
+    await this.updateComplete;
+    const rows = this.querySelectorAll<HTMLInputElement>(`[aria-label="${GROUPS[group].title}"] input`);
+    rows[FOLD]?.focus({ preventScroll: true });
   }
   private async confirm(): Promise<void> {
     if (this.sending || !this.ready) return;
@@ -229,14 +229,9 @@ export class OnboardingSlurp extends LitElement {
           </label>`,
       )}
       ${
-        items.length > FOLD
-          ? html`<button
-              type="button"
-              class="kc-text-action slurp-more"
-              aria-expanded=${open}
-              @click=${() => this.fold(group, !open)}
-            >
-              ${open ? "Show fewer" : `Show all ${items.length}`}
+        shown.length < items.length
+          ? html`<button type="button" class="kc-text-action slurp-more" @click=${() => void this.unfold(group)}>
+              Show all ${items.length}
             </button>`
           : nothing
       }
