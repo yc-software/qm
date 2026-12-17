@@ -946,6 +946,7 @@ struct ConversationUpdate: Decodable { let session: Conversation }
 struct RequestedConversation: Equatable {
   let conversation: Conversation
   let sequence: Int?
+  let id = UUID()
 }
 
 struct MeetingsAvailability: Decodable { let enabled: Bool }

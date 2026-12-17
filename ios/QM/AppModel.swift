@@ -21,8 +21,9 @@ final class AppModel {
   var pushToken: String?
   var linkedWorkspace: URL?
   var requestedConversation: RequestedConversation?
+  var linkError: String?
   private var pendingLink: (origin: URL, link: ConversationLink)?
-  private(set) var meetingsEnabled = false
+  private(set) var meetingsEnabled: Bool?
   private(set) var startedConversation: Conversation?
   private var pushAccount: String?
   var showingInitialConversationLoad: Bool {
@@ -70,11 +71,11 @@ final class AppModel {
       guard let found = try ConversationLink.opened(by: url) else { return }
       opened = found
     } catch {
-      self.error = error.localizedDescription
+      linkError = error.localizedDescription
       return
     }
     guard let target = opened.origin ?? client?.baseURL else {
-      error = "Choose a workspace, then open the link again."
+      linkError = "Choose a workspace, then open the link again."
       return
     }
     pendingLink = (target, opened.link)
@@ -105,7 +106,7 @@ final class AppModel {
       requestedConversation = .init(conversation: response.session, sequence: sequence)
     } catch {
       Log.background.failure("Opening a linked conversation", error)
-      self.error = error.localizedDescription
+      linkError = error.localizedDescription
     }
   }
 
@@ -331,7 +332,7 @@ final class AppModel {
         !contextsLoaded
         ? client.fetch("api/contexts") : nil
       async let fetchedMeetings: MeetingsAvailability? =
-        !contextsLoaded ? client.fetch("api/meetings") : nil
+        refreshIdentity || meetingsEnabled == nil ? client.fetch("api/meetings") : nil
       let user: Identity
       if !refreshIdentity, let identity {
         user = identity
@@ -395,7 +396,7 @@ final class AppModel {
 
   func visibleConversations(webOnly: Bool) -> [Conversation] {
     sidebarConversations(conversations).filter {
-      (!webOnly || $0.surface == "web") && !(meetingsEnabled && $0.meetingId != nil)
+      (!webOnly || $0.surface == "web") && !(meetingsEnabled == true && $0.meetingId != nil)
     }
   }
 
@@ -611,7 +612,7 @@ final class AppModel {
     leftThreads = []
     contexts = []
     contextsLoaded = false
-    meetingsEnabled = false
+    meetingsEnabled = nil
     hasLoadedConversations = false
     updatingConversationIDs = []
   }

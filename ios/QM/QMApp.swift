@@ -23,7 +23,7 @@ struct RootView: View {
   @State private var homePath: [Page] = []
   @Bindable var model: AppModel
   @State private var selectedConversation: Conversation?
-  @State private var openedAt: ConversationLink?
+  @State private var openedAt: RequestedConversation?
   @State private var showingConversations = false
   @AppStorage("appearance") private var appearance = "system"
   @AppStorage("webOnly") private var webOnly = false
@@ -170,6 +170,15 @@ struct RootView: View {
     }
     .onOpenURL { model.openLink($0) }
     .alert(
+      "Couldn’t open the conversation",
+      isPresented: Binding(
+        get: { model.linkError != nil }, set: { if !$0 { model.linkError = nil } })
+    ) {
+      Button("OK", role: .cancel) { model.linkError = nil }
+    } message: {
+      Text(model.linkError ?? "")
+    }
+    .alert(
       "Switch to \(model.linkedWorkspace?.host() ?? "this workspace")?",
       isPresented: Binding(
         get: { model.linkedWorkspace != nil }, set: { if !$0 { model.dismissLinkedWorkspace() } })
@@ -236,7 +245,7 @@ struct RootView: View {
     UIApplication.shared.sendAction(
       #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     selectedConversation = conversation
-    openedAt = ConversationLink(id: conversation.threadRef, sequence: sequence)
+    openedAt = RequestedConversation(conversation: conversation, sequence: sequence)
     homePath = []
     page = .main
     showingConversations = false
@@ -331,16 +340,16 @@ struct RootView: View {
         NavigationStack { MoreGrid(identity: identity, client: client) }
           .modifier(NavRoom())
       } else if let conversation = selectedConversation {
-        let sequence = openedAt?.id == conversation.threadRef ? openedAt?.sequence : nil
+        let opened = openedAt?.conversation.threadRef == conversation.threadRef ? openedAt : nil
         NavigationStack {
           ChatView(
             model: ChatModel(
               conversation: conversation, client: client, user: identity.user,
               knownSession: conversation.localOnly != true),
-            initialSequence: sequence)
+            initialSequence: opened?.sequence, jump: opened)
         }
         .modifier(NavRoom(composer: true))
-        .id(ConversationLink(id: conversation.threadRef, sequence: sequence))
+        .id(conversation.threadRef)
         .environment(\.scenePhase, homePath.isEmpty ? phase : .background)
       } else {
         QMTheme.paper.ignoresSafeArea()
