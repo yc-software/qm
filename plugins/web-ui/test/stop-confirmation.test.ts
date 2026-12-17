@@ -179,3 +179,11 @@ test("resume carries already visible text as its streaming animation baseline", 
   const stream = await fn(model, {} as Context, {});
   assert.equal(((await stream.result()) as AssistantWork).streamingBaseline, "Existing reply");
 });
+
+test("requestStop targets the current submit generation, not a fixed flag", () => {
+  const slot = createRunSlot();
+  assert.equal(slot.stopGeneration, null);
+  assert.equal(slot.generation, 0);
+  requestStop(slot);
+  assert.equal(slot.stopGeneration, slot.generation, "a Stop names the generation live at the moment it is pressed");
+});

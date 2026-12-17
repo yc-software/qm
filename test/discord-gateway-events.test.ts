@@ -301,13 +301,11 @@ function fakeGateway(beforeAccept?: (event: DiscordGenericEvent) => Promise<void
       await beforeAccept?.(event);
       accepted.push(event);
     },
-    mappings: async () => {
+    current: async () => {
       mappingReads++;
-      return [
-        { discordUserId: "111", email: "ada@example.com" },
-        { discordUserId: "333", email: "eve@example.com" },
-      ];
+      return true;
     },
+    linkedEmail: async (id) => ({ "111": "ada@example.com", "333": "eve@example.com" })[id],
     onError: (error) => errors.push(error),
   });
   gateway.start();

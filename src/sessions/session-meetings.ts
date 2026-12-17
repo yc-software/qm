@@ -1,7 +1,10 @@
 import type { CalendarMatch } from "../api/meeting-calendar.ts";
+import { rosterIds } from "../directory/person.ts";
 import type { PgPool } from "../persistence/pg-pool.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { jsonbStringify } from "../util/text.ts";
+import { tsPrefixQuery } from "./entry-search.ts";
+import { SEARCHABLE_ITEM } from "./items.ts";
 import type { SessionStore } from "./session-store.ts";
 
 export interface Meeting {
@@ -20,6 +23,27 @@ export interface Meeting {
   notes: Record<string, string>;
   checkInSlot: number;
   sharedAt?: number;
+}
+
+export interface HeardLine {
+  seq: number;
+  externalId: string | null;
+  body: { speakerId?: string };
+  text: string;
+}
+
+export interface MeetingSearch {
+  query?: string;
+  from?: number;
+  to?: number;
+  before?: { startedAt: number; id: string };
+  limit: number;
+}
+
+export interface FoundMeeting {
+  meeting: Meeting;
+  title: string | null;
+  matches: HeardLine[];
 }
 
 export type NewMeeting = Pick<
@@ -64,6 +88,7 @@ export function createSessionMeetings(
   | "claimCheckIn"
   | "endMeeting"
   | "saveMeetingNotes"
+  | "searchMeetings"
 > {
   const getMeeting = async (tenant: Tenant, id: string): Promise<Meeting | null> => {
     const rows = await db
@@ -106,6 +131,56 @@ export function createSessionMeetings(
     },
 
     getMeeting,
+
+    async searchMeetings(tenant, person, search) {
+      const query = search.query ? tsPrefixQuery(search.query) : null;
+      const heard = `i.tenant_id = $1 AND i.search @@ to_tsquery('simple', $5)
+        AND ${SEARCHABLE_ITEM("i")} AND i.kind = 'UserMessage' AND i.body @> '{"overheard": true}'`;
+      const rows = await db.forTenant(tenant).q(
+        `WITH visible AS MATERIALIZED (
+           SELECT m.id, m.session_id, m.calendar FROM meetings m
+            WHERE m.tenant_id = $1
+              AND (m.owner = ANY($2::text[]) OR m.session_id IN (
+                SELECT p.session_id FROM participants p WHERE p.tenant_id = $1 AND p.principal_id = ANY($2::text[])))
+              AND ($3::bigint IS NULL OR m.started_at >= $3)
+              AND ($4::bigint IS NULL OR m.started_at < $4)
+              AND ($7::bigint IS NULL OR (m.started_at, m.id) < ($7, $8::uuid))
+         ), said AS MATERIALIZED (
+           SELECT DISTINCT i.session_id FROM items i
+            WHERE $5::text IS NOT NULL AND i.session_id IN (SELECT session_id FROM visible) AND ${heard}
+         )
+         SELECT page.*,
+                (SELECT jsonb_agg(jsonb_build_object('seq', i.seq, 'externalId', i.external_id, 'speakerId', i.body->>'speakerId', 'text', i.text) ORDER BY i.seq)
+                   FROM items i WHERE $5::text IS NOT NULL AND i.session_id = page.session_id AND ${heard}) AS matches
+           FROM (
+             SELECT ${MEETING_COLUMNS}, s.title ${FROM_MEETINGS}
+               AND m.id IN (
+                 SELECT v.id FROM visible v
+                  WHERE $5::text IS NULL
+                     OR jsonb_to_tsvector('simple', COALESCE(v.calendar->'event', '{}'), '["string"]') @@ to_tsquery('simple', $5)
+                     OR v.session_id IN (SELECT session_id FROM said))
+              ORDER BY m.started_at DESC, m.id DESC LIMIT $6
+           ) page
+          ORDER BY page.started_at DESC, page.id DESC`,
+        [
+          tenant.id,
+          rosterIds(person),
+          search.from ?? null,
+          search.to ?? null,
+          query,
+          search.limit,
+          search.before?.startedAt ?? null,
+          search.before?.id ?? null,
+        ],
+      );
+      return rows.map((r) => ({
+        meeting: rowToMeeting(r),
+        title: (r.title as string | null) ?? null,
+        matches: (
+          (r.matches ?? []) as { seq: number; externalId: string | null; speakerId: string | null; text: string }[]
+        ).map(({ speakerId, ...line }) => ({ ...line, body: speakerId ? { speakerId } : {} })),
+      }));
+    },
 
     async meetingRan(tenant, id, step, runId) {
       const column = step === "start" ? "start_run_id" : "stop_run_id";

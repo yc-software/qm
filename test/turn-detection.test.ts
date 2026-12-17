@@ -3,28 +3,22 @@ import assert from "node:assert/strict";
 import { parseDetectVerdict, renderDetectPrompt } from "../src/agent/utility-prompts.ts";
 import { storedItem } from "../src/sessions/items.ts";
 
-test("parseDetectVerdict: a YES whose rationale contains 'no' still replies (anchored on the verdict token)", () => {
+test("parseDetectVerdict anchors on the verdict token: YES replies, NO or unknown stays silent, REACT only reacts", () => {
   assert.equal(parseDetectVerdict("YES (a direct answer to you, no mention needed)", false).respond, true);
   assert.equal(parseDetectVerdict("YES — no question mark, but it's feedback aimed at you", true).respond, true);
   assert.equal(parseDetectVerdict("Verdict: YES (no mention needed)", false).respond, true);
   assert.equal(parseDetectVerdict("**YES** — follow-up to your work", false).respond, true);
-});
-
-test("parseDetectVerdict: NO verdicts stay silent even when the rationale contains 'yes'", () => {
   assert.equal(parseDetectVerdict("NO (they said yes to each other, not to you)", false).respond, false);
   assert.equal(parseDetectVerdict("Answer: no — chit-chat", false).respond, false);
   assert.equal(parseDetectVerdict("", false).respond, false);
   assert.equal(parseDetectVerdict("Maybe?", false).respond, false, "an unrecognized verdict fails quiet");
   assert.equal(parseDetectVerdict("Eyes on this one", false).respond, false, "'yes' inside a word does not count");
-});
-
-test("parseDetectVerdict: REACT verdicts return reactions without replying", () => {
-  const r = parseDetectVerdict("REACT :pray:", true);
-  assert.equal(r.respond, false);
-  assert.deepEqual(r.reactions, ["pray"]);
-  const noEmoji = parseDetectVerdict("REACT", true);
-  assert.equal(noEmoji.respond, false);
-  assert.equal(noEmoji.reactions, undefined);
+  assert.deepEqual(parseDetectVerdict("REACT :pray:", true), {
+    respond: false,
+    reactions: ["pray"],
+    reason: "REACT :pray:",
+  });
+  assert.deepEqual(parseDetectVerdict("REACT", true), { respond: false, reason: "REACT" });
   assert.equal(parseDetectVerdict("REACT :pray:", false).respond, false, "reactions disabled → REACT is not a YES");
 });
 
@@ -33,7 +27,8 @@ test("renderDetectPrompt uses prior assistant replies, not assembled prior user 
     session: {} as any,
     message: "yes, send it",
     recentContext: "carol: Can you send the chart?",
-    systemPrompt: "You are Agent Prod.",
+    assistant: "Agent Prod",
+    systemPrompt: "",
     history: [
       storedItem(
         {

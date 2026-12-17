@@ -2,13 +2,14 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, mock } from "node:test";
+import pg from "pg";
 import assert from "node:assert/strict";
 import { createDeployStore } from "../src/deploy/deploy-store.ts";
 import { createDeployService } from "../src/deploy/deploy-service.ts";
 import { createAclStore, type AclStore } from "../src/acl/acl-store.ts";
 import { type DirectoryStore } from "../src/directory/directory-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
-import { createCanReadScope, createCanWriteScope } from "../src/resolution/scope-membership.ts";
+import { createCanReadScope, createCanWriteAnyScope } from "../src/resolution/scope-membership.ts";
 import { scopeId } from "../src/types.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
@@ -19,7 +20,7 @@ import { testTenant as tenant } from "./support/test-tenant.ts";
 const CH = "CBUILT";
 const CH_OTHER = "CSHARED";
 
-async function setup(opts: { withResolver: boolean } = { withResolver: true }) {
+async function service(opts: { withResolver: boolean } = { withResolver: true }) {
   const deployStore = createDeployStore(
     testDeployBackings({ git: { repoRoot: mkdtempSync(join(tmpdir(), "parity-repo-")) } }),
   );
@@ -52,10 +53,15 @@ async function setup(opts: { withResolver: boolean } = { withResolver: true }) {
     ...(opts.withResolver
       ? {
           canReadScope: createCanReadScope({ directory, identity }),
-          canWriteScope: createCanWriteScope({ directory, identity }),
+          canWriteAnyScope: createCanWriteAnyScope({ directory, identity }),
         }
       : {}),
   });
+  return { deploy, deployStore, acl, directory };
+}
+
+async function setup(opts?: { withResolver: boolean }) {
+  const { deploy, acl, directory } = await service(opts);
   const d = await deploy.deployOrUpdate({
     ownerScopeId: scopeId("personal", "U1"),
     createdBy: "U1",
@@ -67,6 +73,44 @@ async function setup(opts: { withResolver: boolean } = { withResolver: true }) {
   return { deploy, acl, d, directory };
 }
 
+test("guarded rename uses constant Postgres queries for repeated and distinct write grants", async (t) => {
+  const { deploy, deployStore, acl } = await service();
+  const ownerScopeId = scopeId("personal", "U1");
+  const queries = t.mock.method(pg.Client.prototype, "query");
+  const rename = async (name: string, channels: string[]) => {
+    const { id } = await deployStore.create({
+      ownerScopeId,
+      createdBy: "U1",
+      name,
+      entrypoint: "x",
+      snapshotDir: "/snap",
+    });
+    for (const channel of channels)
+      await acl.grant(tenant, {
+        ownerScopeId,
+        ref: `deployment:${id}`,
+        granteeScopeId: scopeId("channel", channel),
+        permission: "write",
+        grantedBy: "U1",
+      });
+    const input = {
+      ownerScopeId: scopeId("personal", "U3"),
+      createdBy: "U3",
+      renameFrom: name,
+      name: `${name}-next`,
+      expected: { id, version: 1 },
+    };
+    await assert.rejects(deploy.deployOrUpdate({ ...input, expected: { id, version: 2 } }), /changed/);
+    queries.mock.resetCalls();
+    assert.equal((await deploy.deployOrUpdate(input)).name, input.name);
+    return queries.mock.callCount();
+  };
+  const small = await rename("small", [CH, CH_OTHER]);
+  assert.ok(small > 0);
+  assert.equal(await rename("distinct", [CH, "C2", "C3", "C4", CH_OTHER]), small);
+  assert.equal(await rename("repeat", [CH, CH, CH_OTHER, CH_OTHER]), small);
+});
+
 test("canManage: a channel-creation member may manage from a DM/other context", async () => {
   const { deploy, d } = await setup();
   const renamed = await deploy.deployOrUpdate({
@@ -74,6 +118,7 @@ test("canManage: a channel-creation member may manage from a DM/other context", 
     createdBy: "U2",
     renameFrom: d.name ?? d.id,
     name: "renamed-from-dm",
+    expected: { id: d.id, version: 1 },
     createdInScope: scopeId("personal", "U2"),
   });
   assert.equal(renamed.name, "renamed-from-dm");
@@ -121,6 +166,7 @@ test("canManage: the creator may still manage from a DM context", async () => {
     createdBy: "U1",
     renameFrom: d.name ?? d.id,
     name: "renamed-by-creator-dm",
+    expected: { id: d.id, version: 1 },
     createdInScope: scopeId("personal", "U1"),
   });
   assert.equal(renamed.name, "renamed-by-creator-dm");
@@ -166,9 +212,10 @@ test("DM apps stay private when republished or renamed in a channel", async () =
   const d = await deploy.deployOrUpdate({ ...input, createdInScope: scopeId("personal", "U1") });
   assert.deepEqual(await deploy.appGrantees(d.id), []);
   assert.equal((await deploy.reachApp(d.id, "U2")).status, "denied");
-  await deploy.deployOrUpdate({ ...input, createdInScope: scopeId("channel", CH) });
+  await deploy.deployOrUpdate({ ...input, expected: { id: d.id, version: 1 }, createdInScope: scopeId("channel", CH) });
   await deploy.deployOrUpdate({
     ...input,
+    expected: { id: d.id, version: 2 },
     name: "renamed-dm-app",
     renameFrom: "dm-app",
     createdInScope: scopeId("channel", CH_OTHER),
@@ -180,11 +227,15 @@ test("DM apps stay private when republished or renamed in a channel", async () =
 test("republishing channel apps neither widens their audience nor restores revoked grants", async () => {
   const { deploy, acl, d } = await setup();
   const input = { ownerScopeId: d.ownerScopeId, createdBy: "U1", name: d.name!, entrypoint: "x", files: [] };
-  await deploy.deployOrUpdate({ ...input, createdInScope: scopeId("channel", CH_OTHER) });
+  await deploy.deployOrUpdate({
+    ...input,
+    expected: { id: d.id, version: 1 },
+    createdInScope: scopeId("channel", CH_OTHER),
+  });
   assert.deepEqual(await deploy.appGrantees(d.id), [{ scope: scopeId("channel", CH), permission: "read" }]);
   assert.equal((await deploy.reachApp(d.id, "U3")).status, "denied");
   await acl.revoke(tenant, d.ownerScopeId, `deployment:${d.id}`, scopeId("channel", CH), "U1");
-  await deploy.deployOrUpdate({ ...input, createdInScope: scopeId("channel", CH) });
+  await deploy.deployOrUpdate({ ...input, expected: { id: d.id, version: 2 }, createdInScope: scopeId("channel", CH) });
   assert.deepEqual(await deploy.appGrantees(d.id), []);
   assert.equal((await deploy.reachApp(d.id, "U2")).status, "denied");
 });

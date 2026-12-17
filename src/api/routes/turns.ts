@@ -11,7 +11,7 @@ import {
   SURFACE_BRIEFING_STATE_MAX,
   surfaceClient,
 } from "../../../plugins/chassis/src/client-surface.ts";
-import { type ApiCtx, type Route } from "./route.ts";
+import { tenantOf, type ApiCtx, type Route } from "./route.ts";
 
 function renderSurfaceBriefing(surface: SurfaceBriefing): string {
   return [
@@ -119,6 +119,7 @@ function sanitizedTurnRequest(body: TurnRequest): { request: TurnRequest } | { e
     cronScript: _cronScript,
     infrequentCron: _infrequentCron,
     redeliveryKey: _redeliveryKey,
+    typedOn: _typedOn,
     ...safeBody
   } = body;
   if (typeof safeBody.idempotencyKey === "string" && safeBody.idempotencyKey.startsWith("slack:"))
@@ -156,7 +157,7 @@ function sanitizedTurnRequest(body: TurnRequest): { request: TurnRequest } | { e
 
 export async function postTurn(
   ctx: ApiCtx,
-  trusted: Pick<TurnRequest, "linkedWebContinuation" | "surfaceOrigin"> = {},
+  trusted: Pick<TurnRequest, "linkedWebContinuation" | "surfaceOrigin" | "typedOn"> = {},
 ): Promise<void> {
   const { res, app, url, body } = ctx;
   if (!isTurnRequest(body)) {
@@ -214,7 +215,7 @@ export async function postRunSignal(ctx: ApiCtx): Promise<void> {
     const parsed = clientResultSchema.safeParse(body);
     if (!parsed.success)
       return sendJson(res, 400, { error: "bad_request", message: zodMessage("client_result", parsed.error) });
-    const outcome = await app.signalRun(id, { kind, ...parsed.data }, actor?.p);
+    const outcome = await app.signalRun(tenantOf(ctx), id, { kind, ...parsed.data }, actor?.p);
     if (outcome.accepted) return sendJson(res, 200, outcome);
     if (outcome.reason === "not_found") return sendJson(res, 404, { error: "not_found" });
     return sendJson(res, 409, outcome);
@@ -237,6 +238,7 @@ export async function postRunSignal(ctx: ApiCtx): Promise<void> {
     request = sanitized.request;
   }
   const outcome = await app.signalRun(
+    tenantOf(ctx),
     id,
     {
       kind,

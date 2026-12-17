@@ -49,11 +49,10 @@ import {
   type PendingApproval,
   type QueuedRun,
   alwaysSteer,
-  botRouting,
   switchedDefault,
 } from "./core-bridge";
 import { api, ApiError } from "./core-fetch";
-import { approvalCall, approvalHeading } from "./approval-call";
+import { approvalCall, approvalHeading, approveLabel, offeredScopes, type GrantScope } from "./approval-call";
 import { approvalCard, approvalReceipt, type ApprovalReceipt } from "./approval-card";
 import { errMessage } from "../../chassis/src/errors";
 import { fieldSelect } from "./ui";
@@ -299,10 +298,6 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       isPlainPersonalChat() &&
       !willFire()
     );
-  }
-
-  function suggestsBot(): boolean {
-    return canPickBot() && botRouting();
   }
 
   function fireArmed(): boolean {
@@ -775,11 +770,10 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       options.placeholder ??
       (appEditSlug(ctx.chat.state.threadRef, appState.me?.user) ? "Describe a change…" : "Ask anything");
     if (inputBlocked) placeholder = runtimePending ? "Loading runtime…" : "Sending your decision…";
-    else if (docked.length) placeholder = "Or say what to change";
+    else if (declinedByReply(docked).length) placeholder = "Or say what to change";
     else if (agent.state.isStreaming) placeholder = workingPlaceholder(agent);
     suggestedNext = inputBlocked || docked.length ? null : nextPromptFor(agent);
     if (suggestedNext) placeholder = suggestedNext;
-    botRoute.consider(composerState.draft, suggestsBot());
     let composerNotice: TemplateResult | typeof nothing = nothing;
     if (composerState.processingFiles) {
       composerNotice = html`<div class="composer-note">Preparing files...</div>`;
@@ -833,7 +827,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
             : nothing
         }
         ${attachmentStrip(agent)}
-        ${approvalPauses.length ? composerApprovalPanel(approvalPauses, ctx.chat.resolveCommandApproval, docked.length > 0) : nothing}
+        ${approvalPauses.length ? composerApprovalPanel(approvalPauses, docked.length > 0) : nothing}
         ${!approvalPauses.length && receipt ? approvalReceipt(receipt) : nothing}
         ${composerInput({
           value: composerState.draft,
@@ -988,16 +982,15 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   function sendControls(agent: Agent): TemplateResult {
     const docked = dockedApprovals(agent);
-    if (docked.length && !composerState.draft.trim() && !composerState.attachments.length)
-      return html`<button
-        class="send-btn ac-confirm"
-        type="submit"
-        ?disabled=${!readyToSend()}
-        aria-label=${docked.length > 1 ? `Approve all ${docked.length}` : "Approve"}
-      >
-        <span>${docked.length > 1 ? `Approve all ${docked.length}` : "Approve"}</span
+    if (docked.length && !composerState.draft.trim() && !composerState.attachments.length) {
+      const scope = scopeFor(docked);
+      const label = approveLabel(docked.length, scope);
+      return html`<button class="send-btn ac-confirm" type="submit" ?disabled=${!readyToSend()} aria-label=${label}>
+        <span class="ac-confirm-full">${label}</span
+        ><span class="ac-confirm-short">${approveLabel(docked.length, scope, true)}</span
         ><kbd aria-hidden="true">${approveKey}</kbd>
       </button>`;
+    }
     const declining = declinedByReply(docked);
     if (declining.length)
       return html`<button class="send-btn ac-confirm ac-decline" type="submit" ?disabled=${!composerCanSend()}>
@@ -1186,11 +1179,23 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   let receiptTimer: ReturnType<typeof setTimeout> | undefined;
   const settling = new Set<string>();
 
-  function showReceipt(verdict: ApprovalReceipt["verdict"], approvals: PendingApproval[]): void {
+  const widened = new Map<string, GrantScope>();
+  const cardKey = (approvals: PendingApproval[]): string => approvals.map((a) => a.requestId).join(" ");
+
+  function scopeFor(approvals: PendingApproval[]): GrantScope {
+    const scope = widened.get(cardKey(approvals));
+    return scope && offeredScopes(approvals).includes(scope) ? scope : "once";
+  }
+
+  function showReceipt(
+    verdict: ApprovalReceipt["verdict"],
+    approvals: PendingApproval[],
+    scope: GrantScope = "once",
+  ): void {
     const first = approvals[0];
     const text =
       approvals.length === 1 && first ? approvalHeading(first, approvalCall(first)) : `${approvals.length} calls`;
-    receipt = { key: Date.now(), verdict, text };
+    receipt = { key: Date.now(), verdict, scope, text };
     clearTimeout(receiptTimer);
     receiptTimer = setTimeout(() => {
       receipt = null;
@@ -1206,21 +1211,23 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   async function decideEach(
     approvals: PendingApproval[],
     approved: boolean,
-    resolve: (decision: ApprovalDecision) => void | Promise<void>,
+    scope: GrantScope = "once",
   ): Promise<void> {
     const resolving = ctx.chat.state.resolvingApprovals;
+    widened.delete(cardKey(approvals));
     for (const a of approvals) settling.add(a.requestId);
+    composerState.error = "";
     try {
-      let left = [...approvals];
+      let left = [...approvals.filter((a) => a.subagent), ...approvals.filter((a) => !a.subagent)];
       for (let first = left.shift(); first; first = left.shift()) {
         if (resolving.has(first.requestId)) continue;
         const together = ctx.chat.decidedTogether;
         const also = together(first) ? left.filter(together).map((a) => a.requestId) : [];
         left = left.filter((a) => !also.includes(a.requestId));
-        const submitted = resolve({
+        const submitted = ctx.chat.resolveCommandApproval({
           requestId: first.requestId,
           approved,
-          ...(approved ? { scope: "once" as const } : {}),
+          ...(approved ? { scope } : {}),
           ...(also.length ? { also } : {}),
         });
         for (const id of [first.requestId, ...also]) settling.delete(id);
@@ -1232,32 +1239,36 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     }
   }
 
-  function composerApprovalPanel(
-    approvals: PendingApproval[],
-    resolve: (decision: ApprovalDecision) => void | Promise<void> = ctx.chat.resolveCommandApproval,
-    docked = false,
-  ): TemplateResult {
+  function composerApprovalPanel(approvals: PendingApproval[], docked = false): TemplateResult {
     const resolving = ctx.chat.state.resolvingApprovals;
     const busy = resolving.size > 0;
     const decide = (decision: ApprovalDecision): void => {
       if (resolving.has(decision.requestId)) return;
+      widened.delete(cardKey(approvals));
       const target = approvals.filter((a) => a.requestId === decision.requestId);
       if (docked && approvals.length === 1) showReceipt(decision.approved ? "approved" : "declined", target);
-      void resolve(decision);
+      composerState.error = "";
+      void ctx.chat.resolveCommandApproval(decision);
     };
+    const scope = scopeFor(approvals);
     return html`<div class="composer-approval-panel ${docked ? "docked" : ""}">
       ${approvalCard(approvals, {
         docked,
         typing: docked && !!composerState.draft.trim() && declinedByReply(approvals).length > 0,
         busy,
+        scope,
+        setScope: (next) => {
+          widened.set(cardKey(approvals), next);
+          ctx.chat.drawActiveChat();
+        },
         decide,
         approveAll: () => {
-          if (docked) showReceipt("approved", approvals);
-          void decideEach(approvals, true, resolve);
+          if (docked) showReceipt("approved", approvals, scope);
+          void decideEach(approvals, true, scope);
         },
         declineAll: () => {
           if (docked) showReceipt("declined", approvals);
-          void decideEach(approvals, false, resolve);
+          void decideEach(approvals, false);
         },
       })}
     </div>`;
@@ -1268,8 +1279,9 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   }
 
   function approveDocked(approvals: PendingApproval[]): void {
-    showReceipt("approved", approvals);
-    void decideEach(approvals, true, ctx.chat.resolveCommandApproval);
+    const scope = scopeFor(approvals);
+    showReceipt("approved", approvals, scope);
+    void decideEach(approvals, true, scope);
   }
 
   function declineOnSend(agent: Agent, approvals: PendingApproval[]): void {
@@ -1542,7 +1554,6 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     if (armed && skillsCache === null && !skillsLoading) void loadSkills(agent);
     const popoverShown = Boolean(ctx.chat.state.host?.querySelector(".slash-popover"));
     if (
-      botRoute.consider(composerState.draft, suggestsBot()) ||
       armed ||
       popoverShown ||
       hadError ||

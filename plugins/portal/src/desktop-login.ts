@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { CompactEncrypt, compactDecrypt } from "jose";
 import { isTenantId } from "../../chassis/src/tenant.ts";
 import { deriveKey, open, randomToken, safeEqual, seal, type SessionClaims } from "./session.ts";
 
@@ -130,6 +131,53 @@ export function mintDesktopLogin(
   );
 }
 
+const DESKTOP_INSTALL_TTL_S = 900;
+
+export async function mintDesktopInstall(session: SessionClaims, secret: string, origin: string, nowMs = Date.now()) {
+  if (session.appOnly) throw new Error("app-only sessions cannot sign in to the desktop");
+  const now = Math.floor(nowMs / 1000);
+  const claims = new TextEncoder().encode(
+    JSON.stringify({
+      k: "desktop-install",
+      aud: origin,
+      sub: session.sub,
+      org: session.org,
+      name: session.name,
+      t: session.t,
+      auth: session.auth ?? session.iat,
+      sessionExp: session.exp,
+      iat: now,
+      exp: Math.min(now + DESKTOP_INSTALL_TTL_S, session.exp),
+      jti: randomToken(18),
+    }),
+  );
+  return new CompactEncrypt(claims)
+    .setProtectedHeader({ alg: "dir", enc: "A256GCM" })
+    .encrypt(deriveKey(secret, "portal.desktop-install.v1"));
+}
+
+export async function openDesktopInstall(
+  token: string,
+  secret: string,
+  origin: string,
+  org: string,
+  maxAge: number,
+  nowMs = Date.now(),
+) {
+  if (!token || token.length > 8192) return null;
+  let p: Record<string, unknown> | null;
+  try {
+    const { plaintext } = await compactDecrypt(token, deriveKey(secret, "portal.desktop-install.v1"), {
+      keyManagementAlgorithms: ["dir"],
+      contentEncryptionAlgorithms: ["A256GCM"],
+    });
+    p = JSON.parse(new TextDecoder().decode(plaintext)) as Record<string, unknown> | null;
+  } catch {
+    return null;
+  }
+  return p?.k === "desktop-install" ? signedInFrom(p, origin, org, maxAge, DESKTOP_INSTALL_TTL_S, nowMs) : null;
+}
+
 export function openDesktopLogin(
   code: string,
   verifier: string,
@@ -142,10 +190,29 @@ export function openDesktopLogin(
 ) {
   if (code.length > 8192 || !desktopChallenge(verifier) || !desktopChallenge(state)) return null;
   const p = open(code, deriveKey(secret, "portal.desktop-login.v1"));
-  const now = Math.floor(nowMs / 1000);
   if (
     !p ||
     p.k !== "desktop-login" ||
+    typeof p.challenge !== "string" ||
+    !desktopChallenge(p.challenge) ||
+    typeof p.state !== "string" ||
+    !safeEqual(state, p.state) ||
+    !safeEqual(createHash("sha256").update(verifier).digest("base64url"), p.challenge)
+  )
+    return null;
+  return signedInFrom(p, origin, org, maxAge, 120, nowMs);
+}
+
+function signedInFrom(
+  p: Record<string, unknown>,
+  origin: string,
+  org: string,
+  maxAge: number,
+  ttl: number,
+  nowMs: number,
+) {
+  const now = Math.floor(nowMs / 1000);
+  if (
     p.appOnly !== undefined ||
     (p.t !== undefined && !isTenantId(p.t)) ||
     p.aud !== origin ||
@@ -166,14 +233,9 @@ export function openDesktopLogin(
     !Number.isSafeInteger(p.exp) ||
     p.exp <= now ||
     p.exp <= p.iat ||
-    p.exp - p.iat > 120 ||
+    p.exp - p.iat > ttl ||
     typeof p.jti !== "string" ||
-    !/^[a-f0-9]{36}$/.test(p.jti) ||
-    typeof p.challenge !== "string" ||
-    !desktopChallenge(p.challenge) ||
-    typeof p.state !== "string" ||
-    !safeEqual(state, p.state) ||
-    !safeEqual(createHash("sha256").update(verifier).digest("base64url"), p.challenge)
+    !/^[a-f0-9]{36}$/.test(p.jti)
   )
     return null;
   const session: SessionClaims = {

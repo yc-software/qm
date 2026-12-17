@@ -11,12 +11,9 @@ import {
   toHex,
   watchRun,
   watchSessionState,
-  type RunPoll,
 } from "../core-bridge.ts";
 import { api } from "../core-fetch.ts";
-import { activityLabel } from "../activity-presentation.ts";
 import { reportHandledError } from "../browser-errors.ts";
-import { messageWorkTimeline } from "../timeline.ts";
 import { errMessage } from "../../../chassis/src/errors.ts";
 import {
   meterStream,
@@ -82,12 +79,6 @@ const clock = (): number => performance.now() / 1000;
 async function submissionKey(revision: string, delegation: string | null): Promise<string> {
   const source = new TextEncoder().encode(`${revision}:${delegation ?? crypto.randomUUID()}`);
   return `voice-${toHex(await crypto.subtle.digest("SHA-256", source))}`;
-}
-
-function latestStep(run: RunPoll): string | null {
-  const timeline = messageWorkTimeline({ status: "working", activity: run.activity ?? [] }, "");
-  const row = timeline.findLast((item) => item.kind === "tool");
-  return row?.kind === "tool" ? activityLabel({ ...row.row, result: null }, "working") : null;
 }
 
 function iceGathered(peer: RTCPeerConnection, signal: AbortSignal): Promise<boolean> {
@@ -252,18 +243,9 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
     if (followed.has(runId)) return;
     followed.add(runId);
     changed();
-    let reported = -Infinity;
-    const progress = (run: RunPoll): void => {
-      if (!isCurrent(current) || clock() - reported < 4) return;
-      const step = latestStep(run);
-      if (!step) return;
-      reported = clock();
-      voice.progress(step, runId);
-      flush();
-    };
     let settled: Awaited<ReturnType<typeof watchRun>> = null;
     try {
-      settled = await watchRun(runId, progress, session.signal);
+      settled = await watchRun(runId, session.signal);
     } catch (error) {
       reportHandledError("web:voice_follow_run", error);
     }
@@ -298,7 +280,12 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
     submitting += 1;
     changed();
     try {
-      const submission = await submitTurn<Submission>(threadRef, text, { fastMode: true, scopeId }, key).finally(() => {
+      const submission = await submitTurn<Submission>(
+        threadRef,
+        text,
+        { fastMode: true, scopeId, spoken: true },
+        key,
+      ).finally(() => {
         if (isCurrent(current)) submitting -= 1;
       });
       if (!isCurrent(current)) return;
@@ -331,6 +318,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
         threadRef,
         scopeId,
         remark,
+        spoken: true,
       });
       if (!isCurrent(current)) return;
       if (outcome.ok && outcome.queuedRunId) {

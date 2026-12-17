@@ -73,7 +73,7 @@ test("capability scope checks honor a linked identity's room membership", async 
   assert.equal(await check("web-person", "group:G1"), false);
 });
 
-test("channel capabilities bridge legacy public rosters but still honor deactivation", async () => {
+test("channel capabilities open a public channel to active internal members and honor deactivation", async () => {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "capability-transition-")) }));
   await built.app.upsertDirectory([{ principalId: "member", displayName: "Member", type: "internal" }]);
   await built.directory.replaceChannels([{ channelId: "C-public", name: "public" }], []);

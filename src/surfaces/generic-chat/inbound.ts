@@ -502,7 +502,7 @@ export function createGenericChatInbound(deps: {
             origin: { kind: "ambient" as const, entryTs: ts, live: true },
             ...(await threadDetection(container, thread, followed, ts)),
           }
-        : { origin: { kind: "human" as const, messageTs: ts } }),
+        : { origin: { kind: "human" as const, messageTs: ts }, typedOn: { desktopApp: false as const } }),
       async: true,
       redeliveryKey: `${surface}:${event.account}:${chat.id}:${message.id}`,
     });

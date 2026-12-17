@@ -1,7 +1,8 @@
 import { PrincipalLinkError } from "../../../identity/principal-links.ts";
 import { adminRoleRank } from "../../../admin/admin-grant-store.ts";
 import { adminStatusFromGrants } from "../../../admin/admin-service.ts";
-import { samePerson } from "../../../directory/person.ts";
+import { foldPrincipalId, samePerson } from "../../../directory/person.ts";
+import { discordPrincipal } from "../../../surfaces/discord/settings.ts";
 import { sendJson } from "../../http.ts";
 import { audit, authorizeAdmin, isObj, orgScope } from "../shared.ts";
 import { tenantOf, type ApiCtx } from "../route.ts";
@@ -23,11 +24,16 @@ export async function listPrincipalLinks(ctx: ApiCtx): Promise<void> {
   return sendJson(res, 200, { links: await deps.principalLinks.list() });
 }
 
+const DISCORD_LINKS_LIVE_IN_DISCORD_SETTINGS =
+  "Discord accounts are linked in the Discord settings, which check the server and the member";
+
 export async function createPrincipalLink(ctx: ApiCtx): Promise<void> {
   const { res, deps, body } = ctx;
   const actor = await authorizeAdmin(ctx, orgScope(deps));
   if (!actor) return;
   const b = isObj(body) ? body : {};
+  if (typeof b.principalId === "string" && foldPrincipalId(b.principalId).startsWith(discordPrincipal("")))
+    return sendJson(res, 400, { error: "link_failed", message: DISCORD_LINKS_LIVE_IN_DISCORD_SETTINGS });
   if (typeof b.principalId === "string" && (await directoryMember(deps, b.principalId)))
     return sendJson(res, 400, { error: "link_failed", message: DIRECTORY_MEMBER_IS_CANONICAL });
   if (typeof b.principalId === "string" && typeof b.canonicalId === "string" && deps.admin) {

@@ -2,6 +2,8 @@ import { z } from "zod";
 import type { AdvisoryLock } from "../../persistence/advisory-lock.ts";
 import type { PgPool } from "../../persistence/pg-pool.ts";
 import type { Tenant } from "../../tenants/context.ts";
+import type { PrincipalLinkService } from "../../identity/principal-links.ts";
+import type { UserLink } from "../../identity/user-store.ts";
 
 export class DiscordConfigurationError extends Error {}
 
@@ -18,7 +20,6 @@ export const discordSettingsSchema = z
     botUserId: discordSnowflake,
     botUsername: z.string(),
     tokenRef: z.string().min(1),
-    userMappings: z.array(z.object({ discordUserId: discordSnowflake, email: z.email() }).strict()),
     version: z.uuid(),
     updatedAt: z.iso.datetime(),
     updatedBy: z.string().min(1),
@@ -45,4 +46,42 @@ export async function writeDiscordSettings({ pg }: DiscordStore, tenant: Tenant,
 
 export function withDiscordSettings<T>({ lock }: DiscordStore, tenant: Tenant, work: () => Promise<T>) {
   return lock.withLock(`discord-config:${tenant.id}`, work);
+}
+
+export const discordUserMappingsSchema = z.array(
+  z.object({ discordUserId: discordSnowflake, email: z.email() }).strict(),
+);
+
+export type DiscordUserMapping = z.infer<typeof discordUserMappingsSchema>[number];
+
+export type DiscordLinks = Pick<PrincipalLinkService, "linksFor" | "linksWithOrigin" | "relink">;
+
+export const discordPrincipal = (discordUserId: string) => `discord:${discordUserId}`;
+
+export const DISCORD_LINK_ORIGIN = "discord-settings";
+
+const discordMapping = (link: UserLink): DiscordUserMapping | undefined => {
+  const prefix = discordPrincipal("");
+  if (!link.principalId.startsWith(prefix) || link.origin !== DISCORD_LINK_ORIGIN) return undefined;
+  const parsed = discordUserMappingsSchema.element.safeParse({
+    discordUserId: link.principalId.slice(prefix.length),
+    email: link.canonicalId,
+  });
+  return parsed.success ? parsed.data : undefined;
+};
+
+export async function discordUserMappings(
+  links: Pick<PrincipalLinkService, "linksWithOrigin">,
+  tenant: Tenant,
+): Promise<DiscordUserMapping[]> {
+  return (await links.linksWithOrigin(tenant, DISCORD_LINK_ORIGIN)).flatMap((link) => discordMapping(link) ?? []);
+}
+
+export async function discordLinkedEmail(
+  links: Pick<PrincipalLinkService, "linksFor">,
+  tenant: Tenant,
+  discordUserId: string,
+): Promise<string | undefined> {
+  const [link] = await links.linksFor(tenant, [discordPrincipal(discordUserId)]);
+  return link && discordMapping(link)?.email;
 }

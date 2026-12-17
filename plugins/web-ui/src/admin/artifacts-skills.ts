@@ -28,9 +28,9 @@ const skillHeaders = (all: boolean) => ["Skill", ...(all ? ["Scope"] : []), "Sta
 
 export async function mount(page: AdminPage) {
   const request = page.api("GET", "/api/skills?scope=" + enc(page.scope));
-  const rows = await scopeRows(page);
+  await scopeRows(page);
   if (!page.current()) return;
-  const header: Header = { actions: scopeSelect(page, rows) };
+  const header: Header = { actions: scopeSelect(page) };
   const all = orgWide(page);
   const data = await load(page, request, header, card("Installed skills", "", skeletonTable(skillHeaders(all), 8)));
   if (!data) return;

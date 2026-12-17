@@ -69,7 +69,7 @@ const app = {
     turns.push(request);
     return { status: "queued", runId: `run-${turns.length}` };
   },
-  signalRun: async (runId: string, signal: RunSignal & { tree?: boolean }, viewer?: string) => {
+  signalRun: async (_tenant: unknown, runId: string, signal: RunSignal & { tree?: boolean }, viewer?: string) => {
     signals.push({ runId, signal, viewer });
     return { accepted: true };
   },

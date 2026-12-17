@@ -10,6 +10,41 @@ import { createDiscordIntegration } from "../src/surfaces/discord/integration.ts
 import { createGenericChatInbound } from "../src/surfaces/generic-chat/inbound.ts";
 import { boundTenant, withTenant } from "../src/tenants/context.ts";
 import { describeTwoTenants } from "./support/two-tenants.ts";
+import type { DiscordLinks } from "../src/surfaces/discord/settings.ts";
+import type { UserLink } from "../src/identity/user-store.ts";
+
+function memoryLinks(): DiscordLinks {
+  const tenants = new Map<string, Map<string, UserLink>>();
+  const of = (tenant: { id: string }) => {
+    const rows = tenants.get(tenant.id) ?? new Map<string, UserLink>();
+    tenants.set(tenant.id, rows);
+    return rows;
+  };
+  return {
+    async linksFor(tenant, principalIds) {
+      return principalIds.flatMap((id) => of(tenant).get(id) ?? []);
+    },
+    async linksWithOrigin(tenant, origin) {
+      return [...of(tenant).values()].filter((row) => row.origin === origin);
+    },
+    async relink(tenant, unlink, links) {
+      for (const id of unlink) of(tenant).delete(id);
+      return links.map((input) => {
+        const row = {
+          userId: String(input.canonicalId),
+          principalId: String(input.principalId),
+          canonicalId: String(input.canonicalId),
+          evidence: String(input.evidence),
+          linkedBy: input.linkedBy,
+          createdAt: Date.now(),
+          ...(input.origin ? { origin: input.origin } : {}),
+        };
+        of(tenant).set(row.principalId, row);
+        return row;
+      });
+    },
+  };
+}
 
 const guildId = "1580720845825773700";
 const botUserId = "1580720916135153600";
@@ -44,7 +79,8 @@ describeTwoTenants("Discord workspace setup and delivery boundaries", (db) => {
           secrets.delete(ref);
         },
       },
-      member: async (address) => address === email,
+      members: async (addresses) => new Set(addresses.filter((address) => address === email)),
+      links: memoryLinks(),
       handler: (getClient, accountTenant) => {
         const inbound = createGenericChatInbound({
           accountTenant,
@@ -115,7 +151,12 @@ describeTwoTenants("Discord workspace setup and delivery boundaries", (db) => {
       { audience: "internal", tenant: owner, thread: undefined },
     ]);
     assert.deepEqual(rosters, [undefined]);
-    await withTenant(owner, (tenant) => admin.disconnect(tenant));
+    const unlinked: unknown[] = [];
+    const disconnected = await withTenant(owner, (tenant) =>
+      admin.disconnect(tenant, email, (action, link) => unlinked.push([action, link])),
+    );
+    assert.deepEqual(disconnected.userMappings, []);
+    assert.deepEqual(unlinked, [["principal_link.delete", mapping]]);
     assert.equal((await dispatch(event("dm", "1580720845825773713"))).status, 404);
     assert.equal(secrets.size, 0);
   });
@@ -161,7 +202,8 @@ describeTwoTenants("Discord Gateway lifecycle", (db) => {
           secrets.delete(ref);
         },
       },
-      member: async () => true,
+      members: async (addresses) => new Set(addresses),
+      links: memoryLinks(),
       handler(getClient, _accountTenant, canDm) {
         available = getClient;
         privateAllowed = canDm;

@@ -191,7 +191,7 @@ test("the deployment Composio key serves a granted org with no key, and the org'
     });
   const keyUsed = async () => {
     f.replies.push({ items: [], next_cursor: null });
-    assert.equal((await f.invoke("/v1/composio/toolkits")).status, 200);
+    assert.equal((await f.invoke(`/v1/composio/toolkits?cursor=${f.calls.length}`)).status, 200);
     return new Headers(f.calls.at(-1)!.init?.headers).get("x-api-key");
   };
   assert.equal(await keyUsed(), "deployment-key");
@@ -225,6 +225,8 @@ test("catalog preserves provider usage order, pagination, and strips raw fields"
   const url = new URL(f.calls[0]!.url);
   assert.equal(url.searchParams.get("sort_by"), "usage");
   assert.equal(url.searchParams.get("cursor"), "page+1");
+  assert.equal((await f.invoke("/v1/composio/toolkits?cursor=page%2B1")).text, r.text);
+  assert.equal(f.calls.length, 1, "the same page is served without asking Composio again");
 });
 
 test("the catalog can be asked for one app, which costs one small request", async () => {
@@ -450,9 +452,13 @@ test("people can disconnect only their own connections, and an agent's disconnec
     status: "EXPIRED",
     toolkit: { slug: "twitter" },
   };
+  f.deps.slackAccounts = testMap();
+  const link = { principalId: "alice", memberId: "alice", userId: "U1", teamId: "T1", user: "A", workspace: "W" };
+  await f.deps.slackAccounts.put("alice", { ...link, accountId: "ca_mine" });
   f.replies.push(mine, {});
   const r = await f.invoke("/v1/composio/disconnect", { accountId: "ca_mine" });
   assert.deepEqual([r.status, r.data], [200, { disconnected: "ca_mine", toolkit: "twitter" }]);
+  assert.equal(await f.deps.slackAccounts.get("alice"), null);
   assert.deepEqual(
     f.calls.map((call) => [call.init?.method, new URL(call.url).pathname]),
     [
@@ -1264,6 +1270,18 @@ test("Slack replies require a linked user account and never fall back to the bot
   assert.equal((await f.invoke("/v1/composio/slack/reply-status", f.message)).data.connected, false);
   assert.equal((await f.invoke("/v1/composio/slack/reply", f.message)).status, 409);
   assert.equal(f.calls.length, 0);
+});
+
+test("Slack replies treat a link whose Composio account is gone as unlinked", async () => {
+  const f = await slackReplyFixture();
+  const gone = () => new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+  f.replies.push(gone(), gone());
+  const status = await f.invoke("/v1/composio/slack/reply-status", f.message);
+  assert.equal(status.status, 200);
+  assert.equal(status.data.error, "slack_link_required");
+  const reply = await f.invoke("/v1/composio/slack/reply", f.message);
+  assert.equal(reply.status, 409);
+  assert.equal(reply.data.error, "slack_link_required");
 });
 
 for (const [label, accountPatch, identityPatch] of [

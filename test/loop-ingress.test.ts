@@ -436,7 +436,7 @@ test("model work does not hold the intake lock needed by its HTTP callbacks", as
     ...w.deps,
     fire: {
       fire: async () => {
-        const result = await w.lock.tryWithLock!(`loop-intake:${w.loop.id}`, async () => {
+        const result = await w.lock.tryWithLock(`loop-intake:${w.loop.id}`, async () => {
           acquired = true;
           return true;
         });

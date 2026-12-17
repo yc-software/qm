@@ -44,12 +44,14 @@ export function createGenericChatSurface(deps: {
   nativeFiles?: true;
   groupsAreExternal?: true;
   mentionSyntax?: string;
+  url?: string;
 }): Surface<null> {
   const { kind } = deps;
   return {
     kind,
     label: deps.label ?? "Generic chat",
     ...(deps.mark ? { mark: deps.mark } : {}),
+    ...(deps.url ? { url: deps.url } : {}),
     capabilities: {
       mirrored: true,
       liveReplies: false,

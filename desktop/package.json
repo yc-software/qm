@@ -20,6 +20,7 @@
     "jsdom": "^29.1.1"
   },
   "dependencies": {
+    "jose": "6.2.4",
     "update-electron-app": "3.3.0"
   }
 }
