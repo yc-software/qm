@@ -504,7 +504,7 @@ export function createApprovals(deps: {
           ...(ctx.slackIdsByPrincipal ? { slackIdsByPrincipal: ctx.slackIdsByPrincipal } : {}),
           ...(ctx.recovered ? { recovered: true } : {}),
         });
-        await draw(decisionCard(["A new command needs approval; its card will arrive separately."]));
+        await draw(decisionCard(["Another request needs approval; its card will arrive separately."]));
         return;
       }
 
