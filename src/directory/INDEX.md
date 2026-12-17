@@ -51,7 +51,7 @@ Two things live here. First, the directory store: a Postgres copy of the chat wo
 
 - Comparing people: `src/directory/person.ts#samePerson` and `src/directory/person.ts#personKey`. They fold the id and follow principal links; `===` on raw ids does neither.
 - Every id of one person: `src/directory/person.ts#personIds` (canonical first, then aliases). For SQL roster matches use `src/directory/person.ts#rosterIds`, which adds the raw and folded forms.
-- Folding: `plugins/chassis/src/principal-id.ts#foldPrincipalId` (rule in `plugins/chassis/INDEX.md`), re-exported here. The SQL twin is `src/identity/user-tenancy.ts#fold`.
+- Folding: `plugins/chassis/src/principal-id.ts#foldPrincipalId` (rule in `plugins/chassis/INDEX.md`), re-exported here. SQL twin: `src/identity/INDEX.md` (Already here).
 - Same person when only the directory knows (one row holding both a Slack id and a principal id): `src/directory/person.ts#samePersonInDirectory`, and `src/directory/person.ts#samePersonMatcher` for repeated checks against one actor.
 - Looking up a member by principal id, Slack id or an email in any case: `get` and `getMany` (`src/directory/postgres-directory-store.ts#async function membersMatching`).
 - Fuzzy pick over an in-memory list, same order as the SQL: `src/directory/directory-store.ts#pickMatch`.

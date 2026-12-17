@@ -141,7 +141,7 @@ Providers
 
 ## Traps
 
-- `src/deploy/deploy-service.ts#reachAllowed` does not run in production: the only caller of the service's `reachApp` outside tests passes `bypassAcl: true` after its own check (`src/api/app-published-apps.ts#async reachApp`).
+- `src/deploy/deploy-service.ts#reachAllowed` does not run in production; see `src/api/INDEX.md` (Traps).
 - A `stopped` app is `not_found` to `reachApp`, and `restoreApp` refuses it (`src/deploy/deploy-service.ts#app is not archived`). A visit does not wake it; only a redeploy, a rollback, a git push or a source edit that publishes a version sets `running` again.
 - A first publish whose apply throws leaves the `stopped` record and its name (`src/deploy/deploy-service.ts#async function deploy(` has no cleanup); the next publish under that name is an update and needs `expected`.
 - For a plain update, `deployOrUpdate` calls `canManage` only when `input.ownerScopeId` differs from the app's owner scope (`src/deploy/deploy-service.ts#app name taken`); a caller that passes the app's own owner scope is trusted. The one caller passes the publisher's personal scope (`src/tools/primitives.ts#ownerScopeId: owner`).

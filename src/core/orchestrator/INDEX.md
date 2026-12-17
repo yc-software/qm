@@ -66,7 +66,7 @@ Credentials and tokens:
 Sandboxes and tools:
 
 - Can: use the default computer, a disposable scratch computer, a named sandbox resource, also one owned by another scope when `src/sandbox/sandbox-resources.ts#createTurnSandboxAccess` allows it, or a job computer (`src/core/orchestrator/sandboxes.ts#createTurnSandboxes`).
-- The first default computer is created automatically for a person. A bot actor gets none created: with no default, and `deps.sandboxResources` wired, its provision throws (`src/core/orchestrator/sandboxes.ts#firstDefault`, `src/sandbox/sandbox-resources.ts#NoDefaultSandboxError`). Which existing computers a bot may use is `src/sandbox/sandbox-resources.ts#botMayUseComputers`.
+- First default computer and bot actors: `src/sandbox/INDEX.md` (Can and can't). Which existing computers a bot may use is `src/sandbox/sandbox-resources.ts#botMayUseComputers`.
 - Can't: use a default computer owned by another scope on an external turn (`src/core/orchestrator/sandboxes.ts#openScoped`).
 - A resource in another scope gets only `AGENT_API_URL` and, under `reviewGate`, the review-gate variables and `AUTO_PILOT_REVIEW_TOKEN`; it never gets `AGENT_API_TOKEN` or the turn's other env. Its egress token is minted for that resource's policy (`src/core/orchestrator/sandboxes.ts#crossScopeEnv`).
 - Scratch computers are destroyed when the turn's pool is released, with three tries; a failure is audited, recorded and rethrown from `reclaimBox` (`src/core/orchestrator/sandboxes.ts#releasePool`).

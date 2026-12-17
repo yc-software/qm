@@ -50,7 +50,7 @@ A delivery (`src/types.ts#export interface Delivery {`) is one outbound message:
 - Provenance for a turn's deliveries: `src/delivery/delivery-store.ts#turnDeliveryProvenance`.
 - "Did this run already get a failure entry": `src/delivery/web-transcript-delivery.ts#turnRecordedFailure`. Both the `turn_failure` transcript delivery and `recordRunFailureEntry` use it, so one failed run yields one entry.
 - The "Edited after a reply check" note: `src/delivery/run-result-delivery.ts#replyEditNote`.
-- Failing a delivery from a surface: `src/api/app-messaging.ts#async failDelivery` declines an approval card the delivery carried, then calls the store's `fail`. The relays in wiring are given that function as their `fail`.
+- Failing a delivery from a surface: `src/api/app-messaging.ts#async failDelivery` (behavior: `src/api/INDEX.md`); the relays in wiring are given it as their `fail`.
 
 ## Files
 

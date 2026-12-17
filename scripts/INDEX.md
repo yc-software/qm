@@ -68,7 +68,7 @@ Entry scripts that a person, an npm script in `package.json`, a GitHub workflow 
 ## Already here, don't rebuild
 
 - One migrated template database cloned per test file, with process-group kill and cleanup on signals: `scripts/run-pg-tests.mjs#runIsolated`.
-- Timing-weighted packing of test files into shards: `scripts/run-root-test-shard.mjs#pack`. A file whose time is at least a quarter of a shard's share is weighted four times, since each shard runs 4 jobs.
+- Timing-weighted packing of test files into shards: `scripts/run-root-test-shard.mjs#pack`. A file whose time is at least a quarter of a shard's share is weighted four times (`JOBS_PER_SHARD`).
 - Changed files to affected tests: `scripts/select-ci.ts#select`. Proof that an exact tree already passed CI: `scripts/reuse-ci.ts#reusableCi`, fed by the receipt printed in `.github/workflows/cicd.yml#Record the immutable tested tree`.
 - Postgres plus PgBouncer in transaction mode with TLS, as throwaway containers: `scripts/test-pgbouncer.sh#pool_mode = transaction`; it exports `DATABASE_URL`, `DATABASE_POOL_URL`, `DATABASE_POOL_CA_CERT` and runs `test/pg-pool-routing.test.ts`.
 - One synthetic row in every empty table, retrying failed inserts for as long as a pass seeds at least one more table: `scripts/seed-upgrade-rows.mjs#SAVEPOINT seed`.
@@ -174,7 +174,7 @@ Entry scripts that a person, an npm script in `package.json`, a GitHub workflow 
 - What `scripts/select-ci.ts` may import in CI: `.github/INDEX.md` (Traps).
 - `scripts/select-ci.ts` and `scripts/run-root-test-shard.mjs` each hold their own 10-second default for a file with no recorded time (`scripts/select-ci.ts#?? 10`, `scripts/run-root-test-shard.mjs#DEFAULT_SECONDS`).
 - `scripts/run-pg-tests.mjs` buffers a file's output and prints it when the file ends (`scripts/run-pg-tests.mjs#process.stdout.write(result.output)`). It is the only code that sets `QM_TEST_TEMPLATE_DATABASE`; what fails without it: `test/INDEX.md` (Can and can't).
-- In `scripts/wall-of-shame-check.ts#overTesting` tests are counted net (added minus removed) and source as added lines only. The check runs even when the report section is missing.
+- The Over-testing check in `scripts/wall-of-shame-check.ts#overTesting` runs even when the report section is missing.
 - `scripts/tenant-ratchet.ts` builds its program from tsconfig's files under `src/` only (`scripts/tenant-ratchet.ts#startsWith("src/")`); a file under `plugins/` is counted only if that program reaches it.
 - `scripts/ci-lint.ts` splits ESLint in two: a cached run that ignores the type-aware globs and an uncached run of `node_modules/.bin/eslint` on those globs, derived from `eslint.config.mjs` (`scripts/ci-lint.ts#typeAwareFiles`). If a type-aware config entry has no `files`, or a glob that is not a plain string, it falls back to one `npm run lint`.
 - `scripts/check-published-upgrade.sh` runs each migration under `env -i`: only `PATH`, `HOME`, `DATABASE_URL` and five generated secrets reach `src/migrate-main.ts` (`scripts/check-published-upgrade.sh#env -i`). With no argument and no `QM_UPGRADE_FROM` it fetches tags from `origin` and takes the highest `v*.*.*`. It runs `npm ci` in a worktree of that tag.
