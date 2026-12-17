@@ -15,7 +15,7 @@ import { SLURP_GROUPS, type SlurpItem } from "../../chassis/src/slurp.ts";
 import { reportHandledError } from "./browser-errors";
 import { connectorLogo } from "./connector-logo";
 import { fetchUiState, putUiState } from "./core-bridge";
-import { desktopDownloadUrl } from "./core-fetch";
+import { DESKTOP_REQUIREMENTS, desktopDownloadUrl } from "./core-fetch";
 import { onMacBrowser, onMacDesktop } from "./desktop-computer";
 import { icon } from "./icons";
 import { brandName, sheenLabel, workingWave } from "./ui";
@@ -114,7 +114,7 @@ export class OnboardingSlurpOffer extends LitElement {
         >${
           this.downloaded
             ? html`Open <b>Install QM</b> from your downloads. The app starts signed in, with this setup waiting.`
-            : "This runs in the Mac app, because it looks at your computer. Needs Apple Silicon and macOS 13 or later."
+            : `This runs in the Mac app, because it looks at your computer. ${DESKTOP_REQUIREMENTS}`
         }</small
       >`;
   }
