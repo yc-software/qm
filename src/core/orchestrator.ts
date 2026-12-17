@@ -1016,7 +1016,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           : undefined;
       const mcpToolsReady = listConnectorTools();
       mcpToolsReady?.catch(() => {});
-      const useMemory = !external && input.skipMemory !== true && !ownScopeBotWork;
       const environmentId = external ? scopeId : await resolveEnvironmentId(deps.environments, scopeId);
       resolution.writableScopeId = environmentId;
       const surfaceName =
@@ -1068,6 +1067,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             );
       const persona = personaTurn && typeof personaTurn === "object" ? personaTurn : null;
       const botNotebook = botMemory && !notebookOnly && persona?.scope === botMemory.scope ? botMemory : undefined;
+      const useMemory = !external && input.skipMemory !== true && !ownScopeBotWork && (!botMemory || !!botNotebook);
       if (persona && !notebookOnly) {
         resolution.readOnlyScopeIds.push(persona.scope);
         resolution.personaScopeId = persona.scope;
@@ -1159,7 +1159,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         resolution,
         memoryPolicy: botNotebook
           ? {
-              recall: "writable",
+              recall: memoryPolicy.recall === "off" ? "off" : "writable",
               card: "off",
               capture: botNotebook.writable ? memoryPolicy.capture : "off",
             }

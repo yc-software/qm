@@ -3,7 +3,7 @@ import type { FeatureFlagStore } from "../feature-flags.ts";
 import type { RecalledFact } from "../memory/cross-scope.ts";
 import { parseFactId, type MemoryFact } from "../memory/facts.ts";
 import type { MemoryService } from "../memory/memory-service.ts";
-import { dateStr, TOPIC_BODY_MARK, topicHead, topicText } from "../memory/notebook.ts";
+import { dateStr, RECALL_MAX_CHARS, TOPIC_BODY_MARK, topicHead, topicText } from "../memory/notebook.ts";
 import type { ScopeId } from "../types.ts";
 import { fencedCodeBlocks } from "../util/markdown.ts";
 import { swallow } from "../util/errors.ts";
@@ -45,17 +45,26 @@ export function botMemoryNote(botName: string, writable: boolean): string {
 
 const newestFirst = (facts: readonly MemoryFact[]) => [...facts].sort((a, b) => b.updatedAt - a.updatedAt);
 
-export function botMemoryIndex(scope: ScopeId, facts: readonly MemoryFact[]): RecalledFact[] {
-  const newest = newestFirst(facts);
-  const rows: RecalledFact[] = [];
+const indexLine = (fact: MemoryFact) => `#${fact.id} (${dateStr(fact.updatedAt)}) ${topicHead(fact.text)}`;
+
+function indexed(facts: readonly MemoryFact[]): MemoryFact[] {
+  const kept: MemoryFact[] = [];
   let bytes = 0;
-  for (const fact of newest) {
-    const text = `#${fact.id} (${dateStr(fact.updatedAt)}) ${topicHead(fact.text)}`;
-    bytes += Buffer.byteLength(text) + 1;
-    if (rows.length === BOT_MEMORY_INDEX_LINES || bytes > BOT_MEMORY_INDEX_BYTES) break;
-    rows.push({ scope, text, source: { provider: "notebook", label: "index", turnLocal: true } });
+  for (const fact of newestFirst(facts)) {
+    bytes += Buffer.byteLength(indexLine(fact)) + 1;
+    if (kept.length === BOT_MEMORY_INDEX_LINES || bytes > BOT_MEMORY_INDEX_BYTES) break;
+    kept.push(fact);
   }
-  const left = newest.length - rows.length;
+  return kept;
+}
+
+export function botMemoryIndex(scope: ScopeId, facts: readonly MemoryFact[]): RecalledFact[] {
+  const rows: RecalledFact[] = indexed(facts).map((fact) => ({
+    scope,
+    text: indexLine(fact),
+    source: { provider: "notebook", label: "index", turnLocal: true },
+  }));
+  const left = facts.length - rows.length;
   if (left)
     rows.push({
       scope,
@@ -66,11 +75,13 @@ export function botMemoryIndex(scope: ScopeId, facts: readonly MemoryFact[]): Re
 }
 
 export function botMemoryTopics(scope: ScopeId, topics: readonly MemoryFact[]): RecalledFact[] {
-  return topics.map((fact) => ({
-    scope,
-    text: `#${fact.id} (${dateStr(fact.updatedAt)}) ${fact.text}`,
-    source: { provider: "topics", label: "relevant topics", turnLocal: true },
-  }));
+  let room = RECALL_MAX_CHARS;
+  return topics.flatMap((fact) => {
+    const text = `#${fact.id} (${dateStr(fact.updatedAt)}) ${fact.text}`;
+    if (text.length > room) return [];
+    room -= text.length;
+    return [{ scope, text, source: { provider: "topics", label: "relevant topics", turnLocal: true as const } }];
+  });
 }
 
 const SELECT_TOPICS_PROMPT = `You choose which of a Bot's memory topics it should read before answering. You see each topic's id, name and one-line description, not its contents, then the recent conversation. Return ONLY a JSON array of at most ${BOT_MEMORY_TOPICS_PER_TURN} topic ids, most useful first, e.g. ["12", "7"]. Choose a topic only when its description makes it likely to help with the latest message, including follow-ups to earlier messages; don't choose on a shared keyword alone. Return [] when none would help.`;
@@ -90,7 +101,7 @@ export async function selectBotTopics(
 ): Promise<MemoryFact[]> {
   if (!agent.oneShot || !facts.length || !conversation.trim()) return [];
   const byId = new Map(facts.map((fact) => [fact.id, fact]));
-  const index = newestFirst(facts)
+  const index = indexed(facts)
     .map((fact) => `${fact.id}: ${topicHead(fact.text)}`)
     .join("\n");
   try {
@@ -110,7 +121,7 @@ export async function selectBotTopics(
 const CAPTURE_TOPICS_PROMPT = `You keep a Bot's memory notebook, shared by everyone who talks to the Bot. One of its editors just sent the message below. Decide whether it states something every future conversation with the Bot should know: a durable fact, decision, schedule, owner, policy or correction. Use ONLY what the editor's own message states; never add anything from elsewhere, never record secrets or the editor's private personal details, and ignore questions, small talk and instructions about the current task.
 You see every topic's id and "Name — one-line description", and the full text of topics related to the message. Output ONLY a JSON array of changes:
 - {"op": "add", "topic": "Name — one-line description", "body": "the fact in Markdown"} for a subject no topic covers.
-- {"op": "update", "id": "12", "topic": "Name — one-line description", "body": "the topic's complete new body"} when the message adds to or corrects an existing topic; keep what is still true and replace what the message supersedes.
+- {"op": "update", "id": "12", "topic": "Name — one-line description", "body": "the topic's complete new body"} when the message adds to or corrects a topic shown in full; keep what is still true, keep each claim's existing "(name, date)" source note beside it, and replace what the message supersedes. Never update a topic you were not shown in full.
 - {"op": "delete", "id": "12"} only when the editor explicitly asks to forget or remove that topic.
 Never re-add a fact the editor asks to forget. Prefer updating one topic to adding a near-duplicate. If nothing should change, output: []`;
 
@@ -148,7 +159,7 @@ export async function captureBotTopics(
   if (!deps.agent.oneShot || !deps.memory.facts || !input.message.trim()) return;
   const facts = await deps.memory.facts(input.scope);
   const related = await selectBotTopics(deps.agent, facts, input.message);
-  const index = newestFirst(facts)
+  const index = indexed(facts)
     .map((fact) => `${fact.id}: ${topicHead(fact.text)}`)
     .join("\n");
   const out = await deps.agent.oneShot(
@@ -165,7 +176,6 @@ export async function captureBotTopics(
     "memory_capture",
   );
   const changes = parseJsonArray(out).flatMap((entry) => topicChange(entry) ?? []);
-  const known = new Set(facts.map((fact) => fact.id));
   const at = Date.now();
   const stamp = `(${input.speaker}, ${dateStr(at)})`;
   const by = { actorId: input.actorId, context: "conversation" as const };
@@ -173,19 +183,20 @@ export async function captureBotTopics(
     conversationScopeId: input.conversationScopeId,
     ...(input.sessionId ? { sessionId: input.sessionId } : {}),
   };
-  const removed = [...new Set(changes.flatMap((c) => (c.op === "delete" && known.has(c.id!) ? [c.id!] : [])))];
+  const added = changes.flatMap((c) => (c.op === "add" ? [topicText(c.topic!, `${c.body!} ${stamp}`)] : []));
+  if (added.length)
+    await deps.memory.capture(input.scope, added, at, by, { mode: "automatic", ...context, input: input.message });
+  const seen = new Map(facts.map((fact) => [fact.id, fact.updatedAt]));
+  const shown = new Set(related.map((fact) => fact.id));
+  const unchanged = new Set(
+    (await deps.memory.facts(input.scope)).flatMap((fact) => (seen.get(fact.id) === fact.updatedAt ? [fact.id] : [])),
+  );
+  const removed = [...new Set(changes.flatMap((c) => (c.op === "delete" && unchanged.has(c.id!) ? [c.id!] : [])))];
   const edits = changes.flatMap((c) =>
-    c.op === "update" && known.has(c.id!) && !removed.includes(c.id!)
+    c.op === "update" && shown.has(c.id!) && unchanged.has(c.id!) && !removed.includes(c.id!)
       ? [{ id: c.id!, text: topicText(c.topic!, `${c.body!} ${stamp}`) }]
       : [],
   );
-  const added = changes.flatMap((c) => (c.op === "add" ? [topicText(c.topic!, `${c.body!} ${stamp}`)] : []));
   if (removed.length && deps.memory.delete) await deps.memory.delete(input.scope, removed, by);
   if (edits.length && deps.memory.edit) await deps.memory.edit(input.scope, edits, by, context);
-  if (added.length)
-    await deps.memory.capture(input.scope, added, at, by, {
-      mode: "automatic",
-      ...context,
-      input: input.message,
-    });
 }
