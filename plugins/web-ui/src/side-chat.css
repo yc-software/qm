@@ -198,23 +198,27 @@
 }
 .side-chat-note {
   padding-inline: 14px;
+  font-size: var(--font-13);
+  line-height: 1.45;
 }
 .side-chat-preview {
   max-height: 260px;
   overflow: hidden;
   mask-image: linear-gradient(black 200px, transparent);
-  font-size: var(--font-13);
-  line-height: 1.45;
   overflow-wrap: anywhere;
 }
 .side-chat-note > .side-chat-working {
   flex-wrap: wrap;
-  align-content: flex-start;
   height: 1lh;
-  margin-top: 4px;
   overflow: hidden;
-  font-size: var(--font-13);
-  line-height: 1.45;
+  font-size: inherit;
+  line-height: inherit;
+}
+.side-chat-note > * + .side-chat-working {
+  margin-top: 4px;
+}
+.side-chat-working .work-elapsed {
+  white-space: nowrap;
 }
 .side-chat-working .working-mark {
   margin: 0 1px 0 0;
@@ -229,9 +233,7 @@
 .side-chat-question {
   padding-bottom: 4px;
   color: var(--muted-foreground);
-  font-size: var(--font-13);
   font-weight: 600;
-  line-height: 1.45;
   overflow-wrap: anywhere;
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -325,11 +327,7 @@
     display: block;
     padding: 0;
   }
-  .message-stack
-    > .side-chat-markers:not(:has(.maximized))
-    > .side-chat-card
-    > .side-chat-note
-    > :is(.side-chat-question, .side-chat-preview) {
+  .message-stack > .side-chat-markers:not(:has(.maximized)) > .side-chat-card > .side-chat-note > .side-chat-question {
     padding: 0;
     color: inherit;
   }
