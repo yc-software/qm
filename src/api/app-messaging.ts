@@ -675,7 +675,8 @@ export function createMessagingMethods(
       if (input.sessionId && extra.recipient)
         await surfaceFiredSession(deps.sessions, input.sessionId, extra.recipient.principalId);
       const sender = await deps.directory.get(input.senderId).catch(() => null);
-      const sourceSession = input.sessionId ? await deps.sessions.get(input.sessionId) : null;
+      const sourceSession =
+        input.sessionId && baseDestination.type === "slack" ? await deps.sessions.get(input.sessionId) : null;
       const idempotencyKey = `reach:${randomUUID()}`;
       const { persona } = input.currentDestination ?? {};
       if (persona) baseDestination = wornOn(baseDestination, persona, slackAppOf(input.currentDestination!));

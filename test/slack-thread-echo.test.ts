@@ -7,10 +7,10 @@ import { currentTenant, withTenant } from "../src/tenants/context.ts";
 import { scopeId } from "../src/types.ts";
 import { sleep } from "../src/util/async.ts";
 
-const ROOT = "1797385904.826179";
+const ROOT = "1700000000.000100";
 const THREAD_REF = `ch:C-eng:${ROOT}`;
-const OWN_TS = "1797391972.137419";
-const REACH_TS = "1797462121.227949";
+const OWN_TS = "1700000100.000200";
+const REACH_TS = "1700000200.000300";
 
 test("a reach into a Slack thread from another conversation shows in that thread's transcript; its own posts don't", async () => {
   const built = buildApp(testConfig());
