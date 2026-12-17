@@ -83,19 +83,9 @@ test("the Mac app sets everything up in one click, importing only what stays che
   }
 });
 
-const setupOnMac = (waiting: boolean, saved: unknown[]) => (path: string, init?: RequestInit) => {
-  if (path.startsWith("/api/runtime-config")) return Response.json(runtimeConfig);
-  if (path === "/api/ui-state?key=setup-on-mac") return Response.json({ value: waiting, updatedAt: 1 });
-  if (path !== "/api/ui-state") return undefined;
-  const { key, value } = JSON.parse(String(init!.body)) as { key: string; value: unknown };
-  if (key === "setup-on-mac") saved.push(value);
-  return undefined;
-};
-
-test("a Mac browser offers the Mac app and remembers the setup it was downloaded for", async () => {
-  const saved: unknown[] = [];
+test("a Mac browser offers the Mac app download and keeps the rest of onboarding", async () => {
   const platform = Object.getOwnPropertyDescriptor(Navigator.prototype, "platform")!;
-  const h = await harness({ path: "/onboard", welcome: true, api: setupOnMac(false, saved) });
+  const h = await harness({ path: "/onboard", welcome: true });
   try {
     Object.defineProperty(navigator, "platform", { value: "MacIntel", configurable: true });
     h.releaseSessions();
@@ -112,25 +102,9 @@ test("a Mac browser offers the Mac app and remembers the setup it was downloaded
     download.addEventListener("click", (event) => event.preventDefault());
     download.click();
     await settle(() => Boolean(button("qm-onboarding-slurp-offer", /Download again/)));
-    assert.deepEqual(saved, [true]);
+    assert.match(document.querySelector("qm-onboarding-slurp-offer")!.textContent!, /Open Install QM/);
   } finally {
     Object.defineProperty(navigator, "platform", platform);
-    await h.close();
-  }
-});
-
-test("the Mac app opens once on the setup it was downloaded for", async () => {
-  const saved: unknown[] = [];
-  const h = await harness({ path: "/", welcome: true, sentWebMessage: true, api: setupOnMac(true, saved) });
-  try {
-    Object.assign(window, { qmDesktop: macApp });
-    h.releaseSessions();
-    await h.boot();
-    await settle(() => Boolean(button("qm-onboarding-slurp-offer", /Set up everything/)));
-    assert.ok(button("qm-onboarding-slurp-offer", /Set up everything/));
-    assert.deepEqual(saved, [false]);
-  } finally {
-    Reflect.deleteProperty(window, "qmDesktop");
     await h.close();
   }
 });
