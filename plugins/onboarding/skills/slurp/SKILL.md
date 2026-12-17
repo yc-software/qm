@@ -23,11 +23,13 @@ label, detail. It goes by names and counts only: agent setups, repos, documents 
 and Desktop, and files named like a key or password, which land in `env` and never in
 `files`. Read nothing else yet, not even a file's first line.
 
-A `desktop` call ends after 60 seconds, so the script works outward from the home folder,
-nearest folders first, never goes inside a repo, and stops itself after 40 seconds. Its
-stderr says when the lists are partial and which folders it did not reach, and which folders
-macOS would not let it look into. Tell them, so a short or empty group isn't mistaken for
-nothing there, and offer to look in any folder they name.
+A `desktop` call ends after 60 seconds and its commands get about 45 of them, so the script
+works outward from the home folder, nearest folders first, never goes inside a repo, and
+stops itself after 30 seconds. When its stderr says `not reached:`, run it again on those
+folders in a new call (`sh "$TMPDIR/slurp-detect.sh" from go src`) and add the rows, until
+nothing is left or a folder still does not finish. Tell them only about a folder that would
+not finish or that macOS would not let it look into, so a short or empty group isn't
+mistaken for nothing there.
 
 Then, from your own computer, check each `apps` row with `GET /v1/composio/toolkits?toolkit=`,
 `GET /v1/composio/connections` and the configured providers in `GET /v1/connectors/catalog`.
@@ -71,9 +73,11 @@ files):
 
 - **Agent memory and rules** (CLAUDE.md, AGENTS.md, Claude Code auto memory, Cursor rules):
   one memory topic per subject with `memory` add, written as
-  `Name — one-line description || body`. Skip what memory already holds.
+  `Name — one-line description || body`. Skip what memory already holds. Hundreds of notes
+  are still a few subjects: sort them by name and first line before reading any in full.
 - **Skills, commands, prompts, subagents**: save each as a QM skill (the `skills` tool's
-  save), keeping its name and instructions. Skip any that only make sense on their Mac.
+  save), keeping its name and instructions. Skip any that only make sense on their Mac, and
+  save one that sits in several tools once.
 - **Past sessions**: read the most recent ones' opening requests and distill topics about what
   they work on and how; never save a transcript.
 - **Repos**: one topic for all of them: each repo's purpose (from its README), remote and
@@ -82,15 +86,15 @@ files):
   (`awk '{print $1}' | sort | uniq -c | sort -rn | head -50`, after stripping zsh's `: time;`
   prefix) and distill the tools and workflows into one topic; never save a command line.
 - **Keys and env files**: never `cat` them. A row such as `code/.env` stands for that repo's
-  env files (root and two folders down); from each read only the names
+  env files, at its root and two folders down: list them with
+  `sh "$TMPDIR/slurp-detect.sh" envs '<id>' '<id>'` and from each read only the names
   (`grep -v '^#' | cut -d= -f1`). From any other file in this group take its file name and
   nothing else. Record which services a project uses.
-- **Files**: upload what the script lists for the checked ids, all in one call
-  (`sh "$TMPDIR/slurp-detect.sh" list '<id>' '<id>'`; it also lists a repo's env files for a
-  `…/.env` id). It leaves out repos and anything named like a key or password and names those
-  on stderr: they stay on the Mac unless the person asks for one by name, and you say so at
-  the end. If it says the lists are partial, run it on the folders it did not reach. Upload
-  without passing the bytes through you. From your computer
+- **Files**: upload exactly what `sh "$TMPDIR/slurp-detect.sh" documents '<id>' '<id>'`
+  prints for the checked Files ids, in one call. It lists documents only: never a repo, an
+  env file or anything named like a key or password, which it names on stderr. Those stay on
+  the Mac unless the person asks for one by name, and you say so at the end. Upload without
+  passing the bytes through you. From your computer
   `POST /v1/files/uploads` with name, size and the base64 SHA-256 of each 64 MiB part
   (`openssl dgst -sha256 -binary | base64` on their Mac), then for each part
   `POST /v1/files/uploads/:id/parts/:part` and run the returned PUT, with its headers, through

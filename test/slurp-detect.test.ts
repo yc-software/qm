@@ -33,9 +33,9 @@ for (const file of [
   writeFileSync(path.join(home, file), "x");
 }
 
-function detect(args: string[] = [], seconds = "30") {
+function detect(args: string[] = [], bin = "") {
   const run = spawnSync("sh", [script, ...args], {
-    env: { ...process.env, HOME: home, SLURP_SECONDS: seconds },
+    env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}` },
     encoding: "utf8",
   });
   const lines = run.stdout.split("\n").filter(Boolean);
@@ -70,26 +70,29 @@ test("the scan lists a dev home by name, stops at repos and keeps key files out 
   assert.deepEqual(group("shell"), { ".zsh_history": "~/.zsh_history" });
 });
 
-test("the list behind a checked row leaves out anything named like a key", () => {
-  const { lines, stderr } = detect(["list", "Documents", "code/.env"]);
-  assert.deepEqual(lines, [
-    "Documents/Applications/form.md",
-    "Documents/Notes/a.txt",
-    "Documents/Notes/deep/b.pdf",
-    "Documents/plan.md",
-    "Documents/tokenizer.md",
-    "code/.env",
-    "code/apps/web/.env.local",
-  ]);
+test("the upload list never carries a key file, an env file, a repo or anything outside Files", () => {
+  const rows = ["Documents/Notes", "Documents/plan.md", "Documents/openai_api_key.txt"];
+  const others = ["code/.env", "code", ".claude/skills", "Desktop/site"];
+  const { lines, stderr } = detect(["documents", ...rows, ...others]);
+  assert.deepEqual(lines, ["Documents/Notes/a.txt", "Documents/Notes/deep/b.pdf", "Documents/plan.md"]);
   assert.match(stderr, /Documents\/openai_api_key\.txt: left out/);
+  for (const id of others) assert.ok(stderr.includes(`${id}: not a Files row`));
+  assert.deepEqual(detect(["envs", "code/.env", ...rows]).lines, ["code/.env", "code/apps/web/.env.local"]);
 });
 
-test("out of time, the scan says the lists are partial and still returns the rest", () => {
-  const { group, stderr } = detect([], "0");
-  assert.match(
+test("out of time, the scan says the lists are partial, where to resume, and still returns the rest", () => {
+  const bin = mkdtempSync(path.join(tmpdir(), "slurp-bin-"));
+  const clock = '#!/bin/sh\nn=$(cat "$0.n" 2>/dev/null || echo 0)\necho $((n + 1000)) >"$0.n"\necho "$n"\n';
+  writeFileSync(path.join(bin, "date"), clock, { mode: 0o755 });
+  const { group, stderr } = detect([], bin);
+  assert.equal(
     stderr,
-    /stopped after 0 seconds, nearest folders first, so the lists are partial\nnot reached: ~ \(1 folder\)/,
+    "stopped after 30 seconds, nearest folders first, so the lists are partial\nnot reached: ~ (1 folder)\n",
   );
   assert.deepEqual(group("repos"), {});
   assert.deepEqual(group("shell"), { ".zsh_history": "~/.zsh_history" });
+  assert.deepEqual(detect(["from", "one", "trees"]).group("repos"), {
+    "one/two/three/four/five": "~/one/two/three/four/five",
+    "trees/a": "~/trees/a",
+  });
 });
