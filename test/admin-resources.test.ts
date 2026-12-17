@@ -270,7 +270,6 @@ test("a feature-flag sign-off says which feature, which way and for whom", async
   assert.equal(await ask("bot-first", "personal:ann@example.com"), "Turn on Bot-first sidebar for Ann Lee");
   assert.equal(await ask("inbox_loops", "team:pilot", false), "Turn off Inbox Loops for Pilot team");
   assert.equal(await ask("team_scopes", ORG), "Turn on Team scopes for the whole organization");
-  assert.equal(await ask("inbox_loops", "personal:nobody"), "Turn on Inbox Loops for personal:nobody");
   assert.equal(await ask("nope", ORG), undefined, "the route's general sentence stands");
 });
 

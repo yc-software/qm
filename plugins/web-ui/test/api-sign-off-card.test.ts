@@ -17,7 +17,7 @@ const flag = (requestId: string, summary: string, body: Record<string, unknown>)
 const texts = (selector: string): string[] =>
   [...document.querySelectorAll(`.ac-card ${selector}`)].map((el) => el.textContent?.trim() ?? "");
 
-async function shown(approvals: PendingApproval[], check: () => void, items: unknown[] = []): Promise<void> {
+async function shown(approvals: PendingApproval[], items: unknown[], check: () => void): Promise<void> {
   const h = await harness({ path: "/s/sess-deep", approvals: () => approvals, items });
   try {
     await h.boot();
@@ -34,12 +34,9 @@ test("an API sign-off names its request once and each call in the route's words"
     flag("a", "Turn on Bot-first sidebar for Ann Lee", hidden),
     flag("b", "Turn on Bot-first sidebar for Bo Chen", hidden),
   ];
-  return shown(calls, () => {
+  return shown(calls, [], () => {
     assert.deepEqual(texts(".ac-head .ac-tool"), ["PUT /v1/admin/scopes/org:acme/feature-flags"]);
-    assert.deepEqual(
-      texts(".ac-item-title"),
-      calls.map((call) => call.summary),
-    );
+    assert.deepEqual(texts(".ac-item-title"), [calls[0]!.summary, calls[1]!.summary]);
     assert.deepEqual(texts(".ac-preview"), [], "arguments every call shares are not repeated on each row");
   });
 });
@@ -47,7 +44,8 @@ test("an API sign-off names its request once and each call in the route's words"
 test("calls that share the route's sentence show it once, over what differs", () => {
   const change = "Change feature-flags for org:acme";
   const body = { featureName: "bot-first", scopeId: "personal:ann" };
-  return shown([flag("a", change, { ...body, on: true }), flag("b", change, { ...body, on: false })], () => {
+  const calls = [flag("a", change, { ...body, on: true }), flag("b", change, { ...body, on: false })];
+  return shown(calls, [], () => {
     assert.deepEqual(texts(".ac-title"), [change]);
     assert.deepEqual(texts(".ac-item-title"), []);
     assert.deepEqual(texts(".ac-preview"), ["on: true", "on: false"]);
@@ -56,29 +54,16 @@ test("calls that share the route's sentence show it once, over what differs", ()
 
 test("a declined sign-off is remembered by what it asked, like an approved one", () => {
   const { requestId, command, summary, call } = flag("a", "Turn on Bot-first sidebar for Ann Lee", { on: true });
-  const decided = (seq: number, body: Record<string, unknown>) =>
-    item("ElicitationResponse", {
-      seq,
-      createdAt: seq,
-      elicitId: requestId,
-      approved: false,
-      body: { command, ...body },
-    });
-  return shown(
-    [],
-    () => {
-      const records = [...document.querySelectorAll(".approval-record")];
-      assert.deepEqual(
-        records.map((r) => r.querySelector(".tool-detail")?.textContent?.trim()),
-        [summary, summary],
-      );
-      assert.deepEqual(
-        records.map((r) => r.querySelector(".ac-fields")?.textContent?.replace(/\s+/g, " ").trim()),
-        ["on true", undefined],
-      );
-    },
-    [decided(1, { summary, call }), decided(2, { summary })],
-  );
+  const decided = (seq: number, body: object) =>
+    item("ElicitationResponse", { seq, elicitId: requestId, approved: false, body: { command, ...body } });
+  const read = (selector: string) =>
+    [...document.querySelectorAll(`.approval-record ${selector}`)].map((r) =>
+      r.textContent?.replace(/\s+/g, " ").trim(),
+    );
+  return shown([], [decided(1, { summary, call }), decided(2, { summary })], () => {
+    assert.deepEqual(read(".tool-detail"), [summary, summary]);
+    assert.deepEqual(read(".ac-fields"), ["on true"]);
+  });
 });
 
 test("a request's path is decoded only where it still reads as the same path", () => {
