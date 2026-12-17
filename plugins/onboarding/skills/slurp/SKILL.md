@@ -18,9 +18,14 @@ the whole conversation; the later sign-in and upload steps then need no more car
 
 Run `detect.sh` from this skill's directory on their Mac (pass its text through
 `computer.run("sh -s <<'SLURP'\n" + script + "\nSLURP")`). It prints one tab-separated row per
-thing found: group, id, label, detail. It checks names, counts and sizes only. Read nothing
-else yet, not even a file's first line. Its stderr names folders macOS would not let it look
-into; tell them which, so an empty group isn't mistaken for nothing there.
+thing found: group, id, label, detail. It goes by names and counts only: agent setups, repos
+up to four folders deep without going inside one (a folder of worktrees is one row), documents
+in Documents and Desktop, and files named like a key or password, which land in `env` and
+never in `files`. Read nothing else yet, not even a file's first line.
+
+A `desktop` call ends after 60 seconds, so the script stops itself at 30 (`SLURP_SECONDS`)
+and says on stderr which lists are partial. Its stderr also names folders macOS would not let
+it look into. Tell them both, so a short or empty group isn't mistaken for nothing there.
 
 Then, from your own computer, check each `apps` row with `GET /v1/composio/toolkits?toolkit=`,
 `GET /v1/composio/connections` and the configured providers in `GET /v1/connectors/catalog`.
@@ -70,14 +75,18 @@ files):
 - **Past sessions**: read the most recent ones' opening requests and distill topics about what
   they work on and how; never save a transcript.
 - **Repos**: one topic for all of them: each repo's purpose (from its README), remote and
-  rules files.
+  rules files. Copies and worktrees that share a remote are one repo; read one of them.
 - **Shell history**: never read it whole. Count it on their Mac
   (`awk '{print $1}' | sort | uniq -c | sort -rn | head -50`, after stripping zsh's `: time;`
   prefix) and distill the tools and workflows into one topic; never save a command line.
-- **Env files**: never `cat` them. Read only the names (`grep -v '^#' | cut -d= -f1`) and
-  record which services a project uses.
-- **Files**: upload the checked file, or each document in a checked folder, to their Files
-  without passing the bytes through you. From your computer
+- **Keys and env files**: never `cat` them. From an env file read only the names
+  (`grep -v '^#' | cut -d= -f1`); from any other file in this group take its file name and
+  nothing else. Record which services a project uses.
+- **Files**: upload what `detect.sh` lists for the checked id (the same script, run as
+  `sh -s documents '<id>'`): the file itself, or each document in the folder. It leaves out
+  repos and anything named like a key or password and names those on stderr; they stay on the
+  Mac, and you say so at the end. Upload without passing the bytes through you. From your
+  computer
   `POST /v1/files/uploads` with name, size and the base64 SHA-256 of each 64 MiB part
   (`openssl dgst -sha256 -binary | base64` on their Mac), then for each part
   `POST /v1/files/uploads/:id/parts/:part` and run the returned PUT, with its headers, through

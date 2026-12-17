@@ -34,16 +34,22 @@ const GROUPS: Record<Group, { title: string; glyph: IconNode; does: string }> = 
   },
   shell: { title: "Shell history", glyph: SquareTerminal, does: "Counts the tools you run most. No command is saved." },
   env: {
-    title: "Env files",
+    title: "Keys and env files",
     glyph: KeyRound,
-    does: "Reads variable names to see which services you use, never values.",
+    does: "Reads names only, to see which services you use. No value is read or uploaded.",
   },
-  files: { title: "Files", glyph: FileText, does: "Uploads a copy to your Files." },
+  files: {
+    title: "Files",
+    glyph: FileText,
+    does: "Uploads a copy to your Files. Anything named like a key or password is left out.",
+  },
   apps: { title: "App sign-ins", glyph: LogIn, does: "Opens each sign-in page. You sign in; no password is read." },
 };
 
 const count = (n: number): string => `${n} ${n === 1 ? "item" : "items"}`;
 const unchecked = new Map<string, Set<string>>();
+const unfolded = new Map<string, Set<Group>>();
+const FOLD = 6;
 const tile = (glyph: IconNode): TemplateResult => html`<span class="connector-logo">${icon(glyph, 18)}</span>`;
 
 export class OnboardingSlurpOffer extends LitElement {
@@ -174,6 +180,13 @@ export class OnboardingSlurp extends LitElement {
     unchecked.set(this.card, skipped);
     this.requestUpdate();
   }
+  private fold(group: Group, open: boolean): void {
+    const groups = unfolded.get(this.card) ?? new Set<Group>();
+    if (open) groups.add(group);
+    else groups.delete(group);
+    unfolded.set(this.card, groups);
+    this.requestUpdate();
+  }
   private async confirm(): Promise<void> {
     if (this.sending || !this.ready) return;
     this.sending = true;
@@ -188,6 +201,8 @@ export class OnboardingSlurp extends LitElement {
     if (!items.length) return nothing;
     const on = items.filter((item) => checked.has(item.id)).length;
     const { title, glyph, does } = GROUPS[group];
+    const open = unfolded.get(this.card)?.has(group) ?? false;
+    const shown = items.length > FOLD && !open ? items.slice(0, FOLD - 1) : items;
     const toggle = (ids: string[]) => (event: Event) => this.set(ids, (event.target as HTMLInputElement).checked);
     return html`<div class="slurp-group" role="group" aria-label=${title}>
       <label class="slurp-row slurp-group-row">
@@ -201,7 +216,7 @@ export class OnboardingSlurp extends LitElement {
         <span class="slurp-text"><strong>${title}</strong><small>${does}</small></span>
         <small class="slurp-count">${on} of ${items.length}</small>
       </label>
-      ${items.map(
+      ${shown.map(
         (item) =>
           html`<label class="slurp-row">
             <input type="checkbox" .checked=${checked.has(item.id)} @change=${toggle([item.id])} />
@@ -213,6 +228,18 @@ export class OnboardingSlurp extends LitElement {
             >
           </label>`,
       )}
+      ${
+        items.length > FOLD
+          ? html`<button
+              type="button"
+              class="kc-text-action slurp-more"
+              aria-expanded=${open}
+              @click=${() => this.fold(group, !open)}
+            >
+              ${open ? "Show fewer" : `Show all ${items.length}`}
+            </button>`
+          : nothing
+      }
     </div>`;
   }
   private status(chosen: Set<string>): TemplateResult {

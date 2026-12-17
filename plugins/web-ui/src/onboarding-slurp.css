@@ -170,6 +170,10 @@ qm-onboarding-slurp-offer .slurp-or {
   flex: none;
   font-variant-numeric: tabular-nums;
 }
+.slurp-more {
+  display: block;
+  margin: 2px 18px 6px 67px;
+}
 .slurp-foot {
   display: flex;
   flex-wrap: wrap;
