@@ -335,8 +335,12 @@ struct WorkspaceTests {
     await model.load()
     #expect(model.conversations.map(\.id) == ["x", "a"])
     #expect(model.conversations.map(\.label) == ["Unsent idea", "Web chat"])
+    let personal = WorkspaceContext(
+      scopeId: "personal:u1", kind: "personal", name: nil, isPrivate: nil, sessionCount: 1)
     #expect(
-      NativeConversationSection.grouped(model.conversations, contexts: [:]).map(\.id)
+      NativeConversationSection.grouped(
+        model.conversations, contexts: [personal.scopeId: personal]
+      ).map(\.id)
         == ["scope:personal:u1"])
     #expect(model.newConversation()?.scopeId == "personal:u1")
     let channel = Conversation(
