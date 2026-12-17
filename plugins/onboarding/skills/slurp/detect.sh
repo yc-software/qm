@@ -1,10 +1,13 @@
 #!/bin/sh
 cd "$HOME" || exit 1
 limit=${SLURP_SECONDS:-40}
-depth=4
 deadline=$(($(date +%s) + limit))
-raw=$(mktemp "${TMPDIR:-/tmp}/slurp.XXXXXX") || exit 1
-trap 'rm -f "$raw"' EXIT
+tab=$(printf '\t')
+work=$(mktemp -d "${TMPDIR:-/tmp}/slurp.XXXXXX") || exit 1
+trap 'rm -rf "$work"' EXIT
+: >"$work/queue"
+: >"$work/found"
+: >"$work/env"
 
 row() {
   printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4"
@@ -18,45 +21,59 @@ found() {
   [ "$2" -gt 0 ] && row agents "$1" "$3" "$2 $4"
 }
 
+built() {
+  case "/${1%/}" in */node_modules | */vendor | */target | */venv | */__pycache__) return 0 ;; esac
+  return 1
+}
+
 repo() {
   rules=""
   for file in CLAUDE.md AGENTS.md .cursorrules .cursor/rules; do [ -e "$1/$file" ] && rules="$rules $file"; done
   printf 'repo\t%s\t%s\n' "$1" "$rules"
-  for file in "$1"/.env* "$1"/*/.env* "$1"/*/*/.env*; do
-    case "$file" in */node_modules/* | */vendor/*) continue ;; esac
-    [ -f "$file" ] && printf 'file\t%s\n' "$file"
+}
+
+search() {
+  while [ -s "$work/queue" ]; do
+    while IFS="$tab" read -r kind folder; do
+      for entry in "$folder"*; do
+        [ -L "$entry" ] && continue
+        if [ -d "$entry" ]; then
+          built "$entry" && continue
+          case "$kind/$entry" in
+            home/Library | home/Applications | home/Downloads | home/Pictures | home/Music | home/Movies) continue ;;
+          esac
+          if [ -e "$entry/.git" ]; then
+            repo "$entry"
+          else
+            case "$kind/$entry" in
+              home/Documents | home/Desktop) printf 'documents\t%s/\n' "$entry" ;;
+              home/*) printf 'repos\t%s/\n' "$entry" ;;
+              *) printf '%s\t%s/\n' "$kind" "$entry" ;;
+            esac >&3
+          fi
+        elif [ "$kind" != repos ] && [ -f "$entry" ]; then
+          printf 'file\t%s\n' "$entry"
+        fi
+      done
+    done <"$work/queue" 3>"$work/next"
+    mv "$work/next" "$work/queue"
   done
 }
 
-walk() {
-  for entry in "$1"*; do
-    [ -L "$entry" ] && continue
-    if [ -d "$entry" ]; then
-      case "$3/${entry##*/}" in
-        home/Library | home/Applications | home/Downloads | home/Pictures | home/Music | home/Movies) continue ;;
-        */node_modules | */vendor | */target | */venv | */__pycache__) continue ;;
-      esac
-      if [ -e "$entry/.git" ]; then
-        repo "$entry"
-      elif [ "$3/$entry" = home/Documents ] || [ "$3/$entry" = home/Desktop ]; then
-        walk "$entry/" "" documents
-      elif [ "$2" = 1 ]; then
-        printf 'deeper\t%s\n' "$entry"
-      else
-        walk "$entry/" "${2:+$(($2 - 1))}" "${3#home}"
-      fi
-    elif [ -n "$3" ] && [ -f "$entry" ]; then
-      printf 'file\t%s\n' "$entry"
-    fi
-  done
-}
-
-disk() {
-  for file in .env*; do [ -f "$file" ] && printf 'file\t%s\n' "$file"; done
-  walk "" "$depth" home
+env_files() {
+  while IFS="$tab" read -r kind path rules; do
+    [ "$kind" = repo ] || continue
+    for file in "$path"/.env*; do [ -f "$file" ] && printf 'env\t%s\t%s\n' "$path" "$file"; done
+    for inner in "$path"/*/; do
+      built "$inner" && continue
+      for file in "$inner".env* "$inner"*/.env*; do [ -f "$file" ] && printf 'env\t%s\t%s\n' "$path" "$file"; done
+    done
+  done <"$work/found"
 }
 
 timed() {
+  out=$1
+  shift
   left=$((deadline - $(date +%s)))
   [ "$left" -gt 0 ] || return 1
   sleep "$left" >/dev/null 2>&1 &
@@ -64,7 +81,7 @@ timed() {
   (
     "$@"
     kill "$timer" 2>/dev/null
-  ) >"$raw" &
+  ) >>"$out" &
   job=$!
   if wait "$timer" 2>/dev/null; then
     kill "$job" 2>/dev/null
@@ -75,8 +92,14 @@ timed() {
   return 0
 }
 
-sort_found() {
-  awk -v list="$1" -v depth="$depth" '
+look() {
+  if timed "$work/found" search; then
+    timed "$work/env" env_files || echo "env files in repos: stopped after $limit seconds, so this list is partial" >&2
+  else
+    echo "stopped after $limit seconds, nearest folders first, so the lists are partial" >&2
+  fi
+  [ -e "$work/next" ] || : >"$work/next"
+  awk -v list="$1" '
     BEGIN {
       FS = OFS = "\t"
       split("md txt pdf docx pages pptx xlsx csv", types, " ")
@@ -93,6 +116,9 @@ sort_found() {
     }
     function home(path) {
       return path == "" ? "~" : "~/" path
+    }
+    function some(n, thing) {
+      return n " " thing (n == 1 ? "" : "s")
     }
     function suffix(file,   parts, n) {
       n = split(tolower(file), parts, ".")
@@ -112,14 +138,19 @@ sort_found() {
       for (i in words) if (index(lower, words[i])) return 1
       return 0
     }
+    unreached {
+      split($2, parts, "/")
+      if (!(parts[1] in waiting)) tops[++t] = parts[1]
+      waiting[parts[1]]++
+      next
+    }
     $1 == "repo" {
       repos[++r] = $2
       detail[$2] = home($2) ($3 == "" ? "" : " ·" $3)
     }
-    $1 == "deeper" {
-      split($2, parts, "/")
-      if (!(parts[1] in deeper)) tops[++t] = parts[1]
-      deeper[parts[1]]++
+    $1 == "env" && holds_key(name($3)) {
+      if (list) print $3
+      else envs[$2]++
     }
     $1 == "file" {
       file = name($2)
@@ -141,27 +172,34 @@ sort_found() {
       nested[entry] = n > 2
     }
     END {
+      for (i = 1; i <= t; i++) folders = folders (i > 1 ? ", " : "") home(tops[i]) " (" some(waiting[tops[i]], "folder") ")"
+      if (t) print "not reached: " folders > "/dev/stderr"
       if (list) exit
       for (i = 1; i <= r; i++) print "repos", repos[i], name(repos[i]), detail[repos[i]]
       for (i = 1; i <= k; i++) print "env", keys[i], name(keys[i]), home(parent(keys[i]))
+      for (i = 1; i <= r; i++)
+        if (repos[i] in envs) print "env", repos[i] "/.env", name(repos[i]) " env files", home(repos[i]) " · " some(envs[repos[i]], "file")
       for (i = 1; i <= e; i++) {
         entry = entries[i]
-        if (nested[entry]) print "files", entry, name(entry), home(entry) " · " documents[entry] (documents[entry] == 1 ? " document" : " documents")
+        if (nested[entry]) print "files", entry, name(entry), home(entry) " · " some(documents[entry], "document")
         else print "files", entry, name(entry), home(parent(entry))
       }
-      for (i = 1; i <= t; i++) folders = folders (i > 1 ? ", " : "") home(tops[i]) " (" deeper[tops[i]] ")"
-      if (t) print "repos: looked " depth " folders deep; folders further down were not checked, under " folders > "/dev/stderr"
     }
-  ' "$raw"
+  ' "$work/found" "$work/env" unreached=1 "$work/queue" "$work/next"
 }
 
-if [ "$1" = documents ]; then
-  if [ -d "$2" ]; then
-    timed walk "$2/" "" documents || echo "$2: stopped after ${limit} seconds, so this list is partial" >&2
-  else
-    printf 'file\t%s\n' "$2" >"$raw"
-  fi
-  sort_found 1
+if [ "$1" = list ]; then
+  shift
+  for id in "$@"; do
+    if [ -d "$id" ]; then
+      printf 'documents\t%s/\n' "$id" >>"$work/queue"
+    elif [ "$id" != "${id%/.env}" ] && [ -e "${id%/.env}/.git" ]; then
+      repo "${id%/.env}" >>"$work/found"
+    else
+      printf 'file\t%s\n' "$id" >>"$work/found"
+    fi
+  done
+  look 1
   exit 0
 fi
 
@@ -182,8 +220,9 @@ found "Library/Application Support/Cursor/User/workspaceStorage" "$(count "Libra
 for folder in Documents Desktop; do
   [ -d "$folder" ] && ls "$folder" >/dev/null
 done
-timed disk || echo "repos, keys and files: stopped after ${limit} seconds, so these lists are partial" >&2
-sort_found ""
+for file in .env*; do [ -f "$file" ] && printf 'file\t%s\n' "$file"; done >>"$work/found"
+printf 'home\t\n' >"$work/queue"
+look ""
 
 for shell in zsh bash fish; do
   case $shell in fish) history=.local/share/fish/fish_history ;; *) history=.${shell}_history ;; esac
