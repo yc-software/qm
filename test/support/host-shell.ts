@@ -7,11 +7,11 @@ export const escapeRegExp = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]
 export function hostScript(script: string, home: string, guest: RegExp, root = home, temp = join(root, "tmp")): string {
   mkdirSync(temp, { recursive: true });
   const rootRe = escapeRegExp(root);
-  const remapPath = new RegExp(`${rootRe}/tmp/|${rootRe}(?![A-Za-z0-9._-])|/tmp/`, "g");
+  const remapPath = new RegExp(`${escapeRegExp(temp)}/|${rootRe}/tmp/|${rootRe}(?![A-Za-z0-9._-])|/tmp/`, "g");
   const body = script
     .replace(/\btimeout (?:-k \d+ )?\d+ /g, "")
     .replace(guest, root)
-    .replace(remapPath, (m) => (m.startsWith(root) ? m : `${temp}/`));
+    .replace(remapPath, (m) => (m === "/tmp/" ? `${temp}/` : m));
   return `export HOME=${JSON.stringify(home)}; ${body}`;
 }
 
