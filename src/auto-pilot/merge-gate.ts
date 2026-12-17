@@ -153,7 +153,54 @@ export async function reviewedHead({ owner, repo, sha }: MergeTarget, reviews: P
   return { record, subject, slug };
 }
 
-type MergeCheck = string | { target: MergeTarget; needsConsent: boolean; queuePullId?: string; readyPullId?: string };
+const githubCompareFileLimit = 300;
+
+type Comparison = Awaited<ReturnType<typeof compareBase>>;
+
+function reviewedChanges(compared: Comparison, base: string, sha: string) {
+  if ("why" in compared) return compared;
+  const files = compared.json?.files;
+  if (Array.isArray(files) && files.length >= githubCompareFileLimit)
+    return {
+      why: `GitHub's ${githubCompareFileLimit}-file comparison limit may hide changes at ${sha}: https://docs.github.com/rest/commits/commits#compare-two-commits`,
+    };
+  if (compared.json?.merge_base_commit?.sha !== base)
+    return { why: `GitHub did not confirm the reviewed base at ${sha}` };
+  if (!Array.isArray(files) || !files.length) return { why: `GitHub returned no files at ${sha}` };
+  if (
+    files.some(
+      (f) =>
+        typeof f?.filename !== "string" ||
+        !f.filename ||
+        typeof f.patch !== "string" ||
+        !f.patch.trim() ||
+        typeof f.status !== "string" ||
+        !f.status,
+    )
+  )
+    return { why: `GitHub omitted a file name, status or patch at ${sha}` };
+  return {
+    changes: files.map(({ filename, previous_filename, status, patch }) => ({
+      filename,
+      previous_filename,
+      status,
+      patch,
+    })),
+  };
+}
+
+export type ReviewedTarget = MergeTarget & { from: string };
+export type ChangesAt = (target: ReviewedTarget) => Promise<ReturnType<typeof reviewedChanges>>;
+
+type MergeCheck =
+  | string
+  | {
+      target: ReviewedTarget;
+      needsConsent: boolean;
+      queuePullId?: string;
+      readyPullId?: string;
+      changesAt?: ChangesAt;
+    };
 
 export async function autoPilotMergeCheck(
   method: string,
@@ -187,19 +234,26 @@ export async function autoPilotMergeCheck(
   const base = pr.baseRefOid;
   if (typeof base !== "string" || !isCommit(base))
     return `auto-pilot holds this merge: GitHub did not name pull request ${number}'s base commit.`;
+  let compared: Comparison | undefined;
   if (base !== subject.from) {
-    const compared = await compareBase(github, slug, base, head);
+    compared = await compareBase(github, slug, base, head);
     if ("why" in compared)
       return `auto-pilot holds this merge: QM could not compare the pull request's base: ${compared.why}.`;
     const mergeBase = compared.json?.merge_base_commit?.sha;
     if (mergeBase !== subject.from)
       return `auto-pilot holds this merge: the pull request now diverges from ${mergeBase ?? "an unknown commit"}, but QM reviewed the diff from ${subject.from}. Review it again.`;
   }
-  const target = { ...merge.pull, sha: head };
+  const target = { ...merge.pull, sha: head, from: subject.from! };
   if (merge.ready) return { target, needsConsent: false, readyPullId: pr.id };
   return {
     target,
     needsConsent: requireConsent === true || !mergeable(record),
+    async changesAt({ sha, from }) {
+      if (!isCommit(sha) || !isCommit(from)) return { why: "invalid revision for comparison" };
+      const diff =
+        sha === head && from === target.from && compared ? compared : await compareBase(github, slug, from, sha);
+      return reviewedChanges(diff, from, sha);
+    },
     ...(pr.isMergeQueueEnabled ? { queuePullId: pr.id } : {}),
   };
 }

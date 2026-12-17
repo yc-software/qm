@@ -99,6 +99,7 @@
     "croner": "^10.0.1",
     "cronstrue": "3.29.0",
     "dataloader": "^2.2.3",
+    "diff": "8.0.4",
     "e2b": "^2.51.0",
     "emoji-datasource": "^16.0.0",
     "fastify": "^5.12.5",
