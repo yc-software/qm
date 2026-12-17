@@ -226,8 +226,15 @@ async function put(
     ],
   );
   await record(target, draft, version, version === 1 || !prior ? "create" : "edit", at, by);
-  if (prior?.legacyFactId) await retireLegacyFact(target, prior.legacyFactId, at);
+  if (prior?.legacyFactId && !background(by)) await retireLegacyFact(target, prior.legacyFactId, at);
   return pageFromRow(target.scope, rows[0] as Row);
+}
+
+const background = (by: PageWriter) => by.source === "extract" || by.source === "dream";
+
+function forgottenAs(notebook: Notebook, name: string): ForgottenPage | undefined {
+  const slug = pageSlug(name);
+  return [...notebook.forgotten.values()].find((gone) => gone.slug === slug || pageSlug(gone.name) === slug);
 }
 
 const changed = (slug: string, since: number, current: MemoryPage) =>
@@ -307,6 +314,8 @@ function tenantPages(pg: ReturnType<typeof createPgPool>, token: Tenant): PageSt
       const draft = checkedDraft(input);
       return locked(scope, async (db) => {
         const notebook = await readNotebook(db, tenant, scope);
+        const gone = background(by) ? forgottenAs(notebook, draft.name) : undefined;
+        if (gone) throw new PageForgotten(`Page ${gone.slug} was forgotten; only a person can bring it back.`, gone);
         return put({ db, tenant, scope, slug: freeSlug(notebook, draft.name) }, draft, 1, by, undefined);
       });
     },
@@ -369,14 +378,23 @@ function tenantPages(pg: ReturnType<typeof createPgPool>, token: Tenant): PageSt
             by.actorId,
           ],
         );
-        await db.query(
-          `UPDATE memory_page_revisions SET body = '', description = '' WHERE tenant_id = $1 AND scope_id = $2 AND slug = $3`,
-          [tenant, scope, slug],
-        );
-        if (current.legacyFactId) await retireLegacyFact({ db, tenant, scope, slug }, current.legacyFactId, at);
-        const empty = { name: current.name, description: "", type: current.type, body: "" };
+        if (!background(by)) {
+          await db.query(
+            `UPDATE memory_page_revisions SET name = slug, body = '', description = ''
+              WHERE tenant_id = $1 AND scope_id = $2 AND slug = $3`,
+            [tenant, scope, slug],
+          );
+          await db.query(`UPDATE memory_pages SET name = slug WHERE tenant_id = $1 AND scope_id = $2 AND slug = $3`, [
+            tenant,
+            scope,
+            slug,
+          ]);
+          if (current.legacyFactId) await retireLegacyFact({ db, tenant, scope, slug }, current.legacyFactId, at);
+        }
+        const name = background(by) ? current.name : slug;
+        const empty = { name, description: "", type: current.type, body: "" };
         await record({ db, tenant, scope, slug }, empty, version, "forget", at, by);
-        return { slug, name: current.name, version, at, source: by.source };
+        return { slug, name, version, at, source: by.source };
       });
     },
   };

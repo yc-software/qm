@@ -12,8 +12,12 @@ export async function listMemoryScopes(ctx: ApiCtx): Promise<void> {
   const actor = await authorizeAdmin(ctx, scope);
   if (!actor) return;
   audit(ctx, { principalId: actor.id, action: "memory.scopes.read", resource: "memory", scopeLabel: scope });
-  const meta = (await deps.memory.metadata?.()) ?? null;
-  const labels = await discoverScopes(app, deps, tenantOf(ctx), meta?.keys());
+  const [meta, pages] = await Promise.all([
+    deps.memory.metadata?.() ?? null,
+    deps.memoryPages.forTenant(tenantOf(ctx)).updated(),
+  ]);
+  const known = [...(meta?.keys() ?? []), ...pages.keys()];
+  const labels = await discoverScopes(app, deps, tenantOf(ctx), known);
   const scopes = await Promise.all(
     [...labels].map(async ([id, label]) => {
       let bytes: number;
@@ -26,10 +30,12 @@ export async function listMemoryScopes(ctx: ApiCtx): Promise<void> {
         const content = await deps.memory.read(id);
         bytes = Buffer.byteLength(content);
       }
+      const pagedAt = pages.get(id);
+      if (pagedAt) updatedAt = Math.max(updatedAt ?? 0, pagedAt);
       return {
         scopeId: id,
         ...(label ? { label } : {}),
-        hasMemory: bytes > 0,
+        hasMemory: bytes > 0 || pagedAt !== undefined,
         bytes,
         ...(updatedAt ? { updatedAt } : {}),
       };

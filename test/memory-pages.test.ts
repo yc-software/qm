@@ -57,6 +57,10 @@ test("pages version on every write, refuse stale edits and stay forgotten", asyn
     }),
     PageForgotten,
   );
+  await assert.rejects(
+    store.create(bot, draft("Orientation  Schedule", "Wednesday"), { ...by, source: "extract" }),
+    PageForgotten,
+  );
   const again = await store.write(bot, first.slug, draft("Orientation schedule", "Wednesday"), {
     ...by,
     source: "web",
