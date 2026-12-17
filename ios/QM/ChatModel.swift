@@ -499,7 +499,8 @@ final class ChatModel {
     let accountGeneration = client.generation
     var acceptedSubmission: Submission?
     let saved = pending.flatMap { saved in
-      saved.text == typed && (saved.mentions ?? []) == mentioned && (saved.attachments ?? []) == picked
+      saved.text == typed && (saved.mentions ?? []) == mentioned
+        && (saved.attachments ?? []) == picked
         ? saved : nil
     }
     var submission =
