@@ -41,7 +41,6 @@ struct NativeRunTimeline {
       $0.presentationRole == "text_start" || $0.presentationRole == "text"
     }
     let runMessages = (recorded + projected).filter { $0.runID == runID }
-    let runMessageIDs = Set(runMessages.map(\.id))
     var start: Int?
     if let marker = activity.last(where: { $0.presentationRole == "text_start" }),
       case .number(let offset) = marker.details?["streamOffset"]
@@ -50,10 +49,7 @@ struct NativeRunTimeline {
     }
     let liveText = LiveText(
       start: start, startIsRecorded: lastText?.presentationRole == "text",
-      deliveredPost: (activity + recorded.flatMap(\.activity)).contains {
-        $0.presentationRole == "tool_call" && $0.body?.action == "post"
-          && runMessageIDs.contains($0.id)
-      },
+      deliveredPost: runMessages.contains(where: \.posted),
       finalTextIsRecorded: activity.last?.id == lastText?.id && lastText?.presentationRole == "text"
         && lastText?.details?["phase"] == .string("final_answer"))
     let text = liveText(partial, startOffset: startOffset, finalReply: finalReply)

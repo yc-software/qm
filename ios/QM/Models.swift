@@ -481,12 +481,13 @@ struct ChatMessage: Identifiable {
   var continuing: String? = nil
   var reactions: [NativeTranscript.Row.Reaction] = []
   var workSeconds: Double? = nil
+  var posted = false
 }
 
 func chatMessages(_ items: [Item], runID: String? = nil, surface: String? = nil)
   -> [ChatMessage]
 {
-  var entries: [Int: Item] = [:]
+  var entries: [Int: [Item]] = [:]
   var runs: [Int: String?] = [:]
   var currentRunID = runID
   for entry in items {
@@ -496,15 +497,18 @@ func chatMessages(_ items: [Item], runID: String? = nil, surface: String? = nil)
       currentRunID = id
     }
     guard let seq = entry.seq, entry.source != nil else { continue }
-    entries[seq] = entry
+    entries[seq, default: []].append(entry)
     runs[seq] = currentRunID
   }
   var messages: [ChatMessage] = []
   var carried: [Item] = []
   for row in NativeTranscript.shared.rows(items, slack: surface == "slack") {
-    var activity = (row.activity ?? []).compactMap { entries[$0] }.filter(NativeWorkItem.supports)
-    let source = row.seq.flatMap { entries[$0] }
-    guard let anchor = source ?? (row.activity ?? []).last.flatMap({ entries[$0] }),
+    var seen = Set<String>()
+    var activity = Set(row.activity ?? []).sorted().flatMap { entries[$0] ?? [] }
+      .filter { NativeWorkItem.supports($0) && seen.insert($0.id).inserted }
+    let candidates = row.seq.flatMap { entries[$0] } ?? []
+    let source = candidates.first { !NativeWorkItem.supports($0) } ?? candidates.first
+    guard let anchor = source ?? activity.last,
       let seq = anchor.seq
     else {
       if let last = messages.lastIndex(where: { $0.role == "assistant" }) {
@@ -519,7 +523,14 @@ func chatMessages(_ items: [Item], runID: String? = nil, surface: String? = nil)
       carried += activity
       continue
     }
-    if row.kind == "user", row.steered != true { carried = [] }
+    if row.kind == "user", row.steered != true, let first = carried.first, let last = carried.last {
+      messages.append(
+        ChatMessage(
+          id: "activity:\(first.id)", role: "assistant", text: "",
+          runID: runs[last.seq ?? seq] ?? nil, sequence: last.seq, createdAt: last.createdAt,
+          activity: carried))
+      carried = []
+    }
     if ["assistant", "narration", "error"].contains(row.kind) {
       activity = carried + activity
       carried = []
@@ -550,6 +561,8 @@ func chatMessages(_ items: [Item], runID: String? = nil, surface: String? = nil)
       }
     case "assistant", "narration":
       var reply = message("assistant")
+      reply.sequence = row.at ?? seq
+      reply.posted = anchor.presentationRole == "tool_call" && anchor.body?.action == "post"
       reply.activity = activity
       reply.via = row.via
       reply.continuing = row.continuing

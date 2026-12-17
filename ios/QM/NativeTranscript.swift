@@ -14,6 +14,7 @@ final class NativeTranscript: @unchecked Sendable {
     }
     let kind: String
     var seq: Int? = nil
+    var at: Int? = nil
     var activity: [Int]? = nil
     var text: String? = nil
     var copy: String? = nil
@@ -88,10 +89,11 @@ final class NativeTranscript: @unchecked Sendable {
   }
 
   func tool(call: Item?, result: Item?, status: String, pending: Bool) -> Tool {
-    let key = [call?.id ?? "", result?.id ?? "", status, String(pending)].joined(separator: "|")
+    let row = Self.row(call: call, result: result, pending: pending)
+    let key = row + status
     if let cached = lock.withLock({ tools[key] }) { return cached }
     let tool =
-      self.call("tool", Self.row(call: call, result: result, pending: pending), status)
+      self.call("tool", row, status)
       .flatMap { try? JSONDecoder().decode(Tool.self, from: Data($0.utf8)) }
       ?? Tool(label: "Working", icon: "wrench", state: "ok")
     lock.withLock { tools[key] = tool }

@@ -50,7 +50,7 @@ final class NativeActivityTests: XCTestCase {
 
   func testInlineWorkPairsInterleavedToolsByCallIdentity() throws {
     let source = #"""
-      [{"seq":1,"createdAt":1,"kind":"ToolCall","callId":"one","tool":"files","body":{"action":"read"}},{"seq":2,"createdAt":2,"kind":"Reasoning","text":"Checking the result.","body":{}},{"seq":3,"createdAt":3,"kind":"ToolCall","callId":"two","tool":"web","body":{"action":"search"}},{"seq":4,"createdAt":4,"kind":"ToolResult","callId":"one","body":{"ok":true}},{"seq":5,"createdAt":5,"kind":"ToolResult","callId":"two","body":{"ok":false}},{"seq":6,"createdAt":6,"kind":"Reasoning","hidden":true,"text":"Hidden","body":{}},{"seq":7,"createdAt":7,"kind":"Reasoning","text":"Redacted","body":{"redacted":true}},{"seq":8,"createdAt":8,"kind":"Reasoning","text":"   ","body":{}}]
+      [{"seq":1,"createdAt":1,"kind":"ToolCall","callId":"one","tool":"files","body":{"action":"read"}},{"seq":2,"createdAt":2,"kind":"Reasoning","text":"Checking the result.","body":{}},{"seq":3,"createdAt":3,"kind":"ToolCall","callId":"two","tool":"web","body":{"action":"search"}},{"seq":4,"createdAt":4,"kind":"ToolResult","callId":"one","body":{"ok":true}},{"seq":5,"createdAt":5,"kind":"ToolResult","callId":"two","body":{"ok":false,"error":"Search failed"}},{"seq":6,"createdAt":6,"kind":"Reasoning","hidden":true,"text":"Hidden","body":{}},{"seq":7,"createdAt":7,"kind":"Reasoning","text":"Redacted","body":{"redacted":true}},{"seq":8,"createdAt":8,"kind":"Reasoning","text":"   ","body":{}}]
       """#
     let items = try JSONDecoder().decode([Item].self, from: Data(source.utf8))
     let work = NativeWorkItem.items(items)

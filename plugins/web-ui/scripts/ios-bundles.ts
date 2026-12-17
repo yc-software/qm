@@ -3,11 +3,15 @@ import { fileURLToPath } from "node:url";
 import { build, type Plugin, type Rollup } from "vite";
 import { EMOJI_TABLE } from "../src/emoji-table.ts";
 
-const resource = (name: string) => fileURLToPath(new URL(`../../../ios/QM/Resources/${name}.js`, import.meta.url));
-
 export const IOS_BUNDLES = {
-  voice: { path: resource("voice"), entry: "../src/voice/native.ts" },
-  transcript: { path: resource("transcript"), entry: "../src/native-transcript.ts" },
+  voice: {
+    path: fileURLToPath(new URL("../../../ios/QM/Resources/voice.js", import.meta.url)),
+    entry: fileURLToPath(new URL("../src/voice/native.ts", import.meta.url)),
+  },
+  transcript: {
+    path: fileURLToPath(new URL("../../../ios/QM/Resources/transcript.js", import.meta.url)),
+    entry: fileURLToPath(new URL("../src/native-transcript.ts", import.meta.url)),
+  },
 };
 
 const emojiTable: Plugin = {
@@ -26,7 +30,7 @@ export async function iosBundle(name: keyof typeof IOS_BUNDLES): Promise<string>
       target: "safari18",
       rollupOptions: { treeshake: { moduleSideEffects: false } },
       lib: {
-        entry: fileURLToPath(new URL(IOS_BUNDLES[name].entry, import.meta.url)),
+        entry: IOS_BUNDLES[name].entry,
         formats: ["iife"],
         name: `${name}Bundle`,
       },

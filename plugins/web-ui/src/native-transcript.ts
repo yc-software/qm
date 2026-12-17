@@ -74,14 +74,20 @@ function workRows(
   inlined: Set<number>,
 ): { rows: Row[]; rest: number[]; seconds?: number } {
   const rows: Row[] = [];
+  const calls = new Map<string, number[]>();
   let pending: number[] = [];
   for (const item of activityItems(work?.activity ?? [])) {
     const row = narrationRow(item, inlined);
+    const group = item.kind === "ToolResult" && item.callId ? calls.get(item.callId) : undefined;
     if (row?.kind === "narration") {
       rows.push({ ...row, activity: pending });
       pending = [];
     } else if (row) rows.push(row);
-    else pending.push(item.seq);
+    else if (group) group.push(item.seq);
+    else {
+      pending.push(item.seq);
+      if (item.kind === "ToolCall" && item.callId) calls.set(item.callId, pending);
+    }
   }
   if (!work || !activityItems(work.activity).length) return { rows, rest: pending };
   const seconds = workSeconds(work);
@@ -232,6 +238,7 @@ function transcriptRows(wire: Array<Partial<Item>>, slack: boolean): Row[] {
         activity: work.rest,
         seconds: work.seconds,
         seq: seqs.find((seq) => !activity.has(seq)),
+        at: seqs.length ? Math.max(...seqs) : undefined,
         ...display(message, slack),
         files: reply.deliveredFiles ?? [],
         stopped: reply.stopReason === "aborted",
