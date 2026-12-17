@@ -2135,10 +2135,12 @@ export function createChatSurface(
       !(message as { subagentMail?: SubagentMailRef }).subagentMail &&
       !versions.earlier.has(message) &&
       !activityItems(work?.activity ?? []).some(
-        (item) => item.kind === "SteeringMessage" || ["session", "sessions", "subagents"].includes(item.tool ?? ""),
+        (item) =>
+          item.kind === "SteeringMessage" ||
+          ["session", "sessions", "subagents"].includes(item.tool ?? "") ||
+          (item.tool === "card" && (item.body.display as { kind?: unknown } | undefined)?.kind === "slurp"),
       ) &&
-      (!work || ((work.status === "complete" || work.status === "failed") && !work.pendingApprovals?.length)) &&
-      !setupCardsIn(work?.activity).some((card) => card.kind === "slurp");
+      (!work || ((work.status === "complete" || work.status === "failed") && !work.pendingApprovals?.length));
     if (!cacheable) return chatMessage(message, index, isStreaming);
     const forkable = Boolean(!readOnly.active() && chatState.threadRef && chatState.sessionId && chatState.agent);
     const forking = pendingFork !== null;
@@ -2652,7 +2654,7 @@ export function createChatSurface(
         .items=${items}
         .reply=${reply?.text}
         .working=${Boolean(reply?.latest) && streaming}
-        .ready=${!streaming && ctx.composer.readyToSend()}
+        .ready=${!streaming}
         .onConfirm=${(checked: string[]) => sendSetupText(slurpConfirmMessage(items, checked))}
       ></qm-onboarding-slurp>`;
     }
