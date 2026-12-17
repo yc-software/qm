@@ -6,7 +6,7 @@ import type { Config } from "./config.ts";
 import { buildApp } from "./wiring.ts";
 import { createServer } from "./api/server.ts";
 import { dockerDaemonFailure } from "./deploy/docker-deploy-provider.ts";
-import { errMessage, reportFailureAs, swallowAs } from "./util/errors.ts";
+import { errMessage, reportFailure, reportFailureAs, swallowAs } from "./util/errors.ts";
 import { sleep } from "./util/async.ts";
 import {
   normalizeSlackApiUrl,
@@ -233,6 +233,7 @@ export async function startQm(
 
     const personas = new Map<string, { version: string; stop(): Promise<void> }>();
     let running = false;
+    let personasListening = false;
     let inFlight: Promise<void> | null = null;
     const reconcilePersonas = async (): Promise<void> => {
       if (!running) return;
@@ -264,12 +265,16 @@ export async function startQm(
         }
         personas.set(personaId, { version: app.version, stop: plugin.stop });
       }
+      personasListening = running;
     };
     const triggerPersonas = (): Promise<void> => {
       if (!running) return Promise.resolve();
       if (inFlight) return inFlight;
       inFlight = reconcilePersonas()
-        .catch(reportFailureAs("persona slack reconciliation", undefined, `tenant=${slackTenant}`))
+        .catch((error: unknown) => {
+          personasListening = false;
+          reportFailure("persona slack reconciliation", error, `tenant=${slackTenant}`);
+        })
         .finally(() => {
           inFlight = null;
         });
@@ -285,8 +290,10 @@ export async function startQm(
       async reconcile() {
         await Promise.all([base.reconcile(), triggerPersonas()]);
       },
+      listening: () => base.listening() && personasListening,
       async stop() {
         running = false;
+        personasListening = false;
         const active = [...personas.values()];
         personas.clear();
         await Promise.all([base.stop(), ...active.map((a) => a.stop())]);
@@ -309,16 +316,17 @@ export async function startQm(
     built.runtime.start({
       resume() {
         built.scheduler.start(1000);
+      },
+      standDown: () => built.scheduler.stopClaims(),
+      openIngress() {
         for (const runtime of slackRuntimes) runtime.start();
       },
-      async standDown() {
-        const stopped = await Promise.allSettled([
-          built.scheduler.stopClaims(),
-          ...slackRuntimes.map((runtime) => runtime.stop()),
-        ]);
+      async closeIngress() {
+        const stopped = await Promise.allSettled(slackRuntimes.map((runtime) => runtime.stop()));
         const failures = stopped.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
-        if (failures.length) throw new AggregateError(failures, "background stand-down failed");
+        if (failures.length) throw new AggregateError(failures, "Slack ingress stop failed");
       },
+      ingressListening: () => slackRuntimes.every((runtime) => runtime.listening()),
     }),
   );
 
@@ -329,9 +337,6 @@ export async function startQm(
     async stop({ fatal }: { fatal?: boolean } = {}) {
       draining.abort();
       const deadline = sleep(config.shutdownDrainMs);
-      void slackRuntime.stop().catch((e: unknown) => console.error("[qm] slack plugin stop failed:", errMessage(e)));
-      for (const runtime of slackAccountRuntimes)
-        void runtime.stop().catch((e: unknown) => console.error("[qm] slack account stop failed:", errMessage(e)));
       void built.scheduler.stop().catch((e: unknown) => console.error("[qm] scheduler stop failed:", errMessage(e)));
       await built.runtime.stop({
         fatal,

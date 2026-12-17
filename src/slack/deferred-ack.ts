@@ -14,6 +14,7 @@ export interface AckGate {
 export interface DeferredAck {
   ack: (response?: unknown) => Promise<void>;
   gate: AckGate;
+  settled: Promise<void>;
 }
 
 export interface EnvelopeStage {
@@ -34,17 +35,22 @@ export function createDeferredEnvelopeAck(
   let capFired = false;
   let stageAttempted = false;
   let handlerFailed = false;
+  let settle!: (sent: Promise<void>) => void;
+  const settled = new Promise<void>((resolve) => (settle = resolve));
   const finish = (send: boolean, note?: string): void => {
     if (done) return;
     done = true;
     if (timer) clearTimeout(timer);
     if (note) console.error(`[slack-plugin] ${note}`);
     if (send) {
-      void sendAck(response).catch((err: unknown) =>
-        console.error("%s", `[slack-plugin] envelope ack failed for ${label}:`, errMessage(err)),
+      settle(
+        sendAck(response).catch((err: unknown) =>
+          console.error("%s", `[slack-plugin] envelope ack failed for ${label}:`, errMessage(err)),
+        ),
       );
     } else {
       opts.onWithhold?.();
+      settle(Promise.resolve());
     }
   };
 
@@ -56,6 +62,7 @@ export function createDeferredEnvelopeAck(
     );
   };
   return {
+    settled,
     async ack(res?: unknown) {
       if (res !== undefined) response = res;
       if (!opts.gated) return finish(true);
@@ -65,7 +72,7 @@ export function createDeferredEnvelopeAck(
           capFired = true;
           if (done) return;
           if (!opts.staging) {
-            finish(true, `ack cap hit for ${label} after ${capMs}ms — acking before durable acceptance was confirmed`);
+            finish(false, `ack cap hit for ${label} after ${capMs}ms with nowhere to stage it — withholding ack`);
             return;
           }
           stageAttempted = true;
@@ -136,6 +143,7 @@ export function createDeferredAckReceiver(opts: DeferredAckReceiverOptions): Rec
     },
   });
   let app: BoltApp | undefined;
+  const unsettled = new Set<Promise<void>>();
 
   client.on(
     "slack_event",
@@ -145,12 +153,17 @@ export function createDeferredAckReceiver(opts: DeferredAckReceiverOptions): Rec
       retry_num?: number;
       retry_reason?: string;
     }) => {
-      const { ack, gate } = createDeferredEnvelopeAck(args.ack, {
-        gated: isGatedEnvelope(args.body),
+      const gated = isGatedEnvelope(args.body);
+      const { ack, gate, settled } = createDeferredEnvelopeAck(args.ack, {
+        gated,
         ...(opts.capMs !== undefined ? { capMs: opts.capMs } : {}),
         label: describeEnvelope(args.body),
         ...envelopeStageFor(opts.staging, args.body),
       });
+      if (gated) {
+        unsettled.add(settled);
+        void settled.finally(() => unsettled.delete(settled));
+      }
       const event: ReceiverEvent = {
         body: args.body,
         ack,
@@ -159,7 +172,7 @@ export function createDeferredAckReceiver(opts: DeferredAckReceiverOptions): Rec
         customProperties: { ackGate: gate },
       };
       try {
-        await app?.processEvent(event);
+        await app!.processEvent(event);
         gate.persisted();
       } catch (err) {
         gate.failed(errMessage(err));
@@ -173,6 +186,9 @@ export function createDeferredAckReceiver(opts: DeferredAckReceiverOptions): Rec
       app = a;
     },
     start: () => client.start() as Promise<unknown>,
-    stop: () => client.disconnect() as Promise<unknown>,
+    async stop() {
+      await Promise.all(unsettled);
+      await client.disconnect();
+    },
   } as Receiver & { client: SocketModeClient };
 }

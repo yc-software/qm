@@ -5,6 +5,9 @@ import { reportFailureAs } from "../util/errors.ts";
 export interface BackgroundServices {
   resume(): void;
   standDown(): Promise<void>;
+  openIngress(): void;
+  closeIngress(): Promise<void>;
+  ingressListening(): boolean;
 }
 
 export interface DrainController {
@@ -28,25 +31,34 @@ export function createDrainController(opts: {
   let services: BackgroundServices | undefined;
   let transition: Promise<void> | null = null;
   let reporting = false;
+  let ingressOpen = false;
+  let ingressChange: Promise<void> = Promise.resolve();
+  const setIngress = (open: boolean, current: BackgroundServices): Promise<void> => {
+    if (open === ingressOpen) return ingressChange;
+    ingressOpen = open;
+    const change = ingressChange.then(() => (open ? current.openIngress() : current.closeIngress()));
+    ingressChange = change.catch(() => {});
+    return change;
+  };
   let beats: Promise<unknown> = Promise.resolve();
   const beat = (): ReturnType<InstanceRegistry["beat"]> => {
-    const next = beats.then(() => opts.registry.beat(reporting));
+    const next = beats.then(() =>
+      opts.registry.beat(reporting, ingressOpen && (services?.ingressListening() ?? false)),
+    );
     beats = next.catch(() => {});
     return next;
   };
   const apply = async (target: boolean, current: BackgroundServices): Promise<void> => {
     if (superseded)
       console.error(
-        "[drain] newer build is live — draining: no new run claims, cron fires or Slack connections; finishing in-flight turns",
+        "[drain] newer build is live — draining: no new run claims or cron fires; Slack stays connected until the newer build listens; finishing in-flight turns",
       );
     else if (target)
       console.error(
-        "[drain] an older build still runs background work — waiting for it to stand down before claiming runs, firing crons or connecting Slack",
+        "[drain] an older build still runs background work — listening on Slack, waiting for it to stand down before claiming runs or firing crons",
       );
     else if (applied !== undefined)
-      console.error(
-        "[drain] no other build runs background work — resuming run claims, cron fires and Slack connections",
-      );
+      console.error("[drain] no other build runs background work — resuming run claims and cron fires");
     try {
       if (target || !settled) {
         await current.standDown();
@@ -87,6 +99,11 @@ export function createDrainController(opts: {
     }
     superseded = heartbeat.superseded;
     waiting = !superseded && heartbeat.olderRunning && applied !== false;
+    const handOver = superseded && heartbeat.newerListening;
+    if (handOver && ingressOpen)
+      console.error("[drain] a newer build is listening on Slack — closing this build's Slack connections");
+    if (services)
+      void setIngress(!handOver, services).catch(reportFailureAs("deploy-drain: switch Slack ingress", undefined));
     const target = superseded || waiting;
     if (transition || !services || target === applied) return;
     transition = apply(target, services).finally(() => {
@@ -114,8 +131,14 @@ export function createDrainController(opts: {
       const current = services;
       services = undefined;
       await Promise.all([sweeper.stop(), waitingSweeper.stop()]);
-      if (current && applied !== true)
-        await current.standDown().catch(reportFailureAs("deploy-drain: stand down on stop", undefined));
+      await Promise.all([
+        current && applied !== true
+          ? current.standDown().catch(reportFailureAs("deploy-drain: stand down on stop", undefined))
+          : undefined,
+        current
+          ? setIngress(false, current).catch(reportFailureAs("deploy-drain: close Slack ingress on stop", undefined))
+          : undefined,
+      ]);
       reporting = false;
       await beats;
       await opts.registry.retire().catch(reportFailureAs("deploy-drain: retire heartbeat", undefined));

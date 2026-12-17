@@ -38,6 +38,7 @@ describe("per-tenant Slack runtimes", () => {
         return {
           start: () => void events.push(`start ${tenant} in ${boundTenant()}`),
           reconcile: async () => void events.push(`reconcile ${tenant} in ${boundTenant()}`),
+          listening: () => tenant !== b,
           stop: async () => void events.push(`stop ${tenant}`),
         };
       },
@@ -47,8 +48,10 @@ describe("per-tenant Slack runtimes", () => {
     runtimes.start();
     await new Promise((resolve) => setImmediate(resolve));
     assert.deepEqual(events, [`create ${a} in ${a}`, `start ${a} in ${a}`]);
+    assert.equal(runtimes.listening(), true, "every discovered tenant listens");
     await withTenant(b!, () => runtimes.reconcile());
     assert.deepEqual(events.slice(2), [`create ${b} in ${b}`, `start ${b} in ${b}`, `reconcile ${b} in ${b}`]);
+    assert.equal(runtimes.listening(), false, "one tenant that is not listening holds the whole process back");
     await runtimes.stop();
     assert.deepEqual(events.slice(5).sort(), [`stop ${a}`, `stop ${b}`].sort());
   });
@@ -62,6 +65,7 @@ describe("per-tenant Slack runtimes", () => {
       runtimeFor: (tenant) => ({
         start: () => void started.push(tenant),
         reconcile: async () => {},
+        listening: () => true,
         stop: async () => {},
       }),
       tenants: () => tenantLookup(db.app).slackTenants(),

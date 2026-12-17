@@ -3415,7 +3415,15 @@ export function buildApp(
     return releasing;
   }
   const runtime: Runtime = {
-    start(services = { resume() {}, standDown: async () => {} }) {
+    start(
+      services = {
+        resume() {},
+        standDown: async () => {},
+        openIngress() {},
+        closeIngress: async () => {},
+        ingressListening: () => true,
+      },
+    ) {
       if (turnWaitShutdown.signal.aborted) turnWaitShutdown = new AbortController();
       releasing = null;
       stopLayerWatch ??= layerChanges.subscribe(refreshDeploymentLayer, { onResync: refreshDeploymentLayer });

@@ -87,7 +87,7 @@ export function createHttpEventsReceiver(opts: HttpEventsReceiverOptions): Recei
       customProperties: { ackGate: gate },
     };
     try {
-      await app?.processEvent(event);
+      await app!.processEvent(event);
       gate.persisted();
     } catch (err) {
       gate.failed(errMessage(err));
