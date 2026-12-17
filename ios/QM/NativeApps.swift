@@ -93,8 +93,8 @@ struct NativeAppResult: Decodable { let app: NativeApp }
 struct NativeAppsView: View {
   let client: APIClient
   let user: String
-  let scope: String?
-  @State private var pins: AppPinsModel
+  var scope: String? = nil
+  @Environment(\.qmAppPins) private var pins
   @State private var apps: [NativeApp] = []
   @State private var tab = "Yours"
   @State private var query = ""
@@ -107,12 +107,6 @@ struct NativeAppsView: View {
         && $0.matches(query)
     }
     .sorted(by: NativeApp.newestFirst)
-  }
-  init(client: APIClient, user: String, scope: String? = nil) {
-    self.client = client
-    self.user = user
-    self.scope = scope
-    _pins = State(initialValue: AppPinsModel(client: client))
   }
   private var tabCounts: [String: Int] {
     Dictionary(
@@ -140,9 +134,9 @@ struct NativeAppsView: View {
             ).foregroundStyle(.secondary)
           }.padding(.vertical, 8)
         }
-        .swipeActions(edge: .leading) { NativeAppPinButton(app: app, pins: pins) }
+        .swipeActions(edge: .leading) { NativeAppPinButton(app: app) }
       }
-      if let error = pins.error { Text(error).foregroundStyle(.red) }
+      if let error = pins?.error { Text(error).foregroundStyle(.red) }
       if loading && apps.isEmpty {
         NativeAppCollectionLoading(label: "Loading apps…")
       } else if filtered.isEmpty && !loading && error == nil {
@@ -157,7 +151,7 @@ struct NativeAppsView: View {
     .navigationTitle("Apps").searchable(text: $query)
     .scrollContentBackground(.hidden).background(QMTheme.paper)
     .task { await load() }.refreshable { await load() }
-    .task { await pins.load() }.appPinReplacement(pins)
+    .task { await pins?.load() }.appPinReplacement(pins)
   }
   private func load() async {
     loading = true
@@ -173,10 +167,10 @@ struct NativeAppsView: View {
 
 struct NativeAppPinButton: View {
   let app: NativeApp
-  let pins: AppPinsModel
+  @Environment(\.qmAppPins) private var pins
   var body: some View {
-    let pinned = pins.pin(for: app.id) != nil
-    if pinned || app.status != "archived" {
+    let pinned = pins?.pin(for: app.id) != nil
+    if let pins, pinned || app.status != "archived" {
       Button(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin") {
         Task { await pins.toggle(appId: app.id, title: app.title) }
       }.disabled(pins.busy)
@@ -188,7 +182,7 @@ struct NativeAppDetail: View {
   let client: APIClient
   let user: String
   let original: NativeApp
-  @State private var pins: AppPinsModel
+  @Environment(\.qmAppPins) private var pins
   @State private var current: NativeApp?
   @State private var loader = LoadGuard()
   @State private var error: String?
@@ -203,12 +197,6 @@ struct NativeAppDetail: View {
   @State private var notice: String?
   @State private var visibleVersions = 10
   private var app: NativeApp { current ?? original }
-  init(client: APIClient, user: String, original: NativeApp) {
-    self.client = client
-    self.user = user
-    self.original = original
-    _pins = State(initialValue: AppPinsModel(client: client))
-  }
   private var versions: [NativeApp.Version] {
     (app.versions ?? []).sorted { $0.version > $1.version }
   }
@@ -235,8 +223,8 @@ struct NativeAppDetail: View {
         if app.canShare == true {
           NavigationLink("Share") { NativeAppPermissions(client: client, app: app) }
         }
-        NativeAppPinButton(app: app, pins: pins)
-        if let error = pins.error { Text(error).foregroundStyle(.red) }
+        NativeAppPinButton(app: app)
+        if let error = pins?.error { Text(error).foregroundStyle(.red) }
         Text(app.ownerLabel(user: user))
         if let createdBy = app.createdBy, app.ownedByCreator != true {
           Text("Created by \(app.createdByName ?? createdBy)")
@@ -331,7 +319,7 @@ struct NativeAppDetail: View {
     .navigationTitle(app.title).navigationBarTitleDisplayMode(.inline)
     .scrollContentBackground(.hidden).background(QMTheme.paper)
     .task { await load() }.refreshable { await load() }
-    .task { await pins.load() }.appPinReplacement(pins)
+    .task { await pins?.load() }.appPinReplacement(pins)
     .alert("Display name", isPresented: $editingName) {
       TextField("Name", text: $name)
       Button("Cancel", role: .cancel) {}

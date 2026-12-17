@@ -83,6 +83,7 @@ struct NativeInboxItem: Decodable, Identifiable {
   var priority: String { triage?.priority ?? "normal" }
   var canReopen: Bool { state == "dismissed" }
   var leadsGroup: Bool { !handled && triage?.groupId == id }
+  var apiPath: String { "api/loops/\(loopId.apiComponent)/items/\(id.apiComponent)" }
   var receivedAt: Double { sourceAt ?? sourcePayload.receivedAt ?? updatedAt }
   var badge: String? {
     if handled {
@@ -233,17 +234,16 @@ final class InboxModel {
   func reload() async {
     await load(view: requested.view, loop: requested.loop, afterMutation: true)
   }
-  func setStatus(_ item: NativeInboxItem, kind: String, group: Bool = false) async
-    -> NativeInboxItem?
-  {
+  func setStatus(_ item: NativeInboxItem, kind: String) async -> NativeInboxItem? {
     guard !busy else { return nil }
     busy = true
     loader.cancel()
     defer { busy = false }
     do {
-      let result: NativeInboxDetail = try await client.fetch(
-        "api/loops/\(item.loopId.apiComponent)/items/\(item.id.apiComponent)/action",
-        body: group ? ["kind": kind, "args": ["group": true]] : ["kind": kind])
+      let group = kind == "dismiss" && item.leadsGroup
+      var body: [String: Any] = ["kind": kind]
+      if group { body["args"] = ["group": true] }
+      let result: NativeInboxDetail = try await client.fetch(item.apiPath + "/action", body: body)
       reconcile(result.item, wasHandled: item.handled)
       if group { await reload() }
       error = nil
@@ -353,13 +353,13 @@ struct NativeInboxView: View {
     .swipeActions(edge: .trailing) {
       if !item.handled {
         Button(size > 1 ? "Archive all \(size)" : "Archive", systemImage: "archivebox") {
-          Task { await archive(item, group: size > 1) }
+          Task { await archive(item) }
         }.tint(.indigo).disabled(model.busy)
       }
     }
   }
-  private func archive(_ item: NativeInboxItem, group: Bool) async {
-    guard let done = await model.setStatus(item, kind: "dismiss", group: group) else { return }
+  private func archive(_ item: NativeInboxItem) async {
+    guard let done = await model.setStatus(item, kind: "dismiss") else { return }
     archived = done
     await handled.reload()
   }
@@ -370,6 +370,8 @@ struct NativeInboxView: View {
     if await handled.setStatus(item, kind: "reopen") != nil {
       archived = nil
       await model.reload()
+    } else {
+      model.error = handled.error
     }
   }
   var body: some View {
@@ -436,9 +438,10 @@ struct NativeInboxView: View {
             : "Nothing here needs your attention.",
           systemImage: "tray")
       }
-      if !handled.items.isEmpty {
+      if !handled.items.isEmpty || handled.error != nil {
         Section {
           DisclosureGroup("Handled (\(handled.items.count))", isExpanded: $showHandled) {
+            if let error = handled.error { Text(error).foregroundStyle(.red) }
             ForEach(handled.items) { row($0, in: handled) }
             if handled.nextCursor != nil {
               Button("Load more handled") {
@@ -460,8 +463,7 @@ struct NativeInboxView: View {
     .task(id: "\(view)|\(loop)|\(phase == .active)") {
       guard phase == .active else { return }
       while !Task.isCancelled {
-        await model.load(view: view, loop: loop)
-        await handled.load(view: "handled", loop: loop)
+        await loadBoth()
         do { try await Task.sleep(for: .seconds(15)) } catch { return }
       }
     }
@@ -485,8 +487,12 @@ struct NativeInboxView: View {
   private func refresh() async {
     refreshing = true
     defer { refreshing = false }
-    await model.load(view: view, loop: loop)
+    await loadBoth()
+  }
+  private func loadBoth() async {
+    async let open: Void = await model.load(view: view, loop: loop)
     await handled.load(view: "handled", loop: loop)
+    await open
   }
 
 }
@@ -586,7 +592,7 @@ final class InboxDetailModel {
   private var savedCC = ""
   private var savedSubject = ""
   var dirty: Bool { text != savedText || to != savedTo || cc != savedCC || subject != savedSubject }
-  var path: String { "api/loops/\(item.loopId.apiComponent)/items/\(item.id.apiComponent)" }
+  var path: String { item.apiPath }
   var canPrioritize: Bool {
     !item.handled && (inbox?.prioritizes(item) ?? (item.triage?.priority != nil))
   }

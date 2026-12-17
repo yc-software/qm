@@ -78,13 +78,7 @@ struct WorkspaceDestinationView: View {
 struct MoreGrid: View {
   let identity: Identity
   let client: APIClient
-  @State private var pins: AppPinsModel
-
-  init(identity: Identity, client: APIClient) {
-    self.identity = identity
-    self.client = client
-    _pins = State(initialValue: AppPinsModel(client: client))
-  }
+  @Environment(\.qmAppPins) private var pins
 
   var body: some View {
     ScrollView {
@@ -92,7 +86,7 @@ struct MoreGrid: View {
         columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
         alignment: .leading, spacing: 12
       ) {
-        NativePinnedApps(model: pins)
+        if let pins { NativePinnedApps(model: pins) }
         ForEach(WorkspaceDestination.sections(for: identity)) { section in
           Section {
             ForEach(section.destinations) { destination in
@@ -113,7 +107,7 @@ struct MoreGrid: View {
     .background(QMTheme.paper)
     .navigationTitle("Your Workspace")
     .navigationBarTitleDisplayMode(.inline)
-    .task { await pins.load() }
+    .task { await pins?.load() }
   }
 }
 

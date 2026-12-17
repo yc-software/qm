@@ -82,7 +82,8 @@ final class AppPermissionsModel {
     isPublic ? .isPublic : orgOwned || orgGrant != nil ? .org : .restricted
   }
   var generalChoices: [NativeGeneralAccess] {
-    offers.isPublic || isPublic ? NativeGeneralAccess.allCases : [.restricted, .org]
+    isPublic || (offers.isPublic && externalSharing)
+      ? NativeGeneralAccess.allCases : [.restricted, .org]
   }
   var generalNote: String {
     switch general {
@@ -97,13 +98,7 @@ final class AppPermissionsModel {
   func label(_ scope: String) -> String {
     if Self.isOrg(scope) { return orgName }
     if let label = labels[scope], !label.isEmpty { return label }
-    let ref = ScopeKind.ref(scope)
-    switch ScopeKind(scopeId: scope) {
-    case .personal: return ref
-    case .team: return "Team \(ref)"
-    case .persona: return "Bot"
-    default: return contexts.first { $0.scopeId == scope }?.title ?? scope
-    }
+    return contexts.first { $0.scopeId == scope }?.title ?? scope
   }
   func candidates(people: [DirectoryPerson], query: String) -> [NativeShareCandidate] {
     let term = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -124,11 +119,9 @@ final class AppPermissionsModel {
   }
   func emailInvite(_ query: String, people: [DirectoryPerson]) -> NativeShareCandidate? {
     let email = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    let parts = email.split(separator: "@", omittingEmptySubsequences: false)
-    guard externalSharing, offers.email, email.count <= 254, parts.count == 2,
-      !parts[0].isEmpty, parts[1].split(separator: ".").count > 1,
-      !parts[1].hasPrefix("."), !parts[1].hasSuffix("."),
-      !email.contains(where: { $0.isWhitespace || ",;<>\"".contains($0) })
+    guard externalSharing, offers.email, email.count <= 254,
+      email.range(
+        of: #"^[^@\s,;<>"]+@[^@\s,;<>"]+\.[^@\s,;<>"]+$"#, options: .regularExpression) != nil
     else { return nil }
     let taken = ([owner].compactMap { $0 } + grants.map(\.scope)).map {
       ScopeKind.ref($0).lowercased()
@@ -155,12 +148,16 @@ final class AppPermissionsModel {
   private func loadPlaces() async {
     struct Teams: Decodable { let teams: [Team]? }
     do {
-      async let teams: Teams = client.fetch(
+      async let found: Teams = try await client.fetch(
         "api/directory/teams", query: [.init(name: "member", value: "1")])
-      async let contexts: WorkspaceContexts = client.fetch("api/contexts")
-      (self.teams, self.contexts) = (try await teams.teams ?? [], try await contexts.contexts)
+      async let places: WorkspaceContexts = try await client.fetch("api/contexts")
+      let (team, place) = try await (found, places)
+      teams = team.teams ?? []
+      contexts = place.contexts
     } catch {
-      if !Task.isCancelled { Log.background.failure("Loading share places", error) }
+      if !Task.isCancelled {
+        self.error = "Teams and channels couldn’t load: \(error.localizedDescription)"
+      }
     }
   }
   @discardableResult

@@ -26,7 +26,7 @@ struct NativeAppPin: Decodable, Identifiable {
 }
 
 struct NativeAppPinList: Decodable {
-  let limit: Int
+  let limit: Int?
   let pins: [NativeAppPin]
   let error: String?
   let message: String?
@@ -36,13 +36,35 @@ struct NativeAppPinList: Decodable {
 final class AppPinsModel {
   let client: APIClient
   var pins: [NativeAppPin] = []
-  var limit = 4
+  var limit: Int?
   var error: String?
   var busy = false
   var replacing: (appId: String, title: String)?
   init(client: APIClient) { self.client = client }
   func pin(for appId: String) -> NativeAppPin? {
     pins.first { $0.appId == appId || $0.id == appId }
+  }
+  func open(_ pin: NativeAppPin) async -> URL? {
+    if let unavailable = pin.unavailableReason {
+      error = unavailable
+      return nil
+    }
+    guard let seed = pin.seed, pin.state == "seed_pending" else {
+      return pin.app?.url(base: client.baseURL)
+    }
+    struct Seeded: Decodable { let app: NativeApp }
+    guard !busy else { return nil }
+    busy = true
+    defer { busy = false }
+    do {
+      let seeded: Seeded = try await client.fetch("api/seeded-apps/\(seed.apiComponent)", body: [:])
+      error = nil
+      await load()
+      return seeded.app.url(base: client.baseURL)
+    } catch {
+      self.error = "Couldn’t open \(pin.title): \(error.localizedDescription)"
+      return nil
+    }
   }
   func load() async {
     do {
@@ -99,25 +121,26 @@ final class AppPinsModel {
     }
   }
   private func apply(_ list: NativeAppPinList) {
-    limit = list.limit
+    limit = list.limit ?? limit
     pins = list.pins
     if list.error == nil { error = nil }
   }
 }
 
 extension View {
-  func appPinReplacement(_ model: AppPinsModel) -> some View {
+  @MainActor
+  func appPinReplacement(_ model: AppPinsModel?) -> some View {
     confirmationDialog(
-      "Replace a pin with \(model.replacing?.title ?? "")?",
+      "Replace a pin with \(model?.replacing?.title ?? "")?",
       isPresented: Binding(
-        get: { model.replacing != nil }, set: { if !$0 { model.replacing = nil } }),
+        get: { model?.replacing != nil }, set: { if !$0 { model?.replacing = nil } }),
       titleVisibility: .visible
     ) {
-      ForEach(model.pins) { pin in
-        Button("Replace \(pin.title)") { Task { await model.replace(pin) } }
+      ForEach(model?.pins ?? []) { pin in
+        Button("Replace \(pin.title)") { Task { await model?.replace(pin) } }
       }
     } message: {
-      Text("You can pin \(model.limit) apps. Choose one to replace.")
+      Text("You can pin \(model?.limit ?? model?.pins.count ?? 0) apps. Choose one to replace.")
     }
   }
 }
@@ -125,24 +148,18 @@ extension View {
 struct NativePinnedApps: View {
   let model: AppPinsModel
   @Environment(\.openURL) private var openURL
-  @State private var reason: String?
   var body: some View {
     if !model.pins.isEmpty {
       Section {
         ForEach(model.pins) { pin in
           Button {
-            if let unavailable = pin.unavailableReason {
-              reason = unavailable
-            } else if let url = pin.app?.url(base: model.client.baseURL) {
-              openURL(url)
-            } else {
-              reason = "\(pin.title) is still being set up. Try again in a moment."
-            }
+            Task { if let url = await model.open(pin) { openURL(url) } }
           } label: {
             NativeWorkspaceTile(title: pin.title, icon: pin.icon)
               .opacity(pin.unavailableReason == nil ? 1 : 0.5)
           }
           .buttonStyle(.plain)
+          .disabled(model.busy)
           .contextMenu {
             if pin.id != model.pins.first?.id {
               Button("Move earlier", systemImage: "arrow.left") {
@@ -163,14 +180,6 @@ struct NativePinnedApps: View {
         NativeWorkspaceSectionHeader(title: "Pinned")
       } footer: {
         if let error = model.error { Text(error).font(.caption).foregroundStyle(.red) }
-      }
-      .alert(
-        "Can't open this app",
-        isPresented: Binding(get: { reason != nil }, set: { if !$0 { reason = nil } })
-      ) {
-        Button("OK", role: .cancel) {}
-      } message: {
-        Text(reason ?? "")
       }
     }
   }

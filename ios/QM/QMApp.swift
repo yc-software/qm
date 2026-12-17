@@ -3,6 +3,7 @@ import SwiftUI
 extension EnvironmentValues {
   @Entry var qmIdentity: Identity? = nil
   @Entry var qmSessionID: String? = nil
+  @Entry var qmAppPins: AppPinsModel? = nil
 }
 
 @main
@@ -130,6 +131,7 @@ struct RootView: View {
         blankChat: blankChat, onNew: newChat)
     )
     .environment(\.qmIdentity, model.identity)
+    .environment(\.qmAppPins, model.appPins)
     .environment(model)
     .alert(
       "Rename conversation",

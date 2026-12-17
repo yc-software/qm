@@ -44,12 +44,14 @@ final class NativeInboxTests: XCTestCase {
     let item = try XCTUnwrap(inbox.items.first)
     server.reply(action, #"{"item":\#(Self.item("i1", state: "dismissed"))}"#)
 
-    let archived = try XCTUnwrap(await inbox.setStatus(item, kind: "dismiss"))
+    let dismissed = await inbox.setStatus(item, kind: "dismiss")
+    let archived = try XCTUnwrap(dismissed)
 
     XCTAssertTrue(inbox.items.isEmpty)
     XCTAssertEqual(inbox.openCount("all"), 0)
     server.reply(action, #"{"item":\#(Self.item("i1"))}"#)
-    XCTAssertNotNil(await handled.setStatus(archived, kind: "reopen"))
+    let reopened = await handled.setStatus(archived, kind: "reopen")
+    XCTAssertEqual(reopened?.handled, false)
     XCTAssertEqual(
       server.calls(to: action).map { $0.json["kind"] as? String }, ["dismiss", "reopen"])
   }

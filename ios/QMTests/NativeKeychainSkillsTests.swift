@@ -54,7 +54,8 @@ final class NativeKeychainSkillsTests: XCTestCase {
       #"{"id":"9","name":"digest","description":"Sum","scope":"persona","scopeId":"persona:b1"}"#)
     XCTAssertTrue(skill.usableInChat)
 
-    let chat = try XCTUnwrap(await model.use(skill, user: "alice"))
+    let started = await model.use(skill, user: "alice")
+    let chat = try XCTUnwrap(started)
     defer { DraftStore.removeAccount(model.client.baseURL.absoluteString + "alice") }
 
     XCTAssertEqual(chat.conversation.id, "s1")

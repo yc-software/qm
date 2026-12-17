@@ -82,12 +82,13 @@ enum FilePreviewResource {
         moving: downloaded.url,
         name: file.name?.isEmpty == false ? file.name : downloaded.suggestedFilename)
       let headers = downloaded.response
-      textual =
-        headers?.value(forHTTPHeaderField: "Content-Type")?.lowercased()
-        .replacingOccurrences(of: " ", with: "").contains("charset=utf-8") == true
-      if textual, headers?.value(forHTTPHeaderField: "X-File-Editable") != nil {
+      if headers?.value(forHTTPHeaderField: "X-File-Editable") != nil {
         editTag = headers?.value(forHTTPHeaderField: "ETag")
       }
+      textual =
+        editTag != nil
+        || headers?.value(forHTTPHeaderField: "Content-Type")?.lowercased().hasPrefix("text/")
+          == true
     case .draft(let attachment, let account):
       guard let sha = attachment.localSHA else {
         throw QMError.message(
@@ -268,7 +269,14 @@ private struct NativeFileTextEditor: View {
   let model: FileTextEditModel
   let name: String
   let onSave: () -> Void
+  let onDiscard: () -> Void
+  @State private var confirmingDiscard = false
   @Environment(\.dismiss) private var dismiss
+  private func discard() {
+    model.draft = model.saved
+    onDiscard()
+    dismiss()
+  }
   var body: some View {
     @Bindable var model = model
     NavigationStack {
@@ -287,9 +295,14 @@ private struct NativeFileTextEditor: View {
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
           Button("Cancel") {
-            model.draft = model.saved
-            dismiss()
+            if model.changed && !model.stale { confirmingDiscard = true } else { discard() }
           }.disabled(model.saving)
+            .confirmationDialog(
+              "Discard your unsaved changes?", isPresented: $confirmingDiscard,
+              titleVisibility: .visible
+            ) {
+              Button("Discard changes", role: .destructive) { discard() }
+            }
         }
         ToolbarItem(placement: .confirmationAction) {
           Button {
@@ -392,7 +405,14 @@ struct FilePreviewSheet: View {
       .task(id: attempt) { await load() }
       .sheet(isPresented: $editing) {
         if let edit {
-          NativeFileTextEditor(model: edit, name: resource.name ?? "File") { show(edit) }
+          NativeFileTextEditor(model: edit, name: resource.name ?? "File") {
+            show(edit)
+          } onDiscard: {
+            if edit.stale {
+              self.edit = nil
+              attempt += 1
+            }
+          }
         }
       }
     }
