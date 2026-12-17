@@ -213,6 +213,8 @@ final class ChatModel {
   var forking = false
   private(set) var goal: Conversation.Goal?
   var cancellingGoal = false
+  private(set) var resumingGoal = false
+  private var nextPrompt: (key: String, text: String?)?
   var detaching = false
   private var visible = false
   let client: APIClient
@@ -774,6 +776,58 @@ final class ChatModel {
       goal = nil
       error = nil
     } catch { self.error = error.localizedDescription }
+  }
+
+  func resumeGoal() async {
+    guard goal != nil, !resumingGoal, !cancellingGoal, activeRunID == nil, !sending, !uploading
+    else { return }
+    resumingGoal = true
+    defer { resumingGoal = false }
+    do {
+      struct Outcome: Decodable {
+        let resumed: Bool?
+        let message: String?
+      }
+      let outcome: Outcome = try await client.fetch(
+        "api/sessions/\(conversation.id)/goal/resume", body: [:], accepting: [409])
+      guard outcome.resumed == true else {
+        throw QMError.message(outcome.message ?? "Could not resume the goal.")
+      }
+      goal?.status = "active"
+      let kept = (draft: draft, attachments: attachments)
+      draft = "Continue the goal."
+      attachments = []
+      _ = await send()
+      draft = kept.draft
+      attachments = kept.attachments
+      saveDraft()
+    } catch { self.error = error.localizedDescription }
+  }
+
+  var nextPromptKey: String? {
+    guard conversation.canReply, conversation.localOnly != true, activeRunID == nil, !deciding,
+      attachments.isEmpty, approvals.isEmpty, let last = messages.last, last.role == "assistant"
+    else { return nil }
+    return last.runID ?? last.id
+  }
+
+  var suggestedPrompt: String? {
+    guard let nextPrompt, nextPrompt.key == nextPromptKey else { return nil }
+    return nextPrompt.text
+  }
+
+  func suggestNextPrompt() async {
+    guard let key = nextPromptKey, nextPrompt?.key != key else { return }
+    do {
+      struct Suggestion: Decodable { let suggestion: String? }
+      let out: Suggestion = try await client.fetch(
+        "api/sessions/\(conversation.id)/next-prompt", body: [:])
+      nextPrompt = (key, out.suggestion)
+    } catch {
+      guard !Task.isCancelled else { return }
+      nextPrompt = (key, nil)
+      Log.background.failure("Next prompt suggestion", error)
+    }
   }
 
   func detach() async {

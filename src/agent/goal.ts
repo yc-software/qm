@@ -88,6 +88,11 @@ export interface GoalRecord {
   pauseReason?: string;
 }
 
+export interface GoalClock {
+  activeMs: number;
+  runningSince?: number;
+}
+
 export interface GovernorVerdict {
   verdict: "continue" | "complete" | "step_back" | "pause";
   reasons: string;
@@ -510,6 +515,13 @@ function goalFloorApplies(goal: GoalRecord): boolean {
 
 function goalClockStart(goal: GoalRecord, turnStartedAt: number): number {
   return Math.max(turnStartedAt, goal.activeSince ?? goal.createdAt);
+}
+
+export function goalClock(goal: GoalRecord, runStartedAt: number | null | undefined): GoalClock {
+  return {
+    activeMs: goal.activeMs ?? 0,
+    ...(runStartedAt && goal.status === "active" ? { runningSince: goalClockStart(goal, runStartedAt) } : {}),
+  };
 }
 
 export function goalActiveMs(goal: GoalRecord, turnStartedAt: number | undefined, now = Date.now()): number {

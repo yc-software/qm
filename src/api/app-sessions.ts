@@ -31,7 +31,7 @@ import {
 } from "../files/file-artifact-store.ts";
 import { windowedTranscript, type SessionOrigin } from "../sessions/session-store.ts";
 import { createTranscriptSource, type TranscriptRead } from "../sessions/transcript-source.ts";
-import { cancelGoal, goalCancelledItem, openGoal, resumeGoal } from "../agent/goal.ts";
+import { cancelGoal, goalCancelledItem, goalClock, openGoal, resumeGoal, type GoalClock } from "../agent/goal.ts";
 import { goalView } from "../runs/turn-stream.ts";
 import { SEARCH_HIT_LIMIT, searchSnippet, searchTerms } from "../sessions/entry-search.ts";
 import { supportsProcessSessions } from "../sandbox/sandbox.ts";
@@ -624,19 +624,13 @@ export function createSessionMethods(
       deps.sessions.goals(working.map((s) => s.id)),
       deps.runs.activeForThreads(working.map((s) => s.threadRef)),
     ]);
-    const goals = new Map<
-      string,
-      { objective: string; activeMs: number; runningSince?: number; floor?: Record<string, number> }
-    >();
+    const goals = new Map<string, GoalClock & { objective: string; floor?: Record<string, number> }>();
     for (const s of working) {
       const goal = openGoal(sessionGoals.get(s.id));
-      if (!goal) continue;
-      const runningSince = currentRuns.get(s.threadRef)?.startedAt ?? undefined;
-      if (goal.status === "active")
+      if (goal?.status === "active")
         goals.set(s.id, {
           objective: goal.objective,
-          activeMs: goal.activeMs ?? 0,
-          ...(runningSince ? { runningSince: Math.max(runningSince, goal.activeSince ?? goal.createdAt) } : {}),
+          ...goalClock(goal, currentRuns.get(s.threadRef)?.startedAt),
           ...(goal.floor ? { floor: { ...goal.floor } } : {}),
         });
     }
@@ -758,7 +752,7 @@ export function createSessionMethods(
         ...(latestPromptAt !== undefined ? { latestPromptAt } : {}),
         ...(earlier > 0 ? { earlierItems: earlier } : {}),
         ...(pins.length ? { pins } : {}),
-        ...(goal ? { goal: goalView(goal) } : {}),
+        ...(goal ? { goal: { ...goalView(goal), ...goalClock(goal, run?.startedAt) } } : {}),
         ...(runtime ? { runtime } : {}),
       };
     },

@@ -49,6 +49,7 @@ import type { EngagedRegistry } from "../wake/engaged-registry.ts";
 import type { Orchestrator } from "../core/orchestrator.ts";
 import type { Run, RunDeliveryState, RunStore } from "../runs/run-store.ts";
 import type { GoalView, ReasoningBlock, TurnStream } from "../runs/turn-stream.ts";
+import type { GoalClock } from "../agent/goal.ts";
 import type { SessionStateBus, SessionStateEvent } from "../runs/session-state-bus.ts";
 import type { LedgerEventBus, OwnedLedgerEvent } from "../loops/ledger-events.ts";
 import type { RunActivityEntry, RunActivityStore } from "../runs/run-activity-store.ts";
@@ -425,7 +426,7 @@ export interface App {
     items: TranscriptItem[];
     earlierItems?: number;
     pins?: SessionPinView[];
-    goal?: GoalView;
+    goal?: GoalView & GoalClock;
     runtime?: TurnRuntime;
     latestPromptAt?: number;
   } | null>;

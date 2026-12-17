@@ -9,6 +9,7 @@ struct ChatView: View {
   @State private var dictation: NativeDictationModel
   @State private var suggestions: NativeSuggestedActivitiesModel
   @State private var inheritedExpanded = false
+  @State private var heading: String?
   @Environment(\.scenePhase) private var phase
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -538,15 +539,20 @@ struct ChatView: View {
           && model.earlierItems == 0 && visible.isEmpty && model.displayedPartial.isEmpty
           && model.activeRunID == nil && model.pending == nil && model.workStatus == nil
         {
-          // A quiet greeting, ChatGPT-style, centred in the space above the composer.
           VStack(spacing: 20) {
-            Text("What shall we work on?")
-              .font(.custom("IowanOldStyle-Roman", size: 28, relativeTo: .title))
-              .foregroundStyle(QMTheme.ink)
-              .multilineTextAlignment(.center)
-              .frame(maxWidth: .infinity)
-            if model.draft.isEmpty, model.attachments.isEmpty, model.conversation.canReply,
-              let identity, !model.conversation.isShared
+            if model.conversation.canReply {
+              Text(heading ?? "")
+                .font(.custom("IowanOldStyle-Roman", size: 28, relativeTo: .title))
+                .foregroundStyle(QMTheme.ink)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .onAppear { heading = heading ?? NativeChatHeading.next() }
+            } else {
+              Text("No readable messages in this conversation.")
+                .font(.footnote).foregroundStyle(.secondary)
+            }
+            if model.draft.isEmpty, model.attachments.isEmpty, model.conversation.localOnly == true,
+              ScopeKind(scopeId: model.conversation.scopeId) == .personal, let identity
             {
               NativeSuggestedActivities(model: suggestions, identity: identity) { activity in
                 guard model.draft.isEmpty else { return }
@@ -557,7 +563,6 @@ struct ChatView: View {
             }
           }
           .containerRelativeFrame(.vertical, alignment: .center) { height, _ in height * 0.85 }
-          // Glide up with the keyboard rather than snapping to the new centre.
           .animation(.smooth(duration: 0.3), value: composerFocused)
         }
         ForEach(sections) { section in
@@ -672,6 +677,21 @@ struct ChatView: View {
         .accessibilityIdentifier("agentReadOnlyNotice")
         .padding(.bottom, 10)
       }
+      if let suggestion = model.suggestedPrompt, model.draft.isEmpty, !dictation.busy {
+        Button {
+          model.draft = suggestion
+          model.saveDraft()
+          composerFocused = true
+        } label: {
+          Label(suggestion, systemImage: "arrow.turn.down.right").font(.footnote).lineLimit(1)
+            .padding(.horizontal, 12).frame(minHeight: 44)
+            .background(QMTheme.surface, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityLabel("Use suggestion: \(suggestion)")
+        .padding(.bottom, 10)
+      }
       if model.conversation.canReply, !dictation.busy {
         NativeSkillSuggestions(client: model.client, draft: $model.draft).disabled(model.sending)
       }
@@ -697,23 +717,43 @@ struct ChatView: View {
         .padding(.bottom, 10)
       }
       if let goal = model.goal {
+        let streaming = model.activeRunID != nil
         HStack(spacing: 10) {
-          Image(systemName: goal.paused ? "pause.circle" : "target").font(.footnote)
+          if model.conversation.canReply, !streaming {
+            Button {
+              Task { await model.resumeGoal() }
+            } label: {
+              Image(systemName: "play.fill").font(.footnote)
+                .frame(width: 32, height: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Resume goal")
+            .disabled(
+              model.resumingGoal || model.cancellingGoal || model.sending || model.uploading)
+          } else {
+            Image(systemName: goal.paused ? "pause" : "target").font(.footnote)
+          }
           VStack(alignment: .leading, spacing: 2) {
-            Text(goal.paused ? "Goal paused" : "Pursuing goal")
+            Text(goal.paused ? "Goal paused" : streaming ? "Pursuing goal" : "Goal")
               .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             Text(goal.objective).font(.footnote).lineLimit(1)
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+              Text(goal.workedLabel(runningAt: streaming ? context.date : nil))
+                .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
+            }
           }
           Spacer(minLength: 0)
-          Button {
-            Task { await model.cancelGoal() }
-          } label: {
-            NativeActionLabel(
-              title: "Cancel goal", busyTitle: "Cancelling…", busy: model.cancellingGoal
-            ).font(.footnote)
+          if model.conversation.canReply {
+            Button {
+              Task { await model.cancelGoal() }
+            } label: {
+              Image(systemName: "xmark").font(.footnote)
+                .frame(width: 32, height: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel(model.cancellingGoal ? "Cancelling goal" : "Cancel goal")
+            .disabled(model.cancellingGoal || model.resumingGoal)
           }
-          .disabled(model.cancellingGoal)
         }
+        .buttonStyle(.plain)
         .padding(.horizontal, 12).frame(minHeight: 44)
         .background(QMTheme.surface, in: RoundedRectangle(cornerRadius: 12))
         .padding(.bottom, 10)
@@ -780,8 +820,10 @@ struct ChatView: View {
                 .background(QMTheme.surface, in: RoundedRectangle(cornerRadius: 12))
             }
           } else if model.conversation.isSlackThread {
-            NativeServiceLabel(title: "Continue this conversation in Slack.", service: "slack")
-              .font(.footnote).foregroundStyle(.secondary)
+            NativeServiceLabel(
+              title: "This conversation is read-only here. Reply in Slack.", service: "slack"
+            )
+            .font(.footnote).foregroundStyle(.secondary)
           } else {
             Text("This conversation is read-only here.").font(.footnote)
               .foregroundStyle(.secondary)
@@ -795,6 +837,7 @@ struct ChatView: View {
     // one transaction; animating only the composer let the bar snap and the buttons jump.
     // Closing settles without bounce.
     .animation(reduceMotion ? nil : barSpring, value: dictation.busy)
+    .task(id: model.nextPromptKey) { await model.suggestNextPrompt() }
   }
 
   private var barSpring: Animation {
