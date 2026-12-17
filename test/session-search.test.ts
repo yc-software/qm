@@ -172,9 +172,13 @@ test("session store: a term common across the workspace is found in the person's
       [older, "the nebula survey"],
     ],
   );
+  assert.deepEqual(
+    (await store.searchEntries("U7", "nebula", 2)).map((h) => h.text),
+    ["nebula done", "nebula again"],
+  );
 });
 
-test("session store: message search still reaches chats beyond the recent window", async () => {
+test("session store: message search reaches a chat older than hundreds of newer ones", async () => {
   const store = createPostgresSessionStore(testDatabaseUrl());
   const old = await seed(store, "web:U9:old", "U9", ["the quokka migration"]);
   for (let i = 0; i < 300; i++) {
