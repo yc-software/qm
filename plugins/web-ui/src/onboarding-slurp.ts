@@ -2,7 +2,7 @@ import { LitElement, html, nothing, type TemplateResult } from "lit";
 import { Check } from "lucide";
 import { SLURP_GROUPS, slurpConfirmedIds, type SlurpItem } from "../../chassis/src/slurp.ts";
 import { icon } from "./icons";
-import { sheenLabel, workingWave } from "./ui";
+import { brandName, sheenLabel, workingWave } from "./ui";
 import "./onboarding-slurp.css";
 
 const GROUPS: Record<SlurpItem["group"], { title: string; note?: string }> = {
@@ -138,7 +138,7 @@ export class OnboardingSlurp extends LitElement {
     return html`<section class="slurp-card" aria-label="Found on this Mac">
       <header class="slurp-head">
         <strong>Found on this Mac</strong>
-        <span>Uncheck anything QM should leave alone.</span>
+        <span>Uncheck anything ${brandName()} should leave alone.</span>
       </header>
       ${this.groups(new Set(checked), false)}
       <footer class="slurp-foot">

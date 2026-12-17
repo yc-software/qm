@@ -71,6 +71,9 @@ qm-onboarding-slurp {
 .slurp-text strong {
   font-weight: 600;
 }
+.slurp-row:not(.slurp-group-row):has(input:not(:checked)) .slurp-text {
+  opacity: 0.55;
+}
 .slurp-detail {
   flex: 1 1 120px;
   min-width: 0;
