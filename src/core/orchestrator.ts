@@ -2360,7 +2360,13 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         contextRecovered = history !== visibleHistory && history.some((item) => item.body.mode === "recent");
         const rewrites =
           (wakeTurn || humanInput) && isWeb
-            ? await rewriteTargets(deps, tenant, actor.id, wakeTurn ? history : [])
+            ? await rewriteTargets(
+                deps,
+                tenant,
+                actor.id,
+                wakeTurn ? history : [],
+                childWake ? input.delegatingRunId : undefined,
+              )
             : undefined;
         if (childWake || rewrites?.some(isShownReply))
           turnEvents.push(wakeTurnEvent(childWake, rewrites?.filter(isShownReply) ?? []));
