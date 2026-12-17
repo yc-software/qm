@@ -78,7 +78,7 @@ function owners(indexes: Index[], file: string) {
   return found;
 }
 
-function citeProblems(repo: Repo, index: Index, roots: Set<string>) {
+function citeProblems(repo: Repo, index: Index) {
   const problems: string[] = [];
   for (const span of index.spans) {
     const at = span.indexOf("#");
@@ -88,8 +88,7 @@ function citeProblems(repo: Repo, index: Index, roots: Set<string>) {
     if (repo.files.includes(target)) {
       if (!anchor || !repo.read(target).includes(anchor))
         problems.push(`${index.path}: cites \`${span}\`, but ${target} does not contain "${anchor}".`);
-    } else if (target.includes("/") && roots.has(target.split("/", 1).join("")))
-      problems.push(`${index.path}: cites \`${span}\`, but ${target} does not exist.`);
+    } else if (target.includes("/")) problems.push(`${index.path}: cites \`${span}\`, but ${target} does not exist.`);
   }
   return problems;
 }
@@ -103,12 +102,11 @@ export function indexProblems(repo: Repo, changed?: string[]) {
       );
   }
   const indexes = repo.files.filter(isIndex).map((path) => readIndex(repo, path, problems));
-  const roots = new Set(repo.files.map((file) => file.split("/", 1).join("")));
   for (const index of indexes) {
     for (const cover of index.covers)
       if (!repo.files.some((file) => file !== index.path && matches(cover, file)))
         problems.push(`${index.path}: covers ${cover}, which matches no file.`);
-    problems.push(...citeProblems(repo, index, roots));
+    problems.push(...citeProblems(repo, index));
   }
   for (const file of repo.files) {
     if (!owned(repo, file)) continue;
