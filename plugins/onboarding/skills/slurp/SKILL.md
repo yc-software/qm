@@ -88,10 +88,11 @@ files):
   (`awk '{print $1}' | sort | uniq -c | sort -rn | head -50`, after stripping zsh's `: time;`
   prefix) and distill the tools and workflows into one topic; never save a command line.
 - **Keys and env files**: never open one yourself. Run
-  `sh "$TMPDIR/slurp-detect.sh" envs '<id>' '<id>'`: it prints each env file's variable
-  names, never a value. A row such as `code/.env` stands for that repo's env files, at its
-  root and two folders down. From any other file in this group take its file name and nothing
-  else. Record which services a project uses.
+  `sh "$TMPDIR/slurp-detect.sh" envs '<id>' '<id>'` with this group's checked ids: it prints
+  each env file's variable names, never a value, and refuses a file that is not an env file.
+  A row such as `code/.env` stands for that repo's env files, at its root and two folders
+  down. From a file it refuses, take the file name and nothing else. Record which services a
+  project uses.
 - **Files**: run `sh "$TMPDIR/slurp-detect.sh" documents '<id>' '<id>'` once with the
   checked Files ids. It prints one line per document: path, size in bytes, and the base64
   SHA-256 of each 64 MiB part, comma-separated. Upload exactly those paths and nothing else.
