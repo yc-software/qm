@@ -1,5 +1,6 @@
 import { ACK_CAP_MS } from "./deferred-ack.ts";
 import { sleep } from "../util/async.ts";
+import { isBotAuthored } from "./message-gating.ts";
 
 const UNFURL_WAIT_MS = ACK_CAP_MS - 1_000;
 const EDIT_MEMORY_MS = 10 * ACK_CAP_MS;
@@ -7,8 +8,9 @@ const EDIT_MEMORY_MS = 10 * ACK_CAP_MS;
 type Message = {
   channel: string;
   ts: string;
-  thread_ts?: string;
   bot_id?: string;
+  bot_profile?: unknown;
+  subtype?: string;
   blocks?: unknown;
   attachments?: unknown;
 };
@@ -65,16 +67,12 @@ export function createUnfurlWaiter() {
     },
 
     async withUnfurls<T extends Message>(m: T, receivedAt: number): Promise<T> {
-      if (!m.channel || !m.ts || m.bot_id || !missingSlackUnfurls(m)) return m;
-      const sincePost = Date.now() - Number(m.ts) * 1000;
-      const remaining = Math.max(
-        0,
-        Math.min(receivedAt + UNFURL_WAIT_MS - performance.now(), UNFURL_WAIT_MS - sincePost),
-      );
+      if (!m.channel || !m.ts || isBotAuthored(m) || !missingSlackUnfurls(m)) return m;
+      const remaining = Math.max(0, receivedAt + UNFURL_WAIT_MS - performance.now());
       const edited = await Promise.race([slot(`${m.channel}:${m.ts}`).edit, sleep(remaining).then(() => undefined)]);
       if (!edited) {
         console.error(
-          `[slack-plugin] Slack message link not unfurled ch=${m.channel} ts=${m.ts}; turn runs without it`,
+          `[slack-plugin] no Slack unfurl edit within ${Math.round(remaining)}ms ch=${m.channel} ts=${m.ts}; turn runs without it`,
         );
         return m;
       }
