@@ -6,7 +6,7 @@ const index = (covers: string, body: string) => `# Index\n\nCovers: \`${covers}\
 const tree = {
   "INDEX.md": index(
     "./",
-    "Root files: `tsconfig.json`.\n\n| File | What |\n| --- | --- |\n| `assets/icons/` | Icons |",
+    "Root files: `tsconfig.json`, `skills-seed/greet/SKILL.md`.\n\n| File | What |\n| --- | --- |\n| `assets/icons/` | Icons |",
   ),
   "tsconfig.json": "{}",
   "package.json": "{}",
@@ -45,7 +45,10 @@ test("a new file must be named by the index with the longest matching cover", ()
     "src/runs/INDEX.md: does not name src/runs/lease.ts. Give it a row in the Files table.",
     "INDEX.md: does not name src/acl/grant.ts. Give it a row in the Files table.",
   ]);
-  const prose = { ...tree, "INDEX.md": index("./", "`tsconfig.json`. Icons are in `assets/icons/`.") };
+  const prose = {
+    ...tree,
+    "INDEX.md": index("./", "`tsconfig.json` `skills-seed/greet/SKILL.md`. Icons are in `assets/icons/`."),
+  };
   assert.deepEqual(problems(prose), ["INDEX.md: does not name assets/icons/a.svg. Give it a row in the Files table."]);
 });
 

@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import { marked } from "marked";
 import { isTest, lockfiles } from "./wall-of-shame-check.ts";
 
 type Repo = { files: string[]; binary: Set<string>; read: (path: string) => string };
@@ -29,25 +30,24 @@ const productMarkdown = [
 const generated = ["db/schema.sql", "db/vector.sql"];
 
 const baseName = (file: string) => file.slice(file.lastIndexOf("/") + 1);
-const isDoc = (file: string) => docExtensions.some((extension) => file.endsWith(extension));
+const isProse = (file: string) =>
+  docExtensions.some((extension) => file.endsWith(extension)) &&
+  !productMarkdown.some((prefix) => file.startsWith(prefix));
 const isIndex = (file: string) => baseName(file) === "INDEX.md";
 const exempt = (file: string) => isTest(file) || file.startsWith("vendor/");
 
 function owned(repo: Repo, file: string) {
   const name = baseName(file);
-  if (isDoc(file) || exempt(file) || repo.binary.has(file) || generated.includes(file)) return false;
+  if (isProse(file) || isIndex(file) || exempt(file) || repo.binary.has(file) || generated.includes(file)) return false;
   return name !== "package.json" && !lockfiles.includes(name);
 }
 
 function codeSpans(text: string) {
-  let fenced = false;
-  return text.split("\n").flatMap((line) => {
-    if (line.trimStart().startsWith("```")) {
-      fenced = !fenced;
-      return [];
-    }
-    return fenced ? [] : line.split("`").filter((_, at) => at % 2 === 1);
+  const spans: string[] = [];
+  marked.walkTokens(marked.lexer(text), (token) => {
+    if (token.type === "codespan") spans.push(token.text);
   });
+  return spans;
 }
 
 function readIndex(repo: Repo, path: string, problems: string[]): Index {
@@ -93,8 +93,7 @@ function citeProblems(repo: Repo, index: Index, roots: Set<string>) {
 export function indexProblems(repo: Repo, changed?: string[]) {
   const problems: string[] = [];
   for (const file of repo.files) {
-    const kept = keptDocs.includes(file) || productMarkdown.some((prefix) => file.startsWith(prefix));
-    if (isDoc(file) && !isIndex(file) && !kept && !exempt(file))
+    if (isProse(file) && !isIndex(file) && !keptDocs.includes(file) && !exempt(file))
       problems.push(
         `${file}: the only docs are INDEX.md files. Move what it says into the INDEX.md that covers the code.`,
       );

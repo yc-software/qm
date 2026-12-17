@@ -6,11 +6,11 @@ To run and test, see [`README.md`](./README.md).
 
 ## Code indexes
 
-Every directory of code has an `INDEX.md` written from the code, starting at the root [`INDEX.md`](./INDEX.md). Before planning a change, read the index of each directory you will touch: its entry points, what the code can and can't do, the state it owns, what is already there, how it is tested, and its traps. Claims cite `path#anchor`. When an index and the code disagree, the code is right and the index is fixed in the same PR.
+Every directory of code has an `INDEX.md` written from the code, starting at the root [`INDEX.md`](./INDEX.md). Before planning a change, read the index of each directory you will touch. Claims cite `path#anchor`. When an index and the code disagree, the code is right and the index is fixed in the same PR.
 
-The indexes are the only docs. Besides them the repo keeps `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, this file, `docs/SPEC.md`, `cli/README.md`, `ios/PRIVACY.md`, and the markdown the product loads (skills, prompts, templates). Do not add READMEs, guides or design notes.
+The indexes are the only docs: do not add READMEs, guides or design notes.
 
-`scripts/index-check.ts` holds each index to its code in `npm run lint:ci` and on every PR; its failures say what to fix. A PR that changes covered code must change the index that covers it: correct what the change made untrue and record what the next reader needs. An index describes the code as it is, not its history. Tests, lockfiles, `package.json`, binaries, `vendor/` and generated SQL are not covered.
+`scripts/index-check.ts` holds each index to its code in `npm run lint:ci` and on every PR; its failures say what to fix. A PR that changes covered code must change the index that covers it: correct what the change made untrue and record what the next reader needs. An index describes the code as it is, not its history.
 
 ## Working on the code
 
