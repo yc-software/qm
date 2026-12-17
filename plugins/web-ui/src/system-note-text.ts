@@ -18,16 +18,22 @@ export function systemNoteText(
   };
 }
 
-export function membersChangedText(
-  note: Extract<HistorySystemNote, { note: "members_changed" }>,
-  viewer: string | undefined,
-): string {
+type MembersChanged = Extract<HistorySystemNote, { note: "members_changed" }>;
+
+export function peopleNames(people: readonly { displayName: string }[]): string {
+  return new Intl.ListFormat("en", { type: "conjunction" }).format(people.map((person) => person.displayName));
+}
+
+export function membersLeft(note: MembersChanged): boolean {
+  return note.action === "removed" && note.members.every((member) => samePrincipal(member.id, note.by.id));
+}
+
+export function membersChangedText(note: MembersChanged, viewer: string | undefined): string {
   const mine = (person: { id: string }) => samePrincipal(person.id, viewer);
   const actor = mine(note.by) ? "You" : note.by.name;
-  if (note.action === "removed" && note.members.every((member) => samePrincipal(member.id, note.by.id)))
-    return `${actor} left`;
+  if (membersLeft(note)) return `${actor} left`;
   const named = note.members
     .toSorted((a, b) => Number(mine(b)) - Number(mine(a)))
-    .map((member) => (mine(member) ? "you" : member.name));
-  return `${actor} ${note.action} ${new Intl.ListFormat("en", { type: "conjunction" }).format(named)}`;
+    .map((member) => ({ displayName: mine(member) ? "you" : member.name }));
+  return `${actor} ${note.action} ${peopleNames(named)}`;
 }

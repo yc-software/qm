@@ -178,18 +178,9 @@ import { fromSomeoneElse, samePrincipal, speakerLayout } from "./speaker-layout"
 import { systemNoteText } from "./system-note-text";
 import { installMarkdownSanitizer } from "./markdown-sanitize";
 import { transcriptModel, defaultEffortForModel } from "./model-options";
-import {
-  attachmentGallery,
-  avatarTpl,
-  brandMark,
-  brandName,
-  chipBadge,
-  copyText,
-  formatBytes,
-  relTime,
-  sheenLabel,
-  waveLoader,
-} from "./ui";
+import { attachmentGallery, avatarTpl, brandMark, chipBadge, copyText, relTime, sheenLabel, waveLoader } from "./ui";
+import { brandName } from "./brand-name";
+import { formatBytes } from "./format-bytes";
 import { icon } from "./icons";
 import { animateDetailsToggle } from "./details-motion";
 import { firstLine, TOOL_VERBS, toolDetail, toolIconName, toolRowText, UNKNOWN_TOOL_VERBS } from "./tool-row-text";

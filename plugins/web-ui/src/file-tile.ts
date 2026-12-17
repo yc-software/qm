@@ -10,7 +10,9 @@ import { videoThumb } from "./media";
 import { formatDuration } from "./media-layout";
 import type { FileUpload } from "./file-upload";
 import { tip } from "./tooltip";
-import { brandName, formatBytes, relTime } from "./ui";
+import { relTime } from "./ui";
+import { brandName } from "./brand-name";
+import { formatBytes } from "./format-bytes";
 
 const WAVE_BARS = 28;
 const PEEK_BYTES = 16_384;

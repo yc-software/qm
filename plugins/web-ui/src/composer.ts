@@ -100,7 +100,8 @@ import {
 
 import { createModelPicker } from "./model-picker";
 import { createMentionAdds } from "./mention-add";
-import { addToChat, peopleNames, type ChatMember } from "./members";
+import { addToChat, type ChatMember } from "./members";
+import { peopleNames } from "./system-note-text";
 import { sendInStartedChat } from "./new-chat";
 import { nextPromptSuggestion } from "./next-prompt";
 import { createBotRoute } from "./bot-route";

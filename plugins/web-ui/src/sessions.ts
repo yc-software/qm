@@ -98,7 +98,8 @@ import {
 } from "./personas";
 import { errMessage, swallow, swallowAs } from "../../chassis/src/errors";
 import { UNLISTED_SESSION_SURFACES } from "../../chassis/src/session-surfaces.ts";
-import { brandName, copyText, menuSelect, relTime, sheenLabel, workingWave } from "./ui";
+import { copyText, menuSelect, relTime, sheenLabel, workingWave } from "./ui";
+import { brandName } from "./brand-name";
 import { renameField } from "./rename-field";
 import { chatSurfaceMark } from "./surface-mark";
 import { icon } from "./icons";

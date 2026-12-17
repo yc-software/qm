@@ -1,7 +1,5 @@
 import { previewFile } from "./file-open.ts";
 import { formatBytes } from "./format-bytes.ts";
-import { brandName } from "./brand-name.ts";
-export { brandName, formatBytes };
 import { html, nothing, type TemplateResult } from "lit";
 import { keyed } from "lit/directives/keyed.js";
 import { live } from "lit/directives/live.js";

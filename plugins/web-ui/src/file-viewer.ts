@@ -13,7 +13,7 @@ import { installMarkdownSanitizer } from "./markdown-sanitize";
 import { audioPlayer } from "./media";
 import { markdown } from "./message-markdown";
 import { tip } from "./tooltip";
-import { formatBytes } from "./ui";
+import { formatBytes } from "./format-bytes";
 import { leaveViewer, mountViewer, reducedMotion, VIEWER_EASE, viewerBar, viewerNav } from "./viewer-shell";
 
 const PREVIEW_LIMIT = 2 * 1024 * 1024;

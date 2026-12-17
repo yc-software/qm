@@ -95,6 +95,10 @@ struct Item: Decodable, Identifiable {
     return .object(values)
   }
 
+  var isFinalAnswerText: Bool {
+    presentationRole == "text" && details?["phase"] == .string("final_answer")
+  }
+
   var presentationRole: String {
     switch kind {
     case "UserMessage", "SteeringMessage": "user"

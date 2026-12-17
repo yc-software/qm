@@ -324,8 +324,7 @@ func presentedChatMessages(
     }
     let last = run.activity.last
     let finalNarration =
-      last?.presentationRole == "text" && last?.details?["phase"] == .string("final_answer")
-      && last?.details?["demoted"] != .bool(true)
+      last?.isFinalAnswerText == true && last?.details?["demoted"] != .bool(true)
     let replyRecorded =
       (run.runID.map { hasRecordedRunReply(items, runID: $0) } ?? false)
       || delivered || finalNarration

@@ -24,7 +24,7 @@ import { appState } from "./shell-state";
 import { samePrincipal } from "./speaker-layout";
 import { speakerAvatar } from "./speaker-avatars";
 import { tip } from "./tooltip";
-import { membersChangedText } from "./system-note-text";
+import { membersChangedText, membersLeft, peopleNames } from "./system-note-text";
 import { avatarTpl } from "./ui";
 
 export interface ChatMember {
@@ -120,16 +120,11 @@ async function removeChatMember(sessionId: string, memberId: string): Promise<Ch
   return keep(sessionId, response.chat);
 }
 
-export function peopleNames(people: readonly { displayName: string }[]): string {
-  return new Intl.ListFormat("en", { type: "conjunction" }).format(people.map((person) => person.displayName));
-}
-
 export function membersChangedNoteTpl(
   note: Extract<HistorySystemNote, { note: "members_changed" }>,
   sessionId: string | null,
 ): TemplateResult {
-  const left = note.action === "removed" && note.members.every((member) => samePrincipal(member.id, note.by.id));
-  const people = left ? [note.by] : note.members;
+  const people = membersLeft(note) ? [note.by] : note.members;
   const roster = (sessionId && rosters.get(sessionId)?.members) || [];
   const drawn = new Set(facesShown(people));
   const faceOf = (person: (typeof people)[number]) => {

@@ -1,5 +1,5 @@
 import { settingsSection } from "../settings-layout.ts";
-import { brandName } from "../ui.ts";
+import { brandName } from "../brand-name.ts";
 import { badge, skeletonCards } from "./shared.ts";
 import { formField, reviewChange, switchField } from "./setting-controls.ts";
 import type { AdminPage } from "./sections.ts";

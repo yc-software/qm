@@ -50,8 +50,7 @@ struct NativeRunTimeline {
     let liveText = LiveText(
       start: start, startIsRecorded: lastText?.presentationRole == "text",
       deliveredPost: runMessages.contains(where: \.posted),
-      finalTextIsRecorded: activity.last?.id == lastText?.id && lastText?.presentationRole == "text"
-        && lastText?.details?["phase"] == .string("final_answer"))
+      finalTextIsRecorded: activity.last?.id == lastText?.id && lastText?.isFinalAnswerText == true)
     let text = liveText(partial, startOffset: startOffset, finalReply: finalReply)
     responding = !text.isEmpty
     messages.append(
