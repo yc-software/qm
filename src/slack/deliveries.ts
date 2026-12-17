@@ -471,7 +471,7 @@ export function createSlackDeliverer(deps: {
               client,
               {
                 ...slackReplyArgs(channel, text, threadTs, {
-                  unfurlLinks: card ? false : d.destination.unfurlLinks,
+                  unfurlLinks: commandApproval ? false : d.destination.unfurlLinks,
                   ...(card ? {} : { persona: d.destination.persona }),
                   appPersonaId: appPersonaOf(d),
                 }),
