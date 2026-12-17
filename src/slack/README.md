@@ -227,8 +227,8 @@ the tokens, core simply runs without Slack.
   beyond the interactivity the buttons already use. A call too long to show in full there too
   leaves the card with **Decline** and a link to the web; nothing is approved unseen.
   The card settles to one small line once core accepts the decision and stays that way: **✅ Allowed
-  ·** the request, then the tool and how many calls; a command with neither purpose nor
-  summary shows the command. A standing grant adds what it covers and a link to the Approvals
+  ·** the tool and how many calls, then the request when the calls share one; a command shows
+  its request alone, or the command when it has neither purpose nor summary. A standing grant adds what it covers and a link to the Approvals
   section of web Settings, where it can be revoked. The agent's reply
   arrives as a new message. A card posted away from where the request was made (asked in a
   channel or group DM, by a subagent or an automation, or on another surface) carries one

@@ -4,7 +4,7 @@ import { isSystemActor, wornOn, type Destination, type Session, type TurnRequest
 import { automationDestination } from "../core/turn-origin.ts";
 import { isSubagentThreadRef } from "../sessions/session-syscalls.ts";
 import { swallowAs } from "../util/errors.ts";
-import { trimTrailingSlashes } from "../util/text.ts";
+import { singleLine, trimTrailingSlashes } from "../util/text.ts";
 import { personaWornBy } from "../personas/persona-service.ts";
 import { accountOf } from "../surfaces/contract.ts";
 import { principalDestination } from "../reach/reach.ts";
@@ -32,9 +32,8 @@ const ORIGIN_BLOCK_ID = "hilo_origin";
 const SCREEN_HEADING = "My security screen flagged part of this message. Allow it?";
 const INLINE_COMMAND_MAX = 1_800;
 const COMMAND_SECTIONS_MAX = 6;
-const ASK_MAX = 600;
 const COMMAND_ON_CARD_MAX = 150;
-const FACTS_MAX = 1_500;
+const SMALL_LINE_MAX = 1_500;
 const REVIEW_PAGE_BLOCKS = 45;
 
 export function slackLink(url: string | undefined, words: string): string {
@@ -160,8 +159,6 @@ export function approvalCardDestination(threadOnly: boolean): ApprovalCardDestin
     : { toDm: false, channelPointer: "" };
 }
 
-const DECISION_DETAIL_MAX = 1_500;
-
 type Block = Record<string, unknown>;
 
 type ShownApproval = Pick<PendingApproval, "command"> & Partial<PendingApproval>;
@@ -208,14 +205,11 @@ function tooLong(heading: string, originUrl: string | undefined): string {
   return `${heading} too long to show in Slack. Open ${slackLink(originUrl, "this conversation in QM")} on the web to review and approve it.`;
 }
 
-function oneLine(text: string | undefined, max: number): string {
-  return clip((text ?? "").replace(/\s+/g, " ").trim(), max);
-}
-
 interface ShownCall {
   p: ShownApproval;
   view: ToolCallView | null;
   ask: string;
+  read: string;
   name: string;
   viewArgs: string[];
   longCommand: boolean;
@@ -233,9 +227,11 @@ function shownCall(p: ShownApproval): ShownCall {
   let name = p.command.trim();
   if (p.kind === "input") name = "flagged message";
   else if (view) name = p.grantCovers ?? toolLine(view);
-  let ask = oneLine(p.purpose, ASK_MAX) || (view ? "" : oneLine(p.summary, ASK_MAX));
-  if (p.kind === "input") ask = SCREEN_HEADING;
-  return { p, view, ask, name, viewArgs, longCommand, sections, reviewable: sections.length <= COMMAND_SECTIONS_MAX };
+  const said = singleLine(p.purpose ?? "").trim();
+  const read = view ? "" : singleLine(p.summary ?? "").trim();
+  const ask = p.kind === "input" ? SCREEN_HEADING : said || read;
+  const reviewable = sections.length <= COMMAND_SECTIONS_MAX;
+  return { p, view, ask, read: said ? read : "", name, viewArgs, longCommand, sections, reviewable };
 }
 
 function counted(names: readonly string[]): string {
@@ -244,22 +240,21 @@ function counted(names: readonly string[]): string {
 }
 
 function commandOnCard(command: string): string {
-  return oneLine(command.split("\n")[0], COMMAND_ON_CARD_MAX);
+  const first = clip(singleLine(command.split("\n")[0]!).trim(), COMMAND_ON_CARD_MAX);
+  return first === command || first.endsWith("…") ? first : `${first} …`;
 }
 
-function facts({ p, view, name, ask }: ShownCall): string {
+function facts({ p, view, name, read }: ShownCall): string {
   if (view) return escapeSlackText(name);
   const flagged = `Flagged as: ${escapeSlackText(clip(p.reason ?? "requires approval", 200))}`;
   if (p.kind === "input") return flagged;
-  const summary = oneLine(p.summary, 400);
-  const read = summary && summary !== ask ? `${escapeSlackText(summary)}\n` : "";
-  return `${read}${inlineCode(escapeSlackText(commandOnCard(name)))} · ${flagged}`;
+  return `${read ? `${escapeSlackText(read)}\n` : ""}${inlineCode(escapeSlackText(commandOnCard(name)))} · ${flagged}`;
 }
 
 function reviewLabel(calls: readonly ShownCall[]): string {
   const tools = new Set(calls.map(({ view }) => view && (view.tool ?? view.label)));
   const [tool] = tools;
-  const words = tools.size === 1 && tool ? tool.toLowerCase().split(/[\s_-]+/) : [];
+  const words = tools.size === 1 && tool ? tool.toLowerCase().replaceAll("-", "_").split("_") : [];
   if (!words.includes("send") || !words.includes("message")) return "Review details";
   return calls.length > 1 ? "Review messages" : "Review message";
 }
@@ -302,17 +297,16 @@ export function approvalMessage(
   ).map(shownCall);
   const reviewable = calls.every((call) => call.reviewable);
   const asked = clip([...new Set(calls.flatMap(({ ask }) => ask || []))].join("\n"), 2900);
-  const shown = clip(counted(calls.map(facts)), FACTS_MAX);
+  const shown = clip(counted(calls.map(facts)), SMALL_LINE_MAX);
   const grant = reviewable ? alwaysCovers(calls.map(({ p }) => p)) : null;
   const blocks: Block[] = [...(asked ? [plainBlock(asked)] : []), contextBlock(shown)];
   if (!reviewable)
     blocks.push(sectionBlock(tooLong(calls[0]?.view ? "*Arguments:*" : "*Command:*", calls[0]?.p.originUrl)));
   const named = calls.every(({ view }) => view);
   if (grant && (grant.caution || !named)) {
-    const covers = named ? "every later one too" : escapeSlackText(clip(grant.covers, 400));
-    blocks.push(
-      contextBlock(`Always allow covers ${covers}.${grant.caution ? ` ${escapeSlackText(grant.caution)}` : ""}`),
-    );
+    const covers = `Always allow covers ${named ? "every later one too" : escapeSlackText(grant.covers)}.`;
+    const line = grant.caution ? `${covers} ${escapeSlackText(grant.caution)}` : covers;
+    blocks.push(contextBlock(clip(line, SMALL_LINE_MAX)));
   }
   blocks.push(controls(cardId, calls, reviewable, grant !== null));
   return { text: asked ? escapeSlackText(asked) : shown, blocks };
@@ -321,8 +315,8 @@ export function approvalMessage(
 function reviewBlocks(call: ShownCall, index: number, total: number, said: boolean): Block[] {
   const { p, view } = call;
   const heading = view ? call.name : call.ask || "Command";
-  const blocks = [plainBlock(total > 1 ? `${index + 1}. ${heading}` : heading, true)];
-  if (view && said && call.ask) blocks.push(literalContextBlock(call.ask));
+  const blocks = [plainBlock(clip(total > 1 ? `${index + 1}. ${heading}` : heading, 2900), true)];
+  if (view && said && call.ask) blocks.push(literalContextBlock(clip(call.ask, SMALL_LINE_MAX)));
   if (!call.reviewable) blocks.push(sectionBlock(tooLong(view ? "*Arguments:*" : "*Command:*", p.originUrl)));
   else if (call.longCommand) blocks.push(...call.sections);
   else if (call.viewArgs.length) blocks.push(sectionBlock(call.viewArgs.join("\n")));
@@ -412,9 +406,10 @@ const DECIDED_LABEL: Record<ApprovalDecisionRecord["decision"], string> = {
 function decidedNames(approvals: readonly ShownApproval[]): string {
   const calls = approvals.map(shownCall);
   if (!calls.length) return "unknown command";
-  const asked = new Set(calls.flatMap(({ p, ask }) => (p.kind === "input" || !ask ? [] : [ask])));
-  const named = counted(calls.flatMap(({ p, view, ask, name }) => (view || p.kind === "input" || !ask ? [name] : [])));
-  return clip([...asked, ...(named ? [named] : [])].join(" · "), DECISION_DETAIL_MAX);
+  const asks = new Set(calls.flatMap(({ p, ask }) => (p.kind === "input" || !ask ? [] : [ask])));
+  const said = asks.size === 1 ? [...asks] : [];
+  const named = calls.flatMap(({ p, view, name }) => (view || p.kind === "input" || !said.length ? [name] : []));
+  return clip([counted(named), ...said].filter(Boolean).join(" · "), SMALL_LINE_MAX);
 }
 
 function approvalDecisionLine(approvals: readonly ShownApproval[], record: ApprovalDecisionRecord): string {

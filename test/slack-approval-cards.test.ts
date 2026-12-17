@@ -444,14 +444,18 @@ test("the decision card is one quiet line: what was decided and what it was", ()
     receipt(approvalDecisionMessage([p], { decision, state }));
   assert.deepEqual(decided("deny", "done"), ["Declined · tools / calendar_create_event"]);
   assert.deepEqual(decided("once", "done", purposedCall), [
-    `✅ Allowed · ${purposedCall.purpose} · tools / calendar_create_event`,
+    `✅ Allowed · tools / calendar_create_event · ${purposedCall.purpose}`,
   ]);
   assert.deepEqual(decided("once", "pending"), ["⏳ Allowing · tools / calendar_create_event…"]);
   assert.deepEqual(decided("deny", "pending"), ["⏳ Declining · tools / calendar_create_event…"]);
   assert.deepEqual(decided("always", "inactive"), ["No longer active · tools / calendar_create_event"]);
   const batch = [dm("ann", { purpose: "Tell the team" }), dm("bo", { purpose: "Tell the team" })];
   assert.deepEqual(receipt(approvalDecisionMessage(batch, { decision: "once", state: "done" })), [
-    "✅ Allowed · Tell the team · tools / slack_send_message × 2",
+    "✅ Allowed · tools / slack_send_message × 2 · Tell the team",
+  ]);
+  const each = [dm("ann", { purpose: "Tell Ann" }), dm("bo", { purpose: "Tell Bo" })];
+  assert.deepEqual(receipt(approvalDecisionMessage(each, { decision: "deny", state: "done" })), [
+    "Declined · tools / slack_send_message × 2",
   ]);
 
   const covered = { ...catalogCall, grantCovers: "Example / mail" };

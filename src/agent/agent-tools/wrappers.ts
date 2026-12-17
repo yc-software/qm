@@ -115,7 +115,7 @@ const CALL_LABEL_FIELD = "purpose";
 export const CALL_LABEL_SCHEMA = Type.Optional(
   Type.String({
     description:
-      'When this call needs approval, your request to the person, shown on the approval card: one plain sentence, e.g. "Can I send Ada a Slack DM about the Friday meeting?". Calls sent together share one sentence for the whole set. It does not change what runs.',
+      'The question you are asking the person, shown as-is on the approval card when this call needs approval: one plain sentence, e.g. "Can I send Ada a Slack DM about the Friday meeting?". It does not change what runs.',
   }),
 );
 
@@ -250,7 +250,7 @@ export function withToolApprovalGate(
               content: [
                 {
                   type: "text" as const,
-                  text: "[blocked] this call needs the person's approval, and the card asks them in your words. Call again with `purpose`: one plain sentence asking for what you want to do.",
+                  text: "[blocked] this call needs the person's approval, and the card asks them in your words. Call again with `purpose`: the question you are asking them, in one plain sentence.",
                 },
               ],
               details: {},

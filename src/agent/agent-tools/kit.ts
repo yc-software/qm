@@ -12,7 +12,7 @@ import type { ToolContextRef, AgentToolsOptions } from "../agent-tools.ts";
 import { createRecorder } from "./record.ts";
 
 export const BATCH_APPROVALS_GUIDANCE =
-  "Always batch independent calls that need approval as parallel tool calls in one message.";
+  "Always batch independent calls that need approval as parallel tool calls in one message, all with the same `purpose`: one question asking for the whole set.";
 
 export function blockedForApprovalText(reason: string): string {
   return `[blocked: needs human approval] ${reason}. If nobody answers the card within ${APPROVAL_LIFETIME_MS / 60_000} minutes, it expires and can no longer be approved.`;

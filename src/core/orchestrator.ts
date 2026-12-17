@@ -718,7 +718,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               ownChatReplyRunId,
             ),
           );
-        await supersedeEarlierApprovals(pending, session.id, records);
+        await supersedeEarlierApprovals(pending, records);
         await pending.putTurn(records);
         return [...records].map(([id, record]) => approvalView(id, record));
       };
