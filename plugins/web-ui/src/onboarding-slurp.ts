@@ -12,9 +12,7 @@ import {
   type IconNode,
 } from "lucide";
 import { SLURP_GROUPS, type SlurpItem } from "../../chassis/src/slurp.ts";
-import { reportHandledError } from "./browser-errors";
 import { connectorLogo } from "./connector-logo";
-import { fetchUiState, putUiState } from "./core-bridge";
 import { DESKTOP_REQUIREMENTS, desktopDownloadUrl } from "./core-fetch";
 import { onMacBrowser, onMacDesktop } from "./desktop-computer";
 import { icon } from "./icons";
@@ -44,22 +42,9 @@ const GROUPS: Record<Group, { title: string; glyph: IconNode; does: string }> = 
   apps: { title: "App sign-ins", glyph: LogIn, does: "Opens each sign-in page. You sign in; no password is read." },
 };
 
-const SETUP_ON_MAC = "setup-on-mac";
 const count = (n: number): string => `${n} ${n === 1 ? "item" : "items"}`;
 const unchecked = new Map<string, Set<string>>();
 const tile = (glyph: IconNode): TemplateResult => html`<span class="connector-logo">${icon(glyph, 18)}</span>`;
-
-export async function takeSetupOnMac(): Promise<boolean> {
-  if (!onMacDesktop()) return false;
-  try {
-    if ((await fetchUiState(SETUP_ON_MAC)).value !== true) return false;
-    await putUiState(SETUP_ON_MAC, false, Date.now());
-    return true;
-  } catch (error) {
-    reportHandledError("web:setup_on_mac", error);
-    return false;
-  }
-}
 
 export class OnboardingSlurpOffer extends LitElement {
   static properties = {
@@ -84,12 +69,6 @@ export class OnboardingSlurpOffer extends LitElement {
       this.starting = false;
     }
   }
-  private download(): void {
-    this.downloaded = true;
-    void putUiState(SETUP_ON_MAC, true, Date.now()).catch((error: unknown) =>
-      reportHandledError("web:setup_on_mac", error),
-    );
-  }
   private action(here: boolean): TemplateResult {
     if (here)
       return html`<button
@@ -106,14 +85,15 @@ export class OnboardingSlurpOffer extends LitElement {
         href=${desktopDownloadUrl()}
         target="_blank"
         rel="noreferrer noopener"
-        @click=${() => this.download()}
+        @click=${() => (this.downloaded = true)}
       >
         ${icon(Download, 15)}<span>${this.downloaded ? "Download again" : "Download for Mac"}</span>
       </a>
       <small role="status"
         >${
           this.downloaded
-            ? html`Open <b>Install QM</b> from your downloads. The app starts signed in, with this setup waiting.`
+            ? html`Open <b>Install QM</b> from your downloads. The app starts signed in, with this card on its welcome
+                screen. You can also ask it to “set up everything for me”.`
             : `Needs the Mac app to look at this computer. ${DESKTOP_REQUIREMENTS}`
         }</small
       >`;
