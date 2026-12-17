@@ -215,9 +215,11 @@ test("read_thread, whats_new and mirror search retain coverage notes and contain
       deliveries: {},
       surfaceCache: cache,
       surfaceContext: {
-        pull: async () => ({
+        pull: async (_: string, query: { before?: string }) => ({
           messages: [{ ts: "2.000000", threadTs: "1.000000", text: "reply" }],
           note: "partial context",
+          hasMore: true,
+          nextBefore: `${query.before ?? ""}2.000000`,
         }),
       },
     },
@@ -227,6 +229,7 @@ test("read_thread, whats_new and mirror search retain coverage notes and contain
     defaultDestination: { type: "slack", target: "C1:1.000000" },
   } as unknown as import("../src/surfaces/surface-tools.ts").SurfaceToolsContext)!;
   assert.equal((await tools.readThread()).message, "partial context");
+  assert.equal((await tools.readThread({ before: "0.5" })).nextBefore, "0.52.000000");
   assert.equal((await tools.whatsNew()).message, "partial context");
   const search = await tools.search("match", { source: "mirror" });
   assert.equal(search.source, "cache");

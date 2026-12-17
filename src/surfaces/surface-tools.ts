@@ -676,7 +676,7 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       if (textOnly(d.destination)) return { ok: false, message: "Messages in this conversation can't be deleted." };
       return enqueue(withDelete(d.destination, { messageTs: input.ref }), "", seq);
     },
-    readThread: async (opts?: { limit?: number }) => {
+    readThread: async (opts?: { limit?: number; before?: string }) => {
       if (!surfaceContext)
         return { ok: false, message: readBlockedMessage ?? "the surface can't be read from this turn" };
       if (!currentDestination.target) return { ok: false, message: "this conversation has no thread to read" };
@@ -685,10 +685,16 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
         viewer: actor.id,
         ...rateLimitRecipient,
         ...(opts?.limit !== undefined ? { count: Math.max(1, Math.min(SURFACE_READ_MAX, opts.limit)) } : {}),
+        ...(opts?.before ? { before: opts.before } : {}),
       });
       if (!result) return { ok: false, message: "the surface didn't answer in time" };
       if (result.note && !result.messages?.length) return { ok: false, message: result.note };
-      return { ok: true, messages: result.messages, ...(result.note ? { message: result.note } : {}) };
+      return {
+        ok: true,
+        messages: result.messages,
+        ...(result.note ? { message: result.note } : {}),
+        ...(result.hasMore && result.nextBefore ? { nextBefore: result.nextBefore } : {}),
+      };
     },
     whatsNew: async (opts?: { since?: string }) => {
       if (!surfaceContext)
