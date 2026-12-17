@@ -260,14 +260,6 @@ struct NativeWorkItem: Identifiable {
     presentation(active: active, turnFailed: turnFailed).label
   }
 
-  var title: String {
-    if isThinking { return "Thinking" }
-    let payload = entry
-    return [payload.tool, payload.body?.action]
-      .compactMap { $0?.replacingOccurrences(of: "_", with: " ") }
-      .filter { !$0.isEmpty }.joined(separator: " · ")
-  }
-
   static func supports(_ entry: Item) -> Bool {
     if entry.isHidden == true || entry.body?.redacted == true { return false }
     if entry.presentationRole == "thinking" {
@@ -295,63 +287,6 @@ struct NativeWorkItem: Identifiable {
     }
     return items
   }
-}
-
-struct NativeActivityService {
-  let name: String
-  let logo: String?
-
-  private init(name: String, logo: String?) {
-    self.name = name
-    self.logo = logo
-  }
-
-  private static let names: [String: String] = [
-    "googlesheets": "Google Sheets", "googledrive": "Google Drive",
-    "googlecalendar": "Google Calendar", "gmail": "Gmail", "google": "Google",
-    "slack": "Slack", "notion": "Notion", "linear": "Linear", "github": "GitHub",
-    "dropbox": "Dropbox", "x": "X",
-  ]
-
-  init(identifier: String) {
-    let key = NativeServiceLogo.key(identifier)
-    logo = Self.names[key] == nil ? nil : key
-    name =
-      Self.names[key]
-      ?? identifier.replacingOccurrences(of: "_", with: " ")
-      .replacingOccurrences(of: "-", with: " ").capitalized
-  }
-
-  init(host: String) {
-    let lower = host.lowercased()
-    let domain = lower.hasPrefix("www.") ? String(lower.dropFirst(4)) : lower
-    let domains = [
-      ("sheets.google.com", "googlesheets"),
-      ("drive.google.com", "googledrive"), ("calendar.google.com", "googlecalendar"),
-      ("mail.google.com", "gmail"), ("google.com", "google"),
-      ("slack.com", "slack"), ("notion.so", "notion"), ("notion.com", "notion"),
-      ("linear.app", "linear"), ("github.com", "github"),
-      ("dropbox.com", "dropbox"), ("x.com", "x"),
-    ]
-    let identifier = domains.first { domain == $0.0 || domain.hasSuffix(".\($0.0)") }?.1
-    if let identifier {
-      self.init(identifier: identifier)
-    } else {
-      self.init(name: domain, logo: nil)
-    }
-  }
-
-  static func named(tool: String) -> Self? {
-    let name = tool.lowercased().hasPrefix("mcp__") ? String(tool.dropFirst(5)) : tool
-    let identifier = name.split(separator: "/", maxSplits: 1).first.map(String.init) ?? name
-    let service = Self(identifier: identifier)
-    if service.logo != nil { return service }
-    for logo in names.keys where identifier.hasPrefix("\(logo)_") {
-      return Self(identifier: logo)
-    }
-    return nil
-  }
-
 }
 
 private struct NativeActivityIcon: View {

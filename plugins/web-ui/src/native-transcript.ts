@@ -2,6 +2,7 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import {
   itemsToMessages,
   messageText,
+  subagentMailNote,
   type AssistantWork,
   type HistoryApprovalDecision,
   type HistorySystemNote,
@@ -10,14 +11,14 @@ import {
 import { activityItems, isHidden, isNarration, retractedReason, type Item } from "./items.ts";
 import { replyVersions } from "./reply-versions.ts";
 import { collectReactions } from "./slack-view.ts";
-import { slackWireToMarkdown, slackWireToPlain, stripSlackDirectives, wireTokens, splitOnce } from "./slack-text.ts";
-import { plainMentions } from "./mention-wire.ts";
+import { slackWireToMarkdown, slackWireToPlain, stripSlackDirectives } from "./slack-text.ts";
+import { mentionName, plainMentions, replaceMentions } from "./mention-wire.ts";
 import { charForName } from "./emoji-picker.ts";
 import { viaSourceText } from "./via-label.ts";
 import { workSeconds, workedLabel } from "./work-duration.ts";
 import { activityDescription, activityGroupSummary, sessionPresentation } from "./activity-presentation.ts";
 import { rowArgs, rowTool, toolBody, toolCategory, toolRowKind, type ToolRowModel } from "./timeline.ts";
-import { toolRowText } from "./tool-row-text.ts";
+import { TOOL_VERBS, toolRowText } from "./tool-row-text.ts";
 import { approvalRecordText } from "./approval-call.ts";
 import { systemNoteText } from "./system-note-text.ts";
 import { brandName } from "./brand-name.ts";
@@ -39,17 +40,10 @@ interface UserRow {
 type Row = Record<string, unknown> & { kind: string; seq?: number; activity?: number[] };
 
 function mentionLinks(text: string): string {
-  let out = "";
-  let from = 0;
-  for (const { at, end, inner } of wireTokens(text)) {
-    if (!inner.startsWith("@")) continue;
-    const [id, label] = splitOnce(inner.slice(1), "|");
-    if (!id || id.includes(" ")) continue;
-    const name = (label?.trim() || id.split("@")[0]!).replace(/[\\[\]]/g, "\\$&");
-    out += `${text.slice(from, at)}[@${name}](qm-mention:${encodeURIComponent(id)})`;
-    from = end;
-  }
-  return out + text.slice(from);
+  return replaceMentions(
+    text,
+    (id, label) => `[@${mentionName(id, label).replace(/[\\[\]]/g, "\\$&")}](qm-mention:${encodeURIComponent(id)})`,
+  );
 }
 
 function display(message: AgentMessage, slack: boolean): { text: string; copy: string } {
@@ -132,18 +126,6 @@ const COLUMNS = {
 
 const columns = (item: Partial<Item>): Item => ({ ...COLUMNS, ...item, body: item.body ?? {} }) as Item;
 
-const TOOL_ICONS: Record<string, string> = {
-  execute: "terminal",
-  background: "terminal",
-  read: "book-open",
-  skill: "book-open",
-  write: "pencil",
-  publish: "rocket",
-  recall: "brain",
-  memory: "brain",
-  history: "scroll-text",
-};
-
 type WireRow = { call: Partial<Item> | null; result: Partial<Item> | null; pending?: boolean };
 type Status = NonNullable<AssistantWork["work"]>["status"];
 
@@ -162,7 +144,7 @@ function toolPresentation(wire: WireRow, status: Status): { label: string; icon:
     return { label: [session.label, session.target, session.preview].filter(Boolean).join(" "), icon: "bot", state };
   const icon =
     { search: "search", read: "book-open" }[activityDescription(row).category as string] ??
-    TOOL_ICONS[toolCategory(rowTool(row), rowArgs(row))] ??
+    TOOL_VERBS[toolCategory(rowTool(row), rowArgs(row))]?.icon ??
     "wrench";
   return { label: toolRowText(row, status).visible, icon, state };
 }
@@ -187,7 +169,8 @@ function transcriptRows(wire: Array<Partial<Item>>, slack: boolean): Row[] {
     if (role === "user" || role === "user-with-attachments") {
       const user = message as unknown as UserRow;
       if (user.subagentMail) {
-        rows.push({ kind: "subagent", seq: user.entrySeq, mail: user.subagentMail });
+        const { title, sessionId, kind } = user.subagentMail;
+        rows.push({ kind: "subagent", seq: user.entrySeq, mail: { title, sessionId, note: subagentMailNote(kind) } });
         continue;
       }
       rows.push({

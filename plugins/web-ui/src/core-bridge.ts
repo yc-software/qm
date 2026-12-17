@@ -2031,6 +2031,18 @@ function xmlAttrUnescape(s: string): string {
     .replace(/&amp;/g, "&");
 }
 
+const SUBAGENT_MAIL_NOTES: Record<string, string> = {
+  final_answer: "finished",
+  no_reply: "finished without a reply",
+  awaiting_input: "needs an approval",
+  errored: "failed",
+  refused: "was refused",
+};
+
+export function subagentMailNote(kind: string): string {
+  return SUBAGENT_MAIL_NOTES[kind] ?? kind.replace(/_/g, " ");
+}
+
 function subagentMailOf(text: string | null): SubagentMailRef | undefined {
   if (text === null) return undefined;
   const m = SUBAGENT_MAIL_RE.exec(text);

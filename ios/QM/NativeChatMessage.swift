@@ -184,7 +184,7 @@ struct NativeChatMessageView: View {
       }
       .padding(.horizontal, 10).padding(.vertical, 4)
       .overlay { Capsule().strokeBorder(QMTheme.border, lineWidth: 1) }
-      Text(mail.status).foregroundStyle(.secondary).fixedSize()
+      Text(mail.note).foregroundStyle(.secondary).fixedSize()
     }
     .font(.footnote)
     .frame(minHeight: 44)

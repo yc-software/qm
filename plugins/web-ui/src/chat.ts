@@ -134,6 +134,7 @@ import {
   onChatPrefsChange,
   pinLatestPrompt,
   switchedDefault,
+  subagentMailNote,
 } from "./core-bridge";
 import { withBase, api, fileContentUrl } from "./core-fetch";
 import { approvalRecord } from "./approval-card";
@@ -2211,7 +2212,7 @@ export function createChatSurface(
             data-entry-seqs=${messageEntrySeqs(message).join(" ")}
           >
             ${subagentChip(mail.title, mail.sessionId)}
-            <span class="subagent-mail-note">${SUBAGENT_MAIL_NOTES[mail.kind] ?? mail.kind.replace(/_/g, " ")}</span>
+            <span class="subagent-mail-note">${subagentMailNote(mail.kind)}</span>
           </article>
         `;
       }
@@ -3613,28 +3614,17 @@ export function createChatSurface(
   }
 
   const TOOL_ICONS: Record<string, IconNode> = {
-    execute: Terminal,
-    read: BookOpen,
-    skill: BookOpen,
-    write: Pencil,
-    publish: Rocket,
-    recall: Brain,
-    memory: Brain,
-    history: ScrollText,
-    background: Terminal,
+    terminal: Terminal,
+    "book-open": BookOpen,
+    pencil: Pencil,
+    rocket: Rocket,
+    brain: Brain,
+    "scroll-text": ScrollText,
   };
   const TOOL_META = Object.fromEntries(
-    Object.entries(TOOL_VERBS).map(([category, verbs]) => [category, { ...verbs, icon: TOOL_ICONS[category]! }]),
+    Object.entries(TOOL_VERBS).map(([category, verbs]) => [category, { ...verbs, icon: TOOL_ICONS[verbs.icon]! }]),
   );
   const UNKNOWN_TOOL = { ...UNKNOWN_TOOL_VERBS, icon: Wrench };
-
-  const SUBAGENT_MAIL_NOTES: Record<string, string> = {
-    final_answer: "finished",
-    no_reply: "finished without a reply",
-    awaiting_input: "needs an approval",
-    errored: "failed",
-    refused: "was refused",
-  };
 
   function subagentChip(title: string, sessionId?: string): TemplateResult {
     const session = sessionsState.list.find((row) => row.id === sessionId);

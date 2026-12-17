@@ -40,6 +40,7 @@ final class NativeTranscript: @unchecked Sendable {
     var action: String? = nil
     var label: String? = nil
     var reason: String? = nil
+    var mail: SubagentMail? = nil
   }
 
   struct Tool: Decodable {
@@ -56,9 +57,12 @@ final class NativeTranscript: @unchecked Sendable {
   }
   private let lock = NSLock()
   private let transcript: JSValue?
-  private let memo = NSCache<NSString, Memo>()
+  private let rowsMemo = NSCache<NSString, Memo>()
+  private let labels = NSCache<NSString, Memo>()
 
   private init() {
+    rowsMemo.countLimit = 8
+    labels.countLimit = 4_096
     let context = JSContext()!
     context.exceptionHandler = { _, exception in
       let stack = exception?.objectForKeyedSubscript("stack")?.toString() ?? ""
@@ -67,10 +71,13 @@ final class NativeTranscript: @unchecked Sendable {
       )
     }
     if let url = Bundle(for: NativeTranscript.self).url(
-      forResource: "transcript", withExtension: "js"),
-      let code = try? String(contentsOf: url, encoding: .utf8)
+      forResource: "transcript", withExtension: "js")
     {
-      context.evaluateScript(code, withSourceURL: url)
+      do {
+        context.evaluateScript(try String(contentsOf: url, encoding: .utf8), withSourceURL: url)
+      } catch {
+        Self.log.error("transcript.js: \(String(describing: error), privacy: .public)")
+      }
     } else {
       Self.log.error("transcript.js is missing from the app bundle")
     }
@@ -78,58 +85,67 @@ final class NativeTranscript: @unchecked Sendable {
   }
 
   func rows(_ items: [Item], slack: Bool) -> [Row] {
+    let key = "\(slack)" + items.map { String($0.sourceHash) }.joined(separator: ",")
+    if let cached = rowsMemo.object(forKey: key as NSString)?.value as? [Row] { return cached }
     let json = "[" + items.compactMap(\.source).joined(separator: ",") + "]"
-    return decoded([Row].self, "rows", json, slack) ?? []
+    guard let rows = decoded([Row].self, "rows", json, slack) else { return [] }
+    rowsMemo.setObject(Memo(rows), forKey: key as NSString)
+    return rows
   }
 
   func slackPlain(_ wire: String) -> String {
-    call("slackPlain", wire) ?? wire
+    memoized("slackPlain" + wire) { invoke("slackPlain", [wire]) } ?? wire
   }
 
   func worked(_ seconds: Double) -> String {
-    call("worked", seconds) ?? "Worked"
+    memoized("worked\(seconds)") { invoke("worked", [seconds]) } ?? "Worked"
   }
 
   func tool(call: Item?, result: Item?, status: String, pending: Bool) -> Tool {
-    decoded(Tool.self, "tool", Self.row(call: call, result: result, pending: pending), status)
-      ?? Tool(label: "Working", icon: "wrench", state: "ok")
+    let key = "tool\(call?.sourceHash ?? 0):\(result?.sourceHash ?? 0):\(status):\(pending)"
+    return memoized(key) {
+      decoded(Tool.self, "tool", Self.row(call: call, result: result, pending: pending), status)
+    } ?? Tool(label: "Working", icon: "wrench", state: "ok")
   }
 
   func summary(_ rows: [(work: NativeWorkItem, active: Bool)], status: String) -> String {
-    let json = rows.map { row in
-      Self.row(
-        call: row.work.entry.presentationRole == "tool_call" ? row.work.entry : nil,
-        result: row.work.result, pending: row.active)
+    let calls = rows.map {
+      (
+        call: $0.work.entry.presentationRole == "tool_call" ? $0.work.entry : nil,
+        result: $0.work.result, pending: $0.active
+      )
     }
-    return call("summary", "[" + json.joined(separator: ",") + "]", status) ?? "Thought"
+    let key =
+      "summary\(status)"
+      + calls.map { "\($0.call?.sourceHash ?? 0):\($0.result?.sourceHash ?? 0):\($0.pending)" }
+      .joined(separator: ",")
+    return memoized(key) {
+      let json = calls.map { Self.row(call: $0.call, result: $0.result, pending: $0.pending) }
+      return invoke("summary", ["[" + json.joined(separator: ",") + "]", status])
+    } ?? "Thought"
   }
 
   private static func row(call: Item?, result: Item?, pending: Bool) -> String {
     "{\"call\":\(call?.source ?? "null"),\"result\":\(result?.source ?? "null"),\"pending\":\(pending)}"
   }
 
+  private func memoized<T>(_ key: String, _ make: () -> T?) -> T? {
+    if let cached = labels.object(forKey: key as NSString)?.value as? T { return cached }
+    guard let value = make() else { return nil }
+    labels.setObject(Memo(value), forKey: key as NSString)
+    return value
+  }
+
   private func decoded<T: Decodable>(_ type: T.Type, _ method: String, _ arguments: Any...) -> T? {
-    let key = Self.key(method, arguments)
-    if let cached = memo.object(forKey: key)?.value as? T { return cached }
     guard let output = invoke(method, arguments) else { return nil }
     do {
-      let value = try JSONDecoder().decode(T.self, from: Data(output.utf8))
-      memo.setObject(Memo(value), forKey: key)
-      return value
+      return try JSONDecoder().decode(T.self, from: Data(output.utf8))
     } catch {
       Self.log.error(
         "Transcript \(method, privacy: .public) output: \(String(describing: error), privacy: .public)"
       )
       return nil
     }
-  }
-
-  private func call(_ method: String, _ arguments: Any...) -> String? {
-    let key = Self.key(method, arguments)
-    if let cached = memo.object(forKey: key)?.value as? String { return cached }
-    let output = invoke(method, arguments)
-    if let output { memo.setObject(Memo(output), forKey: key) }
-    return output
   }
 
   private func invoke(_ method: String, _ arguments: [Any]) -> String? {
@@ -139,9 +155,5 @@ final class NativeTranscript: @unchecked Sendable {
       return nil
     }
     return value.toString()
-  }
-
-  private static func key(_ method: String, _ arguments: [Any]) -> NSString {
-    ([method] + arguments.map { "\($0)" }).joined(separator: "\u{1F}") as NSString
   }
 }

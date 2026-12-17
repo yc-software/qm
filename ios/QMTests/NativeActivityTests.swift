@@ -55,7 +55,7 @@ final class NativeActivityTests: XCTestCase {
     let items = try JSONDecoder().decode([Item].self, from: Data(source.utf8))
     let work = NativeWorkItem.items(items)
     XCTAssertEqual(work.count, 3)
-    XCTAssertEqual(work[0].title, "files · read")
+    XCTAssertEqual(work[0].label(active: false), "Reading file")
     XCTAssertEqual(work[0].result?.seq, 4)
     XCTAssertFalse(work[0].failed)
     XCTAssertTrue(work[1].isThinking)
@@ -88,12 +88,13 @@ final class NativeActivityTests: XCTestCase {
     let labels = timeline.items.map { item -> String in
       switch item.content {
       case .message(let message): message.text
-      case .work(let work): work.title
+      case .work(let work): work.label(active: false)
       case .reasoning(let block): block.text
       }
     }
     XCTAssertEqual(
-      labels, ["First", "post", "Delivered", "files · read", "Second", "Third", "Third answer"])
+      labels,
+      ["First", "Unknown post", "Delivered", "Reading file", "Second", "Third", "Third answer"])
   }
 
   func testToolStatesMatchExecutionAndApprovalSemantics() throws {

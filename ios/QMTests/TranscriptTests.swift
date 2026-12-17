@@ -149,7 +149,7 @@ final class TranscriptTests: XCTestCase {
     }
     XCTAssertEqual(mail.sessionID, "child")
     XCTAssertEqual(mail.title, "Research & Analysis")
-    XCTAssertEqual(mail.status, "finished")
+    XCTAssertEqual(mail.note, "finished")
     XCTAssertEqual(messages[0].role, "notice")
     XCTAssertEqual(messages[1].role, "user")
     XCTAssertEqual(messages[1].text, "<wake reason=\"subagent\">ordinary incomplete text")

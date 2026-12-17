@@ -236,7 +236,10 @@ final class NativeChatTimelineTests: XCTestCase {
     timeline.items.map {
       switch $0.content {
       case .message(let message): message.text
-      case .work(let item): item.isThinking ? item.entry.text ?? "" : item.title
+      case .work(let item):
+        item.isThinking
+          ? item.entry.text ?? ""
+          : [item.entry.tool, item.entry.body?.action].compactMap { $0 }.joined(separator: " · ")
       case .reasoning(let block): block.text
       }
     }

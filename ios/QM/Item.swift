@@ -20,6 +20,7 @@ struct Item: Decodable, Identifiable {
   let body: ItemBody?
   let details: NativeActivityValue?
   let source: String?
+  let sourceHash: Int
   var id: String { "\(seq ?? -1):\(createdAt):\(kind)" }
 
   enum CodingKeys: String, CodingKey {
@@ -56,6 +57,7 @@ struct Item: Decodable, Identifiable {
     let raw = try NativeActivityValue(from: decoder)
     details = Self.fields(raw)
     source = Self.source(raw)
+    sourceHash = source?.hashValue ?? 0
   }
 
   private static func source(_ item: NativeActivityValue) -> String? {
@@ -68,8 +70,12 @@ struct Item: Decodable, Identifiable {
       ])
       values["body"] = .object(body)
     }
-    return (try? JSONEncoder().encode(NativeActivityValue.object(values))).map {
-      String(decoding: $0, as: UTF8.self)
+    do {
+      return String(
+        decoding: try JSONEncoder().encode(NativeActivityValue.object(values)), as: UTF8.self)
+    } catch {
+      Log.decoding.error("Transcript item encode: \(String(describing: error), privacy: .public)")
+      return nil
     }
   }
 

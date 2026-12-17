@@ -11,22 +11,16 @@ import {
 } from "./timeline.ts";
 import { formatBytes } from "./format-bytes.ts";
 
-export const TOOL_VERBS: Record<string, { active: string; attempted: string }> = {
-  execute: { active: "Running command", attempted: "Tried running command" },
-  read: { active: "Reading file", attempted: "Tried reading file" },
-  skill: { active: "Loading skill", attempted: "Tried loading skill" },
-  write: { active: "Writing file", attempted: "Tried writing file" },
-  publish: { active: "Publishing", attempted: "Tried publishing" },
-  recall: { active: "Searching memory", attempted: "Tried searching memory" },
-  memory: { active: "Using memory", attempted: "Tried using memory" },
-  history: {
-    active: "Searching history",
-    attempted: "Tried searching history",
-  },
-  background: {
-    active: "Managing process",
-    attempted: "Tried managing process",
-  },
+export const TOOL_VERBS: Record<string, { active: string; attempted: string; icon: string }> = {
+  execute: { active: "Running command", attempted: "Tried running command", icon: "terminal" },
+  read: { active: "Reading file", attempted: "Tried reading file", icon: "book-open" },
+  skill: { active: "Loading skill", attempted: "Tried loading skill", icon: "book-open" },
+  write: { active: "Writing file", attempted: "Tried writing file", icon: "pencil" },
+  publish: { active: "Publishing", attempted: "Tried publishing", icon: "rocket" },
+  recall: { active: "Searching memory", attempted: "Tried searching memory", icon: "brain" },
+  memory: { active: "Using memory", attempted: "Tried using memory", icon: "brain" },
+  history: { active: "Searching history", attempted: "Tried searching history", icon: "scroll-text" },
+  background: { active: "Managing process", attempted: "Tried managing process", icon: "terminal" },
 };
 export const UNKNOWN_TOOL_VERBS = { active: "Working", attempted: "Tried step" };
 

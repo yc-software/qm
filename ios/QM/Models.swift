@@ -413,38 +413,14 @@ func runFailure(status: String?, reason: String?, refusalKind: String?) -> Strin
   return reason ?? "The task could not be completed."
 }
 
-struct SubagentMail {
+struct SubagentMail: Decodable {
   let sessionID: String
   let title: String
-  let kind: String
+  let note: String
 
-  init?(text: String?) {
-    guard let text,
-      let match = text.prefixMatch(
-        of: /^<wake reason="subagent" name="([^"]*)" sessionId="([^"]+)" kind="([^"]+)"/)
-    else { return nil }
-    sessionID = Self.unescaped(String(match.2))
-    let name = Self.unescaped(String(match.1)).trimmingCharacters(in: .whitespacesAndNewlines)
-    title = name.isEmpty ? "Subagent" : name
-    kind = String(match.3)
-  }
-
-  private static func unescaped(_ value: String) -> String {
-    value.replacingOccurrences(of: "&quot;", with: "\"")
-      .replacingOccurrences(of: "&lt;", with: "<")
-      .replacingOccurrences(of: "&gt;", with: ">")
-      .replacingOccurrences(of: "&amp;", with: "&")
-  }
-
-  var status: String {
-    switch kind {
-    case "final_answer": "finished"
-    case "no_reply": "finished without a reply"
-    case "awaiting_input": "needs an approval"
-    case "errored": "failed"
-    case "refused": "was refused"
-    default: kind.replacingOccurrences(of: "_", with: " ")
-    }
+  private enum CodingKeys: String, CodingKey {
+    case sessionID = "sessionId"
+    case title, note
   }
 }
 
@@ -558,9 +534,7 @@ func chatMessages(_ items: [Item], runID: String? = nil, surface: String? = nil)
       user.deleted = row.deleted == true
       messages.append(user)
     case "subagent":
-      if let mail = SubagentMail(text: anchor.text) {
-        messages.append(message("notice", notice: .subagent(mail)))
-      }
+      if let mail = row.mail { messages.append(message("notice", notice: .subagent(mail))) }
     case "assistant", "narration":
       var reply = message("assistant")
       reply.sequence = row.at ?? seq
@@ -601,7 +575,8 @@ func chatMessages(_ items: [Item], runID: String? = nil, surface: String? = nil)
       messages.append(
         message("notice", notice: .retracted(reason: row.reason ?? "", text: row.text ?? "")))
     case "status": messages.append(message("notice", notice: .status(row.text ?? "")))
-    default: break
+    default:
+      Log.decoding.error("Unknown transcript row kind \(row.kind, privacy: .public)")
     }
   }
   var shownPlaygrounds = Set<String>()
