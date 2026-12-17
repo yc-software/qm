@@ -41,7 +41,7 @@ test("injectBranding refuses any CSS value that could escape the style block it 
 });
 
 test("brandName() reads the injected self-label and falls back to the product name", async () => {
-  const { brandName } = await import("../src/ui.ts");
+  const { brandName } = await import("../src/brand-name.ts");
   const dom = new JSDOM('<head><meta name="brand-self-label" content="Acme"></head>');
   (globalThis as { document?: Document }).document = dom.window.document;
   try {

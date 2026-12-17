@@ -5,7 +5,8 @@ import { ChevronDown, MessageSquare, Search, Sparkles } from "lucide";
 import { fetchSessionRow, userSendMessage, type CoreSession } from "./core-bridge";
 import { api } from "./core-fetch";
 import { activityOf, rowIndicators, sidebarSessions } from "./session-list";
-import { isActiveRow, rowLead, sessionPeek, sessionsState, sessionTitle, startNewChat } from "./sessions";
+import { isActiveRow, rowLead, sessionPeek, sessionsState, startNewChat } from "./sessions";
+import { sessionTitle } from "./session-title";
 import { mentionName } from "./mention-card";
 import { plainMentions } from "./mention-wire";
 import { slackWireToPlain, stripSlackDirectives } from "./slack-text";
@@ -20,7 +21,7 @@ import { markedNear, plainText, whenLabel } from "./chat-row";
 import { matchText } from "./search-match";
 import { markRanges, markTerms, searchTerms, termRanges, type Range } from "./text-search";
 import { peekTpl, stopPeekLoad, takePeekedPage, type PeekSubject } from "./chat-peek";
-import { brandName } from "./ui";
+import { brandName } from "./brand-name";
 
 interface ChatSearchHit {
   sessionId: string;

@@ -1,4 +1,4 @@
-import { splitOnce, wireTokens } from "./slack-text.ts";
+import { slackWireToPlain, splitOnce, stripSlackDirectives, wireTokens } from "./slack-text.ts";
 
 export function mentionToken(value: string, caret: number): { start: number; end: number; query: string } | null {
   let start = caret;
@@ -53,15 +53,33 @@ function wireMentions(text: string): Array<{ at: number; end: number; principalI
   });
 }
 
-export function plainMentions(
-  text: string,
-  name: (principalId: string, label: string) => string = (principalId, label) => label || principalId.split("@")[0]!,
-): string {
+export function mentionName(principalId: string, label: string): string {
+  return label || principalId.split("@")[0]!;
+}
+
+export function replaceMentions(text: string, render: (principalId: string, label: string) => string): string {
   let out = "";
   let from = 0;
   for (const { at, end, principalId, label } of wireMentions(text)) {
-    out += `${text.slice(from, at)}@${name(principalId, label)}`;
+    out += text.slice(from, at) + render(principalId, label);
     from = end;
   }
   return out + text.slice(from);
+}
+
+export function plainMentions(
+  text: string,
+  name: (principalId: string, label: string) => string = mentionName,
+): string {
+  return replaceMentions(text, (principalId, label) => `@${name(principalId, label)}`);
+}
+
+export function copyableText(
+  role: string,
+  raw: string,
+  slack: boolean,
+  name: (principalId: string, label: string) => string = mentionName,
+): string {
+  if (!slack) return plainMentions(raw, name);
+  return role === "user" || role === "user-with-attachments" ? slackWireToPlain(raw) : stripSlackDirectives(raw);
 }

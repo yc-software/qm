@@ -1,5 +1,5 @@
 import { currentTextPhase } from "./timeline.ts";
-import type { GoalStripState } from "./goal-strip.ts";
+import { goalElapsedLabel, type GoalStripState } from "./goal-strip.ts";
 import { workPausedForApproval, type WorkBlock } from "./core-bridge.ts";
 import { activityCreatedAt } from "./items.ts";
 
@@ -45,6 +45,12 @@ function workDuration(secs: number): string {
 
 export function workedLabel(prefix: string, secs: number): string {
   return secs > 0 ? `${prefix} for ${workDuration(secs)}` : prefix;
+}
+
+export const STOPPED_LABEL = "You stopped";
+
+export function stoppedLabel(secs: number): string {
+  return `${STOPPED_LABEL} after ${goalElapsedLabel(0, secs * 1000)}`;
 }
 
 interface GoalTurn {

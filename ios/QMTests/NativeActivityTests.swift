@@ -50,12 +50,12 @@ final class NativeActivityTests: XCTestCase {
 
   func testInlineWorkPairsInterleavedToolsByCallIdentity() throws {
     let source = #"""
-      [{"seq":1,"createdAt":1,"kind":"ToolCall","callId":"one","tool":"files","body":{"action":"read"}},{"seq":2,"createdAt":2,"kind":"Reasoning","text":"Checking the result.","body":{}},{"seq":3,"createdAt":3,"kind":"ToolCall","callId":"two","tool":"web","body":{"action":"search"}},{"seq":4,"createdAt":4,"kind":"ToolResult","callId":"one","body":{"ok":true}},{"seq":5,"createdAt":5,"kind":"ToolResult","callId":"two","body":{"ok":false}},{"seq":6,"createdAt":6,"kind":"Reasoning","hidden":true,"text":"Hidden","body":{}},{"seq":7,"createdAt":7,"kind":"Reasoning","text":"Redacted","body":{"redacted":true}},{"seq":8,"createdAt":8,"kind":"Reasoning","text":"   ","body":{}}]
+      [{"seq":1,"createdAt":1,"kind":"ToolCall","callId":"one","tool":"files","body":{"action":"read"}},{"seq":2,"createdAt":2,"kind":"Reasoning","text":"Checking the result.","body":{}},{"seq":3,"createdAt":3,"kind":"ToolCall","callId":"two","tool":"web","body":{"action":"search"}},{"seq":4,"createdAt":4,"kind":"ToolResult","callId":"one","body":{"ok":true}},{"seq":5,"createdAt":5,"kind":"ToolResult","callId":"two","body":{"ok":false,"error":"Search failed"}},{"seq":6,"createdAt":6,"kind":"Reasoning","hidden":true,"text":"Hidden","body":{}},{"seq":7,"createdAt":7,"kind":"Reasoning","text":"Redacted","body":{"redacted":true}},{"seq":8,"createdAt":8,"kind":"Reasoning","text":"   ","body":{}}]
       """#
     let items = try JSONDecoder().decode([Item].self, from: Data(source.utf8))
     let work = NativeWorkItem.items(items)
     XCTAssertEqual(work.count, 3)
-    XCTAssertEqual(work[0].title, "files · read")
+    XCTAssertEqual(work[0].label(active: false), "Reading file")
     XCTAssertEqual(work[0].result?.seq, 4)
     XCTAssertFalse(work[0].failed)
     XCTAssertTrue(work[1].isThinking)
@@ -81,19 +81,20 @@ final class NativeActivityTests: XCTestCase {
     let messages = chatMessages(items)
     XCTAssertEqual(
       messages.map(\.text), ["First", "Delivered", "", "Second", "Third", "Third answer"])
-    XCTAssertEqual(messages[1].activity.map(\.seq), [2, 3])
+    XCTAssertTrue(messages[1].activity.isEmpty)
     XCTAssertEqual(messages[2].activity.map(\.seq), [4, 5])
     XCTAssertTrue(messages[5].activity.isEmpty)
     let timeline = NativeChatTimeline(messages: messages, items: items)
     let labels = timeline.items.map { item -> String in
       switch item.content {
       case .message(let message): message.text
-      case .work(let work): work.title
+      case .work(let work): work.label(active: false)
       case .reasoning(let block): block.text
       }
     }
     XCTAssertEqual(
-      labels, ["First", "post", "Delivered", "files · read", "Second", "Third", "Third answer"])
+      labels,
+      ["First", "Unknown post", "Delivered", "Reading file", "Second", "Third", "Third answer"])
   }
 
   func testToolStatesMatchExecutionAndApprovalSemantics() throws {
@@ -123,18 +124,6 @@ final class NativeActivityTests: XCTestCase {
     XCTAssertEqual(missing.label(active: false), "Check build · Unconfirmed")
   }
 
-  func testActivityIdentifiesServiceFromRecordedCallAndRequestURL() throws {
-    let source = #"""
-      [{"createdAt":1,"kind":"ToolCall","tool":"mcp_call","callId":"call-1","body":{"mcpServer":"github","args":{"repo":"qm"}}},{"createdAt":2,"kind":"ToolCall","tool":"slack_post_message","callId":"call-2","body":{}},{"createdAt":3,"kind":"ToolCall","tool":"web","callId":"call-3","body":{"request":{"url":"https://api.notion.so/v1/pages"}}},{"createdAt":4,"kind":"ToolCall","tool":"web","callId":"call-4","body":{"url":"https://example.org/status"}},{"createdAt":5,"kind":"ToolCall","tool":"execute","callId":"call-5","body":{"purpose":"Reviewing GitHub issues"}},{"createdAt":6,"kind":"ToolCall","tool":"execute","callId":"call-6","body":{"purpose":"Checking linear complexity"}}]
-      """#
-    let items = try JSONDecoder().decode([Item].self, from: Data(source.utf8))
-    let work = NativeWorkItem.items(items)
-    XCTAssertEqual(
-      work.map { $0.service?.name }, ["GitHub", "Slack", "Notion", "example.org", nil, nil])
-    XCTAssertEqual(
-      work.map { $0.service?.logo }, ["github", "slack", "notion", nil, nil, nil])
-  }
-
   func testAgentContextUsesResolvedConversationIdentityAndLeavesAggregateWorkUnlinked() throws {
     let items = try JSONDecoder().decode(
       [Item].self,
@@ -145,55 +134,6 @@ final class NativeActivityTests: XCTestCase {
     XCTAssertEqual(
       NativeWorkItem.items(items).map(\.agentSessionID),
       ["opened-agent", "opened-agent", "other-agent", nil, nil, nil, nil])
-  }
-
-  func testAgentActivityNamesTheSpawnedTaskAndWaitingAction() throws {
-    let items = try JSONDecoder().decode(
-      [Item].self,
-      from: Data(
-        #"""
-        [{"seq":1,"createdAt":1,"kind":"ToolCall","callId":"spawn","tool":"subagents","body":{"action":"open","name":"UI audit"}},{"seq":2,"createdAt":2,"kind":"ToolResult","callId":"spawn","body":{"ok":true}},{"seq":3,"createdAt":3,"kind":"ToolCall","callId":"wait","tool":"subagents","body":{"action":"wait"}}]
-        """#.utf8))
-    let pending = try XCTUnwrap(NativeWorkItem.items([items[0]]).first)
-    XCTAssertEqual(pending.label(active: true), "Starting UI audit")
-    let completed = NativeWorkItem.items(items)
-    XCTAssertEqual(completed[0].label(active: true), "Started UI audit")
-    XCTAssertEqual(completed[1].label(active: true), "Waiting for agents")
-    XCTAssertTrue(completed.allSatisfy(\.opensAgents))
-  }
-
-  func testWorkLabelsPreferPurposeAndFallBackToToolAndAction() throws {
-    let items = try JSONDecoder().decode(
-      [Item].self,
-      from: Data(
-        #"""
-        [{"seq":1,"createdAt":1,"kind":"ToolCall","tool":"files","callId":"call-1","body":{"action":"read","path":"docs/SPEC.md"}},{"seq":2,"createdAt":2,"kind":"ToolCall","tool":"sandbox","callId":"call-2","body":{"action":"exec","purpose":"Check build"}},{"seq":3,"createdAt":3,"kind":"ToolCall","tool":"sandbox","callId":"call-3","body":{"action":"exec","command":"pwd\nls"}},{"seq":4,"createdAt":4,"kind":"ToolCall","tool":"mcp_call","callId":"call-4","body":{"mcpServer":"github","action":"search_issues"}},{"seq":5,"createdAt":5,"kind":"ToolCall","callId":"failed","tool":"files","body":{"action":"read"}},{"seq":6,"createdAt":6,"kind":"ToolResult","callId":"failed","body":{"ok":false}}]
-        """#.utf8))
-    let work = NativeWorkItem.items(items)
-    XCTAssertEqual(
-      work.map { $0.label(active: true) },
-      ["Reading SPEC.md", "Check build", "pwd", "GitHub · search issues", "Reading file · Failed"])
-    XCTAssertEqual(work[0].label(active: false), "Reading SPEC.md · Unconfirmed")
-  }
-
-  func testToolPreviewIncludesRecordedSearchAndRequestTargets() throws {
-    let items = try JSONDecoder().decode(
-      [Item].self,
-      from: Data(
-        #"""
-        [
-          {"seq":1,"createdAt":1,"kind":"ToolCall","tool":"mcp_call","callId":"call-1","body":{"mcpServer":"github","action":"search_issues","args":{"query":"is:open label:bug"}}},
-          {"seq":2,"createdAt":2,"kind":"ToolCall","tool":"mcp_call","callId":"call-2","body":{"mcpServer":"slack","action":"history","channel":"#release"}},
-          {"seq":3,"createdAt":3,"kind":"ToolCall","tool":"web","callId":"call-3","body":{"action":"fetch","url":"https://example.org/status"}},
-          {"seq":4,"createdAt":4,"kind":"ToolCall","tool":"files","callId":"call-4","body":{"action":"read","path":"docs/SPEC.md","purpose":"Check the current spec"}}
-        ]
-        """#.utf8))
-    XCTAssertEqual(
-      NativeWorkItem.items(items).map { $0.label(active: true) },
-      [
-        "GitHub · search issues · is:open label:bug", "Slack · history · #release",
-        "example.org · fetch · https://example.org/status", "Check the current spec",
-      ])
   }
 
 }

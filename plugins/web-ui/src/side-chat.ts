@@ -18,7 +18,8 @@ import { liveTurnOf } from "./working-dot";
 import type { Conversation, ConvCtx } from "./conv-types";
 import { messageEntrySeqs } from "./message-link";
 import { icon } from "./icons";
-import { brandMark, brandName, sheenLabel } from "./ui";
+import { brandMark, sheenLabel } from "./ui";
+import { brandName } from "./brand-name";
 import { errMessage } from "../../chassis/src/errors";
 import { reportHandledError } from "./browser-errors";
 

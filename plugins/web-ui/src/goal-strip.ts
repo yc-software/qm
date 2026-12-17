@@ -7,6 +7,15 @@ export interface GoalStripState {
 
 export const GOAL_RESUME_PROMPT = "Continue the goal.";
 
+export function goalStripShown(goal: GoalStripState | null | undefined): goal is GoalStripState {
+  return goal?.status === "active" || goal?.status === "paused";
+}
+
+export function goalStripTitle(goal: GoalStripState, streaming: boolean): string {
+  if (goal.status === "paused") return "Goal paused";
+  return streaming ? "Pursuing goal" : "Goal";
+}
+
 export function goalFloorLabel(floor: Record<string, unknown> | null): string | null {
   if (!floor || typeof floor !== "object") return null;
   const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null);

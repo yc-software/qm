@@ -2,11 +2,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createContext, runInContext } from "node:vm";
-import { IOS_VOICE_BUNDLE, iosVoiceBundle } from "../scripts/ios-voice.ts";
+import { IOS_BUNDLES, iosBundle } from "../scripts/ios-bundles.ts";
 
 test("the iOS app ships the current shared voice bridge, and it runs without browser globals", async () => {
-  const code = await readFile(IOS_VOICE_BUNDLE, "utf8");
-  assert.equal(code, await iosVoiceBundle(), "run node plugins/web-ui/scripts/ios-voice.ts");
+  const code = await readFile(IOS_BUNDLES.voice.path, "utf8");
+  assert.equal(code, await iosBundle("voice"), "run node plugins/web-ui/scripts/ios-bundles.ts");
   const context = createContext({ crypto: { randomUUID: () => "00000000-0000-4000-8000-000000000000" } });
   runInContext(code, context);
   const actions = runInContext(

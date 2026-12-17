@@ -39,6 +39,26 @@ export interface ItemColumns {
   body: Record<string, unknown>;
 }
 
+export const EMPTY_COLUMNS: Omit<ItemColumns, "body"> = {
+  turnId: null,
+  author: null,
+  callId: null,
+  elicitId: null,
+  wakeCause: null,
+  errorCode: null,
+  text: null,
+  tool: null,
+  step: null,
+  variant: null,
+  isError: null,
+  hidden: null,
+  externalId: null,
+  throughSeq: null,
+  targetSeq: null,
+  approved: null,
+  blobSha: null,
+};
+
 interface RequiredColumns {
   ToolCall: { callId: string };
   ToolResult: { callId: string };

@@ -40,7 +40,8 @@ import { listBackLink, listGroupsTpl, listPageHeadTpl } from "./list-page";
 import { browserRenderableImage } from "./media-layout";
 import { personaById, personaEditable, viewPersona } from "./personas";
 import { appState, syncUrlFromState } from "./shell";
-import { brandName, formatBytes } from "./ui";
+import { brandName } from "./brand-name";
+import { formatBytes } from "./format-bytes";
 import { isTouch } from "./viewport";
 
 const PAGE_SIZE = 60;

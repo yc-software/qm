@@ -218,7 +218,7 @@ final class ChatReconciliationTests: ChatStubTestCase {
     XCTAssertNil(chat.error)
     XCTAssertEqual(chat.displayedPartial, "")
     XCTAssertEqual(chat.messages.map(\.text), ["Question", "Answer", ""])
-    XCTAssertEqual(chat.messages[1].activity.compactMap(\.seq), [2, 3])
+    XCTAssertTrue(chat.messages[1].activity.isEmpty)
     XCTAssertEqual(chat.messages.last?.activity.compactMap(\.seq), [4, 5])
   }
 
@@ -235,7 +235,7 @@ final class ChatReconciliationTests: ChatStubTestCase {
     let refreshed = await chat.refresh()
     XCTAssertTrue(refreshed)
     XCTAssertEqual(chat.messages.map(\.text), ["Question", "Answer", ""])
-    XCTAssertEqual(chat.messages[1].activity.compactMap(\.seq), [2, 3])
+    XCTAssertTrue(chat.messages[1].activity.isEmpty)
     XCTAssertEqual(chat.messages.last?.activity.compactMap(\.seq), [4, 5])
     XCTAssertEqual(chat.runPresentations.count, 1)
   }
@@ -586,23 +586,23 @@ final class ChatReconciliationTests: ChatStubTestCase {
   }
 
   func testGoalFollowsEachTranscriptRefreshInsteadOfTheListRow() async throws {
-    let chat = try chat("goal-page", goal: .init(objective: "Ship the release"))
+    let chat = try chat("goal-page")
     defer { chat.client.signOut() }
-    XCTAssertEqual(chat.goal?.paused, false)
+    XCTAssertNil(chat.goal)
 
     await chat.refresh()
     XCTAssertEqual(chat.goal?.objective, "Ship the release")
-    XCTAssertEqual(chat.goal?.paused, false)
+    XCTAssertEqual(chat.goal?.status, "active")
 
     await chat.refresh()
-    XCTAssertEqual(chat.goal?.paused, true)
+    XCTAssertEqual(chat.goal?.status, "paused")
 
     await chat.refresh()
     XCTAssertNil(chat.goal)
 
     await chat.refresh()
     XCTAssertEqual(chat.goal?.objective, "Ship the release")
-    XCTAssertEqual(chat.goal?.paused, false)
+    XCTAssertEqual(chat.goal?.status, "active")
     XCTAssertTrue(chat.conversation.canReply)
   }
 

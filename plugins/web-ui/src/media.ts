@@ -6,7 +6,7 @@ import "./media.css";
 import { icon } from "./icons";
 import { tip } from "./tooltip";
 import { reportHandledError } from "./browser-errors";
-import { formatBytes } from "./ui";
+import { formatBytes } from "./format-bytes";
 import { formatDuration, justifyRows, layoutRatio, MEDIA_GAP, type MediaItem } from "./media-layout";
 import { leaveViewer, mountViewer, reducedMotion, VIEWER_EASE, viewerBar, viewerNav } from "./viewer-shell";
 

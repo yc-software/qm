@@ -9,7 +9,9 @@ import type { FileItem } from "./file-list";
 import { openFilePreviews } from "./file-open";
 import { icon } from "./icons";
 import { applyStoredTheme } from "./theme";
-import { brandMark, brandName, formatBytes } from "./ui";
+import { brandMark } from "./ui";
+import { brandName } from "./brand-name";
+import { formatBytes } from "./format-bytes";
 
 const FILE_UNAVAILABLE = "That file doesn't exist or you can't open it.";
 const filesPage = deepLinkPath(UI_BASE, "files", null);

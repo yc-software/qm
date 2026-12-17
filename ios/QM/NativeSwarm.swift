@@ -13,17 +13,36 @@ struct SwarmMember: Decodable, Identifiable, Equatable {
 }
 
 struct SwarmView: Decodable {
+  struct Board: Decodable { let sandboxId: String }
   let id: String
   let member: SwarmMember
   let peers: [SwarmMember]
+  let board: Board?
+  private let labels: NativeTranscript.Swarm
 
   enum CodingKeys: String, CodingKey {
-    case id, peers
+    case id, peers, board
     case member = "self"
+  }
+
+  init(from decoder: Decoder) throws {
+    let values = try decoder.container(keyedBy: CodingKeys.self)
+    id = try values.decode(String.self, forKey: .id)
+    member = try values.decode(SwarmMember.self, forKey: .member)
+    peers = try values.decode([SwarmMember].self, forKey: .peers)
+    board = try values.decodeIfPresent(Board.self, forKey: .board)
+    labels = try NativeTranscript.shared.display(
+      NativeTranscript.Swarm.self, "swarm", for: NativeActivityValue(from: decoder))
   }
 
   var workers: [SwarmMember] { peers.filter { $0.depth > 0 } }
   var canControlAll: Bool { member.depth == 0 }
+
+  var summary: String? { labels.summary }
+
+  var running: Bool {
+    peers.contains { $0.id != id && ["active", "starting"].contains(status(of: $0)) }
+  }
 
   var ordered: [SwarmMember] {
     guard let root = peers.first(where: { $0.id == id }) ?? peers.first else { return [] }
@@ -38,15 +57,8 @@ struct SwarmView: Decodable {
     return out
   }
 
-  func status(of member: SwarmMember, seen: Set<String> = []) -> String {
-    let parent = member.parentId.flatMap { parentID in
-      seen.contains(parentID) ? nil : peers.first { $0.id == parentID }
-    }
-    let inherited = parent.map { status(of: $0, seen: seen.union([member.id])) } ?? "active"
-    if member.control == "stopped" || inherited == "stopped" { return "stopped" }
-    if member.state == "failed" { return "failed" }
-    if member.control == "paused" || inherited == "paused" { return "paused" }
-    return member.state == "reserved" ? "starting" : "active"
+  func status(of member: SwarmMember) -> String {
+    labels.statuses[member.id] ?? "active"
   }
 
   func canControl(_ peer: SwarmMember) -> Bool {
@@ -126,6 +138,7 @@ final class SwarmModel {
 
 struct NativeSwarmWorkers: View {
   let model: SwarmModel
+  let user: String
   @Environment(\.dismiss) private var dismiss
   @State private var confirmingStopAll = false
 
@@ -147,12 +160,20 @@ struct NativeSwarmWorkers: View {
             .buttonStyle(.borderless).font(.footnote)
           }
         }
-        Section("Workers") {
+        Section {
           ForEach(swarm.ordered) { member in
             HStack(spacing: 12) {
-              VStack(alignment: .leading, spacing: 2) {
-                Text(member.label)
-                Text(swarm.status(of: member)).font(.caption).foregroundStyle(.secondary)
+              Group {
+                if let sessionID = member.sessionId {
+                  NavigationLink {
+                    NativeConversationDestination(
+                      client: model.client, user: user, sessionID: sessionID)
+                  } label: {
+                    label(member, in: swarm)
+                  }
+                } else {
+                  label(member, in: swarm)
+                }
               }
               .padding(.leading, CGFloat(min(member.depth, 6)) * 12)
               Spacer(minLength: 0)
@@ -165,6 +186,10 @@ struct NativeSwarmWorkers: View {
             }
             .buttonStyle(.borderless).font(.footnote)
           }
+        } header: {
+          Text("Workers")
+        } footer: {
+          if let board = swarm.board { Text("Shared board computer: \(board.sandboxId)") }
         }
         if let error = model.error { Text(error).font(.footnote).foregroundStyle(.red) }
       } else {
@@ -187,6 +212,13 @@ struct NativeSwarmWorkers: View {
       Text("Stopped workers cannot be resumed.")
     }
     .task { await model.load() }
+  }
+
+  private func label(_ member: SwarmMember, in swarm: SwarmView) -> some View {
+    VStack(alignment: .leading, spacing: 2) {
+      Text(member.label)
+      Text(swarm.status(of: member)).font(.caption).foregroundStyle(.secondary)
+    }
   }
 
   private func control(_ memberIDs: [String], _ state: String) {
