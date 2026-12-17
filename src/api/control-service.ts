@@ -270,13 +270,11 @@ async function canShareArtifact(
   app: App,
   type: ArtifactType,
   home: ArtifactHome,
+  cron: Cron | null,
   actor: ActingClaims,
 ): Promise<boolean> {
   if (type === "deploy") return app.canManageApp(home.id, actor);
-  if (type === "cron") {
-    const cron = await app.getCron(home.id);
-    return cron !== null && administersCron(app, cron, actor);
-  }
+  if (type === "cron") return cron !== null && administersCron(app, cron, actor);
   if (!(await personOrOwningBot(actor, () => app.samePerson(home.createdBy, actor.actorId)))) return false;
   return (
     (await managesHome(app, type, home, actor)) ||
@@ -961,13 +959,13 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       const home = await app.getArtifactHome(type, id);
       if (!home || !(await inShareAudience(app, type, home, capability)))
         return { ok: false, code: "not_found", message: `no ${ARTIFACT_NOUN[type]} "${id}"` };
-      if (!(await canShareArtifact(app, type, home, capability)))
+      const cron = type === "cron" ? await app.getCron(home.id) : null;
+      if (!(await canShareArtifact(app, type, home, cron, capability)))
         return {
           ok: false,
           code: "forbidden",
           message: `only someone who manages this ${ARTIFACT_NOUN[type]} can see and change who it is shared with`,
         };
-      const cron = type === "cron" ? await app.getCron(home.id) : null;
       const [canSetPublic, baseAccess] = await Promise.all([
         type === "deploy"
           ? app.canSetAppPublic(home.id, { createdBy: capability.actorId, botActor: capability.botActor })
@@ -1059,7 +1057,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
           message: "only an org admin, or an org owner who manages the skill, can promote it org-wide",
         };
       const noun = ARTIFACT_NOUN[req.type];
-      if (!(await canShareArtifact(app, req.type, home, capability)))
+      if (!(await canShareArtifact(app, req.type, home, cron, capability)))
         return { ok: false, code: "forbidden", message: `only someone who manages this ${noun} can share it` };
       if (req.move && !(await managesHome(app, req.type, home, capability)))
         return { ok: false, code: "forbidden", message: `only the ${noun}'s owner can move it; share it instead` };

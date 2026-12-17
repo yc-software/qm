@@ -2,7 +2,7 @@ import type { App } from "../api/app-types.ts";
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
 import type { IdentityService } from "../identity/identity-service.ts";
 import { principalDestination } from "../reach/reach.ts";
-import { parseScopeId, scopeId, type ActorAssertion, type Destination } from "../types.ts";
+import { scopeId, type ActorAssertion, type Destination } from "../types.ts";
 import type { Directory } from "./directory.ts";
 import { parseBlockAction, parseInteractionBody } from "./payloads.ts";
 import { updateSlackMessage } from "./messaging.ts";
@@ -65,12 +65,7 @@ export async function decideAppAccess(
   const actor = identity.resolve(assertion);
   if (!identity.isInternal(actor)) throw new Error("Only the app's owner can decide this request.");
   const home = await app.getArtifactHome("deploy", publishedAppId);
-  if (
-    !home ||
-    !(await (parseScopeId(home.ownerScopeId).kind === "personal"
-      ? app.belongsToScope(actor.id, home.ownerScopeId)
-      : app.canManageArtifactHome(home.ownerScopeId, home.createdBy, actor.id)))
-  )
+  if (!home || !(await app.canManageApp(publishedAppId, { actorId: actor.id })))
     throw new Error("Only the app's owner can decide this request.");
   const d = await app.getApp(publishedAppId);
   if (!d) throw new Error("That app no longer exists.");

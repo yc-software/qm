@@ -57,6 +57,7 @@ async function fixture(t: { after(fn: () => void): void }) {
   const deploy = createDeployService({
     ...singleProcessDeps(),
     canManageEmail: async (email) => (await directory.get(email))?.type === "internal",
+    managesArtifactHome: (home, createdBy, principalId) => app.canManageArtifactHome(home, createdBy, principalId),
     deliveries,
     deployAppsDomain: "apps.example.com",
     deployStore: createDeployStore(testDeployBackings()),
@@ -155,8 +156,8 @@ companyTest("approve is audited and idempotent, preserves manage access, and res
   assert.deepEqual(await f.grants(), [{ scope: person(requester), permission: "write" }]);
   assert.equal((await f.notices()).length, 2);
   await f.app.moveArtifactHome(tenant, "deploy", f.d.id, person(requester), owner);
-  await assert.rejects(f.decide(), /owner/);
-  await assert.rejects(f.decide(owner, false), /owner/);
+  assert.match(await f.decide(owner, false), /^Declined\./, "the previous owner keeps manage access");
+  await assert.rejects(f.decide("carol@example.com", false), /owner/);
 });
 
 test("requester, stranger, guest and deactivated owner cannot approve or decline", async (t) => {
