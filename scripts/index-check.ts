@@ -27,6 +27,7 @@ const productMarkdown = [
   ".codex/skills/",
 ];
 const generated = ["db/schema.sql", "db/vector.sql"];
+const testSuffixes = [".test.ts", ".test.mjs"];
 
 const baseName = (file: string) => file.slice(file.lastIndexOf("/") + 1);
 const isProse = (file: string) =>
@@ -40,7 +41,8 @@ function owned(repo: Repo, file: string) {
   const name = baseName(file);
   if (isProse(file) || isIndex(file) || unbound(file) || repo.binary.has(file) || generated.includes(file))
     return false;
-  if (name === "package.json" || lockfiles.includes(name) || name.includes(".test.")) return false;
+  if (name === "package.json" || lockfiles.includes(name) || testSuffixes.some((suffix) => name.endsWith(suffix)))
+    return false;
   return !folders(file).some((folder) => folder.endsWith("Tests"));
 }
 
