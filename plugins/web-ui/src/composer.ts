@@ -711,7 +711,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     return !isLinkedRootConversation(ctx.chat.state.forkSession);
   }
 
-  function composerForm(agent: Agent): TemplateResult {
+  function composerForm(agent: Agent, header: TemplateResult | typeof nothing = nothing): TemplateResult {
     const slack = options.slack;
     const activeRuntimeConfig = getRuntimeConfig(scopeKey());
     const selectedModel = currentModelOption();
@@ -720,7 +720,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       const selected =
         (ctx.chat.state.threadRef ? threadModelPicks.get(ctx.chat.state.threadRef) : undefined) ?? defaultModelId();
       return html`<div class="composer-wrap">
-        ${pausedApprovals.length ? composerApprovalPanel(pausedApprovals) : nothing}
+        ${header} ${pausedApprovals.length ? composerApprovalPanel(pausedApprovals) : nothing}
         <p role="status">
           ${composerState.error || activeRuntimeConfig?.unavailableReason || "Selected model is unavailable. Choose a replacement to continue."}
           ${selected}
@@ -792,7 +792,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
         @submit=${(e: Event) => submitComposer(e, agent)}
         @keydown=${(e: KeyboardEvent) => composerShortcut(e, agent, inputBlocked)}
       >
-        ${slack ? slackHint(slack) : nothing} ${slashMenu(agent)}
+        ${header} ${slack ? slackHint(slack) : nothing} ${slashMenu(agent)}
         ${
           !options.prepareSubmit && activeRuntimeConfig?.upgradeAvailable
             ? html`<div class="runtime-upgrade">
@@ -1685,7 +1685,8 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   }
 
   function restoreDraft(text: string, staged: Attachment[]): void {
-    restoreStagedOnFailure(text, staged, "");
+    if (text) restoreStagedOnFailure(text, staged, "");
+    else restageAttachments(staged, "");
     persistDraft();
     ctx.chat.drawActiveChat();
     focusComposerEnd();
@@ -1693,8 +1694,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   function restoreStagedOnFailure(text: string, staged: Attachment[], note: string): void {
     const typedSince = composerState.draft.trim();
-    composerState.draft =
-      !typedSince || typedSince === text ? text : [text, composerState.draft].filter(Boolean).join("\n");
+    composerState.draft = !typedSince || typedSince === text ? text : `${text}\n${composerState.draft}`;
     const { kept, note: capNote } = mergeStagedAttachments(staged, composerState.attachments);
     composerState.attachments = kept;
     composerState.error = combineNote(note, capNote);
@@ -2106,7 +2106,11 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     ctx.chat.state.pendingSend = null;
     if (ctx.chat.state.threadRef && ctx.chat.state.sessionId === null) dropPendingSession(ctx.chat.state.threadRef);
     renderList();
-    restoreStagedOnFailure(text, attachments, last.errorMessage || PENDING_APPROVAL_REASON);
+    const typedSince = composerState.draft.trim();
+    composerState.draft = !typedSince || typedSince === text ? text : `${text}\n${composerState.draft}`;
+    const { kept, note } = mergeStagedAttachments(attachments, composerState.attachments);
+    composerState.attachments = kept;
+    composerState.error = combineNote(last.errorMessage || PENDING_APPROVAL_REASON, note);
     persistDraft();
     ctx.chat.drawActiveChat(agent);
   }
