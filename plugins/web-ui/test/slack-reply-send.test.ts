@@ -56,13 +56,13 @@ test("Slack replies use the normal composer, show at once, and keep a rejected s
     await until(() => /Hello Slack/.test(sent()?.textContent ?? ""));
     await until(() => field.value === "" && widget.querySelector<HTMLButtonElement>(".send-btn")!.disabled);
     await until(() => /Slack denied this message\./.test(sent()?.textContent ?? ""));
-    assert.equal(document.activeElement, widget.querySelector("textarea"));
     assert.deepEqual(Object.keys(messages[0]!).sort(), ["clientMessageId", "sessionId", "text"]);
     const transcriptReads = () => h.requests.filter((path) => path.startsWith("/api/sessions/slack-chat")).length;
     const beforeSend = transcriptReads();
     succeed = true;
     [...sent()!.querySelectorAll("button")].find((button) => /Retry/.test(button.textContent!))!.click();
     await until(() => transcriptReads() > beforeSend);
+    await until(() => document.activeElement === widget.querySelector("textarea"));
     assert.doesNotMatch(sent()!.textContent!, /Slack denied/);
     assert.equal(messages.length, 2);
     assert.equal(messages[1]!.clientMessageId, messages[0]!.clientMessageId);

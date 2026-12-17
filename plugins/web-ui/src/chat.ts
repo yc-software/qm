@@ -2231,7 +2231,7 @@ export function createChatSurface(
         userAttachmentBadge(attachment, attachments),
       );
       const failure = sendFailure
-        ? html`<div class="send-failure">
+        ? html`<div class="send-failure" role="alert">
             <span>${sendFailure}</span>
             <button class="btn compact" type="button" @click=${() => void retryFailedSend(message, index)}>
               ${icon(RefreshCw, 12)} Retry

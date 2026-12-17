@@ -30,4 +30,12 @@ qm-slack-reply {
   color: var(--muted-foreground);
   font-size: var(--font-12);
   line-height: 16px;
+  white-space: nowrap;
+}
+.composer-slack-hint > .slack-mark {
+  flex: none;
+}
+.composer-slack-hint > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
