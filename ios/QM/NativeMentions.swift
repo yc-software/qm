@@ -23,12 +23,12 @@ private struct MemberMatches: Decodable { let matches: [ChatMember]? }
 enum NativeMentionText {
   private static let openers: Set<Character> = ["(", "[", "{", "\"", "'"]
 
-  private static func opens(_ character: Character?) -> Bool {
+  static func opens(_ character: Character?) -> Bool {
     guard let character else { return true }
     return character.isWhitespace || openers.contains(character)
   }
 
-  private static func isWordCharacter(_ character: Character?) -> Bool {
+  static func isWordCharacter(_ character: Character?) -> Bool {
     guard let character else { return false }
     return character == "_" || character.isLetter || character.isNumber
   }
@@ -132,10 +132,22 @@ final class NativeMentionModel {
   func pick(_ person: ChatMember) { known[person.displayName] = person }
 
   func mentioned(_ draft: String) -> [ChatMember] {
-    known.values.compactMap { person in
-      draft.range(of: "@" + person.displayName).map { ($0.lowerBound, person) }
+    let longestFirst = known.values.sorted { $0.displayName.count > $1.displayName.count }
+    var found: [ChatMember] = []
+    var index = draft.startIndex
+    while let sign = draft[index...].firstIndex(of: "@") {
+      index = draft.index(after: sign)
+      guard
+        NativeMentionText.opens(sign > draft.startIndex ? draft[draft.index(before: sign)] : nil)
+      else { continue }
+      let person = longestFirst.first { person in
+        guard draft[index...].hasPrefix(person.displayName) else { return false }
+        let end = draft.index(index, offsetBy: person.displayName.count)
+        return !NativeMentionText.isWordCharacter(end < draft.endIndex ? draft[end] : nil)
+      }
+      if let person, !found.contains(person) { found.append(person) }
     }
-    .sorted { $0.0 < $1.0 }.map(\.1)
+    return found
   }
 
   func pending(_ draft: String) -> [ChatMember] {
