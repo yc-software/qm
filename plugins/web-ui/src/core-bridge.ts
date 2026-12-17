@@ -19,6 +19,7 @@ import type {
   TextContent,
 } from "@earendil-works/pi-ai";
 import type { Agent, AgentMessage, StreamFn } from "@earendil-works/pi-agent-core";
+import { PREPARE_SEND_TOOL, SEND_DRAFT_TOOL, preparedSends } from "../../chassis/src/draft-block.ts";
 import { errChain, errMessage, swallow } from "../../chassis/src/errors.ts";
 import { userFacingFailureText } from "../../chassis/src/failure-copy.ts";
 import { groupDmText } from "./group-dm-label.ts";
@@ -586,6 +587,7 @@ export type AssistantWork = AssistantMessage & {
   edits?: AssistantWork[];
   editedAt?: number;
   replySeq?: number;
+  draftSends?: string;
   runId?: string;
 };
 
@@ -1319,23 +1321,13 @@ export interface DraftSend {
   text: string;
 }
 
-const SEND_DRAFT_TOOL = "send_draft";
-
-export async function sendDraft(threadRef: string, draft: DraftSend): Promise<void> {
+export async function sendDraft(threadRef: string, options: TurnOptions, draft: DraftSend): Promise<void> {
   const failed = (reason?: string) => new Error(reason || "Could not send the draft.");
-  const submit = await api<{ runId?: string; reason?: string }>("/api/turn", {
-    method: "POST",
-    body: JSON.stringify({ ...turnRequestBody(threadRef, "", undefined), idempotencyKey: mintSendKey(), draft }),
-  });
+  const turn = turnRequestBody(threadRef, "", undefined, () => options, { idempotencyKey: mintSendKey() });
+  const submit = await postTurn<{ runId?: string; reason?: string }>({ ...turn, draft });
   if (!submit.runId) throw failed(submit.reason);
-  for (;;) {
-    const run = await api<RunPoll>(runPath(submit.runId, ""), { signal: AbortSignal.timeout(RUN_REQUEST_TIMEOUT_MS) });
-    if (runIsTerminal(run)) {
-      if (run.result?.status === "silent") return;
-      throw failed(run.result?.reason);
-    }
-    await sleep(POLL_MS);
-  }
+  const settled = await watchRun(submit.runId);
+  if (settled?.run.result?.status !== "silent") throw failed(settled?.run.result?.reason);
 }
 
 export function mintSendKey(): string {
@@ -2362,6 +2354,9 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
         ...deliveryFiles.slice(before),
       ];
   };
+  const prepared = new Map<string, Item[]>();
+  const sendableDrafts = (reply: Item): string =>
+    [...preparedSends(prepared.get(reply.turnId ?? "") ?? [])].flatMap(([to, send]) => (send ? [to] : [])).join("\n");
   const flushWork = (
     text: string,
     at?: number,
@@ -2369,7 +2364,7 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
     timing?: { startedAt?: number; finishedAt?: number },
     stopped = false,
     entrySeqs: number[] = [],
-    replySeq?: number,
+    reply?: Item,
   ): void => {
     if (!text && !pending.length && !deliveryFiles.length && !stopped) return;
     if (stopped) stoppedShown = true;
@@ -2396,7 +2391,7 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
       persisted: true,
       ...(turn.id !== null ? { runId: turn.id } : {}),
       ...(entrySeqs.length ? { entrySeqs } : {}),
-      ...(replySeq !== undefined && text ? { replySeq } : {}),
+      ...(reply && text ? { replySeq: reply.seq, draftSends: sendableDrafts(reply) } : {}),
       content: [{ type: "text", text }],
       stopReason: stopped ? "aborted" : "stop",
       timestamp: at ?? pending[pending.length - 1]?.createdAt,
@@ -2439,6 +2434,7 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
     }
     if (isWorkHistoryItem(e)) {
       if (e.tool === SEND_DRAFT_TOOL) continue;
+      if (e.tool === PREPARE_SEND_TOOL && e.turnId) prepared.set(e.turnId, [...(prepared.get(e.turnId) ?? []), e]);
       if (e.kind === "ToolCall") {
         const postText = postCallText(e);
         if (postText !== null && e.callId) {
@@ -2508,7 +2504,7 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
           pending.push({ ...e, variant: "narration", body: { demoted: true } });
           flushWork("", e.createdAt, false, timing, stopped, [e.seq]);
         } else {
-          flushWork(text, e.createdAt, !posted, timing, stopped, [e.seq], e.seq);
+          flushWork(text, e.createdAt, !posted, timing, stopped, [e.seq], e);
         }
       }
       tagPersona(e, out.slice(turn.start));

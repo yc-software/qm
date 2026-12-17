@@ -13,6 +13,7 @@ export interface MessageRevisionPayload {
   sideChatId?: string;
   speakerId?: string;
   editedBy?: string;
+  sent?: true;
 }
 
 export interface MessageVersion {

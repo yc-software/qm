@@ -53,7 +53,7 @@ export async function editReply(
   session: EditedSession,
   reply: Item,
   rewrite: ReplyRewrite,
-  by: Pick<MessageRevisionPayload, "speakerId" | "sideChatId" | "editedBy">,
+  by: Pick<MessageRevisionPayload, "speakerId" | "sideChatId" | "editedBy" | "sent">,
   idleOnly: boolean,
 ): Promise<ReplyEdit> {
   const current = async () => (await currentVersions(deps.sessions, session.id, [reply])).get(reply.seq)!;

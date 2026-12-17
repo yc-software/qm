@@ -138,7 +138,7 @@ import {
 import { withBase, api, fileContentUrl } from "./core-fetch";
 import { approvalRecord } from "./approval-card";
 import type { DraftCard, DraftChange } from "./draft-card";
-import { preparedSendsIn, saveDraftEdit, sendDraftCard } from "./draft-cards";
+import { saveDraftEdit, sendDraftCard } from "./draft-cards";
 import {
   buildTimeline,
   rowArgs,
@@ -1081,6 +1081,7 @@ export function createChatSurface(
   }
 
   let transcriptRefresh: Promise<void> = Promise.resolve();
+
   function refreshTranscriptFromItems(agent: Agent): Promise<void> {
     const refresh = replaceTranscriptFromItems(agent);
     transcriptRefresh = refresh;
@@ -1944,8 +1945,6 @@ export function createChatSurface(
       `;
     }
     render(content, chatState.host);
-    const draftsBusy = agent.state.isStreaming || !ctx.composer.readyToSend();
-    for (const card of chatState.host.querySelectorAll("qm-draft")) card.toggleAttribute("busy", draftsBusy);
     transcriptViewport.afterRender();
     const host = chatState.host;
     requestAnimationFrame(() => {
@@ -2330,7 +2329,14 @@ export function createChatSurface(
             messageEntrySeqs(msg).filter((seq) => !inlineSteers.has(seq)),
           ),
           streaming: isStreaming,
-          content: html`${workView} ${assistantContent(msg, isStreaming, showWork, draftsAboveReply(message), false)}
+          content: html`${workView}
+          ${assistantContent(
+            msg,
+            isStreaming,
+            showWork,
+            draftsAboveReply(message),
+            index >= 0 && draftCardsEditable(msg, isStreaming),
+          )}
           ${assistantFileList(deliveredFiles)} ${turnError(message, msg)} ${replyVersionsPanel(versions, message)}`,
           meta: isStreaming ? nothing : messageMeta(message, index),
         });
@@ -2627,7 +2633,7 @@ export function createChatSurface(
       !isStreaming &&
       (message as AssistantWork).replySeq !== undefined &&
       !readOnly.active() &&
-      chatState.threadRef?.startsWith("web:") === true
+      (listedSession() ?? chatState.forkSession)?.surface === "web"
     );
   }
 
@@ -2637,7 +2643,8 @@ export function createChatSurface(
     if (!agent || !sessionId || !threadRef) return;
     const card = event.target as DraftCard;
     const { send, text } = event.detail;
-    const work = send ? sendDraftCard(threadRef, seq, card, text) : saveDraftEdit(sessionId, seq, card, text);
+    const target = { scopeId: chatState.scopeId, channelName: chatState.contextName };
+    const work = send ? sendDraftCard(threadRef, target, seq, card, text) : saveDraftEdit(sessionId, seq, card, text);
     void work
       .then(
         () => "",
@@ -2673,12 +2680,11 @@ export function createChatSurface(
                 @qm-draft-change=${(event: CustomEvent<DraftChange>) =>
                   changeDraftCard((message as AssistantWork).replySeq!, event)}
               >
-                ${markdown(
-                  body,
-                  animating,
-                  isStreaming && work ? streamedAnswer(baseline, work) : baseline,
-                  draftCards ? { source: chunk.text, sends: preparedSendsIn(work?.activity) } : undefined,
-                )}
+                ${markdown(body, animating, isStreaming && work ? streamedAnswer(baseline, work) : baseline, {
+                  source: chunk.text,
+                  editable: draftCards,
+                  sends: (message as AssistantWork).draftSends ?? "",
+                })}
               </div>`,
           ),
         );

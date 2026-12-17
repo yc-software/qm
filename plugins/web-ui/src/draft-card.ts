@@ -21,7 +21,6 @@ export class DraftCard extends LitElement {
     index: { type: Number },
     editable: { type: Boolean },
     sendable: { type: Boolean },
-    busy: { type: Boolean },
     edited: { state: true },
     sending: { state: true },
     failure: { state: true },
@@ -33,7 +32,6 @@ export class DraftCard extends LitElement {
   declare index: number;
   declare editable: boolean;
   declare sendable: boolean;
-  declare busy: boolean;
   declare edited: string | null;
   declare sending: boolean;
   declare failure: string;
@@ -46,7 +44,6 @@ export class DraftCard extends LitElement {
     this.index = -1;
     this.editable = false;
     this.sendable = false;
-    this.busy = false;
     this.edited = null;
     this.sending = false;
     this.failure = "";
@@ -70,7 +67,7 @@ export class DraftCard extends LitElement {
 
   private announce(send: boolean): void {
     const text = withoutTrailingLines(this.edited ?? this.saved);
-    if (!this.editable || this.sending || !text.trim() || (send && this.busy)) return;
+    if (!this.editable || this.sending || !text.trim()) return;
     if (!send && text === this.saved) {
       this.edited = null;
       return;
@@ -147,7 +144,7 @@ export class DraftCard extends LitElement {
               ? html`<button
                   type="button"
                   class="draft-card-action draft-card-send"
-                  ?disabled=${this.busy || this.sending || !text.trim()}
+                  ?disabled=${this.sending || !text.trim()}
                   @click=${() => this.announce(true)}
                 >
                   ${this.sending ? "Sending…" : "Send"}

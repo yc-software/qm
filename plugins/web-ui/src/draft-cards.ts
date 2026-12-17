@@ -1,18 +1,6 @@
-import { draftRecipient } from "../../chassis/src/draft-block.ts";
-import { sendDraft } from "./core-bridge.ts";
+import { sendDraft, type TurnOptions } from "./core-bridge.ts";
 import { api } from "./core-fetch.ts";
 import type { DraftCard } from "./draft-card.ts";
-import { activityItems, type RunActivityEntry } from "./items.ts";
-
-export function preparedSendsIn(activity: readonly RunActivityEntry[] | undefined): string {
-  return activityItems(activity ?? [])
-    .flatMap((item) => {
-      const to = (item.body.prepared as { to?: unknown } | undefined)?.to;
-      const prepared = item.kind === "ToolResult" && item.tool === "prepare_send" && item.isError !== true;
-      return prepared && typeof to === "string" ? [draftRecipient(to).toLowerCase()] : [];
-    })
-    .join("\n");
-}
 
 const tails = new WeakMap<DraftCard, Promise<void>>();
 
@@ -37,6 +25,12 @@ export function saveDraftEdit(sessionId: string, seq: number, card: DraftCard, t
   });
 }
 
-export function sendDraftCard(threadRef: string, seq: number, card: DraftCard, text: string): Promise<void> {
-  return inTurn(card, text, (base) => sendDraft(threadRef, { seq, index: card.index, base, text }));
+export function sendDraftCard(
+  threadRef: string,
+  options: TurnOptions,
+  seq: number,
+  card: DraftCard,
+  text: string,
+): Promise<void> {
+  return inTurn(card, text, (base) => sendDraft(threadRef, options, { seq, index: card.index, base, text }));
 }

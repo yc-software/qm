@@ -653,7 +653,16 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const surface = input.surface ? deps.surfaces.get(input.surface) : undefined;
       const capabilities = turnCapabilities(surface, input);
       const liveReplies = capabilities?.liveReplies === true;
-      const admissionRefusal = await admitAudienceAndBudget(tenant, deps, conversation, actor, surface, external);
+      const spendsOnModel = !input.draftSend;
+      const admissionRefusal = await admitAudienceAndBudget(
+        tenant,
+        deps,
+        conversation,
+        actor,
+        surface,
+        external,
+        spendsOnModel,
+      );
       if (admissionRefusal) return admissionRefusal;
 
       const scopeId = deps.resolution.scopeFor(conversation, actor);
@@ -692,7 +701,13 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           : undefined;
       const audit = (event: Omit<AuditEvent, "at" | "principalId" | "scopeLabel">) =>
         deps.auditLog.record(tenant, { at: Date.now(), principalId: actor.id, scopeLabel: scopeId, ...event });
-      const { spendLimit, refusal: spendRefusal } = await checkSpendLimit(tenant, spendLimits, deps, scopeId, audit);
+      const { spendLimit, refusal: spendRefusal } = await checkSpendLimit(
+        tenant,
+        spendsOnModel ? spendLimits : undefined,
+        deps,
+        scopeId,
+        audit,
+      );
       if (spendRefusal) return spendRefusal;
       const botRequester = input.botActor === true;
       const noApprover = botRequester || isSystemActor(actor.id);
@@ -1466,14 +1481,14 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         if (replay) return replay;
       }
 
-      const contextWindow = deps.sessions.getContextWindow(session.id);
-      const snapshot = context.memorySnapshot(session.id);
-      void contextWindow.catch(() => undefined);
+      const contextWindow = spendsOnModel ? deps.sessions.getContextWindow(session.id) : undefined;
+      const snapshot = spendsOnModel ? context.memorySnapshot(session.id) : undefined;
+      void contextWindow?.catch(() => undefined);
       const recallOutcomes: MemoryProviderOutcome[] = [];
-      const loadedFacts = snapshot.then((view) => view.loaded);
-      void loadedFacts.catch(() => undefined);
+      const loadedFacts = snapshot?.then((view) => view.loaded);
+      void loadedFacts?.catch(() => undefined);
       const recallFor = async (history: Item[]) => {
-        if (appEdit) return { recalled: [], cards: [] };
+        if (appEdit || !loadedFacts) return { recalled: [], cards: [] };
         const startedAt = Date.now();
         const [recalled, cards] = await Promise.all([
           context.recallMemory(
@@ -1491,9 +1506,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       };
       const importsOverheard = (!input.envelopeWrapped || humanInput) && !!input.overheard?.length;
       const earlyRecall =
-        input.approval || importsOverheard || ambientTurn || input.cronScript || input.draftSend
+        input.approval || importsOverheard || ambientTurn || input.cronScript
           ? undefined
-          : contextWindow.then((window) => recallFor(filterHistory(forModelContext(window.items))));
+          : contextWindow?.then((window) => recallFor(filterHistory(forModelContext(window.items))));
       void earlyRecall?.catch(() => undefined);
 
       audit({
@@ -1760,10 +1775,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           await Promise.all(pendingScreenRequests.splice(0).map((rec) => recordScreenRequest(rec)));
           return true;
         });
-        const [memoryWindow, memoryView] = await Promise.all([contextWindow, snapshot]);
+        const [memoryWindow, loadedMemory] = await Promise.all([contextWindow, snapshot]);
         let historyAppended = input.approval !== undefined;
         const historyWindow = () => deps.sessions.getContextWindow(session.id);
-        const turnWindow = async () => (historyAppended ? historyWindow() : memoryWindow);
+        const turnWindow = async () => (historyAppended ? historyWindow() : (memoryWindow ?? historyWindow()));
         const approvalTurn: ApprovalDecisionTurn = {
           deps,
           input,
@@ -2214,6 +2229,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             record: (item) => withManagedRosterVersion(() => deps.sessions.append(writer, item)),
             signal: turnAbort.signal,
           });
+        const memoryView = loadedMemory ?? (await context.memorySnapshot(session.id));
         const script =
           input.surface === "cron" && !input.sessionSenderId && (!isRetry || !input.resumeCause)
             ? input.cronScript

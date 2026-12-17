@@ -1,7 +1,7 @@
 import "./marked-dedupe.ts";
 import "./mermaid-block.ts";
 import "./draft-card.ts";
-import { draftBlocks, draftRecipient, type DraftBlock } from "../../chassis/src/draft-block.ts";
+import { draftBlocks, draftRecipientKey } from "../../chassis/src/draft-block.ts";
 import { MarkdownBlock } from "@mariozechner/mini-lit/dist/MarkdownBlock.js";
 import "@mariozechner/mini-lit/dist/CodeBlock.js";
 import { ReactiveElement, render, type PropertyValues } from "lit";
@@ -169,36 +169,33 @@ export class StableMarkdown extends ReactiveElement {
       this.renderer.isThinking = this.isThinking;
       render(this.renderer.render(), this.staging);
       const target = this.staging.cloneNode(true) as HTMLElement;
-      let blocks: DraftBlock[] | undefined;
-      let nextDraft = 0;
+      const drafts = [...target.querySelectorAll("code-block")].filter(
+        (code) => code.getAttribute("language")?.toLowerCase() === "draft",
+      );
+      const source = this.draftSource || this.content;
+      const stored = drafts.length ? draftBlocks(source, new Marked().lexer(source)) : [];
+      for (const [index, code] of drafts.entries()) {
+        const card = document.createElement("qm-draft");
+        const block = stored.length === drafts.length ? stored[index] : undefined;
+        card.setAttribute(
+          "text",
+          block?.text ??
+            new TextDecoder().decode(
+              Uint8Array.from(atob(code.getAttribute("code") ?? ""), (character) => character.charCodeAt(0)),
+            ),
+        );
+        if (block?.to) card.setAttribute("to", block.to);
+        if (block?.sent) card.setAttribute("sent", "");
+        if (block && this.drafts && block.start >= 0 && !block.sent && !this.isStreaming) {
+          card.setAttribute("index", String(index));
+          card.setAttribute("editable", "");
+          if (block.to && this.draftSends.split("\n").includes(draftRecipientKey(block.to)))
+            card.setAttribute("sendable", "");
+        }
+        code.replaceWith(card);
+      }
       for (const code of target.querySelectorAll("code-block")) {
         const language = code.getAttribute("language")?.toLowerCase();
-        if (language === "draft") {
-          const card = document.createElement("qm-draft");
-          const text = new TextDecoder().decode(
-            Uint8Array.from(atob(code.getAttribute("code") ?? ""), (character) => character.charCodeAt(0)),
-          );
-          card.setAttribute("text", text);
-          const source = this.draftSource || this.content;
-          blocks ??= draftBlocks(source, new Marked().lexer(source));
-          const at = blocks.findIndex(
-            (candidate, index) => index >= nextDraft && candidate.text.trimEnd() === text.trimEnd(),
-          );
-          const block = blocks[at];
-          if (block) {
-            nextDraft = at + 1;
-            if (block.to) card.setAttribute("to", block.to);
-            if (block.sent) card.setAttribute("sent", "");
-            if (this.drafts && block.start >= 0 && !block.sent && !this.isStreaming) {
-              card.setAttribute("index", String(at));
-              card.setAttribute("editable", "");
-              if (block.to && this.draftSends.split("\n").includes(draftRecipient(block.to).toLowerCase()))
-                card.setAttribute("sendable", "");
-            }
-          }
-          code.replaceWith(card);
-          continue;
-        }
         if (language !== "mermaid") continue;
         const diagram = document.createElement("qm-mermaid");
         diagram.setAttribute(

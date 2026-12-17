@@ -357,9 +357,19 @@ export function reconstructMessagesFromHistory(
   let previous: Item | undefined;
   let previousUser: Item | undefined;
   let batch: AssistantMessage | undefined;
+  let turnId: string | null = null;
+  const cardEdits = new Map<number, PiReplayMessage>();
+  const showCardEdits = (): void => {
+    raw.push(...cardEdits.values());
+    cardEdits.clear();
+  };
   for (const e of history) {
     const prior = previous;
     previous = e;
+    if (e.turnId && e.turnId !== turnId) {
+      showCardEdits();
+      turnId = e.turnId;
+    }
     const summary = contextSummary(e);
     if (summary) {
       raw.push(userMsg(`${contextSummaryHeader(summary.throughSeq, e.createdAt)}\n${summary.text}`, e.createdAt));
@@ -420,15 +430,9 @@ export function reconstructMessagesFromHistory(
       if (t) raw.push(userMsg(deliveryNote(t), e.createdAt));
     } else if (e.kind === "Retraction") {
       const revision = messageRevision(e);
-      const replaced = prior && messageRevision(prior);
-      if (
-        revision?.editedBy &&
-        replaced?.editedBy &&
-        replaced.targetSeq !== undefined &&
-        replaced.targetSeq === revision.targetSeq
-      )
-        raw.pop();
-      if (revision) raw.push(userMsg(renderMessageRevision(revision), e.createdAt));
+      const note = revision && !revision.sent ? userMsg(renderMessageRevision(revision), e.createdAt) : undefined;
+      if (note && revision?.editedBy && revision.targetSeq !== undefined) cardEdits.set(revision.targetSeq, note);
+      else if (note) raw.push(note);
     } else if (e.kind === "Wake") {
       const { kind, text, objective } = e.body;
       if (kind === "goal_cancelled") {
@@ -452,6 +456,7 @@ export function reconstructMessagesFromHistory(
       }
     }
   }
+  showCardEdits();
 
   const out: PiReplayMessage[] = [];
   for (const m of raw) {

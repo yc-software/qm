@@ -335,9 +335,7 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
     ? { desktopApp: true as const, window: desktopClientId, ...(installationId ? { installationId } : {}) }
     : { desktopApp: false as const };
   const surfaceBriefing = isObj(p.surfaceBriefing) && !Array.isArray(p.surfaceBriefing) ? p.surfaceBriefing : undefined;
-  if (draftSend) {
-    const blocked = await ctx.app.pendingApprovalForThread(threadRef, user);
-    if (blocked) return sendJson(ctx.res, 409, { error: "pending_approval", message: blocked.reason });
+  if (draftSend)
     return submitTurn(
       ctx,
       {
@@ -346,7 +344,6 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
       },
       { draftSend },
     );
-  }
   return submitTurn(
     ctx,
     {

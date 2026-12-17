@@ -26,20 +26,15 @@ async function drafted() {
   });
   const session = (await sessions.get(turn.sessionId!))!;
   const writer = { sessionId: session.id, turnId: randomUUID() };
-  await sessions.append(writer, {
-    kind: "ToolResult",
-    tool: "prepare_send",
-    callId: "prepared",
-    text: "Prepared.",
-    body: {
-      prepared: {
-        to: "Ada  on slack",
-        tool: "api_request",
-        input: { method: "POST", path: "/v1/reach", body: { recipient: "Ada" } },
-        textAt: ["body", "text"],
-      },
-    },
-  });
+  const prepare = (to: string, recipient: string) =>
+    sessions.append(writer, {
+      kind: "ToolResult",
+      tool: "prepare_send",
+      callId: randomUUID(),
+      text: "Prepared.",
+      body: { prepared: { to, method: "POST", path: "/v1/reach", body: { recipient }, textAt: ["text"] } },
+    });
+  await prepare("Ada  on slack", "ada@example.com");
   const reply = await sessions.append(writer, { kind: "AgentMessage", text: REPLY });
   const current = async () => (await currentVersions(sessions, session.id, [reply])).get(reply.seq)!.text;
   const requests: unknown[] = [];
@@ -59,16 +54,15 @@ async function drafted() {
             body: status < 400 ? { ok: true } : { error: "not_found", message: "No one is named Ada." },
           };
         },
-        callMcpTool: async () => "",
-        mcpToolNeedsApproval: async () => false,
       },
       record: (item) => sessions.append({ sessionId: session.id, turnId: runId }, item),
     });
-  return { ...core, session, reply, current, requests, send, fail: () => (status = 404) };
+  const replayed = async () => JSON.stringify(reconstructMessagesFromHistory(await sessions.getItems(session.id)));
+  return { ...core, session, writer, reply, prepare, current, requests, send, replayed, fail: () => (status = 404) };
 }
 
-test("a person edits a reply's drafts while a turn runs, and the agent reads the latest text once", async () => {
-  const { app, sessions, session, reply, current } = await drafted();
+test("a person edits a reply's drafts while a turn runs, and the agent reads the latest text once that turn ends", async () => {
+  const { app, sessions, session, writer, reply, current, replayed } = await drafted();
   const edit = (index: number, base: string, text: string, who = "U1") =>
     app.editReplyDraft(who, session.id, reply.seq, { index, base, text }, "Una");
   const refusal = async (...change: Parameters<typeof edit>) => {
@@ -94,13 +88,15 @@ test("a person edits a reply's drafts while a turn runs, and the agent reads the
       "````draft to Ada on Slack\nShip on Monday.\n```\nNot a draft\n```\n````",
     ),
   );
-  const replayed = JSON.stringify(reconstructMessagesFromHistory(await sessions.getItems(session.id)));
-  assert.equal(replayed.split("<message-edited").length, 2);
-  assert.ok(replayed.includes(`<message-edited seq=\\"${reply.seq}\\" from=\\"agent\\" edited-by=\\"Una\\">`));
+  await sessions.append(writer, { kind: "AgentMessage", text: "Still working" });
+  const shown = await replayed();
+  assert.equal(shown.split("<message-edited").length, 2);
+  assert.ok(shown.indexOf("Still working") < shown.indexOf("<message-edited"));
+  assert.ok(shown.includes(`<message-edited seq=\\"${reply.seq}\\" from=\\"agent\\" edited-by=\\"Una\\">`));
 });
 
-test("Send runs the prepared call with the card's text and marks the draft sent only when it succeeds", async () => {
-  const { sessions, session, current, requests, send, fail } = await drafted();
+test("Send makes the prepared request with the card's text and marks the draft sent only when it succeeds", async () => {
+  const { sessions, session, prepare, current, requests, send, fail } = await drafted();
   const results = async () =>
     (await sessions.getItems(session.id)).filter((item) => item.kind === "ToolResult" && item.tool === "send_draft");
 
@@ -117,22 +113,27 @@ test("Send runs the prepared call with the card's text and marks the draft sent 
   assert.deepEqual([failed.status, failed.reason], ["refused", "No one is named Ada."]);
   assert.equal(await current(), REPLY.replace("Ship on Friday.", "Ship on Monday."));
   assert.equal((await results()).at(-1)!.isError, true);
+  assert.equal((await send(0, "Ship on Monday.", "Ship on Monday.", run)).status, "refused");
+  assert.equal(requests.length, 1);
 
-  const repeat = await send(0, "Ship on Monday.", "Ship on Monday.", run);
-  assert.equal(repeat.status, "refused");
+  await prepare("Ada on Slack", "someone-else@example.com");
+  assert.equal((await send(0, "Ship on Monday.", "Ship on Monday.")).status, "refused");
   assert.equal(requests.length, 1);
 });
 
-test("a sent draft reads as sent, cannot change, and is not sent twice", async () => {
-  const { app, session, reply, current, requests, send } = await drafted();
+test("a sent draft reads as sent, cannot change, is not sent twice, and reaches the agent as the request made", async () => {
+  const { app, session, reply, current, requests, send, replayed } = await drafted();
   assert.equal((await send(0, "Ship on Friday.", "Ship on Monday.")).status, "silent");
   assert.deepEqual(requests, [
-    { method: "POST", path: "/v1/reach", body: { recipient: "Ada", text: "Ship on Monday." } },
+    { method: "POST", path: "/v1/reach", body: { recipient: "ada@example.com", text: "Ship on Monday." } },
   ]);
   assert.equal(
     await current(),
     REPLY.replace("draft to Ada on Slack\nShip on Friday.", "draft sent to Ada on Slack\nShip on Monday."),
   );
+  const shown = await replayed();
+  assert.ok(shown.includes('"name":"send_draft"') && shown.includes('"text":"Ship on Monday."'));
+  assert.ok(!shown.includes("<message-edited"));
   assert.equal((await send(0, "Ship on Monday.", "Ship on Monday.")).status, "silent");
   assert.equal((await send(0, "Ship on Monday.", "Ship on Tuesday.")).status, "refused");
   assert.equal(requests.length, 1);
@@ -144,4 +145,12 @@ test("a sent draft reads as sent, cannot change, and is not sent twice", async (
     "Una",
   );
   assert.equal(edit && !edit.ok && edit.reason, "conflict");
+});
+
+test("a send whose Sent mark cannot be saved says the message went", async () => {
+  const { sessions, requests, send } = await drafted();
+  sessions.appendEdit = async () => null;
+  const result = await send(0, "Ship on Friday.", "Ship on Monday.");
+  assert.match(result.reason ?? "", /^The message was sent, but this card could not be marked sent/);
+  assert.equal(requests.length, 1);
 });

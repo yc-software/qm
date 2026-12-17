@@ -94,7 +94,7 @@ test("an editable draft saves what was typed when focus leaves, sends from Send,
   Object.assign(card, { to: "Ada on Slack", index: 1, editable: true });
   await card.updateComplete;
   assert.equal(card.querySelector(".draft-card-send"), null);
-  Object.assign(card, { sendable: true, busy: true });
+  card.sendable = true;
   await card.updateComplete;
   const send = card.querySelector<HTMLButtonElement>(".draft-card-send")!;
   card.querySelector<HTMLButtonElement>(".draft-card-pencil")!.click();
@@ -105,9 +105,6 @@ test("an editable draft saves what was typed when focus leaves, sends from Send,
   card.dispatchEvent(new dom.window.FocusEvent("focusout", { relatedTarget: send }));
   assert.deepEqual(changes, []);
   card.dispatchEvent(new dom.window.FocusEvent("focusout"));
-  assert.equal(send.disabled, true);
-  card.busy = false;
-  await card.updateComplete;
   send.click();
   assert.deepEqual(changes, [
     { text: "Hello Ada.", send: false },

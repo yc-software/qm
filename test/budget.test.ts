@@ -61,4 +61,6 @@ test("a principal over budget is refused by the app", async () => {
   const second = await app.turn(dm("again"));
   assert.equal(second.status, "refused");
   assert.match(second.reason ?? "", /budget exceeded/);
+  const send = await app.turn({ ...dm(""), draftSend: { seq: 1, index: 0, base: "Hi", text: "Hi" } });
+  assert.equal(send.reason, "This draft can no longer be changed from here.");
 });

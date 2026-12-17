@@ -1,7 +1,7 @@
 import { hasAllPeople } from "../directory/person.ts";
 import { isShownReply, isUserItem, type Item } from "../sessions/items.ts";
-import type { SessionStore } from "../sessions/session-store.ts";
 import { replaceUnique } from "../util/text.ts";
+import type { SessionStore } from "../sessions/session-store.ts";
 import { announceReplyEdit, editReply, type ReplyEdit, type ReplyEditDeps } from "./reply-edit.ts";
 
 export type SideChatSourceEdit = (oldText: string, newText: string) => Promise<{ ok: boolean; message: string }>;
