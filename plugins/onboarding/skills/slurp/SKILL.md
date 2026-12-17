@@ -31,9 +31,8 @@ Call `card` with kind `slurp` and one item per row, using the script's id, group
 detail. Merge duplicates, keep the order. Reply with one short line; every box starts checked.
 If nothing turned up, say so and offer the regular onboarding instead.
 
-Their next message lists what to set up and what to leave alone, with each item's id in
-brackets. Nothing outside "Set these up" is opened, read, signed into or imported, even if it
-looks useful.
+Their next message lists what to set up, with each item's id in brackets. Nothing it doesn't
+list is opened, read, signed into or imported, even if it looks useful.
 
 ## 3. Sign in
 
