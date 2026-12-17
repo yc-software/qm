@@ -10,7 +10,6 @@ import {
   DESKTOP_CODE_REQUIRED_TEXT,
   desktopCallFor,
   desktopInstallationIdOf,
-  NO_DESKTOP_TEXT,
   NO_MAC_ANSWER_TEXT,
 } from "../src/surfaces/desktop-calls.ts";
 import { uiStateId, UI_STATE_MAX_BYTES } from "../src/surfaces/ui-state.ts";
@@ -73,7 +72,7 @@ const events: SessionStateEvent[] = [];
 built.sessionStateBus.subscribe((event) => {
   if (event.state === "ui") events.push(event);
 });
-const relay = { bus: built.sessionStateBus, uiState: built.uiState, signals: built.signals };
+const relay = { publicWebUrl: base, bus: built.sessionStateBus, uiState: built.uiState, signals: built.signals };
 const [windowA, windowB] = [randomUUID(), randomUUID()];
 
 const call = (opts: { clientId?: string; signal?: AbortSignal; timeoutMs?: number; args?: unknown } = {}) =>
@@ -139,8 +138,18 @@ test("a call from a desktop app turn is claimable only by the window that sent i
   assert.deepEqual(await pending, { content: "ok" });
 });
 
-test("with no desktop app connected the call ends with a clear error", async () => {
-  assert.deepEqual(await call({ timeoutMs: 500 }), { content: NO_DESKTOP_TEXT, isError: true });
+test("with no desktop app connected the call offers a link to the installer download", async (t) => {
+  const result = await call({ timeoutMs: 500 });
+  const link = typeof result === "object" && result.isError ? result.content.split("](")[1]?.split(")")[0] : undefined;
+  assert.equal(link, `${base}/api/desktop/download`);
+  const original = globalThis.fetch;
+  t.mock.method(console, "error", () => {});
+  t.mock.method(globalThis, "fetch", (input: string | URL | Request, init?: RequestInit) =>
+    String(input).endsWith("/RELEASES.json") ? Promise.resolve(new Response("{}")) : original(input, init),
+  );
+  const response = await fetch(String(link));
+  assert.equal(response.status, 503);
+  assert.match(await response.text(), /installer couldn't be downloaded/);
   const id = await announced();
   assert.equal((await post(`${id}/claim`, { desktopClientId: windowA })).status, 404);
 });
@@ -160,7 +169,8 @@ test("a call pinned to a machine that is gone fails without running elsewhere, a
   const id = await announced();
   assert.equal((await post(`${id}/claim`, { desktopClientId: windowA })).status, 404);
   assert.deepEqual(await gone, { content: NO_MAC_ANSWER_TEXT, isError: true });
-  assert.deepEqual(await call({ args: { list: true } }), { content: NO_DESKTOP_TEXT, isError: true });
+  const empty = await call({ args: { list: true } });
+  assert.ok(typeof empty === "object" && empty.isError && empty.content.includes(`${base}/api/desktop/download`));
   await announced();
   assert.deepEqual(await call({ args: {} }), { content: DESKTOP_CODE_REQUIRED_TEXT, isError: true });
 });
