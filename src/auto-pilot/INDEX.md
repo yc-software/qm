@@ -6,11 +6,11 @@ Auto-pilot lets an agent turn ship code with less human review. Core reviews a c
 
 ## Entry points
 
-- Model tool `auto_pilot`, actions `review` and `waive`: `src/agent/agent-tools/auto-pilot.ts#autoPilotTools`. The tool exists only on turns where auto-pilot is on, and `waive` is declared `needsApproval` (`src/agent/agent-tools.ts#only the person can waive a finding of QM's review`).
+- Model tool `auto_pilot`, actions `review` and `waive`: `src/agent/agent-tools/auto-pilot.ts#autoPilotTools`. The tool's availability and approval rule: `src/agent/INDEX.md` (Can and can't).
 - `src/auto-pilot/service.ts#createAutoPilot`: built per turn by `src/tools/primitives.ts#createAutoPilot`, which supplies the shell runner, the file collector and the memory readers. Methods `review`, `waive`, `contentReviewed`.
 - `src/auto-pilot/service.ts#AskReviewer`: the model call behind every judgement here (review, tier, consent, revision comparison). The built app's implementation is `src/wiring.ts#auto-pilot-review`: base model, purpose `judge`, and it calls `src/auto-pilot/service.ts#assertReviewFits` first.
-- Publish gate: `src/tools/primitives.ts#contentReviewed` refuses an app publish that ships files with no cleared review of exactly those files, on turns where auto-pilot is on.
-- `GET /v1/auto-pilot/reviews/:id` (`src/api/routes/auto-pilot.ts#reviewStatus`): 200 when the review is cleared, 409 when not, 404 when there is none. Token audience `auto-pilot-review`, minted as `src/core/orchestrator/capability-tokens.ts#AUTO_PILOT_REVIEW_TOKEN`. Its caller is the git hook `src/sandbox/review-gate.sh#/v1/auto-pilot/reviews/`, installed by `src/sandbox/review-gate.ts#installReviewGate`.
+- Publish gate: `src/tools/primitives.ts#contentReviewed` calls `contentReviewed` (refusal rule: `src/tools/INDEX.md`, Can and can't).
+- `GET /v1/auto-pilot/reviews/:id` (`src/api/routes/auto-pilot.ts#reviewStatus`): 200 when the review is cleared, 409 when not, 404 when there is none. Token audience `auto-pilot-review`, minted as `src/core/orchestrator/capability-tokens.ts#AUTO_PILOT_REVIEW_TOKEN`. Its caller is the pre-push git hook (`src/sandbox/INDEX.md`, Entry points).
 - Merge gate: `src/api/credential-broker.ts#brokerCredentialCall` calls `src/auto-pilot/merge-gate.ts#autoPilotMergeCheck`, `src/auto-pilot/merge-gate.ts#mergeStatus` and `src/auto-pilot/merge-gate.ts#reviewedHead`, then `src/auto-pilot/github-merge.ts#enqueuePull` or `src/auto-pilot/github-merge.ts#markReady`.
 - Chat consent: `src/api/routes/credentials.ts#brokerCredential` calls `src/auto-pilot/merge-consent.ts#chatMergeConsent` when the broker result carries `mergeQuestion` or `mergeConsent`.
 - `src/auto-pilot/merge-questions.ts#createMergeQuestionStore`: built in `src/wiring.ts#createMergeQuestionStore(`.
@@ -74,7 +74,6 @@ Chat consent:
 - Read-only merge progress for an agent that is waiting: broker body field `mergeStatusFor` (`src/api/credential-broker.ts#mergeStatusFor`), answered by `src/auto-pilot/merge-gate.ts#mergeStatus` with state `merged`, `closed`, `queued`, `not_queued` or `head_changed`. It needs no `autoPilot` claim (method rule: `src/api/INDEX.md`).
 - QM's last visible turn plus the person's replies, read from a session: `src/auto-pilot/merge-chat.ts#chatBefore`.
 - Two types named `Run`: `src/auto-pilot/review.ts#export type Run` is a shell command runner; the merge files import `src/runs/run-store.ts#export interface Run`, a queued agent run.
-- Two readers of `skills-seed/auto-pilot/generic-guardrails.md`: the reviewer prompt here (`src/auto-pilot/review.ts#GENERIC_GUARDRAILS`) and steering, which parses the copy in the resolved `auto-pilot` skill (`src/decisions/steer.ts#skillGuardrails`).
 
 ## Files
 
@@ -111,6 +110,6 @@ Chat consent:
 - `POST …/pulls/<n>/ready` is not forwarded to GitHub: the broker performs the GraphQL `markPullRequestReadyForReview` itself. A queued merge is also a GraphQL call made by the broker (`src/api/credential-broker.ts#merge?.readyPullId`).
 - The consent claim is taken before the merge request is sent (`src/api/credential-broker.ts#opts.approvedMerge(merge.target)`). If GitHub then refuses the merge, the reply is spent: the next attempt gets `consent_used` and the person must be asked again.
 - Revision evidence is unavailable when GitHub's comparison returns `githubCompareFileLimit` or more files, or any file without a patch (`src/auto-pilot/merge-gate.ts#githubCompareFileLimit`). The result is a new merge question carrying that reason, not a merge.
-- `src/auto-pilot/review.ts#GENERIC_GUARDRAILS` reads `../../skills-seed/auto-pilot/generic-guardrails.md` by module-relative path at import. It ignores `src/config.ts#SKILLS_SEED_DIR` and any edited copy of the skill, and moving either file breaks module load.
+- `src/auto-pilot/review.ts#GENERIC_GUARDRAILS` reads `../../skills-seed/auto-pilot/generic-guardrails.md` by module-relative path at import. It ignores `src/config.ts#SKILLS_SEED_DIR` and any edited copy of the skill, which steering reads instead (`src/decisions/steer.ts#skillGuardrails`); moving either file breaks module load. Other readers: `skills-seed/INDEX.md`.
 - `chatMergeConsent` reports a "no" as a `{ refusal }` value, not an exception; the route turns it into HTTP 403 (`src/api/routes/credentials.ts#decision.refusal`).
 - Two judge prompts are inline strings, not prompt files: the follow-up judge in `src/auto-pilot/merge-consent.ts#judgeMergeConsent` and the comparison prompt in `src/auto-pilot/revision-evidence.ts#compareRevisions`.
