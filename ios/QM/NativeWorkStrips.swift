@@ -8,24 +8,6 @@ extension Duration {
   }
 }
 
-extension Conversation.Goal {
-  func recordedWork(in entries: [Item], excluding live: Double?) -> Double? {
-    guard let createdAt else { return nil }
-    var spans: [Double: Double] = [:]
-    for entry in entries {
-      guard case .number(let from) = entry.details?["workStartedAt"],
-        case .number(let to) = entry.details?["workFinishedAt"]
-      else { continue }
-      let start = NSDecimalNumber(decimal: from).doubleValue
-      spans[start] = max(spans[start] ?? 0, NSDecimalNumber(decimal: to).doubleValue)
-    }
-    if let live { spans[live] = nil }
-    return spans.reduce(0) { total, span in
-      total + max(0, span.value - max(span.key, createdAt)) / 1000
-    }
-  }
-}
-
 @MainActor @Observable
 final class WorkStripsModel {
   let swarm: SwarmModel
@@ -82,15 +64,6 @@ struct NativeWorkStrips: View {
     }
   }
 
-  private func worked(_ seconds: Double, floor: String?) -> some View {
-    Text(
-      ([Duration.seconds(seconds).elapsedText + " worked"]
-        + [floor.map { "\($0) floor" }]
-        .compactMap { $0 }).joined(separator: " · ")
-    )
-    .font(.caption).foregroundStyle(.secondary)
-  }
-
   private func strip(_ text: String, systemImage: String) -> some View {
     HStack(spacing: 8) {
       Image(systemName: systemImage).accessibilityHidden(true)
@@ -106,10 +79,7 @@ struct NativeWorkStrips: View {
   }
 
   private func goalStrip(_ goal: Conversation.Goal) -> some View {
-    let live = chat.activeRunStartedAt
-    let recorded = goal.recordedWork(
-      in: chat.transcriptEntries + chat.liveActivity, excluding: live)
-    return HStack(spacing: 10) {
+    HStack(spacing: 10) {
       if chat.conversation.canReply, chat.activeRunID == nil {
         Button {
           Task { await chat.resumeGoal() }
@@ -126,17 +96,6 @@ struct NativeWorkStrips: View {
         Text(goal.paused ? "Goal paused" : chat.activeRunID == nil ? "Goal" : "Pursuing goal")
           .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
         Text(goal.objective).font(.footnote).lineLimit(1)
-        if let recorded, let createdAt = goal.createdAt {
-          if let live {
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-              worked(
-                recorded + max(0, context.date.timeIntervalSince1970 - max(live, createdAt) / 1000),
-                floor: goal.floor)
-            }
-          } else {
-            worked(recorded, floor: goal.floor)
-          }
-        }
       }
       Spacer(minLength: 0)
       if chat.conversation.canReply {

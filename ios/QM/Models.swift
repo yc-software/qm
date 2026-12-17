@@ -65,8 +65,6 @@ struct Conversation: Codable, Identifiable, Hashable {
   struct Goal: Codable, Hashable {
     let objective: String
     var status: String? = nil
-    var floor: String? = nil
-    var createdAt: Double? = nil
     var paused: Bool { status == "paused" }
     var isOpen: Bool { status == nil || status == "active" || paused }
   }
