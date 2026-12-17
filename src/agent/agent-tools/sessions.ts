@@ -201,11 +201,14 @@ export function sessionTools(kit: ToolKit) {
           );
         }
         const placement = isolationLabel(result.isolation);
+        const next = background()
+          ? "Finish independent work, then end this turn without polling. Completion will wake you."
+          : "Continue independent work, then use subagents wait before your final answer if you need its result.";
         return recordResult(
           callId,
           { tool: "subagents", action: "open", sessionId: result.sessionId, title: result.title },
           text(
-            `Opened subagent "${result.title}" (sessionId ${result.sessionId}${placement ? `; ${placement}` : ""}). It is working now. Its result will arrive as an internal message. ${delegateWork ? "End this turn promptly; completion will wake you to report the result." : background() ? "Finish independent work, then end this turn without polling. Completion will wake you." : "Continue independent work, then use subagents wait before your final answer if you need its result."}`,
+            `Opened subagent "${result.title}" (sessionId ${result.sessionId}${placement ? `; ${placement}` : ""}). It is working now. Its result will arrive as an internal message. ${delegateWork ? "End this turn promptly; completion will wake you to report the result." : next}`,
           ),
         );
       }

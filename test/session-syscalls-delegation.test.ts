@@ -281,6 +281,13 @@ test("a finished child wakes an idle web parent without spine tools once", async
   assert.equal(wakes.length, 1);
   assert.equal(wakes[0]!.dedupKey, r.wakeKey);
   assert.equal(wakes[0]!.request.surfaceTools, undefined);
+  const factory = testSessionSyscalls({ ...r, maxAttempts: 3 });
+  const binding = { session: r.room, scopeId: scope, request: wakes[0]!.request };
+  assert.equal(factory.forTurn(binding).backgroundSubagents, true);
+  for (const kind of ["direct", "automation", "ambient"] as const) {
+    const request = { ...binding.request, origin: { kind } };
+    assert.equal(factory.forTurn({ ...binding, request }).backgroundSubagents, kind === "direct");
+  }
   assert.equal(wakes[0]!.request.actor.id, actor.id);
   assert.equal((await r.mailbox.pending(r.room.id)).length, 1);
 });
