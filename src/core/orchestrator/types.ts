@@ -73,6 +73,7 @@ import type { ChannelPolicyStore } from "../../surface-cache/channel-policy-stor
 import type { SurfaceCache } from "../../surface-cache/types.ts";
 import type { SurfaceRegistry } from "../../surfaces/registry.ts";
 import type { Tenant } from "../../tenants/context.ts";
+import type { InProcessApi } from "../../tools/self-api.ts";
 
 export type OrchestratorInput = OrchestratorInputFields & SurfaceClient;
 
@@ -139,6 +140,7 @@ export interface OrchestratorDeps {
   capabilitySecret?: string;
   capabilityTokenCompression?: boolean;
   apiBaseUrl?: string;
+  inProcessApi?: InProcessApi;
   publicWebUrl?: string;
   chatWebUrl?: string;
   webhookPublicUrl?: string;
