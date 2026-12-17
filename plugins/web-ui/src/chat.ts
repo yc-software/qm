@@ -2674,7 +2674,9 @@ export function createChatSurface(
       .then(() => ctx.composer.sendText(`Send the draft to ${card.to}.`, agent, { seq, index, base: text, text }))
       .finally(() => {
         card.sending = false;
-        if (agent === chatState.agent) drawActiveChat(agent);
+        if (agent !== chatState.agent) return;
+        if (card.sent || agent.state.isStreaming) drawActiveChat(agent);
+        else void refreshTranscriptFromItems(agent);
       });
   }
 

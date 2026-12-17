@@ -573,7 +573,7 @@ export type AssistantWork = AssistantMessage & {
   deliveredFiles?: DeliveredFile[];
   retryableSend?: boolean;
   interruptedRunId?: string;
-  sendBlocked?: "pending_approval" | "resend";
+  sendBlocked?: "pending_approval" | "resend" | "draft";
   setupCard?: "model_connect";
   sendFailed?: "attachments";
   droppedAttachmentIds?: string[];
@@ -1418,6 +1418,8 @@ async function drive(
       fail(stream, partial, errorMessage, true);
       return;
     }
+    if (e instanceof ApiError && e.status === 409 && (latestUserMessage(agent) as SendKeyed | undefined)?.draft)
+      (partial as AssistantWork).sendBlocked = "draft";
     fail(stream, partial, errChain(e));
   } finally {
     dropStopForGeneration(slot, gen);

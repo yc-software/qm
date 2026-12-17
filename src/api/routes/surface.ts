@@ -665,7 +665,7 @@ export async function saveReplyDraft(
       message:
         edit.reason === "busy"
           ? "The conversation is in the middle of a turn; try again when it finishes."
-          : "This draft changed before your edit landed.",
+          : "This draft has changed. Check it and try again.",
     });
   return false;
 }
