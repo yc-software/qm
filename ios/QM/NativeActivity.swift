@@ -251,90 +251,19 @@ struct NativeWorkItem: Identifiable {
 
   var failed: Bool { state(active: false) == .failed }
 
-  var service: NativeActivityService? {
-    let details = entry.details
-    for identifier in [
-      details?["mcpServer"]?.string, details?["server"]?.string,
-      details?["provider"]?.string,
-    ] {
-      if let identifier {
-        return NativeActivityService(identifier: identifier)
-      }
-    }
-    if let tool = entry.tool, let service = NativeActivityService.named(tool: tool) {
-      return service
-    }
-    for value in [
-      details?["url"]?.string, details?["args"]?["url"]?.string,
-      details?["request"]?["url"]?.string,
-    ] {
-      if let value, let host = URL(string: value)?.host {
-        return NativeActivityService(host: host)
-      }
-    }
-    return nil
+  func presentation(active: Bool, turnFailed: Bool = false) -> NativeTranscript.Tool {
+    if isThinking { return NativeTranscript.Tool(label: "Thinking", icon: "brain") }
+    return NativeTranscript.shared.tool(
+      call: entry.presentationRole == "tool_call" ? entry : nil,
+      result: result ?? (entry.presentationRole == "tool_result" ? entry : nil),
+      status: active ? "working" : turnFailed ? "failed" : "complete",
+      pending: active && state(active: true) == .approval)
   }
 
   func label(active: Bool, turnFailed: Bool = false) -> String {
-    let state = state(active: active, turnFailed: turnFailed)
-    let data = entry.details
-    let purpose = data?["purpose"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines)
-    var summary: String
-    if opensAgents, let action = entry.body?.action {
-      let name = (entry.body?.name ?? result?.details?["title"]?.string ?? "")
-        .trimmingCharacters(in: .whitespacesAndNewlines)
-      switch action {
-      case "open":
-        summary =
-          (state == .complete ? "Started " : "Starting ") + (name.isEmpty ? "subagent" : name)
-      case "wait": summary = state == .complete ? "Waited for agents" : "Waiting for agents"
-      case "read": summary = state == .complete ? "Checked agents" : "Checking agents"
-      case "send_message": summary = state == .complete ? "Messaged agent" : "Messaging agent"
-      default: summary = "Agents"
-      }
-    } else if let purpose, !purpose.isEmpty {
-      summary = purpose
-    } else if entry.tool == "files", entry.body?.action == "read",
-      let path = data?["path"]?.string
-    {
-      summary =
-        (state == .complete ? "" : "Reading ") + URL(fileURLWithPath: path).lastPathComponent
-    } else if entry.tool == "attach", case .array(let files) = data?["files"] {
-      summary = "Attach " + files.compactMap(\.string).joined(separator: ", ")
-    } else if let command = data?["command"]?.string {
-      summary = String(command.split(separator: "\n").first ?? "Command")
-    } else if let activity = activityKind {
-      summary = activity.label
-      if let target = ["path", "query", "target"].compactMap({ data?[$0]?.string }).first {
-        summary += " · " + target
-      }
-    } else {
-      let tool =
-        service?.name
-        ?? entry.tool?.replacingOccurrences(of: "_", with: " ").capitalized
-      summary = [tool, entry.body?.action?.replacingOccurrences(of: "_", with: " ")]
-        .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-      if let target = ["path", "query", "url", "channel", "repo", "target"].compactMap({ key in
-        data?[key]?.string ?? data?["args"]?[key]?.string
-      }).first(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
-        summary += " · " + target
-      }
-      if summary.isEmpty { summary = "Tool activity" }
-    }
-    switch state {
-    case .failed: return summary + " · Failed"
-    case .approval: return summary + " · Approval needed"
-    case .unconfirmed: return isThinking ? summary : summary + " · Unconfirmed"
-    case .complete:
-      if entry.tool == "sandbox", entry.body?.action == "exec",
-        case .number(let code) = result?.details?["code"], code != 0
-      {
-        return summary + " · exit \(code)"
-      }
-      return summary
-    case .running: return summary
-    }
+    presentation(active: active, turnFailed: turnFailed).label
   }
+
   var title: String {
     if isThinking { return "Thinking" }
     let payload = entry
@@ -433,7 +362,7 @@ private struct NativeActivityIcon: View {
   let item: NativeWorkItem
 
   var body: some View {
-    Image("Activity-\(item.activityKind?.icon ?? "wrench")")
+    Image("Activity-\(item.presentation(active: false).icon)")
       .resizable().renderingMode(.template).scaledToFit()
       .frame(width: 15, height: 15)
       .accessibilityHidden(true)

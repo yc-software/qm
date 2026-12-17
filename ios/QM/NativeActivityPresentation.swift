@@ -1,57 +1,5 @@
 import Foundation
 
-enum NativeActivityKind {
-  case thinking, read, search, execute, write, publish, memory, history, background, agent
-
-  var icon: String {
-    switch self {
-    case .thinking, .memory: "brain"
-    case .read: "book-open"
-    case .search: "search"
-    case .execute, .background: "terminal"
-    case .write: "pencil"
-    case .publish: "rocket"
-    case .history: "scroll-text"
-    case .agent: "bot"
-    }
-  }
-
-  var label: String {
-    switch self {
-    case .thinking: "Thinking"
-    case .read: "Reading file"
-    case .search: "Searching"
-    case .execute: "Running command"
-    case .write: "Writing file"
-    case .publish: "Publishing"
-    case .memory: "Searching memory"
-    case .history: "Searching history"
-    case .background: "Managing process"
-    case .agent: "Working with agents"
-    }
-  }
-}
-
-extension NativeWorkItem {
-  var activityKind: NativeActivityKind? {
-    if isThinking { return .thinking }
-    switch (entry.tool, entry.body?.action) {
-    case ("read", _), ("files", "read"), ("skills", "read"): return .read
-    case ("write", _), ("files", "write"): return .write
-    case ("search", _), ("tool_search", _): return .search
-    case ("execute", _):
-      return entry.details?["background"] == .bool(true) ? .background : .execute
-    case ("sandbox", "exec"): return .execute
-    case ("background", _): return .background
-    case ("apps", "publish"): return .publish
-    case ("memory", _): return .memory
-    case ("history", _): return .history
-    case ("sessions", _), ("subagents", _): return .agent
-    default: return nil
-    }
-  }
-}
-
 struct NativeThinkingPresentation {
   let title: String
   let body: String
@@ -112,7 +60,7 @@ struct NativeActivitySummary {
             work.isThinking
             ? NativeThinkingPresentation(text: work.entry.text ?? "", live: true).title
             : work.label(active: last.active, turnFailed: last.turnFailed)
-          icon = work.activityKind?.icon ?? "wrench"
+          icon = work.presentation(active: last.active, turnFailed: last.turnFailed).icon
         case .reasoning(let block):
           title = NativeThinkingPresentation(text: reasoningText(block), live: true).title
           icon = "brain"
@@ -126,29 +74,16 @@ struct NativeActivitySummary {
       }
       return
     }
-    let tools = section.items.compactMap { item -> (NativeWorkItem, NativeWorkItem.State)? in
+    let tools = section.items.compactMap { item -> (work: NativeWorkItem, active: Bool)? in
       guard case .work(let work) = item.content, !work.isThinking else { return nil }
-      return (work, work.state(active: item.active, turnFailed: item.turnFailed))
+      return (work, item.active)
     }
-    var descriptions: [String] = []
-    if tools.contains(where: { $0.0.activityKind == .read }) { descriptions.append("Read files") }
-    if tools.contains(where: { $0.0.activityKind == .search }) { descriptions.append("Searched") }
-    if tools.contains(where: { $0.0.activityKind == .execute }) {
-      descriptions.append("Ran commands")
-    }
-    if tools.contains(where: { ![.read, .search, .execute].contains($0.0.activityKind) }) {
-      descriptions.append("Used tools")
-    }
-    let summary = descriptions.enumerated().map {
-      $0.offset == 0 ? $0.element : $0.element.lowercased()
-    }.joined(separator: ", ")
-    var notes: [String] = []
-    let failed = tools.filter { $0.1 == .failed }.count
-    let unconfirmed = tools.filter { $0.1 == .unconfirmed }.count
-    if failed > 0 { notes.append("\(failed) failed") }
-    if tools.contains(where: { $0.1 == .approval }) { notes.append("Approval needed") }
-    if unconfirmed > 0 { notes.append("\(unconfirmed) unconfirmed") }
-    title = ([summary.isEmpty ? "Thought" : summary] + notes).joined(separator: " · ")
-    icon = tools.first?.0.activityKind?.icon ?? (tools.isEmpty ? "brain" : "wrench")
+    title =
+      tools.isEmpty
+      ? "Thought"
+      : NativeTranscript.shared.summary(
+        tools.map { ($0.work, $0.active) },
+        status: section.items.contains(where: \.turnFailed) ? "failed" : "complete")
+    icon = tools.first?.work.presentation(active: false).icon ?? "brain"
   }
 }

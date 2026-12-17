@@ -15,6 +15,9 @@ import { plainMentions } from "./mention-wire.ts";
 import { charForName } from "./emoji-picker.ts";
 import { viaSourceText } from "./via-label.ts";
 import { workSeconds, workedLabel } from "./work-duration.ts";
+import { activityDescription, activityGroupSummary, sessionPresentation } from "./activity-presentation.ts";
+import { rowArgs, rowTool, toolCategory, type ToolRowModel } from "./timeline.ts";
+import { toolRowText } from "./tool-row-text.ts";
 
 interface UserRow {
   role: "user" | "user-with-attachments";
@@ -39,7 +42,7 @@ function mentionLinks(text: string): string {
     if (!inner.startsWith("@")) continue;
     const [id, label] = splitOnce(inner.slice(1), "|");
     if (!id || id.includes(" ")) continue;
-    const name = (label?.trim() || id.split("@")[0]!).replace(/[[\]]/g, "\\$&");
+    const name = (label?.trim() || id.split("@")[0]!).replace(/[\\[\]]/g, "\\$&");
     out += `${text.slice(from, at)}[@${name}](qm-mention:${encodeURIComponent(id)})`;
     from = end;
   }
@@ -121,8 +124,45 @@ const COLUMNS = {
   blobSha: null,
 };
 
+const columns = (item: Partial<Item>): Item => ({ ...COLUMNS, ...item, body: item.body ?? {} }) as Item;
+
+const TOOL_ICONS: Record<string, string> = {
+  execute: "terminal",
+  background: "terminal",
+  read: "book-open",
+  skill: "book-open",
+  write: "pencil",
+  publish: "rocket",
+  recall: "brain",
+  memory: "brain",
+  history: "scroll-text",
+};
+
+type WireRow = { call: Partial<Item> | null; result: Partial<Item> | null; pending?: boolean };
+type Status = NonNullable<AssistantWork["work"]>["status"];
+
+function toolRow({ call, result, pending }: WireRow): ToolRowModel {
+  return {
+    call: call && columns(call),
+    result: result && columns(result),
+    ...(pending ? { pending: { requestId: "", command: "" } } : {}),
+  };
+}
+
+function toolPresentation(wire: WireRow, status: Status): { label: string; icon: string } {
+  const row = toolRow(wire);
+  const session = sessionPresentation(row, status);
+  if (session)
+    return { label: [session.label, session.target, session.preview].filter(Boolean).join(" "), icon: "bot" };
+  const icon =
+    { search: "search", read: "book-open" }[activityDescription(row).category as string] ??
+    TOOL_ICONS[toolCategory(rowTool(row), rowArgs(row))] ??
+    "wrench";
+  return { label: toolRowText(row, status).visible, icon };
+}
+
 function transcriptRows(wire: Array<Partial<Item>>, slack: boolean): Row[] {
-  const items = wire.map((item) => ({ ...COLUMNS, ...item, body: item.body ?? {} }) as Item);
+  const items = wire.map(columns);
   const messages = itemsToMessages(items);
   const sources = new Map(items.map((item) => [`${item.kind}:${item.createdAt}`, item.seq]));
   const versions = replyVersions(messages);
@@ -209,5 +249,11 @@ Object.assign(globalThis, {
     rows: (json: string, slack: boolean) =>
       JSON.stringify(transcriptRows(JSON.parse(json) as Array<Partial<Item>>, slack)),
     worked: (seconds: number) => workedLabel("Worked", seconds),
+    tool: (json: string, status: Status) => JSON.stringify(toolPresentation(JSON.parse(json) as WireRow, status)),
+    summary: (json: string, status: Status) =>
+      activityGroupSummary(
+        (JSON.parse(json) as WireRow[]).map((row) => ({ kind: "tool" as const, row: toolRow(row) })),
+        status,
+      ).label,
   },
 });

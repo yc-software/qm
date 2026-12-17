@@ -35,4 +35,12 @@ test("the iOS app ships the current web transcript builder, and it runs without 
       ["status", 8, "Held", undefined, undefined, undefined],
     ],
   );
+  const search = { call: { kind: "ToolCall", tool: "execute", body: { command: "rg foo src" } }, result: null };
+  assert.deepEqual(
+    JSON.parse(runInContext(`transcript.tool(${JSON.stringify(JSON.stringify(search))}, "working")`, context)),
+    {
+      label: "Searching for foo in src",
+      icon: "search",
+    },
+  );
 });

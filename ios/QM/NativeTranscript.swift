@@ -39,10 +39,16 @@ final class NativeTranscript: @unchecked Sendable {
     var reason: String? = nil
   }
 
+  struct Tool: Decodable {
+    let label: String
+    let icon: String
+  }
+
   static let shared = NativeTranscript()
   private static let log = Logger(subsystem: "org.qm", category: "transcript")
   private let lock = NSLock()
   private let transcript: JSValue?
+  private var tools: [String: Tool] = [:]
 
   private init() {
     let context = JSContext()!
@@ -63,9 +69,7 @@ final class NativeTranscript: @unchecked Sendable {
 
   func rows(_ items: [Item], slack: Bool) -> [Row] {
     let json = "[" + items.compactMap(\.source).joined(separator: ",") + "]"
-    let output = lock.withLock {
-      transcript?.invokeMethod("rows", withArguments: [json, slack])?.toString()
-    }
+    let output = call("rows", json, slack)
     do {
       return try JSONDecoder().decode([Row].self, from: Data((output ?? "[]").utf8))
     } catch {
@@ -75,7 +79,36 @@ final class NativeTranscript: @unchecked Sendable {
   }
 
   func worked(_ seconds: Double) -> String {
-    lock.withLock { transcript?.invokeMethod("worked", withArguments: [seconds])?.toString() }
-      ?? "Worked"
+    call("worked", seconds) ?? "Worked"
+  }
+
+  func tool(call: Item?, result: Item?, status: String, pending: Bool) -> Tool {
+    let key = [call?.id ?? "", result?.id ?? "", status, String(pending)].joined(separator: "|")
+    if let cached = lock.withLock({ tools[key] }) { return cached }
+    let tool =
+      self.call("tool", Self.row(call: call, result: result, pending: pending), status)
+      .flatMap { try? JSONDecoder().decode(Tool.self, from: Data($0.utf8)) }
+      ?? Tool(label: "Working", icon: "wrench")
+    lock.withLock { tools[key] = tool }
+    return tool
+  }
+
+  func summary(_ rows: [(work: NativeWorkItem, active: Bool)], status: String) -> String {
+    let json = rows.map { row in
+      Self.row(
+        call: row.work.entry.presentationRole == "tool_call" ? row.work.entry : nil,
+        result: row.work.result,
+        pending: row.active && row.work.state(active: true) == .approval)
+    }
+    return call("summary", "[" + json.joined(separator: ",") + "]", status) ?? "Thought"
+  }
+
+  private static func row(call: Item?, result: Item?, pending: Bool) -> String {
+    "{\"call\":\(call?.source ?? "null"),\"result\":\(result?.source ?? "null"),\"pending\":\(pending)}"
+  }
+
+  private func call(_ method: String, _ arguments: Any...) -> String? {
+    lock.withLock { transcript?.invokeMethod(method, withArguments: arguments) }
+      .flatMap { $0.isString ? $0.toString() : nil }
   }
 }
