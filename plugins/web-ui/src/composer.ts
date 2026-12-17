@@ -1685,8 +1685,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   }
 
   function restoreDraft(text: string, staged: Attachment[]): void {
-    if (text) restoreStagedOnFailure(text, staged, "");
-    else restageAttachments(staged, "");
+    restoreStagedOnFailure(text, staged, "");
     persistDraft();
     ctx.chat.drawActiveChat();
     focusComposerEnd();

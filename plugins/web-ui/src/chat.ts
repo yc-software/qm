@@ -2239,7 +2239,7 @@ export function createChatSurface(
         userAttachmentBadge(attachment, attachments),
       );
       const failure = sendFailure
-        ? html`<div class="send-failure" role="alert">
+        ? html`<div class="send-failure" role=${slackOutbox.holds(message) ? "alert" : nothing}>
             <span>${sendFailure}</span>
             <button class="btn compact" type="button" @click=${() => void retryFailedSend(message, index)}>
               ${icon(RefreshCw, 12)} Retry
