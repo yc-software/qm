@@ -58,7 +58,7 @@ struct NativeMessageFiles: View {
     let images = matching(.image)
     VStack(alignment: .leading, spacing: 8) {
       if images.count == 1, let image = images.first {
-        attachmentImage(image).frame(maxHeight: 360, alignment: .leading)
+        attachmentImage(image).frame(maxHeight: 460, alignment: .leading)
       } else if !images.isEmpty {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: 6)], spacing: 6) {
           ForEach(Array(images.enumerated()), id: \.offset) { _, image in
@@ -232,7 +232,7 @@ struct NativeHTMLPreview: View {
           ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
         }
       }
-      .frame(height: 280)
+      .containerRelativeFrame(.vertical) { height, _ in min(max(height * 0.56, 240), 480) }
     }
     .background(QMTheme.surface)
     .clipShape(RoundedRectangle(cornerRadius: 12))
