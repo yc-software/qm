@@ -5,9 +5,14 @@ struct NativePromptPin: Equatable {
   var maxHeight: CGFloat = .infinity
 }
 
-private struct PinnedTextHeight: PreferenceKey {
-  static let defaultValue: CGFloat = 0
-  static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+@MainActor
+final class NativePinnedTextSink {
+  let report: (CGFloat) -> Void
+  init(_ report: @escaping (CGFloat) -> Void) { self.report = report }
+}
+
+extension EnvironmentValues {
+  @Entry var pinnedTextSink: NativePinnedTextSink? = nil
 }
 
 struct NativePinnedPrompt<Prompt: View, Reply: View>: View {
@@ -63,10 +68,12 @@ struct NativePinnedPrompt<Prompt: View, Reply: View>: View {
         positions.promptHeight = $0.height
         update()
       }
-      .onPreferenceChange(PinnedTextHeight.self) {
-        positions.textHeight = $0
-        update()
-      }
+      .environment(
+        \.pinnedTextSink,
+        NativePinnedTextSink { height in
+          positions.textHeight = height
+          update()
+        })
   }
 
   private func update() {
@@ -85,6 +92,7 @@ struct NativePinnedPromptText<Content: View>: View {
   @ViewBuilder let content: Content
 
   @ScaledMetric(relativeTo: .body) private var lineHeight: CGFloat = 25
+  @Environment(\.pinnedTextSink) private var sink
   @State private var natural: CGFloat = 0
   @State private var expanded = false
 
@@ -116,8 +124,10 @@ struct NativePinnedPromptText<Content: View>: View {
         sized
       }
     }
-    .background {
-      GeometryReader { Color.clear.preference(key: PinnedTextHeight.self, value: $0.size.height) }
+    .onGeometryChange(for: CGFloat.self) {
+      $0.size.height
+    } action: {
+      sink?.report($0)
     }
   }
 }
