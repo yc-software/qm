@@ -13,6 +13,10 @@ on:
         description: Run label
         required: false
         default: live
+      test:
+        description: Single test method to run (empty runs all)
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -34,6 +38,7 @@ jobs:
         env:
           CLIENT: ${{ inputs.client }}
           SERVER: ${{ inputs.server }}
+          LIVE_TEST: ${{ inputs.test }}
         run: |
           mkdir -p "$RUNNER_TEMP/live"
           xcodebuild -version

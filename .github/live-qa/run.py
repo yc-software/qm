@@ -12,6 +12,7 @@ BUNDLE = "org.qm.ios.liveqa"
 WEB = 8123
 CORE = 8091
 STUB = 8951
+PROXY = 8124
 os.environ["PATH"] = "/opt/homebrew/opt/postgresql@16/bin:/opt/homebrew/bin:" + os.environ.get("PATH", "")
 W.mkdir(parents=True, exist_ok=True)
 LOG = open(W / "run.log", "a", buffering=1)
@@ -81,6 +82,39 @@ def backend():
             str(W / "core.log")]) != 0:
         raise RuntimeError("core did not start")
     say("policy", http("GET", "/api/admin/scopes/org%3Aacme/command-policy"))
+    sp.Popen(["node", str(HERE / "proxy.mjs")], env=dict(os.environ, PROXY_PORT=str(PROXY), UPSTREAM_PORT=str(WEB),
+                                                    PROXY_CONTROL_PORT="8944", PROXY_LOG=str(W / "proxy.jsonl")),
+             stdout=sp.DEVNULL, stderr=open(W / "proxy.err", "w"))
+
+
+def psql(q):
+    return capture(["psql", "-h", "127.0.0.1", "-U", "qa", "qmqa", "-A", "-F", " | ", "-c", q])
+
+
+RUNS_Q = ("select left(session_id, 60) as session, status, left(request::jsonb->>'text', 40) as text, "
+          "left(coalesce(result, ''), 400) as result, to_timestamp(created_at / 1000.0) as created from runs order by created_at")
+APPROVALS_Q = "select id, json->>'sessionId' as session, left(json->>'command', 40) as command, json->>'blocksInput' as blocks from approvals order by 1"
+
+
+def snap(name):
+    sessions = []
+    code, listed = http("GET", "/api/sessions?limit=50")
+    for s in (listed or {}).get("sessions", []) if isinstance(listed, dict) else []:
+        c, body = http("GET", "/api/sessions/%s/approvals" % s["id"])
+        sessions.append(dict(id=s["id"], title=s.get("title"), approvals=body))
+    try:
+        proxy = json.loads(urllib.request.urlopen("http://127.0.0.1:8944/state", timeout=5).read())
+        proxy.pop("recent", None)
+    except Exception as e:
+        proxy = repr(e)
+    out = dict(at=time.time(), name=name, approvalsBySession=sessions, runs=psql(RUNS_Q), approvalsTable=psql(APPROVALS_Q),
+               proxy=proxy)
+    (W / "snaps").mkdir(exist_ok=True)
+    put("snaps/%s.json" % name, out)
+
+
+def busy():
+    return int((psql("select count(*) from runs where status in ('pending','running')").splitlines() or ["", "-1"])[1] or -1)
 
 
 def pending():
@@ -113,7 +147,12 @@ def control():
                 sp.run(["xcrun", "simctl", "io", U, "screenshot", str(W / "shots" / (name + ".png"))], capture_output=True)
                 ids = pending()
                 say("shot", name, "pending", json.dumps(ids))
+                snap(name)
                 return self.reply("ok")
+            if parts[0] == "busy":
+                n = busy()
+                say("busy", n)
+                return self.reply(str(n))
             if parts[0] == "session":
                 import mint_session
                 try:
@@ -166,14 +205,15 @@ def client():
     cli = W / "client"
     export(CLIENT, cli, ["ios", "desktop/assets/becalmed-off-halfway-rock.webp"])
     ios = cli / "ios"
-    (ios / "Local.xcconfig").write_text("QM_BASE_URL = http:/$()/localhost:%d\nQM_BUNDLE_ID = %s\n" % (WEB, BUNDLE))
+    (ios / "Local.xcconfig").write_text("QM_BASE_URL = http:/$()/localhost:%d\nQM_BUNDLE_ID = %s\n" % (PROXY, BUNDLE))
     api = ios / "QM/APIClient.swift"
     text = api.read_text()
     if "token = vault.read()" not in text:
         raise RuntimeError("APIClient anchor missing")
     api.write_text(text.replace("token = vault.read()", 'token = ProcessInfo.processInfo.environment["QA_SESSION"] ?? vault.read()', 1))
     (ios / "LiveUITests").mkdir()
-    shutil.copy(HERE / "LiveApprovalsUITests.swift", ios / "LiveUITests/LiveApprovalsUITests.swift")
+    for f in HERE.glob("*UITests.swift"):
+        shutil.copy(f, ios / "LiveUITests" / f.name)
     p = ios / "project.yml"
     t = p.read_text()
     if not t.endswith("\n"):
@@ -274,6 +314,9 @@ def main():
     global U
     t0 = time.time()
     put("status.json", dict(phase="start", client=CLIENT, server=SERVER))
+    put("commits.json", dict(client=CLIENT, server=SERVER, harness=os.environ.get("GITHUB_SHA"), test=os.environ.get("LIVE_TEST"),
+                              run="%s/%s/actions/runs/%s/attempts/%s" % (os.environ.get("GITHUB_SERVER_URL"), os.environ.get("GITHUB_REPOSITORY"),
+                                                                         os.environ.get("GITHUB_RUN_ID"), os.environ.get("GITHUB_RUN_ATTEMPT"))))
     threads = []
     err = {}
 
@@ -305,7 +348,8 @@ def main():
     rec = sp.Popen(["xcrun", "simctl", "io", U, "recordVideo", "--codec=h264", "--force", str(raw)], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
     time.sleep(3)
     started = time.time()
-    xcb(ios, ["test-without-building", "-only-testing:QMLiveUITests"], W / "uitest.log", nosign=False, timeout=1800)
+    only = "QMLiveUITests" + ("/LiveApprovalsUITests/" + os.environ["LIVE_TEST"] if os.environ.get("LIVE_TEST") else "")
+    xcb(ios, ["test-without-building", "-only-testing:" + only], W / "uitest.log", nosign=False, timeout=1800)
     rec.send_signal(signal.SIGINT)
     try:
         rec.wait(timeout=60)

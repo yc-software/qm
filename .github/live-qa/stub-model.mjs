@@ -42,7 +42,7 @@ function plan(body) {
   const lastText = textOf(last);
   const tools = (body.tools || []).map((t) => t.name);
   const child = /CHILDTASK-(\w+)/.exec(all);
-  const isChild = !!child && !/QA-(OWN|SUB|MIX|DECLINE)/.test(textOf(msgs.find((m) => m.role === "user") || {}));
+  const isChild = !!child && !/QA-(OWN|SUB|MIX|DECLINE|TALK)/.test(textOf(msgs.find((m) => m.role === "user") || {}));
   const toolResults = (last?.content && Array.isArray(last.content) ? last.content : []).filter((c) => c.type === "tool_result");
   const execTool = tools.find((t) => t === "execute") || tools.find((t) => /exec/.test(t));
   const subTool = tools.find((t) => t === "subagents");
@@ -52,7 +52,7 @@ function plan(body) {
   });
   const lastUser = [...msgs].reverse().find((m) => m.role === "user" && !(Array.isArray(m.content) && m.content.some((c) => c.type === "tool_result")));
   const ask = lastUser ? textOf(lastUser) : "";
-  const marker = /QA-(OWN|SUB|MIX|DECLINE)-(\w+)/.exec(ask);
+  const marker = /QA-(OWN|SUB|MIX|DECLINE|TALK)-(\w+)/.exec(ask);
   if (toolResults.length) {
     const summary = toolResults.map((r) => JSON.stringify(r.content).slice(0, 160)).join(" | ");
     return { blocks: [{ type: "text", text: `Fixture step finished. ${summary}` }], stop: "end_turn", why: "after-tool" };
@@ -70,7 +70,8 @@ function plan(body) {
         name: subTool,
         input: { action: "open", name: "Ferry agent", task: `CHILDTASK-${tag}: run the harmless fixture command once and report.` },
       });
-    if (kind === "OWN" || kind === "MIX" || kind === "DECLINE") blocks.push({ type: "tool_use", id: "toolu_o" + n, name: execTool, input: cmd("OWN-" + tag) });
+    if (kind === "TALK") blocks.push({ type: "text", text: `Running the ${tag} fixture now.` });
+    if (kind === "OWN" || kind === "MIX" || kind === "DECLINE" || kind === "TALK") blocks.push({ type: "tool_use", id: "toolu_o" + n, name: execTool, input: cmd("OWN-" + tag) });
     if (blocks.length) return { blocks, stop: "tool_use", why: "parent-" + kind };
   }
   const text = /QA-RAN-/.test(all) && !tools.length ? "Run the harmless QA fixture command" : "Noted.";
