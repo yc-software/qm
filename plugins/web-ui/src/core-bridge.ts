@@ -138,6 +138,7 @@ export interface DeliveredFile {
 }
 
 export interface CoreSession {
+  mainChatPreview?: string;
   id: string;
   type: "dm" | "channel" | "group";
   scopeId: string;
@@ -175,6 +176,7 @@ export interface CoreSession {
 }
 
 export interface SessionPageQuery {
+  bot?: string;
   limit: number;
   before?: string | null;
   status?: ChatBrowseStatus;
@@ -195,6 +197,7 @@ export function fetchSessionPage(query: SessionPageQuery): Promise<SessionPage> 
   const qs = new URLSearchParams({ limit: String(query.limit) });
   if (query.before) qs.set("before", query.before);
   if (query.status && query.status !== "active") qs.set("status", query.status);
+  if (query.bot) qs.set("bot", query.bot);
   if (query.meeting) qs.set("meeting", "1");
   if (query.surface) qs.set("surface", query.surface);
   if (query.scope) qs.set("scope", query.scope);

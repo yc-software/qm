@@ -1,3 +1,4 @@
+import { BOT_OVERVIEW } from "../../chassis/src/main-chat";
 import { openSessionShare } from "./session-share";
 import { personalScopeOf, scopePersonLabel } from "./scope-labels";
 import { api } from "./core-fetch";
@@ -111,6 +112,7 @@ import { groupAvatarStackTpl } from "./group-avatars";
 import { transcriptModel } from "./model-options";
 import {
   appState,
+  botRailLayout,
   closeSidebarOnNarrowView,
   renderSidebarTop,
   switchView,
@@ -140,6 +142,8 @@ import { fireAndForgetMark } from "./fire-and-forget";
 import { reportSessionSwitch } from "./browser-errors.ts";
 import { emptySelection, pruneSelection, selectionClick, type SessionSelection } from "./session-select";
 import { beginBotDrag, botDropHandlers, endBotDrag, SESSION_DRAG_TYPE } from "./bot-drop";
+import { drawBotSidebar } from "./bot-sidebar";
+import { closeBotDetails, resetBotRail } from "./bot-details";
 import { glide, liveTimer, syncLiveTimers, whenLabel } from "./chat-row";
 import { SESSION_COLORS, sessionMenuTpl } from "./session-menu";
 import { hidePeekOfGoneRow, leavePeek, peekOnHover, takePeekedPage, type PeekSubject } from "./chat-peek";
@@ -187,10 +191,13 @@ function redrawSelection(): void {
   renderSidebarTop();
 }
 
+function sidebarElements<T extends HTMLElement>(selector: string): T[] {
+  const roots = botRailLayout() ? [appState.botRailEl, appState.botDetailsEl] : [appState.listEl];
+  return roots.flatMap((root) => (root && !root.hidden ? [...root.querySelectorAll<T>(selector)] : []));
+}
+
 function visibleRowOrder(): string[] {
-  const el = appState.listEl;
-  if (!el) return [];
-  return [...el.querySelectorAll<HTMLElement>("[data-session-id]")]
+  return sidebarElements("[data-session-id]")
     .filter((row) => !row.closest("[hidden]"))
     .map((n) => n.dataset.sessionId ?? "")
     .filter(Boolean);
@@ -370,6 +377,9 @@ export function resetSessionsState(): void {
   meetingsPageError = "";
   meetingsPageHost = null;
   recentContextsRequest = null;
+  resetBotPages();
+  mainPreviews.clear();
+  resetBotRail();
 }
 
 function projectSeedsForRecents() {
@@ -457,30 +467,36 @@ export function renderList(): void {
   const listEl = appState.listEl;
   if (!listEl) return;
   const visible = visibleSessions();
-  const live = liveThreads();
   const open = visible.filter((s) => !s.archived && !meetingOf(s));
-  const now = needsYou(open, live);
-  const { pinned, rest } = splitPinned(open.filter((s) => !now.includes(s)));
-  const archived = visible.filter((s) => s.archived);
-  const shownThreads = new Set(visible.map((session) => session.threadRef));
-  const activeItems = recentItemsFor(rest);
-  const archivedItems: RecentItem[] = archived.map((session) => ({
-    kind: "session",
-    session,
-  }));
   if (meetingsPageShowing()) drawMeetingsPage();
-  const order = listOrder([now, pinned, showArchived ? archived : []], activeItems);
-  const draw = (): void => drawList({ now, pinned, activeItems, archived, archivedItems, shownThreads, visible });
-  if (order === drawnOrder || !drawnOrder) draw();
-  else glide(listEl, draw);
-  drawnOrder = order;
+  if (botRailLayout() && appState.botRailEl) {
+    if (drawnOrder) render(nothing, listEl);
+    drawnOrder = "";
+    drawBotSidebar(appState.botRailEl, open, sessionsNotice);
+  } else {
+    closeBotDetails();
+    const now = needsYou(open, liveThreads());
+    const { pinned, rest } = splitPinned(open.filter((s) => !now.includes(s)));
+    const archived = visible.filter((s) => s.archived);
+    const shownThreads = new Set(visible.map((session) => session.threadRef));
+    const activeItems = recentItemsFor(rest);
+    const archivedItems: RecentItem[] = archived.map((session) => ({
+      kind: "session",
+      session,
+    }));
+    const order = listOrder([now, pinned, showArchived ? archived : []], activeItems);
+    const draw = (): void => drawList({ now, pinned, activeItems, archived, archivedItems, shownThreads, visible });
+    if (order === drawnOrder || !drawnOrder) draw();
+    else glide(listEl, draw);
+    drawnOrder = order;
+  }
   hidePeekOfGoneRow();
   syncLiveTimers();
   const beforePrune = selection.ids.size;
   selection = pruneSelection(selection, new Set(visibleRowOrder()));
   if (selection.ids.size !== beforePrune) renderSidebarTop();
   if (sessionsState.openMenuId) {
-    requestAnimationFrame(() => placeSessionMenu(listEl.querySelector(".session-menu-popover") ?? undefined));
+    requestAnimationFrame(() => placeSessionMenu(sidebarElements<HTMLElement>(".session-menu-popover")[0]));
   }
   notifyPanesChanged();
 }
@@ -786,7 +802,7 @@ function startPersonaChatFromSidebar(event: Event, personaId: string): void {
   void chatWithPersonaId(personaId);
 }
 
-function personaMenuPopover(personaId: string): TemplateResult {
+export function personaMenuPopover(personaId: string): TemplateResult {
   return html`
     <div class="session-menu-popover" role="menu" ${ref(placeSessionMenu)} @click=${(e: Event) => e.stopPropagation()}>
       <button
@@ -1065,7 +1081,7 @@ const syncWorkingPulse = (el?: Element): void => {
   else requestAnimationFrame(pin);
 };
 
-function liveThreads(): ReadonlySet<string> {
+export function liveThreads(): ReadonlySet<string> {
   const live = new Set<string>();
   for (const conv of allConversations()) {
     const ref = liveTurnOf(conv.state);
@@ -1292,8 +1308,9 @@ export function sessionPeek(s: CoreSession): PeekSubject {
   };
 }
 
-function sessionRow(s: CoreSession, projectChild = false, source = true): TemplateResult {
+export function sessionRow(s: CoreSession, projectChild = false, source = true): TemplateResult {
   const saved = Boolean(s.id);
+  const selectable = saved && !botRailLayout();
   if (saved && sessionsState.renamingId === s.id) return renameRow(s);
   const active = isActiveRow(s);
   const menuOpen = saved && sessionsState.openMenuId === s.id;
@@ -1340,18 +1357,18 @@ function sessionRow(s: CoreSession, projectChild = false, source = true): Templa
         aria-busy=${refreshingTitle || pendingForkThreads.has(s.threadRef) ? "true" : "false"}
         aria-disabled=${pendingForkThreads.has(s.threadRef) ? "true" : nothing}
         aria-label=${ariaLabel}
-        aria-keyshortcuts="Space Shift+Space Control+Space Meta+Space"
-        draggable=${saved ? "true" : "false"}
+        aria-keyshortcuts=${selectable ? "Space Shift+Space Control+Space Meta+Space" : nothing}
+        draggable=${selectable ? "true" : "false"}
         @dragstart=${(e: DragEvent) => onSessionDragStart(e, s)}
         @dragend=${() => endSessionDrag()}
         @pointermove=${(e: PointerEvent) =>
-          peekOnHover(e, () => (saved && !isActiveRow(s) && !sessionsState.openMenuId ? sessionPeek(s) : null))}
+          peekOnHover(e, () => (selectable && !isActiveRow(s) && !sessionsState.openMenuId ? sessionPeek(s) : null))}
         @pointerleave=${leavePeek}
         @mousedown=${(e: MouseEvent) => {
-          if (saved && e.shiftKey) e.preventDefault();
+          if (selectable && e.shiftKey) e.preventDefault();
         }}
         @click=${(e: MouseEvent) => {
-          if (saved && e.button === 0 && (e.shiftKey || e.metaKey || e.ctrlKey)) {
+          if (selectable && e.button === 0 && (e.shiftKey || e.metaKey || e.ctrlKey)) {
             e.preventDefault();
             selection = selectionClick(selection, visibleRowOrder(), s.id, {
               shift: e.shiftKey,
@@ -1369,7 +1386,7 @@ function sessionRow(s: CoreSession, projectChild = false, source = true): Templa
           void openSession(s);
         }}
         @keydown=${(e: KeyboardEvent) => {
-          if (!saved || e.key !== " ") return;
+          if (!selectable || e.key !== " ") return;
           e.preventDefault();
           selection = selectionClick(selection, visibleRowOrder(), s.id, {
             shift: e.shiftKey,
@@ -1516,7 +1533,7 @@ const placeSessionMenu = (el?: Element): void => {
   if (!(el instanceof HTMLElement)) return;
   el.classList.remove("drop-up");
   const margin = 8;
-  const scrollport = el.closest(".list")?.getBoundingClientRect();
+  const scrollport = el.closest(".list, .bot-rail, .bot-details")?.getBoundingClientRect();
   const bottomLimit = Math.min(window.innerHeight, scrollport?.bottom ?? Infinity) - margin;
   const topLimit = Math.max(0, scrollport?.top ?? 0) + margin;
   const rect = el.getBoundingClientRect();
@@ -1621,9 +1638,40 @@ async function loadMoreSessions(kind: "active" | "archived"): Promise<void> {
   }
 }
 
+const botPagers = new Map<string, ListPager>();
+export const mainPreviews = new Map<string, string>();
+
+export function botSessionFooter(bot: string): TemplateResult | typeof nothing {
+  let pager = botPagers.get(bot);
+  if (!pager) {
+    pager = {
+      rows: [],
+      cursor: null,
+      loading: false,
+      seq: 0,
+      query: () => ({ bot, status: "active", ...(sessionsState.webOnly ? { surface: "web" } : {}) }),
+      draw: renderList,
+      notice: (message) => (sessionsNotice = message),
+      failure: "Failed to load sessions.",
+    };
+    botPagers.set(bot, pager);
+    const first = pager;
+    queueMicrotask(() => {
+      if (botPagers.get(bot) === first) void loadPage(first, false);
+    });
+  }
+  return pager.cursor ? showMoreFooter(pager, "Show more sessions") : nothing;
+}
+
+function resetBotPages(): void {
+  for (const pager of botPagers.values()) resetPager(pager);
+  botPagers.clear();
+}
+
 export function setWebOnly(webOnly: boolean): void {
   if (sessionsState.webOnly === webOnly) return;
   sessionsState.webOnly = webOnly;
+  resetBotPages();
   storeFlag(WEB_ONLY_KEY, webOnly);
   activeCursor = null;
   activePaged = false;
@@ -1652,7 +1700,7 @@ async function copySessionLink(s: CoreSession): Promise<void> {
   await copyText(sessionLink(location.origin, UI_BASE, s.id));
 }
 
-function toggleSessionMenu(e: Event, id: string): void {
+export function toggleSessionMenu(e: Event, id: string): void {
   e.stopPropagation();
   sessionsState.openMenuId = sessionsState.openMenuId === id ? null : id;
   renderList();
@@ -1668,7 +1716,7 @@ function beginRename(key: string, draft: string): void {
   renameDraft = draft;
   renderList();
   requestAnimationFrame(() => {
-    const input = appState.listEl?.querySelector<HTMLInputElement>(".session-rename-input");
+    const [input] = sidebarElements<HTMLInputElement>(".session-rename-input");
     if (!input) return;
     input.focus();
     input.select();
@@ -1677,8 +1725,8 @@ function beginRename(key: string, draft: string): void {
 
 function focusSessionMenuButton(menuKey: string): void {
   requestAnimationFrame(() => {
-    const buttons = appState.listEl?.querySelectorAll<HTMLButtonElement>(".session-menu-btn") ?? [];
-    [...buttons].find((button) => button.dataset.menuId === menuKey)?.focus();
+    const buttons = sidebarElements<HTMLButtonElement>(".session-menu-btn");
+    buttons.find((button) => button.dataset.menuId === menuKey)?.focus();
   });
 }
 
@@ -1855,7 +1903,7 @@ function setUnread(s: CoreSession, unread: boolean): void {
   void persistSessionPatch(s.id, { unread });
 }
 
-function showsUnread(s: CoreSession): boolean {
+export function showsUnread(s: CoreSession): boolean {
   return Boolean(s.id && s.unread && (keptUnreadId === s.id || !openConversationIds().includes(s.id)));
 }
 
@@ -2067,9 +2115,14 @@ async function runSessionsRefresh(
     const nested = [...new Set(openConversationIds())].filter((id) =>
       sessionsState.list.some((row) => row.id === id && row.parentSessionId),
     );
-    const [page, nestedRows] = await Promise.all([
+    const [page, nestedRows, overview] = await Promise.all([
       fetchSessionPage({ limit: SESSION_BATCH_SIZE, ...(surface ? { surface } : {}) }),
       Promise.all(nested.map((id) => fetchSessionRow({ id }).catch(swallowAs("web-ui: refresh subagent", null)))),
+      botRailLayout()
+        ? fetchSessionPage({ limit: SESSION_BATCH_SIZE, bot: BOT_OVERVIEW, surface }).catch(
+            swallowAs("web-ui: bot overview", null),
+          )
+        : null,
     ]);
     if (seq !== sessionRefreshSeq) return sessionsState.loaded || ((await newerRun()) ?? false);
     if (patchEpoch !== sessionPatchEpoch) {
@@ -2091,6 +2144,25 @@ async function runSessionsRefresh(
       list,
       nestedRows.filter((row) => row !== null),
     );
+    if (overview) {
+      mainPreviews.clear();
+      for (const s of overview.sessions) if (s.mainChatPreview) mainPreviews.set(s.id, s.mainChatPreview);
+      const fresh = new Set([...page.sessions, ...(page.pinned ?? []), ...overview.sessions].map((s) => s.id));
+      const unreadBots = new Set(overview.sessions.filter((s) => s.unread).map((s) => s.personaId ?? s.type === "dm"));
+      const refreshed = sessionsState.list.map((s) => {
+        if (fresh.has(s.id) || s.parentSessionId || s.archived || !s.id || (surface && s.surface !== surface)) return s;
+        const clearUnread = s.unread && !unreadBots.has(s.personaId ?? s.type === "dm");
+        if (!clearUnread && !s.working && !s.awaitingInput && !s.subagents?.running && !s.subagents?.waiting) return s;
+        return {
+          ...s,
+          working: false,
+          awaitingInput: false,
+          subagents: undefined,
+          ...(clearUnread ? { unread: false, mentions: 0 } : {}),
+        };
+      });
+      sessionsState.list = upsertSessions(refreshed, overview.sessions);
+    }
     sessionsState.hasArchived = Boolean(page.hasArchived);
     if (!activePaged) activeCursor = page.nextCursor;
     sessionsState.loaded = true;
@@ -2190,7 +2262,6 @@ export function refreshOpenTrees(): void {
 }
 
 function refreshTreesFrom(id: string): void {
-  const open = new Set(openConversationIds());
   const seen = new Set<string>();
   for (
     let at: string | undefined = id;
@@ -2198,7 +2269,7 @@ function refreshTreesFrom(id: string): void {
     at = sessionsState.list.find((s) => s.id === at)?.parentSessionId
   ) {
     seen.add(at);
-    if (open.has(at)) refreshTree(at);
+    if (visibleTree(at)) refreshTree(at);
   }
 }
 
@@ -2215,9 +2286,14 @@ export function refreshTree(rootId: string): void {
     t.timer = setTimeout(() => void runTreeRefresh(rootId, t), Math.max(0, t.at + TREE_REFRESH_MS - Date.now()));
 }
 
+function visibleTree(rootId: string): boolean {
+  const panel = appState.botDetailsEl;
+  return openConversationIds().includes(rootId) || (!!panel && !panel.hidden && panel.dataset.root === rootId);
+}
+
 async function runTreeRefresh(rootId: string, t: TreeRefresh): Promise<void> {
   t.timer = null;
-  if (!openConversationIds().includes(rootId)) return;
+  if (!visibleTree(rootId)) return;
   t.running = true;
   t.at = Date.now();
   const epoch = sessionPatchEpoch;
@@ -2225,8 +2301,7 @@ async function runTreeRefresh(rootId: string, t: TreeRefresh): Promise<void> {
   try {
     const children = await fetchSessionChildren(rootId).catch(swallowAs("web-ui: load subagents", null));
     if (epoch !== sessionPatchEpoch) t.again = true;
-    if (!children || request < t.applied || epoch !== sessionPatchEpoch || !openConversationIds().includes(rootId))
-      return;
+    if (!children || request < t.applied || epoch !== sessionPatchEpoch || !visibleTree(rootId)) return;
     t.applied = request;
     sessionsState.list = mergeChildren(sessionsState.list, rootId, children);
     renderList();

@@ -18,6 +18,7 @@ import { personalScope, scopeId } from "../../types.ts";
 import { voiceUsable } from "./voice.ts";
 import { personIds } from "../../directory/person.ts";
 import { isUsableComposioKey } from "../../credentials/keychain.ts";
+import { botFirstEnabled } from "../../sessions/main-chat.ts";
 
 export interface WebMeConfig {
   analytics?: { module: string; options?: unknown };
@@ -36,7 +37,7 @@ export function webMeConfig(env: NodeJS.ProcessEnv): WebMeConfig {
 }
 
 async function permissionsOf(ctx: ApiCtx, user: string): Promise<string[]> {
-  const [admin, preview, notifications, voice] = await Promise.all([
+  const [admin, preview, notifications, voice, botFirst] = await Promise.all([
     ctx.actor?.imp
       ? null
       : adminPermissions(ctx.deps, tenantOf(ctx), { id: user, type: "internal" }).catch(
@@ -48,11 +49,13 @@ async function permissionsOf(ctx: ApiCtx, user: string): Promise<string[]> {
       ctx.deps.featureFlags
         ?.enabled("web_voice", scopeId("personal", user))
         .catch(swallowAs("web: /me voice flag", false)),
+    botFirstEnabled(ctx.deps.featureFlags, user).catch(swallowAs("web: /me bot-first flag", false)),
   ]);
   const permissions = [...(admin?.permissions ?? [])];
   if (preview) permissions.push("loops", "inbox");
   if (notifications) permissions.push("notifications");
   if (voice) permissions.push("voice");
+  if (botFirst) permissions.push("bot-first");
   if (ctx.deps.apns) permissions.push("push");
   return permissions;
 }
