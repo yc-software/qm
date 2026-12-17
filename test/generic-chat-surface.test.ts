@@ -1309,6 +1309,32 @@ test("a card names no allowed clicker when the owner's chat identity is unknown 
     assert.ok((await card(owner))!.actions.every((a) => !a.userIds));
 });
 
+test("a tool call's card lists every argument from the stored call when the command text is cut", async () => {
+  const input = { body: "long ".repeat(200).trim(), to: "team@example.com" };
+  const record = {
+    command: `send_email ${JSON.stringify(input).slice(0, 500)}`,
+    summary: "send_email",
+    reason: "asks each time",
+    createdAt: 1,
+    call: { tool: "send_email", input },
+  };
+  const card = await genericChatCard(
+    { app: { getApproval: async () => record as never } },
+    {
+      destination: { type: "partner-chat", target: `${CONTAINER}:1002`, commandApprovalId: "r1" },
+      idempotencyKey: "command-approval:r1:1",
+    },
+  );
+  assert.equal(
+    card!.body,
+    [
+      "🔒 **Approval needed:** `send_email`",
+      `body: \`${input.body}\`\nto: \`team@example.com\``,
+      "**Flagged as:** asks each time",
+    ].join("\n\n"),
+  );
+});
+
 test("a status post becomes the final reply in place, and the agent can revise or delete what it posted", async () => {
   const { built, genericChat } = await genericChatApp();
   const deliveries = createDeliveryStore();

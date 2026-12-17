@@ -52,7 +52,7 @@ import { turnRuntimePurpose } from "../core/turn-options.ts";
 import { turnModelOptions } from "../agent/runtime-choice.ts";
 import { canonicalPerson, personIds, samePerson } from "../directory/person.ts";
 import { reportFailureAs, swallowAs } from "../util/errors.ts";
-import { APPROVAL_DECISION_SIGNAL_TEXT, executesOnApprove } from "../core/orchestrator/approvals.ts";
+import { APPROVAL_DECISION_SIGNAL_TEXT, executesOnApprove, visibleCall } from "../core/orchestrator/approvals.ts";
 import { sleep } from "../util/async.ts";
 import { APPROVAL_SURFACE } from "../triggers/approval-continuation.ts";
 
@@ -799,6 +799,7 @@ export function createTurnMethods(
         ...(record.grant ? { grantCovers: record.grant.covers } : {}),
         ...(record.grant?.caution ? { grantCaution: record.grant.caution } : {}),
         ...executesOnApprove(record),
+        ...visibleCall(record),
       };
     },
 

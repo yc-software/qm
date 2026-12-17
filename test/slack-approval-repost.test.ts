@@ -30,7 +30,6 @@ function fixture() {
     },
     waitRun: async () => null,
     ackRunDelivery: async () => {},
-    reportRunEditRef: async () => {},
     getApproval: async () => {
       if (state.fetchFails) throw new Error("core unreachable");
       return state.stored
@@ -161,7 +160,7 @@ test("a second click while the approved turn is still running says still-working
 
   release();
   await firstClick;
-  assert.match(String(f.updates.at(-1)?.text ?? ""), /done/);
+  assert.match(String(f.posts.at(-1)?.text ?? ""), /done/);
 });
 
 test("an approval sealed behind another pending approval keeps an honest, live card", async () => {
@@ -188,7 +187,7 @@ test("an approval sealed behind another pending approval keeps an honest, live c
     2,
     "sealedOut re-registered the card, so it resolves even while the record fetch is failing",
   );
-  assert.match(String(f.updates.at(-1)?.text ?? ""), /done/);
+  assert.match(String(f.posts.at(-1)?.text ?? ""), /done/);
 });
 
 test("a sealed-out deny never claims the command was denied", async () => {
@@ -197,6 +196,7 @@ test("a sealed-out deny never claims the command was denied", async () => {
     status: "pending_approval",
     sessionId: "S1",
     reason: "This conversation is waiting for someone else to resolve a pending approval.",
+    pendingApprovals: [{ requestId: "req-2", command: "ls", reason: "the approval that seals the conversation" }],
   };
 
   await f.click("U2", "hilo_deny");
@@ -208,7 +208,8 @@ test("a sealed-out deny never claims the command was denied", async () => {
   );
   assert.match(String(f.updates.at(-1)?.text ?? ""), /waiting for someone else/);
 
-  f.state.result = { status: "refused", reason: "approval declined for rm -rf /tmp/x" };
+  f.state.result = { status: "refused", refusalKind: "approval_denied", reason: "approval declined for rm -rf /tmp/x" };
+  f.state.hold = new Promise<void>((resume) => setImmediate(() => ((f.state.stored = null), resume())));
   await f.click("U2", "hilo_deny");
   assert.equal(f.submitted.length, 2, "the restored card still denies once the conversation is unblocked");
   assert.match(String(f.updates.at(-1)?.text ?? ""), /Denied/);
@@ -256,18 +257,18 @@ test("a deny click replaces the buttons before the resumed turn runs, then recor
   for (let i = 0; i < 20 && !f.submitted.length; i++) await new Promise((resolve) => setImmediate(resolve));
   assert.equal(f.submitted.length, 1, "the resumed turn is in flight");
   assert.equal(f.updates.length, 1, "the card was rewritten before the turn finished");
-  assert.equal(f.updates[0].text, "⏳ Denying…\n> rm -rf /tmp/x");
+  assert.equal(f.updates[0].text, "⏳ Denying · rm -rf /tmp/x…");
   assert.equal(JSON.stringify(f.updates[0].blocks).includes("hilo_"), false, "no buttons remain to click again");
 
   release();
   await clicked;
   const final = f.updates.at(-1);
-  assert.equal(final.text, "Denied\n> rm -rf /tmp/x");
+  assert.equal(final.text, "Denied · rm -rf /tmp/x");
   assert.equal(JSON.stringify(final.blocks).includes("hilo_"), false);
   assert.equal(f.ephemerals.length, 0);
 });
 
-test("an allow click shows what was allowed while running and keeps that record under the reply", async () => {
+test("an allow click shows the decision in progress, then keeps it on the card and posts the reply below", async () => {
   const f = fixture();
   let release!: () => void;
   f.state.hold = new Promise<void>((resolve) => (release = resolve));
@@ -275,18 +276,54 @@ test("an allow click shows what was allowed while running and keeps that record 
 
   const clicked = f.click("U2", "hilo_allow_once");
   for (let i = 0; i < 20 && !f.submitted.length; i++) await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(f.updates[0]?.text, "⏳ Allowed once — running…\n> rm -rf /tmp/x");
+  assert.equal(f.updates[0]?.text, "⏳ Allowing once · rm -rf /tmp/x…");
   assert.equal(JSON.stringify(f.updates[0].blocks).includes("hilo_"), false);
 
   release();
   await clicked;
-  const final = f.updates.at(-1);
-  assert.equal(final.text, "Removed it.");
-  const decision = final.blocks.at(-1);
+  assert.equal(f.updates.at(-1).text, "✅ Allowed once · rm -rf /tmp/x");
   assert.deepEqual(
-    decision.elements.map((e: any) => e.elements[0].text),
-    ["✅ Allowed once", "rm -rf /tmp/x"],
+    f.posts.map((post) => post.text),
+    ["Removed it."],
   );
+});
+
+test("a refused turn leaves the card saying what became of the decision", async () => {
+  const f = fixture();
+  const stored = f.state.stored;
+  f.state.result = { status: "refused", reason: "this conversation is over its model budget" };
+  await f.click("U2", "hilo_allow_always");
+  const reopened = f.updates.at(-1);
+  assert.match(reopened.text, /model budget — the approval is still pending/);
+  assert.match(JSON.stringify(reopened.blocks), /hilo_allow_once/);
+  assert.doesNotMatch(JSON.stringify(f.updates), /✅/, "core still holds the approval, so nothing was allowed");
+
+  f.state.hold = new Promise<void>((resume) => setImmediate(() => ((f.state.stored = null), resume())));
+  await f.click("U2", "hilo_allow_once");
+  assert.equal(
+    f.updates.at(-1).text,
+    "✅ Allowed once · rm -rf /tmp/x\nI can't continue — this conversation is over its model budget.",
+    "core took the approval before refusing the turn, so the decision stands",
+  );
+
+  Object.assign(f.state, { stored, hold: null });
+  const reason = "that approval request expired — ask again if you still want it to run";
+  f.state.result = { status: "refused", refusalKind: "approval_expired", reason };
+  await f.click("U2", "hilo_allow_once");
+  assert.equal(
+    f.updates.at(-1).text,
+    "No longer active · rm -rf /tmp/x\nThat approval request expired — ask again if you still want it to run.",
+  );
+});
+
+test("a turn that could not be followed calls the approval pending only while core still holds it", async () => {
+  const f = fixture();
+  f.state.result = { status: "queued", runId: "R1" };
+  await f.click("U2", "hilo_allow_once");
+  assert.match(f.updates.at(-1).text, /the approval is still pending/);
+  f.state.hold = new Promise<void>((resume) => setImmediate(() => ((f.state.stored = null), resume())));
+  await f.click("U2", "hilo_allow_once");
+  assert.match(f.updates.at(-1).text, /^✅ Allowed once · rm -rf \/tmp\/x\n⚠️ /);
 });
 
 test("an allowed channel turn that answered through its own post settles the card without a failure note", async () => {
@@ -295,6 +332,6 @@ test("an allowed channel turn that answered through its own post settles the car
 
   await f.click("U2", "hilo_allow_once");
   const final = f.updates.at(-1);
-  assert.equal(final.text, "✅ Allowed once\n> rm -rf /tmp/x");
+  assert.equal(final.text, "✅ Allowed once · rm -rf /tmp/x");
   assert.doesNotMatch(JSON.stringify(final), /can't continue/);
 });

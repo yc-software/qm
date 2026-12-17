@@ -2,7 +2,15 @@ import { extractPrivateContinuation } from "./external-access.ts";
 import { deployAccessMessage } from "./deploy-access.ts";
 import { approvalDeliveryKey } from "../surfaces/approval-cards.ts";
 import { samePerson } from "../directory/person.ts";
-import { approvalDeliveryRecipient, approvalMessage, type ApprovalRequester } from "./approval-cards.ts";
+import {
+  approvalAskedIn,
+  approvalDeliveryRecipient,
+  approvalMessage,
+  approvalOriginBlock,
+  approvalOriginUrl,
+  withOrigin,
+  type ApprovalRequester,
+} from "./approval-cards.ts";
 import { deliverKeychainCard } from "./keychain-approvals.ts";
 import { errMessage, errText, swallow, swallowAs } from "../util/errors.ts";
 import { performance } from "node:perf_hooks";
@@ -429,7 +437,7 @@ export function createSlackDeliverer(deps: {
           if (requester && ![d.destination.target, recipient].some((id) => samePerson(requester, id))) return undefined;
           let card: { text: string; blocks: Array<Record<string, unknown>> } | null = null;
           if (d.destination.deploymentAccess) card = deployAccessMessage(d.destination.deploymentAccess, d.text);
-          if (commandApproval)
+          if (commandApproval) {
             card = approvalMessage([
               {
                 ...commandApproval,
@@ -441,6 +449,13 @@ export function createSlackDeliverer(deps: {
                   : {}),
               },
             ]);
+            const asked = approvalAskedIn(commandApproval.request);
+            if (asked) {
+              const origin = { ...asked, sessionId: commandApproval.sessionId };
+              const url = await approvalOriginUrl(origin, client, deps.chatWebUrl);
+              card.blocks = withOrigin(card.blocks, [approvalOriginBlock(asked, url)]);
+            }
+          }
           let text = card?.text ?? toSlackMrkdwn(stripReactionDirectives(d.text));
           if (!text.trim() && !d.attachments?.length) return undefined;
           const channel = await openConversationFor(client, [recipient]);
@@ -456,7 +471,7 @@ export function createSlackDeliverer(deps: {
               client,
               {
                 ...slackReplyArgs(channel, text, threadTs, {
-                  unfurlLinks: d.destination.unfurlLinks,
+                  unfurlLinks: commandApproval ? false : d.destination.unfurlLinks,
                   ...(card ? {} : { persona: d.destination.persona }),
                   appPersonaId: appPersonaOf(d),
                 }),

@@ -153,6 +153,18 @@ test("chat preference rows persist to per-user ui-state", async (t) => {
       assert.equal(localStorage.getItem("chat-pref:pin-latest-prompt"), "0");
     });
 
+    await t.test("a link to a section scrolls to it once the page has drawn", async () => {
+      const scrolled: string[] = [];
+      dom.window.HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
+        scrolled.push(this.id);
+      };
+      history.replaceState(null, "", "/settings#approvals");
+      renderSettings();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      assert.deepEqual(scrolled, ["approvals"]);
+      history.replaceState(null, "", "/settings");
+    });
+
     stop();
     appState.currentView = "chats";
     appState.mainEl = null;

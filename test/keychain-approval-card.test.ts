@@ -7,9 +7,9 @@ import { createIdentityService } from "../src/identity/identity-service.ts";
 import {
   keychainApprovalMessage,
   deliverKeychainCard,
-  keychainApprovalOrigin,
   registerKeychainApprovalActions,
 } from "../src/slack/keychain-approvals.ts";
+import { approvalOriginUrl } from "../src/slack/approval-cards.ts";
 import type { App } from "../src/api/app.ts";
 import type { Directory } from "../src/slack/directory.ts";
 import type { SlackCoreClient } from "../src/api/slack-core-client.ts";
@@ -134,7 +134,7 @@ test("wrong owner, revoked membership, and expired requests never grant access",
 test("the card links the conversation inline and omits command-policy fields", async () => {
   const f = await fixture();
   const view = (await f.approvals.get(f.ask.id, "alice@example.com"))!;
-  const origin = await keychainApprovalOrigin(view, {}, "https://qm.example/web-ui");
+  const origin = await approvalOriginUrl(view, {}, "https://qm.example/web-ui");
   assert.equal(origin, `https://qm.example/web-ui/s/${f.session.id}?seq=120`);
   const card = keychainApprovalMessage(view, origin);
   const wire = JSON.stringify(card);
@@ -368,6 +368,23 @@ test("a sub-agent request shows in both sessions, and deciding anywhere syncs th
   const core = { keychainApprovals: f.approvals } as unknown as SlackCoreClient;
   await deliverKeychainCard(core, client, { ...sync!, destination: sync!.destination }, "D1", "9.9", undefined);
   assert.deepEqual(calls, [{ method: "update", ts: "5.5" }], "the original card is updated in place, not reposted");
+});
+
+test("the card is posted without a preview of the conversation it links", async () => {
+  const f = await fixture();
+  const posts: Array<Record<string, unknown>> = [];
+  const none = async () => ({ messages: [] });
+  const client = {
+    conversations: { replies: none, history: none },
+    chat: { postMessage: async (args: Record<string, unknown>) => (posts.push(args), { ts: "5.5" }) },
+  };
+  const core = { keychainApprovals: f.approvals } as unknown as SlackCoreClient;
+  const notice = { idempotencyKey: `ask:${f.ask.id}:notice`, destination: { keychainAskId: f.ask.id } };
+  await deliverKeychainCard(core, client, notice, "D1", undefined, undefined);
+  assert.deepEqual(
+    posts.map((post) => post.unfurl_links),
+    [false],
+  );
 });
 
 test("a delivered interaction without source message metadata still decides and reports back", async () => {

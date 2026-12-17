@@ -116,6 +116,9 @@ async function deliver(
   const as = (id: string) => ({
     ...client,
     chat: {
+      getPermalink: async (args: Record<string, unknown>) => ({
+        permalink: `https://example.slack.com/archives/${String(args.channel)}/p${String(args.message_ts)}`,
+      }),
       update: refusable(id, client.chat.update),
       delete: refusable(id, async () => ({ ok: true })),
       postMessage: refusable(id, client.chat.postMessage),
@@ -505,6 +508,24 @@ for (const target of ["U9", "person@example.com"])
     assert.deepEqual(conversationsOpened, [{ users: "U9" }]);
     assert.match(JSON.stringify(posts[0]!.blocks), /hilo_allow_once/);
   });
+
+test("an approval asked outside the requester's DM links where it was asked; one asked in the DM does not", async () => {
+  const card = async (request: Record<string, unknown>, chatWebLinks = true) => {
+    const approval = { requestId: "A1", sessionId: "S1", command: "publish", reason: "approval", request };
+    const destination = { type: "principal", target: "U1", commandApprovalId: "A1" };
+    const row = { approval, chatWebLinks };
+    const out = await deliver(destination, undefined, "https://qm.example.com", "Approval needed", row);
+    assert.equal(out.posts[0]!.unfurl_links, false, "the link is not expanded into a preview under the card");
+    const blocks = out.posts[0]!.blocks as Array<Record<string, any>>;
+    return blocks.flatMap((b) => (b.block_id === "hilo_origin" ? [b.elements[0].text] : []));
+  };
+  const asked = (kind: string, more: object = {}, chatWebLinks = true) =>
+    card({ actor: { externalId: "U1" }, conversation: { kind }, deliveryTarget: "C5:7.1", ...more }, chatWebLinks);
+  assert.deepEqual(await asked("channel"), ["From <https://example.slack.com/archives/C5/p7.1|a thread> in <#C5>"]);
+  assert.deepEqual(await asked("dm", { surface: "web" }), ["From <https://qm.example.com/s/S1|a conversation in QM>"]);
+  assert.deepEqual(await asked("dm", { surface: "web" }, false), ["From a conversation in QM"], "web links off");
+  assert.deepEqual(await asked("dm"), []);
+});
 
 test("an approval too long for Slack links its Deny-only card to the web even with chat web links off", async () => {
   const approval = {

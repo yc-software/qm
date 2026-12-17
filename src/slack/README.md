@@ -182,14 +182,40 @@ the tokens, core simply runs without Slack.
   inside a followed thread isn't surfaced — the message thread-follow path owns that conversation.)_
 - **Commands matching a configured approval rule ask for approval in Slack.** No command-policy
   rules ship by default. When a tool call hits an administrator-configured `require_approval`
-  rule, the bot posts buttons for **Allow once**, **Allow session**, **Allow always**, and
-  **Deny**. Each grant covers the matched rule, not only the exact command text; deny rules
-  still cannot be bypassed. This works whether the turn _paused_ awaiting
-  approval (`pending_approval`) or _finished with a reply but skipped_ the gated command
-  (collect-mode `ok` + `pendingApprovals`, what the real agent does) — in the latter case
-  the buttons are posted alongside the reply. Clicking re-runs the turn with the command approved.
-  Tool calls that ask for approval get the same buttons when the tool names what a standing grant
-  covers (one connector tool; unsandboxed desktop commands, session only), and the card says so.
+  rule, the bot posts a card titled by what the command is for, with the command, why it was
+  flagged, **Allow once** and **Deny**. When a wider grant is on offer, **More options** opens
+  the card in place to ask how long the approval lasts (**Just this once**, **For this
+  conversation**, **Always**; once is preselected). Opening and choosing only redraw the card:
+  it shows what that choice covers, and the confirm button's label states the grant (**Allow
+  once**, **Allow for this conversation**, **Allow always**). If the choice and the button ever
+  disagree, the narrower grant is sent. Each grant covers the matched rule, not only the exact
+  command text; deny rules still cannot be bypassed. This works whether the turn _paused_
+  awaiting approval (`pending_approval`) or _finished with a reply but skipped_ the gated
+  command (collect-mode `ok` + `pendingApprovals`, what the real agent does) — in the latter
+  case the card is posted alongside the reply. A tool call that asks for approval gets a card
+  titled through the web card's title function: the one-line purpose the agent gave for the
+  call, or the tool's name in plain words when it gave none. Under the title the card shows what the call
+  really sends, as literal text: the tool in plain words when the title is the agent's purpose,
+  and every argument, on one small line when they fit in 200 characters and listed one per line
+  when they do not. Nothing is cut to make the short form, and the card reads the arguments
+  from the structured call core stores with the approval, not from the approval's command
+  text, which core cuts at 500 characters. **More options** opens the tool's
+  identifier and the reason it asked, next to the same choices when the tool names what a
+  standing grant covers (one connector tool; unsandboxed desktop commands).
+  The card offers the choices core allows for that call and
+  no others, and the **Always** line links to the Approvals section of web Settings, where the
+  grant can be revoked; when core sends a caution with the grant, that line carries it too. The
+  card settles to one small line once core accepts the decision and stays that way: **✅ Allowed
+  once ·** and the card's title, then the tool in plain words when the title is the agent's
+  purpose; a command with neither purpose nor summary shows the command. The agent's reply
+  arrives as a new message. A card posted away from where the request was made (asked in a
+  channel or group DM, by a subagent or an automation, or on another surface) carries one
+  small line saying where it came from, linked to the Slack thread when there is one, else to
+  the conversation on the web when chat web links are on, and plain words otherwise. The card
+  is posted with link previews off. The line stays on the card through every redraw and under
+  the decision. When core refuses the turn and still holds the
+  approval, the buttons come back with the reason; when core reports the approval expired,
+  the card reads no longer active.
 - **Hand-offs are plain DMs.** When channel work needs another member's own logins, files or
   memory, the agent follows the `hand-off` skill: in Open conversations it uses the requester's own
   access; otherwise it sends that person a DM through `POST /v1/reach` with the full request, and

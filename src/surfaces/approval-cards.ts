@@ -22,6 +22,7 @@ export interface PendingApproval {
   grantCovers?: string;
   grantCaution?: string;
   originUrl?: string;
+  call?: { tool: string; input: Record<string, unknown> };
 }
 
 export interface CardButton {
@@ -32,19 +33,68 @@ export interface CardButton {
 }
 
 const STANDING_CHOICES = [
-  { mode: "session", actionId: "hilo_allow_session", label: "Allow session", where: "in this conversation" },
-  { mode: "always", actionId: "hilo_allow_always", label: "Allow always", where: "in any conversation" },
+  { mode: "session", label: "Allow session", where: "in this conversation" },
+  { mode: "always", label: "Allow always", where: "in any conversation" },
 ] as const;
 
 const standingChoices = (p: Pick<PendingApproval, "grantModes">) =>
   STANDING_CHOICES.filter((choice) => p.grantModes?.[choice.mode] !== false);
 
-export function approvalButtons(p: Pick<PendingApproval, "requestId" | "grantModes">, reviewable = true): CardButton[] {
-  const allow: CardButton[] = [
-    { actionId: "hilo_allow_once", value: p.requestId, label: "Allow once", style: "primary" },
-    ...standingChoices(p).map(({ actionId, label }) => ({ actionId, value: p.requestId, label })),
+export function approvalButtons(p: Pick<PendingApproval, "requestId" | "grantModes">): CardButton[] {
+  return [
+    confirmButton(p.requestId, "once"),
+    ...standingChoices(p).map(({ mode, label }) => ({ ...SCOPE_CONFIRM[mode], value: p.requestId, label })),
+    denyButton(p.requestId),
   ];
-  return [...(reviewable ? allow : []), { actionId: "hilo_deny", value: p.requestId, label: "Deny", style: "danger" }];
+}
+
+export function denyButton(requestId: string): CardButton {
+  return { actionId: "hilo_deny", value: requestId, label: "Deny", style: "danger" };
+}
+
+export type GrantScope = Exclude<ApprovalDecision, "deny">;
+
+export const APPROVAL_SCOPE_ACTION_ID = "hilo_scope";
+
+const GRANT_SCOPES = ["once", "session", "always"] as const satisfies readonly GrantScope[];
+
+const SCOPE_CONFIRM: Record<GrantScope, { actionId: ApprovalActionId; label: string }> = {
+  once: { actionId: "hilo_allow_once", label: "Allow once" },
+  session: { actionId: "hilo_allow_session", label: "Allow for this conversation" },
+  always: { actionId: "hilo_allow_always", label: "Allow always" },
+};
+
+export function offeredScopes(p: Pick<PendingApproval, "grantModes" | "grantCovers">): GrantScope[] {
+  return p.grantCovers ? ["once", ...standingChoices(p).map(({ mode }) => mode)] : ["once"];
+}
+
+export function confirmButton(requestId: string, scope: GrantScope): CardButton {
+  return { ...SCOPE_CONFIRM[scope], value: requestId, style: "primary" };
+}
+
+export function scopeChoiceValue(requestId: string, scope: GrantScope): string {
+  return `${scope}:${requestId}`;
+}
+
+export function parseScopeChoice(value: string | undefined): { scope: GrantScope; requestId: string } | undefined {
+  const cut = value?.indexOf(":") ?? -1;
+  const scope = GRANT_SCOPES.find((known) => known === value?.slice(0, cut));
+  return scope && value ? { scope, requestId: value.slice(cut + 1) } : undefined;
+}
+
+export function narrowerScope(a: GrantScope, b: GrantScope): GrantScope {
+  return GRANT_SCOPES.indexOf(a) <= GRANT_SCOPES.indexOf(b) ? a : b;
+}
+
+export function scopeCoverage(scope: GrantScope, covers: string): string {
+  if (scope === "once") return "Only this exact request.";
+  return scope === "session"
+    ? `${covers} won't ask again in this conversation.`
+    : `${covers} won't ask again in any conversation.`;
+}
+
+export function grantedCoverage(scope: Exclude<GrantScope, "once">, covers: string): string {
+  return scope === "session" ? `Covers ${covers} in this conversation.` : `Covers ${covers} in every conversation.`;
 }
 
 export function grantCoverageNote(
@@ -81,7 +131,7 @@ export function approvalDecision(actionId: ApprovalActionId): ApprovalDecision {
 
 export interface ApprovalDecisionRecord {
   decision: ApprovalDecision;
-  state: "pending" | "done";
+  state: "pending" | "done" | "inactive";
 }
 
 export const APPROVAL_DECISION_LABEL: Record<ApprovalDecision, string> = {
@@ -97,15 +147,14 @@ export interface ToolCallView {
   args: Record<string, unknown>;
 }
 
-export function toolCallView(p: { command: string; summary?: string; kind?: string }): ToolCallView | null {
-  if (p.kind === "input" || !p.summary || !p.command.startsWith(`${p.summary} {`)) return null;
-  let params: unknown;
-  try {
-    params = JSON.parse(p.command.slice(p.summary.length + 1));
-  } catch {
-    return null;
-  }
-  if (!isObj(params) || Array.isArray(params)) return null;
+export function toolCallView(p: {
+  command: string;
+  summary?: string;
+  kind?: string;
+  call?: PendingApproval["call"];
+}): ToolCallView | null {
+  if (p.kind === "input" || !p.call || !p.summary || !p.command.startsWith(`${p.summary} {`)) return null;
+  const params = p.call.input;
   if (
     params.operation === "invoke" &&
     typeof params.tool === "string" &&
