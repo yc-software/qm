@@ -125,7 +125,7 @@ export function createApprovals(deps: {
   }
 
   const pendingSlackApprovals = createApprovalRegistry<SlackApprovalContext>();
-  const writeCardInOrder = createKeyedQueue<string>();
+  const byApproval = createKeyedQueue<string>();
 
   function rememberSlackApprovals(
     approvals: NonNullable<TurnResult["pendingApprovals"]>,
@@ -190,111 +190,104 @@ export function createApprovals(deps: {
     const requestId = decide?.value ?? pick?.requestId;
     if (!requestId) return;
 
-    let ctx = pendingSlackApprovals.get(requestId);
     const click = parseInteractionBody(body);
     const { clickerId, messageTs, messageThreadTs, messageBlocks } = click;
-    const channel = click.channel ?? ctx?.channel ?? "";
+    const channel = click.channel ?? pendingSlackApprovals.get(requestId)?.channel ?? "";
 
-    if (pendingSlackApprovals.busy(requestId)) {
-      if (channel && clickerId) {
-        await client.chat
-          .postEphemeral({
-            channel,
-            user: clickerId,
-            text: "This approval is being resolved right now — give it a moment.",
-          })
-          .catch(swallowAs("slack: chat.postEphemeral", undefined));
+    const ctx = await byApproval(requestId, async (): Promise<SlackApprovalContext | undefined> => {
+      let ctx = pendingSlackApprovals.get(requestId);
+      if (pendingSlackApprovals.busy(requestId)) {
+        if (channel && clickerId) {
+          await client.chat
+            .postEphemeral({
+              channel,
+              user: clickerId,
+              text: "This approval is being resolved right now — give it a moment.",
+            })
+            .catch(swallowAs("slack: chat.postEphemeral", undefined));
+        }
+        return;
       }
-      return;
-    }
 
-    const fetched = channel ? await fetchStoredApproval(requestId) : ({ state: "unavailable" } as const);
-    if (fetched.state === "unavailable" && !ctx) {
-      if (channel && clickerId) {
-        await client.chat
-          .postEphemeral({
-            channel,
-            user: clickerId,
-            text: "I couldn't check on that approval just now — try the button again in a moment.",
-          })
-          .catch(swallowAs("slack: chat.postEphemeral", undefined));
+      const fetched = channel ? await fetchStoredApproval(requestId) : ({ state: "unavailable" } as const);
+      if (fetched.state === "unavailable" && !ctx) {
+        if (channel && clickerId) {
+          await client.chat
+            .postEphemeral({
+              channel,
+              user: clickerId,
+              text: "I couldn't check on that approval just now — try the button again in a moment.",
+            })
+            .catch(swallowAs("slack: chat.postEphemeral", undefined));
+        }
+        return;
       }
-      return;
-    }
-    const deleteInactiveCard = async (): Promise<void> => {
-      if (channel && messageTs)
-        await client.chat
-          .delete({ channel, ts: messageTs })
-          .catch(swallowAs("slack: delete inactive approval card", undefined));
-    };
-    if (fetched.state === "gone") {
-      pendingSlackApprovals.settle(requestId);
-      return deleteInactiveCard();
-    }
-    const rebuilt =
-      fetched.state === "found"
-        ? recoveredApprovalContext(fetched.stored, {
-            channel,
-            ...(messageThreadTs ? { threadTs: messageThreadTs } : {}),
-          })
-        : null;
-    if (rebuilt && !ctx) {
-      pendingSlackApprovals.remember(requestId, { ...rebuilt, recovered: true } as SlackApprovalContext);
-      ctx = pendingSlackApprovals.get(requestId);
-      console.log(`[slack-plugin] recovered approval ${requestId} from core (in-memory context was lost)`);
-    } else if (rebuilt && ctx) {
-      ctx = {
-        ...ctx,
-        requesterId: rebuilt.requesterId,
-        turn: rebuilt.turn as SlackApprovalContext["turn"],
-        ...(rebuilt.kind ? { kind: rebuilt.kind } : {}),
-        ...(rebuilt.grantModes ? { grantModes: rebuilt.grantModes } : {}),
-        ...(rebuilt.grantCovers ? { grantCovers: rebuilt.grantCovers } : {}),
-        ...(rebuilt.grantCaution ? { grantCaution: rebuilt.grantCaution } : {}),
-        ...(rebuilt.call ? { call: rebuilt.call } : {}),
-        recovered: true,
+      const deleteInactiveCard = async (): Promise<void> => {
+        if (channel && messageTs)
+          await client.chat
+            .delete({ channel, ts: messageTs })
+            .catch(swallowAs("slack: delete inactive approval card", undefined));
       };
-    }
+      if (fetched.state === "gone") {
+        pendingSlackApprovals.settle(requestId);
+        await deleteInactiveCard();
+        return;
+      }
+      const rebuilt =
+        fetched.state === "found"
+          ? recoveredApprovalContext(fetched.stored, {
+              channel,
+              ...(messageThreadTs ? { threadTs: messageThreadTs } : {}),
+            })
+          : null;
+      if (rebuilt && !ctx) {
+        pendingSlackApprovals.remember(requestId, { ...rebuilt, recovered: true } as SlackApprovalContext);
+        ctx = pendingSlackApprovals.get(requestId);
+        console.log(`[slack-plugin] recovered approval ${requestId} from core (in-memory context was lost)`);
+      } else if (rebuilt && ctx) {
+        ctx = {
+          ...ctx,
+          requesterId: rebuilt.requesterId,
+          turn: rebuilt.turn as SlackApprovalContext["turn"],
+          ...(rebuilt.kind ? { kind: rebuilt.kind } : {}),
+          ...(rebuilt.grantModes ? { grantModes: rebuilt.grantModes } : {}),
+          ...(rebuilt.grantCovers ? { grantCovers: rebuilt.grantCovers } : {}),
+          ...(rebuilt.grantCaution ? { grantCaution: rebuilt.grantCaution } : {}),
+          ...(rebuilt.call ? { call: rebuilt.call } : {}),
+          recovered: true,
+        };
+      }
 
-    if (!ctx) return deleteInactiveCard();
+      if (!ctx) {
+        await deleteInactiveCard();
+        return;
+      }
 
-    const requesterMatches =
-      clickerId === ctx.requesterId ||
-      (ctx.recovered === true &&
-        samePerson((await directory.classifyActor(client, clickerId)).externalId, ctx.requesterId));
-    if (!requesterMatches) {
-      await client.chat
-        .postEphemeral({
-          channel,
-          user: clickerId,
-          text: APPROVAL_REQUESTER_ONLY,
-        })
-        .catch(swallowAs("slack: chat.postEphemeral", undefined));
-      return;
-    }
+      const requesterMatches =
+        clickerId === ctx.requesterId ||
+        (ctx.recovered === true &&
+          samePerson((await directory.classifyActor(client, clickerId)).externalId, ctx.requesterId));
+      if (!requesterMatches) {
+        await client.chat
+          .postEphemeral({
+            channel,
+            user: clickerId,
+            text: APPROVAL_REQUESTER_ONLY,
+          })
+          .catch(swallowAs("slack: chat.postEphemeral", undefined));
+        return;
+      }
 
-    if (pick) {
-      const card = approvalMessage([{ requestId, ...ctx }], { scope: pick.scope, settingsUrl });
-      await writeCardInOrder(requestId, async () => {
-        if (pendingSlackApprovals.busy(requestId) || !pendingSlackApprovals.get(requestId)) return;
-        await updateSlackMessage(client, channel, messageTs, card.text, withOrigin(card.blocks, messageBlocks));
-      }).catch(swallowAs("slack: redraw approval scope", undefined));
-      return;
-    }
-    if (!decide) return;
-
-    const begun = pendingSlackApprovals.begin(requestId);
-    if (begun.state === "busy") {
-      await client.chat
-        .postEphemeral({
-          channel,
-          user: clickerId,
-          text: "Still working on your previous click — give it a moment.",
-        })
-        .catch(swallowAs("slack: chat.postEphemeral", undefined));
-      return;
-    }
-    if (begun.state !== "ready") return;
+      if (pick) {
+        const card = approvalMessage([{ requestId, ...ctx }], { scope: pick.scope, settingsUrl });
+        await updateSlackMessage(client, channel, messageTs, card.text, withOrigin(card.blocks, messageBlocks)).catch(
+          swallowAs("slack: redraw approval scope", undefined),
+        );
+        return;
+      }
+      return pendingSlackApprovals.begin(requestId).state === "ready" ? ctx : undefined;
+    });
+    if (!ctx || !decide) return;
 
     const clicked = approvalDecision(decide.actionId);
     const picked = click.selectedOptions.map(parseScopeChoice).find((choice) => choice?.requestId === requestId);
@@ -322,9 +315,7 @@ export function createApprovals(deps: {
     const draw = async (card: { text: string; blocks?: Array<Record<string, unknown>> }): Promise<void> => {
       if (card.text === drawn) return;
       const blocks = card.blocks && withOrigin(card.blocks, messageBlocks);
-      await writeCardInOrder(requestId, () =>
-        updateSlackMessage(client, ctx.approvalChannel, messageTs, card.text, blocks),
-      );
+      await updateSlackMessage(client, ctx.approvalChannel, messageTs, card.text, blocks);
       drawn = card.text;
     };
     const reopen = (text: string, lead: string, view?: Partial<StoredApproval>) =>
