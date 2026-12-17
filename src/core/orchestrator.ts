@@ -98,7 +98,7 @@ import {
   personSpokeTurn,
   runStarter,
 } from "./turn-origin.ts";
-import { resolveTurnFastMode, turnRuntimePurpose } from "./turn-options.ts";
+import { resolveTurnFastMode, turnRuntimePurpose, usesModelPicker } from "./turn-options.ts";
 import { orgId } from "../config.ts";
 import { type Tenant, ambientTenant } from "../tenants/context.ts";
 import { deriveTurnOutcome } from "./turn-outcome.ts";
@@ -2640,7 +2640,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         Object.assign(currentModelRequestContext(), { personalKeys: userProviderKeys });
         if (
           humanInput &&
-          (input.surface === "web" || purposeDefault) &&
+          (usesModelPicker(input) || purposeDefault) &&
           personalAuth &&
           requestedModel &&
           !servesModel(requestedModel, userModelOverride, userProviderKeys)

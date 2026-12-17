@@ -47,6 +47,7 @@ const eventSchema = z.object({
     id: genericChatMessageIdSchema,
     user,
     body: z.string(),
+    model: z.string().trim().min(1).optional(),
     mentions_agent: z.boolean().default(false),
     backfill: z.boolean().optional(),
     scoped_connector: z.string().refine(isValidMcpServerId).optional(),
