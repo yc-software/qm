@@ -21,7 +21,7 @@ extension ConversationLink {
     self.init(id: segments[1], sequence: sequence)
   }
 
-  @MainActor static func opened(by url: URL) -> (origin: URL?, link: ConversationLink)? {
+  @MainActor static func opened(by url: URL) throws -> (origin: URL?, link: ConversationLink)? {
     guard url.user == nil, url.password == nil,
       var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
     else { return nil }
@@ -35,9 +35,12 @@ extension ConversationLink {
       segments.insert(url.host() ?? "", at: 0)
       let origins = query.filter { $0.name == "origin" }
       query.removeAll { $0.name == "origin" }
-      guard origins.count <= 1 else { return nil }
+      guard let link = ConversationLink(path: segments, query: query) else { return nil }
       origin = origins.first?.value.flatMap(AppModel.workspaceURL)
-      guard origins.isEmpty || origin != nil else { return nil }
+      guard origins.count <= 1, origins.isEmpty || origin != nil else {
+        throw QMError.message("This link doesn’t point to a valid QM workspace.")
+      }
+      return (origin, link)
     case "https", "http":
       parts.path = ""
       parts.query = nil

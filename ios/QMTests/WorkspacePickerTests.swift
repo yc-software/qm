@@ -47,22 +47,24 @@ final class WorkspacePickerTests: XCTestCase {
     XCTAssertEqual(restored.client?.baseURL.absoluteString, next)
   }
 
-  func testConversationLinksNameTheirWorkspaceAndMessage() {
+  func testConversationLinksNameTheirWorkspaceAndMessage() throws {
     for (raw, origin, id, sequence) in [
       ("https://N.example:443/s/abc?seq=4", "https://n.example", "abc", 4),
       ("qm://c/a%20b", nil, "a b", nil),
       ("qm://sessions/abc?seq=2&origin=https%3A%2F%2Fn.example", "https://n.example", "abc", 2),
     ] as [(String, String?, String, Int?)] {
-      let opened = ConversationLink.opened(by: URL(string: raw)!)
+      let opened = try ConversationLink.opened(by: URL(string: raw)!)
       XCTAssertEqual(opened?.origin?.absoluteString, origin, raw)
       XCTAssertEqual(opened?.link, ConversationLink(id: id, sequence: sequence), raw)
     }
     for raw in [
-      "https://n.example/settings", "qm://s/abc?origin=http://remote.example",
-      "qm://connection/callback?state=x", "https://u:p@n.example/s/abc", "mailto:a@n.example",
+      "https://n.example/settings", "qm://connection/callback?state=x",
+      "https://u:p@n.example/s/abc", "mailto:a@n.example",
     ] {
-      XCTAssertNil(ConversationLink.opened(by: URL(string: raw)!), raw)
+      XCTAssertNil(try ConversationLink.opened(by: URL(string: raw)!), raw)
     }
+    XCTAssertThrowsError(
+      try ConversationLink.opened(by: URL(string: "qm://s/abc?origin=http://remote.example")!))
     let model = AppModel(defaults: defaults(), configuredURL: "https://current.example")
     model.openLink(URL(string: "https://n.example/s/abc")!)
     XCTAssertEqual(model.linkedWorkspace?.absoluteString, "https://n.example")
@@ -74,9 +76,9 @@ final class WorkspacePickerTests: XCTestCase {
     let model = AppModel(defaults: defaults(), configuredURL: "https://current.example")
     let client = try XCTUnwrap(model.client)
     try client.saveSession("current-token")
-    model.openWorkspaceLink(URL(string: "qm://workspace?origin=https://CURRENT.example:443")!)
+    model.openLink(URL(string: "qm://workspace?origin=https://CURRENT.example:443")!)
     XCTAssertNil(model.linkedWorkspace)
-    model.openWorkspaceLink(URL(string: "qm://connection/callback?state=x")!)
+    model.openLink(URL(string: "qm://connection/callback?state=x")!)
     XCTAssertNil(model.linkedWorkspace)
     XCTAssertNil(model.error)
     for bad in [
@@ -84,11 +86,11 @@ final class WorkspacePickerTests: XCTestCase {
       "qm://workspace?origin=https://a.example&origin=https://b.example", "qm://workspace",
     ] {
       model.error = nil
-      model.openWorkspaceLink(URL(string: bad)!)
+      model.openLink(URL(string: bad)!)
       XCTAssertNil(model.linkedWorkspace, bad)
       XCTAssertNotNil(model.error, bad)
     }
-    model.openWorkspaceLink(URL(string: "qm://workspace?origin=https%3A%2F%2Fnext.example")!)
+    model.openLink(URL(string: "qm://workspace?origin=https%3A%2F%2Fnext.example")!)
     XCTAssertEqual(model.linkedWorkspace?.absoluteString, "https://next.example")
     XCTAssertTrue(model.client === client)
     XCTAssertTrue(client.hasSession)

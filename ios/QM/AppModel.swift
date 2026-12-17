@@ -65,7 +65,14 @@ final class AppModel {
 
   func openLink(_ url: URL) {
     if url.scheme == "qm", url.host == "workspace" { return openWorkspaceLink(url) }
-    guard let opened = ConversationLink.opened(by: url) else { return }
+    let opened: (origin: URL?, link: ConversationLink)
+    do {
+      guard let found = try ConversationLink.opened(by: url) else { return }
+      opened = found
+    } catch {
+      self.error = error.localizedDescription
+      return
+    }
     guard let target = opened.origin ?? client?.baseURL else {
       error = "Choose a workspace, then open the link again."
       return
@@ -107,7 +114,7 @@ final class AppModel {
     pendingLink = nil
   }
 
-  func openWorkspaceLink(_ link: URL) {
+  private func openWorkspaceLink(_ link: URL) {
     guard link.scheme == "qm", link.host == "workspace" else { return }
     pendingLink = nil
     guard link.path.isEmpty, link.fragment == nil,
