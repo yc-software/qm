@@ -493,7 +493,9 @@ func chatMessages(_ items: [Item], runID: String? = nil, surface: String? = nil)
       }
       continue
     }
-    let workOnly = row.kind == "assistant" && (row.text ?? "").isEmpty && (row.files ?? []).isEmpty
+    let workOnly =
+      row.kind == "assistant" && (row.text ?? "").isEmpty && (row.files ?? []).isEmpty
+      && (row.playgrounds ?? []).isEmpty
     if workOnly, source == nil, row.stopped != true {
       carried += activity
       continue
