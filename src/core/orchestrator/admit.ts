@@ -117,6 +117,7 @@ export async function admitAudienceAndBudget(
   actor: Actor,
   surface: ReturnType<OrchestratorDeps["surfaces"]["get"]>,
   external: boolean,
+  spendsOnModel: boolean,
 ): Promise<TurnResult | undefined> {
   if (conversation.kind !== "dm" && !deps.identity.audienceIsAllInternal(conversation.audience)) {
     const externalAllowed =
@@ -132,7 +133,7 @@ export async function admitAudienceAndBudget(
     }
   }
 
-  if (deps.budget) {
+  if (deps.budget && spendsOnModel) {
     const b = await deps.budget.check(tenant, actor.id);
     if (!b.allowed) {
       return {

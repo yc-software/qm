@@ -9,7 +9,8 @@ import { INTERRUPTED_TOOL_RESULT } from "./context-compaction.ts";
 import type { Item, NewItem } from "../sessions/items.ts";
 import { DuplicateCallError } from "../sessions/session-store.ts";
 import type { StepFields } from "./step-recorder.ts";
-import type { SelfApiCall } from "../tools/self-api.ts";
+import type { ToolContext } from "../tools/primitives.ts";
+import type { SelfApiCall, SelfApiResponse } from "../tools/self-api.ts";
 import { APPROVED_ACTION_HEADER, API_ACTION_TOOL } from "../api/contract.ts";
 
 type SelfApiMethod = Parameters<SelfApiCall>[0];
@@ -135,9 +136,11 @@ function toolCallRoute(
 
 const ALREADY_RAN = "[error] this approved call was already started earlier, so it was not run again";
 
-async function runToolCallOnce(
+type CallRecorder = Pick<ToolContextRef, "emit" | "abortSignal">;
+
+export async function runToolCallOnce(
   call: ResumableToolCall,
-  ref: ToolContextRef,
+  ref: CallRecorder,
   tools: readonly BridgedTool[],
   opts: {
     cancel?: AbortSignal;
@@ -253,20 +256,24 @@ export async function resumeInterruptedToolCall(
   };
 }
 
-function approvedApiTool(call: ApprovedToolCall, ref: ToolContextRef): BridgedTool {
+export function storedApiTool(
+  name: string,
+  request: Record<string, unknown>,
+  ref: CallRecorder & { current: Pick<ToolContext, "selfApi"> | null },
+  headers: Record<string, string>,
+  refused: (answer: SelfApiResponse) => boolean = (answer) => answer.status >= 400,
+): BridgedTool {
   return {
-    name: API_ACTION_TOOL,
+    name,
     description: "",
     parameters: {},
     async execute() {
       const selfApi = ref.current?.selfApi;
-      if (!selfApi) throw new Error("the approved request can't be sent from this turn");
-      const { method, path, body } = call.input as { method: SelfApiMethod; path: string; body?: unknown };
-      const response = await selfApi(method, path, body, ref.abortSignal, {
-        [APPROVED_ACTION_HEADER]: call.requestId,
-      });
+      if (!selfApi) throw new Error("the request can't be sent from this turn");
+      const { method, path, body } = request as { method: SelfApiMethod; path: string; body?: unknown };
+      const response = await selfApi(method, path, body, ref.abortSignal, headers);
       const text = `HTTP ${response.status}\n${typeof response.body === "string" ? response.body : JSON.stringify(response.body)}`;
-      if (response.status >= 400) throw new Error(text);
+      if (refused(response)) throw new Error(text);
       return { content: [{ type: "text", text }] };
     },
   };
@@ -278,7 +285,8 @@ export async function runApprovedToolCall(
   tools: readonly BridgedTool[],
   opts: { cancel?: AbortSignal },
 ): Promise<ApprovedToolCallOutcome> {
-  if (call.tool === API_ACTION_TOOL) tools = [approvedApiTool(call, ref)];
+  if (call.tool === API_ACTION_TOOL)
+    tools = [storedApiTool(API_ACTION_TOOL, call.input, ref, { [APPROVED_ACTION_HEADER]: call.requestId })];
   const { items, text, isError } = await runToolCallOnce(call, ref, tools, {
     ...opts,
     fresh: { approvedRequestId: call.requestId },

@@ -3938,9 +3938,83 @@ qm-draft .draft-card-header {
   min-height: 28px;
   margin: 0 -4px 6px 0;
 }
+qm-draft:has(textarea:hover) {
+  border-color: color-mix(in srgb, var(--muted-foreground) 30%, var(--border));
+}
+qm-draft:has(textarea:focus) {
+  border-color: color-mix(in srgb, var(--muted-foreground) 60%, var(--border));
+}
+qm-draft:has(textarea:focus) .draft-card-pencil {
+  visibility: hidden;
+}
 qm-draft .draft-card-label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
   color: var(--muted-foreground);
   font-size: 0.9em;
+  white-space: nowrap;
+}
+qm-draft .draft-card-to {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+qm-draft:not([sent]) .draft-card-to {
+  color: var(--foreground);
+}
+qm-draft .draft-card-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+qm-draft .draft-card-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 0.9em;
+  cursor: pointer;
+}
+qm-draft .draft-card-action:hover:not(:disabled) {
+  background: var(--secondary);
+  color: var(--foreground);
+}
+qm-draft .draft-card-action:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+qm-draft .draft-card-failure {
+  margin-top: 8px;
+  color: var(--destructive);
+  font-size: 0.9em;
+}
+qm-draft .draft-card-edit {
+  display: grid;
+}
+qm-draft .draft-card-edit > * {
+  grid-area: 1 / 1;
+}
+qm-draft .draft-card-edit > div {
+  visibility: hidden;
+}
+qm-draft textarea.draft-card-body {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  resize: none;
+  overflow: hidden;
+  background: transparent;
+  color: inherit;
+  font: inherit;
 }
 :is(code-block, qm-draft) copy-button {
   --accent: var(--secondary);

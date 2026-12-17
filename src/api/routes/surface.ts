@@ -58,6 +58,7 @@ import { redactWebhook } from "./webhooks.ts";
 import { selfSpend } from "./admin/spend.ts";
 import { tenantOf, usesBrowserSession, withActor, type ApiCtx, type Route } from "./route.ts";
 import { actionApproved, routeSignOff } from "../action-approval.ts";
+import { DRAFT_CHANGED, DRAFT_GONE } from "../../core/draft-send.ts";
 import { signOffForget } from "../../tools/sign-off.ts";
 import {
   ARTIFACT_TYPES,
@@ -630,6 +631,31 @@ async function expandSideChat(ctx: ApiCtx): Promise<void> {
   if (typeof principalId !== "string" || !principalId) return sendJson(ctx.res, 400, { error: "bad_request" });
   const session = await ctx.app.expandSideChat(principalId, ctx.params.id!);
   return session ? sendJson(ctx.res, 200, { session }) : sendJson(ctx.res, 404, { error: "not_found" });
+}
+
+async function editReplyDraft(ctx: ApiCtx): Promise<void> {
+  const { principalId, index, base, text } = ctx.body as Record<string, unknown>;
+  const seq = Number(ctx.params.seq);
+  if (
+    typeof principalId !== "string" ||
+    !principalId ||
+    !Number.isSafeInteger(seq) ||
+    !Number.isSafeInteger(index) ||
+    typeof base !== "string" ||
+    typeof text !== "string" ||
+    !text.trim()
+  )
+    return sendJson(ctx.res, 400, { error: "bad_request", message: "index, base and text required" });
+  const edit = await ctx.app.editReplyDraft(
+    principalId,
+    ctx.params.id!,
+    seq,
+    { index: index as number, base, text },
+    ctx.actor?.n?.trim() || principalId,
+  );
+  if (!edit) return sendJson(ctx.res, 404, { error: "not_found", message: DRAFT_GONE });
+  if (!edit.ok) return sendJson(ctx.res, 409, { error: edit.reason, message: DRAFT_CHANGED });
+  return sendJson(ctx.res, 200, { ok: true });
 }
 
 async function listSessionChildren(ctx: ApiCtx): Promise<void> {
@@ -1635,6 +1661,13 @@ export const surfaceRoutes: ReadonlyArray<Route<ApiCtx>> = [
     { method: "POST", path: "/v1/sessions/:id/title", browser: true, auth: "source", handle: regenerateSessionTitle },
     { method: "POST", path: "/v1/sessions/:id/next-prompt", browser: true, auth: "source", handle: suggestNextPrompt },
     { method: "POST", path: "/v1/sessions/:id/expand", browser: true, auth: "source", handle: expandSideChat },
+    {
+      method: "POST",
+      path: "/v1/sessions/:id/items/:seq/draft",
+      browser: "self",
+      auth: "source",
+      handle: editReplyDraft,
+    },
     { method: "POST", path: "/v1/sessions", browser: true, auth: "source", handle: spawnWebSession },
     { method: "POST", path: "/v1/sessions/:id/fork", browser: true, auth: "source", handle: forkSession },
     { method: "POST", path: "/v1/sessions/:id/detach", browser: true, auth: "source", handle: detachSession },

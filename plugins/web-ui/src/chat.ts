@@ -138,6 +138,8 @@ import {
 } from "./core-bridge";
 import { withBase, api, fileContentUrl } from "./core-fetch";
 import { approvalRecord } from "./approval-card";
+import type { DraftCard, DraftChange } from "./draft-card";
+import { saveDraftEdit, sendDraftCard } from "./draft-cards";
 import {
   buildTimeline,
   rowArgs,
@@ -2364,7 +2366,14 @@ export function createChatSurface(
             messageEntrySeqs(msg).filter((seq) => !inlineSteers.has(seq)),
           ),
           streaming: isStreaming,
-          content: html`${workView} ${assistantContent(msg, isStreaming, showWork, draftsAboveReply(message))}
+          content: html`${workView}
+          ${assistantContent(
+            msg,
+            isStreaming,
+            showWork,
+            draftsAboveReply(message),
+            index >= 0 && draftCardsEditable(msg, isStreaming),
+          )}
           ${assistantFileList(deliveredFiles)} ${turnError(message, msg)} ${replyVersionsPanel(versions, message)}`,
           meta: isStreaming ? nothing : messageMeta(message, index),
         });
@@ -2390,7 +2399,8 @@ export function createChatSurface(
           }
           ${viaLine(msg as AssistantWork)}
           <div class="assistant-body">
-            ${workBelow ? nothing : workView} ${assistantContent(msg, typing, showWork, draftsAboveReply(message))}
+            ${workBelow ? nothing : workView}
+            ${assistantContent(msg, typing, showWork, draftsAboveReply(message), index >= 0 && draftCardsEditable(msg, typing))}
             ${assistantFileList(deliveredFiles)} ${turnError(message, msg)}
             ${workBelow && workView !== nothing ? html`<div class="slack-work">${workView}</div>` : nothing}
             ${reactionChips(slackReactions.onMessage.get(message))} ${typing ? nothing : messageMeta(message, index)}
@@ -2655,11 +2665,41 @@ export function createChatSurface(
     return [...(shown.trim() ? [body(shown)] : []), ...links.map(connectorWidget)];
   }
 
+  function draftCardsEditable(message: AssistantMessage, isStreaming: boolean): boolean {
+    return (
+      !isStreaming &&
+      (message as AssistantWork).replySeq !== undefined &&
+      !readOnly.active() &&
+      (listedSession() ?? chatState.forkSession)?.surface === "web"
+    );
+  }
+
+  function changeDraftCard(seq: number, event: CustomEvent<DraftChange>): void {
+    const agent = chatState.agent;
+    const { sessionId, threadRef } = chatState;
+    if (!agent || !sessionId || !threadRef) return;
+    const card = event.target as DraftCard;
+    const { send, text } = event.detail;
+    const target = { scopeId: chatState.scopeId, channelName: chatState.contextName };
+    const work = send ? sendDraftCard(threadRef, target, seq, card, text) : saveDraftEdit(sessionId, seq, card, text);
+    void work
+      .then(
+        () => "",
+        (err: unknown) => errMessage(err, send ? "Could not send the draft." : "Could not save the draft."),
+      )
+      .then(async (failure) => {
+        if (agent === chatState.agent && !agent.state.isStreaming)
+          await refreshTranscriptFromItems(agent).catch((err: unknown) => swallow("web-ui: draft card refresh", err));
+        card.settle(failure);
+      });
+  }
+
   function assistantContent(
     message: AssistantMessage,
     isStreaming: boolean,
     hasWork: boolean,
     drafts: ReturnType<typeof retractedReplies>,
+    draftCards: boolean,
   ): TemplateResult {
     const animating = isStreaming && runSlot.stopGeneration !== runSlot.generation;
     const parts = drafts.map((draft) => retractedRow(draft.reason, draft.text));
@@ -2671,8 +2711,17 @@ export function createChatSurface(
           ...assistantText(
             replyText(chunk.text, work, isStreaming, hasWork),
             (body) =>
-              html`<div class="streaming-text ${animating ? "live-stream" : ""}" dir="auto">
-                ${markdown(body, animating, isStreaming && work ? streamedAnswer(baseline, work) : baseline)}
+              html`<div
+                class="streaming-text ${animating ? "live-stream" : ""}"
+                dir="auto"
+                @qm-draft-change=${(event: CustomEvent<DraftChange>) =>
+                  changeDraftCard((message as AssistantWork).replySeq!, event)}
+              >
+                ${markdown(body, animating, isStreaming && work ? streamedAnswer(baseline, work) : baseline, {
+                  source: chunk.text,
+                  editable: draftCards,
+                  sends: (message as AssistantWork).draftSends ?? "",
+                })}
               </div>`,
           ),
         );

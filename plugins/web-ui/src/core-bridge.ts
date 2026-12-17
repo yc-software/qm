@@ -19,6 +19,7 @@ import type {
   TextContent,
 } from "@earendil-works/pi-ai";
 import type { Agent, AgentMessage, StreamFn } from "@earendil-works/pi-agent-core";
+import { PREPARE_SEND_TOOL, SEND_DRAFT_TOOL, preparedSends } from "../../chassis/src/draft-block.ts";
 import { errChain, errMessage, swallow } from "../../chassis/src/errors.ts";
 import { userFacingFailureText } from "../../chassis/src/failure-copy.ts";
 import { groupDmText } from "./group-dm-label.ts";
@@ -587,6 +588,8 @@ export type AssistantWork = AssistantMessage & {
   supersedes?: number[];
   edits?: AssistantWork[];
   editedAt?: number;
+  replySeq?: number;
+  draftSends?: string;
   runId?: string;
 };
 
@@ -1311,6 +1314,22 @@ export async function fireTurn(threadRef: string, text: string, selection: Compo
 
 interface SendKeyed {
   idempotencyKey?: string;
+}
+
+export interface DraftSend {
+  seq: number;
+  index: number;
+  base: string;
+  text: string;
+}
+
+export async function sendDraft(threadRef: string, options: TurnOptions, draft: DraftSend): Promise<void> {
+  const failed = (reason?: string) => new Error(reason || "Could not send the draft.");
+  const turn = turnRequestBody(threadRef, "", undefined, () => options, { idempotencyKey: mintSendKey() });
+  const submit = await postTurn<{ runId?: string; reason?: string }>({ ...turn, draft });
+  if (!submit.runId) throw failed(submit.reason);
+  const settled = await watchRun(submit.runId);
+  if (settled?.run.result?.status !== "silent") throw failed(settled?.run.result?.reason);
 }
 
 export function mintSendKey(): string {
@@ -2183,10 +2202,12 @@ function applyMessageEdit(out: AgentMessage[], edit: Item): void {
       (message as { entrySeqs?: number[] }).entrySeqs?.includes(edit.targetSeq!),
   ) as AssistantWork | undefined;
   if (!target || edit.body.action !== "edited" || !text) return;
-  const replaced = { ...target, edits: undefined, timestamp: target.editedAt ?? target.timestamp };
-  target.edits = [...(target.edits ?? []), replaced];
+  if (typeof edit.body.editedBy !== "string") {
+    const replaced = { ...target, edits: undefined, timestamp: target.editedAt ?? target.timestamp };
+    target.edits = [...(target.edits ?? []), replaced];
+    target.editedAt = edit.createdAt;
+  }
   target.content = [{ type: "text", text }];
-  target.editedAt = edit.createdAt;
 }
 
 function messageRevisionNote(item: Item): MessageRevisionNote | null {
@@ -2335,6 +2356,9 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
         ...deliveryFiles.slice(before),
       ];
   };
+  const prepared = new Map<string, Item[]>();
+  const sendableDrafts = (reply: Item): string =>
+    [...preparedSends(prepared.get(reply.turnId ?? "") ?? [])].flatMap(([to, send]) => (send ? [to] : [])).join("\n");
   const flushWork = (
     text: string,
     at?: number,
@@ -2342,6 +2366,7 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
     timing?: { startedAt?: number; finishedAt?: number },
     stopped = false,
     entrySeqs: number[] = [],
+    reply?: Item,
   ): void => {
     if (!text && !pending.length && !deliveryFiles.length && !stopped) return;
     if (stopped) stoppedShown = true;
@@ -2368,6 +2393,7 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
       persisted: true,
       ...(turn.id !== null ? { runId: turn.id } : {}),
       ...(entrySeqs.length ? { entrySeqs } : {}),
+      ...(reply && text ? { replySeq: reply.seq, draftSends: sendableDrafts(reply) } : {}),
       content: [{ type: "text", text }],
       stopReason: stopped ? "aborted" : "stop",
       timestamp: at ?? pending[pending.length - 1]?.createdAt,
@@ -2409,6 +2435,8 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
       continue;
     }
     if (isWorkHistoryItem(e)) {
+      if (e.tool === SEND_DRAFT_TOOL) continue;
+      if (e.tool === PREPARE_SEND_TOOL && e.turnId) prepared.set(e.turnId, [...(prepared.get(e.turnId) ?? []), e]);
       if (e.kind === "ToolCall") {
         const postText = postCallText(e);
         if (postText !== null && e.callId) {
@@ -2478,7 +2506,7 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
           pending.push({ ...e, variant: "narration", body: { demoted: true } });
           flushWork("", e.createdAt, false, timing, stopped, [e.seq]);
         } else {
-          flushWork(text, e.createdAt, !posted, timing, stopped, [e.seq]);
+          flushWork(text, e.createdAt, !posted, timing, stopped, [e.seq], e);
         }
       }
       tagPersona(e, out.slice(turn.start));

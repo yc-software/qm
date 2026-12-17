@@ -555,6 +555,38 @@ test("draft fences become copyable cards that keep the same element while stream
   assert.equal(copy.text, "Hi team, quick question about **main**.\n\nThanks!");
   assert.equal(card.querySelector(".draft-card-body")?.textContent, copy.text);
   assert.equal(block.querySelectorAll("code-block").length, 1);
+  assert.equal(card.hasAttribute("editable"), false);
+  const stored =
+    "```draft\nCosts $5\n```\n\n- Or:\n  ```draft to Bo\n  Nested\n  ```\n\n```draft sent to Ada\nDone\n```\n\n```draft to Ada on  Slack\nHi\n```";
+  const cards = () =>
+    [...block.querySelectorAll("qm-draft")].map((draft) => [
+      draft.getAttribute("text"),
+      ...["to", "sent", "index", "editable", "sendable"].map((name) => draft.getAttribute(name)),
+    ]);
+  Object.assign(block, {
+    drafts: true,
+    draftSource: stored,
+    draftSends: "ada on slack",
+    content: stored.replace("$", "&#36;"),
+  });
+  await block.updateComplete;
+  assert.deepEqual(cards(), [
+    ["Costs $5", null, null, "0", "", null],
+    ["Nested", "Bo", null, null, null, null],
+    ["Done", "Ada", "", null, null, null],
+    ["Hi", "Ada on Slack", null, "3", "", ""],
+  ]);
+  block.draftSource = stored.slice(stored.indexOf("- Or:"));
+  await block.updateComplete;
+  assert.deepEqual(
+    cards().map(([text, , , index]) => [text?.trim(), index]),
+    [
+      ["Costs &#36;5", null],
+      ["Nested", null],
+      ["Done", null],
+      ["Hi", null],
+    ],
+  );
   block.remove();
 });
 

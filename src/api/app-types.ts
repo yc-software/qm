@@ -16,6 +16,7 @@ import type { RunStreamEvent } from "../runs/run-stream-events.ts";
 import type { ResourceSearchStore, ResourceSearchHit } from "../search/resource-search.ts";
 import type { ModelOverlayStore } from "../model/model-overlay-store.ts";
 import type { SwarmService } from "../swarms/swarm-service.ts";
+import type { DraftChange, ReplyEdit } from "../core/reply-edit.ts";
 import type {
   CommandApprovalGrant,
   DeliveryProvenance,
@@ -443,6 +444,13 @@ export interface App {
   listSessionPage(principalId: string, query: SessionPageQuery): Promise<SessionPageResult>;
   sideChats(principalId: string, sessionId: string): Promise<Session[] | null>;
   expandSideChat(principalId: string, sessionId: string): Promise<Session | null>;
+  editReplyDraft(
+    principalId: string,
+    sessionId: string,
+    seq: number,
+    change: Omit<DraftChange, "sent">,
+    editedBy: string,
+  ): Promise<ReplyEdit | null>;
   sessionChildren(principalId: string, sessionId: string): Promise<Session[] | null>;
   sessionRow(principalId: string, ref: { id?: string; threadRef?: string }): Promise<Session | null>;
   sessionRows(principalId: string, ids: readonly string[]): Promise<Session[]>;

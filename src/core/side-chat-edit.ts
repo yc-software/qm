@@ -1,18 +1,22 @@
 import { hasAllPeople } from "../directory/person.ts";
-import { hasRunningRun, type RunStore } from "../runs/run-store.ts";
-import type { SessionStateBus } from "../runs/session-state-bus.ts";
 import { isShownReply, isUserItem, type Item } from "../sessions/items.ts";
-import { currentVersions } from "../sessions/message-revisions.ts";
 import { replaceUnique } from "../util/text.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
+import { announceReplyEdit, editReply, type ReplyEdit, type ReplyEditDeps } from "./reply-edit.ts";
 
 export type SideChatSourceEdit = (oldText: string, newText: string) => Promise<{ ok: boolean; message: string }>;
 
-interface SideChatEditDeps {
+interface SideChatEditDeps extends ReplyEditDeps {
   sessions: Pick<SessionStore, "get" | "getItem" | "getItems" | "participantsOfMany" | "appendEdit" | "updateSideChat">;
-  runs: Pick<RunStore, "inFlightForThread">;
-  states?: SessionStateBus;
 }
+
+const REFUSALS: Record<Exclude<ReplyEdit, { ok: true }>["reason"], (text: string) => string> = {
+  missing: (text) => `old_text does not appear in the message; copy it exactly. The message reads:\n${text}`,
+  repeated: () => "old_text appears more than once in the message; include more surrounding text.",
+  empty: () => "The edit would leave the message empty.",
+  busy: () => "The parent conversation is in the middle of a turn; try again when it finishes.",
+  conflict: (text) => `The message changed before this edit landed; nothing was changed. It now reads:\n${text}`,
+};
 
 function occurrenceAt(text: string, quote: string, occurrence: number): number {
   let at = -1;
@@ -89,50 +93,19 @@ export async function editSideChatSource(
   const reply = entry && (await anchoredReply(deps.sessions, entry));
   if (!reply)
     return fail("This side chat was opened on a message that isn't your reply; only your replies can be edited.");
-  const currentVersion = async () => (await currentVersions(deps.sessions, parent.id, [reply])).get(reply.seq)!;
-  const version = await currentVersion();
-  const text = version.text;
-  const replaced = replaceUnique(text, oldText, newText);
-  if (!replaced.ok)
-    return fail(
-      replaced.reason === "missing"
-        ? `old_text does not appear in the message; copy it exactly. The message reads:\n${text}`
-        : "old_text appears more than once in the message; include more surrounding text.",
-    );
-  const { at: start, text: edited } = replaced;
-  if (!edited.trim()) return fail("The edit would leave the message empty.");
-  if (await hasRunningRun(deps.runs, parent.threadRef))
-    return fail("The parent conversation is in the middle of a turn; try again when it finishes.");
-  const recorded = await deps.sessions.appendEdit(
-    { sessionId: parent.id },
-    {
-      kind: "Retraction",
-      targetSeq: reply.seq,
-      body: {
-        action: "edited",
-        text: edited,
-        replaces: version.seq,
-        sourceRole: "agent",
-        sideChatId: sideChat.id,
-        speakerId,
-      },
-    },
-    version.seq,
+  const edit = await editReply(
+    deps,
+    parent,
+    reply,
+    (text) => replaceUnique(text, oldText, newText),
+    { sideChatId: sideChat.id, speakerId },
+    true,
   );
-  if (!recorded) {
-    const latest = await currentVersion();
-    return fail(`The message changed before this edit landed; nothing was changed. It now reads:\n${latest.text}`);
-  }
+  if (!edit.ok) return fail(REFUSALS[edit.reason](edit.text));
   await deps.sessions.updateSideChat(
     sideChat.id,
-    shiftedAnchor(text, { start, removed: oldText.length, inserted: newText }, anchor),
+    shiftedAnchor(edit.before, { start: edit.at, removed: oldText.length, inserted: newText }, anchor),
   );
-  deps.states?.emit({
-    threadRef: parent.threadRef,
-    sessionId: parent.id,
-    state: "idle",
-    at: Date.now(),
-    participants: people.get(parent.id) ?? [],
-  });
+  announceReplyEdit(deps, parent, people.get(parent.id) ?? []);
   return { ok: true, message: "The message now reads as edited in the parent conversation." };
 }
