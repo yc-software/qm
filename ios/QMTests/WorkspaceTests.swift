@@ -65,31 +65,6 @@ struct WorkspaceTests {
       .filter { $0.id != "pinned" }.flatMap(\.conversations).map(\.id)
   }
 
-  @Test func filterRequestsStatusAndIgnoresStaleFirstPage() async throws {
-    let workspace = try workspace()
-    let model = workspace.model
-    defer { model.signOut() }
-    let waiting = workspace.sessions([.init(name: "status", value: "waiting")])
-    workspace.server.reply(workspace.sessions, page([session("a", activity: 10)]))
-    workspace.server.reply(
-      waiting, page([session("w", activity: 9, awaiting: true)]))
-    workspace.server.hold(workspace.sessions)
-    let first = Task { await model.load() }
-    try await eventually { workspace.server.isHeld(workspace.sessions) }
-
-    await model.select(.waiting)
-    #expect(model.filter == .waiting)
-    #expect(model.conversations.map(\.id) == ["w"])
-    #expect(model.hasLoadedConversations)
-    #expect(!model.loading)
-
-    workspace.server.release(workspace.sessions)
-    await first.value
-    #expect(model.conversations.map(\.id) == ["w"])
-    #expect(model.filter == .waiting)
-    #expect(!model.loading)
-  }
-
   @Test func pinnedSessionsLeadTheFirstPageAndANullCursorEndsPaging() async throws {
     let workspace = try workspace()
     let model = workspace.model
@@ -138,34 +113,6 @@ struct WorkspaceTests {
       workspace.sessions, page([session("n", activity: 11), session("a", activity: 10)]))
     await model.load(refreshIdentity: false)
     #expect(model.conversations.map(\.id) == ["n", "a"])
-  }
-
-  @Test func loadMoreForThePreviousFilterIsIgnored() async throws {
-    let workspace = try workspace()
-    let model = workspace.model
-    defer { model.signOut() }
-    let older = workspace.sessions([.init(name: "before", value: "10.a")])
-    let archived = workspace.sessions([.init(name: "status", value: "archived")])
-    workspace.server.reply(
-      workspace.sessions, page([session("a", activity: 10)], next: "10.a"))
-    workspace.server.reply(older, page([session("z", activity: 5)]))
-    workspace.server.reply(
-      archived, page([session("r", activity: 7, archived: true)]))
-    workspace.server.hold(older)
-    await model.load()
-    let more = Task { await model.loadMore() }
-    try await eventually { workspace.server.isHeld(older) }
-    #expect(model.loadingMore)
-
-    await model.select(.archived)
-    #expect(!model.loadingMore)
-    #expect(model.conversations.map(\.id) == ["r"])
-    workspace.server.release(older)
-    await more.value
-    #expect(model.conversations.map(\.id) == ["r"])
-    #expect(model.nextCursor == nil)
-    #expect(model.filter == .archived)
-    #expect(!model.loadingMore)
   }
 
   @Test func openingAnUnreadConversationMarksItRead() async throws {
@@ -292,45 +239,6 @@ struct WorkspaceTests {
     #expect(posts.map(\.exact) == [workspace.patch(sent.id)])
   }
 
-  @Test func onlyWebThreadsTrackUnread() {
-    #expect(
-      Conversation(id: "chat", scopeId: "personal:test", threadRef: "web:test:chat", surface: "web")
-        .tracksUnread)
-    #expect(
-      !Conversation(
-        id: "chat", scopeId: "channel:test", threadRef: "ch:C123:1727712000.123456",
-        surface: "slack"
-      ).tracksUnread)
-    #expect(
-      !Conversation(id: "chat", scopeId: "personal:test", threadRef: "dm:D456", surface: "slack")
-        .tracksUnread)
-    #expect(
-      !Conversation(id: "chat", scopeId: "personal:test", threadRef: "web:test:chat").tracksUnread)
-  }
-
-  @Test func archivedOlderPagesKeepPinnedRowsAcrossARefresh() async throws {
-    let workspace = try workspace()
-    let model = workspace.model
-    defer { model.signOut() }
-    let status = URLQueryItem(name: "status", value: "archived")
-    workspace.server.reply(
-      workspace.sessions([status]),
-      page(
-        [session("a", activity: 10, archived: true), session("b", activity: 9, archived: true)],
-        next: "9.b"))
-    workspace.server.reply(
-      workspace.sessions([status, .init(name: "before", value: "9.b")]),
-      page([
-        session("p", activity: 8, pinned: true, archived: true),
-        session("c", activity: 7, archived: true),
-      ]))
-    await model.select(.archived)
-    await model.loadMore()
-    #expect(model.conversations.map(\.id) == ["a", "b", "p", "c"])
-    await model.load(refreshIdentity: false)
-    #expect(model.conversations.map(\.id) == ["a", "b", "p", "c"])
-  }
-
   @Test func pinningMovesARowIntoThePinnedSectionAndUnpinningReturnsIt() async throws {
     let workspace = try workspace()
     let model = workspace.model
@@ -433,35 +341,6 @@ struct WorkspaceTests {
         == "Direct message")
   }
 
-  @Test func anUnsentDraftStaysOffTheWaitingAndArchivedPages() async throws {
-    let workspace = try workspace()
-    let model = workspace.model
-    let account = workspace.client.baseURL.absoluteString + "test"
-    defer {
-      model.signOut()
-      DraftStore.removeAccount(account)
-    }
-    let drafted = Conversation(
-      id: "x", scopeId: "personal:test", threadRef: "web:test:x", surface: "web", localOnly: true)
-    try DraftStore(account: account, thread: drafted.threadRef).write(
-      .init(text: "Unsent idea", conversation: drafted))
-    workspace.server.reply(workspace.sessions, page([session("a", activity: 10)]))
-    workspace.server.reply(
-      workspace.sessions([.init(name: "status", value: "waiting")]),
-      page([session("w", activity: 9, awaiting: true)]))
-    workspace.server.reply(
-      workspace.sessions([.init(name: "status", value: "archived")]),
-      page([session("z", activity: 8, archived: true)]))
-    func rows() -> [String] { model.visibleConversations(webOnly: false).map(\.id) }
-
-    await model.load()
-    #expect(rows() == ["x", "a"])
-    await model.select(.waiting)
-    #expect(rows() == ["w"])
-    await model.select(.archived)
-    #expect(rows() == ["z"])
-  }
-
   @Test func aSubagentWaitingOnApprovalMarksItsParentRow() throws {
     let parent = try JSONDecoder().decode(
       Conversation.self,
@@ -498,7 +377,7 @@ struct WorkspaceTests {
     #expect(contexts.loadingMore == nil)
   }
 
-  @Test func loadMoreReplacesADraftRowWithTheServerRow() async throws {
+  @Test func aDraftInAnOlderConversationWaitsForItsServerRow() async throws {
     let workspace = try workspace()
     let model = workspace.model
     let account = workspace.client.baseURL.absoluteString + "test"
@@ -518,7 +397,7 @@ struct WorkspaceTests {
       workspace.sessions([.init(name: "before", value: "9.b")]),
       page([session("x", activity: 8, title: "Server title")]))
     await model.load()
-    #expect(model.conversations.first { $0.id == "x" }?.localOnly == true)
+    #expect(!model.conversations.contains { $0.id == "x" })
     await model.loadMore()
     let row = try #require(model.conversations.first { $0.id == "x" })
     #expect(row.localOnly != true)
@@ -565,28 +444,62 @@ struct WorkspaceTests {
     #expect(Set(model.conversations.map(\.id)) == ["b", "a", "tied", "c"])
   }
 
-  @Test func switchingFiltersClearsAStaleError() async throws {
+  @Test func liveStateChangesUpdateRowsAndOptimisticArchivesRollBack() async throws {
     let workspace = try workspace()
     let model = workspace.model
     defer { model.signOut() }
-    let waiting = workspace.sessions([.init(name: "status", value: "waiting")])
-    workspace.server.reply(workspace.sessions, page([session("a", activity: 10)]))
     workspace.server.reply(
-      workspace.patch("a"), status: 500, #"{"message":"Pin is unavailable"}"#)
-    workspace.server.reply(waiting, page([]))
-    await model.load()
-    await model.update(try #require(model.conversations.first), patch: ["pinned": true])
-    #expect(model.error == "Pin is unavailable")
+      workspace.sessions, page([session("a", activity: 10), session("b", activity: 9)]))
+    workspace.server.reply(
+      "GET /api/deliveries/events",
+      "event: session_state\ndata: {\"threadRef\":\"web:test:b\",\"state\":\"awaiting_approval\"}\n\n"
+    )
+    let watch = Task { await model.watchConversations(retry: .seconds(60)) }
+    defer { watch.cancel() }
+    try await eventually { model.conversations.last?.awaitingInput == true }
+    #expect(
+      NativeConversationSection.grouped(model.conversations, contexts: [:]).first?.title == "Now")
 
-    workspace.server.hold(waiting)
-    let switching = Task { await model.select(.waiting) }
-    try await eventually { workspace.server.isHeld(waiting) }
-    #expect(model.error == nil)
-    #expect(model.showingInitialConversationLoad)
-    workspace.server.release(waiting)
-    await switching.value
-    #expect(model.error == nil)
-    #expect(!model.showingInitialConversationLoad)
+    workspace.server.reply(workspace.patch("a"), status: 500, #"{"message":"Unavailable"}"#)
+    workspace.server.hold(workspace.patch("a"))
+    let first = try #require(model.conversations.first)
+    let archiving = Task { await model.update(first, patch: ["archived": true]) }
+    try await eventually { workspace.server.isHeld(workspace.patch("a")) }
+    #expect(model.visibleConversations(webOnly: false).map(\.id) == ["b"])
+    workspace.server.release(workspace.patch("a"))
+    #expect(await archiving.value == false)
+    #expect(model.visibleConversations(webOnly: false).map(\.id) == ["a", "b"])
+  }
+
+  @Test func rowsWithoutActivitySortByCreationTime() throws {
+    let rows = try JSONDecoder().decode(
+      [Conversation].self,
+      from: Data(
+        #"[{"id":"old","scopeId":"personal:test","threadRef":"web:old","createdAt":1},{"id":"new","scopeId":"personal:test","threadRef":"web:new","lastActivityAt":5}]"#
+          .utf8))
+    #expect(DraftStore.merging(rows, account: UUID().uuidString).map(\.id) == ["new", "old"])
+  }
+
+  @Test func theConversationBrowserFiltersByStatusAndTitleAndPages() async throws {
+    let workspace = try workspace()
+    defer { workspace.model.signOut() }
+    let archived = URLQueryItem(name: "status", value: "archived")
+    let query = URLQueryItem(name: "q", value: "invoice")
+    workspace.server.reply(
+      workspace.sessions([archived, query]),
+      page([session("r", activity: 7, archived: true)], next: "7.r"))
+    workspace.server.reply(
+      workspace.sessions([archived, query, .init(name: "before", value: "7.r")]),
+      page([session("s", activity: 6, archived: true)]))
+    let browser = ConversationBrowser(client: workspace.client)
+    browser.filter = .archived
+    browser.query = " invoice "
+    await browser.load()
+    await browser.loadMore()
+    #expect(browser.conversations.map(\.id) == ["r", "s"])
+    #expect(browser.nextCursor == nil)
+    browser.apply(["archived": false], to: "r")
+    #expect(browser.conversations.map(\.id) == ["s"])
   }
 
   @Test func conversationFiltersSeparateWaitingAndArchived() {

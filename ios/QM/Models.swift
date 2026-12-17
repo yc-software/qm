@@ -12,10 +12,6 @@ struct Identity: Decodable {
 }
 
 struct Conversation: Codable, Identifiable, Hashable {
-  struct Status: Codable, Hashable {
-    let emoji: String
-    let text: String
-  }
   struct ForkOrigin: Codable, Hashable {
     let sessionId: String
     let title: String?
@@ -42,7 +38,6 @@ struct Conversation: Codable, Identifiable, Hashable {
   var archived: Bool?
   var localOnly: Bool?
   var parentSessionId: String?
-  var status: Status?
   var color: String?
   var forkedFrom: ForkOrigin?
   var forkBoundarySeq: Int?
@@ -79,15 +74,7 @@ struct Conversation: Codable, Identifiable, Hashable {
 
   var isShared: Bool { [.group, .channel].contains(ScopeKind(scopeId: scopeId)) }
 
-  var contextLabel: String? {
-    if let channelName, !channelName.isEmpty { return channelName }
-    switch ScopeKind(scopeId: scopeId) {
-    case .personal: return nil
-    case .group: return "Group conversation"
-    case .channel: return "Slack channel"
-    case nil: return "Shared conversation"
-    }
-  }
+  var contextLabel: String? { sharedContextLabel(scopeId: scopeId, name: channelName) }
 
   private var slackArchivePath: String? {
     let parts = threadRef.split(separator: ":", omittingEmptySubsequences: false)
@@ -120,19 +107,60 @@ struct Conversation: Codable, Identifiable, Hashable {
   }
 
   var label: String {
-    if let title, !title.isEmpty { return title }
-    if localOnly == true { return "New conversation" }
-    if let channelName, !channelName.isEmpty {
-      return ScopeKind(scopeId: scopeId) == .channel ? "#\(channelName)" : channelName
+    guard let title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+      return defaultTitle
     }
-    if surface == "web" { return "Web chat" }
-    return surface == "slack" ? "Direct message" : "Untitled chat"
+    return title
   }
+
+  var defaultTitle: String {
+    if localOnly == true { return "New conversation" }
+    if let automation = surface.flatMap({ Self.automationRunLabels[$0] }) { return automation }
+    if surface == "web" { return "Web chat" }
+    switch ScopeKind(scopeId: scopeId) {
+    case .channel: return sharedContextLabel(scopeId: scopeId, name: channelName) ?? "Channel"
+    case .group: return groupDmText(channelName) ?? "Group DM"
+    default: return surface == "slack" ? "Direct message" : "Untitled chat"
+    }
+  }
+
+  private static let automationRunLabels = [
+    "cron": "Cron run", "webhook": "Webhook run", "loop": "Loop run",
+  ]
+
+  var activityAt: Double { lastActivityAt ?? createdAt ?? 0 }
   var needsInput: Bool { awaitingInput == true || (subagents?.waiting ?? 0) > 0 }
+  var needsYou: Bool { needsInput || (unread == true && (mentions ?? 0) > 0) }
   var isSubagent: Bool { parentSessionId?.isEmpty == false }
   var isLinkedRootConversation: Bool { surface == "partner-chat" && !isSubagent }
   var canAttachFiles: Bool { !isLinkedRootConversation }
   var canReply: Bool { localOnly == true || canContinue == true }
+}
+
+func sharedContextLabel(scopeId: String, name: String?) -> String? {
+  let name = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+  switch ScopeKind(scopeId: scopeId) {
+  case .channel: return name.isEmpty ? "Shared channel" : "#" + name.drop { $0 == "#" }
+  case .group: return groupDmText(name) ?? (name.isEmpty ? "Group" : name)
+  default: return nil
+  }
+}
+
+func groupDmText(_ name: String?) -> String? {
+  let raw = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines).drop { $0 == "#" }
+  let names =
+    raw.hasPrefix("mpdm-")
+    ? raw.dropFirst("mpdm-".count).components(separatedBy: "--").map { part in
+      let trimmed = part.trimmingCharacters(in: .whitespaces)
+      let suffix = trimmed.reversed().prefix { $0.isNumber }.count
+      let base =
+        suffix > 0 && trimmed.dropLast(suffix).hasSuffix("-")
+        ? trimmed.dropLast(suffix + 1) : Substring(trimmed)
+      return base.replacingOccurrences(of: "-", with: " ").trimmingCharacters(in: .whitespaces)
+    }
+    : raw.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+  let shown = names.filter { !$0.isEmpty }
+  return shown.isEmpty ? nil : shown.joined(separator: ", ")
 }
 
 enum ConversationFilter: String, CaseIterable {
@@ -141,10 +169,11 @@ enum ConversationFilter: String, CaseIterable {
   case archived = "Archived"
 
   func includes(_ conversation: Conversation) -> Bool {
-    if self == .archived { return conversation.archived == true }
-    guard conversation.archived != true else { return false }
-    // Active is every open conversation; the list leads with the ones waiting on you.
-    return self == .active || conversation.awaitingInput == true
+    switch self {
+    case .archived: conversation.archived == true
+    case .waiting: conversation.archived != true && conversation.awaitingInput == true
+    case .active: conversation.archived != true
+    }
   }
 }
 
@@ -906,7 +935,7 @@ enum QMError: LocalizedError {
 struct ConversationUpdate: Decodable { let session: Conversation }
 
 func sidebarConversations(_ conversations: [Conversation]) -> [Conversation] {
-  conversations.filter { !$0.isSubagent }
+  conversations.filter { !$0.isSubagent && $0.archived != true }
 }
 
 func hasRecordedRunReply(_ items: [Item], runID: String, includingPosts: Bool = true) -> Bool {
