@@ -36,6 +36,7 @@ struct ChatView: View {
   @State private var forkingMessageID: String?
   @State private var showingWorkers = false
   @State private var swarm: SwarmModel?
+  @State private var background: NativeBackground?
   @State private var composerFocused = false
   @State private var micPressed = false
   @State private var widenedApproval = "once"
@@ -226,13 +227,21 @@ struct ChatView: View {
     }
     .onChange(of: model.client.generation) { model.cancelAttachmentUpload() }
     .sheet(isPresented: $showingWorkers) {
-      if let swarm { NavigationStack { NativeSwarmWorkers(model: swarm) } }
+      if let swarm {
+        NavigationStack { NativeSwarmWorkers(model: swarm, user: model.user) }
+      }
     }
     .task(id: model.activeRunID) {
-      if swarm == nil, model.conversation.localOnly != true {
-        swarm = SwarmModel(client: model.client, sessionID: model.conversation.id)
+      guard model.conversation.localOnly != true else { return }
+      background = try? await model.client.fetch(
+        "api/sessions/\(model.conversation.id.apiComponent)/background")
+      let workers = self.swarm ?? SwarmModel(client: model.client, sessionID: model.conversation.id)
+      self.swarm = workers
+      await workers.load()
+      while workers.view?.running == true {
+        do { try await Task.sleep(for: .seconds(4)) } catch { return }
+        await workers.load()
       }
-      await swarm?.load()
     }
     .task {
       if model.conversation.canReply { await model.loadRuntime() }
@@ -324,12 +333,6 @@ struct ChatView: View {
         }
         if model.conversation.canReply {
           Button("Model and effort", systemImage: "slider.horizontal.3") { showingRuntime = true }
-        }
-        if swarm?.view != nil {
-          Button("Workers", systemImage: "person.3") {
-            composerFocused = false
-            showingWorkers = true
-          }
         }
         if model.conversation.isSubagent {
           Button("Make top-level conversation", systemImage: "arrow.up.forward.square") {
@@ -694,6 +697,26 @@ struct ChatView: View {
         }
         .padding(.bottom, 10)
       }
+      if let view = swarm?.view {
+        Button {
+          composerFocused = false
+          showingWorkers = true
+        } label: {
+          activityStrip(view.summary, systemImage: "person.3")
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("swarmStrip")
+      }
+      if let label = background?.label {
+        NavigationLink {
+          NativeBackgroundView(client: model.client, conversation: model.conversation)
+        } label: {
+          activityStrip(
+            label, systemImage: background?.jobs.isEmpty == false ? "gearshape" : "waveform.path")
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("backgroundStrip")
+      }
       if let goal = model.goal, goal.isOpen {
         HStack(spacing: 10) {
           if model.conversation.canReply, model.activeRunID == nil {
@@ -720,7 +743,8 @@ struct ChatView: View {
                 Text(
                   ([NativeActivitySummary.brief(worked) + " worked"]
                     + [goal.floor.map { "\($0) floor" }].compactMap { $0 })
-                    .joined(separator: " · "))
+                    .joined(separator: " · ")
+                )
                 .font(.caption).foregroundStyle(.secondary)
               }
             }
@@ -833,6 +857,20 @@ struct ChatView: View {
     // one transaction; animating only the composer let the bar snap and the buttons jump.
     // Closing settles without bounce.
     .animation(reduceMotion ? nil : barSpring, value: dictation.busy)
+  }
+
+  private func activityStrip(_ text: String, systemImage: String) -> some View {
+    HStack(spacing: 8) {
+      Image(systemName: systemImage).accessibilityHidden(true)
+      Text(text).lineLimit(1)
+      Spacer(minLength: 0)
+      Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
+    }
+    .font(.footnote).foregroundStyle(.secondary)
+    .padding(.horizontal, 12).frame(minHeight: 44)
+    .background(QMTheme.surface, in: RoundedRectangle(cornerRadius: 12))
+    .contentShape(Rectangle())
+    .padding(.bottom, 10)
   }
 
   private var barSpring: Animation {

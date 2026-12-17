@@ -103,9 +103,11 @@ struct NativeChatMessageView: View {
     case .approval(let record):
       DisclosureGroup {
         VStack(alignment: .leading, spacing: 6) {
-          Text(record.approval.toolCall.map { Approval.Arguments($0.arguments).preview }
-            ?? record.approval.command)
-            .font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
+          Text(
+            record.approval.toolCall.map { Approval.Arguments($0.arguments).preview }
+              ?? record.approval.command
+          )
+          .font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
           if let covers = record.covers { Text(covers).font(.caption) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -143,9 +145,10 @@ struct NativeChatMessageView: View {
     case .stopped(let after):
       Label(
         after.map { "You stopped after \(NativeActivitySummary.brief($0))" } ?? "Stopped",
-        systemImage: "stop.circle")
-        .font(.caption).foregroundStyle(.secondary)
-        .padding(.vertical, 4)
+        systemImage: "stop.circle"
+      )
+      .font(.caption).foregroundStyle(.secondary)
+      .padding(.vertical, 4)
     case .status(let text):
       Text(text).font(.caption).foregroundStyle(.secondary)
     }

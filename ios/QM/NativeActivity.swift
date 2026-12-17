@@ -567,14 +567,7 @@ private struct NativeTimelineWorkDetails: View {
       if let result = item.result, result.id != item.entry.id {
         NativeActivityDetails(entry: result, client: client, onInspect: onInspect)
       }
-      if let sessionID = item.agentSessionID {
-        NavigationLink {
-          NativeConversationDestination(client: client, user: user, sessionID: sessionID)
-        } label: {
-          Label("Open agent conversation", systemImage: "arrow.triangle.branch")
-        }
-        .font(.footnote).frame(minHeight: 44, alignment: .leading)
-      } else if item.opensAgents, let onShowAgents {
+      if item.agentSessionID == nil, item.opensAgents, let onShowAgents {
         Button("View subagents", systemImage: "arrow.triangle.branch", action: onShowAgents)
           .font(.footnote).frame(minHeight: 44, alignment: .leading)
       }
@@ -596,12 +589,25 @@ struct NativeTimelineWorkRow: View {
   var body: some View {
     let open = expanded.wrappedValue
     VStack(alignment: .leading, spacing: 0) {
-      Button {
-        expanded.wrappedValue = !open
-      } label: {
-        NativeTimelineWorkLabel(item: item, active: active, turnFailed: turnFailed, expanded: open)
+      HStack(spacing: 6) {
+        Button {
+          expanded.wrappedValue = !open
+        } label: {
+          NativeTimelineWorkLabel(
+            item: item, active: active, turnFailed: turnFailed, expanded: open)
+        }
+        .buttonStyle(.plain)
+        if let sessionID = item.agentSessionID {
+          NavigationLink {
+            NativeConversationDestination(client: client, user: user, sessionID: sessionID)
+          } label: {
+            Image(systemName: "arrow.up.right").font(.caption.weight(.semibold))
+              .frame(width: 44, height: 44).contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel("Open agent conversation")
+        }
       }
-      .buttonStyle(.plain)
       if open {
         NativeTimelineWorkDetails(
           item: item, client: client, user: user, onShowAgents: onShowAgents, onInspect: onInspect

@@ -198,6 +198,7 @@ struct NativeBackground: Decodable {
   struct Job: Decodable, Identifiable {
     let processId: String
     let command: String
+    let purpose: String?
     let startedAt: Double
     let expiresAt: Double
     var id: String { processId }
@@ -208,16 +209,73 @@ struct NativeBackground: Decodable {
     let command: String
     let pattern: String?
     let instructions: String?
+    let createdAt: Double
     let expiresAt: Double
+    let lastFiredAt: Double?
+
+    var title: String {
+      let what = pattern.map { "output matching /\($0)/" } ?? "any new output"
+      let note = instructions?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      return "Watch: wakes on \(what)" + (note.isEmpty ? "" : " · “\(note)”")
+    }
+
+    var meta: String {
+      let activity = lastFiredAt.map { "still watching · last check \(NativeBackground.ago($0))" }
+      return "armed \(NativeBackground.ago(createdAt)) · \(activity ?? "still watching") · "
+        + NativeBackground.left(expiresAt)
+    }
   }
   struct Cron: Decodable, Identifiable {
+    struct Fire: Decodable {
+      let firedAt: Double
+      let status: String?
+    }
     let id: String
     let title: String?
     let nextFireAt: Double?
+    let lastFire: Fire?
+
+    var meta: String {
+      let next = nextFireAt.map { "next fire \(NativeBackground.due($0))" } ?? "paused"
+      guard let lastFire else { return next }
+      if lastFire.status == "running" { return "\(next) · running now" }
+      return
+        "\(next) · last \(lastFire.status ?? "fired") \(NativeBackground.ago(lastFire.firedAt))"
+    }
   }
   let jobs: [Job]
   let watches: [Watch]
   let crons: [Cron]
+
+  var label: String? {
+    let parts = [
+      jobs.isEmpty ? nil : "\(jobs.count) background job\(jobs.count == 1 ? "" : "s") running",
+      watches.isEmpty ? nil : "\(watches.count) watch\(watches.count == 1 ? "" : "es") armed",
+      crons.isEmpty ? nil : "\(crons.count) cron\(crons.count == 1 ? "" : "s") scheduled here",
+    ].compactMap { $0 }
+    return parts.isEmpty ? nil : parts.joined(separator: " · ")
+  }
+
+  static func minutes(until time: Double, now: Date = .now) -> Int {
+    Int(((time - now.timeIntervalSince1970 * 1000) / 60_000).rounded())
+  }
+
+  static func left(_ expiresAt: Double, now: Date = .now) -> String {
+    let minutes = minutes(until: expiresAt, now: now)
+    if minutes <= 0 { return "expiring" }
+    return minutes < 60 ? "\(minutes)m left" : "\(minutes / 60)h \(minutes % 60)m left"
+  }
+
+  static func due(_ at: Double, now: Date = .now) -> String {
+    let minutes = minutes(until: at, now: now)
+    if minutes <= 0 { return "due now" }
+    if minutes < 60 { return "in \(minutes)m" }
+    return minutes < 1440 ? "in \(minutes / 60)h \(minutes % 60)m" : "in \(minutes / 1440)d"
+  }
+
+  static func ago(_ time: Double) -> String {
+    Date(timeIntervalSince1970: time / 1000).formatted(.relative(presentation: .named))
+  }
 }
 struct NativeBackgroundOutput: Decodable {
   let chunk: String
@@ -248,8 +306,15 @@ struct NativeBackgroundView: View {
               command: job.command)
           } label: {
             VStack(alignment: .leading, spacing: 6) {
-              Text(job.command).font(.body.monospaced())
-              Text(Date(timeIntervalSince1970: job.startedAt / 1000), style: .time).font(.caption)
+              if let purpose = job.purpose {
+                Text(purpose)
+              } else {
+                Text(job.command).font(.body.monospaced())
+              }
+              Text(
+                "started \(NativeBackground.ago(job.startedAt)) · \(NativeBackground.left(job.expiresAt))"
+              )
+              .font(.caption).foregroundStyle(.secondary)
             }
           }
         }
@@ -258,19 +323,16 @@ struct NativeBackgroundView: View {
       Section("Watches") {
         ForEach(work?.watches ?? []) { watch in
           VStack(alignment: .leading, spacing: 6) {
-            Text(watch.command).font(.headline)
-            if let pattern = watch.pattern { Text(pattern).font(.caption.monospaced()) }
-            if let instructions = watch.instructions { Text(instructions) }
+            Text(watch.title)
+            Text(watch.meta).font(.caption).foregroundStyle(.secondary)
           }
         }
       }
       Section("Scheduled tasks") {
         ForEach(work?.crons ?? []) { cron in
           VStack(alignment: .leading, spacing: 6) {
-            Text(cron.title ?? cron.id)
-            if let next = cron.nextFireAt {
-              Text(Date(timeIntervalSince1970: next / 1000), style: .date).font(.caption)
-            }
+            Text("Cron: \(cron.title ?? "scheduled task")")
+            Text(cron.meta).font(.caption).foregroundStyle(.secondary)
           }
         }
       }
