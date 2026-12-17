@@ -207,7 +207,9 @@ test("read_thread, whats_new and mirror search retain coverage notes and contain
     { container: "C1", ts: "1.000000", text: "match here" },
     { container: "SECRET", ts: "2.000000", text: "match secret" },
   ]);
+  await cache.ingest([], { fill: { container: "C1", boundaryTs: "1700000000.000000", complete: false } });
   const tools = createSurfaceToolDeps({
+    tenant: ambientTenant(),
     deps: {
       surfaces: testSurfaces(),
       deliveries: {},
@@ -228,6 +230,7 @@ test("read_thread, whats_new and mirror search retain coverage notes and contain
   assert.equal((await tools.whatsNew()).message, "partial context");
   const search = await tools.search("match", { source: "mirror" });
   assert.equal(search.source, "cache");
+  assert.equal(search.coverageSince, "2023-11-14T22:13:20.000Z");
   assert.deepEqual(
     search.hits?.map((m) => m.snippet),
     ["match here"],

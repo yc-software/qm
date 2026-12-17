@@ -538,20 +538,16 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
     coverageChecked = true;
     const container = currentDestination.target ?? conversation.channelRef ?? conversation.threadRef;
     if (!surfaceCache || !container) return coverageSince;
-    const fill = mirroredHome
-      ? null
-      : await surfaceCache
-          .historyFill(tenant, container)
-          .catch(swallowAs("surface cache: container history fill", null));
+    const room = mirroredHome ? mirroredHome.containerOf(container) : container;
+    const key = mirroredHome ? { surface: mirroredHome.kind } : undefined;
+    const fill = await surfaceCache
+      .historyFill(tenant, room, undefined, key)
+      .catch(swallowAs(`surface cache: history fill for ${room}`, null));
     if (fill) {
       coverageSince = !fill.complete && fill.boundaryTs ? isoFromTs(fill.boundaryTs) || undefined : undefined;
       return coverageSince;
     }
-    const st = await (
-      mirroredHome
-        ? surfaceCache.containerState(mirroredHome.containerOf(container), { surface: mirroredHome.kind })
-        : surfaceCache.containerState(container)
-    ).catch(swallowAs("surface cache: container coverage", null));
+    const st = await surfaceCache.containerState(room, key).catch(swallowAs("surface cache: container coverage", null));
     coverageSince = st?.oldestTs ? isoFromTs(st.oldestTs) || undefined : undefined;
     return coverageSince;
   };
