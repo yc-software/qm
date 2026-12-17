@@ -1,6 +1,6 @@
 import type { SlackRateLimitNotice } from "./rate-limit-notice.ts";
 import { SHARED_SLACK_HISTORY_LIMIT, slackHistoryRateLimitMessage } from "./history-rate-limit.ts";
-import type { SlackHistoryReader } from "./history.ts";
+import { findMessageAt, type SlackHistoryReader } from "./history.ts";
 import { errText, swallow, swallowAs } from "../util/errors.ts";
 import { WebClient } from "@slack/web-api";
 import {
@@ -141,22 +141,6 @@ export function createSurfaceContextFulfiller(deps: {
     return { raw: messages.slice().reverse(), hasMore };
   }
 
-  async function findMessageAt(
-    client: any,
-    channel: string,
-    ts: string,
-    threadTs: string | undefined,
-  ): Promise<SlackHistoryMessage | undefined> {
-    client = deps.historyClient ?? client;
-    if (threadTs) {
-      const res = await client.conversations.replies({ channel, ts: threadTs, oldest: ts, inclusive: true, limit: 2 });
-      const hit = parseMessageList(res).messages.find((m) => m?.ts === ts);
-      if (hit) return hit;
-    }
-    const res = await client.conversations.history({ channel, latest: ts, inclusive: true, limit: 1 });
-    return parseMessageList(res).messages.find((m) => m?.ts === ts);
-  }
-
   async function fetchSurfaceFile(
     client: any,
     channel: string,
@@ -164,7 +148,7 @@ export function createSurfaceContextFulfiller(deps: {
     ref: { ts: string; threadTs?: string; name?: string },
   ): Promise<Record<string, unknown>> {
     const threadTs = typeof ref.threadTs === "string" && ref.threadTs ? ref.threadTs : conversationThreadTs;
-    const msg = await findMessageAt(client, channel, ref.ts, threadTs);
+    const msg = await findMessageAt(deps.historyClient ?? client, channel, ref.ts, threadTs);
     if (!msg) {
       return {
         error: "I couldn't find that message — if it's a thread reply, pass its threadTs (the parent message's ts) too",

@@ -25,7 +25,7 @@ const posted = {
 const unfurl = { is_msg_unfurl: true, from_url: url, author_subname: "sam", text: "run the backfill job" };
 
 test("a linked Slack message reaches the turn once Slack's unfurl edit lands", async () => {
-  const waiter = createUnfurlWaiter({ waitMs: 5_000 });
+  const waiter = createUnfurlWaiter();
   const pending = waiter.withUnfurls({}, posted, performance.now());
   waiter.delivered("C1", { ts: posted.ts, attachments: [unfurl] });
   assert.match(slackMessageContent(await pending).text, /\[forwarded message from sam\] run the backfill job/);
@@ -41,13 +41,13 @@ test("without an unfurl edit the message is re-read from Slack", async () => {
       },
     },
   };
-  const result = await createUnfurlWaiter({ waitMs: 60_000 }).withUnfurls(client, posted, performance.now() - 60_000);
+  const result = await createUnfurlWaiter().withUnfurls(client, posted, performance.now() - 1_600);
   assert.equal(calls.length, 1);
   assert.match(slackMessageContent(result).text, /run the backfill job/);
 });
 
 test("messages without unresolved Slack links pass straight through", async () => {
-  const waiter = createUnfurlWaiter({ waitMs: 60_000 });
+  const waiter = createUnfurlWaiter();
   const plain = { ...posted, blocks: [] };
   assert.equal(await waiter.withUnfurls({}, plain, performance.now()), plain);
   const unfurled = { ...posted, attachments: [unfurl] };
@@ -55,7 +55,7 @@ test("messages without unresolved Slack links pass straight through", async () =
 });
 
 test("an unfurl edit that lands before the turn waits is still used", async () => {
-  const waiter = createUnfurlWaiter({ waitMs: 60_000 });
+  const waiter = createUnfurlWaiter();
   waiter.delivered("C1", { ts: posted.ts, attachments: [unfurl] });
   assert.match(
     slackMessageContent(await waiter.withUnfurls({}, posted, performance.now())).text,
