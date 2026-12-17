@@ -240,6 +240,7 @@ export interface Session {
   hasEntries?: boolean;
   working?: boolean;
   awaitingInput?: boolean;
+  approvals?: { pending: number; latestAt: number };
   lastTurnFailed?: boolean;
   canContinue?: boolean;
   backgroundJobs?: number;
@@ -278,8 +279,10 @@ export interface Grant {
   grantedBy: string;
 }
 
+export type GrantedHandleSource = "acl_grant" | "open_posture" | "persona";
+
 export interface GrantedHandle {
-  carried?: true;
+  source: GrantedHandleSource;
   handlePath: string;
   ownerScopeId: ScopeId;
   fileId: string;
@@ -442,6 +445,7 @@ export type TurnOrigin =
   | { kind: "ambient"; id?: string; entryTs?: string; live?: boolean }
   | {
       kind: "automation";
+      mixedAmbientBatch?: true;
       screenData?: string;
       destination?: Destination;
       fire?: true;
@@ -455,6 +459,7 @@ export interface ClientToolDeclaration {
   timeoutMs?: number;
   needsApproval?: (params: unknown) => boolean;
   approvalReason?: string;
+  approvalGrant?: (params: unknown, context?: ApprovalGrantContext) => ApprovalGrantUnit | Promise<ApprovalGrantUnit>;
 }
 
 export interface ClientToolResult {
@@ -469,6 +474,7 @@ export type TurnRequest = TurnRequestFields & { surface: string } & SurfaceClien
 export interface TurnRequestFields {
   linkedWebContinuation?: true | { sourceRunId: string };
   desktopClientId?: string;
+  typedOn?: { desktopApp: true; window: string; installationId?: string } | { desktopApp: false };
   desktopName?: string;
   midTurn?: "steer" | "queue";
   surfaceOrigin?: TurnSurfaceOrigin;
@@ -550,6 +556,9 @@ export interface PendingApproval {
   kind?: "approval" | "input";
   executesOnApprove?: boolean;
   call?: ApprovedToolCallSpec;
+  grantCovers?: string;
+  grantCaution?: string;
+  subagent?: string;
 }
 
 export interface ApprovedToolCallSpec {
@@ -580,10 +589,35 @@ export interface PendingApprovalRecord {
   blocksInput?: boolean;
   kind?: "approval" | "input";
   call?: ApprovedToolCallSpec;
+  grant?: ApprovalGrantOffer;
   cardTo?: string;
 }
 
 type ApprovalScope = "once" | "session" | "always";
+
+export interface ApprovalGrantContext {
+  desktopInstallation?: (machine?: string) => Promise<DesktopInstallation | undefined>;
+}
+
+export interface DesktopInstallation {
+  id: string;
+  name?: string;
+  implied?: true;
+}
+
+export interface ApprovalGrantUnit {
+  unit: string;
+  covers?: string;
+  caution?: string;
+  widest: Exclude<ApprovalScope, "once">;
+  params?: Record<string, unknown>;
+}
+
+export interface ApprovalGrantOffer {
+  key: string;
+  covers: string;
+  caution?: string;
+}
 
 export interface ApprovalGrantModes {
   session: boolean;
@@ -596,7 +630,7 @@ export interface CommandApprovalGrant {
   scope: Exclude<ApprovalScope, "once">;
   createdAt: number;
   sessionId?: string;
-  approvalKey?: string;
+  approvalKey: string;
 }
 
 export interface TurnRuntime {

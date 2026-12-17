@@ -65,6 +65,7 @@ export interface SurfaceCapabilities {
   nativeActor: boolean;
   externalParticipants: boolean;
   textOnly: boolean;
+  groupsAreExternal?: true;
 }
 
 export const NON_WEB_PATHS = "skills' non-web paths apply, such as an ordinary authorization link";
@@ -80,6 +81,7 @@ export interface Surface<Native = unknown> {
   readonly kind: string;
   readonly label: string;
   readonly mark?: string;
+  readonly url?: string;
   readonly capabilities: SurfaceCapabilities;
   readonly promptHints: SurfacePromptHints;
   post(ref: SurfaceRef, message: OutboundMessage, idempotencyKey: string): Promise<void>;

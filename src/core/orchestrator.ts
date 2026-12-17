@@ -73,6 +73,7 @@ import type {
   SessionType,
   TurnResult,
   TurnRuntime,
+  ApprovalGrantOffer,
   PendingApproval,
   PendingApprovalRecord,
 } from "../types.ts";
@@ -140,12 +141,14 @@ import type {
 import { compactedSinceLastTurn, forModelContext, forSearchView } from "../agent/context-compaction.ts";
 import { sharingSourcesForTurn } from "../resolution/sharing-access.ts";
 import { securityScreenPayloads, UNSCREENED_REASON, unscreenedNotice } from "../security/security-posture.ts";
-import { commandApprovalId, inputApprovalId } from "./approval-id.ts";
+import { commandApprovalId, flaggedInputGrant, inputApprovalId } from "./approval-id.ts";
 import {
   applyTurnApprovals,
+  approvalGrantsOf,
   approvalView,
   createApprovalDecisions,
   createApprovalLedger,
+  grantSessionId,
   newApprovalRecord,
   resolveLiveApproval,
   supersedeEarlierApprovals,
@@ -201,7 +204,7 @@ import {
   turnFailureMessage,
   turnFailureItem,
 } from "./turn-error.ts";
-import { ownPrivateConversation, personKey, rosterIds, samePerson } from "../directory/person.ts";
+import { ownPrivateConversation, personKey, samePerson } from "../directory/person.ts";
 import { carriesPersonAuthority } from "../api/artifact-share.ts";
 import { sleep } from "../util/async.ts";
 import { hashId } from "../util/crypto.ts";
@@ -339,10 +342,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
   const transcripts = createTranscriptSource(deps.sessions);
   const nextPrompts = createNextPromptSuggester({ ...deps, transcripts });
   const approvalGrants = deps.approvalGrants;
-  const approvalGrantsFor = async (actorId: string) =>
-    (await approvalGrants.select({ where: { field: "actorId", anyOfFold: rosterIds(actorId) } })).filter((grant) =>
-      samePerson(grant.actorId, actorId),
-    );
+  const approvalGrantsFor = async (actorId: string, session: Session | null) => {
+    const sessionId = session ? await grantSessionId(deps.sessions, session) : undefined;
+    return (await approvalGrantsOf(approvalGrants, actorId, { sessionId })).map(([, grant]) => grant);
+  };
   const memoryPolicy = deps.memoryPolicy ?? DEFAULT_MEMORY_POLICY;
   const memoryStrategy = deps.memoryStrategy ?? createPerTurnStrategy({ agent: deps.agent, memory: deps.memory });
   const blobTransfer = deps.blobTransfer;
@@ -749,16 +752,19 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const hasRoster = !external && conversation.kind !== "dm";
       const via = delegatedSession?.spawnMeta?.personaVia;
       const baseScopes = [scopeId, ...(allInternal ? resolution.readOnlyScopeIds : [])];
-      const consultationScopes = async () => [
+      const consultationScopes = async (live = false) => [
         ...baseScopes,
         ...(await sharingSourcesForTurn({
-          posture: resolution.sharingPosture,
+          posture:
+            live && !external
+              ? await deps.config.resolveSharingPostureDurable(personalScope(actor.id), scopeId)
+              : resolution.sharingPosture,
           actor,
           personAuthority: personAuthorityTurn || (!!delegated?.readOnly && internalAudience && !input.botActor),
           targetScope: scopeId,
           config: deps.config,
           sessions: deps.sessions,
-          isCurrentSharedScopeMember,
+          isCurrentSharedScopeMember: live ? deps.isCurrentSharedScopeMember : isCurrentSharedScopeMember,
         })),
       ];
       const grantReads = new Map<ScopeId | undefined, ReturnType<CredentialCatalogTurn["scopeKeychainGrants"]>>();
@@ -921,6 +927,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               origin: { ...held.origin, id: undefined },
               ...(mergedPeople.length ? { people: mergedPeople } : {}),
             });
+            const flagGrant = flaggedInputGrant(session, input.surface);
             const approval = await issueApproval(heldId, {
               sessionId: session.id,
               command: "security-screen",
@@ -930,8 +937,12 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               blocksInput: true,
               kind: "input",
               classifiedAttachments: flagged.classifiedAttachments ?? releasedAttachments,
-              approvalKey: `security-screen:${input.surface ?? "unknown"}`,
-              ...(flagged.onceOnly ? { grantModes: { session: false, always: false } } : {}),
+              approvalKey: flagGrant.key,
+              ...(flagged.onceOnly
+                ? {}
+                : {
+                    grant: { key: flagGrant.key, covers: `Messages the security screen flags on ${flagGrant.place}` },
+                  }),
             });
             if (
               approvalReplaysOwnRequest &&
@@ -1126,6 +1137,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         config: deps.config,
         sessions: deps.sessions,
         isCurrentSharedScopeMember,
+        liveSharedScopeMember: deps.isCurrentSharedScopeMember,
         currentScopeMembers: deps.currentScopeMembers,
         resolution,
         memoryPolicy,
@@ -1133,6 +1145,15 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         ownScopeBotWork,
         notebookOnly,
         personas: deps.personas,
+        ...(via
+          ? {
+              personaConsultation: async () => ({
+                tenant,
+                via,
+                scopes: await consultationScopes(true),
+              }),
+            }
+          : {}),
         ...(persona && (actsAsScope(actor.id, persona.scope) || (persona.pinned && allInternal && !notebookOnly))
           ? { sharedNotebook: persona.scope }
           : {}),
@@ -1482,12 +1503,20 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const {
         approvedCalls,
         commandUses,
-        consumeApproval,
+        standingUnits,
+        authorizeGatedCall,
         authorizeToolCall,
         authorizeCommand,
         restoreCommand,
         quarantineReleaseApprovals,
-      } = await createApprovalLedger({ approvalGrantsFor, actor, session, resolution });
+      } = await createApprovalLedger({
+        approvalGrantsFor,
+        personAuthority: personAuthorityTurn,
+        actor,
+        session,
+        resolution,
+        audit,
+      });
       const credentialCatalog = await createCredentialCatalog({
         tenant,
         deps,
@@ -1746,6 +1775,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           withManagedRosterVersion,
           mirrorRunActivity,
           commandUses,
+          standingUnits,
           approvedCalls,
           turnEvents,
           setReleasedToolOutput: (output) => {
@@ -1961,6 +1991,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           provision,
           provisionResource,
           ownScopeBotWork,
+          unlistedReaders: external && conversation.kind === "group" && capabilities?.groupsAreExternal === true,
         });
         const runtimeClaims: CapabilityClaims = controlClaims ?? {
           ...scopeAttestation,
@@ -2029,13 +2060,19 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           ...(reviewGate && deps.autoPilot ? { autoPilot: deps.autoPilot } : {}),
           desktopCall: mayDriveDesktop(input)
             ? desktopCallFor(
-                { bus: deps.sessionStateBus, uiState: deps.uiState, signals: deps.signals },
+                {
+                  bus: deps.sessionStateBus,
+                  uiState: deps.uiState,
+                  signals: deps.signals,
+                  publicWebUrl: deps.publicWebUrl,
+                },
                 {
                   actorId: actor.id,
                   threadRef: conversation.threadRef,
                   sessionId: session.id,
                   runId: input.runId,
                   clientId: desktopClientForTurn(input),
+                  ...(input.typedOn ? { typedOn: input.typedOn } : {}),
                 },
               )
             : async () => ({ content: DESKTOP_PERSON_ONLY_TEXT, isError: true }),
@@ -3014,8 +3051,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                 }
               : {}),
             ...(botRequester ? { approvalUnavailable: BOT_REQUESTER_APPROVAL_NOTE } : {}),
-            toolApprovalGate: (tool: string, callKey?: string) => {
-              if (callKey) return consumeApproval(callKey);
+            toolApprovalGate: (tool: string, callKey?: string, grant?: ApprovalGrantOffer) => {
+              if (callKey) return authorizeGatedCall(callKey, grant);
               return securityPolicy.toolApprovals !== "all" || authorizeToolCall(tool);
             },
             systemPrompt: [
@@ -3314,6 +3351,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                 approvalKey: err.approvalKey,
                 blocksInput: true,
                 kind: err.kind,
+                grant: err.grant,
               }),
             );
           } catch (writeErr) {

@@ -1,4 +1,4 @@
-import { desktopTurnId, desktopTurnName } from "./desktop-computer.ts";
+import { desktopProof, desktopTurnId, desktopTurnName } from "./desktop-computer.ts";
 import { appPageTurnFields } from "./app-page.ts";
 import { reportHandledError } from "./browser-errors.ts";
 import { captureMessage } from "./product-analytics.ts";
@@ -153,6 +153,7 @@ export interface CoreSession {
   lastActivityAt?: number;
   working?: boolean;
   awaitingInput?: boolean;
+  approvals?: { pending: number; latestAt: number };
   lastTurnFailed?: boolean;
   canContinue?: boolean;
   backgroundJobs?: number;
@@ -210,8 +211,11 @@ export async function fetchSessionChildren(id: string): Promise<CoreSession[] | 
   }
 }
 
-export async function fetchSessionRow(ref: { id: string } | { threadRef: string }): Promise<CoreSession | null> {
+export async function fetchSessionRow(
+  ref: { id: string } | { threadRef: string; surfaceMessageId?: string },
+): Promise<CoreSession | null> {
   const qs = new URLSearchParams("id" in ref ? { id: ref.id } : { threadRef: ref.threadRef });
+  if ("surfaceMessageId" in ref && ref.surfaceMessageId !== undefined) qs.set("surfaceMessageId", ref.surfaceMessageId);
   try {
     return (await api<{ session: CoreSession }>(`/api/sessions/row?${qs.toString()}`)).session;
   } catch (err) {
@@ -546,9 +550,12 @@ export interface PendingApproval {
   summary?: string;
   matched?: string;
   grantModes?: { session: boolean; always: boolean };
+  grantCovers?: string;
+  grantCaution?: string;
   blocksInput?: boolean;
   executesOnApprove?: boolean;
   call?: { tool: string; input: Record<string, unknown> };
+  subagent?: string;
 }
 
 export function approvalDecidableDuringRun(approval: PendingApproval): boolean {
@@ -631,6 +638,7 @@ export interface TurnOptions {
   channelName?: string | null;
   ephemeral?: boolean;
   declinePendingApprovals?: boolean;
+  spoken?: boolean;
 }
 
 export async function deleteEphemeralSession(threadRef: string, keepalive = false): Promise<void> {
@@ -989,6 +997,7 @@ export interface SteerContext {
   scopeId?: string | null;
   channelName?: string | null;
   remark?: boolean;
+  spoken?: boolean;
 }
 
 export async function signalLiveRun(
@@ -1007,6 +1016,7 @@ export async function signalLiveRun(
           ...(context.scopeId ? { scopeId: context.scopeId } : {}),
           ...(context.channelName ? { channelName: context.channelName } : {}),
           ...(context.remark ? { remark: true } : {}),
+          ...(context.spoken ? { spoken: true } : {}),
         }
       : {};
   try {
@@ -1244,7 +1254,8 @@ function approvalFailureMessage(e: unknown): string {
 }
 
 async function postTurn<T>(body: Record<string, unknown>): Promise<T> {
-  const submit = await api<T>("/api/turn", { method: "POST", body: JSON.stringify(body) });
+  const proven = { ...body, ...(await desktopProof("/api/turn")) };
+  const submit = await api<T>("/api/turn", { method: "POST", body: JSON.stringify(proven) });
   window.dispatchEvent(new Event(WEB_MESSAGE_SENT_EVENT));
   return submit;
 }
@@ -1273,6 +1284,7 @@ function turnRequestBody(
     ...(turnOptions.channelName ? { channelName: turnOptions.channelName } : {}),
     ...(turnOptions.ephemeral ? { ephemeral: true } : {}),
     ...(turnOptions.declinePendingApprovals ? { declinePendingApprovals: true } : {}),
+    ...(turnOptions.spoken ? { spoken: true } : {}),
     ...(attachments.length ? { attachments } : {}),
     ...(idempotencyKey ? { idempotencyKey } : {}),
     ...appPageTurnFields(threadRef),
@@ -2076,13 +2088,14 @@ export interface HistoryApprovalDecision {
   declined?: string;
   purpose?: string;
   summary?: string;
+  grantCovers?: string;
   call?: { tool: string; input: Record<string, unknown> };
   timestamp: number;
 }
 
 function approvalDecisionMessage(item: Item): HistoryApprovalDecision | null {
   if (item.kind !== "ElicitationResponse") return null;
-  const { command, scope, declined, purpose, summary } = item.body;
+  const { command, scope, declined, purpose, summary, grantCovers } = item.body;
   const call = item.body.call as { tool?: unknown; input?: unknown } | undefined;
   if (typeof item.approved !== "boolean" || typeof command !== "string") return null;
   return {
@@ -2095,6 +2108,7 @@ function approvalDecisionMessage(item: Item): HistoryApprovalDecision | null {
     ...(typeof declined === "string" ? { declined } : {}),
     ...(typeof purpose === "string" ? { purpose } : {}),
     ...(typeof summary === "string" ? { summary } : {}),
+    ...(typeof grantCovers === "string" ? { grantCovers } : {}),
     ...(typeof call?.tool === "string" && call.input && typeof call.input === "object" && !Array.isArray(call.input)
       ? { call: { tool: call.tool, input: call.input as Record<string, unknown> } }
       : {}),

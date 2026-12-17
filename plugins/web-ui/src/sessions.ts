@@ -1,4 +1,6 @@
 import { openSessionShare } from "./session-share";
+import { personalScopeOf, scopePersonLabel } from "./scope-labels";
+import { api } from "./core-fetch";
 import { onCustomEmojiLoaded } from "./project-icon";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { meetingOf, meetingsPageParts, meetingsReady, mountMeetingNote } from "./meeting-note";
@@ -412,7 +414,9 @@ function projectMenuKey(scopeId: string): string {
   return `project:${scopeId}`;
 }
 
-export function defaultSessionTitle(s: CoreSession): string {
+export type TitledSession = Pick<CoreSession, "id" | "title" | "type" | "surface" | "channelName">;
+
+export function defaultSessionTitle(s: TitledSession): string {
   const automation = automationRunLabel(s);
   if (automation) return automation;
   const surface = surfaceOf(s);
@@ -422,7 +426,7 @@ export function defaultSessionTitle(s: CoreSession): string {
   return surface === "chat" ? "Direct message" : "Untitled chat";
 }
 
-function channelLabel(s: CoreSession): string | null {
+function channelLabel(s: TitledSession): string | null {
   return s.channelName && s.channelName.trim() ? `#${s.channelName.replace(/^#/, "")}` : null;
 }
 
@@ -437,7 +441,7 @@ export function groupDmTitle(s: CoreSession): TemplateResult | string {
   </span>`;
 }
 
-export function sessionTitle(s: CoreSession): string {
+export function sessionTitle(s: TitledSession): string {
   return s.title && s.title.trim() ? s.title : defaultSessionTitle(s);
 }
 
@@ -839,6 +843,17 @@ function openContextFromMenu(scopeId: string): void {
 }
 
 let meetingsPageHost: HTMLElement | null = null;
+let sharedMeetings: CoreSession[] = [];
+let sharedMeetingOwners = new Map<string, string>();
+
+interface SharedMeeting {
+  id: string;
+  sessionId: string;
+  threadRef: string;
+  title: string | null;
+  owner: string;
+  startedAt: number;
+}
 let showMeetingsPage: () => void = () => {};
 
 export function setMeetingsPageOpener(open: () => void): void {
@@ -855,6 +870,32 @@ export async function renderMeetingsPage(): Promise<void> {
   drawMeetingsPage();
   if (!enabled) return;
   await loadPage(meetingsPager, false);
+  await loadSharedMeetings();
+}
+
+async function loadSharedMeetings(): Promise<void> {
+  try {
+    const listed = new Set(meetingsPager.rows.map((s) => s.id));
+    const meetings = (await api<{ meetings: SharedMeeting[] }>("/api/shared-meetings")).meetings.filter(
+      (m) => !listed.has(m.sessionId),
+    );
+    sharedMeetingOwners = new Map(meetings.map((m) => [m.sessionId, m.owner]));
+    sharedMeetings = meetings.map((m) => ({
+      id: m.sessionId,
+      type: "dm",
+      scopeId: `personal:${m.owner}`,
+      threadRef: m.threadRef,
+      createdAt: m.startedAt,
+      lastActivityAt: m.startedAt,
+      title: m.title,
+      canContinue: false,
+      meetingId: m.id,
+    }));
+    sessionsState.list = upsertSessions(sessionsState.list, sharedMeetings);
+  } catch (e) {
+    meetingsPageError = errMessage(e, "Failed to load meetings shared with you.");
+  }
+  drawMeetingsPage();
 }
 
 export function drawMeetingsPage(): void {
@@ -882,10 +923,14 @@ export function drawMeetingsPage(): void {
     const fresh = sessionsState.list.filter(
       (s) => !s.archived && meetingOf(s) && !loadedIds.has(s.id) && activityOf(s) >= floor,
     );
-    const merged = [...fresh, ...loaded].sort(
+    const shared = sharedMeetings.filter((s) => !loadedIds.has(s.id) && !fresh.some((f) => f.id === s.id));
+    const merged = [...fresh, ...loaded, ...shared].sort(
       (a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || activityOf(b) - activityOf(a),
     );
-    for (const s of merged) rows.push(chatPageRow(s));
+    for (const s of merged) {
+      const owner = personalScopeOf(sharedMeetingOwners.get(s.id));
+      rows.push(chatPageRow(s, owner ? scopePersonLabel(owner) : undefined));
+    }
     if (meetingsPager.cursor) rows.push(showMoreFooter(meetingsPager, "Show more meetings"));
   }
   const notices = meetingsPageError
@@ -1068,7 +1113,7 @@ export function isActiveRow(s: CoreSession): boolean {
   return Boolean((main.sessionId && s.id === main.sessionId) || (main.threadRef && s.threadRef === main.threadRef));
 }
 
-function chatPageRow(s: CoreSession): TemplateResult {
+function chatPageRow(s: CoreSession, sharedBy?: string): TemplateResult {
   const ind = rowIndicators(s, liveThreads());
   const readOnly = !repliesAsViewer(s) && !s.canContinue;
   const color = displaySessionColor(s.color);
@@ -1088,7 +1133,8 @@ function chatPageRow(s: CoreSession): TemplateResult {
           ><span dir="auto">${groupDmTitle(s)}</span>${backgroundChip(s, ind)}</span
         >
         <span class="list-row-meta">
-          ${contextScope(s) ? scopeChip(s.scopeId, s.channelName ?? null) : nothing}
+          ${sharedBy ? html`<span class="scope-chip">${icon(UserRound, 12)}<span dir="auto">Shared by ${sharedBy}</span></span>` : nothing}
+          ${!sharedBy && contextScope(s) ? scopeChip(s.scopeId, s.channelName ?? null) : nothing}
           ${chatSurfaceMark(s, 13, "surface surface-mark")}
           ${readOnly ? html`<span class="ro-lock" ${tip("Read-only")}>${icon(Lock, 12)}</span>` : nothing}
           <span class="list-row-date">${listWhen(activityOf(s))}</span>
@@ -1097,7 +1143,10 @@ function chatPageRow(s: CoreSession): TemplateResult {
       </a>
       ${
         s.id
-          ? html`<span class="chat-row-actions">
+          ? html`<span
+              class="chat-row-actions ${sharedBy ? "chat-row-actions-unavailable" : ""}"
+              ?inert=${Boolean(sharedBy)}
+            >
               <button
                 class="icon-btn"
                 type="button"

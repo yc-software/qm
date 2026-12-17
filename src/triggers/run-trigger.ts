@@ -8,6 +8,7 @@ import type {
   TurnResult,
 } from "../types.ts";
 import type { CronScript } from "./types.ts";
+import type { RunStore } from "../runs/run-store.ts";
 import { actingScope, actsAsScope, isSystemActor, parseScopeId, wornOn } from "../types.ts";
 import type { IdentityService } from "../identity/identity-service.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
@@ -27,7 +28,7 @@ import {
   type ManagedGroupDirectory,
 } from "../resolution/scope-membership.ts";
 import { isWebThread, type SessionStore } from "../sessions/session-store.ts";
-import { GENERIC_CHAT, chatContainer, parseGenericChatRef } from "../surfaces/generic-chat/protocol.ts";
+import { chatContainer, parseGenericChatRef } from "../surfaces/generic-chat/protocol.ts";
 import { reportFailureAs, swallowAs } from "../util/errors.ts";
 
 const MEMBERSHIP_SKIP_NOTE = "the acting person is no longer a member of this trigger's home scope — run skipped";
@@ -39,7 +40,7 @@ export interface TriggerDeps {
   deliveries: DeliveryStore;
   idempotency: IdempotencyStore;
   identity: IdentityService;
-  run: (req: TurnRequest) => Promise<TurnResult>;
+  run: (req: TurnRequest, queue?: RunStore["enqueue"]) => Promise<TurnResult>;
   currentScopeMembers?: CurrentScopeMembers;
   managedGroups?: Pick<ManagedGroupDirectory, "recognizes" | "members">;
   personas?: Pick<PersonaService, "role">;
@@ -189,13 +190,10 @@ function destinationRoom(destination: Destination): DestinationRoom | null {
   if (destination.type === "group") return { kind: "group", ref: id };
   if (destination.type === "web")
     return isWebThread(destination.target) ? { kind: "group", ref: destination.target } : null;
-  if (destination.type === GENERIC_CHAT) {
-    const ref = parseGenericChatRef(destination.target);
-    if (!ref) return null;
-    if (ref.kind === "group") return { kind: "group", ref: chatContainer(ref) };
-    return audience?.kind === "personal" ? { kind: "dm", ownerId: audience.ref } : null;
-  }
-  return null;
+  const ref = parseGenericChatRef(destination.type, destination.target);
+  if (!ref) return null;
+  if (ref.kind === "group") return { kind: "group", ref: chatContainer(ref) };
+  return audience?.kind === "personal" ? { kind: "dm", ownerId: audience.ref } : null;
 }
 
 async function principalDestinationVisible(

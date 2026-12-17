@@ -38,18 +38,26 @@ async function actor(ctx: ApiCtx) {
   return authorizeAdmin(ctx, scope);
 }
 
-export async function validateProviderApiKey(ctx: ApiCtx, provider: ModelProvider, apiKey: string): Promise<boolean> {
+export async function providerKeyRejection(
+  ctx: ApiCtx,
+  provider: ModelProvider,
+  apiKey: string,
+): Promise<{ status: number; body: { error: string; message: string } } | null> {
   try {
     const response = await (ctx.deps.modelCredentialFetch ?? fetch)(validationUrl(provider), {
       headers: VALIDATION_REQUESTS[provider].headers(apiKey),
       signal: AbortSignal.timeout(5_000),
     });
-    if (!response.ok && response.status !== 401 && response.status !== 403)
-      console.warn(`[model-providers] ${provider} key validation returned ${response.status}`);
-    return response.ok;
+    if (response.ok) return null;
+    if (response.status === 401 || response.status === 403)
+      return { status: 400, body: { error: "invalid_api_key", message: `${provider} rejected this API key` } };
+    throw new Error(`key validation returned HTTP ${response.status}`);
   } catch (e) {
     reportFailure("model-providers.validate-key", e, provider);
-    return false;
+    return {
+      status: 502,
+      body: { error: "key_validation_failed", message: `${provider} could not validate this API key` },
+    };
   }
 }
 
@@ -86,9 +94,8 @@ export async function putModelProvider(ctx: ApiCtx): Promise<void> {
   if (typeof apiKey !== "string" || !apiKey.trim()) {
     return sendJson(ctx.res, 400, { error: "bad_request", message: "API key is required" });
   }
-  if (!(await validateProviderApiKey(ctx, provider, apiKey.trim()))) {
-    return sendJson(ctx.res, 400, { error: "invalid_api_key", message: `${provider} rejected this API key` });
-  }
+  const rejection = await providerKeyRejection(ctx, provider, apiKey.trim());
+  if (rejection) return sendJson(ctx.res, rejection.status, rejection.body);
   await ctx.deps.modelCredentials.set(provider, apiKey.trim(), authorized.id);
   const moved = ctx.deps.modelRoutes.gateway
     ? await moveGatewayDefaultsToProvider(

@@ -1,4 +1,5 @@
 import { atLeast } from "../../personas/persona-schema.ts";
+import { hasGenericChatReply } from "../../surfaces/generic-chat/messages.ts";
 import { isSideChatAnchor } from "../../sessions/side-chat.ts";
 import type { CapabilityClaims } from "../../auth/capability-token.ts";
 import { canContinueLinkedOnWeb } from "../linked-web-session.ts";
@@ -23,7 +24,7 @@ import { canReadNotebook, searchAcrossScopes } from "../../memory/cross-scope.ts
 import { sessionSharingRoutes } from "./session-sharing.ts";
 import { sessionParticipantRoutes } from "./session-participants.ts";
 import { SHARE_ERROR_STATUS } from "./sharing.ts";
-import type { Grant, ScopeId, Session } from "../../types.ts";
+import type { ScopeId, Session } from "../../types.ts";
 import { parseScopeId, scopeId as makeScopeId } from "../../types.ts";
 import type { Skill, SkillResolution } from "../../skills/skill-store.ts";
 import type { ItemKind } from "../../sessions/items-schema.ts";
@@ -67,17 +68,6 @@ import {
   type SkillEditor,
   splitToScope,
 } from "../artifact-share.ts";
-
-function isGrant(b: unknown): b is Grant {
-  return (
-    isObj(b) &&
-    typeof b.ownerScopeId === "string" &&
-    typeof b.ref === "string" &&
-    typeof b.granteeScopeId === "string" &&
-    (b.permission === "read" || b.permission === "write") &&
-    typeof b.grantedBy === "string"
-  );
-}
 
 function sharedSkillCreateBlock(capability: ApiCtx["capability"]): string | null {
   if (!capability) return null;
@@ -354,8 +344,10 @@ async function listSessionApprovals(ctx: ApiCtx): Promise<void> {
   const id = ctx.params.id!;
   const viewer = url.searchParams.get("viewer");
   if (!viewer) return sendJson(res, 400, { error: "bad_request", message: "viewer required" });
-  const approvals = await app.listSessionApprovals(id, viewer);
-  return sendJson(res, 200, { approvals: [...approvals, ...(await cardsShownInSession(ctx, id, viewer))] });
+  const cards = await cardsShownInSession(ctx, id, viewer);
+  const carded = new Set(cards.map((card) => card.requestId));
+  const raised = await app.listSessionApprovals(tenantOf(ctx), id, viewer);
+  return sendJson(res, 200, { approvals: [...raised.filter((a) => !carded.has(a.requestId)), ...cards] });
 }
 
 async function getSessionBackground(ctx: ApiCtx): Promise<void> {
@@ -643,10 +635,12 @@ async function getSessionRow(ctx: ApiCtx): Promise<void> {
   const principalId = url.searchParams.get("principalId");
   const id = url.searchParams.get("id") ?? undefined;
   const threadRef = url.searchParams.get("threadRef") ?? undefined;
+  const surfaceMessageId = url.searchParams.get("surfaceMessageId");
   if (!principalId || (!id && !threadRef))
     return sendJson(res, 400, { error: "bad_request", message: "principalId and id or threadRef required" });
   const session = await app.sessionRow(principalId, id ? { id } : { threadRef });
-  if (!session) return sendJson(res, 404, { error: "not_found" });
+  if (!session || (surfaceMessageId !== null && !(await hasGenericChatReply(app, session.threadRef, surfaceMessageId))))
+    return sendJson(res, 404, { error: "not_found" });
   return sendJson(res, 200, { session: await webSession(ctx, principalId, session) });
 }
 
@@ -1284,34 +1278,6 @@ async function createSkill(ctx: ApiCtx): Promise<void> {
   });
 }
 
-async function createGrant(ctx: ApiCtx): Promise<void> {
-  const { res, app, body } = ctx;
-  if (!isGrant(body)) return sendJson(res, 400, { error: "bad_request", message: "expected a Grant" });
-  try {
-    await app.grant(tenantOf(ctx), body);
-    return sendJson(res, 200, { ok: true });
-  } catch (e) {
-    return sendJson(res, 400, { error: "grant_failed", message: errMessage(e) });
-  }
-}
-
-async function revokeGrant(ctx: ApiCtx): Promise<void> {
-  const { res, app, body } = ctx;
-  const b = body as { ownerScopeId?: string; ref?: string; granteeScopeId?: string; revokedBy?: string };
-  if (!b.ownerScopeId || !b.ref || !b.granteeScopeId || typeof b.revokedBy !== "string" || !b.revokedBy) {
-    return sendJson(res, 400, {
-      error: "bad_request",
-      message: "ownerScopeId, ref, granteeScopeId, revokedBy required",
-    });
-  }
-  try {
-    await app.revokeGrant(tenantOf(ctx), b.ownerScopeId, b.ref, b.granteeScopeId, b.revokedBy);
-    return sendJson(res, 200, { ok: true });
-  } catch (e) {
-    return sendJson(res, 400, { error: "revoke_failed", message: errMessage(e) });
-  }
-}
-
 export async function shareArtifact(ctx: ApiCtx): Promise<void> {
   const { res, deps, body, capability } = ctx;
   if (!capability)
@@ -1616,8 +1582,6 @@ export const surfaceRoutes: ReadonlyArray<Route<ApiCtx>> = [
   { method: "PATCH", path: "/v1/memory/facts", auth: "either", handle: editFacts },
   { method: "DELETE", path: "/v1/memory/facts", auth: "either", handle: deleteFacts },
   { method: "POST", path: "/v1/memory/search", auth: "either", allowedInStrict: true, handle: searchMemory },
-  { method: "POST", path: "/v1/grants", actor: "system", auth: "source", handle: createGrant },
-  { method: "POST", path: "/v1/grants/revoke", actor: "system", auth: "source", handle: revokeGrant },
   { method: "POST", path: "/v1/share", auth: "either", handle: shareArtifact },
   { method: "GET", path: "/v1/surface-config", auth: "source", handle: getSurfaceConfig },
   { method: "GET", path: "/v1/custom-emoji", browser: true, actor: "person", auth: "source", handle: getCustomEmoji },

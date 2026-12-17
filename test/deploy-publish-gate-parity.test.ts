@@ -234,7 +234,7 @@ test("republishing channel apps neither widens their audience nor restores revok
   });
   assert.deepEqual(await deploy.appGrantees(d.id), [{ scope: scopeId("channel", CH), permission: "read" }]);
   assert.equal((await deploy.reachApp(d.id, "U3")).status, "denied");
-  await acl.revoke(tenant, d.ownerScopeId, `deployment:${d.id}`, scopeId("channel", CH), "U1");
+  await acl.revoke(tenant, d.ownerScopeId, `deployment:${d.id}`, scopeId("channel", CH));
   await deploy.deployOrUpdate({ ...input, expected: { id: d.id, version: 2 }, createdInScope: scopeId("channel", CH) });
   assert.deepEqual(await deploy.appGrantees(d.id), []);
   assert.equal((await deploy.reachApp(d.id, "U2")).status, "denied");

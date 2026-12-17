@@ -148,12 +148,16 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
     ...watch,
     ...(Number.isFinite(maxClaims) ? { maxClaims } : {}),
 
-    async enqueue({ sessionId, request, dedupKey, maxAttempts = 3 }: EnqueueInput): Promise<EnqueueResult> {
+    async enqueue(
+      { sessionId, request, dedupKey, maxAttempts = 3 }: EnqueueInput,
+      client?: PoolClient,
+    ): Promise<EnqueueResult> {
       const id = randomUUID();
       const delegating = request.delegatingRunId ? await getRun(request.delegatingRunId) : null;
       const priority = runPriority(request, delegating?.priority ?? null);
+      const insert = client ? (text: string, params: unknown[]) => client.query(text, params) : q;
       for (;;) {
-        const { rows } = await q(
+        const { rows } = await insert(
           `WITH _lock AS MATERIALIZED (
              SELECT pg_advisory_xact_lock(hashtextextended(public.qm_bound_tenant()::text || ':' || $2, 1))
            )
@@ -172,7 +176,7 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
           ],
         );
         if (rows[0]) return { run: rowToRun(rows[0]), deduped: false };
-        const existing = await runs.getByDedupKey(dedupKey!);
+        const existing = await runs.getByDedupKey(dedupKey!, client);
         if (existing) return { run: existing, deduped: true };
       }
     },
@@ -318,27 +322,30 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
       });
     },
 
-    async steerQueued(queuedRunId, targetRunId, signal, signals) {
+    async steerQueued(tenant, queuedRunId, targetRunId, signal, signals) {
       await signals.runForDedupeKey(signal.dedupeKey!);
-      const { rows } = await q(
+      const rows = await pg.forTenant(tenant).q(
         `WITH target AS (
-           SELECT id FROM runs WHERE id=$2 AND status IN ('pending','running') FOR UPDATE
+           SELECT session_id FROM runs WHERE tenant_id=$7 AND id=$2 AND status IN ('pending','running') FOR UPDATE
          ), moved AS (
-           DELETE FROM runs WHERE id=$1 AND id<>$2 AND status='pending'
+           DELETE FROM runs WHERE tenant_id=$7 AND id=$1 AND id<>$2 AND status='pending'
+           AND NOT EXISTS (SELECT 1 FROM run_signals s WHERE s.tenant_id=runs.tenant_id AND s.run_id=runs.id AND s.consumed_at IS NULL)
            AND COALESCE(request::jsonb->>'displayText',request::jsonb->>'text') = $5::jsonb->'request'->>'text'
-           AND EXISTS (SELECT 1 FROM target) RETURNING id, ${NOTIFY_SESSION_AVAILABLE}
+           AND request::jsonb #>> '{origin,kind}' IS NOT NULL
+           AND session_id=(SELECT session_id FROM target)
+           RETURNING id, seq, created_at, request::jsonb->'origin' AS origin, ${NOTIFY_SESSION_AVAILABLE}
          ), sent AS (
-           INSERT INTO run_signals(run_id,kind,text,payload,created_at,dedupe_key)
-           SELECT $2,$3,$4,$5,$6,$7 FROM moved RETURNING id
+           INSERT INTO run_signals(tenant_id,run_id,kind,text,payload,created_at,dedupe_key)
+           SELECT $7,$2,$3,$4,jsonb_set($5::jsonb,'{request,origin}',origin) || jsonb_build_object('queuedSeq',seq::text),created_at,$6 FROM moved RETURNING id
          ) SELECT id, pg_notify('run_signals',$2) FROM sent`,
         [
           queuedRunId,
           targetRunId,
           signal.kind,
           signal.text === undefined ? null : pgTextSafe(signal.text),
-          jsonbStringify(signal),
-          Date.now(),
+          jsonbStringify({ ...signal, queuedRunId }),
           signal.dedupeKey ?? null,
+          tenant.id,
         ],
       );
       return rows[0] ? String(rows[0].id) : undefined;

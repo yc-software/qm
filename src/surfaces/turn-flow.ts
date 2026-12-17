@@ -16,6 +16,10 @@ export function turnFailureText(err: unknown): string {
 
 export type CoreTurnBody = TurnRequestFields & { surface?: string; clientSurface?: never };
 
+export function typedOffDesktop(origin: TurnRequestFields["origin"]): Pick<TurnRequestFields, "typedOn"> {
+  return origin?.kind === "human" ? { typedOn: { desktopApp: false } } : {};
+}
+
 export function turnSurface(body: { surface?: string }): string {
   return body.surface ?? "slack";
 }

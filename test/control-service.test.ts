@@ -52,6 +52,15 @@ function claims(
   };
 }
 
+const chanScope = ROOM.audienceScopeId;
+const chanClaims = (actor: string, extra: Partial<CapabilityClaims> = {}) =>
+  claims(actor, chanScope, {
+    destination: { type: ROOM.type, target: ROOM.target, audienceScopeId: chanScope },
+    destinations: [ROOM],
+    defaultDestinationKey: ROOM.key,
+    ...extra,
+  });
+
 async function joinC9(built: Core, principalId: string): Promise<void> {
   await built.app.upsertDirectory([{ principalId, displayName: principalId, type: "internal" }]);
   await built.app.upsertChannels([{ channelId: "C9", name: "eng" }], [{ channelId: "C9", principalId }]);
@@ -64,13 +73,6 @@ function setup(): { built: Core; control: ControlService } {
 }
 
 test("a write grantee who rewrites a shared cron's task becomes its owner, and the previous owner hears about it", async () => {
-  const chanScope = scopeId("channel", "C9");
-  const chanClaims = (actor: string) =>
-    claims(actor, chanScope, {
-      destination: { type: ROOM.type, target: ROOM.target, audienceScopeId: chanScope },
-      destinations: [{ ...ROOM, audienceScopeId: chanScope }],
-      defaultDestinationKey: ROOM.key,
-    });
   const { built, control } = setup();
   await built.app.upsertDirectory([
     { principalId: "U1", displayName: "Una", type: "internal" },
@@ -121,13 +123,6 @@ test("a write grantee who rewrites a shared cron's task becomes its owner, and t
 });
 
 test("the owner rewriting their own shared cron's task keeps ownership and gets no notice", async () => {
-  const chanScope = scopeId("channel", "C9");
-  const chanClaims = (actor: string) =>
-    claims(actor, chanScope, {
-      destination: { type: ROOM.type, target: ROOM.target, audienceScopeId: chanScope },
-      destinations: [{ ...ROOM, audienceScopeId: chanScope }],
-      defaultDestinationKey: ROOM.key,
-    });
   const { built, control } = setup();
   await built.app.upsertDirectory([{ principalId: "U1", displayName: "Una", type: "internal" }]);
   await built.app.upsertChannels(
@@ -424,7 +419,6 @@ test("cron create with `channel` resolves a public channel; a private channel ne
 test('scope:"personal" runs at the invoking user\'s personal scope and DMs them, even from a channel', async () => {
   const { built, control } = setup();
   await joinC9(built, "U1");
-  const chanScope = scopeId("channel", "C9");
   const r = await control.createCron(
     { title: "my private reminder", schedule: { everyMs: 3_600_000 }, action: "remind me", scope: "personal" },
     claims("U1", chanScope),
@@ -485,13 +479,6 @@ test("recipient AND channel together is rejected", async () => {
 });
 
 test("a channel cron belongs to its creator: members see it, only the owner or a write grantee changes it", async () => {
-  const chanScope = scopeId("channel", "C9");
-  const chanClaims = (actor: string) =>
-    claims(actor, chanScope, {
-      destination: { type: ROOM.type, target: ROOM.target, audienceScopeId: chanScope },
-      destinations: [{ ...ROOM, audienceScopeId: chanScope }],
-      defaultDestinationKey: ROOM.key,
-    });
   const { built, control } = setup();
   await built.app.upsertDirectory([
     { principalId: "U1", displayName: "Una", type: "internal" },
@@ -527,7 +514,7 @@ test("a channel cron belongs to its creator: members see it, only the owner or a
     { type: "cron", id: made.cron.id, scope: personalScope("U9"), permission: "write" },
     chanClaims("U2"),
   );
-  assert.equal(reshared.ok ? "" : reshared.code, "forbidden", "a grantee can't pass write access on");
+  assert.ok(reshared.ok, "a write grantee can pass write access on");
   assert.equal(granted.cron.owner, "U1", "a grantee's edit leaves the owner, and the owner's access, unchanged");
 
   const fromDm = await control.setCronEnabled(made.cron.id, false, claims("U1"));
@@ -989,14 +976,6 @@ test("queued cron rechecks its runtime after admission and preserves the overrid
 });
 
 test("a Slack bot's turn can't change a channel cron or webhook it doesn't own, through a write grant or channel membership", async () => {
-  const chanScope = scopeId("channel", "C9");
-  const chanClaims = (actor: string, extra: Partial<CapabilityClaims> = {}) =>
-    claims(actor, chanScope, {
-      destination: { type: ROOM.type, target: ROOM.target, audienceScopeId: chanScope },
-      destinations: [{ ...ROOM, audienceScopeId: chanScope }],
-      defaultDestinationKey: ROOM.key,
-      ...extra,
-    });
   const { built, control } = setup();
   await built.app.upsertDirectory([
     { principalId: "U1", displayName: "Una", type: "internal" },
@@ -1263,7 +1242,6 @@ test("a persona's writers give it a webhook and a file; its readers get them and
 });
 
 test("leaving a private channel ends native cron access from that channel", async () => {
-  const chanScope = scopeId("channel", "C9");
   const inChannel = claims("U1", chanScope, {
     destination: { type: ROOM.type, target: ROOM.target, audienceScopeId: chanScope },
   });

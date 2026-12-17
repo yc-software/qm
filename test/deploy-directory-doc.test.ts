@@ -12,7 +12,7 @@ test("the onboarding guide uses the portal's implemented OIDC callback", () => {
 
 test("every ENFORCED deployment-contract clause names a verifier and its implementation exists", () => {
   const doc = readFileSync(docPath, "utf8");
-  const rows = [...doc.matchAll(/^\|\s*`([^`]+)`\s*\|\s*(ENFORCED|VALIDATED-ONLY|RESERVED)\s*\|\s*([^|]+?)\s*\|$/gm)];
+  const rows = [...doc.matchAll(/^\|\s*`([^`]+)`\s*\|\s*(ENFORCED|VALIDATED-ONLY)\s*\|\s*([^|]+?)\s*\|$/gm)];
   assert.ok(rows.length >= 10, "clause-status table must remain substantive");
   const implementations: Record<string, Array<[string, RegExp]>> = {
     "config.v1": [["../cli/src/config.ts", /CONTRACT_VERSION\s*=\s*1/]],

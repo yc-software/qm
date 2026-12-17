@@ -6,10 +6,12 @@ import {
   mintDesktopConfirm,
   mintDesktopLogin,
   openDesktopConfirm,
+  openDesktopInstall,
   openDesktopLogin,
   sealFreshSignIn,
 } from "./desktop-login.ts";
 import { createSurfaceConfigs } from "./surface-config.ts";
+import { createCompanyInstall, DESKTOP_DOWNLOAD_PATH, type CompanyTenantLookup } from "./company-install.ts";
 import { INVITE_LOGIN_SCRIPT, INVITE_LOGIN_SCRIPT_HASH } from "./invite-login.ts";
 import { isDnsLabel } from "../../chassis/src/dns-label.ts";
 import { isTenantId } from "../../chassis/src/tenant.ts";
@@ -22,8 +24,11 @@ import {
   connectErrorHtml,
   connectPage,
   connectWrongRecipientHtml,
+  iosInstallUrl,
+  iosLinkHtml,
   LOCK_ICON,
   OTHER_WORKSPACE,
+  noCompanyHtml,
   noWorkspaceHtml,
   notConfiguredHtml,
   serveCardScene,
@@ -42,6 +47,7 @@ import { createTrustedEntry, trustedEntryConfig, trustedPrincipal } from "./trus
 import { coreAppHostTenant, createAppHandoff } from "./app-handoff.ts";
 import {
   coreEmailTenants,
+  coreCompanyTenant,
   createTenantChoice,
   linkWorkspace,
   verifiedEmail,
@@ -141,6 +147,7 @@ const IS_PROD = process.env.NODE_ENV === "production";
 const SECURE_COOKIES = PUBLIC_URL.startsWith("https://");
 const ORIGIN = originOf(PUBLIC_URL);
 const API_ALLOWED_ORIGINS = parseAllowedOrigins(process.env.PORTAL_API_ALLOWED_ORIGINS);
+const IOS_INSTALL_URL = iosInstallUrl(process.env.PORTAL_IOS_INSTALL_URL);
 const LOCAL_AUTH_BYPASS_REQUESTED = process.env.PORTAL_LOCAL_AUTH_BYPASS === "1";
 const LOCAL_AUTH_BYPASS = LOCAL_AUTH_BYPASS_REQUESTED && !IS_PROD && isLoopbackUrl(PUBLIC_URL);
 const LOCAL_AUTH_PRINCIPAL = process.env.PORTAL_DEV_PRINCIPAL || process.env.USER || "dev-admin";
@@ -238,6 +245,25 @@ const sessionKey = deriveKey(SESSION_SECRET ?? DEV_SECRET, "portal.session.v1");
 const tmpKey = deriveKey(SESSION_SECRET ?? DEV_SECRET, "portal.tmp.v1");
 const impersonateKey = deriveKey(SESSION_SECRET ?? DEV_SECRET, "portal.impersonate.v1");
 const trustedOidc = trustedEntryConfig(process.env, PUBLIC_URL);
+const companyTenant: CompanyTenantLookup | undefined = trustedOidc
+  ? (company, principal, email) =>
+      coreCompanyTenant(CORE, CORE_SIGNING_SECRET, {
+        issuer: trustedOidc.issuer,
+        org: company,
+        principal,
+        ...(email ? { email } : {}),
+      })
+  : undefined;
+const companyInstall = createCompanyInstall({
+  publicUrl: PUBLIC_URL,
+  origin: ORIGIN,
+  org: ORG,
+  sessionMaxTtlS: SESSION_MAX_TTL_S,
+  companyTenant,
+  sendHtml: (res, status, html) => sendHtml(res, status, html),
+  signInErrorHtml,
+  noCompanyHtml,
+});
 const trustedSubjectPrefix = trustedOidc
   ? `oidc:${createHash("sha256").update(trustedOidc.issuer).digest("hex")}:`
   : undefined;
@@ -810,6 +836,14 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   const crossOrigin = prepareCors(req, res, pathname, API_ALLOWED_ORIGINS.origins);
   if (crossOrigin && method === "OPTIONS") return answerPreflight(res);
 
+  if (method === "GET" && pathname === "/ios")
+    return sendHtml(
+      res,
+      200,
+      iosLinkHtml(ORIGIN, IOS_INSTALL_URL),
+      `${PAGE_CSP}; script-src '${DESKTOP_LAUNCH_SCRIPT_HASH}'`,
+    );
+
   const brokerPath = brokerRouteFor(method, pathname);
   const reauthentication =
     (method === "GET" &&
@@ -1148,8 +1182,11 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     });
   }
 
+  const download = method === "GET" && pathname === DESKTOP_DOWNLOAD_PATH;
+  if (download && SESSION_SECRET && (await companyInstall.download(res, session, url, SESSION_SECRET))) return;
+
   const settingsPath = pathname === "/settings" || pathname.startsWith("/settings/");
-  if (method === "GET" && wantsHtml(req) && !settingsPath) {
+  if (method === "GET" && wantsHtml(req) && !settingsPath && !download) {
     await surfaceConfigs.refresh(session.t, session.sub);
     if (surfaceConfigs.modelProviderConfigured(session.t) === false) {
       if (await isAdmin(session.sub, session.t)) {
@@ -1195,21 +1232,25 @@ async function desktopLogin(req: IncomingMessage, res: ServerResponse, url: URL)
       if (error instanceof PayloadTooLargeError) return json(res, 413, { error: "payload_too_large" });
       throw error;
     }
-    const claims = openDesktopLogin(
-      body.get("code") ?? "",
-      body.get("verifier") ?? "",
-      body.get("state") ?? "",
-      SESSION_SECRET,
-      ORIGIN,
-      ORG,
-      SESSION_MAX_TTL_S,
-    );
+    const install = body.get("install");
+    const claims =
+      install === null
+        ? openDesktopLogin(
+            body.get("code") ?? "",
+            body.get("verifier") ?? "",
+            body.get("state") ?? "",
+            SESSION_SECRET,
+            ORIGIN,
+            ORG,
+            SESSION_MAX_TTL_S,
+          )
+        : await openDesktopInstall(install, SESSION_SECRET, ORIGIN, ORG, SESSION_MAX_TTL_S);
     if (!claims) return json(res, 400, { error: "invalid_desktop_login" });
     try {
       if (
         !(await claimOnce(
           coreClaimStore(CORE, CORE_SIGNING_SECRET, "portal"),
-          `desktop-login:${claims.jti}`,
+          `${install === null ? "desktop-login" : "desktop-install"}:${claims.jti}`,
           claims.expiresAtMs,
         ))
       ) {
@@ -1236,14 +1277,16 @@ async function desktopLogin(req: IncomingMessage, res: ServerResponse, url: URL)
   const state = url.searchParams.get("state") ?? "";
   if (!desktopChallenge(challenge) || !desktopChallenge(state))
     return json(res, 400, { error: "invalid_desktop_request" });
-  const existing = currentSession(req);
-  if (!existing) {
+  const signedIn = currentSession(req);
+  if (!signedIn) {
     res.writeHead(303, {
       location: `/auth/login?returnTo=${encodeURIComponent(`${url.pathname}${url.search}`)}`,
       "cache-control": "no-store",
     });
     return void res.end();
   }
+  const existing = await companyInstall.companySession(res, signedIn, url);
+  if (!existing) return;
   if (req.method === "POST") {
     let confirm: string;
     try {
@@ -1269,7 +1312,8 @@ async function desktopLogin(req: IncomingMessage, res: ServerResponse, url: URL)
       );
     if (confirmStatus === "invalid") return json(res, 403, { error: "forbidden" });
   }
-  const session = renewSessionCookie(req, res) ?? existing;
+  const renewed = renewSessionCookie(req, res);
+  const session = renewed ? { ...renewed, t: existing.t } : existing;
   if (
     req.method === "GET" &&
     !freshSignInFor(
@@ -1453,7 +1497,8 @@ async function trustedAuth(req: IncomingMessage, res: ServerResponse, url: URL):
       );
       adminCache.delete(identity.sub);
     }
-    await tenantChoice.settleTrusted(req, res, identity);
+    const company = companyInstall.requestedCompany(identity.returnTo);
+    await tenantChoice.settleTrusted(req, res, company === undefined ? identity : { ...identity, company });
   } catch (error) {
     console.warn(`[portal] trusted sign-in failed: ${errMessage(error)}`);
     sendHtml(
@@ -1498,6 +1543,8 @@ const tenantChoice = createTenantChoice({
   cardPage,
   signInErrorHtml,
   noWorkspaceHtml,
+  noCompanyHtml,
+  ...(companyTenant ? { companyTenant } : {}),
   sendHtml: (res, status, html, scriptHash) =>
     sendHtml(res, status, html, scriptHash ? `${PAGE_CSP}; script-src '${scriptHash}'` : PAGE_CSP),
   finishSignIn,
@@ -1553,21 +1600,21 @@ function setAuthenticatedSession(
 }
 
 function authLogin(req: IncomingMessage, res: ServerResponse, url: URL): void {
+  const returnTo = sanitizeReturnTo(url.searchParams.get("returnTo"), PUBLIC_URL, APPS_DOMAIN);
   if (
     trustedOidc &&
-    trustedSignInLabel &&
     url.searchParams.get("provider") !== "primary" &&
-    readCookie(req.headers.cookie, "portal_login_provider") ===
-      createHash("sha256").update(trustedOidc.issuer).digest("hex")
+    (companyInstall.requestedCompany(returnTo) !== undefined ||
+      (trustedSignInLabel &&
+        readCookie(req.headers.cookie, "portal_login_provider") ===
+          createHash("sha256").update(trustedOidc.issuer).digest("hex")))
   ) {
-    const returnTo = sanitizeReturnTo(url.searchParams.get("returnTo"), PUBLIC_URL, APPS_DOMAIN);
     res.writeHead(302, {
       location: `/auth/trusted/login?returnTo=${encodeURIComponent(returnTo)}`,
       "cache-control": "no-store",
     });
     return void res.end();
   }
-  const returnTo = sanitizeReturnTo(url.searchParams.get("returnTo"), PUBLIC_URL, APPS_DOMAIN);
   const localSession = localDevSession(req, Date.now(), true);
   if (localSession) {
     setSession(res, [
@@ -1632,6 +1679,7 @@ async function authCallback(req: IncomingMessage, res: ServerResponse, url: URL)
   } catch (e) {
     return fail(errMessage(e, "sign-in failed"));
   }
+  if (companyInstall.requestedCompany(tmp.returnTo) !== undefined) return sendHtml(res, 403, noCompanyHtml(false));
   return tenantChoice.settle(
     res,
     { signIn },
@@ -1651,8 +1699,22 @@ async function finishTrustedSignIn(
 ): Promise<void> {
   await signedInNames.record(who.sub, who.name, tenant);
   setAuthenticatedSession(res, who.sub, who.name, false, tenant);
-  res.writeHead(302, { location: sanitizeReturnTo(returnTo, PUBLIC_URL, APPS_DOMAIN), "cache-control": "no-store" });
+  const location = sanitizeReturnTo(returnTo, PUBLIC_URL, APPS_DOMAIN);
+  if (who.freshAuth) setSession(res, [freshSignInCookie(location, who.sub, tenant)]);
+  res.writeHead(302, { location, "cache-control": "no-store" });
   res.end();
+}
+
+function freshSignInCookie(location: string, sub: string, tenant: string | undefined): string {
+  return setCookie(
+    "portal_fresh_sign_in",
+    sealFreshSignIn(location, { sub, ...(tenant ? { t: tenant } : {}) }, tmpKey, TMP_TTL_S),
+    {
+      path: "/auth/desktop",
+      maxAge: TMP_TTL_S,
+      secure: SECURE_COOKIES,
+    },
+  );
 }
 
 async function finishSignIn(
@@ -1683,18 +1745,7 @@ async function finishSignIn(
   if (!principal.appOnly) await signedInNames.record(principal.sub, name, tenant);
   setAuthenticatedSession(res, principal.sub, name, principal.appOnly, tenant);
   const location = sanitizeReturnTo(returnTo, PUBLIC_URL, APPS_DOMAIN);
-  if (freshAuth && !principal.appOnly)
-    setSession(res, [
-      setCookie(
-        "portal_fresh_sign_in",
-        sealFreshSignIn(location, { sub: principal.sub, ...(tenant ? { t: tenant } : {}) }, tmpKey, TMP_TTL_S),
-        {
-          path: "/auth/desktop",
-          maxAge: TMP_TTL_S,
-          secure: SECURE_COOKIES,
-        },
-      ),
-    ]);
+  if (freshAuth && !principal.appOnly) setSession(res, [freshSignInCookie(location, principal.sub, tenant)]);
   res.writeHead(302, { location, "cache-control": "no-store" });
   res.end();
 }

@@ -108,6 +108,7 @@ export interface ChatSurface {
   mountMeeting(s: CoreSession, draw: (host: HTMLElement, inPane: boolean) => void): void;
   mountLoadError(retry: () => void): void;
   scrollToBottom(): void;
+  holdTranscript(element?: HTMLElement): void;
   revealEntry(seq: number): boolean;
   drawActiveChat(agent?: Agent | null, opts?: { forceScroll?: boolean }): void;
   setTranscriptWindow(page: import("./core-bridge").TranscriptPage): void;
@@ -151,11 +152,7 @@ interface ComposerState {
 export type SteeringRun = QueuedRun & { attachments?: Attachment[] };
 
 export interface ComposerSurface {
-  composerApprovalPanel(
-    approvals: PendingApproval[],
-    resolve?: (decision: ApprovalDecision) => void | Promise<void>,
-    docked?: boolean,
-  ): TemplateResult;
+  composerApprovalPanel(approvals: PendingApproval[], docked?: boolean): TemplateResult;
   submit(instruction?: string): Promise<void>;
   restageAttachments(attachments: Attachment[], note: string): void;
   state: ComposerState;

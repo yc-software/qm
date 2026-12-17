@@ -3,31 +3,12 @@ import { testTenant } from "./support/test-tenant.ts";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import type { AddressInfo } from "node:net";
-import { createInsecureTestServer } from "../src/api/server.ts";
-import { buildApp, testCore } from "./support/build-app.ts";
-import { createKeychain } from "../src/credentials/keychain.ts";
-import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
+import { startTestServer } from "./support/test-server.ts";
 import { scopeId, type TurnRequest } from "../src/types.ts";
-import { testConfig } from "./support/test-config.ts";
-import { testAdvisoryLock, testMap } from "./support/test-database.ts";
 
 function start() {
-  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "admin-keychain-")) }));
-  const keychain = createKeychain({
-    lock: testAdvisoryLock(),
-    creds: testMap(),
-    grants: testMap(),
-    asks: testMap(),
-    key: deriveConnectorKey("admin-keychain-test-key"),
-  });
-  const server = createInsecureTestServer(built.app, { ...testCore(built), keychain });
-  server.listen(0);
-  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
-  return { base, built, keychain, close: () => new Promise<void>((r) => server.close(() => r())) };
+  const s = startTestServer();
+  return { ...s, keychain: s.built.keychain! };
 }
 
 test("/v1/admin/keychain returns metadata, grants, and asks without secrets; non-admin denied; audited", async () => {
@@ -199,7 +180,7 @@ test("/v1/admin/keychain: a person's sign-ins are one row under their primary si
     const d: any = await (
       await fetch(`${s.base}/v1/admin/keychain`, { headers: { "x-admin-actor": "admin-alice@default-org" } })
     ).json();
-    const pat = d.people.filter((p: any) => p.userId === user.id || /pat/i.test(p.principalId));
+    const pat = d.people.filter((p: any) => p.userId === user.id || p.principalId === "U-PAT");
     assert.deepEqual(
       pat.map((p: any) => [p.userId, p.principalId, p.displayName, p.credentialCount]),
       [[user.id, "pat@example.com", "Pat", 2]],

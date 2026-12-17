@@ -151,22 +151,21 @@ Built-in targets live in one registry that owns discovery, initialization files 
 
 ## Clause status
 
-| Clause                            | Status         | Verifier                                                                         |
-| --------------------------------- | -------------- | -------------------------------------------------------------------------------- |
-| `config.v1`                       | ENFORCED       | `loadConfigAt`, `qm check`                                                       |
-| `config.no-secret-values`         | ENFORCED       | `qm check`                                                                       |
-| `secrets.computed-set`            | ENFORCED       | typed schema, `qm check`                                                         |
-| `sandbox.descriptors`             | ENFORCED       | `validateSandboxLayer`, core PUT validation                                      |
-| `sandbox.approvals-tighten`       | ENFORCED       | descriptor parsers, command-policy composition                                   |
-| `runtime.layer-resolved`          | ENFORCED       | deployment-layer store/API and core PUT validation, `qm conformance` cross-check |
-| `aws.rendered-task`               | ENFORCED       | `renderTaskDefinition`, AWS `plan`/`up`, digest and task-diff tests              |
-| `aws.live-drift`                  | ENFORCED       | `qm check --live`, bidirectional task/environment/secret/release checks          |
-| `sandbox.egress`                  | VALIDATED-ONLY | wildcard/host warnings in `qm check`; no runtime enforcement claimed             |
-| `sandbox.aws-substrate`           | ENFORCED       | Lambda MicroVM image/version validation and live drift                           |
-| `target.provider-registry`        | ENFORCED       | provider registry and packed-artifact tests                                      |
-| `extension.deployment-data-proxy` | RESERVED       | optional env-gated org adapter; not part of contract v1                          |
+| Clause                      | Status         | Verifier                                                                         |
+| --------------------------- | -------------- | -------------------------------------------------------------------------------- |
+| `config.v1`                 | ENFORCED       | `loadConfigAt`, `qm check`                                                       |
+| `config.no-secret-values`   | ENFORCED       | `qm check`                                                                       |
+| `secrets.computed-set`      | ENFORCED       | typed schema, `qm check`                                                         |
+| `sandbox.descriptors`       | ENFORCED       | `validateSandboxLayer`, core PUT validation                                      |
+| `sandbox.approvals-tighten` | ENFORCED       | descriptor parsers, command-policy composition                                   |
+| `runtime.layer-resolved`    | ENFORCED       | deployment-layer store/API and core PUT validation, `qm conformance` cross-check |
+| `aws.rendered-task`         | ENFORCED       | `renderTaskDefinition`, AWS `plan`/`up`, digest and task-diff tests              |
+| `aws.live-drift`            | ENFORCED       | `qm check --live`, bidirectional task/environment/secret/release checks          |
+| `sandbox.egress`            | VALIDATED-ONLY | wildcard/host warnings in `qm check`; no runtime enforcement claimed             |
+| `sandbox.aws-substrate`     | ENFORCED       | Lambda MicroVM image/version validation and live drift                           |
+| `target.provider-registry`  | ENFORCED       | provider registry and packed-artifact tests                                      |
 
-ENFORCED means code rejects or tests the clause today. VALIDATED-ONLY means the directory is checked but runtime enforcement is explicitly absent. RESERVED names a compatibility slot without claiming implementation.
+ENFORCED means code rejects or tests the clause today. VALIDATED-ONLY means the directory is checked but runtime enforcement is explicitly absent.
 
 ## Published-app credential calls
 
@@ -232,7 +231,8 @@ app, method, path and outcome; each loan change as `deploy_connectors`.
 
 Plugins stay private by default. An AWS plugin workload can declare
 `publicPaths: ["/hooks/*"]` under `aws.services.hooks` to expose its own
-namespace. Each of the one to five unique patterns must start with the plugin
+namespace. Each of the one to five unique patterns (one ALB listener rule
+holds at most five path conditions) must start with the plugin
 name and end in `/*`; broader catch-all paths and paths outside that namespace
 are rejected. The plugin must authenticate its requests.
 

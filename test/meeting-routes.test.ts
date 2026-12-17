@@ -26,7 +26,7 @@ const meetings = new Map<string, Meeting>();
 const meeting = () => meetings.get(id)!;
 const updates: [string, string, unknown][] = [];
 const titles: (string | undefined)[] = [];
-const participants: string[][] = [];
+const granted: string[] = [];
 let googleToken: string | null = "google-token";
 let pending = false;
 
@@ -62,6 +62,9 @@ const members: Record<string, { principalId: string; displayName: string; isBot?
 };
 const directoryLookups: string[][] = [];
 const app = {
+  sharedResourceForViewer: async (_tenant: unknown, _resource: unknown, who: string) =>
+    granted.includes(personalScope(who)),
+  grantees: async () => granted.map((scope) => ({ scope, permission: "read" })),
   directoryMembersFor: async (emails: readonly string[]) => {
     directoryLookups.push([...emails]);
     return new Map(emails.filter((email) => members[email]).map((email) => [email, members[email]]));
@@ -128,14 +131,7 @@ const deps = {
       if (notes) saved[person] = notes;
       else delete saved[person];
     },
-    getForParticipant: async (sessionId: string, who: string) =>
-      sessionId === "meeting-session" && participants.some(([, ...members]) => members.includes(who))
-        ? { id: sessionId }
-        : null,
-    addMeetingAttendees: async (_tenant: unknown, sessionId: string, who: string[]) => {
-      meeting().sharedAt ??= Date.now();
-      if (!participants.length) participants.push([sessionId, ...who]);
-    },
+    getForParticipant: async () => null,
     getItems: async (_session: string, opts?: { sinceSeq?: number }) =>
       appended.map((item, seq) => ({ ...item, seq, createdAt: 0 })).slice(opts?.sinceSeq ?? 0),
     appendDelivery: async (_writer: unknown, item: NewItem) => {
@@ -197,26 +193,12 @@ test("a meeting opens with a brief, stores speech once as overheard lines, check
     [turns[0]!.origin, turns[0]!.displayText, turns[0]!.conversation.threadRef, Boolean(turns[0]!.conversationHeader)],
     [{ kind: "human" }, "Recording started · Zoom · 10:02 AM", thread, true],
   );
-  assert.deepEqual([titles, participants], [["Weekly sync"], []]);
+  assert.deepEqual([titles, granted], [["Weekly sync"], []]);
   assert.deepEqual(directoryLookups, [["alice@example.com", "dana@example.com", "bot@example.com", "pat@outside.com"]]);
   assert.match(turns[0]!.text, /"title":"Weekly sync","time":"10:00 AM to 10:30 AM"/);
   assert.match(turns[0]!.text, /Dana Kowalczyk <dana@example.com> accepted/);
   assert.equal(turns[0]!.conversationHeader!.includes("private email"), false);
-  const before = (await (await fetch(`${base}/api/meetings/${id}`, { headers })).json()) as { shareable: string[] };
-  assert.deepEqual(before.shareable, ["Dana Kowalczyk"]);
-  flagged.add(`meeting_recorder:${personalScope("dana")}`);
-  const denied = await post(
-    `/api/meetings/${id}/share`,
-    {},
-    { cookie: browserSessionCookie("dana", { t: TEST_TENANT }), origin: browserSessionDeps.portalUrl },
-  );
-  assert.equal(denied.status, 404);
-  assert.equal((await post(`/api/meetings/${id}/share`, {})).status, 200);
-  assert.equal((await post(`/api/meetings/${id}/share`, {})).status, 200);
-  assert.deepEqual(participants, [["meeting-session", "dana"]]);
-  const after = (await (await fetch(`${base}/api/meetings/${id}`, { headers })).json()) as { shareable: string[] };
-  assert.deepEqual(after.shareable, []);
-  assert.match((await import("../src/api/meeting-header.ts")).meetingHeader(meeting()), /private email/);
+  granted.push(personalScope("dana"));
   pending = true;
   const speech = (at: number) =>
     post(`/api/meetings/${id}/speech?speaker=others&at=${at}`, "audio", { "content-type": "audio/webm" });

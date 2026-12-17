@@ -1,7 +1,10 @@
 import type { CalendarMatch } from "../api/meeting-calendar.ts";
+import { rosterIds } from "../directory/person.ts";
 import type { PgPool } from "../persistence/pg-pool.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { jsonbStringify } from "../util/text.ts";
+import { tsPrefixQuery } from "./entry-search.ts";
+import { SEARCHABLE_ITEM } from "./items.ts";
 import type { SessionStore } from "./session-store.ts";
 
 export interface Meeting {
@@ -19,7 +22,28 @@ export interface Meeting {
   stopRunId?: string;
   notes: Record<string, string>;
   checkInSlot: number;
-  sharedAt?: number;
+}
+
+export interface HeardLine {
+  seq: number;
+  externalId: string | null;
+  body: { speakerId?: string };
+  text: string;
+}
+
+export interface MeetingSearch {
+  query?: string;
+  from?: number;
+  to?: number;
+  before?: { startedAt: number; id: string };
+  limit: number;
+  shared: string[];
+}
+
+export interface FoundMeeting {
+  meeting: Meeting;
+  title: string | null;
+  matches: HeardLine[];
 }
 
 export type NewMeeting = Pick<
@@ -28,7 +52,7 @@ export type NewMeeting = Pick<
 >;
 
 const MEETING_COLUMNS = `m.id, m.session_id, s.thread_ref, m.owner, m.app, m.timezone, m.started_at, m.last_seen_at,
-  m.ended_at, m.calendar, m.start_run_id, m.stop_run_id, m.notes, m.check_in_slot, m.shared_at`;
+  m.ended_at, m.calendar, m.start_run_id, m.stop_run_id, m.notes, m.check_in_slot`;
 const FROM_MEETINGS =
   "FROM meetings m JOIN sessions s ON s.tenant_id = m.tenant_id AND s.id = m.session_id WHERE m.tenant_id = $1";
 
@@ -48,7 +72,6 @@ function rowToMeeting(r: Record<string, unknown>): Meeting {
     ...(r.stop_run_id != null ? { stopRunId: r.stop_run_id as string } : {}),
     notes: r.notes as Record<string, string>,
     checkInSlot: Number(r.check_in_slot),
-    ...(r.shared_at != null ? { sharedAt: Number(r.shared_at) } : {}),
   };
 }
 
@@ -57,13 +80,13 @@ export function createSessionMeetings(
 ): Pick<
   SessionStore,
   | "openMeeting"
-  | "addMeetingAttendees"
   | "getMeeting"
   | "meetingRan"
   | "meetingSeen"
   | "claimCheckIn"
   | "endMeeting"
   | "saveMeetingNotes"
+  | "searchMeetings"
 > {
   const getMeeting = async (tenant: Tenant, id: string): Promise<Meeting | null> => {
     const rows = await db
@@ -72,20 +95,6 @@ export function createSessionMeetings(
     return rows[0] ? rowToMeeting(rows[0]) : null;
   };
   return {
-    async addMeetingAttendees(tenant, sessionId, principalIds) {
-      if (!principalIds.length) return;
-      await db.forTenant(tenant).q(
-        `WITH shared AS (
-           UPDATE meetings SET shared_at = COALESCE(shared_at, $4)
-           WHERE tenant_id = $1 AND session_id = $2 RETURNING tenant_id, session_id
-         )
-         INSERT INTO participants(tenant_id, session_id, principal_id)
-         SELECT shared.tenant_id, shared.session_id, candidates.principal_id
-         FROM shared CROSS JOIN unnest($3::text[]) AS candidates(principal_id)
-         ON CONFLICT (tenant_id, session_id, principal_id) DO NOTHING`,
-        [tenant.id, sessionId, [...new Set(principalIds)], Date.now()],
-      );
-    },
     async openMeeting(tenant, meeting) {
       await db.forTenant(tenant).q(
         `INSERT INTO meetings(tenant_id, id, session_id, owner, app, timezone, started_at, last_seen_at, calendar)
@@ -106,6 +115,57 @@ export function createSessionMeetings(
     },
 
     getMeeting,
+
+    async searchMeetings(tenant, person, search) {
+      const query = search.query ? tsPrefixQuery(search.query) : null;
+      const heard = `i.tenant_id = $1 AND i.search @@ to_tsquery('simple', $5)
+        AND ${SEARCHABLE_ITEM("i")} AND i.kind = 'UserMessage' AND i.body @> '{"overheard": true}'`;
+      const rows = await db.forTenant(tenant).q(
+        `WITH visible AS MATERIALIZED (
+           SELECT m.id, m.session_id, m.calendar FROM meetings m
+            WHERE m.tenant_id = $1
+              AND (m.owner = ANY($2::text[]) OR m.id = ANY($9::uuid[]) OR m.session_id IN (
+                SELECT p.session_id FROM participants p WHERE p.tenant_id = $1 AND p.principal_id = ANY($2::text[])))
+              AND ($3::bigint IS NULL OR m.started_at >= $3)
+              AND ($4::bigint IS NULL OR m.started_at < $4)
+              AND ($7::bigint IS NULL OR (m.started_at, m.id) < ($7, $8::uuid))
+         ), said AS MATERIALIZED (
+           SELECT DISTINCT i.session_id FROM items i
+            WHERE $5::text IS NOT NULL AND i.session_id IN (SELECT session_id FROM visible) AND ${heard}
+         )
+         SELECT page.*,
+                (SELECT jsonb_agg(jsonb_build_object('seq', i.seq, 'externalId', i.external_id, 'speakerId', i.body->>'speakerId', 'text', i.text) ORDER BY i.seq)
+                   FROM items i WHERE $5::text IS NOT NULL AND i.session_id = page.session_id AND ${heard}) AS matches
+           FROM (
+             SELECT ${MEETING_COLUMNS}, s.title ${FROM_MEETINGS}
+               AND m.id IN (
+                 SELECT v.id FROM visible v
+                  WHERE $5::text IS NULL
+                     OR jsonb_to_tsvector('simple', COALESCE(v.calendar->'event', '{}'), '["string"]') @@ to_tsquery('simple', $5)
+                     OR v.session_id IN (SELECT session_id FROM said))
+              ORDER BY m.started_at DESC, m.id DESC LIMIT $6
+           ) page
+          ORDER BY page.started_at DESC, page.id DESC`,
+        [
+          tenant.id,
+          person ? rosterIds(person) : [],
+          search.from ?? null,
+          search.to ?? null,
+          query,
+          search.limit,
+          search.before?.startedAt ?? null,
+          search.before?.id ?? null,
+          search.shared,
+        ],
+      );
+      return rows.map((r) => ({
+        meeting: rowToMeeting(r),
+        title: (r.title as string | null) ?? null,
+        matches: (
+          (r.matches ?? []) as { seq: number; externalId: string | null; speakerId: string | null; text: string }[]
+        ).map(({ speakerId, ...line }) => ({ ...line, body: speakerId ? { speakerId } : {} })),
+      }));
+    },
 
     async meetingRan(tenant, id, step, runId) {
       const column = step === "start" ? "start_run_id" : "stop_run_id";

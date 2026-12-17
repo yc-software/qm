@@ -4,7 +4,17 @@ import { webFetch } from "../core-fetch.ts";
 export const ADMIN_SECTIONS = [
   {
     label: "Organization",
-    views: ["governance", "models", "credentials", "connectors", "slack-settings", "customize", "users", "spend"],
+    views: [
+      "governance",
+      "models",
+      "credentials",
+      "connectors",
+      "slack-settings",
+      "discord-settings",
+      "customize",
+      "users",
+      "spend",
+    ],
   },
   { label: "Logs", views: ["history", "judgments", "errors", "audit", "egress"] },
   { label: "Artifacts", views: ["files", "skills", "memory", "apps", "crons"] },
@@ -14,6 +24,7 @@ export const OWNER_VIEWS = new Set([...ADMIN_SECTIONS[0]!.views, "onboarding"]);
 
 const ADMIN_VIEWS = new Set([
   ...ADMIN_SECTIONS.flatMap((section) => section.views),
+  "connections",
   "my-spend",
   "onboarding",
   "user",
@@ -23,6 +34,7 @@ const ADMIN_VIEWS = new Set([
 
 export const VIEW_TITLE: Record<string, string> = {
   general: "General",
+  connections: "My connections",
   "my-spend": "My spend",
   onboarding: "Onboarding",
   governance: "Governance",
@@ -43,7 +55,8 @@ export const VIEW_TITLE: Record<string, string> = {
   skills: "Skills",
   crons: "Crons",
   apps: "Apps",
-  "slack-settings": "Slack",
+  "slack-settings": "Slack workspace",
+  "discord-settings": "Discord",
   judgments: "Judgments",
   ackemoji: "Ack emoji",
 };
@@ -104,6 +117,7 @@ const pages = {
   customize: () => import("./settings.ts"),
   connectors: () => import("./integrations.ts"),
   "slack-settings": () => import("./integrations.ts"),
+  "discord-settings": () => import("./discord.ts"),
   users: () => import("./users.ts"),
   user: () => import("./users.ts"),
   keychain: () => import("./users.ts"),

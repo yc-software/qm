@@ -29,15 +29,24 @@ export class McpCallError extends Error {
   readonly code: string | undefined;
   readonly unsent: boolean;
   readonly warnings: string[];
+  readonly result: CallToolResult | undefined;
   constructor(
     message: string,
-    detail: { status?: number; code?: string; unsent?: boolean; warnings?: string[]; cause?: unknown },
+    detail: {
+      status?: number;
+      code?: string;
+      unsent?: boolean;
+      warnings?: string[];
+      result?: CallToolResult;
+      cause?: unknown;
+    },
   ) {
     super(message, { cause: detail.cause });
     this.status = detail.status;
     this.code = detail.code;
     this.unsent = detail.unsent ?? false;
     this.warnings = detail.warnings ?? [];
+    this.result = detail.result;
   }
 }
 
@@ -228,6 +237,21 @@ export interface McpClient {
   ): Promise<McpCallResult>;
 }
 
+type McpToolCall = (name: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<CallToolResult>;
+
+export interface McpToolSession {
+  callTools<T>(work: (call: McpToolCall) => Promise<T>, signal?: AbortSignal): Promise<T>;
+}
+
+function toolError(name: string, result: CallToolResult): McpCallError {
+  const code = errorCode(result);
+  return new McpCallError(`mcp tool ${name} error: ${mcpResultText(result) || "(no detail)"}`, {
+    ...(code ? { code } : {}),
+    warnings: metaWarnings(result),
+    result,
+  });
+}
+
 export interface McpSkillClient {
   listSkills(limits: McpSkillLimits): Promise<McpSkillEntry[]>;
   readSkills(limits: McpSkillLimits): Promise<McpSkill[]>;
@@ -239,7 +263,7 @@ export function createMcpClient(opts: {
   fetch?: AddressFetch;
   maxResponseBytes?: number;
   checkServer?: (info?: Implementation) => void;
-}): McpClient & McpSkillClient {
+}): McpClient & McpSkillClient & McpToolSession {
   const trimmed = trimTrailingSlashes(opts.url);
   const endpoint = new URL(new URL(trimmed).pathname === "/" ? `${trimmed}/mcp` : trimmed);
   const { auth, maxResponseBytes } = opts;
@@ -301,6 +325,7 @@ export function createMcpClient(opts: {
       opened = true;
       return await work(client, stop);
     } catch (e) {
+      if (e instanceof McpCallError) throw e;
       const status = httpStatus(e);
       const rpcCode = e instanceof McpError ? envelopeOf(e.data).code : undefined;
       throw new McpCallError(`mcp ${op} failed${status ? ` (HTTP ${status})` : ""}`, {
@@ -375,14 +400,23 @@ export function createMcpClient(opts: {
           toolsChanged = true;
         },
       )) as CallToolResult;
-      if (result.isError) {
-        const code = errorCode(result);
-        throw new McpCallError(`mcp tool ${name} error: ${mcpResultText(result) || "(no detail)"}`, {
-          ...(code ? { code } : {}),
-          warnings: metaWarnings(result),
-        });
-      }
+      if (result.isError) throw toolError(name, result);
       return toolsChanged ? { ...result, toolsChanged: true } : result;
     },
+    callTools: (work, signal) =>
+      session(
+        "tools/call",
+        (client, stop) =>
+          work(async (name, args, callSignal) => {
+            const result = (await client.callTool({ name, arguments: args }, undefined, {
+              timeout: CALL_TIMEOUT_MS,
+              signal: callSignal ? AbortSignal.any([stop, callSignal]) : stop,
+            })) as CallToolResult;
+            if (result.isError) throw toolError(name, result);
+            return result;
+          }),
+        undefined,
+        signal,
+      ),
   };
 }

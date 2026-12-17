@@ -36,7 +36,7 @@ async function until(check: () => boolean | Promise<boolean>): Promise<void> {
 }
 
 async function unlocked(lock: AdvisoryLock, key: string): Promise<void> {
-  await until(async () => (await lock.tryWithLock!(key, async () => true)) !== null);
+  await until(async () => (await lock.tryWithLock(key, async () => true)) !== null);
 }
 
 test("delayed ready acknowledgment cannot roll back a delivered worker across phase locks", async (context) => {
@@ -61,7 +61,7 @@ test("delayed ready acknowledgment cannot roll back a delivered worker across ph
   try {
     const firstSweep = fixture.service.sweep();
     await readyWritten.promise;
-    assert.equal(await fixture.serviceOptions.lock.tryWithLock!(resourceLock, async () => true), null);
+    assert.equal(await fixture.serviceOptions.lock.tryWithLock(resourceLock, async () => true), null);
     await second.sweep();
     const delivered = (await fixture.store.get(fixture.root.id))!;
     const notification = delivered.messages[0]!.notifications[worker!.id]!;
@@ -71,7 +71,7 @@ test("delayed ready acknowledgment cannot roll back a delivered worker across ph
     assert.ok(await second.binding(testTenant, { ...run.request, runId: run.id }));
     context.mock.timers.tick(SWARM_LIMITS.reconcileMs + 1);
     await firstSweep;
-    assert.equal(await fixture.serviceOptions.lock.tryWithLock!(resourceLock, async () => true), null);
+    assert.equal(await fixture.serviceOptions.lock.tryWithLock(resourceLock, async () => true), null);
     acknowledgment.resolve();
     await unlocked(fixture.serviceOptions.lock, resourceLock);
     await second.sweep();
@@ -268,7 +268,7 @@ test("timed-out provider calls retain bounded execution slots across repeated sw
     (
       await Promise.all(
         fixtures.map((fixture) =>
-          first.serviceOptions.lock.tryWithLock!(`swarm-reconcile:${fixture.root.id}`, async () => true),
+          first.serviceOptions.lock.tryWithLock(`swarm-reconcile:${fixture.root.id}`, async () => true),
         ),
       )
     ).filter((free) => free !== null).length;

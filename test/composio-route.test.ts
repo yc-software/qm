@@ -7,6 +7,7 @@ import type { ServerResponse } from "node:http";
 import { composioRoutes, composioUserId } from "../src/api/routes/composio.ts";
 import { composioAuthorizeRoutes } from "../src/api/routes/composio-authorize.ts";
 import { composioCallbackRoutes } from "../src/api/routes/composio-callback.ts";
+import { connectorRoutes } from "../src/api/routes/connectors.ts";
 import type { ApiCtx } from "../src/api/routes/route.ts";
 import type { ServerDeps } from "../src/api/deps.ts";
 import { createKeychain } from "../src/credentials/keychain.ts";
@@ -22,7 +23,7 @@ import { testTenant as tenant } from "./support/test-tenant.ts";
 import { approvedRequest, signOffs } from "./support/signed-off-action.ts";
 import { liveRun } from "./support/live-run.ts";
 import type { PendingApprovalRecord } from "../src/types.ts";
-import { createSecretClientResolver } from "../src/connectors/oauth.ts";
+import { createSecretClientResolver, sealOAuthState } from "../src/connectors/oauth.ts";
 import { createEnvSecretSource } from "../src/credentials/secret-source.ts";
 import { testCore } from "./support/build-app.ts";
 
@@ -191,7 +192,7 @@ test("the deployment Composio key serves a granted org with no key, and the org'
     });
   const keyUsed = async () => {
     f.replies.push({ items: [], next_cursor: null });
-    assert.equal((await f.invoke("/v1/composio/toolkits")).status, 200);
+    assert.equal((await f.invoke(`/v1/composio/toolkits?cursor=${f.calls.length}`)).status, 200);
     return new Headers(f.calls.at(-1)!.init?.headers).get("x-api-key");
   };
   assert.equal(await keyUsed(), "deployment-key");
@@ -225,6 +226,8 @@ test("catalog preserves provider usage order, pagination, and strips raw fields"
   const url = new URL(f.calls[0]!.url);
   assert.equal(url.searchParams.get("sort_by"), "usage");
   assert.equal(url.searchParams.get("cursor"), "page+1");
+  assert.equal((await f.invoke("/v1/composio/toolkits?cursor=page%2B1")).text, r.text);
+  assert.equal(f.calls.length, 1, "the same page is served without asking Composio again");
 });
 
 test("the catalog can be asked for one app, which costs one small request", async () => {
@@ -450,9 +453,13 @@ test("people can disconnect only their own connections, and an agent's disconnec
     status: "EXPIRED",
     toolkit: { slug: "twitter" },
   };
+  f.deps.slackAccounts = testMap();
+  const link = { principalId: "alice", memberId: "alice", userId: "U1", teamId: "T1", user: "A", workspace: "W" };
+  await f.deps.slackAccounts.put("alice", { ...link, accountId: "ca_mine" });
   f.replies.push(mine, {});
   const r = await f.invoke("/v1/composio/disconnect", { accountId: "ca_mine" });
   assert.deepEqual([r.status, r.data], [200, { disconnected: "ca_mine", toolkit: "twitter" }]);
+  assert.equal(await f.deps.slackAccounts.get("alice"), null);
   assert.deepEqual(
     f.calls.map((call) => [call.init?.method, new URL(call.url).pathname]),
     [
@@ -537,7 +544,7 @@ test("Slack connection links verified workspace identity to the web owner and pe
   ]);
   f.deps.slackEnvBotToken = "bot-test";
   f.deps.slackEnvTenant = tenant.id;
-  f.deps.slackInstallationFetch = (async () => Response.json({ ok: true, team_id: "T123" })) as typeof fetch;
+  f.deps.slackWebClient = () => ({ apiCall: async () => ({ ok: true, team_id: "T123" }) });
   const wakes: unknown[] = [];
   f.deps.connectionWake = (connection) => wakes.push(connection);
   try {
@@ -621,7 +628,7 @@ test("Slack link rejects changed browser accounts, wrong owner, bots, other work
     ]);
     f.deps.slackEnvBotToken = "bot-test";
     f.deps.slackEnvTenant = tenant.id;
-    f.deps.slackInstallationFetch = (async () => Response.json({ ok: true, team_id: "T123" })) as typeof fetch;
+    f.deps.slackWebClient = () => ({ apiCall: async () => ({ ok: true, team_id: "T123" }) });
     const ticket = await mintSignedPayload(
       {
         purpose: "slack-account-link",
@@ -1266,6 +1273,18 @@ test("Slack replies require a linked user account and never fall back to the bot
   assert.equal(f.calls.length, 0);
 });
 
+test("Slack replies treat a link whose Composio account is gone as unlinked", async () => {
+  const f = await slackReplyFixture();
+  const gone = () => new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+  f.replies.push(gone(), gone());
+  const status = await f.invoke("/v1/composio/slack/reply-status", f.message);
+  assert.equal(status.status, 200);
+  assert.equal(status.data.error, "slack_link_required");
+  const reply = await f.invoke("/v1/composio/slack/reply", f.message);
+  assert.equal(reply.status, 409);
+  assert.equal(reply.data.error, "slack_link_required");
+});
+
 for (const [label, accountPatch, identityPatch] of [
   ["another owner", { user_id: "other" }, {}],
   ["revoked connection", { status: "REVOKED" }, {}],
@@ -1402,6 +1421,78 @@ test("native Slack connection status and linking work without a Composio credent
   await f.deps.connectorTokens!.setConnectorToken("slack.com", "alice", { accessToken: "alice-user" });
   f.nativeReplies.push(f.nativeIdentity);
   assert.equal((await f.invoke("/v1/composio/slack")).data.connected, true);
+});
+
+test("native Slack OAuth links a Slack identity with a different email, and reports why it could not", async () => {
+  const { createPrincipalLinkService } = await import("../src/identity/principal-links.ts");
+  const { installPrincipalLinks, canonicalPerson } = await import("../src/directory/person.ts");
+  const callback = connectorRoutes.find((r) => "path" in r && r.path === "/v1/connectors/oauth/:provider/callback")!;
+  for (const [scenario, expected] of [
+    ["linked", "connected"],
+    ["wrong-workspace", "connected&slackLink=wrong_workspace"],
+    ["bot", "connected&slackLink=not_user"],
+    ["existing-key", "connected&slackLink=established_account"],
+    ["slack-down", "connected&slackLink=link_unavailable"],
+  ] as const) {
+    const f = await nativeSlackFixture(false);
+    f.deps.signingSecret = "native-slack-test";
+    f.deps.replayDedupe = { claim: async () => true } as unknown as ServerDeps["replayDedupe"];
+    f.deps.oauthFetch = async () =>
+      ({
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, authed_user: { access_token: "alice-user" } }),
+      }) as never;
+    f.deps.principalLinks = createPrincipalLinkService(testUserStore(), testAdvisoryLock());
+    installPrincipalLinks(f.deps.principalLinks);
+    await f.deps.directory!.replace([
+      { principalId: "work@example.test", slackId: "U123", displayName: "Alice", type: "internal" },
+    ]);
+    if (scenario === "existing-key") await f.own("work@example.test");
+    const state = await sealOAuthState(
+      {
+        provider: "slack",
+        principalId: "alice",
+        redirectUri: "https://qm.example/cb",
+        returnTo: "/settings/connections",
+      },
+      { secret: "native-slack-test" },
+    );
+    if (scenario === "slack-down") f.nativeReplies.push(new Error("slack unavailable"));
+    f.nativeReplies.push({
+      ...f.nativeIdentity,
+      ...(scenario === "wrong-workspace" ? { team_id: "T999" } : {}),
+      ...(scenario === "bot" ? { bot_id: "B1" } : {}),
+    });
+    let location: string | undefined;
+    const res = {
+      setHeader() {},
+      getHeader() {},
+      writeHead: (_: number, h?: { location?: string }) => (location = h?.location),
+      end() {},
+    };
+    try {
+      await callback.handle({
+        ...({
+          deps: f.deps,
+          signingKeys: ["native-slack-test"],
+          tenant,
+          res,
+          params: { provider: "slack" },
+        } as unknown as ApiCtx),
+        url: new URL(`http://localhost/cb?code=c&state=${encodeURIComponent(state)}`),
+        actor: { p: "alice", exp: Date.now() + 60_000 },
+      });
+      assert.equal(location, `/settings/connections?connector=slack&status=${expected}`, scenario);
+      assert.equal(canonicalPerson("work@example.test"), scenario === "linked" ? "alice" : "work@example.test");
+      if (scenario === "linked") {
+        f.nativeReplies.push(f.nativeIdentity);
+        assert.equal((await f.invoke("/v1/composio/slack")).data.connected, true);
+      }
+    } finally {
+      installPrincipalLinks(null);
+    }
+  }
 });
 
 test("native Slack status answers only capabilities that may use the person's own connections", async () => {
