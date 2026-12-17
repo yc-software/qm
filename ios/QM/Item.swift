@@ -19,6 +19,8 @@ struct Item: Decodable, Identifiable {
   let errorCode: String?
   let body: ItemBody?
   let details: NativeActivityValue?
+  let source: String?
+  let sourceHash: Int
   var id: String { "\(seq ?? -1):\(createdAt):\(kind)" }
 
   enum CodingKeys: String, CodingKey {
@@ -52,7 +54,31 @@ struct Item: Decodable, Identifiable {
     if kind == "Elicitation" || kind == "ElicitationResponse" {
       _ = try c.decode(String.self, forKey: .elicitId)
     }
-    details = Self.fields(try NativeActivityValue(from: decoder))
+    let raw = try NativeActivityValue(from: decoder)
+    details = Self.fields(raw)
+    source = Self.source(raw)
+    sourceHash = source?.hashValue ?? 0
+  }
+
+  private static func source(_ item: NativeActivityValue) -> String? {
+    guard case .object(var values) = item, values["kind"] != nil else { return nil }
+    if case .object(var body) = values["body"], let message = body["wire"]?["message"] {
+      body["wire"] = .object([
+        "message": .object([
+          "id": message["id"] ?? .null, "stopReason": message["stopReason"] ?? .null,
+        ])
+      ])
+      values["body"] = .object(body)
+    }
+    do {
+      return String(
+        decoding: try JSONEncoder().encode(NativeActivityValue.object(values)), as: UTF8.self)
+    } catch {
+      Log.decoding.error(
+        "Transcript item \(String(describing: values["kind"]), privacy: .public) \(String(describing: values["seq"]), privacy: .public) encode: \(String(describing: error), privacy: .public)"
+      )
+      return nil
+    }
   }
 
   private static func fields(_ item: NativeActivityValue) -> NativeActivityValue? {
@@ -67,6 +93,10 @@ struct Item: Decodable, Identifiable {
       values.merge(rest) { column, _ in column }
     }
     return .object(values)
+  }
+
+  var isFinalAnswerText: Bool {
+    presentationRole == "text" && details?["phase"] == .string("final_answer")
   }
 
   var presentationRole: String {
@@ -104,8 +134,6 @@ struct ItemBody: Decodable {
     let message: Message?
   }
   let wire: Wire?
-  struct Display: Decodable { let artifact: NativePlayground? }
-  let playground: NativePlayground?
   let display: String?
   let hidden: Bool?
   let attachments: [DeliveredFile]?
@@ -133,11 +161,6 @@ struct ItemBody: Decodable {
     wire = c.logged(Wire.self, forKey: .wire)
     let fields = try NativeActivityValue(from: decoder)
     display = fields["display"]?.string
-    if case .object = fields["display"] {
-      playground = c.logged(Display.self, forKey: .display)?.artifact
-    } else {
-      playground = nil
-    }
     hidden = c.logged(Bool.self, forKey: .hidden)
     attachments = c.logged([DeliveredFile].self, forKey: .attachments)
     files = c.logged([DeliveredFile].self, forKey: .files)

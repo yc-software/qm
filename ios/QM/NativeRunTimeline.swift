@@ -41,7 +41,6 @@ struct NativeRunTimeline {
       $0.presentationRole == "text_start" || $0.presentationRole == "text"
     }
     let runMessages = (recorded + projected).filter { $0.runID == runID }
-    let runMessageIDs = Set(runMessages.map(\.id))
     var start: Int?
     if let marker = activity.last(where: { $0.presentationRole == "text_start" }),
       case .number(let offset) = marker.details?["streamOffset"]
@@ -50,12 +49,8 @@ struct NativeRunTimeline {
     }
     let liveText = LiveText(
       start: start, startIsRecorded: lastText?.presentationRole == "text",
-      deliveredPost: (activity + recorded.flatMap(\.activity)).contains {
-        $0.presentationRole == "tool_call" && $0.body?.action == "post"
-          && runMessageIDs.contains($0.id)
-      },
-      finalTextIsRecorded: activity.last?.id == lastText?.id && lastText?.presentationRole == "text"
-        && lastText?.details?["phase"] == .string("final_answer"))
+      deliveredPost: runMessages.contains(where: \.posted),
+      finalTextIsRecorded: activity.last?.id == lastText?.id && lastText?.isFinalAnswerText == true)
     let text = liveText(partial, startOffset: startOffset, finalReply: finalReply)
     responding = !text.isEmpty
     messages.append(
@@ -223,16 +218,13 @@ struct NativeChatTimeline {
       return $0.offset < $1.offset
     }.map(\.element.item)
     var durations: [String: Double] = [:]
-    for entry in orderedItems {
-      if let runID = entryRuns[entry.id], let duration = entry.workDuration {
-        durations[runID] = duration
-      }
+    for message in messages {
+      guard let seconds = message.workSeconds else { continue }
+      for entry in message.activity { durations[entry.id] = seconds }
     }
-    var timedRuns = Set<String>()
-    for index in items.indices.reversed() {
-      if case .message = items[index].content { continue }
-      if let runID = items[index].runID, timedRuns.insert(runID).inserted {
-        items[index].workDuration = durations[runID]
+    for index in items.indices {
+      if case .work(let work) = items[index].content, !items[index].active {
+        items[index].workDuration = durations[work.entry.id]
       }
     }
     self.items = items
@@ -297,15 +289,5 @@ struct NativeChatTranscriptSection: Identifiable {
       }
     }
     return sections
-  }
-}
-
-extension Item {
-  var workDuration: Double? {
-    guard case .number(let start) = details?["workStartedAt"],
-      case .number(let end) = details?["workFinishedAt"]
-    else { return nil }
-    let seconds = NSDecimalNumber(decimal: (end - start) / 1000).doubleValue
-    return seconds.isFinite && seconds >= 0 ? seconds : nil
   }
 }

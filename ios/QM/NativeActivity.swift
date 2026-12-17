@@ -234,113 +234,31 @@ struct NativeWorkItem: Identifiable {
   }
 
   func state(active: Bool, turnFailed: Bool = false) -> State {
-    guard let result else { return active ? .running : turnFailed ? .failed : .unconfirmed }
-    let payload = result
-    if payload.body?.blocked == "needs_approval" { return .approval }
-    let data = payload.details
-    let completedNonzero =
-      entry.tool == "sandbox" && entry.body?.action == "exec"
-      && data?["code"] != nil && data?["code"] != .number(0)
-      && data?["timedOut"] == .bool(false)
-      && (data?["stdout"]?.string != nil || data?["stderr"]?.string != nil)
-    return (payload.isError == true && !completedNonzero) || payload.body?.error != nil
-      || payload.body?.denied == true || payload.body?.ok == false
-      || data?["timedOut"] == .bool(true) || data?["quarantined"] == .bool(true)
-      ? .failed : .complete
+    switch presentation(active: active, turnFailed: turnFailed).state {
+    case "running": .running
+    case "failed": .failed
+    case "approval": .approval
+    case "attempted": .unconfirmed
+    default: .complete
+    }
   }
 
   var failed: Bool { state(active: false) == .failed }
 
-  var service: NativeActivityService? {
-    let details = entry.details
-    for identifier in [
-      details?["mcpServer"]?.string, details?["server"]?.string,
-      details?["provider"]?.string,
-    ] {
-      if let identifier {
-        return NativeActivityService(identifier: identifier)
-      }
+  func presentation(active: Bool, turnFailed: Bool = false) -> NativeTranscript.Tool {
+    if isThinking {
+      return NativeTranscript.Tool(
+        label: NativeTranscript.shared.thinkingLabel(live: true), icon: "brain",
+        state: active ? "running" : "ok")
     }
-    if let tool = entry.tool, let service = NativeActivityService.named(tool: tool) {
-      return service
-    }
-    for value in [
-      details?["url"]?.string, details?["args"]?["url"]?.string,
-      details?["request"]?["url"]?.string,
-    ] {
-      if let value, let host = URL(string: value)?.host {
-        return NativeActivityService(host: host)
-      }
-    }
-    return nil
+    return NativeTranscript.shared.tool(
+      call: entry.presentationRole == "tool_call" ? entry : nil,
+      result: result ?? (entry.presentationRole == "tool_result" ? entry : nil),
+      status: active ? "working" : turnFailed ? "failed" : "complete", pending: active)
   }
 
   func label(active: Bool, turnFailed: Bool = false) -> String {
-    let state = state(active: active, turnFailed: turnFailed)
-    let data = entry.details
-    let purpose = data?["purpose"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines)
-    var summary: String
-    if opensAgents, let action = entry.body?.action {
-      let name = (entry.body?.name ?? result?.details?["title"]?.string ?? "")
-        .trimmingCharacters(in: .whitespacesAndNewlines)
-      switch action {
-      case "open":
-        summary =
-          (state == .complete ? "Started " : "Starting ") + (name.isEmpty ? "subagent" : name)
-      case "wait": summary = state == .complete ? "Waited for agents" : "Waiting for agents"
-      case "read": summary = state == .complete ? "Checked agents" : "Checking agents"
-      case "send_message": summary = state == .complete ? "Messaged agent" : "Messaging agent"
-      default: summary = "Agents"
-      }
-    } else if let purpose, !purpose.isEmpty {
-      summary = purpose
-    } else if entry.tool == "files", entry.body?.action == "read",
-      let path = data?["path"]?.string
-    {
-      summary =
-        (state == .complete ? "" : "Reading ") + URL(fileURLWithPath: path).lastPathComponent
-    } else if entry.tool == "attach", case .array(let files) = data?["files"] {
-      summary = "Attach " + files.compactMap(\.string).joined(separator: ", ")
-    } else if let command = data?["command"]?.string {
-      summary = String(command.split(separator: "\n").first ?? "Command")
-    } else if let activity = activityKind {
-      summary = activity.label
-      if let target = ["path", "query", "target"].compactMap({ data?[$0]?.string }).first {
-        summary += " · " + target
-      }
-    } else {
-      let tool =
-        service?.name
-        ?? entry.tool?.replacingOccurrences(of: "_", with: " ").capitalized
-      summary = [tool, entry.body?.action?.replacingOccurrences(of: "_", with: " ")]
-        .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-      if let target = ["path", "query", "url", "channel", "repo", "target"].compactMap({ key in
-        data?[key]?.string ?? data?["args"]?[key]?.string
-      }).first(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
-        summary += " · " + target
-      }
-      if summary.isEmpty { summary = "Tool activity" }
-    }
-    switch state {
-    case .failed: return summary + " · Failed"
-    case .approval: return summary + " · Approval needed"
-    case .unconfirmed: return isThinking ? summary : summary + " · Unconfirmed"
-    case .complete:
-      if entry.tool == "sandbox", entry.body?.action == "exec",
-        case .number(let code) = result?.details?["code"], code != 0
-      {
-        return summary + " · exit \(code)"
-      }
-      return summary
-    case .running: return summary
-    }
-  }
-  var title: String {
-    if isThinking { return "Thinking" }
-    let payload = entry
-    return [payload.tool, payload.body?.action]
-      .compactMap { $0?.replacingOccurrences(of: "_", with: " ") }
-      .filter { !$0.isEmpty }.joined(separator: " · ")
+    presentation(active: active, turnFailed: turnFailed).label
   }
 
   static func supports(_ entry: Item) -> Bool {
@@ -372,68 +290,11 @@ struct NativeWorkItem: Identifiable {
   }
 }
 
-struct NativeActivityService {
-  let name: String
-  let logo: String?
-
-  private init(name: String, logo: String?) {
-    self.name = name
-    self.logo = logo
-  }
-
-  private static let names: [String: String] = [
-    "googlesheets": "Google Sheets", "googledrive": "Google Drive",
-    "googlecalendar": "Google Calendar", "gmail": "Gmail", "google": "Google",
-    "slack": "Slack", "notion": "Notion", "linear": "Linear", "github": "GitHub",
-    "dropbox": "Dropbox", "x": "X",
-  ]
-
-  init(identifier: String) {
-    let key = NativeServiceLogo.key(identifier)
-    logo = Self.names[key] == nil ? nil : key
-    name =
-      Self.names[key]
-      ?? identifier.replacingOccurrences(of: "_", with: " ")
-      .replacingOccurrences(of: "-", with: " ").capitalized
-  }
-
-  init(host: String) {
-    let lower = host.lowercased()
-    let domain = lower.hasPrefix("www.") ? String(lower.dropFirst(4)) : lower
-    let domains = [
-      ("sheets.google.com", "googlesheets"),
-      ("drive.google.com", "googledrive"), ("calendar.google.com", "googlecalendar"),
-      ("mail.google.com", "gmail"), ("google.com", "google"),
-      ("slack.com", "slack"), ("notion.so", "notion"), ("notion.com", "notion"),
-      ("linear.app", "linear"), ("github.com", "github"),
-      ("dropbox.com", "dropbox"), ("x.com", "x"),
-    ]
-    let identifier = domains.first { domain == $0.0 || domain.hasSuffix(".\($0.0)") }?.1
-    if let identifier {
-      self.init(identifier: identifier)
-    } else {
-      self.init(name: domain, logo: nil)
-    }
-  }
-
-  static func named(tool: String) -> Self? {
-    let name = tool.lowercased().hasPrefix("mcp__") ? String(tool.dropFirst(5)) : tool
-    let identifier = name.split(separator: "/", maxSplits: 1).first.map(String.init) ?? name
-    let service = Self(identifier: identifier)
-    if service.logo != nil { return service }
-    for logo in names.keys where identifier.hasPrefix("\(logo)_") {
-      return Self(identifier: logo)
-    }
-    return nil
-  }
-
-}
-
 private struct NativeActivityIcon: View {
   let item: NativeWorkItem
 
   var body: some View {
-    Image("Activity-\(item.activityKind?.icon ?? "wrench")")
+    Image("Activity-\(item.presentation(active: false).icon)")
       .resizable().renderingMode(.template).scaledToFit()
       .frame(width: 15, height: 15)
       .accessibilityHidden(true)
@@ -775,7 +636,7 @@ struct NativeTimelineActivityGroup: View {
 }
 
 struct NativeThinkingLabel: View {
-  var text = "Thinking"
+  var text = NativeTranscript.shared.thinkingLabel(live: true)
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {

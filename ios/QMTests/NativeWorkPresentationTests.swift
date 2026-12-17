@@ -82,8 +82,8 @@ final class NativeWorkPresentationTests: XCTestCase {
     XCTAssertEqual(running.section.items.count, 2)
     XCTAssertEqual(completed.section.items.count, 2)
     XCTAssertEqual(thinking.title, "Thinking")
-    XCTAssertEqual(running.title, "Starting Scout")
-    XCTAssertEqual(completed.title, "Used tools")
+    XCTAssertEqual(running.title, "Creating Scout")
+    XCTAssertEqual(completed.title, "Using tools")
     for row in [running, completed] {
       XCTAssertEqual(row.section.id, thinking.section.id)
       XCTAssertTrue(row.expanded.wrappedValue)
@@ -165,7 +165,8 @@ final class NativeWorkPresentationTests: XCTestCase {
     let groups = sections.map {
       NativeTimelineActivityGroup(section: $0, client: client, user: "test", disclosure: disclosure)
     }
-    XCTAssertEqual(groups.map(\.title), ["Searched, ran commands", "Ran commands · 1 failed"])
+    XCTAssertEqual(
+      groups.map(\.title), ["Running commands, using tools", "Running commands · 1 failed"])
   }
 
   func testReadOnlyWorkFeedbackDistinguishesWaitingAndWorking() {

@@ -171,7 +171,7 @@ final class NativeVoiceTests: XCTestCase {
           .utf8))
     transcript.finishRun("run", worked: finished.run?.workDuration)
     let summary = NativeActivitySummary(section: transcript.sections[0])
-    XCTAssertEqual(summary.title, "Searched, ran commands")
+    XCTAssertEqual(summary.title, "Running commands, using tools")
     XCTAssertEqual(summary.duration, "Worked for 12s")
   }
 

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { JSDOM } from "jsdom";
-import { brandName, copyText } from "../src/ui.ts";
+import { copyText } from "../src/ui.ts";
+import { brandName } from "../src/brand-name.ts";
 
 test("brand name defaults to QM", () => {
   const documentDescriptor = Object.getOwnPropertyDescriptor(globalThis, "document");

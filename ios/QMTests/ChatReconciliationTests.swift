@@ -218,7 +218,7 @@ final class ChatReconciliationTests: ChatStubTestCase {
     XCTAssertNil(chat.error)
     XCTAssertEqual(chat.displayedPartial, "")
     XCTAssertEqual(chat.messages.map(\.text), ["Question", "Answer", ""])
-    XCTAssertEqual(chat.messages[1].activity.compactMap(\.seq), [2, 3])
+    XCTAssertTrue(chat.messages[1].activity.isEmpty)
     XCTAssertEqual(chat.messages.last?.activity.compactMap(\.seq), [4, 5])
   }
 
@@ -235,7 +235,7 @@ final class ChatReconciliationTests: ChatStubTestCase {
     let refreshed = await chat.refresh()
     XCTAssertTrue(refreshed)
     XCTAssertEqual(chat.messages.map(\.text), ["Question", "Answer", ""])
-    XCTAssertEqual(chat.messages[1].activity.compactMap(\.seq), [2, 3])
+    XCTAssertTrue(chat.messages[1].activity.isEmpty)
     XCTAssertEqual(chat.messages.last?.activity.compactMap(\.seq), [4, 5])
     XCTAssertEqual(chat.runPresentations.count, 1)
   }

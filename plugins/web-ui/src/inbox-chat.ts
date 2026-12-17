@@ -4,7 +4,7 @@ import type { Conversation } from "./conv-types";
 import { disposeConversation, openThreadPane } from "./conversations";
 import { appState, can } from "./shell-state";
 import type { AssistantSidebarContext } from "./assistant-sidebar";
-import { brandName } from "./ui";
+import { brandName } from "./brand-name";
 
 class InboxChat extends LitElement {
   static properties = { context: { attribute: false } };
