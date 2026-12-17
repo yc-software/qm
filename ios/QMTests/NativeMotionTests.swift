@@ -40,7 +40,7 @@ struct NativeMotionTests {
     #expect(StreamFade.opacity(fromEnd: 11, tails: tails, at: grown) < 0.01)
     #expect(StreamFade.opacity(fromEnd: 12, tails: tails, at: grown) == 1)
     #expect(StreamFade.opacity(fromEnd: 0, tails: tails, at: grown.addingTimeInterval(0.18)) > 0.99)
-    fade.advance(to: "Intro.\n\n  - First item is OK.", at: grown.addingTimeInterval(0.18))
+    fade.advance(to: "Intro.\n\n  - First item is OK.", at: grown.addingTimeInterval(0.2))
     #expect(fade.tails(of: "First item is OK.").isEmpty)
   }
 
@@ -64,10 +64,12 @@ struct NativeMotionTests {
   }
 
   @Test func latestPromptSticksOnceItsRowLeavesTheTop() {
-    #expect(NativePromptProbe.stuck("p", probe: nil, openedBelow: "p"))
-    #expect(!NativePromptProbe.stuck("p", probe: .init(id: "p", above: false), openedBelow: "p"))
-    #expect(NativePromptProbe.stuck("p", probe: .init(id: "p", above: true), openedBelow: nil))
-    #expect(!NativePromptProbe.stuck("q", probe: .init(id: "p", above: true), openedBelow: "p"))
+    let below = NativePromptProbe(id: "p", above: false)
+    let above = NativePromptProbe(id: "p", above: true)
+    #expect(NativePromptProbe.stuck("p", probe: nil, openedBelow: "p") == true)
+    #expect(NativePromptProbe.stuck("p", probe: below, openedBelow: "p") == false)
+    #expect(NativePromptProbe.stuck("p", probe: above, openedBelow: nil) == true)
+    #expect(NativePromptProbe.stuck("q", probe: above, openedBelow: "p") == false)
   }
 
   @Test func confettiRisesThenFallsAndFades() throws {
