@@ -65,6 +65,8 @@ private final class SubagentMonitoringProtocol: URLProtocol, @unchecked Sendable
       case .failed: status = #", "lastTurnFailed":true"#
       }
       body = "{\"session\":{\(Self.session)\(status)}}"
+    case "/api/sessions/agent/approvals":
+      body = #"{"approvals":[]}"#
     case "/api/runs/active":
       switch phase {
       case .pending, .working: body = #"{"runId":"run"}"#
@@ -136,13 +138,13 @@ final class NativeSubagentMonitoringTests: XCTestCase {
       SubagentMonitoringProtocol.registry.withLock { $0[host] = nil }
     }
 
-    try await eventually { chat.activeRunID == "run" && chat.workStatus == .pending }
+    try await eventually { chat.activeRunID == "run" && chat.workStatus == .working }
     XCTAssertTrue(chat.displayedPartial.isEmpty)
     XCTAssertFalse(chat.conversation.canReply)
     let pendingSections = NativeChatTranscriptSection.grouped(
       chat.timeline.items, activeRunID: chat.activeRunID, status: chat.workStatus)
     XCTAssertEqual(pendingSections.count, 1)
-    XCTAssertEqual(pendingSections.last?.status, .pending)
+    XCTAssertEqual(pendingSections.last?.status, .working)
 
     SubagentMonitoringProtocol.advance(host, to: .working)
     try await eventually {
@@ -174,7 +176,7 @@ final class NativeSubagentMonitoringTests: XCTestCase {
     XCTAssertFalse(chat.conversation.canReply)
     let requests = SubagentMonitoringProtocol.registry.withLock { $0[host]!.requests }
     XCTAssertTrue(requests.allSatisfy { $0.httpMethod == "GET" })
-    XCTAssertFalse(requests.contains { $0.url?.path.hasSuffix("/approvals") == true })
+    XCTAssertTrue(requests.contains { $0.url?.path == "/api/sessions/agent/approvals" })
     XCTAssertTrue(requests.contains { $0.url?.path == "/api/runs/run/events" })
     XCTAssertTrue(requests.contains { $0.url?.path == "/api/runs/next/events" })
   }

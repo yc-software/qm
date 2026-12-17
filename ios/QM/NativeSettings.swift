@@ -151,6 +151,11 @@ struct NativeSettingsView: View {
         } label: {
           Label("Connections and credentials", systemImage: "key")
         }
+        NavigationLink {
+          NativeApprovalGrantsView(model: ApprovalGrantsModel(client: client))
+        } label: {
+          Label("Standing approvals", systemImage: "checkmark.shield")
+        }
       }
       Section("Defaults") {
         NavigationLink("Model and effort") {

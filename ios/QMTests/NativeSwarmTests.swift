@@ -47,6 +47,8 @@ final class NativeSwarmTests: XCTestCase {
     XCTAssertEqual(swarm.targets(for: "active"), ["worker-two"])
     XCTAssertEqual(swarm.targets(for: "stopped"), ["worker-one", "worker-two"])
     XCTAssertTrue(swarm.canControlAll)
+    XCTAssertEqual(swarm.summary, "Swarm · 1 active · 2 paused")
+    XCTAssertTrue(swarm.running)
 
     await model.control(["worker-one", "worker-two"], state: "paused")
     XCTAssertEqual(
