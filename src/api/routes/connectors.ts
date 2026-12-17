@@ -200,16 +200,19 @@ async function oauthCallback(ctx: ApiCtx): Promise<void> {
       resource: provider,
       scopeLabel: state.principalId,
     });
-    if (!linkedBefore)
+    const consent =
+      state.consentLinkId && deps.consentLinks
+        ? await deps.consentLinks
+            .redeem(state.consentLinkId)
+            .catch(swallowAs("connectors: redeem consent link", null))
+        : null;
+    if (!linkedBefore && !(consent?.ok && consent.rec.wake === false))
       deps.connectionWake({
         principal: state.principalId,
         connector: oauthProvider(provider)?.label ?? provider,
         linkId: `oauth:${state.nonce}`,
         sessionId: returnPathSession(state.returnTo),
       });
-    if (state.consentLinkId && deps.consentLinks) {
-      await deps.consentLinks.redeem(state.consentLinkId).catch(swallowAs("connectors: redeem consent link", null));
-    }
     if (state.returnTo) {
       const dest = new URL(state.returnTo, "http://localhost");
       dest.searchParams.set("connector", provider);
@@ -296,6 +299,7 @@ async function consentMint(ctx: ApiCtx): Promise<void> {
     redirectUri?: unknown;
     returnTo?: unknown;
     intendedPrincipalId?: unknown;
+    wake?: unknown;
   };
   const provider = typeof b.provider === "string" ? b.provider : "";
   if (!oauthProvider(provider))
@@ -349,6 +353,7 @@ async function consentMint(ctx: ApiCtx): Promise<void> {
     accountType,
     redirectUri,
     ...(returnTo ? { returnTo } : {}),
+    ...(b.wake === false ? { wake: false as const } : {}),
   });
   audit(ctx, {
     principalId: capability.actorId,

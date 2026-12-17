@@ -42,7 +42,7 @@ async function authorize(ctx: ApiCtx, linkSlack: boolean, callbackUrl: unknown):
   if (!requirePersonAuthority(ctx)) return;
   const access = await credential(ctx, true);
   if (!access) return;
-  const body = (ctx.body ?? {}) as { toolkit?: unknown; replaces?: unknown };
+  const body = (ctx.body ?? {}) as { toolkit?: unknown; replaces?: unknown; wake?: unknown };
   const toolkit = linkSlack ? "slack" : body.toolkit;
   if (linkSlack && (!ctx.deps.signingSecret || ctx.actor?.imp))
     return sendJson(ctx.res, 403, { error: "link_unavailable", message: "Sign in as yourself to connect Slack." });
@@ -96,7 +96,7 @@ async function authorize(ctx: ApiCtx, linkSlack: boolean, callbackUrl: unknown):
       url: typeof callbackUrl === "string" ? callbackUrl : null,
       toolkit,
       expiresAt: Date.now() + 20 * 60_000,
-      ...(!linkSlack && typeof body.replaces !== "string"
+      ...(!linkSlack && typeof body.replaces !== "string" && body.wake !== false
         ? {
             wake: {
               principal: access.principal,

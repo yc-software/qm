@@ -23,7 +23,7 @@ async function start(
   fetchImpl: FetchLike = async () => {
     throw new Error("must not exchange");
   },
-  opts: { portalUrl?: string } = { portalUrl: "http://callback.test" },
+  opts: { portalUrl?: string; wakes?: unknown[] } = { portalUrl: "http://callback.test" },
 ): Promise<{
   base: string;
   built: Core;
@@ -56,6 +56,7 @@ async function start(
     sessions: signOff.sessions,
     runs,
     oauthFetch: fetchImpl,
+    ...(opts.wakes ? { connectionWake: (connection: unknown) => void opts.wakes!.push(connection) } : {}),
   });
   server.listen(0);
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
@@ -426,5 +427,26 @@ test("an expired consent link reports an expiry status", async () => {
     assert.equal(((await res.json()) as { status: string }).status, "expired");
   } finally {
     await srv.close();
+  }
+});
+
+test("a consent link minted with wake false connects without starting a turn", async () => {
+  const fetchImpl: FetchLike = async () => ({ ok: true, status: 200, json: async () => ({ access_token: "at" }) });
+  for (const extra of [{}, { wake: false }]) {
+    const wakes: unknown[] = [];
+    const srv = await start(fetchImpl, { portalUrl: "http://callback.test", wakes });
+    try {
+      const minted = await mint(srv.base, await consentTok("U1"), { provider: "google", ...extra });
+      const { connectPath } = (await minted.json()) as { connectPath: string };
+      const { authorizeUrl } = (await (await redeem(srv.base, coreRedeemPath(connectPath), "U1")).json()) as {
+        authorizeUrl: string;
+      };
+      const state = new URL(authorizeUrl).searchParams.get("state") ?? "";
+      const cb = `/v1/connectors/oauth/google/callback?code=c&state=${encodeURIComponent(state)}`;
+      assert.equal((await redeem(srv.base, cb, "U1")).status, 302);
+      assert.equal(wakes.length, "wake" in extra ? 0 : 1);
+    } finally {
+      await srv.close();
+    }
   }
 });

@@ -1627,3 +1627,17 @@ test("each added account wakes the conversation it started from once; reconnects
     })),
   );
 });
+
+test("a connection started with wake false completes without starting a turn", async () => {
+  for (const extra of [{}, { wake: false }]) {
+    const f = fixture();
+    await f.own();
+    const wakes: unknown[] = [];
+    f.deps.connectionWake = (connection) => wakes.push(connection);
+    f.link();
+    assert.equal((await f.invoke("/v1/composio/authorize", { toolkit: "outlook", ...extra })).status, 200);
+    f.replies.push({ connected_account_id: "ca_test" });
+    assert.equal((await f.invoke("/v1/composio/callback?session_uri=opaque")).location, SETTINGS);
+    assert.equal(wakes.length, "wake" in extra ? 0 : 1);
+  }
+});
