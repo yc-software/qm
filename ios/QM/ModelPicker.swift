@@ -140,7 +140,7 @@ struct ModelPicker: View {
         HStack(spacing: 6) {
           Text(name).lineLimit(1)
           if pick.value == configuration.effective.modelId {
-            Text("My default").font(.caption2).foregroundStyle(.secondary)
+            Text("my default").font(.caption2).foregroundStyle(.secondary)
               .padding(.horizontal, 5)
               .background(QMTheme.ink.opacity(0.08), in: Capsule())
           }

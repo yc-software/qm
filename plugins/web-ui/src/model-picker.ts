@@ -13,6 +13,7 @@ import {
 import { modelSupportsFastMode } from "./pi-models.ts";
 import {
   isUltrafastModel,
+  ultrafastCost,
   ultrafastChoice,
   effortLevelsForModel,
   effortLabel,
@@ -182,7 +183,7 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
         <span class="loadout-model-copy">
           <span class="loadout-title">
             <span class="loadout-name">${modelLabel(option)}</span>
-            ${isDefault ? html`<span class="loadout-default">My default</span>` : nothing}
+            ${isDefault ? html`<span class="loadout-default">my default</span>` : nothing}
           </span>
           <span class="loadout-details">
             <span>${effortText(option, settings.effort)}</span>
@@ -387,7 +388,7 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
                     >
                       ${modelGlyph(option)}<span class="menu-option-copy"
                         ><span>${modelLabel(option)}</span
-                        >${isUltrafastModel(option.model.id) ? html`<span class="loadout-meta">Ultrafast · 6× cost</span>` : nothing}</span
+                        >${isUltrafastModel(option.model.id) ? html`<span class="loadout-meta">Ultrafast · ${ultrafastCost(option.model.id)}</span>` : nothing}</span
                       ><span class="loadout-add-label" aria-hidden="true">${preset ? icon(Check, 15) : "Add"}</span>
                     </button>`;
                   })}
@@ -653,7 +654,9 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
                               >
                                 <span class="loadout-setting-label">${icon(Zap, 14)} Ultrafast</span>
                                 <span class="loadout-setting-value">
-                                  <span class="loadout-shortcut">6× cost</span>
+                                  <span class="loadout-shortcut"
+                                    >${ultrafastCost((ultrafastOn ? selected : ultrafastTarget)?.model.id ?? "")}</span
+                                  >
                                   <span class="loadout-toggle ${ultrafastOn ? "on" : ""}" aria-hidden="true"
                                     ><span class="loadout-knob"></span
                                   ></span>

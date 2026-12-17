@@ -10,7 +10,7 @@ struct DroppedFile: Transferable {
   }
 
   init(copying file: URL) throws {
-    guard (try? file.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else {
+    guard try file.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
       name = file.deletingPathExtension().lastPathComponent
       url = PickedMedia.scratch(file.pathExtension)
       try FileManager.default.copyItem(at: file, to: url)

@@ -194,6 +194,8 @@ final class NativeMentionModel {
     return await add(people, to: sessionID)
   }
 
+  func forgetWaiting() { waiting = [] }
+
   func addWaiting(to sessionID: String?) async -> String? {
     let people = waiting
     guard let sessionID else {

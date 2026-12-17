@@ -272,11 +272,11 @@ test("the personal-account picker preserves composer choices and saves context d
     assert.ok(pick("Beta").querySelector('[aria-label="OpenAI"]'));
     assert.ok(pick("Gamma").querySelector('[aria-label="OpenAI"]'));
     assert.equal(host.querySelectorAll(".loadout-default").length, 1);
-    assert.equal(pick("Alpha").querySelector(".loadout-default")?.textContent, "My default");
+    assert.equal(pick("Alpha").querySelector(".loadout-default")?.textContent, "my default");
     pick("Beta").click();
     assert.equal(pick("Beta").getAttribute("aria-checked"), "true");
     assert.equal(pick("Beta").querySelector(".loadout-default"), null);
-    assert.equal(pick("Alpha").querySelector(".loadout-default")?.textContent, "My default");
+    assert.equal(pick("Alpha").querySelector(".loadout-default")?.textContent, "my default");
     pick("Alpha").click();
     assert.equal(composer!.currentModelOption()?.value, "alpha");
     assert.equal(agent.state.model.id, "alpha");
@@ -386,7 +386,7 @@ test("the personal-account picker preserves composer choices and saves context d
     assert.equal(siblingComposer!.state.effortLevel, "xhigh", "sibling follows the new default effort");
     assert.equal(siblingComposer!.state.fastMode, false, "sibling follows the new default Fast setting");
     assert.equal(siblingAgent.state.model.id, "beta");
-    assert.equal(pick("Beta").querySelector(".loadout-default")?.textContent, "My default");
+    assert.equal(pick("Beta").querySelector(".loadout-default")?.textContent, "my default");
     assert.equal(pick("Beta").querySelector(".loadout-default svg"), null);
     assert.ok(pick("Beta").closest(".loadout-row")!.querySelector(".loadout-default-star svg"));
     assert.equal(pick("Beta").closest(".loadout-row")!.querySelector(".loadout-make-default"), null);

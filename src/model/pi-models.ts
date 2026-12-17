@@ -84,19 +84,6 @@ const EFFORT_LABELS: Record<(typeof THINKING_LEVELS)[number], string> = {
   ultracode: "Ultracode",
 };
 
-const GRADED_EFFORTS = THINKING_LEVELS.slice(THINKING_LEVELS.indexOf("low"));
-
-function nearestEfforts(offered: readonly string[], fallback: string): Record<string, string> {
-  return Object.fromEntries(
-    THINKING_LEVELS.map((level) => {
-      const index = GRADED_EFFORTS.indexOf(level);
-      const nearer = index < 0 ? [] : [...GRADED_EFFORTS.slice(index + 1), ...GRADED_EFFORTS.slice(0, index).reverse()];
-      const nearest = [level, ...nearer].find((candidate) => offered.includes(candidate));
-      return [level, nearest ?? (offered.includes(fallback) ? fallback : "auto")];
-    }),
-  );
-}
-
 export function modelSupportsAdaptiveThinking(model: Pick<Model<Api>, "api" | "reasoning" | "compat">): boolean {
   return (
     model.api === "anthropic-messages" &&
@@ -517,6 +504,11 @@ export function defaultInteractiveThinkingLevel(model: Pick<PiModel, "api" | "pr
 
 export const DEFAULT_AGENT_INPUT_USD_PER_MTOK = 5;
 
+function ultrafastCost(model: PiModel, baseId: string): string {
+  const base = resolveModel(baseId)?.cost.input;
+  return base ? `${Math.round(model.cost.input / base)}× cost` : "";
+}
+
 export function safeModelMetadata(id: string) {
   const model = resolveModel(id);
   if (!model) return undefined;
@@ -535,7 +527,9 @@ export function safeModelMetadata(id: string) {
     buttonLabel,
     provider: String(model.provider),
     ...(gateway ? { brand: gateway.brand } : {}),
-    ...(entry?.request ? { ultrafastOf: entry.request.model } : {}),
+    ...(entry?.request
+      ? { ultrafastOf: entry.request.model, ultrafastCost: ultrafastCost(model, entry.request.model) }
+      : {}),
     defaultEffort,
     api: model.api,
     reasoning: model.reasoning,
@@ -549,7 +543,9 @@ export function safeModelMetadata(id: string) {
       value,
       label: EFFORT_LABELS[value],
     })),
-    nearestEffort: nearestEfforts(effortLevels, defaultEffort),
+    nearestEffort: Object.fromEntries(
+      THINKING_LEVELS.map((level) => [level, supportedEffortLevel(id, level) ?? "auto"]),
+    ),
   };
 }
 

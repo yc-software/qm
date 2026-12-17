@@ -18,6 +18,10 @@ export function isUltrafastModel(modelId: string): boolean {
   return !!cachedModelMetadata(modelId)?.ultrafastOf;
 }
 
+export function ultrafastCost(modelId: string): string {
+  return cachedModelMetadata(modelId)?.ultrafastCost ?? "";
+}
+
 export function presetModelId(value: string): string {
   return cachedModelMetadata(value)?.ultrafastOf ?? value;
 }

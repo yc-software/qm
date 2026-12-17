@@ -14,6 +14,7 @@ export type ModelMetadata = Pick<
   defaultEffort?: string;
   brand?: string;
   ultrafastOf?: string;
+  ultrafastCost?: string;
   releaseOrder: number;
   latest: boolean;
 };

@@ -687,6 +687,7 @@ final class ChatModel {
       runPresentations.removeAll { $0.id == optimistic }
       if !posted { pending = saved }
       if case QMError.rejected = error { pending = nil }
+      mentions.forgetWaiting()
       if fromComposer {
         draft = draft.isEmpty ? typed : "\(typed)\n\(draft)"
         let restored = submission.attachments ?? picked

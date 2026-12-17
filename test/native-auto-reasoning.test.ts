@@ -59,7 +59,7 @@ test("effort levels follow each model's catalog, and unsupported levels fall bac
     ["adaptive", "medium", "xhigh", "ultracode"].map((level) => three?.nearestEffort[level]),
     ["auto", "medium", "high", "high"],
   );
-  assert.equal(safeModelMetadata("claude-haiku-4-5")?.nearestEffort.adaptive, "low");
+  assert.equal(safeModelMetadata("claude-haiku-4-5")?.nearestEffort.adaptive, "auto");
 });
 
 test("mode serialization retains unrelated output configuration and rejects unsupported Auto", () => {
