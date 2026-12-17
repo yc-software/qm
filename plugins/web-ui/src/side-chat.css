@@ -668,12 +668,6 @@
   margin-top: 0;
   padding-top: 0;
 }
-.side-chat-marker > .brand-mark {
-  width: 20px;
-  height: 20px;
-  flex: 0 0 20px;
-}
-
 .side-chat-markers.crowded .side-chat-preview {
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -692,11 +686,6 @@
 .side-chat-more {
   margin-left: auto;
   font-weight: normal;
-}
-
-.side-chat-label strong {
-  color: var(--foreground);
-  font-weight: 600;
 }
 
 .dense > .side-chat-card.collapsed {

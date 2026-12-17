@@ -18,7 +18,7 @@ import { liveTurnOf } from "./working-dot";
 import type { Conversation, ConvCtx } from "./conv-types";
 import { messageEntrySeqs } from "./message-link";
 import { icon } from "./icons";
-import { brandMark, brandName, sheenLabel } from "./ui";
+import { sheenLabel } from "./ui";
 import { errMessage } from "../../chassis/src/errors";
 import { reportHandledError } from "./browser-errors";
 
@@ -736,10 +736,9 @@ export function createSideChatController(ctx: ConvCtx) {
                   if (active?.id !== chat.id) void show(chat);
                 }}
               >
-                <span class="side-chat-glyph">${icon(MessageSquare, 14)}</span>${brandMark()}<span
-                  class="side-chat-label"
-                  ><strong>${brandName()}</strong> · Re:
-                  “${choices.has(chat.id) ? chat.title || "Side chat" : chat.sideChat!.quote}”</span
+                <span class="side-chat-glyph">${icon(MessageSquare, 14)}</span
+                ><span class="side-chat-label"
+                  >Re: “${choices.has(chat.id) ? chat.title || "Side chat" : chat.sideChat!.quote}”</span
                 >
                 ${chat.sideChat!.expanded ? icon(ArrowUpRight, 13) : nothing}
                 ${shown ? nothing : html`<b class="side-chat-more" aria-hidden="true">…</b>`}
