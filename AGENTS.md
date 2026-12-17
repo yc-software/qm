@@ -4,6 +4,22 @@
 
 To run and test, see [`README.md`](./README.md).
 
+## Code indexes
+
+Every directory of code has an `INDEX.md` written from the code, starting at the root [`INDEX.md`](./INDEX.md). Before planning a change, read the index of each directory you will touch: its entry points, what the code can and can't do, the state it owns, what is already there, how it is tested, and its traps. Claims cite `path#anchor`. When an index and the code disagree, the code is right and the index is fixed in the same PR.
+
+The indexes are the only docs. Besides them the repo keeps `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, this file, `docs/SPEC.md`, and the markdown the product loads (skills, prompts, templates). Do not add READMEs, guides or design notes.
+
+`scripts/index-check.ts` holds each index to its code. It runs in `npm run lint:ci` and on every PR, and fails when:
+
+- a doc file other than those above exists;
+- an index has no `Covers:` line, or two indexes cover a file equally (a file belongs to the index with the longest matching path);
+- a covered file is not named in its index: give it a row in the Files table, or one row naming a directory of uniform data files;
+- a `path#anchor` citation names a file that is gone or text the file no longer contains;
+- a PR changes covered code without changing the index that covers it. Correct what the change made untrue and record what the next reader needs; an index describes the code as it is, not its history.
+
+Tests, fixtures, lockfiles, `package.json`, binaries, `vendor/` and the generated `db/schema.sql` and `db/vector.sql` are not covered.
+
 ## Working on the code
 
 Habits that keep task-focused changes from scarring the rest of the repo:
