@@ -110,7 +110,8 @@ struct StreamFadeEffect: ViewModifier {
         }
         .overlayPreferenceValue(StreamSolidKey.self) { anchors in
           GeometryReader { proxy in
-            Color.clear.onChange(of: anchors.map { proxy[$0] }, initial: true) { _, bounds in
+            Color.clear.onChange(of: anchors.map { proxy[$0].integral }, initial: true) {
+              _, bounds in
               solids = bounds
             }
           }
@@ -121,7 +122,8 @@ struct StreamFadeEffect: ViewModifier {
               guard let line = text.layout.last else { return nil }
               let origin = proxy[text.origin]
               let bounds = line.typographicBounds.rect.offsetBy(dx: origin.x, dy: origin.y)
-              return StreamFade.End(x: bounds.maxX, top: bounds.minY, bottom: bounds.maxY)
+              return StreamFade.End(
+                x: bounds.maxX.rounded(), top: bounds.minY.rounded(), bottom: bounds.maxY.rounded())
             }
             .max { $1.follows($0) }
             Color.clear.onChange(of: end, initial: true) { _, end in
