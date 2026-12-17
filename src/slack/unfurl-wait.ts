@@ -1,7 +1,9 @@
 import { parseMessageList } from "./payloads.ts";
 import { swallowAs } from "../util/errors.ts";
+import { sleep } from "../util/async.ts";
 
-const UNFURL_WAIT_MS = 3_000;
+const UNFURL_WAIT_MS = 1_500;
+const EDIT_MEMORY_MS = 30_000;
 
 type Message = { channel: string; ts: string; thread_ts?: string; blocks?: unknown; attachments?: unknown };
 
@@ -21,9 +23,14 @@ function linkedMessages(node: unknown): string[] {
   return [...(key ? [key] : []), ...linkedMessages(elements)];
 }
 
-function missingSlackUnfurls(message: { blocks?: unknown; attachments?: unknown }): boolean {
+function unfurledLinks(message: { attachments?: unknown }): Set<string | undefined> {
   const attachments = Array.isArray(message.attachments) ? (message.attachments as Record<string, unknown>[]) : [];
-  const unfurled = new Set(attachments.flatMap((a) => [messageLinkKey(a?.from_url), messageLinkKey(a?.original_url)]));
+  const keys = attachments.flatMap((a) => [messageLinkKey(a?.from_url), messageLinkKey(a?.original_url)]);
+  return new Set(keys.filter(Boolean));
+}
+
+function missingSlackUnfurls(message: { blocks?: unknown; attachments?: unknown }): boolean {
+  const unfurled = unfurledLinks(message);
   return linkedMessages(message.blocks).some((key) => !unfurled.has(key));
 }
 
@@ -38,26 +45,36 @@ async function fetchMessage(client: any, m: Message): Promise<Record<string, unk
 
 export function createUnfurlWaiter(opts: { waitMs?: number } = {}) {
   const waitMs = opts.waitMs ?? UNFURL_WAIT_MS;
-  const waiting = new Map<string, (message: Record<string, unknown>) => void>();
+  const edits = new Map<
+    string,
+    { edit: Promise<Record<string, unknown>>; deliver(m: Record<string, unknown>): void }
+  >();
+  const slot = (key: string) => {
+    let entry = edits.get(key);
+    if (!entry) {
+      let deliver!: (m: Record<string, unknown>) => void;
+      const edit = new Promise<Record<string, unknown>>((resolve) => (deliver = resolve));
+      entry = { edit, deliver };
+      edits.set(key, entry);
+      setTimeout(() => edits.delete(key), EDIT_MEMORY_MS).unref?.();
+    }
+    return entry;
+  };
 
   return {
     delivered(channel: string, message: { ts?: string; attachments?: unknown }): void {
-      if (!message.ts || !Array.isArray(message.attachments) || !message.attachments.length) return;
-      waiting.get(`${channel}:${message.ts}`)?.(message as Record<string, unknown>);
+      if (!message.ts || !unfurledLinks(message).size) return;
+      slot(`${channel}:${message.ts}`).deliver(message as Record<string, unknown>);
     },
 
     async withUnfurls<T extends Message>(client: any, m: T): Promise<T> {
       if (!m.channel || !m.ts || !missingSlackUnfurls(m)) return m;
-      const key = `${m.channel}:${m.ts}`;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const edited = await new Promise<Record<string, unknown> | undefined>((resolve) => {
-        waiting.set(key, resolve);
-        timer = setTimeout(() => resolve(undefined), waitMs);
-      }).finally(() => {
-        clearTimeout(timer);
-        waiting.delete(key);
-      });
+      const edited = await Promise.race([slot(`${m.channel}:${m.ts}`).edit, sleep(waitMs).then(() => undefined)]);
       const latest = edited ?? (await fetchMessage(client, m).catch(swallowAs("slack: unfurl refetch", undefined)));
+      if (!latest || missingSlackUnfurls({ ...m, attachments: latest.attachments }))
+        console.error(
+          `[slack-plugin] Slack message link not unfurled ch=${m.channel} ts=${m.ts}; turn runs without it`,
+        );
       return latest?.attachments ? { ...m, attachments: latest.attachments } : m;
     },
   };
