@@ -103,4 +103,20 @@ final class NativeActivityPresentationTests: XCTestCase {
     pending.wrappedValue = true
     XCTAssertTrue(disclosure.binding(for: "approval").wrappedValue)
   }
+  func testTheLatestUnsteeredPromptHeadsThePinnedSection() throws {
+    let items = try JSONDecoder().decode(
+      [Item].self,
+      from: Data(
+        #"""
+        [{"seq":1,"createdAt":1,"kind":"UserMessage","turnId":"a","text":"First","body":{}},{"seq":2,"createdAt":2,"kind":"AgentMessage","turnId":"a","text":"One","body":{}},{"seq":3,"createdAt":3,"kind":"UserMessage","turnId":"b","text":"Second","body":{}},{"seq":4,"createdAt":4,"kind":"SteeringMessage","turnId":"b","text":"Faster","body":{}},{"seq":5,"createdAt":5,"kind":"AgentMessage","turnId":"b","text":"Two","body":{}}]
+        """#.utf8))
+    let timeline = NativeChatTimeline(messages: chatMessages(items), items: items)
+    let sections = NativeChatTranscriptSection.grouped(
+      timeline.items, activeRunID: nil, status: nil)
+    let prompt = try XCTUnwrap(sections.lastIndex { $0.isPrompt })
+    guard case .message(let message) = sections[prompt].items.first?.content else {
+      return XCTFail("The pinned section is not a message")
+    }
+    XCTAssertEqual(message.text, "Second")
+  }
 }

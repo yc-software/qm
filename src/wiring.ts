@@ -672,8 +672,6 @@ export function buildApp(
     managesArtifactHome?: ManagesArtifactHome;
   } = {};
   const acl = createAclStore(createPostgresGrantStore(databaseUrl), {
-    manages: (principalId, scopeId, authoredBy) =>
-      membership.managesArtifactHome!(scopeId, authoredBy ?? "", principalId),
     resolveFiles: (refs) => files.resolveByIds(refs),
   });
   const pgArtifactMap = createPostgresMapFactory(databaseUrl);

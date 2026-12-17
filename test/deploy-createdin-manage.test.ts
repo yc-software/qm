@@ -451,7 +451,6 @@ test("bot work that runs as a shared system actor cannot republish, open up or s
       f.deploy.setAppPublic(own.id, true, { ...asBot, signOff: async () => true }),
       /only the owner/,
     );
-    await assert.rejects(f.deploy.shareApp(own.id, scopeId("personal", "U2"), "read", asBot), /only the owner/);
     assert.equal((await f.deploy.getApp(own.id))?.currentVersion, own.currentVersion);
     assert.deepEqual(await f.deploy.appGrantees(own.id), []);
   } finally {
@@ -469,10 +468,7 @@ test("authority follows the person: a creation-channel member manages the app fr
     });
     assert.equal(rename.status, 200, await rename.text());
 
-    await assert.rejects(
-      f.deploy.shareApp(d.id, scopeId("personal", "U3"), "read", { createdBy: "U2" }),
-      /only the owner/,
-    );
+    assert.equal(await f.app.canManageApp(d.id, { actorId: "U2" }), true);
 
     const denied = await fetch(`${f.base}/v1/apps/${d.id}/archive`, {
       method: "POST",
@@ -480,10 +476,7 @@ test("authority follows the person: a creation-channel member manages the app fr
       body: "{}",
     });
     assert.equal(denied.status, 403);
-    await assert.rejects(
-      f.deploy.shareApp(d.id, scopeId("org", "default-org"), "read", { createdBy: "U3" }),
-      /only the owner/,
-    );
+    assert.equal(await f.app.canManageApp(d.id, { actorId: "U3" }), false);
   } finally {
     await f.close();
   }
@@ -504,7 +497,7 @@ test("app detail carries the same sharing and ownership fields as its list row",
     const owner = await read("U1");
     assert.deepEqual([owner.canShare, owner.ownedByCreator, owner.ownerName], [true, true, "U1"]);
     const member = await read("U2");
-    assert.deepEqual([member.manage, member.canShare], [true, false]);
+    assert.deepEqual([member.manage, member.canShare], [true, true]);
   } finally {
     await f.close();
   }

@@ -22,6 +22,7 @@ struct ChatView: View {
   @State var startingSideChat = false
   @State var followsLatest = true
   @State var transcriptLaidOut = false
+  @State var visibleHeight: CGFloat = .infinity
   @State var readerScrolling = false
   // The bottom bar's height with the dictation panel closed, and how far the open panel
   // rises above it. While dictating, the transcript's inset stays at the closed height and
@@ -70,11 +71,14 @@ struct ChatView: View {
     .scrollDismissesKeyboard(.interactively)
     .onScrollGeometryChange(for: TranscriptGeometry.self) { geometry in
       TranscriptGeometry(
-        contentHeight: geometry.contentSize.height, viewportHeight: geometry.containerSize.height,
+        contentHeight: geometry.contentSize.height,
+        viewportHeight: geometry.containerSize.height - geometry.contentInsets.top
+          - geometry.contentInsets.bottom,
         distance: geometry.contentSize.height + geometry.contentInsets.bottom
           - geometry.visibleRect.maxY)
     } action: { previous, current in
       transcriptLaidOut = current.viewportHeight > 0
+      if visibleHeight != current.viewportHeight { visibleHeight = current.viewportHeight }
       guard transcriptLaidOut else { return }
       if followsLatest, !readerScrolling, !current.nearLatest,
         current.sizeChanged(since: previous)
@@ -444,7 +448,6 @@ struct ChatView: View {
 
   var transcript: some View {
     let messages = model.messages
-    let liveTimeline = model.liveTimeline
     let forkable = model.forkableMessageIDs
     let timeline = model.timeline.items
     let inherited = timeline.filter { $0.isInherited(in: model.conversation) }
@@ -461,7 +464,15 @@ struct ChatView: View {
     let showSpeakers =
       model.conversation.isShared || othersTyped
       || Set(messages.filter { $0.role == "user" }.compactMap(\.speaker)).count > 1
-    return LazyVStack(alignment: .leading, spacing: 16) {
+    let prompt = sections.lastIndex { $0.isPrompt }
+    let divides = { (section: NativeChatTranscriptSection) in
+      inheritedExpanded && !inherited.isEmpty && section.items.first?.id == current.first?.id
+    }
+    let row = { (section: NativeChatTranscriptSection, pin: NativePromptPin?) in
+      sectionRow(
+        section, showSpeakers: showSpeakers, forkable: forkable, slack: slack, pin: pin)
+    }
+    return LazyVStack(alignment: .leading, spacing: 16, pinnedViews: [.sectionHeaders]) {
       Group {
         pinsSection
         forkOrigin
@@ -511,42 +522,23 @@ struct ChatView: View {
           .containerRelativeFrame(.vertical, alignment: .center) { height, _ in height * 0.85 }
           .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: composerFocused)
         }
-        ForEach(sections) { section in
-          VStack(alignment: .leading, spacing: 16) {
-            if inheritedExpanded, !inherited.isEmpty, section.items.first?.id == current.first?.id {
-              HStack {
-                Rectangle().frame(height: 1)
-                Text("This conversation").font(.caption).fixedSize()
-                Rectangle().frame(height: 1)
-              }.foregroundStyle(.secondary)
-            }
-            if section.isActivity {
-              NativeTimelineActivityGroup(
-                section: section, client: model.client, user: model.user,
-                disclosure: workDisclosure,
-                reasoningText: model.reasoningText,
-                startedAt: section.runID == model.activeRunID ? model.activeRunStartedAt : nil,
-                onShowAgents: {
-                  composerFocused = false
-                  showingAgents = true
-                },
-                onInspect: { followsLatest = false })
-            } else if let item = section.items.first {
-              timelineRow(item, showSpeakers: showSpeakers, forkable: forkable, slack: slack)
-            }
-          }
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .overlay {
-            if section.id == linkedMessageID {
-              NativeLinkedFlash { if linkedMessageID == section.id { linkedMessageID = nil } }
-            }
-          }
-          .id(section.id)
+        ForEach(sections[..<(prompt ?? sections.endIndex)]) { section in
+          if divides(section) { conversationDivider }
+          row(section, nil)
         }
-        if liveTimeline == nil, !model.displayedPartial.isEmpty {
-          VStack(alignment: .leading, spacing: 8) {
-            MessageMarkdown(text: model.displayedPartial, client: model.client, streaming: true)
-          }.accessibilityIdentifier("streamingResponse")
+        if let prompt {
+          if divides(sections[prompt]) { conversationDivider }
+          NativePinnedPrompt(spacing: 16, visibleHeight: visibleHeight) { pin in
+            row(sections[prompt], pin)
+          } reply: {
+            ForEach(sections[(prompt + 1)...]) { section in
+              if divides(section) { conversationDivider }
+              row(section, nil)
+            }
+            streamingReply
+          }
+        } else {
+          streamingReply
         }
       }
       .padding(.horizontal, 16)
@@ -554,6 +546,52 @@ struct ChatView: View {
     .padding(.vertical, 20)
     .frame(maxWidth: .infinity, alignment: .leading)
     .id("transcript")
+  }
+
+  var conversationDivider: some View {
+    HStack {
+      Rectangle().frame(height: 1)
+      Text("This conversation").font(.caption).fixedSize()
+      Rectangle().frame(height: 1)
+    }.foregroundStyle(.secondary)
+  }
+
+  @ViewBuilder var streamingReply: some View {
+    if model.liveTimeline == nil, !model.displayedPartial.isEmpty {
+      VStack(alignment: .leading, spacing: 8) {
+        MessageMarkdown(text: model.displayedPartial, client: model.client, streaming: true)
+      }.accessibilityIdentifier("streamingResponse")
+    }
+  }
+
+  func sectionRow(
+    _ section: NativeChatTranscriptSection, showSpeakers: Bool, forkable: Set<String>,
+    slack: NativeSlackThreadLayout?, pin: NativePromptPin?
+  ) -> some View {
+    VStack(alignment: .leading, spacing: 16) {
+      if section.isActivity {
+        NativeTimelineActivityGroup(
+          section: section, client: model.client, user: model.user,
+          disclosure: workDisclosure,
+          reasoningText: model.reasoningText,
+          startedAt: section.runID == model.activeRunID ? model.activeRunStartedAt : nil,
+          onShowAgents: {
+            composerFocused = false
+            showingAgents = true
+          },
+          onInspect: { followsLatest = false })
+      } else if let item = section.items.first {
+        timelineRow(
+          item, showSpeakers: showSpeakers, forkable: forkable, slack: slack, pin: pin)
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .overlay {
+      if section.id == linkedMessageID {
+        NativeLinkedFlash { if linkedMessageID == section.id { linkedMessageID = nil } }
+      }
+    }
+    .id(section.id)
   }
 
   func displayed(_ message: ChatMessage, streaming: Bool) -> ChatMessage {
@@ -565,7 +603,7 @@ struct ChatView: View {
 
   @ViewBuilder func timelineRow(
     _ item: NativeChatTimelineItem, showSpeakers: Bool, forkable: Set<String>,
-    slack: NativeSlackThreadLayout?
+    slack: NativeSlackThreadLayout?, pin: NativePromptPin?
   ) -> some View {
     switch item.content {
     case .message(let message):
@@ -584,7 +622,8 @@ struct ChatView: View {
               continued: slack.continued.contains(message.id),
               appIconURL: identity?.slackAppIconUrl.flatMap(URL.init(string:)))
             : nil
-        }
+        },
+        pin: pin
       )
       .accessibilityIdentifier(item.streaming ? "streamingResponse" : "message-\(item.id)")
     case .work, .reasoning:

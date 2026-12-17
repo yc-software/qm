@@ -34,6 +34,7 @@ import { isDnsLabel } from "../../../plugins/chassis/src/dns-label.ts";
 import { tenantAppHandle } from "../../tenants/settings.ts";
 import { appSubdomainUrlOf, isPublicApp } from "../../deploy/deploy-store.ts";
 import { canonicalPerson } from "../../directory/person.ts";
+import { asOrgAdmin } from "../../auth/capability-token.ts";
 import { ICON_HINT, validIcon } from "../../util/icon.ts";
 import { EMBED_ANCESTORS_HINT, parseEmbedAncestors } from "../../deploy/embed-ancestors.ts";
 import { proxyHeaders } from "../../util/http-proxy.ts";
@@ -973,16 +974,15 @@ export async function proxyAppSubdomain(ctx: BaseCtx): Promise<boolean> {
     }
     if (isShellRequest) {
       if (pathname === "/__claw__/version" && publishedApp) {
-        const [draft, grantees, canEdit] = await Promise.all([
+        const [draft, grantees] = await Promise.all([
           app.appLiveEdit(publishedApp.id).then((edit) => edit?.draft),
           app.appGrantees(publishedApp.id),
-          app.canManageArtifactHome(publishedApp.ownerScopeId, publishedApp.createdBy, sub!),
         ]);
         const orgName = (deps.config.getBranding(orgScope(deps)) ?? deps.brandingDefault)?.orgName;
         const { ownerScopeId } = publishedApp;
         sendJson(res, 200, {
           ...servedBy(publishedApp, draft),
-          access: appAccess({ ownerScopeId, public: isPublic, grantees, canEdit, orgName }),
+          access: appAccess({ ownerScopeId, public: isPublic, grantees, canEdit: canManage, orgName }),
         });
       } else sendJson(res, 404, { error: "not_found" });
       return true;
@@ -1372,10 +1372,9 @@ async function createPublishedApp(ctx: ApiCtx): Promise<void> {
   }
 }
 
-async function withViewerContext<T extends { ownerScopeId?: string; createdBy: string }>(
+async function withViewerContext<T extends { ownerScopeId?: string; createdBy: string; canShare: boolean }>(
   ctx: ApiCtx,
   apps: readonly T[],
-  principalId: string,
 ) {
   const ownerOf = (d: { ownerScopeId?: string }) => {
     const { kind, ref } = parseScopeId(d.ownerScopeId ?? "");
@@ -1384,25 +1383,15 @@ async function withViewerContext<T extends { ownerScopeId?: string; createdBy: s
   const names = await createPersonNames({ users: ctx.deps.users, directory: ctx.deps.directory }).labels(
     apps.flatMap((d) => [ownerOf(d), d.createdBy].filter((id): id is string => !!id)),
   );
-  const managed = new Map<string, Promise<boolean>>();
-  const canShareFor = (ownerScopeId: string, createdBy: string) => {
-    const key = `${ownerScopeId}\n${createdBy}`;
-    if (!managed.has(key)) managed.set(key, ctx.app.canManageArtifactHome(ownerScopeId, createdBy, principalId));
-    return managed.get(key)!;
-  };
-  return Promise.all(
-    apps.map(async (d) => {
-      const owner = ownerOf(d);
-      const canShare = !!d.ownerScopeId && (await canShareFor(d.ownerScopeId, d.createdBy));
-      return {
-        ...d,
-        canShare,
-        ...(owner ? { ownerName: names.get(owner)! } : {}),
-        ...(d.createdBy ? { createdByName: names.get(d.createdBy)! } : {}),
-        ...(d.createdBy && d.ownerScopeId === personalScope(d.createdBy) ? { ownedByCreator: true } : {}),
-      };
-    }),
-  );
+  return apps.map((d) => {
+    const owner = ownerOf(d);
+    return {
+      ...d,
+      ...(owner ? { ownerName: names.get(owner)! } : {}),
+      ...(d.createdBy ? { createdByName: names.get(d.createdBy)! } : {}),
+      ...(d.createdBy && d.ownerScopeId === personalScope(d.createdBy) ? { ownedByCreator: true } : {}),
+    };
+  });
 }
 
 async function listApps(ctx: ApiCtx): Promise<void> {
@@ -1416,7 +1405,10 @@ async function listApps(ctx: ApiCtx): Promise<void> {
     viewer,
     secret ? { secret, baseUrl: gitUrlBase(ctx) } : undefined,
   );
-  return sendJson(res, 200, { apps: await withViewerContext(ctx, visible, principalId) });
+  const admin =
+    visible.some((d) => d.permission !== "write") && (await asOrgAdmin(app, capability ?? { actorId: principalId }));
+  const rows = visible.map((d) => ({ ...d, canShare: d.permission === "write" || admin }));
+  return sendJson(res, 200, { apps: await withViewerContext(ctx, rows) });
 }
 
 function textContentType(contentType: string): boolean {
@@ -1504,10 +1496,8 @@ export async function getApp(ctx: ApiCtx): Promise<void> {
   const viewer = capability ?? { actorId: principalId };
   const permission = stored ? await app.appGitPermissionFor(stored.id, viewer) : null;
   if (!stored || !permission) return sendJson(res, 404, { error: "not_found" });
-  const [manage, [view]] = await Promise.all([
-    app.canManageApp(stored.id, viewer, capability?.scopeId),
-    withViewerContext(ctx, [appView(stored)], principalId),
-  ]);
+  const manage = await app.canManageApp(stored.id, viewer, capability?.scopeId);
+  const [view] = await withViewerContext(ctx, [{ ...appView(stored), canShare: manage }]);
   const draft = permission === "write" || manage ? (await app.appLiveEdit(stored.id))?.draft : null;
   const webUrl = app.appUrl(stored);
   const publishedApp = {
