@@ -20,7 +20,6 @@ import {
   minuteStr,
   personTurns,
   renderExchanges,
-  type Exchange,
   type ExchangeDeps,
   type BotSession,
   type ExchangeWindow,
@@ -74,11 +73,6 @@ export const indexOf = (pages: readonly MemoryPage[]) =>
 export const deliberateForgets = async (pages: PageStore, scope: ScopeId): Promise<ForgottenPage[]> =>
   (await pages.forgotten(scope)).filter((page) => page.source === "tool" || page.source === "web");
 
-const afterForgets = (exchanges: readonly Exchange[], forgotten: readonly ForgottenPage[]) => {
-  const newest = Math.max(0, ...forgotten.map((page) => page.at));
-  return exchanges.filter((ex) => ex.change === "deleted" || ex.at > newest);
-};
-
 export const forgottenList = (forgotten: readonly ForgottenPage[]) =>
   forgotten.map((page) => `- ${page.name} (slug ${page.slug}), forgotten ${minuteStr(page.at)}`).join("\n");
 
@@ -113,7 +107,7 @@ Rules:
 - Ignore questions, small talk and instructions that only concern the task at hand.
 - Use absolute dates (YYYY-MM-DD). Put the source after each claim as "(Name, YYYY-MM-DD)". When a newer statement supersedes a claim, replace the claim and keep the newer source.
 - Prefer updating a page on the same subject over creating one, never create a near-duplicate of an indexed page, and skip what the notebook already says, including pages already changed during this conversation.
-- Never re-add the content of a page forgotten on purpose, to any page.
+- Never re-add the content of a page forgotten on purpose, to any page, and ignore messages sent before a page was forgotten where they concern that page's subject; record everything else they say as usual.
 - A message marked DELETED was withdrawn: remove claims recorded only from it. An EDITED message replaces its earlier wording.
 - Link related pages with [[slug]].
 - Types: user is about a person working with the Bot, feedback is how they want the Bot to work, project is work, schedules and decisions, reference is where to find things.
@@ -245,10 +239,7 @@ export async function extractSession(
       deliberateForgets(deps.pages, scope),
       deps.pages.changedSince(scope, since),
     ]);
-    const evidence = { ...window, exchanges: afterForgets(window.exchanges, forgotten) };
-    bump(counts, "exchanges", pass === 0 ? evidence.exchanges.length : 0);
-    bump(counts, "droppedBeforeForget", pass === 0 ? window.exchanges.length - evidence.exchanges.length : 0);
-    if (!personTurns(evidence.exchanges).length) return window.throughSeq;
+    bump(counts, "exchanges", pass === 0 ? window.exchanges.length : 0);
     const touchedSlugs = new Set(
       changed.flatMap((c) => (c.sessionId === session.id || c.source === "tool" || c.source === "web" ? [c.slug] : [])),
     );
@@ -256,7 +247,7 @@ export async function extractSession(
     const touched = list.filter((page) => touchedSlugs.has(page.slug));
     const out = await deps.agent.oneShot(
       EXTRACT_PROMPT,
-      extractInput(list, shown, touched, forgotten, evidence, rejected),
+      extractInput(list, shown, touched, forgotten, window, rejected),
       "memory_capture",
     );
     const context = {

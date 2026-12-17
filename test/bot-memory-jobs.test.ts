@@ -113,15 +113,19 @@ test("extraction reviews every enqueued editor turn together, skipping readers, 
   );
 });
 
-test("a failed pass retries with backoff and never re-adds a page forgotten after the evidence", async () => {
+test("a failed pass retries with backoff, never re-adds a page forgotten after the evidence, and keeps the rest of that evidence", async () => {
   let fail = true;
   const t = await bot(() => {
     if (fail) throw new Error("gateway down");
     return JSON.stringify({
-      changes: [{ op: "create", ...draft("Badges", "Pick up at the desk (owner, 2026-12-16)") }],
+      changes: [
+        { op: "create", ...draft("Badges", "Pick up at the desk (owner, 2026-12-16)") },
+        { op: "create", ...draft("Lockers", "Room 310 (owner, 2026-12-16)") },
+      ],
     });
   });
   await t.say("U-owner", "Badges are picked up at the desk", true);
+  await t.say("U-owner", "Lockers moved to room 310", true);
   t.later(EXTRACT_IDLE_MS + 1);
   await t.jobs.sweep();
   let job = (await t.jobs.status(ambientTenant(), t.scope)).job!;
@@ -138,8 +142,11 @@ test("a failed pass retries with backoff and never re-adds a page forgotten afte
   await t.jobs.sweep();
   job = (await t.jobs.status(ambientTenant(), t.scope)).job!;
   assert.equal(job.lastExtract?.outcome, "ok");
-  assert.equal(job.lastExtract?.counts?.droppedBeforeForget, 2);
-  assert.deepEqual(await t.pages.list(t.scope), []);
+  assert.equal(job.lastExtract?.counts?.blockedForgotten, 1);
+  assert.deepEqual(
+    (await t.pages.list(t.scope)).map((page) => page.slug),
+    ["lockers"],
+  );
 });
 
 test("an invalid proposed page is sent back to the model and the turn stays pending until a valid one saves", async () => {
