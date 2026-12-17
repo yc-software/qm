@@ -65,7 +65,25 @@ struct Conversation: Codable, Identifiable, Hashable {
   struct Goal: Codable, Hashable {
     let objective: String
     var status: String? = nil
+    var floor: String? = nil
+    var activeMs: Double? = nil
+    var runningSince: Double? = nil
     var paused: Bool { status == "paused" }
+
+    func workedLabel(runningAt now: Date?) -> String {
+      let running =
+        now.flatMap { now in
+          runningSince.map { max(0, now.timeIntervalSince1970 * 1000 - $0) }
+        } ?? 0
+      let seconds = Int((((activeMs ?? 0) + running) / 1000).rounded())
+      let minutes = seconds / 60
+      let hours = minutes / 60
+      let elapsed =
+        if seconds < 60 { "\(seconds)s" } else if minutes < 60 {
+          seconds % 60 == 0 ? "\(minutes)m" : "\(minutes)m \(seconds % 60)s"
+        } else { minutes % 60 == 0 ? "\(hours)h" : "\(hours)h \(minutes % 60)m" }
+      return floor.map { "\(elapsed) worked · \($0) floor" } ?? "\(elapsed) worked"
+    }
   }
 
   static func draft(user: String, scopeId: String? = nil, channelName: String? = nil)
@@ -934,11 +952,23 @@ func hasRecordedRunReply(_ items: [Item], runID: String, includingPosts: Bool = 
   return false
 }
 
+extension Conversation.Goal {
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    objective = try c.decode(String.self, forKey: .objective)
+    status = try c.decodeIfPresent(String.self, forKey: .status)
+    floor = try? c.decodeIfPresent(String.self, forKey: .floor)
+    activeMs = try c.decodeIfPresent(Double.self, forKey: .activeMs)
+    runningSince = try c.decodeIfPresent(Double.self, forKey: .runningSince)
+  }
+}
+
 struct SuggestedActivity: Decodable, Identifiable {
   let id: String
   let title: String
   let prompt: String
   let icon: String?
+  var source: String? = nil
 }
 
 struct SuggestedActivitiesResponse: Decodable {
