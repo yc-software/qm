@@ -200,22 +200,6 @@ export function parseMessageList(res: unknown): { messages: SlackHistoryMessage[
   return { messages: Array.isArray(list) ? list : [], hasMore: Boolean(r?.has_more) };
 }
 
-export const CONVERSATION_READ_MARGIN_SECONDS = 60;
-
-export async function findInConversation<T>(
-  readPage: (cursor: string | undefined) => Promise<unknown>,
-  pick: (page: unknown) => T | undefined,
-): Promise<T | undefined> {
-  let cursor: string | undefined;
-  do {
-    const page = await readPage(cursor);
-    const hit = pick(page);
-    if (hit !== undefined) return hit;
-    cursor = str(rec(rec(page)?.response_metadata)?.next_cursor)?.trim() || undefined;
-  } while (cursor);
-  return undefined;
-}
-
 function fileIdsOf(entries: unknown): string[] {
   return Object.values(rec(entries) ?? {}).flatMap((entry) => {
     const e = rec(entry);
