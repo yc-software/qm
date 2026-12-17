@@ -27,16 +27,18 @@ found .cursor/rules "$(count .cursor/rules -name '*.md*')" "Cursor rules" "rules
 found .cursor/skills "$(count .cursor/skills -mindepth 2 -maxdepth 2 -name SKILL.md)" "Cursor skills" "skills"
 found "Library/Application Support/Cursor/User/workspaceStorage" "$(count "Library/Application Support/Cursor/User/workspaceStorage" -mindepth 2 -maxdepth 2 -name state.vscdb)" "Cursor past chats" "workspaces"
 
-find . -maxdepth 4 \( -name Library -o -name .Trash -o -name node_modules -o -name .cache \) -prune -o -type d -name .git -print 2>/dev/null |
+find . \( -name Library -o -name node_modules -o -name Pictures -o -name Music -o -name Movies \) -prune \
+  -o -type d -name .git -print -prune -o -type d -name '.?*' -prune |
   sed 's|^\./||; s|/\.git$||' | while IFS= read -r repo; do
     [ "$repo" = .git ] && repo=.
     rules=""
     for file in CLAUDE.md AGENTS.md .cursorrules; do [ -f "$repo/$file" ] && rules="$rules $file"; done
     [ -d "$repo/.cursor/rules" ] && rules="$rules .cursor/rules"
     row repos "$repo" "${repo##*/}" "~/$repo${rules:+ ·$rules}"
-    find "$repo" -maxdepth 3 -name node_modules -prune -o -type f -name '.env*' ! -name '*.example' ! -name '*.sample' ! -name '*.template' -print 2>/dev/null |
+    find "$repo" \( -name node_modules -o -type d -name '.?*' \) -prune -o -type f -name '.env*' \
+      ! -name '*.example' ! -name '*.sample' ! -name '*.template' -print 2>/dev/null |
       sed 's|^\./||' | while IFS= read -r env; do
-        row env "$env" "${env#"$repo"/}" "~/$env"
+        row env "$env" "${env#"$repo"/}" "~/$repo"
       done
   done
 
@@ -44,18 +46,29 @@ for history in .zsh_history .bash_history .local/share/fish/fish_history; do
   [ -s "$history" ] && row shell "$history" "Shell history" "~/$history"
 done
 
-find Documents Desktop Downloads -maxdepth 2 -type f -mtime -180 \
-  \( -name '*.md' -o -name '*.txt' -o -name '*.pdf' -o -name '*.docx' -o -name '*.pages' -o -name '*.key' -o -name '*.pptx' -o -name '*.xlsx' -o -name '*.csv' \) \
-  2>/dev/null | while IFS= read -r file; do
-    row files "$file" "${file##*/}" "~/$file"
-  done
+documents() {
+  find "$1" -type f \( -name '*.md' -o -name '*.txt' -o -name '*.pdf' -o -name '*.docx' -o -name '*.pages' \
+    -o -name '*.key' -o -name '*.pptx' -o -name '*.xlsx' -o -name '*.csv' \) | wc -l | tr -d ' '
+}
+
+for entry in Documents/* Desktop/*; do
+  [ -e "$entry" ] || continue
+  n=$(documents "$entry")
+  [ "$n" -gt 0 ] || continue
+  size=$(du -sh "$entry" | cut -f1 | tr -d ' ')
+  if [ -d "$entry" ]; then
+    row files "$entry" "${entry##*/}" "~/$entry · $n documents, $size"
+  else
+    row files "$entry" "${entry##*/}" "~/${entry%/*} · $size"
+  fi
+done
 
 app() {
   label=$1
   shift
   for path in "$@"; do
     if [ -e "$path" ]; then
-      row apps "$label" "$label" "${path#"$HOME"/}"
+      case "$path" in /*) row apps "$label" "$label" "$path" ;; *) row apps "$label" "$label" "~/$path" ;; esac
       return
     fi
   done
