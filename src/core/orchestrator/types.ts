@@ -54,7 +54,7 @@ import type { TurnStream } from "../../runs/turn-stream.ts";
 import type { RunActivityStore } from "../../runs/run-activity-store.ts";
 import type { RunStore } from "../../runs/run-store.ts";
 import type { MemoryService } from "../../memory/memory-service.ts";
-import type { PageStore } from "../../memory/page-store.ts";
+import type { PageStores } from "../../memory/page-store.ts";
 import type { McpToolService } from "../../mcp/mcp-tool-service.ts";
 import type { MemoryStrategy } from "../../memory/strategy.ts";
 import type { MemoryPolicy } from "../../memory/policy.ts";
@@ -147,7 +147,7 @@ export interface OrchestratorDeps {
   acl: AclStore;
   admin?: AdminService;
   memory: MemoryService;
-  memoryPages?: PageStore;
+  memoryPages?: PageStores;
   mcp?: McpToolService;
   memoryPolicy?: MemoryPolicy;
   memoryStrategy?: MemoryStrategy;

@@ -221,7 +221,7 @@ import {
   type MemoryRegistryStore,
 } from "./memory/registry.ts";
 import { createPostgresMemoryService } from "./memory/postgres-memory-service.ts";
-import { createPostgresPageStore, type PageStore } from "./memory/page-store.ts";
+import { createPostgresPageStore, type PageStores } from "./memory/page-store.ts";
 import { createMcpServerStore, type McpServer } from "./mcp/mcp-server-store.ts";
 import { createMcpToolService, mcpServerAuth } from "./mcp/mcp-tool-service.ts";
 import { createMcpClient } from "./mcp/mcp-client.ts";
@@ -542,7 +542,7 @@ export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   fireAskResolution?: (ask: KeychainAsk, grant?: KeychainGrant) => Promise<unknown>;
   fireDropResolution?: (drop: DropResolution) => Promise<unknown>;
   memory: MemoryService;
-  memoryPages: PageStore;
+  memoryPages: PageStores;
   sandboxResources: SandboxResources;
   blobTransfer: BlobTransferStore;
   fileUploads?: DirectFileUploads;

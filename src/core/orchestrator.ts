@@ -1488,6 +1488,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const recallOutcomes: MemoryProviderOutcome[] = [];
       const loadedFacts = snapshot.then((view) => view.loaded);
       void loadedFacts.catch(() => undefined);
+      const botPages = botNotebook ? deps.memoryPages?.forTenant(tenant) : undefined;
       const botPagesSeen = new Map<string, number>();
       if (botNotebook && useMemory) turnContextBlocks["Bot memory"] = botMemoryNote(botName, botNotebook.writable);
       const recallFor = async (history: Item[]) => {
@@ -1497,7 +1498,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             recalled:
               memoryPolicy.recall === "off"
                 ? []
-                : botPageIndexContext(botNotebook.scope, (await deps.memoryPages?.list(botNotebook.scope)) ?? []),
+                : botPageIndexContext(botNotebook.scope, (await botPages?.list(botNotebook.scope)) ?? []),
             cards: [],
           };
         const startedAt = Date.now();
@@ -1525,12 +1526,12 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         botNotebook &&
         useMemory &&
         memoryPolicy.recall !== "off" &&
-        deps.memoryPages &&
+        botPages &&
         memberText &&
         !input.approval &&
         !appEdit
           ? startBotPageRecall({
-              store: deps.memoryPages,
+              store: botPages,
               agent: deps.agent,
               scope: botNotebook.scope,
               label: botName,
@@ -2223,10 +2224,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           memory: context.memory,
           memoryScopeId: notebookScopeId,
           ...(memoryAccess ? { memoryAccess } : {}),
-          ...(botNotebook && deps.memoryPages
+          ...(botNotebook && botPages
             ? {
                 memoryPages: {
-                  store: deps.memoryPages,
+                  store: botPages,
                   scope: botNotebook.scope,
                   writable: botNotebook.writable,
                   actorId: actor.id,

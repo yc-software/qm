@@ -355,11 +355,13 @@ test("with bot_memory, a Bot's DMs see only its pages, changed only by its edito
   assert.ok((await sysprompt(BOB, bob)).reply.includes(bobOwn));
 
   await built.featureFlags.setEnabled("bot_memory", bot, true, ALICE);
-  await built.memoryPages.create(
-    bot,
-    { name: "Orientation", description: "When orientation runs", type: "project", body: "Tuesdays in the Pier room" },
-    { actorId: ALICE, source: "web" },
-  );
+  await built.memoryPages
+    .forTenant(testTenant)
+    .create(
+      bot,
+      { name: "Orientation", description: "When orientation runs", type: "project", body: "Tuesdays in the Pier room" },
+      { actorId: ALICE, source: "web" },
+    );
   assert.equal(await say(ALICE, alice, "!memorysearch dentist"), "");
   const shown = await say(BOB, bob, "!turnmemory");
   assert.ok(shown.includes("- [Orientation](orientation.md) — When orientation runs") && !shown.includes("Pier room"));

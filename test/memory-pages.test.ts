@@ -9,12 +9,13 @@ import { createAgentTools } from "../src/agent/agent-tools.ts";
 import type { Item, NewItem } from "../src/sessions/items.ts";
 import type { ToolContext } from "../src/tools/primitives.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
+import { testTenant } from "./support/test-tenant.ts";
 
 const by = { actorId: "U1", source: "tool" as const };
 const draft = (name: string, body: string) => ({ name, description: `About ${name}`, type: "project" as const, body });
 
 test("pages version on every write, refuse stale edits and stay forgotten", async () => {
-  const store = createPostgresPageStore(testDatabaseUrl());
+  const store = createPostgresPageStore(testDatabaseUrl()).forTenant(testTenant);
   const bot = scopeId("persona", randomUUID());
   const first = await store.create(bot, draft("Orientation schedule", "Monday at 10. See [[onboarding-buddies]]."), by);
   assert.equal(first.slug, "orientation-schedule");
@@ -62,7 +63,7 @@ test("pages version on every write, refuse stale edits and stay forgotten", asyn
 test("legacy notebook facts read as pages and stay untouched when a page shadows them", async () => {
   const url = testDatabaseUrl();
   const memory = createPostgresMemoryService(url);
-  const store = createPostgresPageStore(url);
+  const store = createPostgresPageStore(url).forTenant(testTenant);
   const bot = scopeId("persona", randomUUID());
   await memory.capture(
     bot,
@@ -125,7 +126,7 @@ test("the index keeps the newest pages within its line and byte limits", () => {
 });
 
 test("the memory tool edits only pages it has read, never over a newer save or a forget, and only for editors", async () => {
-  const store = createPostgresPageStore(testDatabaseUrl());
+  const store = createPostgresPageStore(testDatabaseUrl()).forTenant(testTenant);
   const bot = scopeId("persona", randomUUID());
   const results: Record<string, unknown>[] = [];
   const memoryTool = (writable: boolean) => {

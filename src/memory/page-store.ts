@@ -1,5 +1,6 @@
 import type { PoolClient } from "pg";
-import { createPgPool, withPgTransaction } from "../persistence/pg-pool.ts";
+import { createPgPool } from "../persistence/pg-pool.ts";
+import type { Tenant } from "../tenants/context.ts";
 import type { ScopeId } from "../types.ts";
 import {
   checkedDraft,
@@ -38,6 +39,10 @@ export interface PageNotebook {
 export interface PageChange extends PageRevision {
   slug: string;
   sessionId: string | null;
+}
+
+export interface PageStores {
+  forTenant(tenant: Tenant): PageStore;
 }
 
 export interface PageStore {
@@ -95,21 +100,22 @@ interface Notebook {
   forgotten: Map<string, ForgottenPage>;
 }
 
-async function readNotebook(db: Db, scope: ScopeId): Promise<Notebook> {
+async function readNotebook(db: Db, tenant: string, scope: ScopeId): Promise<Notebook> {
   const [pages, legacy] = await Promise.all([
     db.query(
       `SELECT slug, version, p.name, p.description, p.type, p.body, p.legacy_fact_id, p.created_at, p.updated_at,
               p.updated_by, p.forgotten_at, r.source FROM memory_pages p
          LEFT JOIN memory_page_revisions r USING (tenant_id, scope_id, slug, version)
-        WHERE p.scope_id = $1 ORDER BY slug`,
-      [scope],
+        WHERE p.tenant_id = $1 AND p.scope_id = $2 ORDER BY slug`,
+      [tenant, scope],
     ),
     db.query(
       `SELECT f.id, f.text, f.author, f.created_at, f.updated_at FROM memory_facts f
-        WHERE f.scope_id = $1 AND f.deleted_at IS NULL
-          AND NOT EXISTS (SELECT 1 FROM memory_pages p WHERE p.scope_id = f.scope_id AND p.legacy_fact_id = f.id)
+        WHERE f.tenant_id = $1 AND f.scope_id = $2 AND f.deleted_at IS NULL
+          AND NOT EXISTS (SELECT 1 FROM memory_pages p
+                           WHERE p.tenant_id = f.tenant_id AND p.scope_id = f.scope_id AND p.legacy_fact_id = f.id)
         ORDER BY f.id`,
-      [scope],
+      [tenant, scope],
     ),
   ]);
   const live = new Map<string, MemoryPage>();
@@ -144,10 +150,15 @@ function freeSlug(notebook: Notebook, name: string): string {
   for (let n = 2; ; n++) if (!taken(`${base}-${n}`)) return `${base}-${n}`;
 }
 
+interface Target {
+  db: Db;
+  tenant: string;
+  scope: ScopeId;
+  slug: string;
+}
+
 async function record(
-  db: Db,
-  scope: ScopeId,
-  slug: string,
+  { db, tenant, scope, slug }: Target,
   page: PageDraft,
   version: number,
   op: PageOp,
@@ -155,9 +166,10 @@ async function record(
   by: PageWriter,
 ): Promise<void> {
   await db.query(
-    `INSERT INTO memory_page_revisions(scope_id, slug, version, op, source, name, description, type, body, at, by, session_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+    `INSERT INTO memory_page_revisions(tenant_id, scope_id, slug, version, op, source, name, description, type, body, at, by, session_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
     [
+      tenant,
       scope,
       slug,
       version,
@@ -175,26 +187,25 @@ async function record(
 }
 
 async function put(
-  db: Db,
-  scope: ScopeId,
-  slug: string,
+  target: Target,
   draft: PageDraft,
   version: number,
   by: PageWriter,
   prior: { createdAt: number; legacyFactId?: string } | undefined,
 ): Promise<MemoryPage> {
   const at = Date.now();
-  const { rows } = await db.query(
-    `INSERT INTO memory_pages(scope_id, slug, name, description, type, body, version, legacy_fact_id, created_at, updated_at, updated_by, forgotten_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NULL)
+  const { rows } = await target.db.query(
+    `INSERT INTO memory_pages(tenant_id, scope_id, slug, name, description, type, body, version, legacy_fact_id, created_at, updated_at, updated_by, forgotten_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NULL)
      ON CONFLICT (tenant_id, scope_id, slug) DO UPDATE SET name = EXCLUDED.name, description = EXCLUDED.description,
        type = EXCLUDED.type, body = EXCLUDED.body, version = EXCLUDED.version, updated_at = EXCLUDED.updated_at,
        updated_by = EXCLUDED.updated_by, forgotten_at = NULL,
        created_at = CASE WHEN memory_pages.forgotten_at IS NULL THEN memory_pages.created_at ELSE EXCLUDED.created_at END
      RETURNING ${PAGE_COLUMNS}`,
     [
-      scope,
-      slug,
+      target.tenant,
+      target.scope,
+      target.slug,
       draft.name,
       draft.description,
       draft.type,
@@ -206,40 +217,46 @@ async function put(
       by.actorId,
     ],
   );
-  await record(db, scope, slug, draft, version, version === 1 || !prior ? "create" : "edit", at, by);
-  return pageFromRow(scope, rows[0] as Row);
+  await record(target, draft, version, version === 1 || !prior ? "create" : "edit", at, by);
+  return pageFromRow(target.scope, rows[0] as Row);
 }
 
-export function createPostgresPageStore(connectionString: string): PageStore {
-  const { q, pool } = createPgPool(connectionString);
-  const locked = async <T>(scope: ScopeId, fn: (db: Db) => Promise<T>): Promise<T> =>
-    withPgTransaction(await pool(), async (client) => {
-      await client.query("SELECT pg_advisory_xact_lock(hashtext('memory_pages'), hashtext($1))", [scope]);
+const changed = (slug: string, since: number, current: MemoryPage) =>
+  new PageChanged(`Page ${slug} changed since version ${since}; it is now version ${current.version}.`, current);
+
+function tenantPages(pg: ReturnType<typeof createPgPool>, token: Tenant): PageStore {
+  const tdb = pg.forTenant(token);
+  const tenant = token.id;
+  const locked = <T>(scope: ScopeId, fn: (db: Db) => Promise<T>): Promise<T> =>
+    tdb.transaction(async (client) => {
+      await client.query("SELECT pg_advisory_xact_lock(hashtext('memory_pages'), hashtext($1 || $2))", [tenant, scope]);
       return fn(client);
     });
   const query: Db = {
-    query: (async (text: string, params?: unknown[]) => ({ rows: await q(text, params) })) as Db["query"],
+    query: (async (text: string, params?: unknown[]) => ({ rows: await tdb.q(text, params) })) as Db["query"],
   };
 
   return {
     async list(scope) {
-      return [...(await readNotebook(query, scope)).live.values()];
+      return [...(await readNotebook(query, tenant, scope)).live.values()];
     },
     async get(scope, slug, version) {
-      if (version === undefined) return (await readNotebook(query, scope)).live.get(slug);
-      const [row] = await q(
+      if (version === undefined) return (await readNotebook(query, tenant, scope)).live.get(slug);
+      const [row] = await tdb.q(
         `SELECT r.slug, r.name, r.description, r.type, r.body, r.version, p.legacy_fact_id, p.created_at, r.at, r.by
            FROM memory_page_revisions r JOIN memory_pages p USING (tenant_id, scope_id, slug)
-          WHERE r.scope_id = $1 AND r.slug = $2 AND r.version = $3 AND r.op <> 'forget' AND r.body <> ''`,
-        [scope, slug, version],
+          WHERE r.tenant_id = $1 AND r.scope_id = $2 AND r.slug = $3 AND r.version = $4
+            AND r.op <> 'forget' AND r.body <> ''`,
+        [tenant, scope, slug, version],
       );
       return row ? pageFromRow(scope, row) : undefined;
     },
     async revisions(scope, slug) {
       return (
-        await q(
-          `SELECT version, at, by, op, source FROM memory_page_revisions WHERE scope_id = $1 AND slug = $2 ORDER BY version DESC`,
-          [scope, slug],
+        await tdb.q(
+          `SELECT version, at, by, op, source FROM memory_page_revisions
+            WHERE tenant_id = $1 AND scope_id = $2 AND slug = $3 ORDER BY version DESC`,
+          [tenant, scope, slug],
         )
       ).map((row) => ({
         version: Number(row.version),
@@ -251,10 +268,10 @@ export function createPostgresPageStore(connectionString: string): PageStore {
     },
     async changedSince(scope, since) {
       return (
-        await q(
+        await tdb.q(
           `SELECT slug, version, at, by, op, source, session_id FROM memory_page_revisions
-            WHERE scope_id = $1 AND at >= $2 ORDER BY at, slug, version`,
-          [scope, since],
+            WHERE tenant_id = $1 AND scope_id = $2 AND at >= $3 ORDER BY at, slug, version`,
+          [tenant, scope, since],
         )
       ).map((row) => ({
         slug: String(row.slug),
@@ -267,13 +284,13 @@ export function createPostgresPageStore(connectionString: string): PageStore {
       }));
     },
     async forgotten(scope) {
-      return [...(await readNotebook(query, scope)).forgotten.values()];
+      return [...(await readNotebook(query, tenant, scope)).forgotten.values()];
     },
     create(scope, input, by) {
       const draft = checkedDraft(input);
       return locked(scope, async (db) => {
-        const notebook = await readNotebook(db, scope);
-        return put(db, scope, freeSlug(notebook, draft.name), draft, 1, by, undefined);
+        const notebook = await readNotebook(db, tenant, scope);
+        return put({ db, tenant, scope, slug: freeSlug(notebook, draft.name) }, draft, 1, by, undefined);
       });
     },
     write(scope, slug, input, by) {
@@ -281,23 +298,20 @@ export function createPostgresPageStore(connectionString: string): PageStore {
       if (!isPageSlug(slug))
         throw new PageInvalid(`${slug} isn't a page slug: use lowercase letters, digits and dashes.`);
       return locked(scope, async (db) => {
-        const notebook = await readNotebook(db, scope);
+        const notebook = await readNotebook(db, tenant, scope);
         const current = notebook.live.get(slug);
         const gone = notebook.forgotten.get(slug);
+        const target = { db, tenant, scope, slug };
         if (by.ifVersion === null) {
           if (current) throw new PageChanged(`Page ${slug} already exists.`, current);
-          return put(db, scope, slug, draft, (gone?.version ?? 0) + 1, by, undefined);
+          return put(target, draft, (gone?.version ?? 0) + 1, by, undefined);
         }
         if (!current) {
           if (gone) throw new PageForgotten(`Page ${slug} was forgotten after you read it.`, gone);
           throw new PageChanged(`There is no page ${slug}.`);
         }
-        if (current.version !== by.ifVersion)
-          throw new PageChanged(
-            `Page ${slug} changed since version ${by.ifVersion}; it is now version ${current.version}.`,
-            current,
-          );
-        return put(db, scope, slug, draft, current.version + 1, by, {
+        if (current.version !== by.ifVersion) throw changed(slug, by.ifVersion, current);
+        return put(target, draft, current.version + 1, by, {
           createdAt: current.createdAt,
           ...(current.legacyFactId ? { legacyFactId: current.legacyFactId } : {}),
         });
@@ -305,26 +319,23 @@ export function createPostgresPageStore(connectionString: string): PageStore {
     },
     forget(scope, slug, by) {
       return locked(scope, async (db) => {
-        const notebook = await readNotebook(db, scope);
+        const notebook = await readNotebook(db, tenant, scope);
         const current = notebook.live.get(slug);
         if (!current) {
           const gone = notebook.forgotten.get(slug);
           if (gone) return gone;
           throw new PageChanged(`There is no page ${slug}.`);
         }
-        if (by.ifVersion !== undefined && current.version !== by.ifVersion)
-          throw new PageChanged(
-            `Page ${slug} changed since version ${by.ifVersion}; it is now version ${current.version}.`,
-            current,
-          );
+        if (by.ifVersion !== undefined && current.version !== by.ifVersion) throw changed(slug, by.ifVersion, current);
         const at = Date.now();
         const version = current.version + 1;
         await db.query(
-          `INSERT INTO memory_pages(scope_id, slug, name, description, type, body, version, legacy_fact_id, created_at, updated_at, updated_by, forgotten_at)
-           VALUES ($1, $2, $3, '', $4, '', $5, $6, $7, $8, $9, $8)
+          `INSERT INTO memory_pages(tenant_id, scope_id, slug, name, description, type, body, version, legacy_fact_id, created_at, updated_at, updated_by, forgotten_at)
+           VALUES ($1, $2, $3, $4, '', $5, '', $6, $7, $8, $9, $10, $9)
            ON CONFLICT (tenant_id, scope_id, slug) DO UPDATE SET description = '', body = '', version = EXCLUDED.version,
              updated_at = EXCLUDED.updated_at, updated_by = EXCLUDED.updated_by, forgotten_at = EXCLUDED.forgotten_at`,
           [
+            tenant,
             scope,
             slug,
             current.name,
@@ -336,19 +347,19 @@ export function createPostgresPageStore(connectionString: string): PageStore {
             by.actorId,
           ],
         );
-        await db.query(`UPDATE memory_page_revisions SET body = '' WHERE scope_id = $1 AND slug = $2`, [scope, slug]);
-        await record(
-          db,
-          scope,
-          slug,
-          { name: current.name, description: "", type: current.type, body: "" },
-          version,
-          "forget",
-          at,
-          by,
+        await db.query(
+          `UPDATE memory_page_revisions SET body = '' WHERE tenant_id = $1 AND scope_id = $2 AND slug = $3`,
+          [tenant, scope, slug],
         );
+        const empty = { name: current.name, description: "", type: current.type, body: "" };
+        await record({ db, tenant, scope, slug }, empty, version, "forget", at, by);
         return { slug, name: current.name, version, at, source: by.source };
       });
     },
   };
+}
+
+export function createPostgresPageStore(connectionString: string): PageStores {
+  const pg = createPgPool(connectionString);
+  return { forTenant: (tenant) => tenantPages(pg, tenant) };
 }

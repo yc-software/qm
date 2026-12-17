@@ -4,12 +4,12 @@ import { TOPIC_BODY_MARK } from "./notebook.ts";
 export const PAGE_TYPES = ["user", "feedback", "project", "reference"] as const;
 export type PageType = (typeof PAGE_TYPES)[number];
 
-export const PAGE_NAME_CHARS = 80;
-export const PAGE_DESCRIPTION_CHARS = 150;
-export const PAGE_BODY_CHARS = 25_000;
-export const PAGE_SLUG_CHARS = 64;
+const PAGE_NAME_CHARS = 80;
+const PAGE_DESCRIPTION_CHARS = 150;
+const PAGE_BODY_CHARS = 25_000;
+const PAGE_SLUG_CHARS = 64;
 export const PAGE_INDEX_LINES = 200;
-export const PAGE_INDEX_BYTES = 25_000;
+const PAGE_INDEX_BYTES = 25_000;
 
 export type PageSource = "tool" | "extract" | "dream" | "web";
 export type PageOp = "create" | "edit" | "forget";

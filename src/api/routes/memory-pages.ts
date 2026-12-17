@@ -4,7 +4,7 @@ import { atLeast } from "../../personas/persona-schema.ts";
 import { parseScopeId, type ScopeId } from "../../types.ts";
 import { isObj } from "../../util/objects.ts";
 import { audit, requireScopedAdmin } from "./shared.ts";
-import { withActor, type ApiCtx, type Route } from "./route.ts";
+import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
 
 interface PageAccess {
   actorId: string;
@@ -19,8 +19,8 @@ const summary = ({ body: _body, scope: _scope, legacyFactId, ...page }: MemoryPa
 
 async function selfAccess(ctx: ApiCtx): Promise<PageAccess | undefined> {
   const { res, url, method, body } = ctx;
-  const principalId =
-    method === "GET" ? url.searchParams.get("principalId") : isObj(body) ? body.principalId : undefined;
+  const sent = isObj(body) ? body.principalId : undefined;
+  const principalId = method === "GET" ? url.searchParams.get("principalId") : sent;
   if (typeof principalId !== "string" || !principalId) {
     sendJson(res, 400, { error: "bad_request", message: "principalId required" });
     return undefined;
@@ -50,7 +50,7 @@ function pagesRoute(access: (ctx: ApiCtx) => Promise<PageAccess | undefined>) {
     const { res, url, method, body, deps, params } = ctx;
     const who = await access(ctx);
     if (!who) return;
-    const store = deps.memoryPages;
+    const store = deps.memoryPages.forTenant(tenantOf(ctx));
     if (!(await deps.featureFlags.enabled("bot_memory", who.scope))) return sendJson(res, 404, { error: "not_found" });
     if (method !== "GET" && !who.writable)
       return sendJson(res, 403, {

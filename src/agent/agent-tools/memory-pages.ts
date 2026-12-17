@@ -1,6 +1,5 @@
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import type { PageNotebook } from "../../memory/page-store.ts";
 import {
   PAGE_INDEX_LINES,
   PAGE_TYPES,
