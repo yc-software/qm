@@ -38,7 +38,9 @@ struct ChatView: View {
   @State private var showingWorkers = false
   @State private var swarm: SwarmModel?
   @State private var composerFocused = false
+  @State private var composerCursor: Int?
   @State private var micPressed = false
+  @State private var talking = false
   @State private var widenedApproval = "once"
   @State private var approvalReceipt: NativeApprovalReceipt?
   @State private var mentionSend: MentionSend?
@@ -233,8 +235,29 @@ struct ChatView: View {
           conversation: conversation, client: model.client, user: model.user, knownSession: true))
     }
     .sheet(item: $previewingAttachment) { attachment in
-      FilePreviewSheet(
-        attachment: attachment, account: model.attachmentAccount, client: model.client)
+      if attachment.pastedCharacters == nil {
+        FilePreviewSheet(
+          attachment: attachment, account: model.attachmentAccount, client: model.client)
+      } else {
+        PastedTextSheet(attachment: attachment, account: model.attachmentAccount) { text in
+          let inserted = DraftInsertion.block(text, into: model.draft, at: composerCursor)
+          model.draft = inserted.draft
+          composerCursor = inserted.cursor
+          model.attachments.removeAll { $0.id == attachment.id }
+          composerFocused = true
+        } onRemove: {
+          model.attachments.removeAll { $0.id == attachment.id }
+        }
+      }
+    }
+    .modifier(
+      AttachmentDrop(
+        enabled: model.conversation.canReply && model.conversation.canAttachFiles
+          && model.acceptsAttachments,
+        onSelect: model.addAttachments)
+    )
+    .navigationDestination(isPresented: $talking) {
+      VoiceView(client: model.client, conversation: model.conversation)
     }
     .onChange(of: model.client.generation) { model.cancelAttachmentUpload() }
     .sheet(isPresented: $showingWorkers) {
@@ -349,13 +372,6 @@ struct ChatView: View {
           Button("Subagents", systemImage: "point.3.connected.trianglepath.dotted") {
             composerFocused = false
             showingAgents = true
-          }
-        }
-        if model.conversation.surface == "web", model.conversation.canReply {
-          NavigationLink {
-            VoiceView(client: model.client, conversation: model.conversation)
-          } label: {
-            Label("Talk to QM", systemImage: "waveform")
           }
         }
         if model.conversation.canReply {
@@ -751,14 +767,16 @@ struct ChatView: View {
                   composerFocused = false
                   previewingAttachment = attachment
                 } label: {
-                  Label(
-                    attachment.name,
-                    systemImage: attachment.mimetype.hasPrefix("image/") ? "photo" : "doc"
-                  )
-                  .lineLimit(1).frame(minHeight: 44)
+                  HStack(spacing: 8) {
+                    AttachmentThumbnail(attachment: attachment, account: model.attachmentAccount)
+                    Text(attachment.label).lineLimit(1)
+                  }
+                  .frame(minHeight: 44)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Preview \(attachment.name)")
+                .accessibilityLabel(
+                  attachment.pastedCharacters == nil
+                    ? "Preview \(attachment.name)" : "View pasted text")
                 Button {
                   model.attachments.removeAll { $0.id == attachment.id }
                 } label: {
@@ -1006,14 +1024,34 @@ struct ChatView: View {
           NativeDictationSendButton(model: dictation)
             .transition(.opacity)
         } else {
-          NativeDictationMicButton(model: dictation, pressed: $micPressed) {
-            composerFocused = false
-            liftsTranscript = followsLatest
-            dictationLift = expectedDictationLift
-            dictation.start()
+          if !dictation.unavailable {
+            NativeDictationMicButton(model: dictation, pressed: $micPressed) {
+              composerFocused = false
+              liftsTranscript = followsLatest
+              dictationLift = expectedDictationLift
+              dictation.start()
+            }
+            .disabled(model.sending)
+            .transition(.opacity)
           }
-          .disabled(model.sending)
-          .transition(.opacity)
+          if !dictation.busy, !dictation.unavailable, model.conversation.surface == "web",
+            model.conversation.localOnly != true
+          {
+            Button {
+              composerFocused = false
+              talking = true
+            } label: {
+              Image(systemName: "waveform")
+                .font(.system(size: 18))
+                .foregroundStyle(QMTheme.ink)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Talk to QM")
+            .disabled(model.sending)
+            .transition(.opacity)
+          }
           if composerApproves {
             approveButton.transition(.opacity)
           } else if !dictation.busy {
@@ -1048,7 +1086,9 @@ struct ChatView: View {
     // waveform leaves it in the field to edit.
     .onChange(of: dictation.completedText) { _, text in
       guard let text else { return }
-      model.draft = NativeDictationModel.appending(text, to: model.draft)
+      let inserted = DraftInsertion.spoken(text, into: model.draft, at: composerCursor)
+      model.draft = inserted.draft
+      composerCursor = inserted.cursor
       model.saveDraft()
       if dictation.sendsWhenDone, canSend, declinedByReply.isEmpty {
         send(proxy)
@@ -1060,15 +1100,20 @@ struct ChatView: View {
 
   private var composerTextField: some View {
     let placeholder = composerPlaceholder
+    let chat = model
+    var pasteText: ((String) -> Void)?
+    if chat.acceptsAttachments { pasteText = { chat.addPastedText($0) } }
     return ComposerField(
       text: Binding {
         model.draft
       } set: {
         model.draft = $0
         if model.hasActionError { model.error = nil }
-      }, focused: $composerFocused, placeholder: placeholder,
+      }, focused: $composerFocused, cursor: $composerCursor,
+      placeholder: placeholder,
       maxLines: verticalSizeClass == .compact ? 1 : dynamicTypeSize.isAccessibilitySize ? 3 : 8,
-      acceptsImagePaste: model.conversation.canAttachFiles, onPasteImages: model.addAttachments
+      acceptsImagePaste: model.conversation.canAttachFiles, onPasteImages: model.addAttachments,
+      onPasteText: pasteText
     )
     .overlay(alignment: .topLeading) {
       if model.draft.isEmpty {

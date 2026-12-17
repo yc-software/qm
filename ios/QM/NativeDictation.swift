@@ -15,12 +15,14 @@ struct WorkspaceSpeechToTextProvider: SpeechToTextProvider {
   func availability() async throws {
     struct Capability: Decodable { let enabled: Bool }
     let capability: Capability = try await client.fetch("api/dictation")
-    guard capability.enabled else {
-      throw QMError.message("Dictation is not enabled for this account.")
-    }
+    guard capability.enabled else { throw DictationDisabled() }
   }
 
   func transcribe(file: URL) async throws -> String { try await client.transcribe(file: file) }
+}
+
+struct DictationDisabled: LocalizedError {
+  var errorDescription: String? { "Dictation is not enabled for this account." }
 }
 
 final class DictationLevel: @unchecked Sendable {
@@ -190,6 +192,7 @@ final class NativeDictationModel {
   private var operation: Task<Void, Never>?
   private var revision = UUID()
   private(set) var availabilityConfirmed = false
+  private(set) var unavailable = false
   private var availabilityCheck: Task<Void, Never>?
   private var backgroundTask = UIBackgroundTaskIdentifier.invalid
 
@@ -208,7 +211,13 @@ final class NativeDictationModel {
   func prepare() {
     guard !availabilityConfirmed, availabilityCheck == nil else { return }
     availabilityCheck = Task { [provider] in
-      availabilityConfirmed = (try? await provider.availability()) != nil
+      do {
+        try await provider.availability()
+        availabilityConfirmed = true
+        unavailable = false
+      } catch {
+        unavailable = error is DictationDisabled
+      }
       availabilityCheck = nil
     }
   }
@@ -347,12 +356,5 @@ final class NativeDictationModel {
     guard let stopAudio else { return }
     self.stopAudio = nil
     stopAudio()
-  }
-
-  static func appending(_ transcript: String, to draft: String) -> String {
-    let text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !text.isEmpty else { return draft }
-    guard !draft.isEmpty else { return text }
-    return draft + (draft.last?.isWhitespace == true ? "" : " ") + text
   }
 }
