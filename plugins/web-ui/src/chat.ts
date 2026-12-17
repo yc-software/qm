@@ -1577,7 +1577,7 @@ export function createChatSurface(
             .me=${appState.me}
             .animateWelcome=${animate}
             .onIdea=${(prompt: string) => chatState.agent && ctx.composer.fillSuggestedPrompt(prompt, chatState.agent)}
-            .onSetup=${() => sendSetupText(SLURP_START_PROMPT)}
+            .onSetup=${ctx.composer.readyToSend() ? () => sendSetupText(SLURP_START_PROMPT) : undefined}
             .base=${withBase("")}
           ></qm-onboarding-welcome>
         </div>
@@ -2530,10 +2530,7 @@ export function createChatSurface(
   }
 
   async function sendSetupText(text: string): Promise<void> {
-    const agent = chatState.agent;
-    if (!agent) return;
-    if (ctx.composer.readyToSend()) await ctx.composer.sendText(text, agent);
-    else ctx.composer.fillSuggestedPrompt(text, agent);
+    if (chatState.agent) await ctx.composer.sendText(text, chatState.agent);
   }
 
   function connectorWidget(link: ConnectorLink): TemplateResult {
@@ -2645,7 +2642,7 @@ export function createChatSurface(
         .items=${slurp.items}
         .chosen=${choice?.chosen}
         .working=${Boolean(choice?.latest) && streaming}
-        .ready=${!streaming}
+        .ready=${!streaming && ctx.composer.readyToSend()}
         .onConfirm=${(checked: string[]) => sendSetupText(slurpConfirmMessage(slurp.items, checked))}
       ></qm-onboarding-slurp>`;
     }
