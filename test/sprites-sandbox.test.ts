@@ -697,6 +697,25 @@ test("destroying a scope exports the home to the snapshot store first and a repl
   assert.equal(typeof make().persistHomeSnapshot, "undefined");
 });
 
+test("a lost Sprites exec result during upload does not replay the transfer or prevent a fresh restore", async () => {
+  const snapshots = testSnapshotStore();
+  const s = make({ snapshots });
+  const h = await s.provision(scope);
+  await s.run(h, 'printf saved > "$HOME/note"');
+  const create = snapshots.createUpload;
+  let uploads = 0;
+  snapshots.createUpload = async (id, signal) => {
+    uploads++;
+    fake.stallAfterRun(h.id);
+    return create(id, signal);
+  };
+  await s.destroyScope!(scope);
+  assert.equal(uploads, 1);
+  assert.ok(!fake.names().includes(h.id));
+  const fresh = await s.provision(scope);
+  assert.equal((await s.run(fresh, 'cat "$HOME/note"')).stdout, "saved");
+});
+
 test("a job computer's home is never snapshotted, on teardown or destroy", async () => {
   const snapshots = testSnapshotStore();
   const s = make({ snapshots });

@@ -7,6 +7,7 @@ import { retryAfterMs, retryOperation, withTimeout } from "../util/async.ts";
 import { swallow, errMessage } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
 import { createExecProcessSessions, processSessionDir, type ExecProcessIo } from "./exec-process-session.ts";
+import { execDetached } from "./exec-detached.ts";
 import {
   createBackendBlobStaging,
   createExecExport,
@@ -120,6 +121,8 @@ export interface SpritesSandboxOptions extends BlobStagingOptions {
   onError?: (e: { category: string; code: string; message: string; scopeLabel?: string }) => void;
 }
 
+class SpriteSubmissionUnconfirmed extends Error {}
+
 interface RawExec {
   rc: number;
   stdout: Buffer;
@@ -188,7 +191,8 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
     const exited = new Promise<number>((resolve, reject) => {
       const fail = (detail: string): void => {
         const phase = submissionStarted ? "script submission started; execution unknown" : "script not submitted";
-        reject(new Error(`sprites exec: WebSocket error (${phase}): ${detail}`));
+        const Failure = submissionStarted ? SpriteSubmissionUnconfirmed : Error;
+        reject(new Failure(`sprites exec: WebSocket error (${phase}): ${detail}`));
       };
       cmd.on("error", (e) => fail(withoutSdkUrl(e.message)));
       cmd.once("exit", (code) => {
@@ -347,7 +351,19 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
         store: opts.snapshots,
         io: {
           runCommand: async (name, script, timeoutMs) => {
-            const r = await execRaw(name, script, Math.ceil(timeoutMs / 1000));
+            const seconds = Math.ceil(timeoutMs / 1000);
+            const r =
+              seconds <= KEEPALIVE_RENEW_SEC
+                ? await execRaw(name, script, seconds)
+                : await execDetached(
+                    "sprites",
+                    execRaw,
+                    "/tmp",
+                    name,
+                    `umask 077; setsid timeout -k 5 ${seconds} sh -c ${shq(script)}`,
+                    seconds,
+                    (error) => error instanceof SpriteSubmissionUnconfirmed,
+                  );
             return { exitCode: r.code, stdout: r.stdout, stderr: r.stderr };
           },
           readFileBytes: readAbsBytes,
