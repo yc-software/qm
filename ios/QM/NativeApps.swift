@@ -26,9 +26,9 @@ struct NativeApp: Decodable, Identifiable {
     } ?? id
   }
   var canManage: Bool { permission == "write" }
-  func tab(user: String) -> String {
+  func tab(user: String, personalScope: String) -> String {
     if status == "archived" { return "Archived" }
-    return ownerScopeId == "personal:\(user)"
+    return ownerScopeId == personalScope
       || (ownerScopeId.flatMap(ScopeKind.init(scopeId:)) != .personal && createdBy == user)
       ? "Yours" : "Shared"
   }
@@ -53,6 +53,7 @@ struct NativeAppResult: Decodable { let app: NativeApp }
 struct NativeAppsView: View {
   let client: APIClient
   let user: String
+  let personalScope: String
   var scope: String? = nil
   @State private var apps: [NativeApp] = []
   @State private var tab = "Yours"
@@ -61,7 +62,7 @@ struct NativeAppsView: View {
   @State private var loading = true
   private var filtered: [NativeApp] {
     apps.filter {
-      $0.tab(user: user) == tab
+      $0.tab(user: user, personalScope: personalScope) == tab
         && (scope == nil || $0.ownerScopeId == scope || $0.createdInScope == scope)
         && (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query))
     }
@@ -78,7 +79,8 @@ struct NativeAppsView: View {
       }
       ForEach(filtered) { app in
         NavigationLink {
-          NativeAppDetail(client: client, user: user, original: app)
+          NativeAppDetail(
+            client: client, user: user, personalScope: personalScope, original: app)
         } label: {
           VStack(alignment: .leading, spacing: 6) {
             Text(app.title).font(.headline)
@@ -127,6 +129,7 @@ struct NativeAppsView: View {
 struct NativeAppDetail: View {
   let client: APIClient
   let user: String
+  let personalScope: String
   let original: NativeApp
   @State private var current: NativeApp?
   @State private var loader = LoadGuard()
@@ -172,7 +175,7 @@ struct NativeAppDetail: View {
               title: "Change app URL", busyTitle: "Saving…",
               busy: busy && mutationAction == "name")
           }
-          if app.ownerScopeId == "personal:\(user)" {
+          if app.ownerScopeId == personalScope {
             NavigationLink("Permissions") { NativeAppPermissions(client: client, app: app) }
           }
           Button {

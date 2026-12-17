@@ -82,8 +82,7 @@ final class ContextsModel {
       let known = Set(loaded.map(\.id))
       conversations[scopeId] = DraftStore.merging(
         loaded + page.sessions.filter { !known.contains($0.id) },
-        account: client.baseURL.absoluteString + user,
-        personalScope: contexts.first(where: \.isPersonal)?.scopeId
+        account: client.baseURL.absoluteString + user
       ).filter { $0.scopeId == scopeId }
       nextCursors[scopeId] = page.nextCursor
     } catch is CancellationError {
@@ -325,10 +324,14 @@ struct ContextDetailView: View {
   @ViewBuilder
   private func resourceDestination(_ resource: Resource) -> some View {
     switch resource {
-    case .apps: NativeAppsView(client: model.client, user: identity.user, scope: context.scopeId)
+    case .apps:
+      NativeAppsView(
+        client: model.client, user: identity.user, personalScope: identity.personalScope,
+        scope: context.scopeId)
     case .files: NativeFilesView(client: model.client, scope: context.scopeId)
     case .skills:
-      NativeSkillsView(client: model.client, user: identity.user, scope: context.scopeId)
+      NativeSkillsView(
+        client: model.client, personalScope: identity.personalScope, scope: context.scopeId)
     case .model: RuntimeControlsView(client: model.client, scopeID: context.scopeId)
     }
   }

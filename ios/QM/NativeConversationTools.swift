@@ -2,6 +2,7 @@ import SwiftUI
 
 struct NativeConversationTools: View {
   @Bindable var model: ChatModel
+  @Environment(\.qmIdentity) private var identity
   @State private var sharing = false
   @State private var choosingModel = false
   @State private var fork: Conversation?
@@ -51,12 +52,17 @@ struct NativeConversationTools: View {
         NavigationLink("Files") {
           NativeFilesView(client: model.client, scope: model.conversation.scopeId)
         }
-        NavigationLink("Skills") {
-          NativeSkillsView(
-            client: model.client, user: model.user, scope: model.conversation.scopeId)
-        }
-        NavigationLink("Apps") {
-          NativeAppsView(client: model.client, user: model.user, scope: model.conversation.scopeId)
+        if let identity {
+          NavigationLink("Skills") {
+            NativeSkillsView(
+              client: model.client, personalScope: identity.personalScope,
+              scope: model.conversation.scopeId)
+          }
+          NavigationLink("Apps") {
+            NativeAppsView(
+              client: model.client, user: model.user, personalScope: identity.personalScope,
+              scope: model.conversation.scopeId)
+          }
         }
         Button("Model and effort") { choosingModel = true }
       }

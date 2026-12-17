@@ -142,7 +142,7 @@ final class NativePeopleSearchTests: XCTestCase {
       client: server.client(
         ["GET /api/search": messages, "GET /api/resources/search": resources],
         holding: holding),
-      user: "alice")
+      user: "alice", personalScope: "personal:a1")
   }
 
   func testWorkspaceSearchRunsMessagesAndResourcesTogetherGroupedByKind() async {
@@ -280,10 +280,10 @@ final class NativePeopleSearchTests: XCTestCase {
   func testAskStartsPersonalConversationDraftedWithTheQuery() {
     let model = workspaceSearch()
     model.query = "  launch plan "
-    let chat = model.ask(personalScope: nil)
+    let chat = model.ask()
     XCTAssertTrue(chat.draft.hasSuffix(" launch plan"))
     XCTAssertFalse(chat.draft.hasSuffix("  launch plan"))
-    XCTAssertEqual(chat.conversation.scopeId, "personal:alice")
+    XCTAssertEqual(chat.conversation.scopeId, "personal:a1")
     XCTAssertEqual(chat.conversation.localOnly, true)
     XCTAssertEqual(chat.conversation.threadRef, "web:alice:\(chat.conversation.id)")
     XCTAssertTrue(server.calls.isEmpty)
@@ -299,7 +299,7 @@ final class NativePeopleSearchTests: XCTestCase {
     let opening = Task {
       _ = try await NativeResourceTarget.resolve(
         ResourceSearchHit(id: "sk1", kind: "skills", title: "Launch", snippet: ""),
-        client: client, user: "alice")
+        client: client, user: "alice", personalScope: "personal:a1")
     }
     func listed() -> Bool {
       Set(server.calls.map(\.route)).isSuperset(of: ["GET /api/skills", route])
@@ -343,7 +343,9 @@ final class NativePeopleSearchTests: XCTestCase {
     ])
     func detail(_ kind: String, _ id: String) async throws -> String? {
       let hit = ResourceSearchHit(id: id, kind: kind, title: "Launch", snippet: "")
-      return switch try await NativeResourceTarget.resolve(hit, client: client, user: "alice") {
+      let target = try await NativeResourceTarget.resolve(
+        hit, client: client, user: "alice", personalScope: "personal:a1")
+      return switch target {
       case .skill(_, let skill): "skill \(skill.id)"
       case .cron(_, let cron): "cron \(cron.id)"
       case .app(let app): "app \(app.id)"
@@ -382,7 +384,8 @@ final class NativePeopleSearchTests: XCTestCase {
     ] {
       let hit = ResourceSearchHit(id: id, kind: kind, title: "Launch", snippet: "")
       do {
-        _ = try await NativeResourceTarget.resolve(hit, client: client, user: "alice")
+        _ = try await NativeResourceTarget.resolve(
+          hit, client: client, user: "alice", personalScope: "personal:a1")
         XCTFail("Expected the load failure")
       } catch {
         XCTAssertEqual(error.localizedDescription, message)

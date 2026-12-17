@@ -24,7 +24,7 @@ struct WorkspaceTests {
 
   private func workspace() throws -> Workspace {
     let server = NativeRouteProtocol.Server()
-    server.reply("GET /me", #"{"user":"test"}"#)
+    server.reply("GET /me", #"{"user":"test","personalScope":"personal:test"}"#)
     server.reply("GET /api/contexts", #"{"contexts":[]}"#)
     let model = AppModel(
       defaults: UserDefaults(suiteName: "workspace-\(server.host)")!,
@@ -691,9 +691,10 @@ struct WorkspaceTests {
   }
 
   @Test func browseUsesServerCapabilities() throws {
-    let restricted = try JSONDecoder().decode(Identity.self, from: Data(#"{"user":"test"}"#.utf8))
+    let me = #""user":"test","personalScope":"personal:test""#
+    let restricted = try JSONDecoder().decode(Identity.self, from: Data("{\(me)}".utf8))
     let full = try JSONDecoder().decode(
-      Identity.self, from: Data(#"{"user":"test","permissions":["inbox","loops","admin"]}"#.utf8))
+      Identity.self, from: Data(#"{\#(me),"permissions":["inbox","loops","admin"]}"#.utf8))
     let basicIDs = Set(WorkspaceDestination.available(to: restricted).map(\.id))
     let fullIDs = Set(WorkspaceDestination.available(to: full).map(\.id))
     #expect(!basicIDs.contains("inbox"))

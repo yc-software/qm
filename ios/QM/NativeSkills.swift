@@ -40,7 +40,7 @@ struct NativeSkillResult: Decodable { let skill: NativeSkill }
 @MainActor @Observable
 final class SkillsModel {
   let client: APIClient
-  let user: String
+  let personalScope: String
   var skills: [NativeSkill] = []
   var contexts: [WorkspaceContext] = []
   var loaded = false
@@ -49,11 +49,10 @@ final class SkillsModel {
   private let loader = LoadGuard()
   var loading: Bool { loader.loading }
   var revision: UUID { loader.revision }
-  init(client: APIClient, user: String) {
+  init(client: APIClient, personalScope: String) {
     self.client = client
-    self.user = user
+    self.personalScope = personalScope
   }
-  var personalScope: String { "personal:\(user)" }
   var createContexts: [WorkspaceContext] {
     contexts.filter {
       $0.scopeId != personalScope
@@ -101,8 +100,8 @@ struct NativeSkillsView: View {
   @State private var scope = "all"
   @State private var source = "All sources"
   @State private var creating = false
-  init(client: APIClient, user: String, scope: String? = nil) {
-    _model = State(initialValue: SkillsModel(client: client, user: user))
+  init(client: APIClient, personalScope: String, scope: String? = nil) {
+    _model = State(initialValue: SkillsModel(client: client, personalScope: personalScope))
     _scope = State(initialValue: scope ?? "all")
   }
   private var skills: [NativeSkill] {

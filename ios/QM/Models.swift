@@ -2,7 +2,7 @@ import Foundation
 
 struct Identity: Decodable {
   let user: String
-  var personalScope: String? = nil
+  let personalScope: String
   let companyName: String?
   let displayName: String?
   var suggestedActivities: [SuggestedActivity]? = nil
@@ -62,13 +62,11 @@ struct Conversation: Codable, Identifiable, Hashable {
     var paused: Bool { status == "paused" }
   }
 
-  static func draft(user: String, scopeId: String? = nil, channelName: String? = nil)
-    -> Conversation
-  {
+  static func draft(user: String, scopeId: String, channelName: String? = nil) -> Conversation {
     let id = UUID().uuidString.lowercased()
     return Conversation(
-      id: id, scopeId: scopeId ?? "personal:\(user)", threadRef: "web:\(user):\(id)",
-      surface: "web", channelName: channelName, localOnly: true)
+      id: id, scopeId: scopeId, threadRef: "web:\(user):\(id)", surface: "web",
+      channelName: channelName, localOnly: true)
   }
 
   var isShared: Bool { [.group, .channel].contains(ScopeKind(scopeId: scopeId)) }
