@@ -45,7 +45,7 @@ import type { Delivery } from "../types.ts";
 import { liveRunHoldsDelivery, runDeliveryId, type TurnFlow } from "../surfaces/turn-flow.ts";
 import { cleanAgentReplyForSlack, stripSlackDirectives } from "./messaging.ts";
 import { cronIdOf } from "../sessions/session-store.ts";
-import { slackErrorCode } from "./payloads.ts";
+import { CONVERSATION_READ_MARGIN_SECONDS, slackErrorCode } from "./payloads.ts";
 import { SLACK_DELIVERY_CLAIM_MS } from "./delivery-jobs.ts";
 import { slackRetryAfterMs, slackUserIdFor } from "./delivery.ts";
 import type { SlackStatusCard } from "./session-status.ts";
@@ -342,7 +342,7 @@ export function createSlackDeliverer(deps: {
               postClient,
               { channel, ...(threadTs ? { thread_ts: threadTs } : {}) },
               d.idempotencyKey ?? d.id,
-              verifyOldest ?? String(Date.now() / 1000 - 60),
+              verifyOldest ?? String(Date.now() / 1000 - CONVERSATION_READ_MARGIN_SECONDS),
             ).catch(swallowUnlessRateLimited("slack: delivered-marker probe"));
           if (editRef) {
             const unfurlLinks = runId ? false : d.destination.unfurlLinks;

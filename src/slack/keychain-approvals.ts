@@ -1,7 +1,7 @@
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
 import type { KeychainApprovalView } from "../credentials/keychain-approval.ts";
 import type { Directory } from "./directory.ts";
-import { parseBlockAction, parseInteractionBody } from "./payloads.ts";
+import { CONVERSATION_READ_MARGIN_SECONDS, parseBlockAction, parseInteractionBody } from "./payloads.ts";
 import { updateSlackMessage } from "./messaging.ts";
 import { escapeSlackText } from "./mrkdwn.ts";
 import { findPostedByKey, postWithVerify, slackReplyArgs } from "./delivery.ts";
@@ -79,7 +79,12 @@ export async function deliverKeychainCard(
     return;
   }
   const where = { channel, ...(threadTs ? { thread_ts: threadTs } : {}) };
-  const posted = await findPostedByKey(client, where, key, String((view.ask.createdAt - 60_000) / 1000));
+  const posted = await findPostedByKey(
+    client,
+    where,
+    key,
+    String(view.ask.createdAt / 1000 - CONVERSATION_READ_MARGIN_SECONDS),
+  );
   if (posted) await updateSlackMessage(client, channel, posted.ts, card.text, card.blocks);
 }
 
