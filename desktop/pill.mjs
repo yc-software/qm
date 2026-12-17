@@ -5,12 +5,12 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const directory = path.dirname(fileURLToPath(import.meta.url));
 const page = path.join(directory, "pill.html");
 const pageUrl = pathToFileURL(page).href;
-const width = 470;
+const width = 580;
 const height = 64;
 let window;
 let latest;
 
-export function registerPill({ open, stop, take, dismiss }) {
+export function registerPill({ open, stop, take, dismiss, never }) {
   const handle = (channel, run) =>
     ipcMain.handle(channel, (event) => {
       if (!window || event.sender !== window.webContents || event.senderFrame?.url !== pageUrl)
@@ -24,6 +24,7 @@ export function registerPill({ open, stop, take, dismiss }) {
   handle("qm:pill-stop", stop);
   handle("qm:pill-take", take);
   handle("qm:pill-dismiss", dismiss);
+  handle("qm:pill-never", never);
 }
 
 export function showPill(state) {

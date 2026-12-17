@@ -12,6 +12,7 @@ import { downloadModel } from "./transcription.mjs";
 import {
   automatic,
   local,
+  prompting,
   providerLabels,
   providerProblem,
   afterSettingsSaved,
@@ -487,7 +488,7 @@ async function calendarEvent() {
 }
 
 function offer(next) {
-  if (recording || !enabled) return;
+  if (recording || !enabled || !prompting) return;
   clearTimeout(promptHidden);
   prompt = next;
   promptHidden = setTimeout(dismissPrompt, Math.max(0, next.hideAt - Date.now()));
@@ -498,6 +499,12 @@ function dismissPrompt() {
   if (!prompt) return;
   clearTimeout(promptHidden);
   prompt = undefined;
+  render();
+}
+
+async function setPrompting(on) {
+  await saveSettings(() => ({ prompting: on }));
+  if (!on) dismissPrompt();
   render();
 }
 
@@ -512,7 +519,7 @@ async function takeNotes() {
 }
 
 async function checkCalendar() {
-  if (!enabled || recording) return;
+  if (!enabled || recording || !prompting) return;
   let found;
   try {
     found = await calendar();
@@ -541,6 +548,7 @@ function microphoneChanged(apps) {
   void afterSettingsSaved(async () => {
     if (meetingNow !== name || recording || !enabled) return;
     if (automatic && callApps.has(name)) return void startRecording(name);
+    if (!prompting) return;
     const event = await calendarEvent();
     if (meetingNow !== name || recording) return;
     if (prompt && event?.id === prompt.key) {
@@ -596,6 +604,15 @@ export function meetingMenu() {
       enabled: true,
       click: ({ checked }) => saveSettings(() => ({ automatic: checked })).then(render, settingNotSaved),
     },
+    {
+      id: "meeting-prompting",
+      label: "Offer to Take Meeting Notes",
+      type: "checkbox",
+      checked: prompting,
+      visible: enabled,
+      enabled: true,
+      click: ({ checked }) => setPrompting(checked).catch(settingNotSaved),
+    },
   ];
 }
 
@@ -615,6 +632,12 @@ export function configureMeetings(options) {
     stop: () => void stopRecording(),
     take: takeNotes,
     dismiss: dismissPrompt,
+    never: () =>
+      setPrompting(false).then(
+        () =>
+          notify("QM won't offer to take meeting notes", "Turn this back on in File → Offer to Take Meeting Notes."),
+        settingNotSaved,
+      ),
   });
 }
 

@@ -11,6 +11,7 @@ const electronNet = {};
 const electronApp = {};
 const powerMonitor = new EventEmitter();
 const recorder = {};
+const seen = { prompts: [] };
 vm.runInNewContext(await readFile(new URL("../segments.js", import.meta.url), "utf8"), context);
 
 function segments(loud, until = 40_000) {
@@ -58,11 +59,19 @@ test("meeting detection counts only listed meeting apps, including browser helpe
       systemPreferences: { getMediaAccessStatus: () => "granted" },
     },
   });
-  mock.module("../pill.mjs", { namedExports: { pillLevel() {}, registerPill() {}, showPill() {} } });
+  mock.module("../pill.mjs", {
+    namedExports: {
+      pillLevel() {},
+      registerPill: (handlers) => Object.assign(seen, handlers),
+      showPill: (state) => seen.prompts.push(state?.prompt?.title),
+    },
+  });
   mock.module("../meeting-tray.mjs", {
     namedExports: { hideMeetingTray() {}, showMeetingTray() {}, trayRecording() {} },
   });
-  mock.module("../desk.mjs", { namedExports: { startWhisper() {}, watchMicrophone() {} } });
+  mock.module("../desk.mjs", {
+    namedExports: { startWhisper() {}, watchMicrophone: (changed) => void (seen.microphone = changed) },
+  });
   mock.module("../recorder.mjs", {
     namedExports: { registerRecorder() {}, startCapture: (options) => recorder.start(options) },
   });
@@ -179,8 +188,38 @@ test("the picker and File menu commit one preference before recording and never 
   assert.deepEqual(starts, [false]);
   assert.equal(meetingState().provider, "openai");
   assert.equal(menu("openai").checked, true);
-  assert.deepEqual(JSON.parse(await readFile(file, "utf8")), { automatic: true, local: false });
+  assert.deepEqual(JSON.parse(await readFile(file, "utf8")), { automatic: true, local: false, prompting: true });
   await assert.rejects(setTranscriptionProvider("local"), /cannot change during a recording/);
+});
+
+test("Don't show again stops meeting prompts until the File menu turns them back on", { timeout: 5000 }, async (t) => {
+  const folder = await mkdtemp(path.join(tmpdir(), "qm-prompting-"));
+  electronApp.getPath = () => folder;
+  const file = path.join(folder, "meetings.json");
+  await writeFile(file, JSON.stringify({ local: false }));
+  const { configureMeetings, meetingMenu, refreshMeetings } = await import("../meetings.mjs");
+  const settings = { enabled: true };
+  configureMeetings({ request: async () => Response.json(settings), openNotes() {}, publish() {} });
+  t.after(async () => {
+    settings.enabled = false;
+    await refreshMeetings();
+  });
+  await refreshMeetings();
+  seen.prompts.length = 0;
+  const toggle = () => meetingMenu().find((item) => item.id === "meeting-prompting");
+  const call = async (bundle, title) => {
+    seen.microphone([]);
+    seen.microphone([{ bundle_id: bundle, pid: 1 }]);
+    while (title && seen.prompts.at(-1) !== title) await new Promise((resolve) => setTimeout(resolve, 5));
+  };
+  await call("us.zoom.xos", "Zoom call");
+  await seen.never();
+  assert.equal(toggle().checked, false);
+  assert.deepEqual(JSON.parse(await readFile(file, "utf8")), { automatic: false, local: false, prompting: false });
+  await call("com.microsoft.teams");
+  await toggle().click({ checked: true });
+  await call("com.apple.FaceTime", "FaceTime call");
+  assert.deepEqual([...new Set(seen.prompts)], ["Zoom call", undefined, "FaceTime call"]);
 });
 
 test("a saved transcription model of the wrong size is downloaded again", async () => {

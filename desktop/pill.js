@@ -52,6 +52,7 @@
   pill.addEventListener("click", () => host.open());
   document.getElementById("take").addEventListener("click", () => host.take());
   document.getElementById("dismiss").addEventListener("click", () => host.dismiss());
+  document.getElementById("never").addEventListener("click", () => host.never());
   document.getElementById("stop").addEventListener("click", (event) => {
     event.stopPropagation();
     host.stop();

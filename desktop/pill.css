@@ -154,6 +154,18 @@ body {
 .take:hover {
   background: #e8e8e8;
 }
+.never {
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #999;
+  font: inherit;
+  cursor: pointer;
+}
+.never:hover {
+  color: #fff;
+}
 .dismiss {
   flex: none;
   position: relative;
