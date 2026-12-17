@@ -1,5 +1,5 @@
 import { PageChanged, PageForgotten, PageInvalid, isPageSlug, type MemoryPage } from "../memory/pages.ts";
-import type { PageWriter } from "../memory/page-store.ts";
+import type { MessageRef, PageWriter } from "../memory/page-store.ts";
 import { scopeActor, type ScopeId } from "../types.ts";
 import { untrustedText } from "../util/text.ts";
 import { botSession, exchangeWindow, renderExchanges, type Exchange } from "./bot-exchanges.ts";
@@ -8,6 +8,7 @@ import {
   deliberateForgets,
   draftOf,
   forgottenList,
+  withoutForgotten,
   indexOf,
   jsonChanges,
   pageInFull,
@@ -66,6 +67,7 @@ function repairLinks(body: string, live: ReadonlySet<string>, mergedInto: Readon
 
 async function evidence(
   deps: MemoryJobDeps,
+  scope: ScopeId,
   personaId: string,
   cursors: readonly BotMemoryCursor[],
   sinceAt: number,
@@ -77,13 +79,19 @@ async function evidence(
     const session = await botSession(deps.sessions, cursor.sessionId);
     const seqs = cursor.eligibleSeqs.slice(-DREAM_EVIDENCE_TURNS);
     if (!session || !seqs.length) continue;
-    const window = await exchangeWindow(
+    const window = await withoutForgotten(
       deps,
-      personaId,
-      session,
-      { reviewedSeq: seqs[0]! - 1, notedSeq: cursor.notedSeq, eligibleSeqs: seqs },
-      room,
-      sinceAt,
+      scope,
+      session.id,
+      await exchangeWindow(
+        deps,
+        personaId,
+        session,
+        { reviewedSeq: seqs[0]! - 1, notedSeq: cursor.notedSeq, eligibleSeqs: seqs },
+        room,
+        sinceAt,
+      ),
+      {},
     );
     room -= window.exchanges.reduce((sum, ex) => sum + ex.text.length, 0);
     found.push(...window.exchanges);
@@ -107,7 +115,7 @@ export async function dreamNotebook(
     return "unchanged since last dream";
   if (!deps.agent.oneShot) return "no model";
   const forgotten = await deliberateForgets(deps.pages, scope);
-  const recent = await evidence(deps, personaId, cursors, dreamedAt ?? 0);
+  const recent = await evidence(deps, scope, personaId, cursors, dreamedAt ?? 0);
   const shown = shownPages(pages, new Set(changed.map((c) => c.slug)), DREAM_PAGE_CHARS);
   bump(counts, "pages", pages.length);
   bump(counts, "pagesShown", shown.length);
@@ -151,7 +159,12 @@ async function applyDream(
     if (change.op === "update" && str(change.slug)) {
       const page = versionOf(str(change.slug)!);
       if (!page) return bump(counts, "ignored");
-      await deps.pages.write(scope, page.slug, { ...page, ...draftOf(change) }, { ...by, ifVersion: page.version });
+      await deps.pages.write(
+        scope,
+        page.slug,
+        { ...page, ...draftOf(change) },
+        { ...by, ifVersion: page.version, evidence: await sourcesOf(deps, scope, [page]) },
+      );
       editable.delete(page.slug);
       return bump(counts, "updated");
     }
@@ -161,7 +174,16 @@ async function applyDream(
         .filter((slug) => slug !== into?.slug)
         .map(versionOf);
       if (!into || !from.length || from.some((page) => !page)) return bump(counts, "ignored");
-      await deps.pages.write(scope, into.slug, { ...into, ...draftOf(change) }, { ...by, ifVersion: into.version });
+      await deps.pages.write(
+        scope,
+        into.slug,
+        { ...into, ...draftOf(change) },
+        {
+          ...by,
+          ifVersion: into.version,
+          evidence: await sourcesOf(deps, scope, [into, ...from.map((page) => page!)]),
+        },
+      );
       editable.delete(into.slug);
       for (const page of from) {
         try {
@@ -191,6 +213,11 @@ async function applyDream(
   }
 }
 
+async function sourcesOf(deps: MemoryJobDeps, scope: ScopeId, pages: readonly MemoryPage[]): Promise<MessageRef[]> {
+  const refs = (await Promise.all(pages.map((page) => deps.pages.evidence(scope, page.slug)))).flat();
+  return [...new Map(refs.map((ref) => [`${ref.sessionId}:${ref.seq}`, ref])).values()];
+}
+
 async function relink(
   deps: MemoryJobDeps,
   scope: ScopeId,
@@ -205,7 +232,12 @@ async function relink(
     const body = repairLinks(page.body, live, mergedInto);
     if (body === page.body) continue;
     try {
-      await deps.pages.write(scope, page.slug, { ...page, body }, { ...by, ifVersion: page.version });
+      await deps.pages.write(
+        scope,
+        page.slug,
+        { ...page, body },
+        { ...by, ifVersion: page.version, evidence: await sourcesOf(deps, scope, [page]) },
+      );
       bump(counts, "linksRepaired");
     } catch (e) {
       if (!(e instanceof PageChanged || e instanceof PageForgotten || e instanceof PageInvalid)) throw e;

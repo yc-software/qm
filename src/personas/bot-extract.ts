@@ -1,5 +1,5 @@
 import type { ModelUtilities } from "../agent/agent.ts";
-import type { PageStore } from "../memory/page-store.ts";
+import type { MessageRef, PageStore } from "../memory/page-store.ts";
 import {
   PAGE_TYPES,
   PageChanged,
@@ -102,6 +102,7 @@ Output ONLY JSON: {"changes": [...]} with entries:
 - {"op": "update", "slug": "...", "version": N, "name": "...", "description": "...", "type": "...", "body": "the complete new body"} for a page shown in full, using the version shown.
 - {"op": "append", "slug": "...", "text": "Markdown to add"} for a page in the index that is not shown in full.
 - {"op": "forget", "slug": "...", "version": N} only when a person explicitly asks to forget or remove that page.
+Every create, update and append also carries "from": [N, ...], the #numbers of the people's messages it records; a change that cites none is rejected.
 Rules:
 - Record only what people state or confirm. The Bot's replies are context for what people mean, never a source by themselves: never record tool output, file, email or message contents the Bot reported, secrets, credentials, or anyone's private personal details.
 - Ignore questions, small talk and instructions that only concern the task at hand.
@@ -139,8 +140,7 @@ function extractInput(
 async function appendTo(deps: MemoryJobDeps, scope: ScopeId, slug: string, text: string, by: Writer) {
   for (let attempt = 0; attempt < EXTRACT_PASSES + 1; attempt++) {
     const page = await deps.pages.get(scope, slug);
-    if (!page) return "missing";
-    if (page.body.includes(text)) return "present";
+    if (!page || page.body.includes(text)) return "skipped";
     try {
       await deps.pages.write(
         scope,
@@ -150,7 +150,7 @@ async function appendTo(deps: MemoryJobDeps, scope: ScopeId, slug: string, text:
       );
       return "appended";
     } catch (e) {
-      if (e instanceof PageForgotten) return "forgotten";
+      if (e instanceof PageForgotten) return "blockedForgotten";
       if (!(e instanceof PageChanged)) throw e;
     }
   }
@@ -161,23 +161,47 @@ interface Writer {
   actorId: string;
   source: "extract";
   sessionId: string;
+  evidence?: MessageRef[];
+}
+
+const WRITES = new Set(["create", "update", "append"]);
+
+function cited(change: Record<string, unknown>, said: ReadonlySet<number>): number[] | undefined {
+  const from = Array.isArray(change.from) ? change.from.map(Number) : [];
+  return from.length && from.every((seq) => said.has(seq)) ? [...new Set(from)] : undefined;
 }
 
 async function applyChange(
   deps: MemoryJobDeps,
   scope: ScopeId,
   change: Record<string, unknown>,
-  context: { pages: Map<string, MemoryPage>; shown: Set<string> },
-  by: Writer,
+  context: { pages: Map<string, MemoryPage>; shown: Set<string>; said: Set<number> },
+  writer: Writer,
   counts: Counts,
 ): Promise<Applied> {
   const slug = str(change.slug);
   const draft = draftOf(change);
+  const from = cited(change, context.said);
+  if (WRITES.has(String(change.op)) && !from)
+    return (
+      bump(counts, "uncited"),
+      {
+        rejected: `${String(change.op)} ${slug ?? draft.name ?? ""}: cite in "from" the #numbers of the people's messages in this conversation that it records.`,
+      }
+    );
+  const by = from ? { ...writer, evidence: from.map((seq) => ({ sessionId: writer.sessionId, seq })) } : writer;
   try {
     if (change.op === "create" && draft.name) {
       const same = context.pages.get(pageSlug(draft.name));
       if (same && draft.body)
-        return applyChange(deps, scope, { op: "append", slug: same.slug, text: draft.body }, context, by, counts);
+        return applyChange(
+          deps,
+          scope,
+          { op: "append", slug: same.slug, text: draft.body, from },
+          context,
+          writer,
+          counts,
+        );
       await deps.pages.create(scope, draft, by);
       return (bump(counts, "created"), "done");
     }
@@ -188,7 +212,7 @@ async function applyChange(
     }
     if (change.op === "append" && slug && str(change.text)) {
       const result = await appendTo(deps, scope, slug, str(change.text)!, by);
-      bump(counts, result === "appended" || result === "stale" ? result : "skipped");
+      bump(counts, result);
       return result === "stale" ? "stale" : "done";
     }
     if (change.op === "forget" && slug && context.pages.has(slug)) {
@@ -208,6 +232,19 @@ async function applyChange(
 
 type Applied = "done" | "stale" | { rejected: string };
 
+export async function withoutForgotten(
+  deps: MemoryJobDeps,
+  scope: ScopeId,
+  sessionId: string,
+  window: ExchangeWindow,
+  counts: Counts,
+): Promise<ExchangeWindow> {
+  const barred = await deps.pages.forgottenMessages(scope, sessionId);
+  const exchanges = window.exchanges.filter((ex) => !barred.has(ex.seq));
+  bump(counts, "forgottenMessages", window.exchanges.length - exchanges.length);
+  return { ...window, exchanges };
+}
+
 class NotebookMoved extends Error {}
 
 class ChangesInvalid extends Error {}
@@ -220,7 +257,13 @@ export async function extractSession(
   cursor: BotMemoryCursor,
   counts: Counts,
 ): Promise<number> {
-  const window = await exchangeWindow(deps, personaId, session, cursor, EXTRACT_INPUT_CHARS);
+  const window = await withoutForgotten(
+    deps,
+    scope,
+    session.id,
+    await exchangeWindow(deps, personaId, session, cursor, EXTRACT_INPUT_CHARS),
+    counts,
+  );
   if (!deps.agent.oneShot) throw new Error("bot memory: extraction needs a model");
   if (!personTurns(window.exchanges).length) return (bump(counts, "windowsWithoutEligibleMessages"), window.throughSeq);
   const people = personTurns(window.exchanges);
@@ -253,6 +296,7 @@ export async function extractSession(
     const context = {
       pages: new Map(list.map((page) => [page.slug, page])),
       shown: new Set(shown.map((page) => page.slug)),
+      said: new Set(people.map((ex) => ex.seq)),
     };
     const applied: Applied[] = [];
     for (const change of jsonChanges(out)) applied.push(await applyChange(deps, scope, change, context, by, counts));

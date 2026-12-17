@@ -148,10 +148,11 @@ export const minuteStr = (at: number) => `${dateStr(at)} ${new Date(at).toISOStr
 
 function line(ex: Exchange): string {
   const when = minuteStr(ex.at);
+  const who = ex.speakerId === null ? ex.speaker : `#${ex.seq} ${ex.speaker}`;
   if (ex.change === "deleted")
-    return `[${ex.speaker}, ${when}, DELETED this earlier message; drop anything recorded only from it] ${ex.text}`;
-  if (ex.change === "edited") return `[${ex.speaker}, ${when}, EDITED an earlier message to read] ${ex.text}`;
-  return `[${ex.speaker}, ${when}] ${ex.text}`;
+    return `[${who}, ${when}, DELETED this earlier message; drop anything recorded only from it] ${ex.text}`;
+  if (ex.change === "edited") return `[${who}, ${when}, EDITED an earlier message to read] ${ex.text}`;
+  return `[${who}, ${when}] ${ex.text}`;
 }
 
 export const renderExchanges = (exchanges: readonly Exchange[]) => exchanges.map(line).join("\n\n");

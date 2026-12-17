@@ -10,8 +10,13 @@ import { ambientTenant } from "../src/tenants/context.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 
 const draft = (name: string, body: string) => ({ name, description: `About ${name}`, type: "project" as const, body });
+const said = (prompt: string) =>
+  prompt
+    .split("[#")
+    .slice(1)
+    .map((rest) => Number(rest.slice(0, rest.indexOf(" "))));
 
-async function bot(reply: (system: string, prompt: string) => string) {
+async function bot(reply: (system: string, prompt: string) => string | Promise<string>) {
   const url = testDatabaseUrl();
   const sessions = createPostgresSessionStore(url);
   const stores = createPostgresPageStore(url);
@@ -58,9 +63,15 @@ async function bot(reply: (system: string, prompt: string) => string) {
 }
 
 test("extraction reviews every enqueued editor turn together, skipping readers, unenqueued turns, deletions and tool output", async () => {
-  const t = await bot(() =>
+  const t = await bot((_system, prompt) =>
     JSON.stringify({
-      changes: [{ op: "create", ...draft("Orientation", "Tuesday 10:00 in the Pier room (owner, 2026-12-16)") }],
+      changes: [
+        {
+          op: "create",
+          from: said(prompt),
+          ...draft("Orientation", "Tuesday 10:00 in the Pier room (owner, 2026-12-16)"),
+        },
+      ],
     }),
   );
   await t.say("U-owner", "Before Bot memory: my bank PIN is 1234", false);
@@ -115,12 +126,12 @@ test("extraction reviews every enqueued editor turn together, skipping readers, 
 
 test("a failed pass retries with backoff, never re-adds a page forgotten after the evidence, and keeps the rest of that evidence", async () => {
   let fail = true;
-  const t = await bot(() => {
+  const t = await bot((_system, prompt) => {
     if (fail) throw new Error("gateway down");
     return JSON.stringify({
       changes: [
-        { op: "create", ...draft("Badges", "Pick up at the desk (owner, 2026-12-16)") },
-        { op: "create", ...draft("Lockers", "Room 310 (owner, 2026-12-16)") },
+        { op: "create", from: said(prompt), ...draft("Badges", "Pick up at the desk (owner, 2026-12-16)") },
+        { op: "create", from: said(prompt), ...draft("Lockers", "Room 310 (owner, 2026-12-16)") },
       ],
     });
   });
@@ -151,9 +162,15 @@ test("a failed pass retries with backoff, never re-adds a page forgotten after t
 
 test("an invalid proposed page is sent back to the model and the turn stays pending until a valid one saves", async () => {
   let valid = false;
-  const t = await bot(() =>
+  const t = await bot((_system, prompt) =>
     JSON.stringify({
-      changes: [{ op: "create", ...draft("Parking", "Level 2 after 6pm"), ...(valid ? {} : { description: "" }) }],
+      changes: [
+        {
+          op: "create",
+          ...draft("Parking", "Level 2 after 6pm"),
+          ...(valid ? { from: said(prompt) } : { from: said(prompt).slice(0, 1), description: "" }),
+        },
+      ],
     }),
   );
   await t.say("U-owner", "Parking is on level 2 after 6pm", true);
@@ -174,6 +191,36 @@ test("an invalid proposed page is sent back to the model and the turn stays pend
   assert.deepEqual(
     (await t.pages.list(t.scope)).map((page) => page.slug),
     ["parking"],
+  );
+});
+
+test("a person forget that lands while extraction is in flight bars the forgotten messages and keeps the rest", async () => {
+  let forgetMidPass = async () => {};
+  const t = await bot(async (_system, prompt) => {
+    await forgetMidPass();
+    const [badges, lockers] = said(prompt);
+    return JSON.stringify({
+      changes: [
+        { op: "create", from: [badges], ...draft("Badge pickup", "Front desk (owner, 2026-12-16)") },
+        { op: "create", from: [lockers], ...draft("Lockers", "Room 310 (owner, 2026-12-16)") },
+      ],
+    });
+  });
+  const badges = await t.say("U-owner", "Badges are picked up at the front desk", true);
+  await t.say("U-owner", "Lockers moved to room 310", true);
+  const by = { actorId: "U-owner", source: "tool" as const, evidence: [{ sessionId: t.session.id, seq: badges.seq }] };
+  const page = await t.pages.create(t.scope, draft("Badges", "front desk"), by);
+  forgetMidPass = async () => void (await t.pages.forget(t.scope, page.slug, { actorId: "U-owner", source: "tool" }));
+  t.later(EXTRACT_IDLE_MS + 1);
+  await t.jobs.sweep();
+
+  const status = await t.jobs.status(ambientTenant(), t.scope);
+  assert.equal(status.job?.lastExtract?.outcome, "ok");
+  assert.equal(status.job?.lastExtract?.counts?.blockedForgotten, 1);
+  assert.equal(status.pendingSessions, 0);
+  assert.deepEqual(
+    (await t.pages.list(t.scope)).map((p) => p.slug),
+    ["lockers"],
   );
 });
 
