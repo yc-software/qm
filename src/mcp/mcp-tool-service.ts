@@ -1,4 +1,4 @@
-import type { ConnectorTokenStore } from "../credentials/keychain.ts";
+import { liveConnector, connectorHandle, type ConnectorTokenStore } from "../credentials/keychain.ts";
 import { recordAuditInBinding, type AuditLog } from "../audit/audit-log.ts";
 import { errMessage, reportFailureAs } from "../util/errors.ts";
 import { snippet } from "../util/text.ts";
@@ -616,7 +616,7 @@ export function createMcpToolService(opts: {
     const status = await opts.userTokens
       .connectorTokenStatus(server.credentialHost, principalId, server.credentialAccountType)
       .catch(reportFailureAs("mcp: connector status", null));
-    return Boolean(status?.connected && !status.needsReconnect);
+    return liveConnector(status ?? undefined);
   }
 
   function refreshIfStale(state: ReturnType<typeof tenantState>): void {
@@ -686,7 +686,8 @@ export function createMcpToolService(opts: {
         opts.userTokens?.listConnectorsByOwners?.([principalId]),
         publicOAuthClientsReady(),
       ]);
-      const accounts = inventory?.get(principalId)?.filter((item) => item.connected && !item.needsReconnect) ?? [];
+      const accounts = inventory?.get(principalId)?.filter(liveConnector) ?? [];
+      const handles = new Set(accounts.map((item) => connectorHandle(item.host, item.accountType)));
       const hosts = new Set(accounts.map((item) => item.host));
       const providers = oauthProviderEntries()
         .filter(([, provider]) => provider.hosts.some((host) => hosts.has(host)))
@@ -696,10 +697,8 @@ export function createMcpToolService(opts: {
         if (tool.signIn || !servesTurn(server, principalId, personalScope(principalId))) return false;
         return (
           server.credentialScope !== "per-user" ||
-          accounts.some(
-            (item) =>
-              item.host === server.credentialHost &&
-              (item.accountType ?? "default") === (server.credentialAccountType ?? "default"),
+          Boolean(
+            server.credentialHost && handles.has(connectorHandle(server.credentialHost, server.credentialAccountType)),
           )
         );
       });
