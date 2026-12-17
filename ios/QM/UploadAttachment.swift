@@ -17,7 +17,20 @@ struct UploadAttachment: Codable, Identifiable, Sendable, Equatable {
   let blobId: String
   var localSHA: String? = nil
   var uploadedAt: Double? = nil
+  var pastedCharacters: Int? = nil
   var id: String { blobId }
+  var isImage: Bool { mimetype.hasPrefix("image/") }
+
+  var label: String {
+    guard let count = pastedCharacters else { return name }
+    let thousands = Double(count) / 1000
+    let shown =
+      count < 1000
+      ? "\(count)"
+      : thousands < 9.95
+        ? String(format: "%.1fk", thousands) : "\(Int(thousands.rounded()))k"
+    return "Pasted text · \(shown) chars"
+  }
 }
 
 enum AttachmentCache {
@@ -230,6 +243,20 @@ struct PickedMedia: Transferable {
 @MainActor enum AttachmentSource {
   case file(URL)
   case media(name: String, load: @Sendable () async throws -> URL)
+  case pasted(String, name: String)
+
+  static func pastedText(_ text: String, besides names: [String]) -> AttachmentSource {
+    let name =
+      (1...AttachmentUpload.maximumFiles + 1).lazy
+      .map { $0 == 1 ? "pasted-text.txt" : "pasted-text-\($0).txt" }
+      .first { !names.contains($0) } ?? "pasted-text.txt"
+    return .pasted(text, name: name)
+  }
+
+  var pastedCharacters: Int? {
+    guard case .pasted(let text, _) = self else { return nil }
+    return text.utf16.count
+  }
 
   static func photos(_ items: [PhotosPickerItem], date: Date = Date()) -> [AttachmentSource] {
     items.enumerated().map { ordinal, item in
@@ -291,7 +318,7 @@ struct PickedMedia: Transferable {
   var name: String {
     switch self {
     case .file(let url): return url.lastPathComponent
-    case .media(let name, _): return name
+    case .media(let name, _), .pasted(_, let name): return name
     }
   }
 
@@ -305,6 +332,11 @@ struct PickedMedia: Transferable {
       let suffix = url.pathExtension
       return try await AttachmentUpload.prepare(
         url, name: suffix.isEmpty ? name : "\(name).\(suffix)")
+    case .pasted(let text, let name):
+      let url = PickedMedia.scratch("txt")
+      defer { try? FileManager.default.removeItem(at: url) }
+      try Data(text.utf8).write(to: url, options: .completeFileProtection)
+      return try await AttachmentUpload.prepare(url, name: name)
     }
   }
 }
@@ -437,6 +469,159 @@ private struct AttachmentRowStyle: ButtonStyle {
   }
 }
 
+struct DroppedFile: Transferable {
+  let name: String
+  let url: URL
+
+  static var transferRepresentation: some TransferRepresentation {
+    FileRepresentation(importedContentType: .item) { try DroppedFile(copying: $0.file) }
+  }
+
+  init(copying file: URL) throws {
+    guard (try? file.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else {
+      name = file.deletingPathExtension().lastPathComponent
+      url = PickedMedia.scratch(file.pathExtension)
+      try FileManager.default.copyItem(at: file, to: url)
+      return
+    }
+    name = file.lastPathComponent
+    url = PickedMedia.scratch("zip")
+    var failure: NSError?
+    var copied: Result<Void, any Error> = .success(())
+    NSFileCoordinator().coordinate(readingItemAt: file, options: .forUploading, error: &failure) {
+      [url] zip in copied = Result { try FileManager.default.copyItem(at: zip, to: url) }
+    }
+    if let failure { throw failure }
+    try copied.get()
+  }
+
+  @MainActor var source: AttachmentSource { .media(name: name) { [url] in url } }
+}
+
+struct AttachmentDrop: ViewModifier {
+  let enabled: Bool
+  let onSelect: ([AttachmentSource]) -> Void
+  @State private var targeted = false
+
+  func body(content: Content) -> some View {
+    content
+      .dropDestination(for: DroppedFile.self) { files, _ in
+        guard enabled, !files.isEmpty else {
+          for file in files { try? FileManager.default.removeItem(at: file.url) }
+          return false
+        }
+        onSelect(files.map(\.source))
+        return true
+      } isTargeted: {
+        targeted = enabled && $0
+      }
+      .overlay {
+        if targeted {
+          Text("Drop files or folders to attach")
+            .font(.headline)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(QMTheme.paper.opacity(0.9))
+            .overlay {
+              RoundedRectangle(cornerRadius: 16)
+                .strokeBorder(QMTheme.ink.opacity(0.4), style: StrokeStyle(lineWidth: 2, dash: [8]))
+                .padding(12)
+            }
+            .allowsHitTesting(false)
+        }
+      }
+  }
+}
+
+struct AttachmentThumbnail: View {
+  let attachment: UploadAttachment
+  let account: String
+  @State private var image: UIImage?
+
+  var body: some View {
+    Group {
+      if let image {
+        Image(uiImage: image).resizable().scaledToFill()
+      } else {
+        Image(
+          systemName: attachment.isImage
+            ? "photo" : attachment.pastedCharacters == nil ? "doc" : "doc.text")
+      }
+    }
+    .frame(width: 28, height: 28)
+    .clipShape(RoundedRectangle(cornerRadius: 6))
+    .accessibilityHidden(true)
+    .task(id: attachment.localSHA) {
+      guard attachment.isImage, let sha = attachment.localSHA else { return }
+      let account = account
+      image = try? await Task.detached(priority: .utility) {
+        let prepared = try AttachmentCache.read(account: account, sha: sha)
+        return UIImage(contentsOfFile: prepared.url.path)?.preparingThumbnail(
+          of: CGSize(width: 84, height: 84))
+      }.value
+    }
+  }
+}
+
+struct PastedTextSheet: View {
+  let attachment: UploadAttachment
+  let account: String
+  let onInsert: (String) -> Void
+  let onRemove: () -> Void
+  @Environment(\.dismiss) private var dismiss
+  @State private var text: String?
+  @State private var failed = false
+
+  var body: some View {
+    NavigationStack {
+      Group {
+        if let text {
+          ScrollView {
+            Text(text).textSelection(.enabled)
+              .frame(maxWidth: .infinity, alignment: .leading).padding(20)
+          }
+        } else if failed {
+          ContentUnavailableView(
+            "Couldn’t open the pasted text", systemImage: "doc.text",
+            description: Text("Remove it and paste the text again."))
+        } else {
+          ProgressView()
+        }
+      }
+      .navigationTitle("Pasted text")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+        ToolbarItemGroup(placement: .bottomBar) {
+          Button("Remove", role: .destructive) {
+            onRemove()
+            dismiss()
+          }
+          Spacer()
+          Button("Insert into message") {
+            if let text { onInsert(text) }
+            dismiss()
+          }
+          .disabled(text == nil)
+        }
+      }
+      .task { await load() }
+    }
+  }
+
+  private func load() async {
+    guard let sha = attachment.localSHA else {
+      failed = true
+      return
+    }
+    let account = account
+    text = try? await Task.detached(priority: .userInitiated) {
+      let prepared = try AttachmentCache.read(account: account, sha: sha)
+      return try String(contentsOf: prepared.url, encoding: .utf8)
+    }.value
+    failed = text == nil
+  }
+}
+
 struct CameraPicker: UIViewControllerRepresentable {
   let onSelect: ([AttachmentSource]) -> Void
   let dismiss: () -> Void
@@ -473,6 +658,15 @@ struct CameraPicker: UIViewControllerRepresentable {
 }
 
 extension ChatModel {
+  var acceptsAttachments: Bool {
+    !conversation.isSubagent && attachmentUploadTask == nil && !sending && !uploading
+      && attachments.count < AttachmentUpload.maximumFiles
+  }
+
+  func addPastedText(_ text: String) {
+    addAttachments([.pastedText(text, besides: attachments.map(\.name))])
+  }
+
   func addAttachments(_ sources: [AttachmentSource]) {
     guard !conversation.isSubagent, attachmentUploadTask == nil, !sending, !uploading,
       !sources.isEmpty
@@ -535,7 +729,8 @@ extension ChatModel {
             UploadAttachment(
               name: prepared.name, mimetype: prepared.mimetype,
               sizeBytes: blob.sizeBytes, blobId: blob.blobId, localSHA: prepared.sha,
-              uploadedAt: Date().timeIntervalSince1970))
+              uploadedAt: Date().timeIntervalSince1970,
+              pastedCharacters: source.pastedCharacters))
           saveDraft()
         }
       } catch is CancellationError {
