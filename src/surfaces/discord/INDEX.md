@@ -16,7 +16,7 @@ A workspace (tenant) admin connects one Discord bot to one Discord server ("guil
 
 ## Can and can't
 
-- One bot and one guild per workspace, and a guild or bot belongs to one workspace: unique indexes in `db/migrations/0057-discord-integration.sql#tenants_discord_guild_uidx`; a violation becomes "already connected to another QM workspace" (`src/surfaces/discord/admin.ts#23505`).
+- One bot and one guild per workspace, and a guild or bot belongs to one workspace: unique indexes in `db/schema.sql#tenants_discord_guild_uidx`; a violation becomes "already connected to another QM workspace" (`src/surfaces/discord/admin.ts#23505`).
 - Can't change an existing binding's guild or bot application; disconnect first (`src/surfaces/discord/admin.ts#Disconnect the existing bot before changing its server or application`). The first save needs `botToken`. A later save without it keeps the stored token and `version` and changes only the mappings, `updatedAt` and `updatedBy`.
 - A save with `botToken` checks it against Discord without a Gateway login: it must be a bot token and the bot must be able to read the guild (`src/surfaces/discord/rest.ts#verifyDiscordInstallation`). A save without it makes no Discord call.
 - User mappings (Discord user id to email): each user and each email once (`src/surfaces/discord/admin.ts#Each person can be linked only once`), and every email must pass `deps.members`, wired to `src/wiring.ts#vouchedInternalEmails`. `userMappings` is the whole wanted list: links missing from it are removed, and leaving the field out removes all of them (`src/surfaces/discord/admin.ts#syncLinks`).
@@ -38,7 +38,7 @@ A workspace (tenant) admin connects one Discord bot to one Discord server ("guil
 - `tenants.settings->'discord'` (`src/surfaces/discord/settings.ts#discordSettingsSchema`), durable: `guildId`, `guildName`, `botUserId`, `botUsername`, `tokenRef`, `version`, `updatedAt`, `updatedBy`, `gatewayError`. Written through `src/surfaces/discord/settings.ts#qm_set_discord_settings` under the advisory lock `discord-config:<tenant id>` (`src/surfaces/discord/settings.ts#withDiscordSettings`) by `connect`, `disconnect` and `src/surfaces/discord/integration.ts#recordError`.
 - Secret store, durable (built in `src/wiring.ts#deriveConnectorKey(config.connectorSecretKey, "discord")`): the bot token under `discord-<tenant id>-<version>`. Replaced and disconnected tokens are deleted. The token is in neither the settings nor `status`.
 - User mappings, durable: principal links from `discord:<user id>` to an email with origin `discord-settings` (`src/surfaces/discord/settings.ts#DISCORD_LINK_ORIGIN`). They are not part of the settings object.
-- SQL function `qm_discord_bindings` (`db/migrations/0057-discord-integration.sql#qm_discord_bindings`): tenant id and settings `version` of each serving tenant that has a binding, optionally for one guild. It is the reconciler's wanted list and the guild-to-tenant lookup.
+- SQL function `qm_discord_bindings` (`db/schema.sql#qm_discord_bindings`): tenant id and settings `version` of each serving tenant that has a binding, optionally for one guild. It is the reconciler's wanted list and the guild-to-tenant lookup.
 - In memory only, rebuilt by the reconciler after a restart: `slots` (per tenant: version, live bot, start in progress, stopped, retry time), `active` (guild id to live bot), `lookups` (tenant lookups in flight) and the gateway's per-message event queue.
 
 ## Already here, don't rebuild

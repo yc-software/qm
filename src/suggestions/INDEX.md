@@ -30,7 +30,7 @@ Two services build short per-person lists for the web UI: suggested activities (
 ## State
 
 - `suggested_activity_profiles` (`src/wiring.ts#suggested_activity_profiles`, table `db/schema.sql#CREATE TABLE public.suggested_activity_profiles`): one `SuggestedActivityProfile` per principal id: `cronId`, `arming`, `timezone`, `lastSeenAt`, `lastBootstrapAt`, `dismissalRefreshAt`, `managedAction`, `seeds`, `dismissed`. Written only by the activities service. Memory tidy reads its `timezone` (`src/wiring.ts#suggestedActivityProfiles.get(principalId)`).
-- `todo_profiles` (`src/wiring.ts#todo_profiles`, table from `db/migrations/0026-todo-profiles.sql#todo_profiles`): one `TodoProfile` per principal id: `cronId`, `arming`, `timezone`, `lastSeenAt`, `lastRefreshAt`, `managedAction`, `closed`. `closed` is never trimmed; the last 50 entries go into the prompt (`src/suggestions/todos.ts#CLOSED_IN_TASK`).
+- `todo_profiles` (`src/wiring.ts#todo_profiles`, table `db/schema.sql#CREATE TABLE public.todo_profiles`): one `TodoProfile` per principal id: `cronId`, `arming`, `timezone`, `lastSeenAt`, `lastRefreshAt`, `managedAction`, `closed`. `closed` is never trimmed; the last 50 entries go into the prompt (`src/suggestions/todos.ts#CLOSED_IN_TASK`).
 - One cron per person per service, titled "Refresh my suggested activities" or "Refresh my to-dos". The lists exist only as agent replies in the fire sessions' transcripts.
 - Settings: `SUGGESTED_ACTIVITIES_ENABLED` (`src/config.ts#SUGGESTED_ACTIVITIES_ENABLED`), `SUGGESTED_ACTIVITIES_CONTEXT` (deployment guidance placed in the activities prompt, `src/config.ts#SUGGESTED_ACTIVITIES_CONTEXT`), and the org's seeds, read through `src/resolution/config-store.ts#getActivitySeeds`.
 - No in-process cache or timer.

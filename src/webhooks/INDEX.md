@@ -68,7 +68,7 @@ A webhook is a stored trigger (`src/triggers/types.ts#export interface Webhook`)
 - `test/webhook-verifiers.test.ts`: signature rules and replay windows for github, slack, stripe, hmac-sha256 and linear. It pins that delivery ids come from the signed body and ignore sender headers such as `x-github-delivery`.
 - `token` and `standard-webhooks` have no verifier unit test; they are covered through the HTTP route in `test/webhook-routes.test.ts`, which also pins the 413 and the 401 reason text.
 - `test/webhook-receiver.test.ts`: 202 and one turn as the owner; 401, 404; handshakes, filtered and duplicate deliveries answer 200 with no turn; a deactivated owner disables the webhook; a handed-off run is redriven once. A type-level assertion keeps 413 out of `DeliverResult` (`test/webhook-receiver.test.ts#AssertNo413`).
-- `test/webhook-store.test.ts`: an identical `create` returns the same record, re-enabled, with fire state intact; filters are validated; history keeps 50 events with capped payloads.
+- `test/webhook-store.test.ts`: an identical `create` returns the same record, re-enabled, with fire state intact; filters are validated; the history cap.
 - `test/webhook-edit.test.ts`: `update` keeps the id and secret. `test/trigger-store.test.ts`: an owner other than `createdBy` is rejected.
 
 ## Traps

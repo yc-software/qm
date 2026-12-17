@@ -69,7 +69,7 @@ Slack manifests:
 
 Deployment skill (`cli/templates/deployment/`):
 
-- `qm init`, for every target, copies `deployment.md` to the deployment root, and `SKILL.md`, `agents/openai.yaml` and the references `fly`, `aws`, `render`, `slack`, `email` to `.codex/skills/deploy-qm/` (`cli/src/commands/init.ts#scaffoldDeploymentSkill`). Existing files are left untouched. Because `runInit` refuses a directory that already has a config, the CLI never updates a deployment's copies later.
+- `qm init`, for every target, copies `deployment.md` to the deployment root, and `SKILL.md`, `agents/openai.yaml` and the references `fly`, `aws`, `render`, `slack`, `email` to `.codex/skills/deploy-qm/` (`cli/src/commands/init.ts#scaffoldDeploymentSkill`). Existing files are left untouched, and the CLI never updates a deployment's copies later (see the `runInit` rule above).
 
 Package and image manifest:
 

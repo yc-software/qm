@@ -52,7 +52,7 @@ A decision rule asks a classifier model one multiple-choice question about a tur
 - Scoring steering against a real classifier on the cases in `scripts/steering-bench/cases.json`: `npm run bench:steering` (`package.json#bench:steering`, `scripts/steering-bench.ts#createSteering(`).
 - Lookalike: `src/security/security-screener.ts#SecurityScreenHook` also uses the names `user_input` and `tool_response`. That screener, not a decision rule, classifies inbound text and tool output.
 - Lookalike: `src/decisions/decisions.ts#asError` and `src/decisions/decisions.ts#errorChain` are local to this directory (no importer outside it). The rest of the repo uses `src/util/errors.ts#export function asError`.
-- Lookalike: the guardrail pack has two readers. Steering reads the copy in the turn's resolved `auto-pilot` skill; the auto-pilot reviewer reads the seed file by path (`src/auto-pilot/review.ts#const GENERIC_GUARDRAILS`).
+- Lookalike: the guardrail pack has a second reader, the auto-pilot reviewer; see `skills-seed/INDEX.md` (Entry points).
 
 ## Files
 
@@ -69,7 +69,7 @@ A decision rule asks a classifier model one multiple-choice question about a tur
 - Runner and Postgres needs: root `INDEX.md` (Tests).
 - `test/decision-rules.test.ts`: stub backends, a recording `fetch` and one loopback HTTP server, no database. Pins parsing per hook, one enforcing rule per action, URL, headers and body of each wire protocol, the private-address refusal, observe rules audited without blocking, the reply check, wildcard expansion. It asserts on lines of the `turnStartState` and `turnEndState` text and on `replyFacts` output; rewording them fails it.
 - `test/postgres-decisions.test.ts`: the store against real Postgres; skipped when `DATABASE_URL` is unset (`test/postgres-decisions.test.ts#set DATABASE_URL`).
-- `test/steering.test.ts`: pure unit. Asserts that the seed pack parses to exactly 43 guardrails (`test/steering.test.ts#assert.equal(pack.length, 43)`), so adding or removing one in `skills-seed/auto-pilot/generic-guardrails.md` fails it. Also asserts the note's opening words and matches on the question wording `guardrail <id>,`.
+- `test/steering.test.ts`: pure unit. Pins the number of guardrails the seed pack parses to (`test/steering.test.ts#assert.equal(pack.length, 43)`), so adding or removing one in `skills-seed/auto-pilot/generic-guardrails.md` fails it. Also asserts the note's opening words and matches on the question wording `guardrail <id>,`.
 - `test/steering-bench.test.ts`: bench cases name only guardrails in the pack; scoring of wrong and missed picks.
 - `test/decision-rules.test.ts` exercises `runHook` with hand-built `tool_response` and `goal_check` rules that the parser refuses (`test/decision-rules.test.ts#hook: "goal_check"`).
 

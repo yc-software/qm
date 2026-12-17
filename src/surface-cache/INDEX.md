@@ -71,7 +71,7 @@ This directory keeps a copy of what QM has seen in chat "containers" (a Slack ch
 - `test/passive-channel-memory.test.ts`: each message is claimed once and survives edits, rollback and lease loss, per tenant.
 - `test/trigger-bots.test.ts`: trigger bots are keyed by bot id; re-runs `db/migrations/0009-trigger-bots-by-id.sql`.
 - `test/ambient-judge.test.ts` and `test/surface-cache-ambient.test.ts` assert on the rendered judge prompt (`trigger="true"`, `from="agent"`, `you are "qm"`, `scheduled check-in`); changing `renderAmbientPrompt` or `src/wake/wake-envelope.ts#recentMessagesBlock` fails them.
-- `test/ambient-judgment-store.test.ts` and `test/ack-emoji-pick-store.test.ts` each have a test titled "bounded at 5000 rows". No such bound exists; the assertions hold because `list` caps at 1000.
+- `test/ambient-judgment-store.test.ts` and `test/ack-emoji-pick-store.test.ts` each have a test titled "bounded at 5000 rows"; it actually relies on the 1000-row `list` cap.
 
 ## Traps
 

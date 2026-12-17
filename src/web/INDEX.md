@@ -17,7 +17,7 @@ Core serves the browser app from here. A web UI release is one built bundle of `
 ## Can and can't
 
 - Can't: `serve` answers `GET` only and nothing under `/api/`; every other request, `HEAD` included, gets a JSON 404 (`src/web/shell.ts#req.method !== "GET"`).
-- Can't: through the front door, a signed-out browser reaches `serve` only for `GET /assets/<file>` (one path segment). For any other path the portal answers a signed-out request itself (redirect to `/auth/login`, or 401) before its second call to the shell (`plugins/portal/src/index.ts#core.shell(withoutInternalHeaders(req), res)`, two call sites).
+- Can't: through the front door, a signed-out browser reaches `serve` only for `GET /assets/<file>`; the portal's route order is in `plugins/portal/INDEX.md`.
 - Can: a path with no file extension, and `index.html`, return the `index.html` document (`src/web/shell.ts#!extname(rel)`). `/files/<id>` and `/files?file=<id>` return `file.html` (`plugins/chassis/src/file-link.ts#linkedFileId`). `/manifest.webmanifest` is generated from branding, not read from the release. Any other path with an extension is that file from the release, or a JSON 404.
 - Can't: malformed percent-encoding is a 400; a path that normalises to `..` or contains a backslash is a 403; a NUL byte is a 404 (`src/web/shell.ts#forbidden`).
 - Can't: when the release cannot be read the answer is 503 `web_ui_unavailable` (`src/web/shell.ts#web_ui_unavailable`). That covers a store with no `live.json` yet (`src/web/releases.ts#no web UI release is live in`) and a live release without the requested document. The shell asks for three documents by name: `index.html`, `file.html`, `shared.html`.

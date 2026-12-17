@@ -14,7 +14,6 @@ Two things live here. First, the directory store: a Postgres copy of the chat wo
 - `src/directory/visibility.ts#isVisible`: may this actor see this DM, group or channel. Called from `src/reach/reach.ts#isVisible` and `src/triggers/run-trigger.ts#isVisible`.
 - `src/directory/person-refs.ts#personUserId`, `src/directory/person-refs.ts#userPerson`, `src/directory/person-refs.ts#knownUserId`: called when a personal scope id is built or parsed (`src/types.ts#personUserId(ref)`, `src/types.ts#userPerson(ref)`, `src/types.ts#knownUserId(ref)`).
 - Tenant lookups and setters on the same store object: `tenantsForEmail`, `tenantsForPrincipal` and `tenantForAppHost` serve the sign-in broker (`src/api/routes/auth-broker.ts#tenantsForEmail`); `setAppHandle` and `setTeamsBot` serve admin routes (`src/api/routes/admin/app-handle.ts#setAppHandle`, `src/api/routes/admin/teams.ts#setTeamsBot`).
-- `src/directory/person.ts`: `samePerson`, `personKey`, `canonicalPerson`, `personIds`, `rosterIds`, `ownPrivateConversation`, `attestedPerson`, `attestsInAudience` are imported across `src/`.
 
 ## Can and can't
 
@@ -52,7 +51,7 @@ Two things live here. First, the directory store: a Postgres copy of the chat wo
 
 - Comparing people: `src/directory/person.ts#samePerson` and `src/directory/person.ts#personKey`. They fold the id and follow principal links; `===` on raw ids does neither.
 - Every id of one person: `src/directory/person.ts#personIds` (canonical first, then aliases). For SQL roster matches use `src/directory/person.ts#rosterIds`, which adds the raw and folded forms.
-- Folding: `foldPrincipalId` trims, and lowercases only ids containing `@` (`plugins/chassis/src/principal-id.ts#foldPrincipalId`, re-exported here). The SQL twin is `src/identity/user-tenancy.ts#fold`.
+- Folding: `plugins/chassis/src/principal-id.ts#foldPrincipalId` (rule in `plugins/chassis/INDEX.md`), re-exported here. The SQL twin is `src/identity/user-tenancy.ts#fold`.
 - Same person when only the directory knows (one row holding both a Slack id and a principal id): `src/directory/person.ts#samePersonInDirectory`, and `src/directory/person.ts#samePersonMatcher` for repeated checks against one actor.
 - Looking up a member by principal id, Slack id or an email in any case: `get` and `getMany` (`src/directory/postgres-directory-store.ts#async function membersMatching`).
 - Fuzzy pick over an in-memory list, same order as the SQL: `src/directory/directory-store.ts#pickMatch`.
@@ -101,4 +100,3 @@ Two things live here. First, the directory store: a Postgres copy of the chat wo
 - `rosterCoverage` treats a room as a channel only when its surface is the literal `"slack"`, and looks up every room whose kind is not `channel` as a group (`src/directory/postgres-directory-store.ts#r.surface === "slack"`).
 - `teammateName` returns the first other internal, non-bot member by display name; it is not a lookup of the given person (`src/directory/postgres-directory-store.ts#async teammateName`).
 - `getBySlackIds` keys its result by Slack id, or by principal id for rows without one (`src/directory/postgres-directory-store.ts#member.slackId ?? member.principalId`).
-- `tenantFrom` accepts `"qm_tenant_for_app_handle"` in its type, but only `qm_tenant_for_app_host` is ever passed (`src/directory/postgres-directory-store.ts#async function tenantFrom`).

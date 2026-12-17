@@ -28,7 +28,7 @@ OAuth:
 - Can't refresh Slack or Notion tokens: `refresh: null` on those providers makes the refresh throw and ask for a reconnect (`src/connectors/oauth.ts#tokens do not refresh`). Any other host refreshes only if a provider lists that exact host and the token holds a refresh token (`src/connectors/oauth.ts#no refresh token`). A refresh that yields an empty access token is rejected (`src/connectors/oauth.ts#returned an empty access token`).
 - Google hosted-domain check: the `hd` parameter and the check of the id token's `hd` claim apply only when the account type is `company` and the client has a hosted domain (org record, or secret `GOOGLE_WORKSPACE_DOMAIN`) (`src/connectors/oauth.ts#googleExchange`).
 - Slack connects as the user: scopes go in `user_scope`, and the exchange keeps the user token, falling back to the bot token (`src/connectors/oauth.ts#slackExchange`). It stores no refresh token or expiry.
-- Token endpoints: unless the caller passes `fetchImpl`, exchange and refresh go through `publicFetch` with a 15-second timeout (`src/connectors/oauth.ts#realFetch`). A token URL that resolves to a private network address is refused unless its exact origin is listed in `PRIVATE_NETWORK_ALLOWED_ORIGINS`; loopback, link-local and cloud metadata addresses are refused even then (`src/util/network.ts#createPublicFetch`).
+- Token endpoints: unless the caller passes `fetchImpl`, exchange and refresh go through `publicFetch` with a 15-second timeout (`src/connectors/oauth.ts#realFetch`). Private-network rules for that fetch: `src/util/INDEX.md` (Can and can't).
 - OAuth state lasts ten minutes and is single use. A flow record is deleted by `finish` (`src/connectors/oauth-flow-store.ts#OAUTH_FLOW_TTL_MS`); a sealed blob is age-checked by `src/connectors/oauth.ts#openOAuthState`. For both, the callback claims the state nonce in the replay store (`src/api/routes/connectors.ts#replayDedupe.claim`).
 - Consent links last 24 hours (`src/connectors/consent-link.ts#CONSENT_LINK_TTL_MS`).
 - Who may start and finish a flow, mint a consent link or use a redirect URI is decided in `src/api/routes/connectors.ts`; see `src/api/routes/INDEX.md`.
@@ -70,7 +70,7 @@ Background jobs (`src/connectors/background-exec-broker.ts#createBackgroundBroke
 
 ## Already here, don't rebuild
 
-- Keeping a secret at rest: take a `SecretStoreFactory` and a key from `deriveConnectorKey(material, purpose)`, as `src/connectors/browser-session-store.ts#createBrowserSessionStore` does. The wiring passes Vault-backed stores when Vault is configured and `src/credentials/secret-store.ts#createEncryptedSecretStore` otherwise. Drop the replaced reference with `src/credentials/secret-store.ts#deleteReplacedSecrets`.
+- Keeping a secret at rest: take a `SecretStoreFactory` (see `src/credentials/INDEX.md`) and a key from `deriveConnectorKey(material, purpose)`, as `src/connectors/browser-session-store.ts#createBrowserSessionStore` does.
 - PKCE: `src/connectors/oauth.ts#generateCodeVerifier`, `src/connectors/oauth.ts#codeChallengeS256` (also used by `src/model/subscription-oauth.ts#generateCodeVerifier`).
 - Turning a failed token response into an error with the provider's code and description: `src/connectors/oauth.ts#oauthFailure`.
 - A provider with a standard token endpoint needs only a `PROVIDERS` entry in this directory; the default adapters do the exchange and refresh. `src/connectors/oauth.ts#makeTokenAdapters` covers JSON accept headers, error bodies on 200, and HTTP Basic client auth.

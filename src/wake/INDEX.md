@@ -77,7 +77,6 @@ Sweep:
 ## Traps
 
 - `routeIncoming` does not deduplicate. For a repeated `dedupKey` it answers own turn with reason `duplicate`, and the enqueue does the dedup.
-- The stop check runs after rule 1 and before the empty, bot and account rules. A stop from another model account still aborts; a `routed` stop, or one with origin `automation` or `direct`, is an ordinary own turn.
 - Intake builds the `descendants` candidate only for a stop-shaped message when no run is live in the thread (`src/api/app-turn.ts#liveTurnsFor`), so there `only-subagents-live` is reached only by a stop that did not qualify to abort.
 - Only intake passes `selfHandle` (from `gatewayContext.botHandle`); `signalRun` and the ambient caller do not, so `@name stop` is not a stop there.
 - The starter test for an overheard stop uses `samePerson` (folded, link-aware ids). The owner test for a personal model account in `sameAccount` is a plain `===` on `actorId`.
@@ -88,4 +87,3 @@ Sweep:
 - `WakeSweep.sweep` is the bare pass without the lease. Only tests call it; `src/wiring.ts` calls only `start` and `stop`.
 - The lease is shared across processes but the registry is not. A process that does not win `wake:sweep` skips its pass over its own registry for that tick (`src/persistence/leader-lease.ts#if (!won) return null`).
 - `settle` on run end fires only in the process whose run store made the run terminal (`src/runs/postgres-run-store.ts#terminalListeners`). A session engaged by intake in another process leaves that process's registry only through that process's own sweep, which never starts where background work is off.
-- `isHalt` is exported, but its only callers are `stopsLiveWork` in the same file and `test/route-incoming.test.ts`.

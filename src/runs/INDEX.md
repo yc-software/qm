@@ -123,6 +123,5 @@ A run is one queued agent turn: a row in Postgres table `runs` holding the turn 
 - `fail` writes nothing and returns `requeued: false` when the lease token no longer matches (`src/runs/postgres-run-store.ts#run.leaseToken !== leaseToken`).
 - `SessionWatch.changed` resolves at once on its first call (`src/runs/run-watch.ts#let changed = true`).
 - `list` with a `threadRef` and no `surface` also returns runs of threads whose ref starts with that ref plus `:task:` or `:status:` (`src/runs/run-reads.ts#:task:`).
-- `TurnStream` is process memory. Another instance sees the text only through run-stream events, and the entry is gone 30 s after `end` (`src/runs/turn-stream.ts#DEFAULT_GRACE_MS`).
 - `CRASHED` is an abort reason, not a `RunStop` (`src/runs/run-store.ts#CRASHED`).
 - `src/runs/worker-main.ts` imports `./instrument.ts` first, so error reporting is initialized before the app modules load. When a signing secret and API base URL are set it calls `createServer` but never listens on the result; the call hands the request listener to the in-process API (`src/api/server.ts#deps.inProcessApi.listener = listener`).

@@ -59,7 +59,7 @@ A file artifact (a "Files record") is a row in `file_artifacts`: id, owner scope
 - A byte store for tests: `src/files/durable-byte-store.ts#createMemoryDurableByteStore` (no importer outside `test/`).
 - The byte store factories are reused with other prefixes for tool output, deploy-git archives and session shares (`src/wiring.ts#bytesFor`, `src/wiring.ts#archiveBytes`, `src/wiring.ts#sessionShareBytes`).
 - Lookalikes inside: `put` (bytes and row) / `publish` (row for bytes already stored). `open(id)` (re-reads the row) / `openArtifact(artifact)` (trusts the row passed in). `listOwnedByScopes` / `listDocuments` (adds shared refs and collapses copies of the same content per scope, `src/files/postgres-file-artifact-store.ts#SELECT DISTINCT ON`). `FileUploadStore` (rows and quota) / `DirectFileUploads` (the protocol against S3). `FileUploadError` (carries an HTTP status) / `ByteSourceTooLargeError`.
-- Lookalikes outside: `DurableByteStore` keeps bytes for good; `src/persistence/blob-transfer.ts#BlobTransferStore` is the temporary staging store that wiring sweeps (`src/wiring.ts#BLOB_TTL_MS`). `POST /v1/files/upload` (`src/api/routes/blobs.ts#/v1/files/upload`) sends bytes through the server into `put`; `POST /v1/files/uploads` starts a direct upload.
+- Lookalikes outside: `DurableByteStore` keeps bytes for good; the temporary staging store is `BlobTransferStore` (see `src/persistence/INDEX.md`). `POST /v1/files/upload` (`src/api/routes/blobs.ts#/v1/files/upload`) sends bytes through the server into `put`; `POST /v1/files/uploads` starts a direct upload.
 
 ## Files
 

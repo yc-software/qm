@@ -40,7 +40,7 @@ A process session is a long-running command on a sandbox computer, tracked by a 
 - Finding a job to reattach to: `runningJobStartedBy` matches scope, computer, command and the starting run's actor id and bot flag (`src/connectors/background-exec-broker.ts#runningJobStartedBy` is the caller).
 - TERM then KILL exists twice. The reaper's `src/processes/process-reaper.ts#createReaperKillHook` (5 s, 2 s) handles expiry and barred bots. A turn stopping a job goes through the broker's own `stop` (2 s, 1 s; `src/connectors/background-exec-broker.ts#DEFAULT_TERM_GRACE_MS`).
 - Marking vanished jobs exited: `src/processes/reconcile.ts#reconcileProcesses`.
-- Claim across tenants, then work inside each: `src/tenants/claim.ts#claimThenBind` (one id at a time) and `src/tenants/claim.ts#claimThenLoad` (one batch per tenant).
+- Claim across tenants, then work inside each: see `src/tenants/INDEX.md` (Already here).
 - `src/runs/reaper.ts#createReaper` is a different reaper: it works on runs (`reapExpired`), not processes.
 
 ## Files

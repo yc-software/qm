@@ -34,7 +34,7 @@ Two independent ways to stop model spend. The budget tracker (`BudgetTracker`) s
 
 ## Already here, don't rebuild
 
-- Two mechanisms with similar names; `handleTurn` runs both. `BudgetTracker` (`deps.budget`): rolling window, per principal plus tenant total, estimated cost, limits from env, own table. `createSpendLimits`: UTC calendar day and month, per scope, recorded cost from the session store, limits set by an admin.
+- Two mechanisms with similar names, both run by `handleTurn`: `BudgetTracker` (`deps.budget`) and `createSpendLimits`; compared in the opening paragraph.
 - A third "budget" that uses neither: `src/core/orchestrator/model-budget.ts#handleModelBudgetCap` answers the model provider's own budget error (`src/core/turn-error.ts#isModelBudget`).
 - The window default exists twice. `src/ratelimit/budget.ts#DEFAULT_BUDGET_WINDOW_MS` applies only when `windowMs` is omitted; the wired app always passes `config.budgetWindowMs` (`src/config.ts#budgetWindowMs: 86_400_000`).
 
@@ -57,8 +57,8 @@ Two independent ways to stop model spend. The budget tracker (`BudgetTracker`) s
 
 ## Traps
 
-- A cap of `0` is always over: the comparison is `spent >= limit` (`src/ratelimit/spend-limits.ts#spent.today >= limit.dailyUsd`). `parseSpendLimit` turns a whitespace-only string into `0`, because the blank check runs before the trim (`src/ratelimit/spend-limits.ts#raw === ""`).
-- A body with a misspelled key parses to `{}`. Stored on a personal scope, that lifts the org default.
+- `parseSpendLimit` turns a whitespace-only string into `0`, which is always over, because the blank check runs before the trim (`src/ratelimit/spend-limits.ts#raw === ""`).
+- A body with a misspelled key parses to `{}` (see Can and can't).
 - Spend limits can lag by more than the 60 s cache. `spendReport` answers day-aligned ranges from the `session_spend_days` rollup (`src/sessions/session-spend.ts#session_spend_days`), refreshed by a 5-minute sweeper (`src/wiring.ts#spend:refresh`), and `createSpendLimits` does not read the report's `asOf`.
 - `status` takes no tenant: its totals are keyed by the ambient tenant binding (`src/tenants/cache.ts#perTenant`). When a cap applies and no tenant is bound it throws `No tenant is bound to this work`; `checkSpendLimit` catches that and lets the turn through. `BudgetTracker` methods take the `Tenant` explicitly.
 - When both caps are exceeded `over` is `daily`, so the refusal says it resets at midnight UTC although the monthly cap still blocks.

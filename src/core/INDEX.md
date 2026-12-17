@@ -62,7 +62,7 @@ Limits:
 
 ## State
 
-- Pending approvals: durable map `approvals` (`deps.approvals`); see `src/core/orchestrator/INDEX.md` (State). Written by `src/core/orchestrator.ts#issueApprovals`; removed here by `expireStaleApprovals`, `declineUnreachableApproval` and, for a superseded held input, `src/core/orchestrator.ts#pending.take`.
+- Pending approvals: durable map `approvals` (`deps.approvals`); see `src/core/orchestrator/INDEX.md` (State). Removed here by `expireStaleApprovals`, `declineUnreachableApproval` and, for a superseded held input, `src/core/orchestrator.ts#pending.take`.
 - Session items: every agent-emitted item is appended through the `emit` closure, which also records the turn's first user seq on the run (`src/core/orchestrator.ts#noteTurnUserSeq`) and mirrors tool, elicitation, steering, narration and reasoning items to `deps.runActivity` (`src/core/orchestrator.ts#ACTIVITY_KINDS`).
 - On a non-retryable error or the final attempt (and no cancel), `handleTurn` appends the not-yet-recorded user message and an `Error` item (`src/core/orchestrator.ts#failureUserItem`, `src/core/turn-error.ts#turnFailureItem`).
 - Run row updates: `deps.runs.rehome` (model account), `markBotLimited`, `setDeliveryState`, `noteTurnUserSeq`.

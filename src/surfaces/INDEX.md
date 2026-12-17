@@ -115,7 +115,7 @@ Teams:
 
 - Driving an inbound message through a turn (ack reaction after 2 s, first-block ack text, typing, goal notice, reply with files and reactions, refusal): `runSurfaceTurn` plus a `SurfaceTransport`. Ando and Teams add a host by implementing `GenericChatClient` and an inbound translator, not a new driver.
 - Waiting for a run with reply, first-block, posted and goal hooks: `src/surfaces/run-wait.ts#createRunWaiter`.
-- Keeping a delivery relay from posting a run's reply while this process still drives it: `src/surfaces/turn-flow.ts#liveRunHoldsDelivery` (used in `src/slack/deliveries.ts#liveRunHoldsDelivery` and generic-chat turns).
+- Keeping a delivery relay from posting a run's `run:` reply while the run is in flight in this process, or while the delivery is younger than 15 s (`src/surfaces/turn-flow.ts#RUN_RECOVERY_GRACE_MS`): `src/surfaces/turn-flow.ts#liveRunHoldsDelivery` (used in `src/slack/deliveries.ts#liveRunHoldsDelivery` and generic-chat turns).
 - Directives in reply text that must be left alone inside code spans: `src/surfaces/reply-directives.ts#extractDirectives`. Reactions use it, and so does `src/slack/external-access.ts#extractDirectives`.
 - Inbound file intake with caps and person-facing issue strings: `src/surfaces/attachments.ts#processInboundFiles`. Outbound bytes with a file-artifact fallback: `src/surfaces/attachments.ts#readOutgoingFiles`.
 - Recent-message windows with match and paging: `src/surfaces/context-window.ts#buildContextWindow`; ambient-detection input: `src/surfaces/context-window.ts#detectInputs`.

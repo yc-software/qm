@@ -22,7 +22,7 @@ The package root of the browser app: the Vite build and the three HTML pages it 
   - `</head>` in `plugins/web-ui/index.html` and `plugins/web-ui/file.html`: a `qm-release` meta is inserted before it (`src/web/shell.ts#qm-release`).
   - the `shared-transcript` JSON script holding `null` in `plugins/web-ui/shared.html`: replaced by the transcript (`src/web/shell.ts#sharedSessionHtml`).
   - the markup `plugins/chassis/src/branding.ts#injectBranding` matches (listed in `plugins/chassis/INDEX.md` Traps) in all three pages: rewritten or extended when the organization has branding. With a brand label every page's `<title>` becomes `<label> · Web`, the shared page's too (`src/web/shell.ts#titleSuffix`).
-  - A pattern that stops matching makes the replace a silent no-op.
+  - A `src/web/shell.ts` pattern that stops matching makes the replace a silent no-op (for branding see `plugins/chassis/INDEX.md` Traps).
 - `plugins/web-ui/file.html` is the file viewer page; which paths core serves it for is in `src/web/INDEX.md`.
 - A test shares the run-wide Vite server only when it asks for no `plugins`, no `configFile` and the default root, and only when `QM_WEB_UI_TEST_VITE_URL` is set, which `globalSetup` does. Otherwise `plugins/web-ui/test/vite-server.ts#testViteServer` creates a private server for that call (`plugins/web-ui/test/vite-server.ts#shareable`). A single file run without the global setup therefore always gets private servers.
 - Sharing the server does not share module state: every `testViteServer` call gets its own module runner (`plugins/web-ui/test/vite-server.ts#remoteViteServer`), so each `browserEnv` or `harness` call evaluates the sources afresh. `vite.moduleGraph.invalidateAll()` resets them within one call.
@@ -41,7 +41,7 @@ The package root of the browser app: the Vite build and the three HTML pages it 
 
 ## Already here, don't rebuild
 
-- A JSDOM page with browser globals, tracked timers, observer and `matchMedia` stubs and a Vite module loader: `plugins/web-ui/test/browser-env.ts#browserEnv`. Load sources with `vite.ssrLoadModule("/src/x.ts")` after it returns, so they see the globals at import.
+- A JSDOM page with browser globals, tracked timers, observer and `matchMedia` stubs and a Vite module loader: `plugins/web-ui/test/browser-env.ts#browserEnv`. Sources read browser globals when imported, so they must be loaded with `vite.ssrLoadModule("/src/x.ts")` after `browserEnv` returns.
 - The real app shell against a scripted core: `plugins/web-ui/test/deep-link-boot-fixture.ts#export async function harness`. It answers `/me` (user `tester`, org `test`), session lists with paging and filters, rows, transcripts, approvals, side chats, children, runtime config, UI state, app pins, meetings and the connection endpoints. Option `api` overrides a route and returns `undefined` to fall through. `hold…` options and `release…()` calls stage races on the transcript, approvals, runtime config and remote split state. Same file: `connectWidget`, `stubMotion`, `welcomeSeeds`, `SESSION`.
 - The admin settings pages against a route table: `plugins/web-ui/test/admin/fixture.ts#mountPage`. Routes are keyed `METHOD /path` or `/path` with the `/api/admin` prefix removed; a value is a reply or a function; an unmatched request answers 404; every request is recorded in `requests`.
 - Tests that register themselves from one call: `plugins/web-ui/test/host-return-fixture.ts#hostReturnTest`, `plugins/web-ui/test/slack-return-fixture.ts#slackReturnTest`. The `host-return-*.test.ts` and `slack-return-*.test.ts` files are one call each.
@@ -88,7 +88,7 @@ The package root of the browser app: the Vite build and the three HTML pages it 
 - `plugins/web-ui/test/voice-native.test.ts`: the committed `ios/QM/Resources/voice.js` equals a fresh build byte for byte and runs with only `crypto.randomUUID` defined.
 - `test/public-architecture-docs.test.ts#webPackage` (root suite) reads `plugins/web-ui/package.json`: `vite` must stay a devDependency, `lit` a dependency, and the build script must contain `vite build`.
 - Tests here also cover code outside the package: `plugins/chassis/src/branding.ts`, `plugins/chassis/src/analytics-config.ts`, `plugins/chassis/src/browser-error-config.ts`, `plugins/chassis/src/voice-prompts.ts` and core's `src/deploy/app-shell.ts`.
-- Tests bound to source text: `plugins/web-ui/test/inbox-upload-draft.test.ts#capture-inbox-composer` replaces the statement `this.ctx = ctx;` in `plugins/web-ui/src/embedded-composer.ts` during the Vite transform; `plugins/web-ui/test/theme-import.test.ts#darkTokenNames` parses `plugins/web-ui/src/shell.css` and a stylesheet inside `node_modules` with a regular expression; three more files load `shell.css` from disk.
+- Tests bound to source text: `plugins/web-ui/test/inbox-upload-draft.test.ts#capture-inbox-composer` replaces the statement `this.ctx = ctx;` in `plugins/web-ui/src/embedded-composer.ts` during the Vite transform. Tests bound to `shell.css` text: see `plugins/web-ui/src/INDEX.md` (Tests).
 - Many tests assert exact user-facing copy and CSS class names (for example `plugins/web-ui/test/approval-handoff.test.ts#Or say what to change`), so rewording breaks them.
 - No test feeds the real pages through core's HTML rewriting: `test/web-shell.test.ts#shared-transcript` uses stub HTML.
 

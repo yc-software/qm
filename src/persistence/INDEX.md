@@ -51,7 +51,7 @@ The storage layer under every store in `src/`. It owns the shared Postgres conne
 ## Already here, don't rebuild
 
 - A small record store: a table with `id`, `json`, `tenant_id` plus `src/persistence/durable-map.ts#createPostgresMap` gives get, put, insert-if-absent, shallow `merge`, row-locked `update` and `mutateMany`, conditional delete, `take`, `deleteBefore` and filtered, paged `select`.
-- Finding work across tenants from a sweeper with no bound tenant: `claimTenants` and `claimIds` call the SQL functions `claim_<table>_tenants` and `claim_<table>` (for example `db/schema.sql#claim_monitors_tenants`); `src/tenants/claim.ts#claimThenBind` then runs the work inside each tenant.
+- Finding work across tenants from a sweeper with no bound tenant: `claimTenants` and `claimIds` call the SQL functions `claim_<table>_tenants` and `claim_<table>` (for example `db/schema.sql#claim_monitors_tenants`); to then run the work inside each tenant, see `src/tenants/INDEX.md` (Already here).
 - Cross-process events: `src/persistence/postgres-notify-bus.ts#createPostgresNotifyBus`. For a raw channel with a catch-up hook after every (re)connect: `src/persistence/postgres-listener.ts#subscribePostgresChannel` and its `resync` callback.
 - Mutual exclusion, two kinds. `src/persistence/advisory-lock.ts#AdvisoryLock`: exclusive or shared, waiting or try, several keys at once with `tryWithLocks`. `src/persistence/leader-lease.ts#LeaderLease`: try-only, for a periodic job that one process should run; its callback gets a `lost` promise.
 - No-op twins: `src/persistence/advisory-lock.ts#createNoopAdvisoryLock` (scripts, tests, and the default of `src/deploy/render-deploy-provider.ts#createNoopAdvisoryLock` when no lock is passed) and `src/persistence/leader-lease.ts#createNoopLeaderLease` (scripts and tests only).
@@ -80,7 +80,7 @@ The storage layer under every store in `src/`. It owns the shared Postgres conne
 ## Tests
 
 - Runner and Postgres needs: root `INDEX.md` (Tests).
-- Run with plain `node --test` and no `DATABASE_URL`, most Postgres tests here skip instead of failing, for example `test/advisory-lock.test.ts` and `test/postgres-migrations.test.ts`.
+- Without `DATABASE_URL`, most Postgres tests here skip instead of failing, for example `test/advisory-lock.test.ts` and `test/postgres-migrations.test.ts`.
 - `test/pg-pool-routing.test.ts` also needs `DATABASE_POOL_URL` on a transaction-mode PgBouncer; `npm test` skips it. It runs through `scripts/test-pgbouncer.sh` (Docker), from `.github/workflows/pgbouncer.yml`.
 - No database: `test/pg-pool.test.ts`, `test/pg-transaction-rollback.test.ts`, `test/pg-ca-options.test.ts`, `test/blob-transfer.test.ts` (in-file S3 fake), and `test/postgres-notify-order.test.ts` and `test/postgres-listener-race.test.ts`, which replace `src/persistence/pg-pool.ts` with `mock.module`.
 - `test/postgres-migrations.test.ts`: concurrent migrators apply an id once, checksum drift rejects, failures roll back unrecorded, concurrent-index and `replaces` rules. `test/app-login-migrations.test.ts`: the migration authority rule.
