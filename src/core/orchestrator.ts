@@ -2456,8 +2456,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           : [
               systemPrompt,
               connectorToolsNote(deferredMcpTools(mcpTools, strictReadOnly)),
-              connectorInstructionsNote(visibleMcpTools(mcpTools, strictReadOnly)),
               connectorApprovalsNote(visibleMcpTools(mcpTools, strictReadOnly)),
+              connectorInstructionsNote(visibleMcpTools(mcpTools, strictReadOnly)),
             ]
               .filter((s) => s.trim())
               .join("\n\n");

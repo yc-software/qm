@@ -233,7 +233,7 @@ the tokens, core simply runs without Slack.
   is posted with link previews off. The line stays on the card through every redraw and under
   the decision. When core refuses the turn and still holds the
   approval, the buttons come back with the reason; when core reports the approval expired,
-  the card reads no longer active. A card that is out of date (its calls changed since it was posted, it offers a grant core no longer offers, or it was posted before this shape) is redrawn on an **Allow** or **Always allow** click with what core holds now, and the next click decides; **Decline** needs no match and declines whatever core still holds under the card. The credential card has the same buttons and receipt: **Allow** is one-time access, **Always allow** is ongoing access, and **Decline**; it asks in QM's own words and never shows the requester's purpose text.
+  the card reads no longer active. A card that is out of date (its calls changed since it was posted, or it offers a grant core no longer offers) is redrawn on an **Allow** or **Always allow** click with what core holds now, and the next click decides; **Decline** needs no match and declines whatever core still holds under the card. The credential card has the same buttons and receipt: **Allow** is one-time access, **Always allow** is ongoing access, and **Decline**; it asks in QM's own words and never shows the requester's purpose text.
 - **Hand-offs are plain DMs.** When channel work needs another member's own logins, files or
   memory, the agent follows the `hand-off` skill: in Open conversations it uses the requester's own
   access; otherwise it sends that person a DM through `POST /v1/reach` with the full request, and

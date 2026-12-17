@@ -188,7 +188,7 @@ test("a card that no longer shows what core holds is redrawn with what it holds,
   assert.equal(f.submitted.length, 0, "a grant one call no longer offers is not asked of core");
   assert.doesNotMatch(JSON.stringify(f.updates.at(-1).blocks), /hilo_allow_always/);
   f.state.batch = three.slice(1);
-  await f.click("U2", "hilo_deny", "req-1");
+  await f.click("U2", "hilo_deny", showing(three));
   assert.deepEqual(f.submitted.at(-1).approval, { requestId: "req-bo", approved: false, also: ["req-1"] });
   assert.equal(f.updates.at(-1).text.split("\n")[0], "Declined · Slack / send message × 2");
 });
