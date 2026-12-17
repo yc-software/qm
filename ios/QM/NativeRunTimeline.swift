@@ -26,9 +26,9 @@ struct NativeRunTimeline {
 
   init(
     activity: [Item], partial: String, startOffset: Int, runID: String,
-    recorded: [ChatMessage], finalReply: Bool = false
+    recorded: [ChatMessage], finalReply: Bool = false, viewer: NativeTranscript.Viewer = .anonymous
   ) {
-    let projected = chatMessages(activity, runID: runID)
+    let projected = chatMessages(activity, runID: runID, viewer: viewer)
     let presented = Set(recorded.map(\.id))
     let consumed = Set((recorded + projected).flatMap(\.activity).map(\.id))
     var messages = projected.filter { !presented.contains($0.id) }
@@ -76,7 +76,7 @@ struct NativeChatTimelineItem: Identifiable {
   var active = false
   var turnFailed = false
   var streaming = false
-  var workDuration: Double? = nil
+  var workHeader: NativeWorkHeader? = nil
 
   func isInherited(in conversation: Conversation) -> Bool {
     guard conversation.forkedFrom != nil, let boundary = conversation.forkBoundarySeq,
@@ -217,14 +217,14 @@ struct NativeChatTimeline {
       if left.order != right.order { return left.order < right.order }
       return $0.offset < $1.offset
     }.map(\.element.item)
-    var durations: [String: Double] = [:]
+    var headers: [String: NativeWorkHeader] = [:]
     for message in messages {
-      guard let seconds = message.workSeconds else { continue }
-      for entry in message.activity { durations[entry.id] = seconds }
+      guard let header = message.workHeader else { continue }
+      for entry in message.activity { headers[entry.id] = header }
     }
     for index in items.indices {
       if case .work(let work) = items[index].content, !items[index].active {
-        items[index].workDuration = durations[work.entry.id]
+        items[index].workHeader = headers[work.entry.id]
       }
     }
     self.items = items
@@ -236,7 +236,7 @@ struct NativeChatTranscriptSection: Identifiable {
   var items: [NativeChatTimelineItem]
   let runID: String?
   var status: NativeReadOnlyWorkStatus?
-  var workDuration: Double? = nil
+  var workHeader: NativeWorkHeader? = nil
 
   var isActivity: Bool {
     guard let first = items.first else { return true }
@@ -262,12 +262,12 @@ struct NativeChatTranscriptSection: Identifiable {
         sections.append(Self(id: item.id, items: [item], runID: item.runID))
       } else if let last = sections.last, last.isActivity, last.runID == item.runID {
         sections[sections.count - 1].items.append(item)
-        if let duration = item.workDuration { sections[sections.count - 1].workDuration = duration }
+        if let header = item.workHeader { sections[sections.count - 1].workHeader = header }
       } else {
         sections.append(
           Self(
             id: "activity:\(item.runID ?? "history"):\(item.id)", items: [item], runID: item.runID,
-            workDuration: item.workDuration))
+            workHeader: item.workHeader))
       }
     }
     let answering: Bool

@@ -5,7 +5,8 @@ import { avatarTpl } from "./ui";
 import { icon } from "./icons";
 import { scopeChip } from "./contexts";
 import { personalScopeOf, scopePersonLabel } from "./scope-labels";
-import { sessionsState, sessionTitle } from "./sessions";
+import { sessionsState } from "./sessions";
+import { sessionTitle } from "./session-title";
 import { deepLinkPath, UI_BASE } from "./deep-link";
 
 function destinationLabel(c: CronView, mine: boolean): TemplateResult | string {

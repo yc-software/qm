@@ -43,14 +43,14 @@ struct NativeWorkStrips: View {
   let openWorkers: () -> Void
 
   var body: some View {
-    if let view = work.swarm.view {
+    if let summary = work.swarm.view?.summary {
       Button(action: openWorkers) {
-        strip(view.summary, systemImage: "person.3")
+        strip(summary, systemImage: "person.3")
       }
       .buttonStyle(.plain)
       .accessibilityIdentifier("swarmStrip")
     }
-    if let background = work.background, let label = background.label {
+    if let background = work.background?.labels, let label = background.label {
       NavigationLink {
         NativeBackgroundView(client: chat.client, conversation: chat.conversation)
       } label: {

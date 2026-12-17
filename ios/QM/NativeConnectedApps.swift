@@ -245,7 +245,11 @@ final class ConnectedAppsModel {
 struct NativeConnectedApps: View {
   @State private var model: ConnectedAppsModel
   @State private var removing: NativeConnectedAccount?
-  init(client: APIClient) { _model = State(initialValue: ConnectedAppsModel(client: client)) }
+  init(client: APIClient, query: String = "") {
+    let model = ConnectedAppsModel(client: client)
+    model.query = query
+    _model = State(initialValue: model)
+  }
   var body: some View {
     QMList {
       if model.connecting {

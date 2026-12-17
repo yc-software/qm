@@ -77,7 +77,7 @@ struct NativeChatMessageView: View {
             Label("Steered the running task", systemImage: "arrow.turn.down.right")
               .font(.caption).foregroundStyle(.secondary)
           }
-          if message.role == "error" {
+          if message.role == "error", message.modelBudget == nil {
             Label("Task failed", systemImage: "exclamationmark.circle")
               .font(.subheadline.weight(.medium)).foregroundStyle(.red)
           } else if let speakerLabel {
@@ -145,6 +145,7 @@ struct NativeChatMessageView: View {
         file: DeliveredFile(name: artifact.title + ".html", artifactId: artifact.artifactId),
         client: client, title: artifact.title)
     }
+    NativeTranscriptCards(message: message, client: client)
     if !message.files.isEmpty {
       NativeMessageFiles(files: message.files, client: client)
     }
@@ -195,8 +196,8 @@ struct NativeChatMessageView: View {
       }
       .font(.caption).foregroundStyle(.secondary)
       .padding(.vertical, 4)
-    case .stopped:
-      Label("You stopped", systemImage: "stop.circle")
+    case .stopped(let label):
+      Label(label, systemImage: "stop.circle")
         .font(.caption).foregroundStyle(.secondary)
         .padding(.vertical, 4)
     case .status(let text):

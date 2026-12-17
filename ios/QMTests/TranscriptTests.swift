@@ -113,6 +113,25 @@ final class TranscriptTests: XCTestCase {
     XCTAssertFalse(denied)
   }
 
+  func testViewerSeesCardsStoppedHeaderAndTheirOwnMemberNotes() throws {
+    let items = try JSONDecoder().decode(
+      [Item].self,
+      from: Data(
+        #"""
+        [{"seq":1,"createdAt":0,"kind":"UserMessage","turnId":"A","text":"Go","body":{}},{"seq":2,"createdAt":1000,"kind":"ToolCall","turnId":"A","callId":"c","tool":"execute","body":{}},{"seq":3,"createdAt":2000,"kind":"ToolResult","turnId":"A","callId":"c","tool":"card","body":{"display":{"kind":"apps","toolkit":"notion"}}},{"seq":4,"createdAt":3000,"kind":"AgentMessage","turnId":"A","text":"Use https://qm.test:443/connect/redeem/t?p=notion","body":{}},{"seq":5,"createdAt":4000,"kind":"Wake","body":{"kind":"members_changed","action":"added","by":{"id":"me","name":"Me"},"members":[{"id":"b","name":"Bob"}]}},{"seq":6,"createdAt":5000,"kind":"UserMessage","turnId":"B","text":"More","body":{}},{"seq":7,"createdAt":6000,"kind":"ToolCall","turnId":"B","callId":"d","tool":"execute","body":{}},{"seq":8,"createdAt":20000,"kind":"Stop","turnId":"B","body":{}}]
+        """#.utf8))
+    let viewer = NativeTranscript.Viewer(
+      conversation: nil, user: "me", server: URL(string: "https://qm.test/")!)
+    let messages = chatMessages(items, viewer: viewer)
+    XCTAssertEqual(messages[1].text, "Use")
+    XCTAssertEqual(messages[1].setups.map(\.toolkit), ["notion"])
+    XCTAssertEqual(messages[1].connections.map(\.title), ["Connect Notion"])
+    XCTAssertEqual(messages[1].workHeader, .worked("Worked for 2s"))
+    guard case .status(let note) = messages[2].notice else { return XCTFail("No member note") }
+    XCTAssertEqual(note, "You added Bob")
+    XCTAssertEqual(messages.last?.workHeader, .stopped("You stopped after 14s"))
+  }
+
   func testSlackRevisionsPreserveTheOriginalAndBadgeOnlyTheMatchingMessage() throws {
     let items = try JSONDecoder().decode(
       [Item].self,

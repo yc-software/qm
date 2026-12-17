@@ -3,25 +3,9 @@ import SwiftUI
 extension Conversation {
   struct Goal: Codable, Hashable {
     let objective: String
-    var status: String? = nil
+    var status: String
     var floor: String? = nil
-    var activeMs: Double? = nil
-    var runningSince: Double? = nil
-    var paused: Bool { status == "paused" }
-    var isOpen: Bool { status == nil || status == "active" || paused }
-
-    func workedLabel(runningAt now: Date?) -> String {
-      let running =
-        now.flatMap { now in
-          runningSince.map { max(0, now.timeIntervalSince1970 * 1000 - $0) }
-        } ?? 0
-      let seconds = Int((((activeMs ?? 0) + running) / 1000).rounded())
-      let units: Set<Duration.UnitsFormatStyle.Unit> =
-        seconds < 3600 ? [.minutes, .seconds] : [.hours, .minutes]
-      let elapsed = Duration.seconds(seconds).formatted(
-        .units(allowed: units, width: .narrow, fractionalPart: .hide(rounded: .down)))
-      return floor.map { "\(elapsed) worked · \($0) floor" } ?? "\(elapsed) worked"
-    }
+    let createdAt: Double
   }
 }
 
@@ -29,16 +13,15 @@ extension Conversation.Goal {
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     objective = try c.decode(String.self, forKey: .objective)
-    status = try c.decodeIfPresent(String.self, forKey: .status)
+    status = try c.decode(String.self, forKey: .status)
     floor = c.logged(String.self, forKey: .floor)
-    activeMs = try c.decodeIfPresent(Double.self, forKey: .activeMs)
-    runningSince = try c.decodeIfPresent(Double.self, forKey: .runningSince)
+    createdAt = try c.decode(Double.self, forKey: .createdAt)
   }
 }
 
 extension ChatModel {
   func cancelGoal() async {
-    guard goal != nil, !cancellingGoal else { return }
+    guard goalStrip != nil, !cancellingGoal else { return }
     cancellingGoal = true
     defer { cancellingGoal = false }
     do {
@@ -58,7 +41,7 @@ extension ChatModel {
   }
 
   func resumeGoal() async {
-    guard goal != nil, !resumingGoal, !cancellingGoal, activeRunID == nil, !sending, !uploading
+    guard goalStrip != nil, !resumingGoal, !cancellingGoal, activeRunID == nil, !sending, !uploading
     else { return }
     resumingGoal = true
     defer { resumingGoal = false }
@@ -73,14 +56,14 @@ extension ChatModel {
         throw QMError.message(outcome.message ?? "Could not resume the goal.")
       }
       goal?.status = "active"
-      await send("Continue the goal.")
+      await send(NativeTranscript.shared.resumePrompt)
     } catch { self.error = error.localizedDescription }
   }
 }
 
 struct GoalStrip: View {
   let model: ChatModel
-  let goal: Conversation.Goal
+  let goal: NativeTranscript.GoalStrip
 
   var body: some View {
     let streaming = model.activeRunID != nil
@@ -99,13 +82,9 @@ struct GoalStrip: View {
         Image(systemName: goal.paused ? "pause" : "target").font(.footnote)
       }
       VStack(alignment: .leading, spacing: 2) {
-        Text(goal.paused ? "Goal paused" : streaming ? "Pursuing goal" : "Goal")
-          .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+        Text(goal.title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
         Text(goal.objective).font(.footnote).lineLimit(1)
-        TimelineView(.periodic(from: .now, by: 1)) { context in
-          Text(goal.workedLabel(runningAt: streaming ? context.date : nil))
-            .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
-        }
+        Text(goal.worked).font(.caption2).foregroundStyle(.secondary).monospacedDigit()
       }
       Spacer(minLength: 0)
       if model.conversation.canReply {

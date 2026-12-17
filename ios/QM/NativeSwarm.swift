@@ -18,23 +18,27 @@ struct SwarmView: Decodable {
   let member: SwarmMember
   let peers: [SwarmMember]
   let board: Board?
+  private let labels: NativeTranscript.Swarm
 
   enum CodingKeys: String, CodingKey {
     case id, peers, board
     case member = "self"
   }
 
+  init(from decoder: Decoder) throws {
+    let values = try decoder.container(keyedBy: CodingKeys.self)
+    id = try values.decode(String.self, forKey: .id)
+    member = try values.decode(SwarmMember.self, forKey: .member)
+    peers = try values.decode([SwarmMember].self, forKey: .peers)
+    board = try values.decodeIfPresent(Board.self, forKey: .board)
+    labels = try NativeTranscript.shared.display(
+      NativeTranscript.Swarm.self, "swarm", for: NativeActivityValue(from: decoder))
+  }
+
   var workers: [SwarmMember] { peers.filter { $0.depth > 0 } }
   var canControlAll: Bool { member.depth == 0 }
 
-  var summary: String {
-    let counts = Dictionary(grouping: workers) { status(of: $0) }
-    return "Swarm · "
-      + ["active", "starting", "paused", "stopped", "failed"]
-      .filter { $0 == "active" || counts[$0] != nil }
-      .map { "\(counts[$0]?.count ?? 0) \($0)" }
-      .joined(separator: " · ")
-  }
+  var summary: String? { labels.summary }
 
   var running: Bool {
     peers.contains { $0.id != id && ["active", "starting"].contains(status(of: $0)) }
@@ -53,15 +57,8 @@ struct SwarmView: Decodable {
     return out
   }
 
-  func status(of member: SwarmMember, seen: Set<String> = []) -> String {
-    let parent = member.parentId.flatMap { parentID in
-      seen.contains(parentID) ? nil : peers.first { $0.id == parentID }
-    }
-    let inherited = parent.map { status(of: $0, seen: seen.union([member.id])) } ?? "active"
-    if member.control == "stopped" || inherited == "stopped" { return "stopped" }
-    if member.state == "failed" { return "failed" }
-    if member.control == "paused" || inherited == "paused" { return "paused" }
-    return member.state == "reserved" ? "starting" : "active"
+  func status(of member: SwarmMember) -> String {
+    labels.statuses[member.id] ?? "active"
   }
 
   func canControl(_ peer: SwarmMember) -> Bool {

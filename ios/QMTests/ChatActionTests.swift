@@ -14,8 +14,15 @@ final class ChatActionTests: XCTestCase {
     try client.saveSession("test")
     let conversation = Conversation(
       id: "chat", scopeId: "personal:test", threadRef: "web:test:chat", surface: "web",
-      canContinue: true, goal: goal)
-    return ChatModel(conversation: conversation, client: client, user: "test", knownSession: true)
+      canContinue: true)
+    let transcript = try goal.map {
+      try JSONDecoder().decode(
+        Transcript.self,
+        from: Data(#"{"items":[],"goal":"#.utf8) + JSONEncoder().encode($0) + Data("}".utf8))
+    }
+    return ChatModel(
+      conversation: conversation, client: client, user: "test", knownSession: true,
+      transcript: transcript)
   }
 
   private func approvals(_ json: String) throws -> [Approval] {
@@ -339,7 +346,7 @@ final class ChatActionTests: XCTestCase {
   }
 
   func testGoalCancelClearsTheGoalHidesMissingGoalsAndReportsBusy() async throws {
-    let goal = Conversation.Goal(objective: "Ship the release")
+    let goal = Conversation.Goal(objective: "Ship the release", status: "active", createdAt: 1)
     let cancel = "POST /api/sessions/chat/goal/cancel"
     let cancelled = try chat(
       [
@@ -350,6 +357,7 @@ final class ChatActionTests: XCTestCase {
         ]
       ], goal: goal)
     defer { cancelled.client.signOut() }
+    XCTAssertEqual(cancelled.goalStrip?.worked, "0s worked")
     await cancelled.cancelGoal()
     XCTAssertNil(cancelled.goal)
     XCTAssertNil(cancelled.error)
@@ -374,7 +382,7 @@ final class ChatActionTests: XCTestCase {
       [
         "POST /api/sessions/chat/goal/resume": [.init(body: #"{"resumed":true}"#)],
         "POST /api/turn": [.init(body: #"{"status":"ok","reply":"On it"}"#)],
-      ], goal: .init(objective: "Ship the release", status: "paused"))
+      ], goal: .init(objective: "Ship the release", status: "paused", createdAt: 1))
     defer {
       DraftStore.removeAccount(chat.attachmentAccount)
       chat.client.signOut()
@@ -383,7 +391,7 @@ final class ChatActionTests: XCTestCase {
     await chat.resumeGoal()
     XCTAssertEqual(
       server.calls(to: "POST /api/turn").first?.json["text"] as? String, "Continue the goal.")
-    XCTAssertEqual(chat.goal?.paused, false)
+    XCTAssertEqual(chat.goal?.status, "active")
     XCTAssertEqual(chat.draft, "Half-written")
     XCTAssertFalse(chat.hasActionError)
   }
@@ -411,18 +419,6 @@ final class ChatActionTests: XCTestCase {
       UploadAttachment(name: "a.txt", mimetype: "text/plain", sizeBytes: 1, blobId: "a")
     ]
     XCTAssertNil(composer.suggestedPrompt(chat))
-  }
-
-  func testGoalWorkedTimeCountsTheRunningTurn() throws {
-    let goal = try JSONDecoder().decode(
-      Conversation.Goal.self,
-      from: Data(
-        #"{"objective":"Ship","activeMs":61000,"runningSince":0}"#.utf8))
-    XCTAssertEqual(goal.workedLabel(runningAt: nil), "1m 1s worked")
-    XCTAssertEqual(goal.workedLabel(runningAt: Date(timeIntervalSince1970: 3600)), "1h 1m worked")
-    XCTAssertEqual(
-      Conversation.Goal(objective: "Ship", floor: "1m").workedLabel(runningAt: nil),
-      "0s worked · 1m floor")
   }
 
   func testStopAcceptsARunThatAlreadyEndedAndReportsWhenStoppingDidNothing() async throws {

@@ -37,6 +37,11 @@ final class ChatModel {
     let latestPromptAt: Double?
     let agentActivity: [NativeWorkItem]
     let stream: StreamShape
+    let goalStrip: NativeTranscript.GoalStrip?
+  }
+
+  var viewer: NativeTranscript.Viewer {
+    NativeTranscript.Viewer(conversation: conversation, user: user, server: client.baseURL)
   }
 
   private var presentationRevision = 0
@@ -53,11 +58,11 @@ final class ChatModel {
       + items).sorted { ($0.seq ?? Int.max) < ($1.seq ?? Int.max) }
     let messages = presentedChatMessages(
       transcriptEntries, runs: runPresentations, activeRunID: activeRunID,
-      queuedRunIDs: queuedRunIDs, liveActivity: liveActivity, surface: conversation.surface)
+      queuedRunIDs: queuedRunIDs, liveActivity: liveActivity, viewer: viewer)
     let live = activeRunID.map {
       NativeRunTimeline(
         activity: liveActivity, partial: partial, startOffset: streamStartOffset,
-        runID: $0, recorded: messages, finalReply: streamIsFinalReply)
+        runID: $0, recorded: messages, finalReply: streamIsFinalReply, viewer: viewer)
     }
     let timeline = NativeChatTimeline(
       messages: messages + (live?.messages ?? []),
@@ -76,7 +81,7 @@ final class ChatModel {
         ? []
         : Set(
           NativeForkPoint.points(
-            transcriptEntries, inheritedBoundary: conversation.forkBoundarySeq
+            transcriptEntries, inheritedBoundary: conversation.forkBoundarySeq, viewer: viewer
           ).map(\.id)),
       partialIsRecorded: partialRunID.map { hasRecordedRunReply(items, runID: $0) } ?? false,
       liveTimeline: live, timeline: timeline, visiblePromptAt: visiblePromptAt,
@@ -89,7 +94,11 @@ final class ChatModel {
         else { return nil }
         return work
       },
-      stream: streamShape(live))
+      stream: streamShape(live),
+      goalStrip: goal.flatMap {
+        NativeTranscript.shared.goalStrip(
+          transcriptEntries, goal: $0, streaming: activeRunID != nil)
+      })
     cachedPresentation = built
     return built
   }
@@ -119,6 +128,7 @@ final class ChatModel {
   var liveTimeline: NativeRunTimeline? { presentation.liveTimeline }
   var timeline: NativeChatTimeline { presentation.timeline }
   var agentActivity: [NativeWorkItem] { presentation.agentActivity }
+  var goalStrip: NativeTranscript.GoalStrip? { presentation.goalStrip }
 
   var pins: [NativeConversationPin] = []
   var draft = ""
@@ -220,7 +230,9 @@ final class ChatModel {
   var earlierItems = 0
   var loadingEarlier = false
   var forking = false
-  var goal: Conversation.Goal?
+  var goal: Conversation.Goal? {
+    didSet { if goal != oldValue { presentationRevision += 1 } }
+  }
   var cancellingGoal = false
   var resumingGoal = false
   var detaching = false
@@ -253,7 +265,6 @@ final class ChatModel {
     self.client = client
     self.knownSession = knownSession
     hasLoadedTranscript = transcript != nil || !knownSession
-    goal = conversation.goal
     if let transcript {
       recordedPromptAt = transcript.latestPromptAt
       goal = transcript.goal
@@ -354,7 +365,9 @@ final class ChatModel {
         let recordedEntryIDs = Set(items.map(\.id))
         let recordedFailures =
           runPresentations.contains { $0.failure != nil }
-          ? Set(chatMessages(items).lazy.filter { $0.role == "error" }.compactMap(\.runID)) : []
+          ? Set(
+            chatMessages(items, viewer: viewer).lazy.filter { $0.role == "error" }
+              .compactMap(\.runID)) : []
         runPresentations.removeAll { run in
           let failureRecorded =
             run.failure == nil || run.runID.map(recordedFailures.contains) == true
@@ -800,7 +813,7 @@ final class ChatModel {
   private func observe(_ run: Run) {
     if let startedAt = run.startedAt { activeRunStartedAt = startedAt }
     activeRunStale = run.stale == true
-    if let goal = run.goal { self.goal = goal.isOpen ? goal : nil }
+    if let goal = run.goal { self.goal = goal }
   }
 
   func detach() async {

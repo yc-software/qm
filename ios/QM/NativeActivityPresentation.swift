@@ -25,7 +25,7 @@ struct NativeActivitySummary {
   {
     animating = section.status == .working
     liveItemID = animating ? section.items.last?.id : nil
-    duration = section.workDuration.map(NativeTranscript.shared.worked)
+    if case .worked(let label) = section.workHeader { duration = label } else { duration = nil }
     if let status = section.status, status != .working {
       title = status.rawValue
       icon = status == .interrupted ? "refresh-cw" : "wrench"
@@ -57,12 +57,15 @@ struct NativeActivitySummary {
       guard case .work(let work) = item.content, !work.isThinking else { return nil }
       return (work, item.active)
     }
-    title =
-      tools.isEmpty
-      ? NativeTranscript.shared.thinkingLabel(live: false)
-      : NativeTranscript.shared.summary(
+    if case .stopped(let label) = section.workHeader {
+      title = label
+    } else if tools.isEmpty {
+      title = NativeTranscript.shared.thinkingLabel(live: false)
+    } else {
+      title = NativeTranscript.shared.summary(
         tools.map { ($0.work, $0.active) },
         status: section.items.contains(where: \.turnFailed) ? "failed" : "complete")
+    }
     icon = tools.first?.work.presentation(active: false).icon ?? "brain"
   }
 }

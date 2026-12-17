@@ -171,7 +171,7 @@ struct ChatComposer: View {
           showingWorkers = true
         }
       }
-      if let goal = model.goal, goal.isOpen { GoalStrip(model: model, goal: goal) }
+      if let goal = model.goalStrip { GoalStrip(model: model, goal: goal) }
       if model.conversation.canReply, !model.attachments.isEmpty, !dictation.busy {
         AttachmentStrip(
           model: model, composerFocused: $composerFocused, previewing: $previewingAttachment)
