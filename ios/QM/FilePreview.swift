@@ -265,7 +265,7 @@ struct FilePreviewSheet: View {
             Text(error)
           } actions: {
             if resource.canLoad {
-              Button("Try again") { attempt += 1 }.buttonStyle(.borderedProminent)
+              Button("Try again") { attempt += 1 }.primaryAction()
             }
           }
         } else {

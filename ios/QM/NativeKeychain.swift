@@ -363,7 +363,7 @@ struct NativeKeychainView: View {
       }
     } else if item.connectable {
       NativeConnectionRow(service: item.id, name: item.name, detail: item.detail) {
-        Button("Connect") { Task { await model.connect(item.id) } }.primaryConnectionAction()
+        Button("Connect") { Task { await model.connect(item.id) } }.primaryAction()
       }
     } else {
       NativeKeychainRow(item: item, query: search)

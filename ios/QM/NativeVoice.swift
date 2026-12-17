@@ -827,6 +827,7 @@ struct VoiceView: View {
   @State private var transcriptPosition = ScrollPosition(edge: .bottom)
   @State private var workDisclosure = NativeWorkDisclosureState()
   @Environment(\.shellNavHeight) private var navHeight
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   init(client: APIClient, conversation: Conversation? = nil) {
     self.init(model: NativeVoiceModel(client: client, conversation: conversation))
   }
@@ -854,8 +855,8 @@ struct VoiceView: View {
           }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .animation(.smooth(duration: 0.35), value: heroTitle)
-        .animation(.smooth(duration: 0.35), value: model.status)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: heroTitle)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: model.status)
       } else {
         ScrollView {
           LazyVStack(alignment: .leading, spacing: 20) {
@@ -875,7 +876,8 @@ struct VoiceView: View {
             }
           }
           .padding(24).frame(maxWidth: QMTheme.conversationWidth, alignment: .leading)
-          .animation(.smooth(duration: 0.3), value: model.transcript.items.count)
+          .animation(
+            reduceMotion ? nil : .smooth(duration: 0.3), value: model.transcript.items.count)
         }
         .scrollPosition($transcriptPosition)
         .onScrollPhaseChange { previous, phase, context in
@@ -898,7 +900,7 @@ struct VoiceView: View {
         if !model.status.isEmpty {
           Text(model.status).font(.footnote).foregroundStyle(.secondary)
             .padding(.top, 4).contentTransition(.opacity)
-            .animation(.smooth, value: model.status)
+            .animation(reduceMotion ? nil : .smooth, value: model.status)
         }
       }
       controls.padding(.top, 20)
@@ -1018,7 +1020,7 @@ struct VoiceView: View {
       }
     }
     .frame(height: 80)
-    .animation(.spring(duration: 0.4, bounce: 0.25), value: live)
+    .animation(reduceMotion ? nil : .spring(duration: 0.4, bounce: 0.25), value: live)
   }
 
   private func startVoice() {

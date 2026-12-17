@@ -242,9 +242,9 @@ struct NativeApprovalPill: View {
 
   var body: some View {
     Text(title).font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.75)
-      .foregroundStyle(prominent ? QMTheme.paper : QMTheme.ink)
+      .foregroundStyle(prominent ? QMTheme.onCTA : QMTheme.ink)
       .padding(.horizontal, 14).frame(height: 34)
-      .background(prominent ? QMTheme.ink : QMTheme.ink.opacity(0.06), in: Capsule())
+      .background(prominent ? QMTheme.cta : QMTheme.ink.opacity(0.06), in: Capsule())
       .overlay {
         if !prominent { Capsule().strokeBorder(QMTheme.border, lineWidth: 1) }
       }
@@ -457,7 +457,9 @@ struct NativeApprovalCard: View {
     return VStack(alignment: .leading, spacing: 0) {
       HStack(alignment: .top, spacing: 2) {
         Button {
-          if open { opened.remove(row.id) } else { opened.insert(row.id) }
+          withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : QMMotion.disclosure) {
+            if opened.remove(row.id) == nil { opened.insert(row.id) }
+          }
         } label: {
           HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text("\(index + 1)").font(.footnote).monospacedDigit().foregroundStyle(.secondary)
@@ -494,7 +496,9 @@ struct NativeApprovalCard: View {
         rowDecision(row, approved: true)
         rowDecision(row, approved: false)
       }
-      if open { detail(row.approval).padding(.leading, 24).padding(.bottom, 12) }
+      if open {
+        detail(row.approval).padding(.leading, 24).padding(.bottom, 12).transition(.fold)
+      }
     }
   }
 

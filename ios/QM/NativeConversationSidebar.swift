@@ -195,7 +195,7 @@ struct NativeGroupAvatars: View {
 }
 
 struct NativeConversationSections<MenuItems: View, SwipeItems: View>: View {
-  let conversations: [Conversation]
+  let sections: [NativeConversationSection]
   let contexts: [String: WorkspaceContext]
   let selectedThread: String?
   let onOpen: (Conversation) -> Void
@@ -204,9 +204,9 @@ struct NativeConversationSections<MenuItems: View, SwipeItems: View>: View {
   @ViewBuilder let swipe: (Conversation) -> SwipeItems
   @State private var collapsedScopes = Set<String>()
   @State private var expandedFolderScopes = Set<String>()
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
-    let sections = NativeConversationSection.grouped(conversations, contexts: contexts)
     ForEach(sections) { section in
       conversationSection(section)
     }
@@ -219,7 +219,7 @@ struct NativeConversationSections<MenuItems: View, SwipeItems: View>: View {
   }
 
   private var selectedID: String? {
-    conversations.first { $0.threadRef == selectedThread }?.id
+    sections.lazy.flatMap(\.conversations).first { $0.threadRef == selectedThread }?.id
   }
 
   @ViewBuilder
@@ -229,8 +229,10 @@ struct NativeConversationSections<MenuItems: View, SwipeItems: View>: View {
       HStack(spacing: 8) {
         if let context = section.context {
           Button {
-            if !collapsedScopes.insert(section.id).inserted {
-              collapsedScopes.remove(section.id)
+            withAnimation(reduceMotion ? nil : QMMotion.glide) {
+              if !collapsedScopes.insert(section.id).inserted {
+                collapsedScopes.remove(section.id)
+              }
             }
           } label: {
             HStack(spacing: 8) {
@@ -294,8 +296,10 @@ struct NativeConversationSections<MenuItems: View, SwipeItems: View>: View {
     }
     if expanded, section.hasPreview {
       Button(expandedFolderScopes.contains(section.id) ? "Show less" : "Show more") {
-        if !expandedFolderScopes.insert(section.id).inserted {
-          expandedFolderScopes.remove(section.id)
+        withAnimation(reduceMotion ? nil : QMMotion.glide) {
+          if !expandedFolderScopes.insert(section.id).inserted {
+            expandedFolderScopes.remove(section.id)
+          }
         }
       }
       .font(.subheadline).foregroundStyle(.secondary)

@@ -28,11 +28,14 @@ struct MessageMarkdown: View {
         FontSize(.em(textScale))
       }
       .markdownBlockStyle(\.codeBlock) { configuration in
-        if configuration.language?.lowercased() == "draft" {
-          NativeDraftCard(text: configuration.content)
-        } else {
-          NativeCodeBlock(configuration: configuration)
+        Group {
+          if configuration.language?.lowercased() == "draft" {
+            NativeDraftCard(text: configuration.content)
+          } else {
+            NativeCodeBlock(configuration: configuration)
+          }
         }
+        .streamSolid()
       }
       .markdownBlockStyle(\.table) { configuration in
         ScrollView(.horizontal) {
@@ -57,6 +60,7 @@ struct MessageMarkdown: View {
       }
       .markdownTheme(.gitHub)
       .textSelection(.enabled)
+      .modifier(StreamFadeEffect(active: streaming, length: text.utf8.count))
       .environment(
         \.openURL,
         OpenURLAction { url in

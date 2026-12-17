@@ -124,6 +124,7 @@ struct ShellChrome: ViewModifier {
   let onNew: () -> Void
   @State private var keyboardUp = false
   @Environment(\.scenePhase) private var phase
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   private var showsNav: Bool { model.identity != nil && model.client != nil && !keyboardUp }
 
@@ -160,7 +161,8 @@ struct ShellChrome: ViewModifier {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(QMTheme.paper.ignoresSafeArea())
             .transition(
-              .opacity.combined(with: .scale(scale: 1.04)).animation(.smooth(duration: 0.7)))
+              .opacity.combined(with: .scale(scale: 1.04))
+                .animation(reduceMotion ? nil : .smooth(duration: 0.7)))
         }
       }
       // Hide and restore the nav in step with the keyboard, so the room it leaves (and anything
@@ -179,11 +181,13 @@ struct ShellChrome: ViewModifier {
 
 /// Shrinks on touch-down so a tap registers immediately.
 struct NavPressStyle: ButtonStyle {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
       .scaleEffect(configuration.isPressed ? 0.88 : 1)
       .opacity(configuration.isPressed ? 0.7 : 1)
-      .animation(.snappy(duration: 0.12), value: configuration.isPressed)
+      .animation(reduceMotion ? nil : .snappy(duration: 0.12), value: configuration.isPressed)
   }
 }
 
