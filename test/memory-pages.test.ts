@@ -14,6 +14,34 @@ import { testTenant } from "./support/test-tenant.ts";
 const by = { actorId: "U1", source: "tool" as const };
 const draft = (name: string, body: string) => ({ name, description: `About ${name}`, type: "project" as const, body });
 
+test("forgetting a page bars its source messages from every later automatic write", async () => {
+  const store = createPostgresPageStore(testDatabaseUrl()).forTenant(testTenant);
+  const bot = scopeId("persona", randomUUID());
+  const extract = (seqs: number[]) => ({
+    actorId: "bot",
+    source: "extract" as const,
+    evidence: seqs.map((seq) => ({ sessionId: "S1", seq })),
+  });
+  const leave = await store.create(bot, draft("Medical leave", "Out until March"), extract([3, 4]));
+  const desk = await store.create(bot, draft("Desk", "Sits by the window"), extract([5]));
+  await store.forget(bot, leave.slug, by);
+  assert.deepEqual([...(await store.forgottenMessages(bot, "S1"))].sort(), [3, 4]);
+  await assert.rejects(store.create(bot, draft("Time away", "Back in spring"), extract([4, 9])), PageForgotten);
+  await assert.rejects(
+    store.write(bot, desk.slug, draft("Desk", "Window seat, out until March"), { ...extract([4]), ifVersion: 1 }),
+    PageForgotten,
+  );
+  const kept = await store.write(bot, desk.slug, draft("Desk", "Window seat, row 2"), {
+    ...extract([9]),
+    ifVersion: 1,
+  });
+  assert.equal(kept.version, 2);
+  assert.deepEqual(
+    (await store.evidence(bot, desk.slug)).map((e) => e.seq),
+    [5, 9],
+  );
+});
+
 test("pages version on every write, refuse stale edits and stay forgotten", async () => {
   const store = createPostgresPageStore(testDatabaseUrl()).forTenant(testTenant);
   const bot = scopeId("persona", randomUUID());

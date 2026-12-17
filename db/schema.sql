@@ -3070,6 +3070,14 @@ CREATE SEQUENCE public.memory_facts_id_seq
 
 ALTER SEQUENCE public.memory_facts_id_seq OWNED BY public.memory_facts.id;
 
+CREATE TABLE public.memory_forgotten_sources (
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    scope_id text NOT NULL,
+    session_id text NOT NULL,
+    seq bigint NOT NULL,
+    forgotten_at bigint NOT NULL
+);
+
 CREATE TABLE public.memory_page_revisions (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
     scope_id text NOT NULL,
@@ -3086,6 +3094,15 @@ CREATE TABLE public.memory_page_revisions (
     session_id text,
     CONSTRAINT memory_page_revisions_op_check CHECK ((op = ANY (ARRAY['create'::text, 'edit'::text, 'forget'::text]))),
     CONSTRAINT memory_page_revisions_source_check CHECK ((source = ANY (ARRAY['tool'::text, 'extract'::text, 'dream'::text, 'web'::text])))
+);
+
+CREATE TABLE public.memory_page_sources (
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    scope_id text NOT NULL,
+    slug text NOT NULL,
+    version integer NOT NULL,
+    session_id text NOT NULL,
+    seq bigint NOT NULL
 );
 
 CREATE TABLE public.memory_pages (
@@ -4091,8 +4108,14 @@ ALTER TABLE ONLY public.meetings
 ALTER TABLE ONLY public.memory_facts
     ADD CONSTRAINT memory_facts_pkey PRIMARY KEY (tenant_id, id);
 
+ALTER TABLE ONLY public.memory_forgotten_sources
+    ADD CONSTRAINT memory_forgotten_sources_pkey PRIMARY KEY (tenant_id, scope_id, session_id, seq);
+
 ALTER TABLE ONLY public.memory_page_revisions
     ADD CONSTRAINT memory_page_revisions_pkey PRIMARY KEY (tenant_id, scope_id, slug, version);
+
+ALTER TABLE ONLY public.memory_page_sources
+    ADD CONSTRAINT memory_page_sources_pkey PRIMARY KEY (tenant_id, scope_id, slug, version, session_id, seq);
 
 ALTER TABLE ONLY public.memory_pages
     ADD CONSTRAINT memory_pages_pkey PRIMARY KEY (tenant_id, scope_id, slug);
@@ -5050,11 +5073,20 @@ ALTER TABLE ONLY public.meetings
 ALTER TABLE ONLY public.memory_facts
     ADD CONSTRAINT memory_facts_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
+ALTER TABLE ONLY public.memory_forgotten_sources
+    ADD CONSTRAINT memory_forgotten_sources_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
 ALTER TABLE ONLY public.memory_page_revisions
     ADD CONSTRAINT memory_page_revisions_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
 ALTER TABLE ONLY public.memory_page_revisions
     ADD CONSTRAINT memory_page_revisions_tenant_id_scope_id_slug_fkey FOREIGN KEY (tenant_id, scope_id, slug) REFERENCES public.memory_pages(tenant_id, scope_id, slug);
+
+ALTER TABLE ONLY public.memory_page_sources
+    ADD CONSTRAINT memory_page_sources_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
+ALTER TABLE ONLY public.memory_page_sources
+    ADD CONSTRAINT memory_page_sources_tenant_id_scope_id_slug_version_fkey FOREIGN KEY (tenant_id, scope_id, slug, version) REFERENCES public.memory_page_revisions(tenant_id, scope_id, slug, version);
 
 ALTER TABLE ONLY public.memory_pages
     ADD CONSTRAINT memory_pages_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
@@ -5500,7 +5532,11 @@ ALTER TABLE public.meetings ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.memory_facts ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.memory_forgotten_sources ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.memory_page_revisions ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE public.memory_page_sources ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.memory_pages ENABLE ROW LEVEL SECURITY;
 
@@ -5816,7 +5852,11 @@ CREATE POLICY tenant_isolation ON public.meetings USING ((tenant_id = public.qm_
 
 CREATE POLICY tenant_isolation ON public.memory_facts USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
+CREATE POLICY tenant_isolation ON public.memory_forgotten_sources USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
 CREATE POLICY tenant_isolation ON public.memory_page_revisions USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
+CREATE POLICY tenant_isolation ON public.memory_page_sources USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.memory_pages USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
@@ -6049,3 +6089,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0055-a
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0056-memory-pages', '8f2f7ccc873440bce7586ca316bab8456e5f16e2b59989f51057567cd6b708cc');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0057-bot-memory-jobs', 'cb4d7679c77f853ae4b722c1f545225a5c153f6b3d04f71831022a450e6fd01b');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0058-bot-memory-retractions', 'd7eeae71ed18ebecd1301966a5302fafd2c35673c945b155ee985c2383d8b22b');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0059-memory-page-sources', '668df62672faae7a2fef6170e4f84814683fd8e93c45cfc475860f0e6928e84d');

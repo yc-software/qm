@@ -20,10 +20,16 @@ import {
   type PageType,
 } from "./pages.ts";
 
+export interface MessageRef {
+  sessionId: string;
+  seq: number;
+}
+
 export interface PageWriter {
   actorId: string;
   source: PageSource;
   sessionId?: string;
+  evidence?: readonly MessageRef[];
 }
 
 export interface PageNotebook {
@@ -52,6 +58,8 @@ export interface PageStore {
   changedSince(scope: ScopeId, since: number): Promise<PageChange[]>;
   forgotten(scope: ScopeId): Promise<ForgottenPage[]>;
   updated(): Promise<Map<ScopeId, number>>;
+  evidence(scope: ScopeId, slug: string): Promise<MessageRef[]>;
+  forgottenMessages(scope: ScopeId, sessionId: string): Promise<Set<number>>;
   create(scope: ScopeId, draft: Partial<PageDraft>, by: PageWriter): Promise<MemoryPage>;
   write(
     scope: ScopeId,
@@ -194,6 +202,41 @@ async function retireLegacyFact({ db, tenant, scope }: Target, factId: string, a
   );
 }
 
+async function recordEvidence({ db, tenant, scope, slug }: Target, version: number, by: PageWriter): Promise<void> {
+  const refs = by.evidence ?? [];
+  if (refs.length) {
+    const { rows } = await db.query(
+      `SELECT 1 FROM memory_forgotten_sources f
+         JOIN unnest($3::text[], $4::bigint[]) AS e(session_id, seq) USING (session_id, seq)
+        WHERE f.tenant_id = $1 AND f.scope_id = $2 LIMIT 1`,
+      [tenant, scope, refs.map((r) => r.sessionId), refs.map((r) => r.seq)],
+    );
+    if (rows.length)
+      throw new PageForgotten(`Page ${slug} draws on messages whose memory was forgotten.`, {
+        slug,
+        name: slug,
+        version,
+        at: Date.now(),
+        source: by.source,
+      });
+    await db.query(
+      `INSERT INTO memory_page_sources(tenant_id, scope_id, slug, version, session_id, seq)
+       SELECT $1, $2, $3, $4, e.session_id, e.seq FROM unnest($5::text[], $6::bigint[]) AS e(session_id, seq)
+       ON CONFLICT DO NOTHING`,
+      [tenant, scope, slug, version, refs.map((r) => r.sessionId), refs.map((r) => r.seq)],
+    );
+    return;
+  }
+  if (by.source !== "tool" || !by.sessionId) return;
+  await db.query(
+    `INSERT INTO memory_page_sources(tenant_id, scope_id, slug, version, session_id, seq)
+     SELECT $1, $2, $3, $4, i.session_id, max(i.seq) FROM items i
+      WHERE i.tenant_id = $1 AND i.session_id = $5 AND i.kind = 'UserMessage'
+      GROUP BY i.session_id`,
+    [tenant, scope, slug, version, by.sessionId],
+  );
+}
+
 async function put(
   target: Target,
   draft: PageDraft,
@@ -226,6 +269,7 @@ async function put(
     ],
   );
   await record(target, draft, version, version === 1 || !prior ? "create" : "edit", at, by);
+  await recordEvidence(target, version, by);
   if (prior?.legacyFactId && !background(by)) await retireLegacyFact(target, prior.legacyFactId, at);
   return pageFromRow(target.scope, rows[0] as Row);
 }
@@ -306,6 +350,21 @@ function tenantPages(pg: ReturnType<typeof createPgPool>, token: Tenant): PageSt
         [tenant],
       );
       return new Map(rows.map((row) => [row.scope_id as ScopeId, Number(row.at)]));
+    },
+    async evidence(scope, slug) {
+      const rows = await tdb.q(
+        `SELECT DISTINCT session_id, seq FROM memory_page_sources
+          WHERE tenant_id = $1 AND scope_id = $2 AND slug = $3 ORDER BY session_id, seq`,
+        [tenant, scope, slug],
+      );
+      return rows.map((row) => ({ sessionId: String(row.session_id), seq: Number(row.seq) }));
+    },
+    async forgottenMessages(scope, sessionId) {
+      const rows = await tdb.q(
+        `SELECT seq FROM memory_forgotten_sources WHERE tenant_id = $1 AND scope_id = $2 AND session_id = $3`,
+        [tenant, scope, sessionId],
+      );
+      return new Set(rows.map((row) => Number(row.seq)));
     },
     async forgotten(scope) {
       return [...(await readNotebook(query, tenant, scope)).forgotten.values()];
@@ -390,6 +449,13 @@ function tenantPages(pg: ReturnType<typeof createPgPool>, token: Tenant): PageSt
             slug,
           ]);
           if (current.legacyFactId) await retireLegacyFact({ db, tenant, scope, slug }, current.legacyFactId, at);
+          await db.query(
+            `INSERT INTO memory_forgotten_sources(tenant_id, scope_id, session_id, seq, forgotten_at)
+             SELECT DISTINCT tenant_id, scope_id, session_id, seq, $4::bigint FROM memory_page_sources
+              WHERE tenant_id = $1 AND scope_id = $2 AND slug = $3
+             ON CONFLICT DO NOTHING`,
+            [tenant, scope, slug, at],
+          );
         }
         const name = background(by) ? current.name : slug;
         const empty = { name, description: "", type: current.type, body: "" };
