@@ -282,7 +282,7 @@ export function createHomeSnapshotOps<S>(opts: HomeSnapshotOpsOptions<S>): HomeS
       if (!stored) return false;
       const left = deadline(`${label} hydrate`, start, baseMs, stored.size);
       return transfer(session, "hydrate", async (dir, run) => {
-        await run('mkdir "$d"', left());
+        await run(`mkdir -p ${shq(homeDir)} && mkdir "$d"`, left());
         const config = await transferProxyConfig(opts.network, scope, stored.url, left());
         const request = `${config}url = ${JSON.stringify(stored.url)}\nheader = ${JSON.stringify(`If-Match: ${stored.etag}`)}\n`;
         await withTimeout(

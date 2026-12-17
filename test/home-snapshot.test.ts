@@ -13,6 +13,7 @@ import {
   readlinkSync,
   statSync,
   truncateSync,
+  rmdirSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -88,6 +89,7 @@ test("only signed requests and receipts cross core; the fresh home has the files
   assert.ok(receipts.length > 8);
   assert.ok(!readdirSync(a.home).some((p) => p.startsWith(".qm-home")));
   const b = box();
+  rmdirSync(b.home);
   assert.equal(await ops(b, store).hydrateHome("scope", b), true);
   assert.deepEqual(readFileSync(join(b.home, name)), big);
   assert.deepEqual(readdirSync(b.home).sort(), [name, "dangling", "empty", "link"].sort());
