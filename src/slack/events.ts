@@ -141,6 +141,7 @@ export function registerSlackEvents(
 
   app.event("app_mention", async ({ event, body, client, context }: EventArgs) => {
     try {
+      const receivedAt = performance.now();
       const e = parseMessageEvent(event);
       if (!shouldProcessMessage(e, ids.botUserId, ids.ownBotId)) return;
       const identity = await eventIdentity(client, e);
@@ -160,7 +161,7 @@ export function registerSlackEvents(
         channel: e.channel,
         ts: e.ts,
       });
-      const content = slackMessageContent(await unfurls.withUnfurls(client, e));
+      const content = slackMessageContent(await unfurls.withUnfurls(client, e, receivedAt));
       await dispatch(
         key,
         {
@@ -189,6 +190,7 @@ export function registerSlackEvents(
 
   app.message(async ({ message, body, client, context }: MessageArgs) => {
     try {
+      const receivedAt = performance.now();
       const m = parseMessageEvent(message);
       if (m.subtype === "message_changed" && m.message) unfurls.delivered(m.channel, m.message);
       if (isOwnStatusEvent(m, ids.botUserId, ids.ownBotId)) return;
@@ -290,7 +292,7 @@ export function registerSlackEvents(
           channel: m.channel,
           ts: m.ts,
         });
-        const content = slackMessageContent(await unfurls.withUnfurls(client, m));
+        const content = slackMessageContent(await unfurls.withUnfurls(client, m, receivedAt));
         await dispatch(
           key,
           {
@@ -338,7 +340,7 @@ export function registerSlackEvents(
           ts: m.ts,
         });
         const identity = await eventIdentity(client, m);
-        const content = slackMessageContent(await unfurls.withUnfurls(client, m));
+        const content = slackMessageContent(await unfurls.withUnfurls(client, m, receivedAt));
         await dispatch(
           key,
           {

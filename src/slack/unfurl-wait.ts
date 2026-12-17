@@ -67,9 +67,10 @@ export function createUnfurlWaiter(opts: { waitMs?: number } = {}) {
       slot(`${channel}:${message.ts}`).deliver(message as Record<string, unknown>);
     },
 
-    async withUnfurls<T extends Message>(client: any, m: T): Promise<T> {
+    async withUnfurls<T extends Message>(client: any, m: T, receivedAt: number): Promise<T> {
       if (!m.channel || !m.ts || !missingSlackUnfurls(m)) return m;
-      const edited = await Promise.race([slot(`${m.channel}:${m.ts}`).edit, sleep(waitMs).then(() => undefined)]);
+      const remaining = Math.max(0, receivedAt + waitMs - performance.now());
+      const edited = await Promise.race([slot(`${m.channel}:${m.ts}`).edit, sleep(remaining).then(() => undefined)]);
       const latest = edited ?? (await fetchMessage(client, m).catch(swallowAs("slack: unfurl refetch", undefined)));
       if (!latest || missingSlackUnfurls({ ...m, attachments: latest.attachments }))
         console.error(
