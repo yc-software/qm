@@ -84,6 +84,9 @@ struct NativeInboxItem: Decodable, Identifiable {
   var canReopen: Bool { state == "dismissed" }
   var leadsGroup: Bool { !handled && triage?.groupId == id }
   var apiPath: String { "api/loops/\(loopId.apiComponent)/items/\(id.apiComponent)" }
+  func statusArgs(_ kind: String) -> [String: Any] {
+    kind == "dismiss" && leadsGroup ? ["group": true] : [:]
+  }
   var receivedAt: Double { sourceAt ?? sourcePayload.receivedAt ?? updatedAt }
   var badge: String? {
     if handled {
@@ -240,12 +243,12 @@ final class InboxModel {
     loader.cancel()
     defer { busy = false }
     do {
-      let group = kind == "dismiss" && item.leadsGroup
+      let args = item.statusArgs(kind)
       var body: [String: Any] = ["kind": kind]
-      if group { body["args"] = ["group": true] }
+      if !args.isEmpty { body["args"] = args }
       let result: NativeInboxDetail = try await client.fetch(item.apiPath + "/action", body: body)
       reconcile(result.item, wasHandled: item.handled)
-      if group { await reload() }
+      if !args.isEmpty { await reload() }
       error = nil
       return result.item
     } catch {
@@ -440,8 +443,8 @@ struct NativeInboxView: View {
       }
       if !handled.items.isEmpty || handled.error != nil {
         Section {
+          if let error = handled.error { Text(error).foregroundStyle(.red) }
           DisclosureGroup("Handled (\(handled.items.count))", isExpanded: $showHandled) {
-            if let error = handled.error { Text(error).foregroundStyle(.red) }
             ForEach(handled.items) { row($0, in: handled) }
             if handled.nextCursor != nil {
               Button("Load more handled") {
@@ -669,7 +672,7 @@ final class InboxDetailModel {
       "followup", message: "Please draft a reply to this item for my review. Do not send it.")
   }
   func archive() async -> Bool {
-    await action("dismiss", args: item.leadsGroup ? ["group": true] : [:])
+    await action("dismiss", args: item.statusArgs("dismiss"))
   }
   func ungroup() async -> Bool {
     guard canUngroup else { return false }

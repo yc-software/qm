@@ -49,7 +49,7 @@ final class AppPinsModel {
       error = unavailable
       return nil
     }
-    guard let seed = pin.seed, pin.state == "seed_pending" else {
+    guard let seed = pin.seed, pin.app == nil else {
       return pin.app?.url(base: client.baseURL)
     }
     struct Seeded: Decodable { let app: NativeApp }
@@ -70,7 +70,9 @@ final class AppPinsModel {
     do {
       apply(try await client.fetch("api/app-pins"))
     } catch {
-      if !Task.isCancelled { Log.background.failure("Loading pinned apps", error) }
+      if !Task.isCancelled {
+        self.error = "Couldn’t load pinned apps: \(error.localizedDescription)"
+      }
     }
   }
   func toggle(appId: String, title: String) async {
