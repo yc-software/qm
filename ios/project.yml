@@ -19,6 +19,12 @@ packages:
   MarkdownUI:
     url: https://github.com/gonzalezreal/swift-markdown-ui
     exactVersion: 2.4.1
+  Highlightr:
+    url: https://github.com/raspu/Highlightr
+    exactVersion: 2.3.0
+  SwiftMath:
+    url: https://github.com/mgriebling/SwiftMath
+    exactVersion: 1.7.3
 settings:
   base:
     SWIFT_VERSION: "6.0"
@@ -43,6 +49,8 @@ targets:
       - package: WebRTC
       - package: MarkdownUI
       - package: SVGView
+      - package: Highlightr
+      - package: SwiftMath
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(QM_BUNDLE_ID)
