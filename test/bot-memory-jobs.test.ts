@@ -142,6 +142,34 @@ test("a failed pass retries with backoff and never re-adds a page forgotten afte
   assert.deepEqual(await t.pages.list(t.scope), []);
 });
 
+test("an invalid proposed page is sent back to the model and the turn stays pending until a valid one saves", async () => {
+  let valid = false;
+  const t = await bot(() =>
+    JSON.stringify({
+      changes: [{ op: "create", ...draft("Parking", "Level 2 after 6pm"), ...(valid ? {} : { description: "" }) }],
+    }),
+  );
+  await t.say("U-owner", "Parking is on level 2 after 6pm", true);
+  t.later(EXTRACT_IDLE_MS + 1);
+  await t.jobs.sweep();
+  let status = await t.jobs.status(ambientTenant(), t.scope);
+  assert.equal(status.job?.lastExtract?.outcome, "failed");
+  assert.equal(status.pendingSessions, 1);
+  assert.deepEqual(await t.pages.list(t.scope), []);
+  assert.ok(t.prompts[1]!.includes("A page needs a one-line description."));
+
+  valid = true;
+  t.later(2 * 60_000 + 1);
+  await t.jobs.sweep();
+  status = await t.jobs.status(ambientTenant(), t.scope);
+  assert.equal(status.job?.lastExtract?.outcome, "ok");
+  assert.equal(status.pendingSessions, 0);
+  assert.deepEqual(
+    (await t.pages.list(t.scope)).map((page) => page.slug),
+    ["parking"],
+  );
+});
+
 test("a scheduled dream merges duplicates, repairs links, keeps tombstones, and skips an unchanged notebook", async () => {
   const t = await bot((system, prompt) => {
     if (!system.startsWith("You consolidate")) return '{"changes": []}';

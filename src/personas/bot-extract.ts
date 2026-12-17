@@ -126,6 +126,7 @@ function extractInput(
   touched: readonly MemoryPage[],
   forgotten: readonly ForgottenPage[],
   window: ExchangeWindow,
+  rejected: readonly string[],
 ): string {
   return [
     `Index:\n${untrustedText(indexOf(pages) || "(empty)")}`,
@@ -133,6 +134,9 @@ function extractInput(
     touched.length ? `Already changed during this conversation:\n${touched.map((p) => p.slug).join(", ")}` : "",
     forgotten.length ? `Forgotten on purpose:\n${untrustedText(forgottenList(forgotten))}` : "",
     `New conversation to review:\n${untrustedText(renderExchanges(window.exchanges))}`,
+    rejected.length
+      ? `Your previous changes were rejected and nothing from them was saved; the pages above already include the ones that were accepted. Return corrected changes for:\n${rejected.map((why) => `- ${why}`).join("\n")}`
+      : "",
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -172,7 +176,7 @@ async function applyChange(
   context: { pages: Map<string, MemoryPage>; shown: Set<string> },
   by: Writer,
   counts: Counts,
-): Promise<boolean> {
+): Promise<Applied> {
   const slug = str(change.slug);
   const draft = draftOf(change);
   try {
@@ -181,33 +185,38 @@ async function applyChange(
       if (same && draft.body)
         return applyChange(deps, scope, { op: "append", slug: same.slug, text: draft.body }, context, by, counts);
       await deps.pages.create(scope, draft, by);
-      return (bump(counts, "created"), true);
+      return (bump(counts, "created"), "done");
     }
     if (change.op === "update" && slug && context.shown.has(slug)) {
       const page = context.pages.get(slug)!;
       await deps.pages.write(scope, slug, { ...page, ...draft }, { ...by, ifVersion: page.version });
-      return (bump(counts, "updated"), true);
+      return (bump(counts, "updated"), "done");
     }
     if (change.op === "append" && slug && str(change.text)) {
       const result = await appendTo(deps, scope, slug, str(change.text)!, by);
       bump(counts, result === "appended" || result === "stale" ? result : "skipped");
-      return result !== "stale";
+      return result === "stale" ? "stale" : "done";
     }
     if (change.op === "forget" && slug && context.pages.has(slug)) {
       await deps.pages.forget(scope, slug, { ...by, ifVersion: context.pages.get(slug)!.version });
-      return (bump(counts, "forgotten"), true);
+      return (bump(counts, "forgotten"), "done");
     }
     bump(counts, "ignored");
-    return true;
+    return "done";
   } catch (e) {
-    if (e instanceof PageForgotten) return (bump(counts, "blockedForgotten"), true);
-    if (e instanceof PageInvalid) return (bump(counts, "invalid"), true);
-    if (e instanceof PageChanged) return (bump(counts, "stale"), false);
+    if (e instanceof PageForgotten) return (bump(counts, "blockedForgotten"), "done");
+    if (e instanceof PageInvalid)
+      return (bump(counts, "invalid"), { rejected: `${String(change.op)} ${slug ?? draft.name ?? ""}: ${e.message}` });
+    if (e instanceof PageChanged) return (bump(counts, "stale"), "stale");
     throw e;
   }
 }
 
+type Applied = "done" | "stale" | { rejected: string };
+
 class NotebookMoved extends Error {}
+
+class ChangesInvalid extends Error {}
 
 export async function extractSession(
   deps: MemoryJobDeps,
@@ -229,6 +238,7 @@ export async function extractSession(
     sessionId: session.id,
   };
   const since = Math.min(...window.exchanges.map((ex) => ex.at));
+  let rejected: string[] = [];
   for (let pass = 0; pass < EXTRACT_PASSES; pass++) {
     const [list, forgotten, changed] = await Promise.all([
       deps.pages.list(scope),
@@ -246,17 +256,18 @@ export async function extractSession(
     const touched = list.filter((page) => touchedSlugs.has(page.slug));
     const out = await deps.agent.oneShot(
       EXTRACT_PROMPT,
-      extractInput(list, shown, touched, forgotten, evidence),
+      extractInput(list, shown, touched, forgotten, evidence, rejected),
       "memory_capture",
     );
     const context = {
       pages: new Map(list.map((page) => [page.slug, page])),
       shown: new Set(shown.map((page) => page.slug)),
     };
-    let settled = true;
-    for (const change of jsonChanges(out))
-      settled = (await applyChange(deps, scope, change, context, by, counts)) && settled;
-    if (settled) return window.throughSeq;
+    const applied: Applied[] = [];
+    for (const change of jsonChanges(out)) applied.push(await applyChange(deps, scope, change, context, by, counts));
+    if (applied.every((result) => result === "done")) return window.throughSeq;
+    rejected = applied.flatMap((result) => (typeof result === "object" ? [result.rejected] : []));
   }
+  if (rejected.length) throw new ChangesInvalid(`bot memory: ${scope} extraction proposed invalid pages on every pass`);
   throw new NotebookMoved(`bot memory: ${scope} changed under extraction twice`);
 }
