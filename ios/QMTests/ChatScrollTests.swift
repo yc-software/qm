@@ -123,6 +123,10 @@ private final class ChatScrollProtocol: URLProtocol, @unchecked Sendable {
         #"{"sessions":[\#(sessions.compactMap { $0 }.joined(separator: ","))]}"#.utf8)
     } else if request.url?.path == "/api/turn" {
       data = Data(#"{"status":"ok","runId":"new","reply":"New reply"}"#.utf8)
+    } else if request.url?.path == "/api/runtime-config" {
+      data = Data(
+        #"{"scopeId":"personal:test","models":["m"],"modelCatalog":{"m":{"id":"m","label":"M","effortLevels":["auto"]}},"orgDefault":{"modelId":"m"},"scopeOverride":null,"effective":{"modelId":"m"},"upgradeAvailable":false,"fastModeModelIds":[]}"#
+          .utf8)
     } else {
       data = Data("{}".utf8)
     }

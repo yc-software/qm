@@ -3,18 +3,19 @@ import SwiftUI
 struct ModelEffortView: View {
   let model: ChatModel
   let configuration: RuntimeConfiguration
-  let update: (_ effort: String?, _ fast: Bool?) -> Void
+  let update: (RuntimeDraft) -> Void
 
   var body: some View {
-    let current = RuntimeDraft(model.effectiveRuntime ?? configuration.effective)
+    let current = model.runtimeDraft ?? RuntimeDraft(configuration.effective, configuration)
     let levels = configuration.efforts(model: current.model)
-    let workspaceEffort = configuration.effective.effortLevel ?? "auto"
     QMForm {
       if levels.count > 1 {
         Section("Effort") {
           ForEach(levels, id: \.self) { level in
             Button {
-              if level != current.effort { update(level, nil) }
+              var next = current
+              next.effort = level
+              if level != current.effort { update(next) }
             } label: {
               HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -22,9 +23,6 @@ struct ModelEffortView: View {
                   Text(Self.explanation(level)).font(.footnote).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 8)
-                if level == workspaceEffort {
-                  Text("Default").font(.footnote).foregroundStyle(.secondary)
-                }
                 if level == current.effort {
                   Image(systemName: "checkmark").font(.body.weight(.semibold))
                 }
@@ -36,9 +34,28 @@ struct ModelEffortView: View {
           }
         }
       }
-      if configuration.supportsFastMode(model: current.model) {
+      if configuration.supportsFastMode(model: configuration.presetModel(current.model)) {
         Section {
-          Toggle("Fast mode", isOn: Binding(get: { current.fast }, set: { update(nil, $0) }))
+          Toggle(
+            "Fast mode",
+            isOn: Binding(
+              get: { current.fast },
+              set: { _ in
+                var next = current
+                next.toggleFast(using: configuration)
+                update(next)
+              }))
+        } footer: {
+          if configuration.isUltrafast(current.model) { Text("Ultrafast · 6× cost") }
+        }
+      }
+      Section {
+        if configuration.isDefault(current) {
+          Label("My default", systemImage: "star.fill").foregroundStyle(.secondary)
+        } else {
+          Button("Make default", systemImage: "star") {
+            Task { await model.makeDefault(current) }
+          }
         }
       }
     }
@@ -49,11 +66,9 @@ struct ModelEffortView: View {
 
   static func explanation(_ effort: String) -> String {
     switch effort {
-    case "auto": "The model decides how long to think for each message."
+    case "auto": "Uses QM's usual effort for this model."
     case "default": "Uses the provider's standard amount of thinking."
-    case "adaptive": "Thinks more on hard messages and less on easy ones."
-    case "none": "Answers without extra thinking. Fastest and cheapest."
-    case "minimal": "Barely thinks before answering. Very fast and cheap."
+    case "adaptive": "The model decides how long to think for each message."
     case "low": "Light thinking for quick answers. Fast and low cost."
     case "medium": "Enough thinking for most everyday work."
     case "high": "Thinks longer on harder problems. Slower and costs more."

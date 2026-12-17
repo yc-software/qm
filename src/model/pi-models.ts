@@ -2,6 +2,7 @@ import {
   resolveGatewayEmbeddingModel,
   gatewayEmbeddingModelIds,
   gatewayModelCatalog,
+  gatewayPresentation,
   isGatewayModelId,
   resolveGatewayModel,
 } from "./gateway-models.ts";
@@ -495,7 +496,9 @@ export function safeModelMetadata(id: string) {
   if (!model) return undefined;
   const entry = REGISTRY_BY_ID.get(id);
   const name = modelDisplayName(id) === id ? model.name : modelDisplayName(id);
-  const label = entry ? name.replace(/^Claude /, "") : name;
+  const gateway = gatewayPresentation(id);
+  const named = entry ? name.replace(/^Claude /, "") : name;
+  const label = gateway && [id, model.name].includes(named) ? gateway.label : named;
   const buttonLabel = entry?.buttonLabel ?? label;
   return {
     id,
@@ -503,6 +506,9 @@ export function safeModelMetadata(id: string) {
     label,
     buttonLabel,
     provider: String(model.provider),
+    ...(gateway ? { brand: gateway.brand } : {}),
+    ...(entry?.request ? { ultrafastOf: entry.request.model } : {}),
+    defaultEffort: defaultInteractiveThinkingLevel(model),
     api: model.api,
     reasoning: model.reasoning,
     input: [...model.input],

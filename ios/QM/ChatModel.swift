@@ -210,6 +210,7 @@ final class ChatModel {
   @ObservationIgnored private var approvalDecisions = 0
   var runtimeSelection: RuntimeSelection?
   var runtimeConfiguration: RuntimeConfiguration?
+  var runtimeError: String?
   var earlierItems = 0
   var loadingEarlier = false
   var forking = false
@@ -270,20 +271,33 @@ final class ChatModel {
       return "Model"
     }
     guard let runtimeConfiguration else { return selection.modelId }
-    return ModelBrand.label(selection.modelId, runtimeConfiguration)
+    return ModelBrand.presetLabel(selection.modelId, runtimeConfiguration)
+  }
+
+  var runtimeDraft: RuntimeDraft? {
+    guard let configuration = runtimeConfiguration, let selection = effectiveRuntime else {
+      return nil
+    }
+    return RuntimeDraft(selection, configuration)
   }
 
   var runtimeDetail: String? {
-    guard let selection = effectiveRuntime else { return nil }
-    var parts: [String] = []
-    if let effort = selection.effortLevel, effort != "auto" {
-      parts.append(RuntimeSelection.effortLabel(effort))
+    guard let draft = runtimeDraft, let configuration = runtimeConfiguration else { return nil }
+    var parts = [RuntimeSelection.effortLabel(draft.effort)]
+    if configuration.isUltrafast(draft.model) { parts.append("Ultrafast") }
+    if draft.fast { parts.append("Fast") }
+    return parts.joined(separator: " · ")
+  }
+
+  var runtimeUnavailable: Bool {
+    guard let configuration = runtimeConfiguration, let selection = effectiveRuntime else {
+      return false
     }
-    if selection.fastMode == true { parts.append("Fast") }
-    return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    return !configuration.models.contains(selection.modelId)
   }
 
   func loadRuntime() async {
+    runtimeError = nil
     do {
       let configuration: RuntimeConfiguration = try await client.fetch(
         "api/runtime-config", query: [.init(name: "scopeId", value: conversation.scopeId)])
@@ -291,6 +305,7 @@ final class ChatModel {
       runtimeConfiguration = configuration
     } catch {
       Log.background.failure("Loading runtime settings", error)
+      runtimeError = "Could not load runtime settings. \(error.localizedDescription)"
     }
   }
 
@@ -305,6 +320,22 @@ final class ChatModel {
       Log.background.failure("Loading the steer preference", error)
     }
     await members
+  }
+
+  func changeScopeRuntime(_ change: [String: Any], keepingSelection: Bool = false) async {
+    do {
+      let updated: RuntimeConfiguration = try await client.fetch(
+        "api/runtime-config", body: change.merging(["scopeId": conversation.scopeId]) { $1 },
+        method: "PUT")
+      runtimeConfiguration = updated
+      if !keepingSelection { selectRuntime(nil) }
+    } catch {
+      self.error = "Could not update the default. \(error.localizedDescription)"
+    }
+  }
+
+  func makeDefault(_ draft: RuntimeDraft) async {
+    await changeScopeRuntime(draft.body(scopeID: conversation.scopeId), keepingSelection: true)
   }
 
   func selectRuntime(_ selection: RuntimeSelection?) {

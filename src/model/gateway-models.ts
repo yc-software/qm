@@ -18,6 +18,27 @@ export function isGatewayModelId(id: string): boolean {
   return id.startsWith(GATEWAY_MODEL_PREFIX);
 }
 
+const GATEWAY_BRANDS = {
+  claude: { prefix: "", brand: "anthropic" },
+  gpt: { prefix: "GPT-", brand: "openai" },
+  gemini: { prefix: "Gemini ", brand: "google" },
+} as const;
+
+const wordOf = (word: string | undefined, low: string, high: string) =>
+  !!word && [...word].every((char) => char >= low && char <= high);
+
+export function gatewayPresentation(id: string): { label: string; brand: string } | undefined {
+  if (!isGatewayModelId(id)) return undefined;
+  const [family = "", ...words] = id.slice(id.lastIndexOf("/") + 1).split("-");
+  const brand = GATEWAY_BRANDS[family as keyof typeof GATEWAY_BRANDS];
+  if (!Object.hasOwn(GATEWAY_BRANDS, family) || !words.length) return undefined;
+  const version = words.findIndex((word) => !wordOf(word, "a", "z"));
+  if (wordOf(words[version], "0", "9") && wordOf(words[version + 1], "0", "9"))
+    words.splice(version, 2, `${words[version]}.${words[version + 1]}`);
+  const title = words.map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join(" ");
+  return { label: brand.prefix + title, brand: brand.brand };
+}
+
 export function gatewayModelsVersion(): number {
   return gateway.version;
 }

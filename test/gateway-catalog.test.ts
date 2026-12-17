@@ -117,6 +117,24 @@ test("discovers unknown tool models through the company key without leaking tran
   );
 });
 
+test("gateway models carry display names and brands in their metadata without changing serving identity", async () => {
+  const cases = [
+    ["anthropic/claude-sonnet-5", "Sonnet 5", "anthropic"],
+    ["anthropic/claude-fable-5-1", "Fable 5.1", "anthropic"],
+    ["openai/gpt-6-astra", "GPT-6 Astra", "openai"],
+    ["openai/gpt-5.6-terra", "GPT-5.6 Terra", "openai"],
+    ["openai/gpt-5.6-1", "GPT-5.6 1", "openai"],
+    ["gemini/gemini-3.8-flash", "Gemini 3.8 Flash", "google"],
+    ["vendor/special-model", "vendor/special-model", undefined],
+  ];
+  await fixture(cases.map(([route]) => group(route))).catalog.refresh();
+  for (const [route, label, brand] of cases) {
+    const metadata = safeModelMetadata(`gateway/${route}`);
+    assert.deepEqual([metadata?.id, metadata?.label, metadata?.buttonLabel], [`gateway/${route}`, label, label]);
+    assert.deepEqual([metadata?.provider, metadata?.brand], ["qm:gateway", brand]);
+  }
+});
+
 test("only models present in both responses with valid chat capabilities are selectable", async () => {
   const f = fixture([
     group(),
