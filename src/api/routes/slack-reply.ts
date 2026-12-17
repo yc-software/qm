@@ -1,7 +1,7 @@
 import { nativeSlackConfigured, nativeSlackConnection } from "./slack-native.ts";
 import { composioSlackConnection, hasSlackAccount } from "./slack-composio.ts";
 import { parseSlackThreadRef } from "../../slack/message-gating.ts";
-import { CONVERSATION_READ_MARGIN_SECONDS, findInConversation } from "../../slack/delivery.ts";
+import { findInConversation, recoveryVerifyOldest } from "../../slack/delivery.ts";
 import { parseMessageList } from "../../slack/payloads.ts";
 import { sendJson } from "../http.ts";
 import { sleep } from "../../util/async.ts";
@@ -114,16 +114,8 @@ export async function slackReply(ctx: ApiCtx, send: boolean): Promise<void> {
     call: (
       method: string,
       payload?: Record<string, unknown>,
-    ) => Promise<{ ok?: boolean; ts?: string; error?: string; channel?: { is_archived?: boolean } } | undefined>;
+    ) => Promise<{ ok?: boolean; ts?: string; error?: string } | undefined>;
   }) => {
-    const refused = (reason: string) => {
-      reportFailure("slack reply: send", new Error(reason), `session=${body.sessionId}`);
-      return sendJson(ctx.res, 403, {
-        error: "slack_send_failed",
-        message:
-          "Slack could not send your message. Check your account’s conversation access and permission to send messages.",
-      });
-    };
     if (!send)
       return sendJson(ctx.res, 200, { connected: true, user: connection.user, workspace: connection.workspace });
     const conversation = await connection.call("conversations.info", { channel: target.container });
@@ -144,7 +136,6 @@ export async function slackReply(ctx: ApiCtx, send: boolean): Promise<void> {
           error: "slack_files_unsupported",
           message: "Reconnect Slack to attach files.",
         });
-      if (conversation.channel?.is_archived) return refused("is_archived");
       const uploads = [];
       for (const file of files) {
         const blob = await ctx.deps.blobTransfer.open(file.blobId);
@@ -162,7 +153,7 @@ export async function slackReply(ctx: ApiCtx, send: boolean): Promise<void> {
         uploads.push({ id: slot.file_id, title: file.name });
       }
       attemptedSend = true;
-      const beforeShare = String(Math.floor(Date.now() / 1000) - CONVERSATION_READ_MARGIN_SECONDS);
+      const beforeShare = recoveryVerifyOldest(Date.now(), undefined)!;
       const done = await connection.call("files.completeUploadExternal", {
         files: JSON.stringify(uploads),
         channel_id: target.container,
@@ -183,7 +174,18 @@ export async function slackReply(ctx: ApiCtx, send: boolean): Promise<void> {
       unfurl_links: false,
       unfurl_media: false,
     });
-    if (!result?.ok) return refused(result?.error ?? "Slack rejected message send");
+    if (!result?.ok) {
+      reportFailure(
+        "slack reply: send",
+        new Error(result?.error ?? "Slack rejected message send"),
+        `session=${body.sessionId}`,
+      );
+      return sendJson(ctx.res, 403, {
+        error: "slack_send_failed",
+        message:
+          "Slack could not send your message. Check your account’s conversation access and permission to send messages.",
+      });
+    }
     return recordReply(result.ts, connection.user ?? ctx.actor!.p);
   };
   try {

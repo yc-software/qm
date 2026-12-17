@@ -521,8 +521,6 @@ export interface PostVerifyClient {
   };
 }
 
-export const CONVERSATION_READ_MARGIN_SECONDS = 60;
-
 export async function findInConversation<T>(
   readPage: (cursor: string | undefined) => Promise<unknown>,
   pick: (page: unknown) => T | undefined,
@@ -570,7 +568,7 @@ export async function findPostedByKey(
 
 export function recoveryVerifyOldest(createdAt: number | undefined, editRef: string | undefined): string | undefined {
   const bounds: number[] = [];
-  if (typeof createdAt === "number") bounds.push(createdAt / 1000 - CONVERSATION_READ_MARGIN_SECONDS);
+  if (typeof createdAt === "number") bounds.push(createdAt / 1000 - 60);
   const editRefSec = Number(editRef);
   if (editRef && Number.isFinite(editRefSec)) bounds.push(editRefSec - 5);
   return bounds.length ? String(Math.min(...bounds)) : undefined;

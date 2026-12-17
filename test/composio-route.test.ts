@@ -1644,8 +1644,6 @@ test("native Slack replies upload attachments into the thread as the user", asyn
     const unseen = await f.invoke("/v1/composio/slack/reply", reply);
     assert.deepEqual([unseen.status, unseen.data.error], [502, "slack_unavailable"]);
     assert.match(logged.join("\n"), /file share lookup: missing_scope/);
-    f.nativeReplies.push(f.nativeIdentity, { ok: true, channel: { is_archived: true } });
-    assert.equal((await f.invoke("/v1/composio/slack/reply", reply)).data.error, "slack_send_failed");
   } finally {
     globalThis.fetch = realFetch;
   }

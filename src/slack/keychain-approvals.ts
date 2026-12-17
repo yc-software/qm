@@ -4,7 +4,7 @@ import type { Directory } from "./directory.ts";
 import { parseBlockAction, parseInteractionBody } from "./payloads.ts";
 import { updateSlackMessage } from "./messaging.ts";
 import { escapeSlackText } from "./mrkdwn.ts";
-import { CONVERSATION_READ_MARGIN_SECONDS, findPostedByKey, postWithVerify, slackReplyArgs } from "./delivery.ts";
+import { findPostedByKey, postWithVerify, slackReplyArgs } from "./delivery.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
 import { approvalOriginUrl, contextBlock, decisionLine, slackButton, slackLink } from "./approval-cards.ts";
 import {
@@ -79,12 +79,7 @@ export async function deliverKeychainCard(
     return;
   }
   const where = { channel, ...(threadTs ? { thread_ts: threadTs } : {}) };
-  const posted = await findPostedByKey(
-    client,
-    where,
-    key,
-    String(view.ask.createdAt / 1000 - CONVERSATION_READ_MARGIN_SECONDS),
-  );
+  const posted = await findPostedByKey(client, where, key, String((view.ask.createdAt - 60_000) / 1000));
   if (posted) await updateSlackMessage(client, channel, posted.ts, card.text, card.blocks);
 }
 
