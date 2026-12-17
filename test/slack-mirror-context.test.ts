@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createSlackHistoryReader } from "../src/slack/history.ts";
+import { slackMessageToIngestEvent } from "../src/slack/mirror.ts";
+import type { SlackMessageEvent } from "../src/slack/payloads.ts";
 import { createConversationSerializer } from "../src/slack/conversation-view.ts";
 import { renderConversationView } from "../src/slack/conversation.ts";
 import type { SlackCoreClient } from "../src/api/slack-core-client.ts";
@@ -14,6 +16,8 @@ const allow = { externalParticipantsEnabled: async () => true };
 const directory = {
   classifyUserCached: async (id: unknown, user: string) => ({ actor: { displayName: user } }),
 } as unknown as Directory;
+const slack = (m: Partial<SlackMessageEvent>, opts?: { editedAt?: number; handled?: boolean }) =>
+  slackMessageToIngestEvent({ channel: "C1", ...m }, ids, opts);
 
 function fixture() {
   const cache = createPostgresSurfaceCache(testDatabaseUrl());
@@ -47,12 +51,12 @@ function fixture() {
 test("warm thread context follows reordered edits and deletes with no history requests", async () => {
   const { cache, readHistory, client } = fixture();
   await cache.ingest([
-    { container: "C1", ts: "2.000000", sub: "1.000000", text: "reply", authorId: "U2" },
-    { container: "C1", ts: "1.000000", text: "parent", authorId: "U1" },
-    { container: "OTHER", ts: "3.000000", text: "secret" },
+    slack({ ts: "2.000000", thread_ts: "1.000000", text: "reply", user: "U2" }),
+    slack({ ts: "1.000000", text: "parent", user: "U1" }),
+    slack({ channel: "OTHER", ts: "3.000000", text: "secret" }),
   ]);
-  await cache.ingest([{ container: "C1", ts: "2.000000", text: "edited", editedAt: 10 }]);
-  await cache.ingest([{ container: "C1", ts: "2.000000", text: "stale", handled: true }]);
+  await cache.ingest([slack({ ts: "2.000000", thread_ts: "1.000000", text: "edited", user: "U2" }, { editedAt: 10 })]);
+  await cache.ingest([slack({ ts: "2.000000", text: "stale" }, { handled: true })]);
   const first = await readHistory(client, "C1", "1.000000");
   assert.deepEqual(first.raw.map((m) => m.text).sort(), ["edited", "parent"]);
   assert.match(first.note!, /not a complete/);
@@ -71,7 +75,7 @@ test("automatic context renders overheard messages and preserves literal entitie
       ts: "1000.000001",
       text: "literal &lt;",
       authorId: "U1",
-      files: [{ fileId: "F1", name: "notes.txt" }],
+      raw: { ts: "1000.000001", text: "literal &amp;lt;", user: "U1", files: [{ id: "F1", name: "notes.txt" }] },
     },
     { container: "C1", ts: "1000.000002", text: "answer", self: true },
   ]);
@@ -97,12 +101,7 @@ test("a top-level tag after a multi-day gap still sees earlier channel messages"
   const { cache, readHistory, client } = fixture();
   const trigger = 1_700_200_000;
   await cache.ingest([
-    {
-      container: "C1",
-      ts: `${trigger - 3 * 86_400}.000001`,
-      text: "the Claude key errors when I chat",
-      authorId: "U1",
-    },
+    slack({ ts: `${trigger - 3 * 86_400}.000001`, text: "the Claude key errors when I chat", user: "U1" }),
   ]);
   const serializer = createConversationSerializer({
     ids,
@@ -135,7 +134,7 @@ test("missing parent falls back once then the returned parent is stored for late
 
 test("partial mirror retains Slack throttling guidance", async () => {
   const { cache, readHistory, client } = fixture();
-  await cache.ingest([{ container: "C1", ts: "2.000000", sub: "1.000000", text: "reply" }]);
+  await cache.ingest([slack({ ts: "2.000000", thread_ts: "1.000000", text: "reply" })]);
   client.conversations.replies = async () => {
     throw { code: "slack_webapi_rate_limited_error", retryAfter: 60 };
   };
@@ -312,7 +311,7 @@ test("surface context keeps a successful channel page when an empty thread is th
 test("deleted messages do not consume context page slots or reappear through fallback", async () => {
   const { cache, readHistory, client } = fixture();
   const ts = (n: number) => String(n).padStart(6, "0");
-  await cache.ingest(Array.from({ length: 205 }, (_, i) => ({ container: "C1", ts: ts(i), text: "message" })));
+  await cache.ingest(Array.from({ length: 205 }, (_, i) => slack({ ts: ts(i), text: "message" })));
   await cache.ingest([{ container: "C1", ts: ts(204), deleted: true }]);
   const page = await readHistory(client, "C1");
   assert.equal(page.raw.length, 200);
@@ -339,7 +338,7 @@ test("shared-app mirror reads retain stored history beyond the shared page size"
     text: `message ${i}`,
     user: "U1",
   }));
-  await cache.ingest(messages.map((m) => ({ container: "C1", ts: m.ts, text: m.text, authorId: m.user })));
+  await cache.ingest(messages.map((m) => slack(m)));
   assert.equal((await readHistory(client, "C1")).raw.length, 30);
 });
 
@@ -556,8 +555,8 @@ test("explicit live reads reject truncated threads instead of returning an unusa
 test("a reply another of the deployment's bots wrote is not read back as this bot's own", async () => {
   const f = fixture();
   await f.cache.ingest([
-    { container: "C7", ts: "1", text: "root <@UADA>", authorId: "U1", mentionsSelf: true },
-    { container: "C7", ts: "2", sub: "1", text: "on it", botId: "BADA", bot: true, self: true },
+    slack({ channel: "C7", ts: "1", text: "root <@UADA>", user: "U1" }),
+    slack({ channel: "C7", ts: "2", thread_ts: "1", text: "on it", bot_id: "BADA" }),
   ]);
   const { raw } = await createSlackHistoryReader({ core: f.core, ids, directory, ...allow })({}, "C7", "1", "3");
   assert.deepEqual(

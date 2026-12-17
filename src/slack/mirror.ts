@@ -43,7 +43,6 @@ export function slackMessageToIngestEvent(
     siblings?: readonly BotIdentity[];
   } = {},
 ): IngestEvent {
-  const content = slackMessageContent(m);
   const ours = [ids, ...(opts.siblings ?? [])];
   const self = writtenByAny([ids], m);
   const authorName = self ? slackCustomBotName(m, botIdentityArgs(undefined, undefined).username) : slackBotName(m);
@@ -60,18 +59,9 @@ export function slackMessageToIngestEvent(
     ...(m.bot_id ? { botId: String(m.bot_id) } : {}),
     ...(m.user ? { authorId: String(m.user) } : {}),
     ...(authorName ? { authorName } : {}),
-    text: decodeSlackEntities(content.text),
+    text: decodeSlackEntities(slackMessageContent(m).text),
     raw: { ...m } as Record<string, unknown>,
     ...(writtenByAny(ours, m) ? { self: true, handled: true } : {}),
-    files: content.files
-      .filter((file) => file.id)
-      .map((file) => ({
-        fileId: file.id!,
-        name: file.name,
-        ...(file.title !== undefined ? { title: file.title } : {}),
-        ...(file.size !== undefined ? { size: file.size } : {}),
-        mimetype: file.mimetype,
-      })),
     ...(isBotAuthored(m) ? { bot: true } : {}),
     ...(mentionsAny(ours, String(m.text ?? "")) ? { mentionsSelf: true } : {}),
     ...((opts.editedAt ?? Number(m.edited?.ts) * 1000) > 0

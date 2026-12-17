@@ -5935,3 +5935,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0056-m
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0057-discord-integration', 'c8e66159596eac1d7a314cb732340f2060edfc25d1c9605320c7640991a838ad');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0058-user-link-origin', '934c41147c8ecd4bdf1b2140e562d2b3d7909efcb6fe75cee4b1ade830385caf');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0059-ando-workspace', 'd7c6fdfa2c6ff3adb7ba11b8d4e91b80926a801b0a05b8dd69585e7869955be9');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0060-channel-messages-raw-for-every-slack-row', 'dc80a95885663724dd41defb5b32e15a6b9598af20d10895ef3378545eca73f8');

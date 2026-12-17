@@ -41,7 +41,7 @@ test("an ambient turn sees the screenshot on the message that woke it, even with
           authorId: "U-alice",
           authorName: "alice",
           text: "",
-          files: [{ fileId: "F1", name: "deploy.png", mimetype: "image/png" }],
+          raw: { files: [{ id: "F1", name: "deploy.png", mimetype: "image/png" }] },
           createdAt: 1,
         },
       ],

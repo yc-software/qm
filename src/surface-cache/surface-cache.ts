@@ -8,7 +8,6 @@ import { fold } from "../identity/user-tenancy.ts";
 import type {
   CachedMessage,
   ContainerState,
-  LiveFallback,
   IngestEvent,
   RecalledRoomMessage,
   RecallRoomMessagesInput,
@@ -22,7 +21,6 @@ export type {
   CachedMessage,
   ContainerSummary,
   IngestEvent,
-  LiveFallback,
   ReadMessagesOpts,
   SearchOpts,
   SurfaceCache,
@@ -76,6 +74,7 @@ const MESSAGE_COLUMN_LIST = [
   "author_id",
   "author_name",
   "text",
+  "raw",
   "mentions",
   "self",
   "bot",
@@ -106,13 +105,12 @@ const PASSIVE_MEMORY_PREDICATE = [
 
 export function createPostgresSurfaceCache(
   connectionString: string,
-  opts: { liveFallback?: LiveFallback; claimMemoryOnIngest?: boolean } = {},
+  opts: { claimMemoryOnIngest?: boolean } = {},
 ): SurfaceCache {
   const orgId = configOrgId();
   const pg = createPgPool(connectionString);
   const { q, pool, close } = pg;
 
-  const liveFallback = opts.liveFallback;
   const claimMemoryOnIngest = opts.claimMemoryOnIngest === true;
 
   function rowToMessage(r: Record<string, unknown>): CachedMessage {
@@ -128,6 +126,7 @@ export function createPostgresSurfaceCache(
       ...(r.author_id != null ? { authorId: r.author_id as string } : {}),
       ...(r.author_name != null ? { authorName: r.author_name as string } : {}),
       text: (r.text as string) ?? "",
+      ...(r.raw != null ? { raw: r.raw as Record<string, unknown> } : {}),
       ...(r.reply_count != null ? { replyCount: Number(r.reply_count) } : {}),
       ...(r.mentions != null ? { mentions: r.mentions as Record<string, string> } : {}),
       ...(r.self ? { self: true } : {}),
@@ -139,7 +138,6 @@ export function createPostgresSurfaceCache(
       ...(r.handled ? { handled: true } : {}),
       ...(r.ambient_claimed ? { ambientClaimed: true } : {}),
       ...(r.memory_claimed ? { memoryClaimed: true } : {}),
-      ...(Array.isArray(r.files) && r.files.length ? { files: r.files as CachedMessage["files"] } : {}),
       createdAt: Number(r.created_at),
     };
   }
@@ -173,7 +171,7 @@ export function createPostgresSurfaceCache(
                author_id = CASE WHEN EXCLUDED.deleted OR channel_messages.deleted OR COALESCE(EXCLUDED.edited_at, 0) < COALESCE(channel_messages.edited_at, 0) THEN channel_messages.author_id ELSE COALESCE(EXCLUDED.author_id, channel_messages.author_id) END,
                author_name = CASE WHEN EXCLUDED.deleted OR channel_messages.deleted OR COALESCE(EXCLUDED.edited_at, 0) < COALESCE(channel_messages.edited_at, 0) THEN channel_messages.author_name ELSE COALESCE(EXCLUDED.author_name, channel_messages.author_name) END,
                text = CASE WHEN EXCLUDED.deleted OR channel_messages.deleted OR COALESCE(EXCLUDED.edited_at, 0) < COALESCE(channel_messages.edited_at, 0) THEN channel_messages.text ELSE EXCLUDED.text END,
-               raw = CASE WHEN EXCLUDED.deleted OR channel_messages.deleted OR COALESCE(EXCLUDED.edited_at, 0) < COALESCE(channel_messages.edited_at, 0) THEN channel_messages.raw ELSE EXCLUDED.raw END,
+               raw = CASE WHEN EXCLUDED.deleted OR channel_messages.deleted OR COALESCE(EXCLUDED.edited_at, 0) < COALESCE(channel_messages.edited_at, 0) THEN channel_messages.raw ELSE COALESCE(EXCLUDED.raw, channel_messages.raw) END,
                mentions = CASE WHEN EXCLUDED.deleted OR channel_messages.deleted OR COALESCE(EXCLUDED.edited_at, 0) < COALESCE(channel_messages.edited_at, 0) THEN channel_messages.mentions ELSE COALESCE(EXCLUDED.mentions, channel_messages.mentions) END,
                self = channel_messages.self OR (NOT (EXCLUDED.deleted OR channel_messages.deleted OR COALESCE(EXCLUDED.edited_at, 0) < COALESCE(channel_messages.edited_at, 0)) AND EXCLUDED.self),
                bot = channel_messages.bot OR (NOT (EXCLUDED.deleted OR channel_messages.deleted OR COALESCE(EXCLUDED.edited_at, 0) < COALESCE(channel_messages.edited_at, 0)) AND EXCLUDED.bot),
@@ -193,8 +191,7 @@ export function createPostgresSurfaceCache(
                END
              WHERE EXCLUDED.deleted
                 OR COALESCE(EXCLUDED.edited_at, 0) >= COALESCE(channel_messages.edited_at, 0)
-                OR (NOT $25::boolean AND (EXCLUDED.handled OR EXCLUDED.ambient_claimed))
-             RETURNING NOT deleted AND COALESCE(edited_at, 0) = COALESCE($12::bigint, 0) AS content_accepted`,
+                OR (NOT $25::boolean AND (EXCLUDED.handled OR EXCLUDED.ambient_claimed))`,
             [
               orgId,
               e.container,
@@ -225,33 +222,6 @@ export function createPostgresSurfaceCache(
             ],
           );
           upserted += res.rowCount ?? 0;
-          if (res.rows[0]?.content_accepted && e.files !== undefined) {
-            await client.query(
-              "DELETE FROM channel_files WHERE org_id = $1 AND container = $2 AND ts = $3 AND surface = $4 AND account = $5",
-              [orgId, e.container, e.ts, surface, account],
-            );
-            for (const f of e.files) {
-              if (!f.fileId) continue;
-              await client.query(
-                `INSERT INTO channel_files(org_id, container, ts, file_id, name, mimetype, created_at, title, size, surface, account)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
-               ON CONFLICT (tenant_id, org_id, surface, account, container, ts, file_id) DO UPDATE SET name = EXCLUDED.name, mimetype = EXCLUDED.mimetype, title = EXCLUDED.title, size = EXCLUDED.size`,
-                [
-                  orgId,
-                  e.container,
-                  e.ts,
-                  f.fileId,
-                  f.name ?? null,
-                  f.mimetype ?? null,
-                  e.createdAt ?? now,
-                  f.title ?? null,
-                  f.size ?? null,
-                  surface,
-                  account,
-                ],
-              );
-            }
-          }
           await client.query(
             `INSERT INTO channel_state(org_id, container, last_ts, oldest_ts, name, kind, members, updated_at, surface, account, source)
              VALUES ($1,$2,$3,$3,$4,$5,$6::jsonb,$7,$8,$9,$10::jsonb)
@@ -527,15 +497,11 @@ export function createPostgresSurfaceCache(
       if (opts.engaged) conds.push("(self OR mentions_self)");
       args.push(limit);
       const rows = await q(
-        `SELECT ${MESSAGE_COLUMNS}, (SELECT COUNT(*) FROM channel_messages replies WHERE replies.org_id = channel_messages.org_id AND replies.surface = channel_messages.surface AND replies.account = channel_messages.account AND replies.container = channel_messages.container AND replies.sub = channel_messages.ts AND replies.ts <> channel_messages.ts AND replies.deleted = FALSE) AS reply_count, (SELECT json_agg(json_build_object('fileId', f.file_id, 'name', f.name, 'mimetype', f.mimetype, 'title', f.title, 'size', f.size)) FROM channel_files f WHERE f.org_id = channel_messages.org_id AND f.surface = channel_messages.surface AND f.account = channel_messages.account AND f.container = channel_messages.container AND f.ts = channel_messages.ts) AS files FROM channel_messages WHERE ${conds.join(" AND ")} ORDER BY ts ${opts.oldestFirst ? "ASC" : "DESC"} LIMIT $${args.length}`,
+        `SELECT ${MESSAGE_COLUMNS}, (SELECT COUNT(*) FROM channel_messages replies WHERE replies.org_id = channel_messages.org_id AND replies.surface = channel_messages.surface AND replies.account = channel_messages.account AND replies.container = channel_messages.container AND replies.sub = channel_messages.ts AND replies.ts <> channel_messages.ts AND replies.deleted = FALSE) AS reply_count FROM channel_messages WHERE ${conds.join(" AND ")} ORDER BY ts ${opts.oldestFirst ? "ASC" : "DESC"} LIMIT $${args.length}`,
         args,
       );
       const hit = rows.map(rowToMessage);
       if (!opts.oldestFirst) hit.reverse();
-      if (hit.length === 0 && liveFallback && !opts.noFallback && !opts.before) {
-        const live = await liveFallback(container, opts);
-        if (live) return live;
-      }
       return hit;
     },
 

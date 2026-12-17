@@ -276,7 +276,7 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
     },
 
     async readSurfaceMessages(container, opts) {
-      return deps.app.readSurfaceMessages(container, { ...opts, noFallback: true });
+      return deps.app.readSurfaceMessages(container, opts);
     },
 
     async holdRoom(container, source, left) {

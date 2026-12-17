@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createSlackHistoryReader } from "../src/slack/history.ts";
+import { slackMessageToIngestEvent } from "../src/slack/mirror.ts";
+import type { SlackMessageEvent } from "../src/slack/payloads.ts";
 import type { BotIdentity } from "../src/slack/directory.ts";
 import type { SlackCoreClient } from "../src/api/slack-core-client.ts";
 import { createPostgresSurfaceCache } from "../src/surface-cache/surface-cache.ts";
@@ -16,17 +18,13 @@ const ids: BotIdentity = {
 };
 const ts = (n: number) => `1000.${String(n).padStart(6, "0")}`;
 const allow = { directory: {} as any, externalParticipantsEnabled: async () => true };
+const slack = (m: Partial<SlackMessageEvent>) => slackMessageToIngestEvent({ channel: "C1", ...m }, ids);
 
 for (const size of [199, 200, 201]) {
   test(`thread pagination includes parent in the ${size}-message boundary`, async () => {
     const cache = createPostgresSurfaceCache(testDatabaseUrl());
     await cache.ingest(
-      Array.from({ length: size }, (_, i) => ({
-        container: "C1",
-        ts: ts(i),
-        text: `message ${i}`,
-        ...(i ? { sub: ts(0) } : {}),
-      })),
+      Array.from({ length: size }, (_, i) => slack({ ts: ts(i), text: `message ${i}`, thread_ts: ts(0) })),
     );
     const core = { readSurfaceMessages: cache.readMessages } as unknown as SlackCoreClient;
     const page = await createSlackHistoryReader({ core, ids, ...allow })({}, "C1", ts(0));
@@ -41,14 +39,7 @@ for (const size of [199, 200, 201]) {
 
 test("before excludes future replies and a parent outside the requested window", async () => {
   const cache = createPostgresSurfaceCache(testDatabaseUrl());
-  await cache.ingest(
-    Array.from({ length: 205 }, (_, i) => ({
-      container: "C1",
-      ts: ts(i),
-      text: "message",
-      ...(i ? { sub: ts(0) } : {}),
-    })),
-  );
+  await cache.ingest(Array.from({ length: 205 }, (_, i) => slack({ ts: ts(i), text: "message", thread_ts: ts(0) })));
   const core = { readSurfaceMessages: cache.readMessages } as unknown as SlackCoreClient;
   const read = createSlackHistoryReader({ core, ids, ...allow });
   const bounded = await read({}, "C1", ts(0), ts(199));
@@ -62,9 +53,7 @@ test("before excludes future replies and a parent outside the requested window",
 
 test("missing parent does not consume a reply slot when a bounded read permits mirror use", async () => {
   const cache = createPostgresSurfaceCache(testDatabaseUrl());
-  await cache.ingest(
-    Array.from({ length: 201 }, (_, i) => ({ container: "C1", ts: ts(i + 1), sub: ts(0), text: "reply" })),
-  );
+  await cache.ingest(Array.from({ length: 201 }, (_, i) => slack({ ts: ts(i + 1), thread_ts: ts(0), text: "reply" })));
   const core = { readSurfaceMessages: cache.readMessages } as unknown as SlackCoreClient;
   const page = await createSlackHistoryReader({ core, ids, ...allow })({}, "C1", ts(0), ts(999));
   assert.equal(page.raw.length, 200);
@@ -76,10 +65,8 @@ test("missing parent does not consume a reply slot when a bounded read permits m
 
 test("channel pagination counts roots before expanding a truncated thread", async () => {
   const cache = createPostgresSurfaceCache(testDatabaseUrl());
-  await cache.ingest([{ container: "C1", ts: ts(0), text: "root" }]);
-  await cache.ingest(
-    Array.from({ length: 201 }, (_, i) => ({ container: "C1", ts: ts(i + 1), sub: ts(0), text: "reply" })),
-  );
+  await cache.ingest([slack({ ts: ts(0), text: "root" })]);
+  await cache.ingest(Array.from({ length: 201 }, (_, i) => slack({ ts: ts(i + 1), thread_ts: ts(0), text: "reply" })));
   const core = { readSurfaceMessages: cache.readMessages } as unknown as SlackCoreClient;
   const page = await createSlackHistoryReader({ core, ids, ...allow })({}, "C1", undefined, undefined, true);
   assert.equal(page.raw.length, 200);
@@ -91,12 +78,9 @@ test("channel pagination counts roots before expanding a truncated thread", asyn
 test("channel overflow keeps newest roots, excludes deletions and preserves visible system entries", async () => {
   const cache = createPostgresSurfaceCache(testDatabaseUrl());
   await cache.ingest(
-    Array.from({ length: 202 }, (_, i) => ({
-      container: "C1",
-      ts: ts(i),
-      text: "root",
-      ...(i === 2 ? { subtype: "channel_topic" } : {}),
-    })),
+    Array.from({ length: 202 }, (_, i) =>
+      slack({ ts: ts(i), text: "root", ...(i === 2 ? { subtype: "channel_topic" } : {}) }),
+    ),
   );
   await cache.ingest([{ container: "C1", ts: ts(201), deleted: true }]);
   const core = { readSurfaceMessages: cache.readMessages } as unknown as SlackCoreClient;

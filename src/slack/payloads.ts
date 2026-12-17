@@ -1,6 +1,6 @@
 import bolt, { type LogLevel } from "@slack/bolt";
 import { isObj } from "../util/objects.ts";
-import type { SlackFile } from "./attachments.ts";
+import type { SlackFile } from "./message-content.ts";
 
 function rec(v: unknown): Record<string, unknown> | undefined {
   return isObj(v) ? v : undefined;

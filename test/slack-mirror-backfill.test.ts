@@ -5,11 +5,16 @@ import { createSlackCoreClient, type SlackCoreClient } from "../src/api/slack-co
 import { createTurnStream } from "../src/runs/turn-stream.ts";
 import type { BotIdentity } from "../src/slack/directory.ts";
 import { registerSlackEvents } from "../src/slack/events.ts";
+import { slackMessageToIngestEvent } from "../src/slack/mirror.ts";
 import { createDeduper } from "../src/slack/lib.ts";
 import { createPostgresSurfaceCache } from "../src/surface-cache/surface-cache.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 
 const ids = { botUserId: "UBOT", ownBotId: "BBOT" } as BotIdentity;
+const reply = slackMessageToIngestEvent(
+  { channel: "C1", ts: "21.000000", thread_ts: "20.000000", text: "what did we decide above?", user: "U1" },
+  ids,
+);
 
 function fixture(fail?: Error, opts: { externalAccess?: boolean; externalOn?: boolean; allow?: string[] } = {}) {
   const cache = createPostgresSurfaceCache(testDatabaseUrl());
@@ -67,8 +72,8 @@ function fixture(fail?: Error, opts: { externalAccess?: boolean; externalOn?: bo
 
 async function joinedLate(cache: ReturnType<typeof createPostgresSurfaceCache>) {
   await cache.ingest([
-    { container: "C1", ts: "20.000000", text: "root", authorId: "U1" },
-    { container: "C1", ts: "21.000000", sub: "20.000000", text: "what did we decide above?", authorId: "U1" },
+    slackMessageToIngestEvent({ channel: "C1", ts: "20.000000", text: "root", user: "U1" }, ids),
+    reply,
   ]);
 }
 
@@ -103,9 +108,7 @@ test("a failed backfill is not retried and falls back to the mirror", async () =
 
 test("a thread read before its root is mirrored still fetches only once", async () => {
   const { cache, calls, readHistory } = fixture(new Error("unavailable"));
-  await cache.ingest([
-    { container: "C1", ts: "21.000000", sub: "20.000000", text: "what did we decide above?", authorId: "U1" },
-  ]);
+  await cache.ingest([reply]);
   await readHistory({}, "C1", "20.000000");
   const again = await readHistory({}, "C1", "20.000000");
   assert.deepEqual(

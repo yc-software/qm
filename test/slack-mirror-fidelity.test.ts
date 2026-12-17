@@ -79,7 +79,6 @@ test("canonical snapshots cross the HTTP mapper with explicit empty files, roots
   );
   assert.equal(event.bot, true);
   assert.equal(event.self, true);
-  assert.deepEqual(event.files, []);
   const partial = slackMessageToIngestEvent({ channel: "C", ts: "1", text: "edit" }, ids, {
     partial: true,
     editedAt: 20,
@@ -127,7 +126,9 @@ test("mirror and live render the same allowed message subtypes", async () => {
 
 test("fallback prefers fresh live duplicates and replaces removed files", async () => {
   const cache = createPostgresSurfaceCache(testDatabaseUrl());
-  await cache.ingest([{ container: "C", ts: "2", sub: "1", text: "stale", files: [{ fileId: "FOLD" }] }]);
+  await cache.ingest([
+    { container: "C", ts: "2", sub: "1", text: "stale", raw: { ts: "2", thread_ts: "1", files: [{ id: "FOLD" }] } },
+  ]);
   const core = {
     readSurfaceMessages: cache.readMessages,
     rememberSurfaceHistory: async (events) => {
@@ -153,7 +154,7 @@ test("fallback prefers fresh live duplicates and replaces removed files", async 
   const stored = (await cache.readMessages("C", { at: "2" }))[0]!;
   assert.equal(stored.authorName, "Author");
   assert.equal(stored.bot, true);
-  assert.equal(stored.files?.length ?? 0, 0);
+  assert.equal(stored.raw?.files, undefined);
 });
 
 test("event mirroring preserves mention IDs for current-context rendering", async () => {
@@ -229,7 +230,7 @@ for (const postgres of [false, true]) {
       const event = toEvent(slackMessageToIngestEvent(raw, ids))!;
       try {
         await cache.ingest([event]);
-        await cache.ingest([{ container, ts: "1000", text: "Report", editedAt: 20 }]);
+        await cache.ingest([{ ...event, editedAt: 20 }]);
         await cache.ingest([
           {
             container,
@@ -237,14 +238,13 @@ for (const postgres of [false, true]) {
             text: "stale",
             editedAt: 10,
             botId: "BWRONG",
-            files: [{ fileId: "FWRONG" }],
+            raw: { files: [{ id: "FWRONG" }] },
             handled: true,
           },
         ]);
         const stored = (await cache.readMessages(container))[0]!;
         assert.equal(stored.botId, "BOTHER");
-        assert.equal(stored.files![0]!.title, "Large report");
-        assert.equal(stored.files![0]!.size, 1_000_000_001);
+        assert.deepEqual(stored.raw?.files, raw.files);
         const core = { readSurfaceMessages: cache.readMessages } as SlackCoreClient;
         const client = {
           conversations: { replies: async () => ({ messages: [raw] }) },
@@ -295,14 +295,7 @@ for (const postgres of [false, true]) {
   );
 }
 
-test("HTTP ingestion rejects invalid file sizes", () => {
-  for (const size of [-1, Infinity, NaN, 0.5, Number.MAX_SAFE_INTEGER + 1, "10"]) {
-    assert.equal(toEvent({ container: "C", ts: "1", files: [{ fileId: "F", size }] })!.files![0]!.size, undefined);
-  }
-  assert.equal(toEvent({ container: "C", ts: "1", files: [{ fileId: "F", size: 0 }] })!.files![0]!.size, 0);
-});
-
-test("the whole Slack message is stored in Postgres and follows the same edit and delete precedence as text", async () => {
+test("the whole Slack message is stored, read back whole, and follows the same edit and delete precedence as text", async () => {
   const url = testDatabaseUrl();
   const cache = createPostgresSurfaceCache(url);
   const db = new pg.Client({ connectionString: url });
@@ -313,8 +306,12 @@ test("the whole Slack message is stored in Postgres and follows the same edit an
     edited: { ts: "1001" },
     attachments: [{ id: 1, blocks: [{ type: "section", text: { type: "mrkdwn", text: "Alarm is in OK state" } }] }],
   };
-  const storedRaw = async () =>
-    (await db.query("SELECT raw FROM channel_messages WHERE container = $1 AND ts = '1000'", [container])).rows[0]?.raw;
+  const storedRaw = async () => (await cache.readMessages(container, { at: "1000", includeDeleted: true }))[0]?.raw;
+  const history = createSlackHistoryReader({
+    core: { readSurfaceMessages: cache.readMessages } as SlackCoreClient,
+    ids,
+    ...allow,
+  });
   await db.connect();
   try {
     await cache.ingest([toEvent(slackMessageToIngestEvent(original, ids))!]);
@@ -322,6 +319,7 @@ test("the whole Slack message is stored in Postgres and follows the same edit an
 
     await cache.ingest([toEvent(slackMessageToIngestEvent(edited, ids, { partial: true }))!]);
     assert.deepEqual(await storedRaw(), edited);
+    assert.deepEqual((await history({}, container, "1000")).raw, [edited]);
 
     await cache.ingest([toEvent(slackMessageToIngestEvent(original, ids, { handled: true }))!]);
     assert.deepEqual(await storedRaw(), edited);

@@ -91,7 +91,6 @@ export function createGenericChatSurface(deps: {
         surface: kind,
         timestamps: [threadTs],
         limit: 1,
-        noFallback: true,
       });
       return genericChatRef({ ...ref, thread: parent?.sub ?? id });
     },

@@ -6,18 +6,11 @@ import {
   readOutgoingFiles,
   responseBytes,
   type BlobSource,
-  type InboundFile,
   type ProcessedInbound,
 } from "../surfaces/attachments.ts";
 import type { OutgoingAttachment } from "../types.ts";
 import { swallow } from "../util/errors.ts";
-
-export interface SlackFile extends InboundFile {
-  filetype?: string;
-  url_private?: string;
-  url_private_download?: string;
-  mode?: string;
-}
+import type { SlackFile } from "./message-content.ts";
 
 async function hydrateSlackFiles(
   files: readonly SlackFile[],
