@@ -12,12 +12,12 @@ import { activityItems, EMPTY_COLUMNS, isHidden, isNarration, retractedReason, t
 import { replyVersions } from "./reply-versions.ts";
 import { collectReactions } from "./slack-view.ts";
 import { slackWireToMarkdown, slackWireToPlain, stripSlackDirectives } from "./slack-text.ts";
-import { mentionName, plainMentions, replaceMentions } from "./mention-wire.ts";
+import { copyableText, mentionName, plainMentions, replaceMentions } from "./mention-wire.ts";
 import { charForName } from "./emoji-picker.ts";
 import { viaSourceText } from "./via-label.ts";
 import { workSeconds, workedLabel } from "./work-duration.ts";
 import { activityGroupSummary, sessionPresentation, thinkingPresentation } from "./activity-presentation.ts";
-import { toolBody, toolRowKind, type ToolRowModel } from "./timeline.ts";
+import { shownNarration, toolBody, toolRowKind, type ToolRowModel } from "./timeline.ts";
 import { toolIconName, toolRowText } from "./tool-row-text.ts";
 import { approvalRecordText } from "./approval-call.ts";
 import { membersChangedText, systemNoteText } from "./system-note-text.ts";
@@ -49,21 +49,18 @@ function mentionLinks(text: string): string {
 
 function display(message: AgentMessage, slack: boolean): { text: string; copy: string } {
   const raw = messageText(message);
-  const role = (message as { role?: string }).role;
-  if (role === "assistant") {
-    const text = slack ? stripSlackDirectives(raw) : raw;
-    return { text: mentionLinks(text), copy: slack ? text : plainMentions(text) };
-  }
-  if (slack) return { text: mentionLinks(slackWireToMarkdown(raw, charForName)), copy: slackWireToPlain(raw) };
-  return { text: mentionLinks(raw), copy: plainMentions(raw) };
+  const role = (message as { role?: string }).role ?? "";
+  const copy = copyableText(role, raw, slack);
+  if (role === "assistant") return { text: mentionLinks(slack ? stripSlackDirectives(raw) : raw), copy };
+  return { text: mentionLinks(slack ? slackWireToMarkdown(raw, charForName) : raw), copy };
 }
 
 function narrationRow(item: Item, inlined: Set<number>): Row | null {
   if (!isNarration(item) || isHidden(item) || item.body.demoted === true || inlined.has(item.seq)) return null;
-  const text = item.text?.trim() ? item.text : "";
+  const text = item.text ?? "";
   const reason = retractedReason(item);
-  if (reason) return { kind: "retracted", seq: item.seq, reason, text };
-  if (typeof item.body.prodded === "string" || !text) return null;
+  if (reason) return { kind: "retracted", seq: item.seq, reason, text: text.trim() ? text : "" };
+  if (typeof item.body.prodded === "string" || !shownNarration(item)) return null;
   return { kind: "narration", seq: item.seq, text: mentionLinks(text), copy: plainMentions(text) };
 }
 
@@ -165,12 +162,7 @@ function transcriptRows(wire: Array<Partial<Item>>, slack: boolean): Row[] {
         timestamp,
       });
     } else if (role === "assistant") {
-      const reply = message as AssistantWork & {
-        entrySeqs?: number[];
-        stopReason?: string;
-        errorMessage?: string;
-        deliveredFiles?: unknown[];
-      };
+      const reply = message as AssistantWork & { stopReason?: string; errorMessage?: string };
       const seqs = reply.entrySeqs ?? [];
       const activity = new Set(
         activityItems(reply.work?.activity ?? []).flatMap((item) => (item.body.demoted === true ? [] : [item.seq])),

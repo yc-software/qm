@@ -1,4 +1,4 @@
-import { splitOnce, wireTokens } from "./slack-text.ts";
+import { slackWireToPlain, splitOnce, stripSlackDirectives, wireTokens } from "./slack-text.ts";
 
 export function mentionToken(value: string, caret: number): { start: number; end: number; query: string } | null {
   let start = caret;
@@ -72,4 +72,14 @@ export function plainMentions(
   name: (principalId: string, label: string) => string = mentionName,
 ): string {
   return replaceMentions(text, (principalId, label) => `@${name(principalId, label)}`);
+}
+
+export function copyableText(
+  role: string,
+  raw: string,
+  slack: boolean,
+  name: (principalId: string, label: string) => string = mentionName,
+): string {
+  if (!slack) return plainMentions(raw, name);
+  return role === "user" || role === "user-with-attachments" ? slackWireToPlain(raw) : stripSlackDirectives(raw);
 }

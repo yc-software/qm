@@ -165,7 +165,7 @@ import type { ChatSurface, ConvCtx } from "./conv-types";
 import { errMessage, swallow } from "../../chassis/src/errors";
 import { showStateError } from "./error-banner";
 import { afterFinishedTools, tellEmbedder } from "./embedder";
-import { slackWireToPlain, stripSlackDirectives } from "./slack-text";
+import { stripSlackDirectives } from "./slack-text";
 import {
   collectReactions,
   continuedSpeakers,
@@ -195,7 +195,7 @@ import { openContextPage, sessionTopbarTpl } from "./session-scope";
 import { setPaneHeaderExtra } from "./pane-header-extras";
 import { membersButtonTpl, membersChangedNoteTpl } from "./members";
 import { mentionName } from "./mention-card";
-import { plainMentions } from "./mention-wire";
+import { copyableText } from "./mention-wire";
 import {
   addPendingSession,
   onSessionDragStart,
@@ -2387,15 +2387,17 @@ export function createChatSurface(
     return nothing;
   }
 
-  function copyableText(message: AgentMessage): string {
-    const raw = message.role === "assistant" ? assistantDisplayText(messageText(message)) : messageText(message);
-    if (!isReadOnlySlackView()) return plainMentions(raw, mentionName);
-    const role = (message as { role?: string }).role;
-    return role === "user" || role === "user-with-attachments" ? slackWireToPlain(raw) : stripSlackDirectives(raw);
+  function messageCopyText(message: AgentMessage): string {
+    return copyableText(
+      (message as { role?: string }).role ?? "",
+      messageText(message),
+      isReadOnlySlackView(),
+      mentionName,
+    );
   }
 
   function messageMeta(message: AgentMessage, index: number): TemplateResult | typeof nothing {
-    const text = copyableText(message).trim();
+    const text = messageCopyText(message).trim();
     const ts = (message as { timestamp?: number }).timestamp;
     if (!text && ts === undefined) return nothing;
     const forkable = Boolean(
