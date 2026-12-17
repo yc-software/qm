@@ -71,7 +71,7 @@ import { tracePhase } from "../../plugins/chassis/src/error-reporting.ts";
 import { quotedData, trimTrailingSlashes, tryDecodeUtf8 } from "../util/text.ts";
 import type { FileArtifactStore } from "../files/file-artifact-store.ts";
 import type { ScopedConfigStore } from "../resolution/config-store.ts";
-import { renderFacts } from "../memory/facts.ts";
+import { parseFactId, renderFacts } from "../memory/facts.ts";
 import {
   MEMORY_FILE,
   readMemoryNotebook,
@@ -579,6 +579,7 @@ export interface ToolContextDeps {
   memory?: MemoryService;
   memoryScopeId?: ScopeId;
   memoryAccess?: { write?: ScopeId; orgWrite?: ScopeId; read: ScopeId[]; notebookOnly?: true };
+  memoryReadVersions?: Promise<ReadonlyMap<string, number>>;
   mcp?: McpToolService;
   mcpTools?: () => Promise<McpToolDescriptor[] | undefined>;
   audienceScopeId?: ScopeId;
@@ -640,6 +641,13 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
           ...(deps.memoryAccess?.notebookOnly ? { notebookOnly: true } : {}),
         })
       : undefined);
+  const readVersions = deps.memoryReadVersions?.then((seen) => new Map(seen));
+  const noteReadVersions = async (only?: ReadonlySet<string>) => {
+    const write = deps.memoryAccess?.write;
+    const seen = await readVersions;
+    if (!seen || !write || !memory?.facts) return;
+    for (const fact of await memory.facts(write)) if (!only || only.has(fact.id)) seen.set(fact.id, fact.updatedAt);
+  };
 
   const accessSandbox = async (id: string): Promise<SandboxAccessPlan> => {
     if (!deps.sandboxResources || !deps.accessSandboxResource) throw new Error("sandbox inventory unavailable");
@@ -1265,6 +1273,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     },
 
     async memorySearch(q: string, limit?: number, scope?: ScopeId) {
+      await noteReadVersions();
       const context = deps.context;
       const search = context
         ? (report: OutcomeReport) => context.searchMemory(q, limit, scope, report, deps.sessionId)
@@ -1287,6 +1296,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       const access = deps.memoryAccess ?? { read: [] };
       const allowed = canReadNotebook(access, target);
       if (!deps.context && !allowed) return null;
+      await noteReadVersions();
       const body = deps.context
         ? ((await deps.context.readMemory(target)) ??
           (allowed && !access.read.includes(target) ? await readNotebook(memory, target) : null))
@@ -1319,11 +1329,17 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       const write = deps.memoryAccess?.write;
       if (!memory?.edit || !write) return null;
       const sources = deps.context?.shownRoomSources.size ? [...deps.context.shownRoomSources] : undefined;
-      await memory.edit(write, edits, turnAuthority(deps.createdBy, deps.memoryAccess), {
+      const seen = await readVersions;
+      const guarded = edits.map((edit) => {
+        const at = seen?.get(parseFactId(edit.id));
+        return at === undefined ? edit : { ...edit, ifUpdatedAt: at };
+      });
+      await memory.edit(write, guarded, turnAuthority(deps.createdBy, deps.memoryAccess), {
         ...(deps.sessionId ? { sessionId: deps.sessionId } : {}),
         conversationScopeId: writableScopeId,
         ...(sources ? { sources } : {}),
       });
+      await noteReadVersions(new Set(guarded.map((edit) => parseFactId(edit.id))));
       return true;
     },
 
