@@ -753,6 +753,7 @@ struct Submission: Decodable {
 struct PendingSend: Codable {
   let text: String
   let idempotencyKey: String
+  var typed: String? = nil
   var attachments: [UploadAttachment]? = nil
   var runtime: RuntimeSelection? = nil
 }

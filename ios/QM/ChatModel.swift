@@ -257,11 +257,14 @@ final class ChatModel {
       account: client.baseURL.absoluteString + user, thread: conversation.threadRef)
     if !conversation.isSubagent {
       let saved = drafts.read()
-      draft = saved.text
+      let interrupted =
+        saved.text.isEmpty && (saved.attachments ?? []).isEmpty ? saved.pending : nil
+      draft = interrupted?.typed ?? saved.text
       runtimeSelection = saved.runtime
       pending = saved.pending
       mentions.restore(saved.mentions)
-      attachments = saved.attachments ?? saved.pending?.attachments ?? []
+      attachments =
+        interrupted?.attachments ?? saved.attachments ?? saved.pending?.attachments ?? []
     }
   }
 
@@ -548,8 +551,8 @@ final class ChatModel {
     var submission =
       saved
       ?? PendingSend(
-        text: text, idempotencyKey: UUID().uuidString.lowercased(), attachments: picked,
-        runtime: runtimeSelection)
+        text: text, idempotencyKey: UUID().uuidString.lowercased(),
+        typed: fromComposer ? typed : nil, attachments: picked, runtime: runtimeSelection)
     if let failure = await mentions.adding(people, to: knownSession ? conversation.id : nil) {
       error = failure
       sending = false

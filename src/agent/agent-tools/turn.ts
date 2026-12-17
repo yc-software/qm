@@ -101,7 +101,7 @@ export function turnTools(kit: ToolKit) {
       effort: Type.Optional(
         Type.String({
           description:
-            "A level from get's modelCatalog[model].effortLevels. adaptive = native Auto; default = provider default; auto = legacy default.",
+            "A level from get's modelCatalog[model].efforts[].value. adaptive = native Auto; default = provider default; auto = legacy default.",
         }),
       ),
       fastMode: Type.Optional(Type.Boolean()),

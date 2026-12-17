@@ -416,7 +416,7 @@ final class ChatActionTests: XCTestCase {
     let goal = try JSONDecoder().decode(
       Conversation.Goal.self,
       from: Data(
-        #"{"objective":"Ship","floor":{"minMs":60000},"activeMs":61000,"runningSince":0}"#.utf8))
+        #"{"objective":"Ship","activeMs":61000,"runningSince":0}"#.utf8))
     XCTAssertEqual(goal.workedLabel(runningAt: nil), "1m 1s worked")
     XCTAssertEqual(goal.workedLabel(runningAt: Date(timeIntervalSince1970: 3600)), "1h 1m worked")
     XCTAssertEqual(

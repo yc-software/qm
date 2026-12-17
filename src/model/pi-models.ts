@@ -538,7 +538,6 @@ export function safeModelMetadata(id: string) {
     maxTokens: model.maxTokens,
     cost: structuredClone(model.cost),
     fastMode: modelSupportsFastMode(id),
-    effortLevels,
     efforts: THINKING_LEVELS.filter((level) => effortLevels.includes(level)).map((value) => ({
       value,
       label: EFFORT_LABELS[value],

@@ -618,7 +618,10 @@ struct ChatComposer: View {
           Text(model.runtimeLabel).lineLimit(1).layoutPriority(1)
           Text(configuration.effortLabel(draft.effort, model: draft.model)).lineLimit(1)
             .foregroundStyle(.secondary)
-          if draft.fast || configuration.isUltrafast(draft.model) {
+          if configuration.isUltrafast(draft.model) {
+            Image(systemName: "bolt.fill").font(.system(size: 10))
+              .foregroundStyle(QMTheme.ultrafast)
+          } else if draft.fast {
             Image(systemName: "bolt.fill").font(.system(size: 10))
           }
         } else {
