@@ -1,11 +1,12 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { UserRound } from "lucide";
-import { api } from "./core-fetch";
+import { api, ApiError } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
 import { deepLinkPath, isPlainLeftClick, UI_BASE } from "./deep-link";
 import { icon } from "./icons";
 import { listPageHeadTpl, listPageTpl } from "./list-page";
 import { createNotebook, type NotebookFact } from "./memory-notebook";
+import { createMemoryPages, memoryPagesPath, type MemoryPagesSend } from "./memory-pages";
 import { botAvatarTpl } from "./bot-presence";
 import type { ProjectIcon } from "./core-bridge";
 import { appState } from "./shell";
@@ -24,9 +25,12 @@ const nameOf = (row: NotebookRow): string => row.bot?.name ?? "Your memory";
 const pathOf = (row: NotebookRow): string =>
   row.bot ? `/api/memory?scope=${encodeURIComponent(row.scopeId)}` : "/api/memory";
 
+type Book = ReturnType<typeof createNotebook> | ReturnType<typeof createMemoryPages>;
+
 let notebooks: NotebookRow[] = [];
-let open: { row: NotebookRow; notebook: ReturnType<typeof createNotebook> | null } | null = null;
+let open: { row: NotebookRow; book: Book | null } | null = null;
 let pendingKey: string | null = null;
+let pendingPage: string | null = null;
 let query = "";
 let notice = "";
 let loading = false;
@@ -36,6 +40,7 @@ let loadSeq = 0;
 export function resetMemoryState(): void {
   notebooks = [];
   pendingKey = null;
+  pendingPage = null;
   notice = "";
   resetActiveNotebook();
 }
@@ -45,16 +50,24 @@ export function resetActiveNotebook(): void {
   query = "";
 }
 
+const linkedPage = (): string | null => new URLSearchParams(location.search).get("page");
+
+const notebookPath = (key: string | null, page: string | null = null): string =>
+  deepLinkPath(UI_BASE, "memory", null, null, key) + (key && page ? `?page=${encodeURIComponent(page)}` : "");
+
 export function openNotebookById(key: string): void {
   pendingKey = key;
+  pendingPage = linkedPage();
 }
 
 export function routeMemoryHistory(key: string | null): void {
-  if (appState.currentView === "memory") void show(key);
+  if (appState.currentView !== "memory") return;
+  if (!open?.book || !("open" in open.book) || keyOf(open.row) !== key) return void show(key, false, linkedPage());
+  open.book.open(linkedPage());
 }
 
-function syncUrl(key: string | null, push: boolean): void {
-  const next = deepLinkPath(UI_BASE, "memory", null, null, key);
+function syncUrl(key: string | null, push: boolean, page: string | null = null): void {
+  const next = notebookPath(key, page);
   if (`${location.pathname}${location.search}` === next) return;
   if (push) history.pushState(null, "", next);
   else history.replaceState(null, "", next);
@@ -78,7 +91,7 @@ function search(placeholder: string) {
 function rowTpl(row: NotebookRow): TemplateResult {
   return html`<a
     class="list-row"
-    href=${deepLinkPath(UI_BASE, "memory", null, null, keyOf(row))}
+    href=${notebookPath(keyOf(row))}
     @click=${(event: MouseEvent) => {
       if (!isPlainLeftClick(event)) return;
       event.preventDefault();
@@ -111,18 +124,21 @@ function backToIndex(): void {
   void renderMemory();
 }
 
-function notebookTpl({ row, notebook }: NonNullable<typeof open>): TemplateResult {
-  const noun = row.bot ? "topic" : "fact";
+function notebookTpl({ row, book }: NonNullable<typeof open>): TemplateResult {
+  const pages = book && "open" in book ? book : null;
+  if (pages?.reading()) return pages.view(query);
+  const noun = pages ? "page" : "fact";
+  const canEdit = pages ? pages.writable : row.canEdit;
   const about = row.bot ? `Shared by every conversation with ${row.bot.name}` : "Private to you";
   return html`${listPageHeadTpl({
     ...(notebooks.length > 1 ? { back: { label: "Memory", onBack: backToIndex } } : {}),
     title: html`<span class="memory-title">${glyph(row)}<span dir="auto">${nameOf(row)}</span></span>`,
-    subtitle: [about, notebook?.count(), row.canEdit ? "" : "View only"].filter(Boolean).join(" · "),
-    ...(row.canEdit && notebook ? { action: { label: `Add ${noun}`, onClick: notebook.add } } : {}),
+    subtitle: [about, book?.count(), canEdit ? "" : "View only"].filter(Boolean).join(" · "),
+    ...(canEdit && book ? { action: { label: `Add ${noun}`, onClick: book.add } } : {}),
     search: search(`Search ${noun}s`),
   })}
   ${notice ? html`<div class="action-notice memory-notice">${notice}</div>` : nothing}
-  ${notebook ? notebook.view(query) : nothing}`;
+  ${book ? book.view(query) : nothing}`;
 }
 
 function draw(): void {
@@ -135,29 +151,53 @@ function draw(): void {
   render(open ? notebookTpl(open) : indexTpl(), host);
 }
 
-async function show(key: string | null, push = false): Promise<void> {
+const sendPages: MemoryPagesSend = async (method, path, body) => {
+  try {
+    return { status: 200, data: await api(path, { method, ...(body ? { body: JSON.stringify(body) } : {}) }) };
+  } catch (e) {
+    if (e instanceof ApiError) return { status: e.status, data: e.body };
+    throw e;
+  }
+};
+
+async function show(key: string | null, push = false, page: string | null = null): Promise<void> {
   const only = notebooks.length === 1 ? notebooks[0] : undefined;
   const row = key ? notebooks.find((candidate) => keyOf(candidate) === key) : only;
   const seq = ++loadSeq;
+  const linked = row && row !== only ? keyOf(row) : null;
   query = "";
   notice = key && !row ? "That notebook wasn't found, or you don't have access to it." : "";
-  open = row ? { row, notebook: null } : null;
-  syncUrl(row && row !== only ? keyOf(row) : null, push);
+  open = row ? { row, book: null } : null;
+  syncUrl(linked, push);
   draw();
   if (!row) return;
   const change = async (method: string, body: object): Promise<NotebookFact[]> =>
     (await api<{ facts?: NotebookFact[] }>(pathOf(row), { method, body: JSON.stringify(body) })).facts ?? [];
   try {
-    const { facts } = await api<{ facts?: NotebookFact[] }>(pathOf(row));
+    const listed = row.bot ? await sendPages("GET", memoryPagesPath(row.scopeId)) : null;
+    if (listed && listed.status !== 200 && listed.status !== 404)
+      throw new Error(listed.data?.message ?? "Failed to load memory.");
+    const facts = listed?.status === 200 ? [] : ((await api<{ facts?: NotebookFact[] }>(pathOf(row))).facts ?? []);
     if (seq !== loadSeq || appState.currentView !== "memory") return;
-    const notebook = createNotebook({
-      facts: facts ?? [],
-      topics: Boolean(row.bot),
-      canEdit: row.canEdit,
-      change,
-      redraw: draw,
-    });
-    open = { row, notebook };
+    if (listed?.status === 200) {
+      const pages = createMemoryPages({
+        scope: row.scopeId,
+        owner: nameOf(row),
+        listing: listed.data,
+        send: sendPages,
+        href: (slug) => notebookPath(linked, slug),
+        go: (slug) => {
+          syncUrl(linked, true, slug);
+          pages.open(slug);
+        },
+        redraw: draw,
+      });
+      open = { row, book: pages };
+      if (page) {
+        syncUrl(linked, false, page);
+        pages.open(page);
+      }
+    } else open = { row, book: createNotebook({ facts, canEdit: row.canEdit, change, redraw: draw }) };
   } catch (e) {
     if (seq !== loadSeq || appState.currentView !== "memory") return;
     notice = errMessage(e, "Failed to load memory.");
@@ -181,7 +221,7 @@ export async function renderMemory(): Promise<void> {
     loading = false;
     return draw();
   }
-  const wanted = pendingKey;
-  pendingKey = null;
-  await show(wanted);
+  const [wanted, page] = [pendingKey, pendingPage];
+  pendingKey = pendingPage = null;
+  await show(wanted, false, page);
 }
