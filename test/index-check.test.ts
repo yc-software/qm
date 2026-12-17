@@ -21,7 +21,7 @@ const tree = {
   "src/runs/store.ts": "export const sql = 1;",
   "src/runs/worker.test.ts": "test",
   "src/runs/logo.png": "binary",
-  "test/fixtures/sample.md": "fixture",
+  "test/fixtures/sample.json": "{}",
 };
 const problems = (files: Record<string, string>, changed?: string[]) =>
   indexProblems(
@@ -34,10 +34,14 @@ test("a tree whose indexes name every file they cover passes", () => {
 });
 
 test("any doc that is not an index, a kept root file or product markdown fails", () => {
-  assert.deepEqual(problems({ ...tree, "src/runs/README.md": "notes", "docs/plan.md": "plan" }), [
-    "src/runs/README.md: the only docs are INDEX.md files. Move what it says into the INDEX.md that covers the code.",
-    "docs/plan.md: the only docs are INDEX.md files. Move what it says into the INDEX.md that covers the code.",
-  ]);
+  assert.deepEqual(
+    problems({ ...tree, "src/runs/README.md": "notes", "docs/plan.md": "plan", "test/README.md": "notes" }),
+    [
+      "src/runs/README.md: the only docs are INDEX.md files. Move what it says into the INDEX.md that covers the code.",
+      "docs/plan.md: the only docs are INDEX.md files. Move what it says into the INDEX.md that covers the code.",
+      "test/README.md: the only docs are INDEX.md files. Move what it says into the INDEX.md that covers the code.",
+    ],
+  );
 });
 
 test("a new file must be named by the index with the longest matching cover", () => {

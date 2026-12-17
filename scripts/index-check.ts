@@ -16,6 +16,7 @@ const keptDocs = [
   "docs/SPEC.md",
   "cli/README.md",
   "ios/PRIVACY.md",
+  "plugins/web-ui/test/fixtures/markdown.md",
 ];
 const productMarkdown = [
   "skills-seed/",
@@ -33,11 +34,12 @@ const isProse = (file: string) =>
   docExtensions.some((extension) => file.endsWith(extension)) &&
   !productMarkdown.some((prefix) => file.startsWith(prefix));
 const isIndex = (file: string) => baseName(file) === "INDEX.md";
-const exempt = (file: string) => isTest(file) || file.startsWith("vendor/");
+const vendored = (file: string) => file.startsWith("vendor/");
 
 function owned(repo: Repo, file: string) {
   const name = baseName(file);
-  if (isProse(file) || isIndex(file) || exempt(file) || repo.binary.has(file) || generated.includes(file)) return false;
+  if (isProse(file) || isIndex(file) || isTest(file) || vendored(file)) return false;
+  if (repo.binary.has(file) || generated.includes(file)) return false;
   return name !== "package.json" && !lockfiles.includes(name);
 }
 
@@ -95,7 +97,7 @@ function citeProblems(repo: Repo, index: Index, roots: Set<string>) {
 export function indexProblems(repo: Repo, changed?: string[]) {
   const problems: string[] = [];
   for (const file of repo.files) {
-    if (isProse(file) && !isIndex(file) && !keptDocs.includes(file) && !exempt(file))
+    if (isProse(file) && !isIndex(file) && !keptDocs.includes(file) && !vendored(file))
       problems.push(
         `${file}: the only docs are INDEX.md files. Move what it says into the INDEX.md that covers the code.`,
       );
