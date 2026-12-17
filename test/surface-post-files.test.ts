@@ -425,7 +425,7 @@ test("surface edit rewrites a Slack message in place and refuses outside Slack i
             queued.push(d);
             return { id: `D${queued.length}` };
           },
-          posted: async () => (poster ? { destination: poster } : null),
+          posted: async () => (poster ? [{ destination: poster }] : []),
         },
       },
       input: { surfaceTools: true },
