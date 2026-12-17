@@ -180,7 +180,9 @@ final class NativeTranscript: @unchecked Sendable {
   }
 
   func memoized<T>(_ key: String, _ make: () -> T?) -> T? {
-    if let cached = labels.object(forKey: key as NSString)?.value as? T { return cached }
+    if let memo = labels.object(forKey: key as NSString), let cached = memo.value as? T {
+      return cached
+    }
     guard let value = make() else { return nil }
     labels.setObject(Memo(value), forKey: key as NSString)
     return value
