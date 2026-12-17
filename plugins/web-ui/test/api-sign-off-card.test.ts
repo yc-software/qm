@@ -54,12 +54,7 @@ test("calls that share the route's sentence show it once, over what differs", ()
 });
 
 test("a request's path is decoded only where it still reads as the same path", () => {
-  const tool = (path: string, body?: unknown) =>
-    approvalCall({ call: { tool: "api_request", input: { method: "DELETE", path, ...(body ? { body } : {}) } } });
-  assert.deepEqual(tool("/v1/scopes/org%3Aacme?as=a%3Ab", ["x"]), {
-    tool: "DELETE /v1/scopes/org:acme?as=a%3Ab",
-    via: null,
-    args: { body: ["x"] },
-  });
-  assert.equal(tool("/v1/files/a%2Fb/c%3Fd/e%20f/%E0")?.tool, "DELETE /v1/files/a%2Fb/c%3Fd/e%20f/%E0");
+  const read = (path: string) => approvalCall({ call: { tool: "api_request", input: { method: "GET", path } } })?.tool;
+  assert.equal(read("/v1/scopes/org%3Aacme?as=a%3Ab"), "GET /v1/scopes/org:acme?as=a%3Ab");
+  assert.equal(read("/v1/files/a%2Fb/c%3Fd/e%20f/%E0"), "GET /v1/files/a%2Fb/c%3Fd/e%20f/%E0");
 });

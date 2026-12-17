@@ -260,33 +260,18 @@ test("a generic resource round-trips through the registry dispatch + read loop",
 
 test("a feature-flag sign-off says which feature, which way and for whom", async () => {
   const members = new Map([["ann@example.com", { principalId: "ann@example.com", displayName: "Ann Lee" }]]);
-  const ask = (body: unknown) =>
-    ADMIN_RESOURCE_BY_ID.get("feature-flags")!.signOff!(
-      {
-        body,
-        tenant: testTenant,
-        app: { directoryMembersFor: async () => members },
-        deps: {
-          identity: { refresh: async () => {} },
-          teams: { namesByIds: async () => new Map([["pilot", "Pilot team"]]) },
-        },
-      } as unknown as ApiCtx,
-      ORG,
-    );
-  assert.equal(
-    await ask({ featureName: "bot-first", scopeId: "personal:ann@example.com", on: true }),
-    "Turn on Bot-first sidebar for Ann Lee",
-  );
-  assert.equal(await ask({ featureName: "inbox_loops", scopeId: "team:pilot" }), "Turn off Inbox Loops for Pilot team");
-  assert.equal(
-    await ask({ featureName: "team_scopes", scopeId: ORG, on: true }),
-    "Turn on Team scopes for the whole organization",
-  );
-  assert.equal(
-    await ask({ featureName: "inbox_loops", scopeId: "personal:nobody", on: true }),
-    "Turn on Inbox Loops for personal:nobody",
-  );
-  assert.equal(await ask({ featureName: "nope", scopeId: ORG }), undefined, "the route's general sentence stands");
+  const app = { directoryMembersFor: async () => members };
+  const teams = { namesByIds: async () => new Map([["pilot", "Pilot team"]]) };
+  const deps = { identity: { refresh: async () => {} }, teams };
+  const ask = (featureName: string, scopeId: string, on = true) => {
+    const ctx = { body: { featureName, scopeId, on }, tenant: testTenant, app, deps } as unknown as ApiCtx;
+    return ADMIN_RESOURCE_BY_ID.get("feature-flags")!.signOff!(ctx, ORG);
+  };
+  assert.equal(await ask("bot-first", "personal:ann@example.com"), "Turn on Bot-first sidebar for Ann Lee");
+  assert.equal(await ask("inbox_loops", "team:pilot", false), "Turn off Inbox Loops for Pilot team");
+  assert.equal(await ask("team_scopes", ORG), "Turn on Team scopes for the whole organization");
+  assert.equal(await ask("inbox_loops", "personal:nobody"), "Turn on Inbox Loops for personal:nobody");
+  assert.equal(await ask("nope", ORG), undefined, "the route's general sentence stands");
 });
 
 test("feature flag table changes one scope live without restart", async () => {
