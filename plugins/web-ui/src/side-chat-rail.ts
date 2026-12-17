@@ -59,7 +59,6 @@ export function placeCards(
     const line = Math.max(top - origin.top, floor);
     const offset = floating ? Math.max(line, draftSlot) : Math.max(0, line - nextCardTop);
     put(card, "--side-chat-offset", offset);
-    put(card, "--side-chat-span", Math.round(bottom - top));
     const start = floating ? offset : nextCardTop + offset;
     const panel = card.querySelector(":scope > .side-chat-panel")?.getBoundingClientRect().height ?? 0;
     const lifted = floating ? height : panel;

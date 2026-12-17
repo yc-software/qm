@@ -383,7 +383,7 @@
 }
 @container side-notes (width < 96px) {
   .message-stack > .side-chat-markers:not(:has(.maximized)) > .side-chat-card {
-    min-height: var(--side-chat-span, 20px);
+    height: 20px;
     padding: 0;
   }
   .message-stack > .side-chat-markers:not(:has(.maximized)) > .side-chat-card > .side-chat-marker {
