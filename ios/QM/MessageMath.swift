@@ -14,16 +14,20 @@ enum MessageMath {
     for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
       let marker = fenceMarker(line)
       if let open = fence {
-        out += line + "\n"
+        out += line
+        out += "\n"
         if let marker, marker.hasPrefix(open), line.trimmingCharacters(in: .whitespaces) == marker {
           fence = nil
         }
       } else if let marker {
-        out += replacingMath(prose) + line + "\n"
+        out += replacingMath(prose)
+        out += line
+        out += "\n"
         prose = ""
         fence = marker
       } else {
-        prose += line + "\n"
+        prose += line
+        prose += "\n"
       }
     }
     return String((out + replacingMath(prose)).dropLast())

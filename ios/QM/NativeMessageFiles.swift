@@ -50,12 +50,12 @@ struct NativeMessageFiles: View {
   let files: [DeliveredFile]
   let client: APIClient
 
-  private func files(_ kind: MessageFileKind) -> [DeliveredFile] {
+  private func matching(_ kind: MessageFileKind) -> [DeliveredFile] {
     files.filter { MessageFileKind($0) == kind }
   }
 
   var body: some View {
-    let images = files(.image)
+    let images = matching(.image)
     VStack(alignment: .leading, spacing: 8) {
       if images.count == 1, let image = images.first {
         attachmentImage(image).frame(maxHeight: 360, alignment: .leading)
@@ -66,16 +66,16 @@ struct NativeMessageFiles: View {
           }
         }
       }
-      ForEach(Array(files(.video).enumerated()), id: \.offset) { _, file in
+      ForEach(Array(matching(.video).enumerated()), id: \.offset) { _, file in
         NativeVideoAttachment(file: file, client: client)
       }
-      ForEach(Array(files(.audio).enumerated()), id: \.offset) { _, file in
+      ForEach(Array(matching(.audio).enumerated()), id: \.offset) { _, file in
         NativeAudioAttachment(file: file, client: client)
       }
-      ForEach(Array(files(.html).enumerated()), id: \.offset) { _, file in
+      ForEach(Array(matching(.html).enumerated()), id: \.offset) { _, file in
         NativeHTMLPreview(file: file, client: client)
       }
-      ForEach(Array(files(.file).enumerated()), id: \.offset) { _, file in
+      ForEach(Array(matching(.file).enumerated()), id: \.offset) { _, file in
         FileAttachmentView(file: file, client: client)
       }
     }

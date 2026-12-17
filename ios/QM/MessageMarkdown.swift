@@ -47,7 +47,7 @@ enum MessageLink {
         !name.isEmpty
       else { return nil }
       return files.first { $0.name == name && FilePreviewResource.path(for: $0.artifactId) != nil }
-        .map { .file($0) } ?? .workspaceFile(name)
+        .map { MessageLink.file($0) } ?? .workspaceFile(name)
     default: break
     }
     guard APIClient.sameOrigin(url, baseURL), url.user == nil, url.password == nil else {
@@ -59,7 +59,7 @@ enum MessageLink {
     let segments = path.dropFirst(base.count).map { String($0).removingPercentEncoding ?? "" }
     let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
     let parameter = { (name: String) in query.first { $0.name == name }?.value }
-    switch segments.first {
+    switch segments.first ?? "" {
     case "s", "c", "sessions":
       guard segments.count == 2, !segments[1].isEmpty else { return nil }
       let sequence = parameter("seq").flatMap {
