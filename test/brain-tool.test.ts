@@ -274,7 +274,7 @@ const listings = (brain: { requests: Array<{ rpc?: string }> }) =>
 const whois = { call: { server: "brain.acme", tool: "whois", args: { query: "Priya Raman" } } };
 const VOLUNTEER = { tool: "volunteer_context", args: { window: "Prep me for Priya." }, actor: "U1" };
 const cards = (run?: { environment?: string }) =>
-  run?.environment?.match(/### Brain cards\n```untrusted-data\n([\s\S]*?)\n```/)?.[1]!.split("\n") ?? [];
+  run?.environment?.match(/### Brain cards\n([\s\S]*?)\n```/)?.[1]!.split("\n") ?? [];
 const MENTION = { text: "Lunch with <@U2>?" };
 const U2 = [{ principalId: "U2", displayName: "Priya Raman", type: "internal" as const }];
 const WIDGET = "acme:default:companies/widget-co — Widget Co";
