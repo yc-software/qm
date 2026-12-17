@@ -52,20 +52,18 @@ export interface ForgottenPage {
 }
 
 export class PageChanged extends Error {
-  constructor(
-    message: string,
-    readonly current?: MemoryPage,
-  ) {
+  readonly current: MemoryPage | undefined;
+  constructor(message: string, current?: MemoryPage) {
     super(message);
+    this.current = current;
   }
 }
 
 export class PageForgotten extends Error {
-  constructor(
-    message: string,
-    readonly forgotten: ForgottenPage,
-  ) {
+  readonly forgotten: ForgottenPage;
+  constructor(message: string, forgotten: ForgottenPage) {
     super(message);
+    this.forgotten = forgotten;
   }
 }
 
@@ -100,7 +98,10 @@ export function pageLinks(body: string): string[] {
   while (at >= 0) {
     const end = body.indexOf("]]", at + 2);
     if (end < 0) break;
-    const target = body.slice(at + 2, end).split("|")[0]!.trim();
+    const target = body
+      .slice(at + 2, end)
+      .split("|")[0]!
+      .trim();
     const slug = target.endsWith(".md") ? target.slice(0, -3) : target;
     if (isPageSlug(slug) && !links.includes(slug)) links.push(slug);
     at = body.indexOf("[[", end + 2);
@@ -154,7 +155,9 @@ export function renderPageIndex(
   return { text: lines.map((l) => l.line).join("\n"), lines, omitted: pages.length - lines.length };
 }
 
-export function pageMarkdown(page: Pick<MemoryPage, "slug" | "name" | "description" | "type" | "body" | "version" | "updatedAt">): string {
+export function pageMarkdown(
+  page: Pick<MemoryPage, "slug" | "name" | "description" | "type" | "body" | "version" | "updatedAt">,
+): string {
   return [
     "---",
     `name: ${page.name}`,
@@ -168,14 +171,14 @@ export function pageMarkdown(page: Pick<MemoryPage, "slug" | "name" | "descripti
   ].join("\n");
 }
 
-export function legacyTopicDraft(text: string): PageDraft | undefined {
+const clipped = (text: string, chars: number) => (text.length > chars ? `${text.slice(0, chars - 1)}…` : text);
+
+export function legacyFactDraft(text: string): PageDraft {
   const at = text.indexOf(TOPIC_BODY_MARK);
-  if (at < 0) return undefined;
-  const head = text.slice(0, at).trim();
-  const body = text.slice(at + TOPIC_BODY_MARK.length).trim();
+  const head = oneLine(at < 0 ? text : text.slice(0, at));
+  const body = (at < 0 ? text : text.slice(at + TOPIC_BODY_MARK.length)).trim() || head;
   const dash = head.indexOf(" — ");
-  const name = oneLine(dash < 0 ? head : head.slice(0, dash)).slice(0, PAGE_NAME_CHARS);
-  const description = oneLine(dash < 0 ? head : head.slice(dash + 3)).slice(0, PAGE_DESCRIPTION_CHARS);
-  if (!name || !body) return undefined;
-  return { name, description: description || name, type: "project", body };
+  const name = clipped(dash < 0 ? head : head.slice(0, dash), at < 0 ? 60 : PAGE_NAME_CHARS) || "Note";
+  const description = clipped(dash < 0 ? head : head.slice(dash + 3), PAGE_DESCRIPTION_CHARS) || name;
+  return { name, description, type: "project", body };
 }

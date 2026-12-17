@@ -3007,6 +3007,42 @@ CREATE SEQUENCE public.memory_facts_id_seq
 
 ALTER SEQUENCE public.memory_facts_id_seq OWNED BY public.memory_facts.id;
 
+CREATE TABLE public.memory_page_revisions (
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    scope_id text NOT NULL,
+    slug text NOT NULL,
+    version integer NOT NULL,
+    op text NOT NULL,
+    source text NOT NULL,
+    name text NOT NULL,
+    description text NOT NULL,
+    type text NOT NULL,
+    body text NOT NULL,
+    at bigint NOT NULL,
+    by text,
+    session_id text,
+    CONSTRAINT memory_page_revisions_op_check CHECK ((op = ANY (ARRAY['create'::text, 'edit'::text, 'forget'::text]))),
+    CONSTRAINT memory_page_revisions_source_check CHECK ((source = ANY (ARRAY['tool'::text, 'extract'::text, 'dream'::text, 'web'::text])))
+);
+
+CREATE TABLE public.memory_pages (
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    scope_id text NOT NULL,
+    slug text NOT NULL,
+    name text NOT NULL,
+    description text NOT NULL,
+    type text NOT NULL,
+    body text NOT NULL,
+    version integer NOT NULL,
+    legacy_fact_id bigint,
+    created_at bigint NOT NULL,
+    updated_at bigint NOT NULL,
+    updated_by text,
+    forgotten_at bigint,
+    CONSTRAINT memory_pages_type_check CHECK ((type = ANY (ARRAY['user'::text, 'feedback'::text, 'project'::text, 'reference'::text]))),
+    CONSTRAINT memory_pages_version_check CHECK ((version > 0))
+);
+
 CREATE TABLE public.memory_registry (
     id text NOT NULL,
     json jsonb NOT NULL,
@@ -3986,6 +4022,12 @@ ALTER TABLE ONLY public.meetings
 ALTER TABLE ONLY public.memory_facts
     ADD CONSTRAINT memory_facts_pkey PRIMARY KEY (tenant_id, id);
 
+ALTER TABLE ONLY public.memory_page_revisions
+    ADD CONSTRAINT memory_page_revisions_pkey PRIMARY KEY (tenant_id, scope_id, slug, version);
+
+ALTER TABLE ONLY public.memory_pages
+    ADD CONSTRAINT memory_pages_pkey PRIMARY KEY (tenant_id, scope_id, slug);
+
 ALTER TABLE ONLY public.memory_registry
     ADD CONSTRAINT memory_registry_pkey PRIMARY KEY (tenant_id, id);
 
@@ -4474,6 +4516,8 @@ CREATE INDEX loop_outputs_itemid_unicode ON public.loop_outputs USING btree (id)
 
 CREATE INDEX memory_facts_live ON public.memory_facts USING btree (scope_id, id) WHERE (deleted_at IS NULL);
 
+CREATE UNIQUE INDEX memory_pages_legacy_fact ON public.memory_pages USING btree (tenant_id, scope_id, legacy_fact_id) WHERE (legacy_fact_id IS NOT NULL);
+
 CREATE INDEX monitors_ownerscopeid_fold ON public.monitors USING hash (lower((json ->> 'ownerScopeId'::text)));
 
 CREATE INDEX monitors_ownerscopeid_unicode ON public.monitors USING btree (id) WHERE ((json ->> 'ownerScopeId'::text) ~ '[^\x01-\x7f]'::text);
@@ -4924,6 +4968,15 @@ ALTER TABLE ONLY public.meetings
 ALTER TABLE ONLY public.memory_facts
     ADD CONSTRAINT memory_facts_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
+ALTER TABLE ONLY public.memory_page_revisions
+    ADD CONSTRAINT memory_page_revisions_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
+ALTER TABLE ONLY public.memory_page_revisions
+    ADD CONSTRAINT memory_page_revisions_tenant_id_scope_id_slug_fkey FOREIGN KEY (tenant_id, scope_id, slug) REFERENCES public.memory_pages(tenant_id, scope_id, slug);
+
+ALTER TABLE ONLY public.memory_pages
+    ADD CONSTRAINT memory_pages_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
 ALTER TABLE ONLY public.memory_registry
     ADD CONSTRAINT memory_registry_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
@@ -5361,6 +5414,10 @@ ALTER TABLE public.meetings ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.memory_facts ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.memory_page_revisions ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE public.memory_pages ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.memory_registry ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.memory_tidy_profiles ENABLE ROW LEVEL SECURITY;
@@ -5669,6 +5726,10 @@ CREATE POLICY tenant_isolation ON public.meetings USING ((tenant_id = public.qm_
 
 CREATE POLICY tenant_isolation ON public.memory_facts USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
+CREATE POLICY tenant_isolation ON public.memory_page_revisions USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
+CREATE POLICY tenant_isolation ON public.memory_pages USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
 CREATE POLICY tenant_isolation ON public.memory_registry USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.memory_tidy_profiles USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
@@ -5895,3 +5956,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0052-a
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0053-approval-grants-actor-index', 'eaa53084b3bf2d262c26a7f4d36c770f9dada8fc1fcfacdb82d76581aec91651');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0054-approval-grants-drop-json-actor-lookup', '17a859552adee08e2a89e89e228eba31ee4c5a227be85c6e173a9ab1e18342b6');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0055-approval-grants-on-the-conversation-root', '574f7d64819cc54b62a52406a7e99959ac121bb6a43cd0e365c89dae0d25f771');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0056-memory-pages', '8f2f7ccc873440bce7586ca316bab8456e5f16e2b59989f51057567cd6b708cc');
