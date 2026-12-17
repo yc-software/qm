@@ -10,7 +10,7 @@ Example of the reuse path: a pull request passes `cicd.yml`, and its `certify` j
 
 - `.github/workflows/cicd.yml` (`CI/CD`): push to `main`, `pull_request`, `merge_group`, `workflow_dispatch`, and `workflow_call` with the boolean input `full` (`.github/workflows/cicd.yml#workflow_call`). Jobs, by id:
   - `reuse`: `node scripts/reuse-ci.ts`; runs for `merge_group` and for a push that is not `full`, and for nothing else (`.github/workflows/cicd.yml#inputs.full`).
-  - `select`: `scripts/select-ci.ts` writes the outputs `core-tests`, `shards`, `shard-count`, `render-runner`, `web-ui`, `cli`, `core-image`. Only `core-tests`, `cli` and `web-ui-checks` read them.
+  - `select`: runs `scripts/select-ci.ts` (outputs: `scripts/INDEX.md` Entry points). Only `core-tests`, `cli` and `web-ui-checks` read them.
   - `core-typecheck`: `npm run typecheck`, then `npm test` of the `desktop` package (`.github/workflows/cicd.yml#Desktop sign-in tests`).
   - `core-tests`: one matrix job per shard, each with a `pgvector/pgvector:0.8.1-pg16` service, running `npm run test:root:shard` (`.github/workflows/cicd.yml#npm run test:root:shard`). When selected, the last shard reruns `test/render-deploy-runner.test.ts` under `sudo` (`.github/workflows/cicd.yml#Render runner tests as root`), because two of its tests skip unless uid is 0 (`test/render-deploy-runner.test.ts#switching the app user requires root`).
   - `core`: one result for `select`, `core-typecheck` and `core-tests`.

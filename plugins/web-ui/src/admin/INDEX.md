@@ -144,7 +144,7 @@ Everything here is browser memory and is lost on reload; durable state sits behi
 ## Tests
 
 - Runner: `plugins/web-ui/INDEX.md` (Tests).
-- `plugins/web-ui/test/admin/fixture.ts#export async function mountPage` bundles `plugins/web-ui/src/admin/sections.ts` with esbuild, evaluates it in a JSDOM at a `/settings/…` URL and answers `fetch` from a route table keyed `"METHOD /path"` or `"/path"`, with the `/api/admin` prefix stripped; an unmatched request gets a 404. `confirm` returns true unless the test passes its own (`plugins/web-ui/test/admin/fixture.ts#options.confirm ?? (() => true)`).
+- Fixture: `plugins/web-ui/test/admin/fixture.ts#mountPage` (described in `plugins/web-ui/INDEX.md`). `confirm` returns true unless the test passes its own (`plugins/web-ui/test/admin/fixture.ts#options.confirm ?? (() => true)`).
 - `plugins/web-ui/test/admin/governance-lit.test.ts`: card order; posture and sharing saves pass the review dialog; regex validation, save and simulate bodies; a reply for a scope left behind is dropped.
 - `plugins/web-ui/test/admin/settings-pages.test.ts`: save bodies for enabled models, custom providers, branding (merge, then reload only when nothing else is dirty), SOUL (a 409 keeps the draft), app handle, feature flags, credentials and runtime rows; an owner sees no feature-flags card.
 - `plugins/web-ui/test/admin/setting-modules.test.ts` and `plugins/web-ui/test/admin/setting-state.test.ts` import the state classes and `settingRegistry` directly: reloading one saved governance card keeps another card's dirty draft; egress is disabled when enforcement is inactive; credential edits carry `expectedUpdatedAt` and keep injection settings; a commit keeps edits made during the save.

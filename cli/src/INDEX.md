@@ -104,7 +104,7 @@ Locks, env files, preflight
 - `<configDir>/infra/terraform.tfvars`: rewritten by `renderTerraformVars`, which also reads `infra/variables.tf` and `infra/main.tf`.
 - Core side of the layer: `GET` and `PUT /v1/deployment-layer`, HMAC-signed with `x-timestamp` and `x-signature` (`cli/src/deployment-layer.ts#signingHeaders`), served by `src/api/routes/deployment-layer.ts#putDeploymentLayer`.
 - Object-store names shared with core: root prefix `web-ui/`, pointer `live.json`, documents at `releases/<id>/<name>` (`cli/src/web-release.ts#WEB_RELEASE_ROOT`); the Render MinIO bucket and user are both `qm-storage` (`cli/src/render-services.ts#renderStorageEnv`).
-- Read from the package, once per process: `cli/manifest.json` and `cli/package.json` (`cli/src/manifest.ts#cachedPackage`). Templates read from `cli/templates/`: the AWS Terraform files (`cli/src/provider-scaffold.ts#template`) and the two Slack manifests (`cli/src/slack-manifests.ts#template`).
+- Read from the package, once per process: `cli/manifest.json` and `cli/package.json` (`cli/src/manifest.ts#cachedPackage`). Templates under `cli/templates/` and their readers: `cli/INDEX.md` (Entry points).
 - Env vars read here: `AWS_BIN`, `FLY_BIN` (`cli/src/util.ts#flyBin`), `QM_AWS_LEASE_RENEW_MS`, `QM_BASE_PORT` (`cli/src/config.ts#dockerBasePort`), `NO_COLOR`, `XDG_CONFIG_HOME`, any numeric setting through `cli/src/util.ts#envNum`, and any secret name through `deploymentSecretValue`.
 - In memory only: the lease renew timer and signal handlers, removed by `cli/src/aws-lease.ts#releaseAwsLease`.
 

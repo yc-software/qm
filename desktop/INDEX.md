@@ -79,7 +79,6 @@ Example: the model calls the `desktop` tool with `{code: "await computer.run('ls
 - File naming: `name.mjs` is main-process code, `name.js` is the script of the page `name.html`, `name-preload.cjs` is that page's bridge. So `desktop/runtime.mjs` (window, queue, IPC) and `desktop/runtime.js` (the `computer` API) are different programs.
 - `desktop/desk.mjs` is the Node client; `desktop/desk/` is the Rust binary it spawns.
 - `desktop/install.mjs` (handoff and `instance.json`), `desktop/installation.mjs` (install key and proof) and `desktop/installer/InstallQM.swift` (the installer app) are three separate things.
-- `desktop/preload.cjs` is the setup window's bridge (`window.qm`); `desktop/workspace-preload.cjs` is the workspace's (`window.qmDesktop`).
 - `desktop/shell.mjs` runs `computer.run` commands; it is not the app shell.
 - Duplicates: the `desk` binary path is resolved twice, in `desktop/desk.mjs#QM_DESK_BIN` and `desktop/permissions.mjs#QM_DESK_BIN`. Permission display names are in both `desktop/permissions.mjs#permissionNames` and `desktop/permissions.js#const names`.
 - Provider labels have one source, `plugins/chassis/src/meeting-models.json#labels`, shared with the web UI through the symlink `desktop/meeting-models.json`.

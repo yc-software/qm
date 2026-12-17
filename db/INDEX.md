@@ -9,8 +9,8 @@ Terms. A tenant is one row of `tenants`. Most tables carry `tenant_id`, defaulti
 ## Entry points
 
 - `src/persistence/pg-pool.ts#migrateDatabase` applies `db/` to a connection string. Callers: `src/persistence/INDEX.md` (Entry points); the test template database also uses it (`test/support/test-tenant.ts#seedTestTenant`).
-- `npm run db:schema` (`scripts/db-schema.ts#folded in`): creates a scratch database, applies `dbMigrations()` to it, dumps it with `pg_dump --schema-only --no-owner` (`scripts/db-schema.ts#--exclude-schema=pgboss`, and without the ledger table), turns each `SET` into `SET LOCAL`, and rewrites `db/schema.sql`, ending with one `tenants` insert and one ledger `INSERT` per migration. Needs `DATABASE_URL` for a login that can create databases; `PG_DUMP` may name the dump command.
-- CI: `db/schema.sql` must equal a fresh `npm run db:schema`, and an upgrade from the latest published release is tested (job `core-postgres`, see `.github/INDEX.md`).
+- `npm run db:schema` regenerates `db/schema.sql` (how and what it needs: `scripts/INDEX.md`).
+- CI checks `db/schema.sql` and the upgrade path in job `core-postgres` (see `.github/INDEX.md`).
 - SQL functions created by these files that server code calls by name:
   - `claim_<table>()` and `claim_<table>_tenants()` for each durable map: `src/persistence/durable-map.ts#claimIds`, `src/persistence/durable-map.ts#claimTenants`.
   - `claim_passive_memory_tenants(p_org_id)` (`db/migrations/0032-channel-messages-memory-claimed.sql#claim_passive_memory_tenants`): `src/surface-cache/surface-cache.ts#claimPassiveMemoryTenants`.
@@ -49,7 +49,6 @@ Terms. A tenant is one row of `tenants`. Most tables carry `tenant_id`, defaulti
 - Other tables created by migrations here: `meetings` (one row per session, `db/migrations/0019-meetings.sql#meetings_session_key`), `pinned_sessions` (a session pinned to a scope; written by `src/sessions/session-participants.ts#pinSession`), `file_edit_blobs` (blob keys waiting to be reclaimed, each with `reclaim_after` and an optional `claim_token`), `project_bot_map` (which bot each `projects` row became, or `skip`). `db/vector.sql` creates `memory_fact_vectors`. Every other table exists only in `db/schema.sql`.
 - `durable_map_versions(tenant_id, tbl, v)`: one counter per tenant and durable map (cache rules: `src/persistence/INDEX.md`); data migrations that rewrite `json` bump it.
 - Session settings read: `qm.tenant_id` (the bound tenant; `db/schema.sql#No tenant is bound to this query` raises when it is empty) and `qm.migration_0040`.
-- Env read by `npm run db:schema`: `DATABASE_URL`, `PG_DUMP`.
 - The core image ships this directory (`deploy/core/Dockerfile#COPY db ./db`).
 
 ## Already here, don't rebuild

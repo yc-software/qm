@@ -81,7 +81,6 @@ Sandbox images
 - Signed images per main commit: the release workflow pushes `core` and `egress-proxy` tagged with the commit SHA to the registry that is the chart's default `image.repository` (`deploy/helm/values.yaml#repository:`), so `image.tag=SHA` selects them.
 - Sign-in broker wiring exists twice: the chart sets the same keys and values (`deploy/helm/templates/deployment.yaml#AUTH_BROKER_UPSTREAM`) as the CLI's `cli/src/services.ts#brokerWiring`.
 - `AUTH_*` to `OIDC_*` mirroring in the chart: `AUTH_ALLOWED_EMAILS` and `AUTH_ALLOWED_EMAIL_DOMAIN` from `env`, only when `auth.enabled` is true, `envFrom` is empty and the `OIDC_*` key is not already set (`deploy/helm/templates/deployment.yaml#OIDC_ALLOWED_EMAILS`); those two plus `AUTH_CLIENT_SECRET` from `secretEnv`, whatever `auth.enabled` is (`deploy/helm/templates/secret.yaml#OIDC_CLIENT_SECRET`).
-- The E2B Dockerfile is one of several sandbox images with separate version pins (root `INDEX.md`).
 - Two Porter images: `deploy/porter-runner/Dockerfile` is the published-app runner (`PORTER_DEPLOY_RUNNER_IMAGE`); the Porter sandbox image is built from the `porter` directory (`package.json#sandbox:porter:build`). Core falls back to `PORTER_SANDBOX_IMAGE` when the runner image is unset (`src/deploy/deploy-settings.ts#PORTER_DEPLOY_RUNNER_IMAGE`).
 
 ## Files

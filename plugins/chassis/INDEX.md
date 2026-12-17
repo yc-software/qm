@@ -8,7 +8,7 @@ Source-only TypeScript with no entry point, no dependencies, no scripts and no t
 
 Nothing runs from here on its own. Other code enters through these exports:
 
-- Signing a request to core: `plugins/chassis/src/source-auth-sign.ts#signedRequestHeaders` adds `x-timestamp` (seconds) and `x-signature` to the headers the caller passes. `plugins/chassis/src/core-client.ts#signedHeaders` is the same with a JSON content type; the portal, the auth broker and tests use it.
+- Signing a request to core: `plugins/chassis/src/source-auth-sign.ts#signedRequestHeaders` (format under State). `plugins/chassis/src/core-client.ts#signedHeaders` is the same with a JSON content type; the portal, the auth broker and tests use it.
 - Error reporting and tracing: `plugins/chassis/src/error-reporting.ts#initializeErrorReporting`, called at import by each service's `instrument.ts` (core, worker, portal, auth). It also registers an `unhandledRejection` listener (`plugins/chassis/src/error-reporting.ts#qm.unhandled_rejection`).
 - Per-request context: `plugins/chassis/src/error-reporting.ts#withRequestContext` wraps every request and upgrade in core (`src/api/server.ts#withRequestContext`) and the portal (`plugins/portal/src/index.ts#withRequestContext`). The auth broker does not use it.
 - Routing: `plugins/chassis/src/router.ts#findRoute` and `plugins/chassis/src/router.ts#compilePath`, re-exported to core by `src/api/routes/route.ts#findRoute`. The portal uses `compilePath` for one path (`plugins/portal/src/connector-callback.ts#compilePath`).
