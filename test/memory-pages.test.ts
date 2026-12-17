@@ -155,7 +155,7 @@ test("the memory tool edits only pages it has read, never over a newer save or a
     await ada({ action: "edit", slug: page.slug, old_text: "Priya", new_text: "Omar" }),
     /Read laptops before/,
   );
-  assert.match(await ada({ action: "read", slug: page.slug }), /Pick up at the IT desk from Priya/);
+  assert.match(await ada({ action: "read", slug: "laptops.md" }), /Pick up at the IT desk from Priya/);
   assert.deepEqual(results.at(-1)?.memoryPage, { scope: bot, slug: "laptops", version: 1 });
   await store.write(bot, page.slug, draft("Laptops", "Pick up at the IT desk from Priya. Bring the offer letter."), {
     ...by,

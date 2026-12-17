@@ -65,7 +65,8 @@ export function memoryPagesTool(kit: ToolKit) {
         source: "tool" as const,
         ...(notebook.sessionId ? { sessionId: notebook.sessionId } : {}),
       };
-      const slug = params.slug?.trim();
+      const named = params.slug?.trim();
+      const slug = named?.endsWith(".md") ? named.slice(0, -3) : named;
       try {
         switch (action) {
           case "list": {
