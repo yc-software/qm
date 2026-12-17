@@ -6,6 +6,7 @@ import { personKey } from "../directory/person.ts";
 import type { RunSignalStore } from "../runs/run-signal-store.ts";
 import type { SessionStateBus } from "../runs/session-state-bus.ts";
 import type { ClientToolResult, DesktopInstallation, TurnRequest } from "../types.ts";
+import { webUiUrl } from "../util/conversation-links.ts";
 import { relayToClient, signalClient, type ClientAddress } from "./client-relay.ts";
 import { uiStateId, UI_STATE_MAX_BYTES, type UiStateStore } from "./ui-state.ts";
 
@@ -13,8 +14,13 @@ const RESULT_MARGIN_MS = 10_000;
 const LIST_WAIT_MS = 2_000;
 const UNNAMED_MAC = "Unnamed Mac";
 
-export const NO_DESKTOP_TEXT =
-  "No QM desktop app answered, so nothing ran on the person's Mac. Ask them to open the QM desktop app on their Mac, then try again.";
+function noDesktop(publicWebUrl?: string): ClientToolResult {
+  const url = webUiUrl(publicWebUrl, "/api/desktop/download");
+  return {
+    content: `No QM desktop app answered, so nothing ran on the person's Mac. Only if their Mac is needed, offer once in one sentence, naming the step: “I can do that for you via QM’s ${url ? `[desktop app](${url})` : "desktop app"} if you like.” No install request or setup steps unless asked. Don't repeat the offer or make it after a decline.`,
+    isError: true,
+  };
+}
 
 export const NO_MAC_ANSWER_TEXT =
   "The Mac this call was sent to did not answer, so nothing ran. Call desktop with list set to true to see which of the person's Macs are open, then name one as machine.";
@@ -116,7 +122,7 @@ async function recordDesktopInstallation(
 }
 
 export function desktopCallFor(
-  deps: RelayDeps,
+  deps: RelayDeps & { publicWebUrl?: string | undefined },
   turn: ClientAddress & {
     runId?: string;
     clientId?: string;
@@ -158,12 +164,12 @@ export function desktopCallFor(
       if (outcome === "cancelled") return outcome;
       if (last === undefined) return { content: DESKTOP_UNAVAILABLE_TEXT, isError: true };
       const machines = (last?.machines as DesktopMachine[] | undefined) ?? [];
-      return machines.length ? { content: JSON.stringify({ machines }) } : { content: NO_DESKTOP_TEXT, isError: true };
+      return machines.length ? { content: JSON.stringify({ machines }) } : noDesktop(deps.publicWebUrl);
     }
     const claimed = last === undefined ? undefined : Boolean(last?.claimedBy);
     if (outcome === "cancelled" && claimed !== false) signalClient(bus, to, { kind: "desktop", callId, stop: true });
     if (outcome === "timeout" && claimed === false)
-      return { content: target || unproven ? NO_MAC_ANSWER_TEXT : NO_DESKTOP_TEXT, isError: true };
+      return target || unproven ? { content: NO_MAC_ANSWER_TEXT, isError: true } : noDesktop(deps.publicWebUrl);
     return outcome;
   };
   desktopCall.installation = async (machine) => {
