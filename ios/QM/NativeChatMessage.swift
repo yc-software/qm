@@ -103,7 +103,7 @@ struct NativeChatMessageView: View {
     case .approval(let approved, let command, let scope):
       VStack(alignment: .leading, spacing: 6) {
         Label(
-          approvalLabel(approved: approved, scope: scope),
+          Approval.verdict(approved: approved, scope: scope),
           systemImage: approved ? "checkmark.shield" : "xmark.shield"
         )
         .font(.caption.weight(.medium))
@@ -154,16 +154,6 @@ struct NativeChatMessageView: View {
     .font(.footnote)
     .frame(minHeight: 44)
     .contentShape(Rectangle())
-  }
-
-  private func approvalLabel(approved: Bool, scope: String?) -> String {
-    guard approved else { return "Approval denied" }
-    switch scope ?? "once" {
-    case "once": return "Approved once"
-    case "session": return "Approved for this session"
-    case "always": return "Approved always"
-    default: return "Approved"
-    }
   }
 
   @ViewBuilder private var messageActions: some View {

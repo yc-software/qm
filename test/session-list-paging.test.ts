@@ -197,7 +197,7 @@ test("meeting=1 pages owned and shared non-archived meetings past >50 newer chat
     };
     const owned = await mkMeeting("00000000-0000-4000-8000-000000000001", "U1", "Owned meeting");
     const shared = await mkMeeting("00000000-0000-4000-8000-000000000002", "U2", "Shared meeting");
-    await built.sessions.addMeetingAttendees(testTenant, shared.id, ["U1"]);
+    await built.sessions.addParticipant(shared.id, "U1");
     const archived = await mkMeeting("00000000-0000-4000-8000-000000000003", "U1", "Archived meeting");
     await built.sessions.updateParticipantView(archived.id, "U1", { archived: true });
     await mkMeeting("00000000-0000-4000-8000-000000000004", "U2", "Foreign meeting");

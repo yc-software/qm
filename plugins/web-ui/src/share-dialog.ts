@@ -41,13 +41,13 @@ interface Grant {
 const isOrgGrant = (grant: Grant): boolean => isOrgScope(grant.scope);
 
 interface Shareable {
-  type: "deploy" | "cron" | "skill" | "file" | "bot";
+  type: "deploy" | "cron" | "skill" | "file" | "bot" | "meeting";
   id: string;
   title: string;
   owner?: string;
 }
 
-const NOUN = { deploy: "app", cron: "cron", skill: "skill", file: "file", bot: "bot" };
+const NOUN = { deploy: "app", cron: "cron", skill: "skill", file: "file", bot: "bot", meeting: "meeting" };
 
 const grantOf = (entry: PersonaAccessInput): Grant => ({
   scope: entry.scopeId,

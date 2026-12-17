@@ -1,6 +1,6 @@
 import type { PgPool } from "../persistence/pg-pool.ts";
 import type { TurnRequest } from "../types.ts";
-import type { Run, RunStore } from "./run-store.ts";
+import type { ApprovalDecisionsInFlight, Run, RunStore } from "./run-store.ts";
 import { rowToRun, turnOrder } from "./run-rows.ts";
 
 export function createRunReads(
@@ -76,20 +76,27 @@ export function createRunReads(
       );
     },
     async approvalDecisionsInFlight(tenant, threadRefs) {
-      const sentAt = new Map<string, number>();
-      if (!threadRefs.length) return sentAt;
+      const inFlight: ApprovalDecisionsInFlight = { decided: new Map(), replies: [] };
+      if (!threadRefs.length) return inFlight;
       const rows = await pg.forTenant(tenant).q(
-        `SELECT request::jsonb -> 'approval' AS approval, created_at FROM runs
+        `SELECT session_id, request::jsonb -> 'approval' AS approval,
+                request::jsonb -> 'actor' ->> 'id' AS actor, created_at FROM runs
           WHERE tenant_id = $1 AND session_id = ANY($2::text[]) AND status IN ('pending','running')
-            AND jsonb_typeof(request::jsonb -> 'approval') = 'object'`,
+            AND (jsonb_typeof(request::jsonb -> 'approval') = 'object'
+              OR request::jsonb -> 'declinePendingApprovals' = 'true'::jsonb)`,
         [tenant.id, [...new Set(threadRefs)]],
       );
       for (const row of rows) {
-        const decision = row.approval as NonNullable<TurnRequest["approval"]>;
+        const at = Number(row.created_at);
+        const decision = row.approval as TurnRequest["approval"] | null;
+        if (!decision) {
+          if (row.actor) inFlight.replies.push({ threadRef: String(row.session_id), actor: String(row.actor), at });
+          continue;
+        }
         for (const requestId of [decision.requestId, ...(decision.also ?? [])])
-          sentAt.set(requestId, Math.max(sentAt.get(requestId) ?? 0, Number(row.created_at)));
+          inFlight.decided.set(requestId, Math.max(inFlight.decided.get(requestId) ?? 0, at));
       }
-      return sentAt;
+      return inFlight;
     },
     async hasRunningForThreads(tenant, threadRefs): Promise<boolean> {
       if (!threadRefs.length) return false;

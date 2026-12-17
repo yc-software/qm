@@ -77,7 +77,7 @@ async function grantPermission(state: FakeState, ownerScopeId: ScopeId, ref: str
 
 function fakeApp(state: FakeState): App {
   return {
-    async getArtifactHome(type: ArtifactType, idOrName: string) {
+    async getArtifactHome(_tenant: unknown, type: ArtifactType, idOrName: string) {
       return state.artifacts[`${type}:${idOrName}`] ?? null;
     },
     async channelName() {

@@ -135,6 +135,10 @@ function approvalRefusal(
   return undefined;
 }
 
+export function declinedByReply(record: PendingApprovalRecord, sessionId: string, replierId: string): boolean {
+  return !approvalRefusal(record, sessionId, replierId) && record.blocksInput !== false;
+}
+
 function approvedToolCall(requestId: string, record: PendingApprovalRecord): ApprovedToolCall | undefined {
   return record.call
     ? { callId: approvedCallId(requestId, record.createdAt ?? 0), requestId, ...record.call }
@@ -556,8 +560,8 @@ async function declinePendingOnReply(turn: ApprovalDecisionTurn, decisions: Appr
   const { deps, actor, session } = turn;
   const rows = await deps.approvals.selectEntries({ where: { field: "sessionId", anyOfFold: [session.id] } });
   for (const [requestId, record] of rows) {
-    if (approvalRefusal(record, session.id, actor.id) || record.blocksInput === false) continue;
-    await decideApproval(turn, decisions, { requestId, approved: false });
+    if (declinedByReply(record, session.id, actor.id))
+      await decideApproval(turn, decisions, { requestId, approved: false });
   }
 }
 

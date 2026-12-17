@@ -64,7 +64,7 @@ export async function decideAppAccess(
   await identity.refresh(true);
   const actor = identity.resolve(assertion);
   if (!identity.isInternal(actor)) throw new Error("Only someone who manages the app can decide this request.");
-  const home = await app.getArtifactHome("deploy", publishedAppId);
+  const home = await app.getArtifactHome(tenant, "deploy", publishedAppId);
   if (!home || !(await app.canManageApp(publishedAppId, { actorId: actor.id })))
     throw new Error("Only someone who manages the app can decide this request.");
   const d = await app.getApp(publishedAppId);
