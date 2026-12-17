@@ -4,6 +4,7 @@ import SwiftUI
 struct ChatView: View {
   @State var model: ChatModel
   var initialSequence: Int? = nil
+  var jump: RequestedConversation? = nil
   @State var target: TranscriptTarget?
   @State var pinsExpanded = false
   @State var dictation: NativeDictationModel
@@ -41,8 +42,9 @@ struct ChatView: View {
   @Environment(\.shellNavRoom) var navRoom
 
   init(
-    model: ChatModel, initialSequence: Int? = nil
+    model: ChatModel, initialSequence: Int? = nil, jump: RequestedConversation? = nil
   ) {
+    self.jump = jump
     _model = State(initialValue: model)
     _dictation = State(
       initialValue: NativeDictationModel(
@@ -183,6 +185,7 @@ struct ChatView: View {
         client: model.client, user: model.user, sessionID: link.id,
         initialSequence: link.sequence)
     }
+    .onChange(of: jump) { _, request in links.jump = request?.sequence }
     .onChange(of: links.jump) { _, sequence in
       guard let sequence else { return }
       links.jump = nil

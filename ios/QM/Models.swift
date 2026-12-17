@@ -47,6 +47,12 @@ struct Conversation: Codable, Identifiable, Hashable {
   var goal: Goal? = nil
   var subagents: Subagents? = nil
   var approvals: Approvals? = nil
+  var meetingId: String? = nil
+  var sideChat: SideChat? = nil
+
+  struct SideChat: Codable, Hashable {
+    var expanded: Bool?
+  }
 
   struct Subagents: Codable, Hashable {
     var running: Int
@@ -841,8 +847,19 @@ enum QMError: LocalizedError {
 
 struct ConversationUpdate: Decodable { let session: Conversation }
 
+struct RequestedConversation: Equatable {
+  let conversation: Conversation
+  let sequence: Int?
+  let id = UUID()
+}
+
+struct MeetingsAvailability: Decodable { let enabled: Bool }
+
 func sidebarConversations(_ conversations: [Conversation]) -> [Conversation] {
-  conversations.filter { !$0.isSubagent && !$0.isAutomationRun && $0.archived != true }
+  conversations.filter {
+    !$0.isSubagent && !$0.isAutomationRun && $0.archived != true
+      && ($0.sideChat == nil || $0.sideChat?.expanded == true)
+  }
 }
 
 func hasRecordedRunReply(_ items: [Item], runID: String, includingPosts: Bool = true) -> Bool {
