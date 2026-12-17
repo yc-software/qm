@@ -9,21 +9,6 @@ import type { SlackHistoryMessage } from "./payloads.ts";
 import { parseMessageList } from "./payloads.ts";
 import { swallow } from "../util/errors.ts";
 
-export async function findMessageAt(
-  client: any,
-  channel: string,
-  ts: string,
-  threadTs: string | undefined,
-): Promise<SlackHistoryMessage | undefined> {
-  if (threadTs) {
-    const res = await client.conversations.replies({ channel, ts: threadTs, oldest: ts, inclusive: true, limit: 2 });
-    const hit = parseMessageList(res).messages.find((m) => m?.ts === ts);
-    if (hit) return hit;
-  }
-  const res = await client.conversations.history({ channel, latest: ts, inclusive: true, limit: 1 });
-  return parseMessageList(res).messages.find((m) => m?.ts === ts);
-}
-
 interface SlackHistoryPage {
   raw: SlackHistoryMessage[];
   hasMore: boolean;

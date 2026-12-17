@@ -1,10 +1,7 @@
-import { findMessageAt } from "./history.ts";
 import { ACK_CAP_MS } from "./deferred-ack.ts";
-import { swallowAs } from "../util/errors.ts";
-import { sleep, withTimeout } from "../util/async.ts";
+import { sleep } from "../util/async.ts";
 
 const UNFURL_WAIT_MS = ACK_CAP_MS - 1_000;
-const REFETCH_DEADLINE_MS = ACK_CAP_MS - 500;
 const EDIT_MEMORY_MS = 10 * ACK_CAP_MS;
 
 type Message = {
@@ -67,7 +64,7 @@ export function createUnfurlWaiter() {
       slot(`${channel}:${message.ts}`).deliver(message as Record<string, unknown>);
     },
 
-    async withUnfurls<T extends Message>(client: any, m: T, receivedAt: number): Promise<T> {
+    async withUnfurls<T extends Message>(m: T, receivedAt: number): Promise<T> {
       if (!m.channel || !m.ts || m.bot_id || !missingSlackUnfurls(m)) return m;
       const sincePost = Date.now() - Number(m.ts) * 1000;
       const remaining = Math.max(
@@ -75,22 +72,13 @@ export function createUnfurlWaiter() {
         Math.min(receivedAt + UNFURL_WAIT_MS - performance.now(), UNFURL_WAIT_MS - sincePost),
       );
       const edited = await Promise.race([slot(`${m.channel}:${m.ts}`).edit, sleep(remaining).then(() => undefined)]);
-      const threadTs = m.thread_ts && m.thread_ts !== m.ts ? m.thread_ts : undefined;
-      const refetchMs = Math.max(0, receivedAt + REFETCH_DEADLINE_MS - performance.now());
-      const latest =
-        edited ??
-        (await withTimeout(
-          () => findMessageAt(client, m.channel, m.ts, threadTs) as Promise<Record<string, unknown> | undefined>,
-          refetchMs,
-          "slack: unfurl refetch",
-        ).catch(swallowAs("slack: unfurl refetch", undefined)));
-      let source = "edit";
-      if (!edited) source = latest ? "refetch" : "refetch-miss";
-      if (!latest || missingSlackUnfurls({ ...m, attachments: latest.attachments }))
+      if (!edited) {
         console.error(
-          `[slack-plugin] Slack message link not unfurled ch=${m.channel} ts=${m.ts} via=${source}; turn runs without it`,
+          `[slack-plugin] Slack message link not unfurled ch=${m.channel} ts=${m.ts}; turn runs without it`,
         );
-      return latest?.attachments ? { ...m, attachments: latest.attachments } : m;
+        return m;
+      }
+      return { ...m, attachments: edited.attachments };
     },
   };
 }

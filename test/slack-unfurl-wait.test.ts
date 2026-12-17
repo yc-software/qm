@@ -26,39 +26,25 @@ const unfurl = { is_msg_unfurl: true, from_url: url, author_subname: "sam", text
 
 test("a linked Slack message reaches the turn once Slack's unfurl edit lands", async () => {
   const waiter = createUnfurlWaiter();
-  const pending = waiter.withUnfurls({}, posted, performance.now());
+  const pending = waiter.withUnfurls(posted, performance.now());
   waiter.delivered("C1", { ts: posted.ts, attachments: [unfurl] });
   assert.match(slackMessageContent(await pending).text, /\[forwarded message from sam\] run the backfill job/);
 });
 
-test("without an unfurl edit the message is re-read from Slack", async () => {
-  const calls: unknown[] = [];
-  const client = {
-    conversations: {
-      replies: async (args: unknown) => {
-        calls.push(args);
-        return { messages: [{ ts: posted.thread_ts }, { ...posted, attachments: [unfurl] }] };
-      },
-    },
-  };
-  const result = await createUnfurlWaiter().withUnfurls(client, posted, performance.now() - 1_600);
-  assert.equal(calls.length, 1);
-  assert.match(slackMessageContent(result).text, /run the backfill job/);
+test("a link Slack never unfurls stops waiting at the deadline and keeps the message", async () => {
+  assert.equal(await createUnfurlWaiter().withUnfurls(posted, performance.now() - 60_000), posted);
 });
 
 test("messages without unresolved Slack links pass straight through", async () => {
   const waiter = createUnfurlWaiter();
   const plain = { ...posted, blocks: [] };
-  assert.equal(await waiter.withUnfurls({}, plain, performance.now()), plain);
+  assert.equal(await waiter.withUnfurls(plain, performance.now()), plain);
   const unfurled = { ...posted, attachments: [unfurl] };
-  assert.equal(await waiter.withUnfurls({}, unfurled, performance.now()), unfurled);
+  assert.equal(await waiter.withUnfurls(unfurled, performance.now()), unfurled);
 });
 
 test("an unfurl edit that lands before the turn waits is still used", async () => {
   const waiter = createUnfurlWaiter();
   waiter.delivered("C1", { ts: posted.ts, attachments: [unfurl] });
-  assert.match(
-    slackMessageContent(await waiter.withUnfurls({}, posted, performance.now())).text,
-    /run the backfill job/,
-  );
+  assert.match(slackMessageContent(await waiter.withUnfurls(posted, performance.now())).text, /run the backfill job/);
 });
