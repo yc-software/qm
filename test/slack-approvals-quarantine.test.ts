@@ -16,7 +16,7 @@ function fixture(
     threadRef?: string;
     origin?: unknown;
     posted?: unknown[];
-    hold?: (step: "lookup" | "update") => Promise<boolean> | undefined;
+    hold?: (step: "lookup" | "update" | "notice") => Promise<void> | undefined;
   },
   surfaceTools = false,
 ) {
@@ -32,8 +32,8 @@ function fixture(
     ackRunDelivery: async (runId: string) => void events.push(`ack:${runId}`),
     getApproval: async () => {
       const asked = submitted.length;
-      const late = await results.hold?.("lookup");
-      if (!(late ? submitted.length : asked)) throw new Error("the click is answered from memory");
+      await results.hold?.("lookup");
+      if (!asked) throw new Error("the click is answered from memory");
       return results.held ? { requestId: "req-1" } : null;
     },
   } as unknown as SlackCoreClient;
@@ -80,7 +80,7 @@ function fixture(
         events.push(`post:${String(body?.text ?? "")}`);
         return { ok: true, ts: "9.9" };
       },
-      postEphemeral: async () => ({ ok: true }),
+      postEphemeral: async () => (await results.hold?.("notice"), { ok: true }),
       delete: async () => void events.push("delete"),
     },
   };
@@ -200,20 +200,22 @@ test("More options and choosing how long an approval lasts only redraw the card;
   );
 });
 
-test("a scope redraw that lands after the decision never puts the buttons back", async () => {
-  for (const slow of ["lookup", "update", "gone"] as const) {
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+test("a click that lands after the decision never puts the buttons back or deletes the card", async () => {
+  for (const slow of ["lookup", "update", "notice"] as const) {
     let release = (): void => {};
-    const held = new Promise<boolean>((resolve) => (release = () => resolve(slow === "gone")));
+    const held = new Promise<void>((resolve) => (release = resolve));
     let first = true;
-    const hold = (step: string) =>
-      step === (slow === "gone" ? "lookup" : slow) && first ? ((first = false), held) : undefined;
+    const hold = (step: string) => (step === slow && first ? ((first = false), held) : undefined);
     const f = fixture({ submit: { status: "queued", runId: "R13" }, wait: { status: "ok", reply: "" }, hold });
-    const redraw = f.click({ action_id: "hilo_scope", selected_option: { value: "always:req-1" } });
-    await new Promise((resolve) => setImmediate(resolve));
-    const decide = f.clickApprove();
-    for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+    const radio = () => f.click({ action_id: "hilo_scope", selected_option: { value: "always:req-1" } });
+    const clicks =
+      slow === "notice" ? [f.clickApprove(), f.clickApprove(), radio()] : [radio(), tick().then(f.clickApprove)];
+    for (let i = 0; i < 5; i++) await tick();
     release();
-    await Promise.all([redraw, decide]);
+    await Promise.all(clicks);
+    assert.equal(f.submitted.length, 1);
     assert.equal(f.updates.at(-1).text, "✅ Allowed once · rm -rf /tmp/x", `slow redraw ${slow}`);
     assert.equal(f.events.includes("delete"), false, `slow redraw ${slow}`);
   }
