@@ -62,8 +62,10 @@ export function openNotebookById(key: string): void {
 
 export function routeMemoryHistory(key: string | null): void {
   if (appState.currentView !== "memory") return;
-  if (!open?.book || !("open" in open.book) || keyOf(open.row) !== key) return void show(key, false, linkedPage());
-  open.book.open(linkedPage());
+  const pages = open?.book && "open" in open.book ? open.book : null;
+  const here = pages !== null && keyOf(open!.row) === key;
+  if (pages && !pages.open(here ? linkedPage() : null)) return;
+  if (!here) void show(key, false, linkedPage());
 }
 
 function syncUrl(key: string | null, push: boolean, page: string | null = null): void {

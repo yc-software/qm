@@ -1,9 +1,11 @@
 import { html, nothing, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
 import { ArrowLeft, Pencil, Trash2 } from "lucide";
+import { marked } from "marked";
 import { errMessage } from "../../chassis/src/errors";
 import { isPlainLeftClick } from "./deep-link";
 import { icon } from "./icons";
+import { day } from "./memory-notebook";
 import { markdown } from "./message-markdown";
 import { loadScopeLabels, personalScopeOf, scopePersonLabel } from "./scope-labels";
 import { closeFormMenus, menuSelect, relTime } from "./ui";
@@ -72,12 +74,21 @@ export type MemoryPagesSend = (method: string, path: string, body?: object) => P
 export const memoryPagesPath = (scope: string, slug = "", query = ""): string =>
   `/api/memory/pages${slug && `/${encodeURIComponent(slug)}`}?scope=${encodeURIComponent(scope)}${query}`;
 
-const day = (at: number): string =>
-  new Date(at).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
-
-const linkText = (text: string): string => text.replaceAll("\\", "\\\\").replaceAll("[", "\\[").replaceAll("]", "\\]");
+const linkText = (text: string): string =>
+  [...text].map((char) => ("\\`*_[]<>&~|".includes(char) ? `\\${char}` : char)).join("");
 
 const draftOf = ({ name, description, type, body }: Page): Draft => ({ name, description, type, body });
+
+function codeSpans(body: string): Array<[number, number]> {
+  const spans: Array<[number, number]> = [];
+  let from = 0;
+  marked.walkTokens(marked.lexer(body), (token) => {
+    if (token.type !== "code" && token.type !== "codespan") return;
+    const at = body.indexOf(token.raw, from);
+    if (at >= from) spans.push([at, (from = at + token.raw.length)]);
+  });
+  return spans;
+}
 
 function who(id: string | null): string {
   const scope = personalScopeOf(id);
@@ -97,6 +108,8 @@ export function createMemoryPages(options: {
   let listing = options.listing;
   let reading: Reading | null = null;
   let loads = 0;
+  let versions = 0;
+  let restoring = false;
 
   const ask = async (method: string, slug = "", query = "", body?: object) => {
     try {
@@ -157,21 +170,35 @@ export function createMemoryPages(options: {
     redraw();
   };
 
-  const open = (slug: string | null): void => {
-    loads += 1;
-    reading = slug ? blank(slug) : null;
-    if (reading && slug !== MEMORY_INDEX) void load(reading);
-    redraw();
-  };
-
   const dirty = (r: Reading): boolean => {
     if (!r.draft) return false;
     const saved = r.page ?? { name: "", description: "", type: r.draft.type, body: "" };
     return (["name", "description", "type", "body"] as const).some((key) => r.draft![key] !== saved[key]);
   };
 
+  const release = (): boolean => {
+    if (reading && dirty(reading) && !window.confirm("Discard your unsaved changes?")) return false;
+    if (reading) reading.draft = null;
+    return true;
+  };
+
+  const open = (slug: string | null): boolean => {
+    if (restoring) return true;
+    if (!release()) {
+      restoring = true;
+      go(reading!.slug);
+      restoring = false;
+      return false;
+    }
+    loads += 1;
+    reading = slug ? blank(slug) : null;
+    if (reading && slug !== MEMORY_INDEX) void load(reading);
+    redraw();
+    return true;
+  };
+
   const leave = (slug: string | null): void => {
-    if (reading && dirty(reading) && !window.confirm("Discard your unsaved changes?")) return;
+    if (!release()) return;
     if (reading?.slug === null && slug === null) open(null);
     else go(slug);
   };
@@ -200,10 +227,10 @@ export function createMemoryPages(options: {
   };
 
   const stopEditing = (r: Reading): void => {
-    if (r.gone) return void refresh().then(() => go(null));
     if (!r.page) return leave(null);
     if (r.theirs) void load(r);
     Object.assign(r, { draft: null, theirs: false, problem: "" });
+    if (r.gone) return void refresh().then(() => go(null));
     redraw();
     focus(".skill-edit-trigger");
   };
@@ -223,7 +250,7 @@ export function createMemoryPages(options: {
   };
 
   const save = async (r: Reading): Promise<void> => {
-    if (!r.draft || r.busy) return;
+    if (!r.draft || r.busy || (r.page && !r.gone && !dirty(r))) return;
     const draft = settled(r.draft);
     r.problem = missing(draft);
     if (r.problem) return redraw();
@@ -235,13 +262,14 @@ export function createMemoryPages(options: {
     if (reply.status === 200 || reply.status === 201) {
       await refresh();
       if (reading !== r) return;
+      Object.assign(r, { draft: null, theirs: false, gone: false });
       if (!r.slug) return go(reply.data.page.slug);
-      Object.assign(r, { page: reply.data.page, draft: null, theirs: false, gone: false });
+      r.page = reply.data.page;
       void load(r);
-    } else if (reply.status === 409 && reply.data?.current) {
+    } else if (reply.status === 409 && r.slug && reply.data?.current) {
       Object.assign(r, { page: reply.data.current, theirs: true, gone: false });
       learnNames([r.page!.updatedBy]);
-    } else if (reply.status === 409 && reply.data?.error === "forgotten") r.gone = true;
+    } else if (reply.status === 409 && r.slug && reply.data?.error === "forgotten") r.gone = true;
     else r.problem = reply.data?.message || "Couldn't save this page.";
     redraw();
   };
@@ -266,10 +294,11 @@ export function createMemoryPages(options: {
   };
 
   const showVersion = async (r: Reading, version: number): Promise<void> => {
+    const turn = ++versions;
     if (version === r.page?.version) r.past = null;
     else {
       const reply = await ask("GET", r.slug!, `&version=${version}`);
-      if (reading !== r) return;
+      if (turn !== versions || reading !== r) return;
       r.problem = reply.status === 200 ? "" : reply.data?.message || "Couldn't load that version.";
       if (reply.status === 200) r.past = reply.data.page;
     }
@@ -277,13 +306,15 @@ export function createMemoryPages(options: {
   };
 
   const linked = (body: string): string => {
+    const code = body.includes("[[") ? codeSpans(body) : [];
     let out = "";
     let at = 0;
     for (;;) {
       const close = body.indexOf("]]", at);
       if (close < 0) return out + body.slice(at);
       const start = body.lastIndexOf("[[", close);
-      const [target = "", label = ""] = start < at ? [] : body.slice(start + 2, close).split("|");
+      const quoted = start < at || code.some(([from, to]) => start >= from && close < to);
+      const [target = "", label = ""] = quoted ? [] : body.slice(start + 2, close).split("|");
       const slug = target.trim();
       const page = named(slug.endsWith(".md") ? slug.slice(0, -3) : slug);
       out += page

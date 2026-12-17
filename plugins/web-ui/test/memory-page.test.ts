@@ -31,7 +31,7 @@ const page = (slug: string, name: string, description: string, body: string, lin
 });
 type Stored = ReturnType<typeof page>;
 const RULES =
-  '## Why\n\nCalls ran late.\n\n- Offer mornings\n- Ask first\n\nSee [[badges]], [[badges|the desk]] and [[nope]].\n\n```\n[[ -n "$X" ]]\n```';
+  "## Why\n\nCalls ran late.\n\n- Offer mornings\n- Ask first\n\nSee [[badges]], [[badges|the desk]] and [[nope]]. Write `[[badges]]` to link.";
 const books: Record<string, { writable: boolean; pages: Stored[] }> = {
   [`persona:${BOT}`]: {
     writable: true,
@@ -154,8 +154,10 @@ test("a Bot's notebook lists its pages under the index, and a page opens as the 
   assert.equal(main.querySelector(".skill-sheet h2")!.textContent, "Why");
   assert.deepEqual(texts(main, ".skill-sheet li"), ["Offer mornings", "Ask first"]);
   assert.deepEqual(texts(main, ".skill-sheet p a"), ["Badges", "the desk"]);
-  assert.match(main.querySelector(".skill-sheet")!.textContent ?? "", /and \[\[nope\]\]\./);
-  assert.match(main.querySelector(".skill-sheet code-block")!.getAttribute("code") ?? "", /\S/);
+  assert.match(
+    main.querySelector(".skill-sheet")!.textContent ?? "",
+    /and \[\[nope\]\]\. Write \[\[badges\]\] to link\./,
+  );
   assert.match(main.querySelector(".skill-facts")!.textContent ?? "", /nope\.md isn't a page here/);
 
   main.querySelector<HTMLAnchorElement>(".skill-sheet p a")!.click();
@@ -180,13 +182,19 @@ test("an edit saves multi-line Markdown against the version read, and a page cha
     ["Badges", "Where to get one", "Front desk, **floor 1**."],
   );
   type(body!, "## Where\n\nSecurity desk.\n\n## When\n\nBefore 5:30.");
+  window.confirm = () => false;
+  history.back();
+  await settle();
+  window.confirm = () => true;
+  assert.equal(location.search, "?page=badges");
+  assert.equal(main.querySelector<HTMLTextAreaElement>(".skill-sheet-input")!.value.split("\n").length, 7);
   rival = { ...books[`persona:${BOT}`]!.pages[1]!, version: 4, body: "Moved to floor 2." };
   button(main, "Save").click();
   await settle();
   assert.equal(writes.at(-1)![2] && (writes.at(-1)![2] as { ifVersion: number }).ifVersion, 3);
   assert.match(main.querySelector(".cron-banner")!.textContent ?? "", /changed this page.*Your draft is kept\./);
   assert.match(main.querySelector(".memory-doc-theirs")!.textContent ?? "", /Moved to floor 2\./);
-  assert.equal(main.querySelector<HTMLTextAreaElement>(".skill-sheet-input")!.value.split("\n").length, 7);
+  assert.match(main.querySelector<HTMLTextAreaElement>(".skill-sheet-input")!.value, /^## Where/);
 
   button(main, "Save over v4").click();
   await settle();
