@@ -69,7 +69,7 @@ struct NativeLinkedFlash: View {
       .allowsHitTesting(false)
       .accessibilityHidden(true)
       .onAppear {
-        withAnimation(.easeIn(duration: 3)) {
+        withAnimation(QMMotion.linkedWash) {
           faded = true
         } completion: {
           done()

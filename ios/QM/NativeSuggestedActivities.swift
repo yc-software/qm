@@ -11,7 +11,7 @@ final class NativeSuggestedActivitiesModel {
   init(client: APIClient) { self.client = client }
 
   private static var change: Animation? {
-    UIAccessibility.isReduceMotionEnabled ? nil : QMMotion.ease(0.22)
+    UIAccessibility.isReduceMotionEnabled ? nil : QMMotion.suggestions
   }
 
   func activities(for identity: Identity) -> [SuggestedActivity] {

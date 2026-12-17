@@ -96,7 +96,16 @@ struct ChatView: View {
       guard await model.decide(decided, approved: approved, scope: scope), docked, whole else {
         return
       }
-      approvalReceipt = NativeApprovalReceipt(decided, approved: approved, scope: scope)
+      settle(NativeApprovalReceipt(decided, approved: approved, scope: scope))
+    }
+  }
+
+  private func settle(_ receipt: NativeApprovalReceipt?) {
+    withAnimation(
+      reduceMotion
+        ? nil : QMMotion.ease(receipt == nil ? QMMotion.receiptOut : QMMotion.receiptIn)
+    ) {
+      approvalReceipt = receipt
     }
   }
 
@@ -290,9 +299,7 @@ struct ChatView: View {
     .onChange(of: model.approvals.map(\.id)) { widenedApproval = "once" }
     .task(id: approvalReceipt?.id) {
       do { try await Task.sleep(for: .seconds(QMMotion.receiptHold)) } catch { return }
-      withAnimation(reduceMotion ? nil : QMMotion.ease(QMMotion.receiptOut)) {
-        approvalReceipt = nil
-      }
+      settle(nil)
     }
     .task(id: phase == .background) {
       if phase != .background { await model.resume() } else { model.pause() }
@@ -824,7 +831,7 @@ struct ChatView: View {
       guard await model.send(decliningApprovals: !declined.isEmpty), !declined.isEmpty else {
         return
       }
-      approvalReceipt = NativeApprovalReceipt(declined, approved: false, scope: "once")
+      settle(NativeApprovalReceipt(declined, approved: false, scope: "once"))
     }
   }
 
@@ -844,7 +851,7 @@ struct ChatView: View {
     } else if let approvalReceipt {
       NativeApprovalReceiptRow(receipt: approvalReceipt)
         .padding(.horizontal, 8).padding(.top, 6)
-        .transition(.asymmetric(insertion: .opacity, removal: .opacity.animation(QMMotion.leave)))
+        .transition(.opacity)
     }
   }
 
@@ -892,7 +899,8 @@ struct ChatView: View {
         if dictation.busy {
           NativeDictationComposer(model: dictation)
             .transition(
-              .asymmetric(insertion: .opacity, removal: .opacity.animation(QMMotion.leave)))
+              .asymmetric(
+                insertion: .opacity, removal: .opacity.animation(.easeOut(duration: 0.12))))
         } else {
           VStack(alignment: .leading, spacing: 6) {
             composerTextField
@@ -974,18 +982,13 @@ struct ChatView: View {
         }
       }
       .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: hasDraft)
-      .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: composerApproves)
+      .animation(reduceMotion ? nil : QMMotion.approve, value: composerApproves)
       if !dictation.busy, dynamicTypeSize.isAccessibilitySize, verticalSizeClass != .compact {
         modelSelector
       }
     }
     .padding(8)
     .animation(reduceMotion ? nil : QMMotion.rise, value: approvals.map(\.id))
-    .animation(
-      reduceMotion
-        ? nil : QMMotion.ease(approvalReceipt == nil ? QMMotion.receiptOut : QMMotion.receiptIn),
-      value: approvalReceipt
-    )
     // Behind the content but above the composer fill, so the glow tints the panel from its
     // edges inward without covering the text.
     .background {

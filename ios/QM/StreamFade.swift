@@ -25,19 +25,22 @@ struct StreamFade: Equatable {
   private(set) var end: End?
   private(set) var chunks: [Chunk] = []
   private var grown = 0
+  private var length = 0
 
   var settled: End? { chunks.first?.from ?? end }
 
-  mutating func advance(to next: End, at now: Date = .now) {
+  mutating func advance(to next: End, length: Int, at now: Date = .now) {
     chunks.removeAll { now.timeIntervalSince($0.born) >= QMMotion.streamFade }
-    if let end, next.follows(end) {
+    if let end, length > self.length, next.follows(end) {
       grown += 1
       chunks.append(Chunk(id: grown, from: end, to: next, born: now))
     } else {
       chunks.removeAll { !next.follows($0.from) }
       for index in chunks.indices where chunks[index].to.follows(next) { chunks[index].to = next }
+      if let last = chunks.indices.last { chunks[last].to = next }
     }
     end = next
+    self.length = length
   }
 }
 
@@ -80,6 +83,7 @@ extension View {
 
 struct StreamFadeEffect: ViewModifier {
   let active: Bool
+  let length: Int
   @State private var fade = StreamFade()
   @State private var solids: [CGRect] = []
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -127,7 +131,7 @@ struct StreamFadeEffect: ViewModifier {
             }
             .max { $1.follows($0) }
             Color.clear.onChange(of: end, initial: true) { _, end in
-              if let end { fade.advance(to: end) }
+              if let end { fade.advance(to: end, length: length) }
             }
           }
         }

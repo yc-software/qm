@@ -94,7 +94,9 @@ enum QMMotion {
   static let rise = Animation.timingCurve(0.2, 0.7, 0.2, 1, duration: 0.22)
   static let glide = Animation.timingCurve(0.2, 0.8, 0.2, 1, duration: 0.26)
   static let jump = ease(0.16)
-  static let leave = Animation.easeOut(duration: 0.12)
+  static let approve = Animation.easeOut(duration: 0.18)
+  static let linkedWash = Animation.easeIn(duration: 3)
+  static let suggestions = ease(0.22)
   static let confettiPeak = 0.12
   static let confettiFall = UnitCurve.bezier(
     startControlPoint: UnitPoint(x: 0.17, y: 0.69), endControlPoint: UnitPoint(x: 0.37, y: 1))

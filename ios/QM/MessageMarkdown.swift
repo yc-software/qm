@@ -73,7 +73,7 @@ struct MessageMarkdown: View {
       }
       .markdownTheme(.gitHub)
       .textSelection(.enabled)
-      .modifier(StreamFadeEffect(active: streaming))
+      .modifier(StreamFadeEffect(active: streaming, length: text.utf8.count))
       .task(id: copiedCode) {
         guard copiedCode != nil else { return }
         do {
