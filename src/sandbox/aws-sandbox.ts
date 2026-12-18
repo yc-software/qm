@@ -571,11 +571,12 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
             reportError("sandbox_snapshot", "sweep_failed", errMessage(e), scope);
             return undefined;
           });
-        for (const [scope, listed] of entries) if (unsaved(listed)) await sweep(scope, () => saveParkedHome(scope));
+        const swept = new Set(entries.filter(([, rec]) => unsaved(rec)).map(([scope]) => scope));
+        for (const scope of swept) await sweep(scope, () => saveParkedHome(scope));
         if (idleMs > 0)
           for (const [scope, listed] of entries) {
             if (!idleSince(listed, cutoff)) continue;
-            if ((await store.get(scope))?.homeDirty !== false)
+            if ((swept.has(scope) ? await store.get(scope) : listed)?.homeDirty !== false)
               reportError(
                 "sandbox_reap",
                 "deep_idle_reap_deferred",
