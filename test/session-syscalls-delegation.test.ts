@@ -8,15 +8,16 @@ import { test } from "node:test";
 import { createAgentTools } from "../src/agent/agent-tools.ts";
 import { call, fakeToolContext } from "./support/agent-tools-fixtures.ts";
 import assert from "node:assert/strict";
+import { sessionTreeRuns } from "../src/sessions/session-tree.ts";
 import {
   requiresDelegation,
-  sessionTreeRuns,
   delegatedAuthorization,
   isPersonFire,
   stopSessionTree,
   ANCESTOR_STOP,
   type SessionSyscallDeps,
 } from "../src/sessions/session-syscalls.ts";
+
 import { deliverSubagentMail } from "../src/sessions/subagent-mail.ts";
 import { scopeId, type Conversation, type Principal, type ScopeId, type Session, personalScope } from "../src/types.ts";
 import type { Run, RunStore } from "../src/runs/run-store.ts";

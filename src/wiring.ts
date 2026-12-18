@@ -58,13 +58,14 @@ import { createSuggestedActivityService, type SuggestedActivityProfile } from ".
 import { createTodoService, type TodoProfile } from "./suggestions/todos.ts";
 import { createMemoryTidyService, withMemoryTidy, type MemoryTidyProfile } from "./memory/tidy.ts";
 import { createRuntimeService } from "./agent/runtime-control.ts";
+import { sessionTreeWorking } from "./sessions/session-tree.ts";
 import {
   createSessionSyscalls,
   type SessionSyscallsFactory,
   isSubagentThreadRef,
-  sessionTreeWorking,
   stoppableRoot,
 } from "./sessions/session-syscalls.ts";
+
 import {
   returnSubagentRun,
   settleTreeWakes,

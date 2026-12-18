@@ -320,8 +320,7 @@ export function createSessionItems(deps: {
       let sql = `SELECT count(*)::int AS n FROM items i WHERE i.tenant_id = ${TENANT} AND i.session_id = $1 AND i.seq < $2 AND ${transcriptItemPredicate("i")}`;
       if (principalId !== undefined) {
         params.push(rosterIds(principalId));
-        sql +=
-          " AND EXISTS (SELECT 1 FROM participants p WHERE p.session_id = i.session_id AND p.principal_id = ANY($3::text[]))";
+        sql += ` AND ${participant("i.session_id", "$3::text[]")}`;
       }
       const rows = await q(sql, params);
       return Number(rows[0]?.n ?? 0);
@@ -590,7 +589,7 @@ export function createSessionItems(deps: {
       const rows = await q(
         `SELECT ${msOf("i.created_at")} AS at FROM items i
          WHERE i.tenant_id = ${TENANT} AND i.session_id = $1
-           AND EXISTS (SELECT 1 FROM participants p WHERE p.session_id = i.session_id AND p.principal_id = ANY($2::text[]))
+           AND ${participant("i.session_id", "$2::text[]")}
            AND i.kind IN ('UserMessage', 'SteeringMessage') AND i.hidden IS DISTINCT FROM true
            AND NOT (i.body @> '{"overheard":true}')
            AND (i.body->>'speakerId' IS NOT NULL OR i.body @> '{"slackReplyReceipt":true}'
@@ -635,10 +634,7 @@ export function createSessionItems(deps: {
         `SELECT ${ITEM_FIELDS}
            FROM (
              SELECT s.id FROM unnest($1::text[]) AS s(id)
-              WHERE EXISTS (
-                SELECT 1 FROM participants p
-                 WHERE p.session_id = s.id AND p.principal_id = ANY($2::text[])
-              )
+              WHERE ${participant("s.id", "$2::text[]")}
            ) allowed
            CROSS JOIN LATERAL (
              SELECT * FROM items item

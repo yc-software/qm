@@ -3,7 +3,8 @@ import type { Run, RunStore } from "../runs/run-store.ts";
 import { isTerminal } from "../runs/run-store.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
-import { readSessionTree, sessionTreeRuns } from "../sessions/session-syscalls.ts";
+import { readSessionTree, sessionTreeRuns } from "../sessions/session-tree.ts";
+
 import type { Tenant } from "../tenants/context.ts";
 import type { Conversation, ScopeId, Session } from "../types.ts";
 import {

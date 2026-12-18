@@ -1,14 +1,15 @@
 import { createSessionMailbox, type SessionMailbox, type SessionMessage } from "../../src/sessions/session-mailbox.ts";
 import assert from "node:assert/strict";
 import type { CapabilityClaims } from "../../src/auth/capability-token.ts";
+import { sessionTreeRuns } from "../../src/sessions/session-tree.ts";
 import {
   createSessionSyscalls,
   sessionContextOf,
-  sessionTreeRuns,
   stopSessionTree,
   type SessionSyscallBinding,
   type SessionSyscallDeps,
 } from "../../src/sessions/session-syscalls.ts";
+
 import { scopeId, type Conversation, type Principal, type ScopeId, type Session } from "../../src/types.ts";
 import type { SessionStore } from "../../src/sessions/session-store.ts";
 import type { RunStore } from "../../src/runs/run-store.ts";

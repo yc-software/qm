@@ -50,9 +50,17 @@ export function createSessionMailbox(backing: DurableMap<SessionMessage>) {
     async awaitingWake(afterId?: string): Promise<SessionMessage[]> {
       return backing.select({ where: { field: "wake", anyOfFold: ["true"] }, limit: 100, afterId });
     },
-    async settle(recipientId: string, id: string): Promise<void> {
-      const row = await backing.get(id);
-      if (row?.recipientId === recipientId) await backing.merge(id, { wake: undefined });
+    async settle(messages: readonly Pick<SessionMessage, "recipientId" | "id">[]): Promise<void> {
+      await backing.mutateMany(
+        messages.map(({ id, recipientId }) => ({
+          id,
+          apply: (row) => {
+            if (!row?.wake || row.recipientId !== recipientId) return null;
+            delete row.wake;
+            return row;
+          },
+        })),
+      );
     },
     async acknowledge(recipientId: string, ids: string[]): Promise<void> {
       for (const id of ids) {

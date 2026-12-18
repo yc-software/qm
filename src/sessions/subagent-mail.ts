@@ -14,6 +14,7 @@ import { xmlAttrEscape, xmlEscape } from "../util/message-tag.ts";
 import { swallowAs } from "../util/errors.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { type Item, proseText } from "./items.ts";
+import { runStopped, stoppedIn, sparesDescendants, sameScopeDescendants } from "./session-tree.ts";
 import {
   ANCESTOR_STOP,
   doesBotWork,
@@ -21,12 +22,9 @@ import {
   isSubagentThreadRef,
   PARENT_INTERRUPT,
   requiresDelegation,
-  runStopped,
-  stoppedIn,
-  sparesDescendants,
   storedContext,
-  sameScopeDescendants,
 } from "./session-syscalls.ts";
+
 import { snippet } from "../util/text.ts";
 
 const MAIL_ERROR_CAP = 1_000;
@@ -426,7 +424,7 @@ async function wakeParentForMail(
             return turn ? wakeParent(deps, parent, turn, message.id, wake) : "settled";
           });
     if (outcome !== "settled") return outcome;
-    await deps.mailbox.settle(parent.id, message.id);
+    await deps.mailbox.settle([message]);
   }
   return undefined;
 }
@@ -450,12 +448,17 @@ async function returnSessions({ sessions, runs, mailbox }: ReturnDeps, pending: 
   };
 }
 
-async function prepareReturn(deps: SubagentMailDeps, run: Run, quiet?: Awaited<ReturnType<typeof returnSessions>>) {
+async function prepareReturn(
+  deps: ReturnDeps,
+  run: Run,
+  context: Awaited<ReturnType<typeof returnSessions>>,
+  quiet: boolean,
+) {
   if (!isSubagentThreadRef(run.sessionId) || run.request.privateSessionMessage) return;
   const stopped = !quiet && (await runStopped(deps.runs, run.id));
-  const child = quiet ? quiet.children.get(run.sessionId) : await deps.sessions.getByThread(run.sessionId);
+  const child = context.children.get(run.sessionId);
   if (!child?.parentSessionId || !child.spawnMeta) return;
-  const parent = quiet ? quiet.parents.get(child.parentSessionId) : await deps.sessions.get(child.parentSessionId);
+  const parent = context.parents.get(child.parentSessionId);
   if (!parent) return;
   const title = child.title?.trim() || child.id;
   const result = run.result;
@@ -467,7 +470,7 @@ async function prepareReturn(deps: SubagentMailDeps, run: Run, quiet?: Awaited<R
     displayText: `Delegated task ${result?.stopped ? "stopped" : ending}`,
   };
   const turn = await parentTurn(
-    quiet ? { ...deps, runs: quiet.runs } : deps,
+    { ...deps, runs: context.runs },
     child,
     parent,
     run.request,
@@ -488,11 +491,12 @@ async function prepareReturn(deps: SubagentMailDeps, run: Run, quiet?: Awaited<R
   return { child, parent, turn, quote, failed, wake, title, stopped, spawn: child.spawnMeta };
 }
 
-async function prepareReturns(deps: SubagentMailDeps, runs: Run[], quiet?: Awaited<ReturnType<typeof returnSessions>>) {
+async function prepareReturns(deps: ReturnDeps, runs: Run[], quiet: boolean) {
+  const context = await returnSessions(deps, runs);
   const returns = new Map<string, Awaited<ReturnType<typeof prepareReturn>> | { error: unknown }>();
   for (const run of runs) {
     try {
-      returns.set(run.id, await prepareReturn(deps, run, quiet));
+      returns.set(run.id, await prepareReturn(deps, run, context, quiet));
     } catch (error) {
       returns.set(run.id, { error });
     }
@@ -514,16 +518,16 @@ async function prepareReturns(deps: SubagentMailDeps, runs: Run[], quiet?: Await
       quiet && candidates.length ? runs : [],
     ),
   ]);
-  return { returns, messages, quiet, steered, ...state };
+  return { returns, messages, quiet, steered, unread: context.unread, ...state };
 }
 
 export async function deliverSubagentMail(
-  deps: SubagentMailDeps,
+  deps: ReturnDeps,
   run: Run,
   batch?: Awaited<ReturnType<typeof prepareReturns>>,
 ): Promise<boolean> {
-  const { returns, messages, quiet, steered, busy, recipients, count, note } =
-    batch ?? (await prepareReturns(deps, [run]));
+  const { returns, messages, quiet, steered, busy, recipients, count, note, unread } =
+    batch ?? (await prepareReturns(deps, [run], false));
   const entry = returns.get(run.id);
   if (!entry) return true;
   if ("error" in entry) throw entry.error;
@@ -533,9 +537,7 @@ export async function deliverSubagentMail(
   const said = turnText(messages.get(run.id) ?? []);
   const resultId = `${RESULT_MAIL}${run.id}`;
   const waiting =
-    result?.stopped ||
-    failed ||
-    (quiet ? quiet.unread.get(resultId) === parent.id : await deps.mailbox.unread(parent.id, resultId))
+    result?.stopped || failed || unread.get(resultId) === parent.id
       ? 0
       : count(child, finalWakeMonitorId(run.request.idempotencyKey));
   const { kind, body } = mailOf(run, failed, said, waiting);
@@ -594,7 +596,7 @@ export async function deliverSubagentMail(
 }
 
 export async function returnSubagentRun(
-  deps: SubagentMailDeps & { runs: Pick<RunStore, "markReturned" | "deferReturn"> },
+  deps: ReturnDeps & { runs: Pick<RunStore, "markReturned" | "deferReturn"> },
   run: Run,
   batch?: ReturnType<typeof prepareReturns>,
 ): Promise<void> {
@@ -613,14 +615,14 @@ export async function settleTreeWakes(
   tree: readonly Pick<Session, "id" | "threadRef">[],
   botRunsOnly = false,
 ): Promise<void> {
-  for (const message of await deps.mailbox.wakesFor(...tree.map((session) => session.id)))
-    if (!botRunsOnly || message.botActor) await deps.mailbox.settle(message.recipientId, message.id);
+  const wakes = await deps.mailbox.wakesFor(...tree.map((session) => session.id));
+  await deps.mailbox.settle(wakes.filter((message) => !botRunsOnly || message.botActor));
   const threadRefs = tree.map((session) => session.threadRef);
   const pending = (await deps.runs.pendingReturns(Number.MAX_SAFE_INTEGER, "", threadRefs)).filter(
     (run) => !botRunsOnly || run.request.botActor,
   );
   if (!pending.length) return;
-  const batch = returnSessions(deps, pending).then((quiet) => prepareReturns(deps, pending, quiet));
+  const batch = prepareReturns(deps, pending, true);
   for (const run of pending)
     await returnSubagentRun(deps, run, batch).catch(swallowAs("sessions: settle tree return", undefined));
 }

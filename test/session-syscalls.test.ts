@@ -3,17 +3,15 @@ import { piGoalWork } from "../src/agent/pi-messages.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import pg from "pg";
+import { sameScopeTree, sessionTreeRuns, sessionTreeWorking, runStopped } from "../src/sessions/session-tree.ts";
 import {
   isSubagentThreadRef,
-  sameScopeTree,
-  sessionTreeRuns,
-  sessionTreeWorking,
   stopSessionRuns,
   PARENT_INTERRUPT,
   USER_STOP,
   USER_STOP_ALL,
-  runStopped,
 } from "../src/sessions/session-syscalls.ts";
+
 import {
   deliverSubagentMail,
   pendingWork,
