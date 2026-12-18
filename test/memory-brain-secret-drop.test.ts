@@ -1,4 +1,4 @@
-import { seedMembers, testMember } from "./support/directory-fixtures.ts";
+import { channelPair, publicRoom, seedMembers, storeChannels, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { test } from "node:test";
@@ -308,10 +308,7 @@ test("an unfilled brain link is never a pending sibling of a keychain drop in th
       fired?.();
     },
   });
-  await built.directory.replaceChannels(
-    [{ channelId: "C1", name: "drops", isPrivate: false }],
-    [{ channelId: "C1", principalId: "admin-alice" }],
-  );
+  await storeChannels(built.directory, [publicRoom("C1", "drops")], [channelPair("C1", "admin-alice")]);
   const channel = scopeId("channel", "C1");
   const brainLink = await mint("admin-alice", { memoryBrain: "acme-personal", purpose: "p" }, channel);
   assert.equal(brainLink.status, 200);

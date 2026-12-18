@@ -5,6 +5,7 @@ import {
   seedChannels,
   seedGroups,
   seedMembers,
+  storeMembers,
   testChannel,
   testMember,
 } from "./support/directory-fixtures.ts";
@@ -411,7 +412,7 @@ describe("agent → teammate DM: delivery events in the recipient's session (ant
     const deliveries = createDeliveryStore();
     const sessions = createPostgresSessionStore(testDatabaseUrl());
     const directory = createPostgresDirectoryStore(testDatabaseUrl());
-    await directory.replace([{ principalId: "U-carol", displayName: "Carol", type: "internal" }]);
+    await storeMembers(directory, [testMember("U-carol", "Carol")]);
     const app = createApp({ deliveries, sessions, directory } as unknown as AppDeps);
 
     const d = await deliveries.enqueue({

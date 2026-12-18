@@ -1,3 +1,4 @@
+import { channelPair, privateRoom, storeChannels } from "./support/directory-fixtures.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import pg from "pg";
@@ -295,12 +296,13 @@ test("v2 DM room recall outcomes, prior delta, freshness, and no external routin
   lacks(t4.out, "CPUB_MSG", "deleted");
   assert.ok(t4.delta.text.includes("earlier fact was consolidated or removed"));
 
-  await f.directoryRaw.replaceChannels(
-    [{ channelId: "CPRIV", name: "priv", isPrivate: true }],
+  await storeChannels(
+    f.directoryRaw,
+    [privateRoom("CPRIV", "priv")],
     [],
     AT + 500,
     ["CPRIV"],
-    [{ channelId: "CPRIV", principalId: ALICE }],
+    [channelPair("CPRIV", ALICE)],
     true,
   );
   assert.equal(await t4.ctx.readMemory("channel:CPRIV"), null);

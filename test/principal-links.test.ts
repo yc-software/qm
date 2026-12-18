@@ -1,4 +1,4 @@
-import { seedMembers } from "./support/directory-fixtures.ts";
+import { seedMembers, storeMembers } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { describe, it, before, after, afterEach } from "node:test";
@@ -179,7 +179,7 @@ describe("person primitives fold a linked sign-in to its canonical principal", (
   it("the directory bridge reaches a linked sign-in through the roster row", async () => {
     await installed();
     const dir = createPostgresDirectoryStore(testDatabaseUrl());
-    await dir.replace([{ principalId: EMAIL, displayName: "Jordan", type: "internal", slackId: SLACK }]);
+    await storeMembers(dir, [{ principalId: EMAIL, displayName: "Jordan", type: "internal", slackId: SLACK }]);
     assert.equal(await samePersonInDirectory(dir, OIDC, SLACK), true);
     assert.equal(await samePersonInDirectory(dir, OIDC, "U0CASEY"), false);
   });

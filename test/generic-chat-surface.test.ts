@@ -1,3 +1,4 @@
+import { storeMembers, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { test } from "node:test";
@@ -383,7 +384,10 @@ test("a guest joining a previously internal group invalidates directory_groups a
     const scope = scopeId("group", CONTAINER);
     const ada = "ada@example.com";
     const members = [ada, "grace@example.com"].map((id) => ({ id, type: "internal" as const }));
-    await built.directory.replace(members.map((m) => ({ principalId: m.id, displayName: m.id, type: "internal" })));
+    await storeMembers(
+      built.directory,
+      members.map((m) => testMember(m.id, m.id)),
+    );
     const cap = { actorId: ada, scopeId: scope, audienceScopeId: scope, internalAudience: true, members, exp: 9e15 };
     const guest = { id: "77", email: "eve@elsewhere.test", name: "Eve Guest" };
     const check = async (want: boolean) =>

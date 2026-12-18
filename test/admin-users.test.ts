@@ -1,4 +1,4 @@
-import { seedMembers, testMember } from "./support/directory-fixtures.ts";
+import { seedMembers, storeMembers, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import { testTenant } from "./support/test-tenant.ts";
 
@@ -364,9 +364,9 @@ test("/v1/admin/directory: org_admin resolves a name or id to candidates; empty 
   server.listen(0);
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
   try {
-    await built.directory.replace([
-      { principalId: "dana@example.com", displayName: "Dana Example", type: "internal" },
-      { principalId: "jane@example.com", displayName: "Jane Doe", type: "internal" },
+    await storeMembers(built.directory, [
+      testMember("dana@example.com", "Dana Example"),
+      testMember("jane@example.com", "Jane Doe"),
     ]);
 
     const r = await fetch(`${base}/v1/admin/directory?q=${encodeURIComponent("dana")}`, {
@@ -452,7 +452,7 @@ for (const canonicalPrincipal of ["alice@example.com", "Alice@example.com"]) {
     const s = start();
     try {
       if (canonicalPrincipal === "Alice@example.com")
-        await s.built.directory.replace([{ principalId: canonicalPrincipal, displayName: "Alice", type: "internal" }]);
+        await storeMembers(s.built.directory, [testMember(canonicalPrincipal, "Alice")]);
       const scope = personalScope(canonicalPrincipal);
       const session = await s.built.sessions.getOrCreateByThread("dm:case-test", "dm", scope);
       await s.built.sessions.addParticipant(session.id, canonicalPrincipal);
