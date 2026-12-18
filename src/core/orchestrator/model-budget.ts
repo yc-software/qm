@@ -5,7 +5,7 @@ import { principalDestination } from "../../reach/reach.ts";
 import type { Tenant } from "../../tenants/context.ts";
 import { appAccount, viaApp, type Conversation, type Principal, type WornPersona } from "../../types.ts";
 import { adminProvidersUrl, personalSettingsUrl } from "../../util/admin-links.ts";
-import { swallow } from "../../util/errors.ts";
+import { swallow, swallowAs } from "../../util/errors.ts";
 import { defaultModelForProvider, modelDisplayName } from "../../model/pi-models.ts";
 import { isModelProvider } from "../../model/provider-endpoints.ts";
 import { modelBudgetMessage } from "../turn-error.ts";
@@ -33,7 +33,10 @@ export async function handleModelBudgetCap(
     }
   }
   const isAdmin = internalMember && inDm && adminStatusFromGrants(grants, actor.id).isAdmin;
-  const ownKeyModels = [...((await deps.ownModelProviders?.()) ?? [])].flatMap((provider) => {
+  const ownProviders = await deps
+    .ownModelProviders?.()
+    .catch(swallowAs("orchestrator: own model providers for model budget cap", undefined));
+  const ownKeyModels = [...(ownProviders ?? [])].flatMap((provider) => {
     const id = isModelProvider(provider) ? defaultModelForProvider(provider) : undefined;
     return id ? [modelDisplayName(id)] : [];
   });
