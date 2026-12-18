@@ -1616,7 +1616,9 @@ test("apps a connector serves elsewhere link to their own connect page and repor
   assert.equal(bare.calls.length, 0);
 });
 
-test("native Slack replies upload attachments into the thread as the user", async () => {
+test("native Slack replies upload attachments into the thread as the user", async (t) => {
+  const logged: string[] = [];
+  t.mock.method(console, "error", (...args: unknown[]) => logged.push(args.map(String).join(" ")));
   const f = await nativeSlackFixture();
   const blobId = "a".repeat(32);
   f.deps.blobTransfer = {
@@ -1629,23 +1631,25 @@ test("native Slack replies upload attachments into the thread as the user", asyn
     uploaded.push(String(url));
     return new Response("OK");
   }) as typeof fetch;
+  const slotUrl = "https://files.slack.com/upload/1";
   try {
-    f.nativeReplies.push(
-      f.nativeIdentity,
-      { ok: true },
-      { ok: true, upload_url: "https://files.slack.com/upload/1", file_id: "F1" },
-      { ok: true },
-      { ok: true, file: { shares: { public: { C123: [{ ts: "123.999" }] } } } },
-    );
-    const result = await f.invoke("/v1/composio/slack/reply", {
-      ...f.message,
-      attachments: [{ name: "shot.png", blobId }],
-    });
-    assert.equal(result.data.ts, "123.999");
+    const slot = { ok: true, upload_url: slotUrl, file_id: "F1" };
+    const earlier = { ok: true, messages: [{ ts: "123.456" }], response_metadata: { next_cursor: "more" } };
+    const shared = { ok: true, messages: [{ ts: "123.999", files: [{ id: "F1" }] }] };
+    const reply = { ...f.message, attachments: [{ name: "shot.png", blobId }] };
+    f.nativeReplies.push(f.nativeIdentity, { ok: true }, slot, { ok: true }, earlier, shared);
+    assert.equal((await f.invoke("/v1/composio/slack/reply", reply)).data.ts, "123.999");
+    f.nativeReplies.push(f.nativeIdentity, { ok: true }, slot, { ok: true }, { ok: false, error: "missing_scope" });
+    const unseen = await f.invoke("/v1/composio/slack/reply", reply);
+    assert.deepEqual([unseen.status, unseen.data.error], [502, "slack_unavailable"]);
+    assert.match(logged.join("\n"), /file share lookup: missing_scope/);
   } finally {
     globalThis.fetch = realFetch;
   }
-  assert.deepEqual(uploaded, ["https://files.slack.com/upload/1"]);
+  assert.deepEqual(uploaded, [slotUrl, slotUrl]);
+  const [lookup, nextPage] = f.nativeCalls.filter((c) => c.method === "conversations.replies");
+  assert.partialDeepStrictEqual(lookup!.payload, { channel: "C123", ts: "123.456" });
+  assert.equal((nextPage!.payload as { cursor?: string }).cursor, "more");
   const complete = f.nativeCalls.find((c) => c.method === "files.completeUploadExternal")!;
   assert.equal(complete.token, "alice-user");
   assert.deepEqual(complete.payload, {
