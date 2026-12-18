@@ -76,7 +76,7 @@ export function renderSubagentMail(input: {
 }
 
 export interface SubagentMailDeps {
-  signals?: Pick<RunSignalStore, "pending">;
+  signals?: Pick<RunSignalStore, "steeredRuns">;
   deliveries?: Pick<DeliveryStore, "enqueue">;
   mailbox: SessionMailbox;
   sessions: Pick<SessionStore, "get" | "getByThread" | "visibleTurnMessages" | "descendantsOf" | "setSpawnMeta">;
@@ -474,8 +474,20 @@ async function prepareReturns(deps: SubagentMailDeps, runs: Run[], quiet?: Await
   const quotes = [...returns.values()].flatMap((entry) =>
     entry && "quote" in entry && entry.quote ? [entry.quote] : [],
   );
-  const messages = await deps.sessions.visibleTurnMessages(quotes);
-  return { returns, messages, quiet };
+  const candidates = runs.flatMap((run) => {
+    const entry = returns.get(run.id);
+    if (!entry || "error" in entry || entry.spawn.persistent || entry.failed || run.result?.stopped) return [];
+    return [{ id: run.id, child: entry.child }];
+  });
+  const [messages, steered, live, mail] = await Promise.all([
+    deps.sessions.visibleTurnMessages(quotes),
+    deps.signals?.steeredRuns(candidates.map((c) => c.id)),
+    deps.runs.inFlightForThreads(candidates.map((c) => c.child.threadRef)),
+    candidates.length ? deps.mailbox.pending(...candidates.map((c) => c.child.id)) : [],
+  ]);
+  const busy = new Set(live.map((r) => r.sessionId));
+  const recipients = new Set(mail.map((m) => m.recipientId));
+  return { returns, messages, quiet, steered, busy, recipients };
 }
 
 export async function deliverSubagentMail(
@@ -483,7 +495,7 @@ export async function deliverSubagentMail(
   run: Run,
   batch?: Awaited<ReturnType<typeof prepareReturns>>,
 ): Promise<boolean> {
-  const { returns, messages, quiet } = batch ?? (await prepareReturns(deps, [run]));
+  const { returns, messages, quiet, steered, busy, recipients } = batch ?? (await prepareReturns(deps, [run]));
   const entry = returns.get(run.id);
   if (!entry) return true;
   if ("error" in entry) throw entry.error;
@@ -502,9 +514,9 @@ export async function deliverSubagentMail(
   const retired =
     (kind === "final_answer" || kind === "no_reply") &&
     !spawn.persistent &&
-    !(await deps.signals?.pending(run.id))?.some(({ signal }) => signal.kind === "steer") &&
-    !(await deps.runs.inFlightForThread(child.threadRef)).length &&
-    !(await deps.mailbox.pending(child.id)).length;
+    !steered?.has(run.id) &&
+    !busy.has(child.threadRef) &&
+    !recipients.has(child.id);
   const text = renderSubagentMail({
     title,
     sessionId: child.id,
@@ -547,6 +559,7 @@ export async function deliverSubagentMail(
     (!stopped ||
       (stopped === "self" && result?.stopped === true && ["tree", "session"].includes(result.stopScope ?? "tree")));
   const outcome = await mailParent(deps, child, parent, turn, mail, wakes ? wake : undefined);
+  recipients.add(parent.id);
   if (retired) await deps.sessions.setSpawnMeta(child.id, { ...spawn, retired: true });
   return outcome === "settled";
 }

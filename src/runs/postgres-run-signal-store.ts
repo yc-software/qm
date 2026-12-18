@@ -83,6 +83,14 @@ export function createPostgresRunSignalStore(connectionString: string): RunSigna
     });
   }
 
+  async function pendingFor(runIds: readonly string[]) {
+    if (!runIds.length) return [];
+    const { rows } = await q(
+      "SELECT run_id, id, kind, text, payload FROM run_signals WHERE run_id=ANY($1::text[]) AND consumed_at IS NULL ORDER BY id",
+      [runIds],
+    );
+    return rows;
+  }
   return {
     async send(runId, signal) {
       const { rows } = await q(
@@ -130,11 +138,12 @@ export function createPostgresRunSignalStore(connectionString: string): RunSigna
     },
 
     async pending(runId) {
-      const { rows } = await q(
-        "SELECT id, kind, text, payload FROM run_signals WHERE run_id=$1 AND consumed_at IS NULL ORDER BY id",
-        [runId],
-      );
+      const rows = await pendingFor([runId]);
       return rows.map((row) => ({ id: String(row.id), signal: toSignals([row])[0]! }));
+    },
+    async steeredRuns(runIds) {
+      const rows = await pendingFor(runIds);
+      return new Set(rows.filter((r) => r.kind === "steer").map((r) => String(r.run_id)));
     },
     async acknowledge(runId, id, replayOutcome) {
       await q(
