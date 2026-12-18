@@ -123,7 +123,7 @@ test("Mode 1 and Mode 2 frames are mutually exclusive within one prompt", async 
   assert.match(dmPrompt, /live private 1:1/);
   assert.doesNotMatch(dmPrompt, /no one ever reads this transcript/);
 
-  assert.match(spinePrompt, /Speak with the `\w+` tool/);
+  assert.match(spinePrompt, /Your words reach people only through/);
   assert.doesNotMatch(spinePrompt, /live private 1:1/);
 });
 

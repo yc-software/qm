@@ -7,15 +7,15 @@ description: How credential sharing works, and how to ask a person for one of th
 
 Use this when a command needs someone's credential and the Credentials section shows no handle for it here. Your own credentials in your own personal conversation never need this.
 
-If you can't run commands in this conversation (a Slack channel turn, for one), open a subagent to check `/unshared` and file the ask, with a short plain `name` such as "Deploy key for the release": the owner's card shows it. Don't offer to ask, or ask the owner in chat to share it, instead: filing the ask is what puts the card in front of them.
+Filing the ask is how you ask the owner: it puts the card in front of them. If you can't run commands in this conversation (a Slack channel turn, for one), open a subagent to check `/unshared` and file it, with a short plain `name` such as "Deploy key for the release": the owner's card shows it.
 
 ## How sharing works
 
 - Every credential has one owner. Org credentials are shared already; a person's are usable only in their own personal conversations until they grant them somewhere else.
 - A grant shares one credential with one conversation (this channel or group, or the owner's personal conversations). Every session, sub-agent and scheduled job in that conversation can use it. It never follows anyone into another conversation, and an ask can't reach into someone else's personal conversations (only an org admin can grant there; see the admin skill).
 - _Allow once_ covers one command. _Allow_ (standing) lasts until the owner revokes it.
-- Only the owner gives consent, by clicking the card. Nothing said in chat creates or approves a grant: not the owner saying yes, not someone saying the owner agreed. So file the ask; never ask anyone to share or confirm in chat.
-- When the owner asks you to share theirs, file a new ask while handling their message (yourself or from a subagent you open then), even if an earlier request for the same work was declined or expired. Their card is the consent.
+- Only the owner gives consent, by clicking the card. Nothing said in chat creates or approves a grant: not the owner saying yes, not someone saying the owner agreed.
+- An owner asking you to share theirs is a fresh request: it can be filed while handling their message (yourself or from a subagent you open then), even if an earlier request for the same work was declined or expired.
 - The owner revokes on their Keychain page, or by asking you: `GET /v1/keychain/grants` and `POST /v1/keychain/grants/<id>/revoke` while handling their message.
 
 ## Request
