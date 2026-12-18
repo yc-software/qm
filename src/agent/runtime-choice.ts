@@ -57,6 +57,14 @@ function normalizeRuntimeChoice(choice: RuntimeChoice): RuntimeChoice {
   };
 }
 
+function withRequested(base: RuntimeChoice, requested: Partial<RuntimeChoice>): RuntimeChoice {
+  const choice = { ...base, ...requested };
+  if (requested.effortLevel !== undefined || !base.effortLevel || choice.modelId === base.modelId) return choice;
+  const { effortLevel: _carried, ...rest } = choice;
+  const effortLevel = supportedEffortLevel(choice.modelId, base.effortLevel);
+  return { ...rest, ...(effortLevel ? { effortLevel } : {}) };
+}
+
 function storedChoice(stored: RuntimeChoice): RuntimeChoice {
   return {
     modelId: stored.modelId,
@@ -130,7 +138,7 @@ export async function resolveRuntimeChoice(
       purposeRuntime.fastMode && !fastModeModelIds().includes(purposeRuntime.modelId)
         ? { ...purposeRuntime, fastMode: false }
         : purposeRuntime;
-    const choice: RuntimeChoice = { ...stored, ...explicit };
+    const choice = withRequested(stored, explicit);
     if (!modelSupported(choice.modelId)) throw new NonRetryableTurnError(`runtime ${choice.modelId} is not approved`);
     const unavailable = modelUnavailableReason(choice.modelId);
     if (unavailable) throw new NonRetryableTurnError(`${choice.modelId}: ${unavailable}`);
@@ -158,7 +166,7 @@ export async function resolveRuntimeChoice(
   if (requested?.modelId && !modelSupported(requested.modelId))
     throw new NonRetryableTurnError(`runtime ${requested.modelId} is not approved`);
   const inherited = sessionStored && requested?.modelId === undefined ? sessionStored : setting;
-  return { ...normalizeRuntimeChoice({ ...inherited, ...requested }), ...settingSnapshot };
+  return { ...normalizeRuntimeChoice(withRequested(inherited, requested ?? {})), ...settingSnapshot };
 }
 
 export function withResolvedRuntime(

@@ -95,6 +95,14 @@ test("each purpose ignores conversation overrides and explicit fields including 
   );
 });
 
+test("a requested model drops a configured effort it cannot run instead of refusing the model", async () => {
+  const config = await setup();
+  await config.setPurposeRuntime("subagent", { modelId: "claude-opus-5", effortLevel: "adaptive" });
+  const gpt = { modelId: "gpt-6-sol" };
+  const got = await resolveRuntimeChoice(config, ORG, SCOPE, fallback, gpt, undefined, "subagent");
+  assert.deepEqual(got, gpt);
+});
+
 test("durable purpose defaults refresh between child followups", async () => {
   const baseModels = testMap<PersistedBaseModel>();
   const writer = testConfigStore("default-org", { baseModels });
