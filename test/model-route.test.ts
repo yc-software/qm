@@ -180,25 +180,33 @@ test("an out-of-budget summary moves to the configured fallback on another accou
   );
 });
 
-test("with the gateway out of budget, the turn fallback, titles and suggestions run on the org's own key", async () => {
-  const agent = createAgent({
-    routes: createModelRoutes({
-      defaultModelId: "gpt-6-astra",
-      modelGateway: { ...GATEWAY, models: { ...GATEWAY.models, "claude-sonnet-5": "anthropic/claude-sonnet-5" } },
-      resolveProviderKeys: async () => ({ openai: "sk-own" }),
-      ownProviders: async () => new Set(["openai"]),
-      resolveFallbackRuntime: () => ({ modelId: "gpt-6-astra" }),
-    }),
+test("with the gateway out of budget, the turn fallback and built-in title and suggestion models run on the org's own key", async () => {
+  const routes = createModelRoutes({
+    defaultModelId: "gpt-6-astra",
+    modelGateway: {
+      ...GATEWAY,
+      models: {
+        ...GATEWAY.models,
+        "claude-sonnet-5-5": "anthropic/claude-sonnet-5-5",
+        "claude-opus-5-5": "anthropic/claude-opus-5-5",
+      },
+    },
+    resolveProviderKeys: async () => ({ openai: "sk-own" }),
+    ownProviders: async () => new Set(["openai"]),
+    resolveFallbackRuntime: () => ({ modelId: "claude-opus-5-5" }),
   });
+  const agent = createAgent({ routes });
+  const pinned = createAgent({ routes, titleModelId: "claude-sonnet-5-5" });
   await withFetch(
     (url) => (url.includes("gateway.example") ? budgetRejection() : errorReply(400, "invalid_request_error", "stop")),
     async (calls) => {
-      await turn(agent, "claude-sonnet-5").catch(() => undefined);
+      await turn(agent, "claude-sonnet-5-5").catch(() => undefined);
       await agent.generateTitle!("a transcript").catch(() => undefined);
       await agent.suggestNextPrompt!("system", "input").catch(() => undefined);
+      await pinned.generateTitle!("a transcript").catch(() => undefined);
       assert.deepEqual(
         calls.map((call) => call.host),
-        ["gateway.example", "api.openai.com", "api.openai.com", "api.openai.com"],
+        ["gateway.example", "api.openai.com", "api.openai.com", "api.openai.com", "gateway.example"],
       );
     },
   );

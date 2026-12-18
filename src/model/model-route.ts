@@ -1,5 +1,5 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { modelGatewayRequest, type ModelGatewayTransportConfig } from "./provider-endpoints.ts";
+import { isModelProvider, modelGatewayRequest, type ModelGatewayTransportConfig } from "./provider-endpoints.ts";
 import { isGatewayModelId } from "./gateway-models.ts";
 import type { ProviderKeys } from "./model-runtime.ts";
 import {
@@ -8,6 +8,7 @@ import {
   CODEX_SUBSCRIPTION_PROVIDER,
   DEFAULT_AGENT_MODEL_ID,
   defaultModel,
+  defaultModelForProvider,
   getRequiredModel,
   modelDisplayName,
   personalModelId,
@@ -87,9 +88,11 @@ export interface ModelRoutes {
   servable(route: ModelRoute): ModelRoute | undefined;
   session(session: { runtime?: { modelId?: string }; providerKeys?: ProviderKeys }): Promise<ModelRoute>;
   utility(modelId?: string, personalKeys?: ProviderKeys): Promise<ModelRoute | undefined>;
+  builtInUtility(modelId: string, personalKeys?: ProviderKeys): Promise<ModelRoute | undefined>;
   fallback(
     fromModelIds: ReadonlySet<string>,
     providerKeys?: ProviderKeys,
+    failureCode?: string,
   ): Promise<(ModelRoute & { runtime: RuntimeChoice }) | undefined>;
 }
 
@@ -153,6 +156,8 @@ export function createModelRoutes(opts: ModelRouteOptions = {}): ModelRoutes {
     }
     return undefined;
   };
+  const utility = async (modelId?: string, personalKeys?: ProviderKeys) =>
+    personalKeys ? personalUtility(modelId, personalKeys) : servable(await route(utilityModelId(modelId)));
   return {
     ...(opts.modelGateway ? { gateway: opts.modelGateway } : {}),
     baseModelId,
@@ -162,21 +167,41 @@ export function createModelRoutes(opts: ModelRouteOptions = {}): ModelRoutes {
     companyGateway,
     servable,
     session: (session) => route(session.runtime?.modelId ?? baseModelId(), session.providerKeys),
-    async utility(modelId, personalKeys) {
-      if (personalKeys) return personalUtility(modelId, personalKeys);
-      const requested = servable(await route(utilityModelId(modelId)));
-      if (!modelId || requested?.billing === "org_key") return requested;
-      const workspace = servable(await route(utilityModelId()));
-      return workspace?.billing === "org_key" || !requested ? workspace : requested;
+    utility,
+    async builtInUtility(modelId, personalKeys) {
+      const requested = await utility(modelId, personalKeys);
+      if (personalKeys || requested?.billing !== "model_gateway" || !(await opts.ownProviders?.())?.size)
+        return requested;
+      const workspace = await utility();
+      return workspace?.billing === "org_key" ? workspace : requested;
     },
-    async fallback(fromModelIds, providerKeys) {
+    async fallback(fromModelIds, providerKeys, failureCode) {
       const runtime = opts.resolveFallbackRuntime?.();
-      if (!runtime) return undefined;
-      const served = servedId(runtime.modelId, providerKeys);
-      if (fromModelIds.has(runtime.modelId) || fromModelIds.has(served) || !resolveModel(served, !providerKeys))
+      const tried = (id: string) => fromModelIds.has(id) || fromModelIds.has(servedId(id, providerKeys));
+      const configured = async () => {
+        if (!runtime || tried(runtime.modelId) || !resolveModel(servedId(runtime.modelId, providerKeys), !providerKeys))
+          return undefined;
+        const r = servable(await route(runtime.modelId, providerKeys));
+        return r && { ...r, runtime };
+      };
+      const ownKey = async () => {
+        const own = providerKeys ? undefined : await opts.ownProviders?.();
+        if (!own?.size) return undefined;
+        const candidates = [
+          runtime?.modelId,
+          baseModelId(),
+          ...[...own].map((p) => isModelProvider(p) && defaultModelForProvider(p)),
+        ];
+        for (const id of new Set(candidates)) {
+          if (!id || tried(id) || !own.has(String(resolveModel(servedId(id))?.provider))) continue;
+          const r = servable(await route(id));
+          if (r?.billing === "org_key") return { ...r, runtime: runtime?.modelId === id ? runtime : { modelId: id } };
+        }
         return undefined;
-      const r = servable(await route(runtime.modelId, providerKeys));
-      return r && { ...r, runtime };
+      };
+      return failureCode === "model_budget"
+        ? ((await ownKey()) ?? (await configured()))
+        : ((await configured()) ?? (await ownKey()));
     },
   };
 }
