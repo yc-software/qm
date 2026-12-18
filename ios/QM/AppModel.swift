@@ -2,16 +2,6 @@ import Network
 import SwiftUI
 import os
 
-extension ConversationFilter {
-  var query: [URLQueryItem] {
-    self == .active ? [] : [URLQueryItem(name: "status", value: rawValue.lowercased())]
-  }
-}
-
-extension Conversation {
-  var tracksUnread: Bool { surface == "web" }
-}
-
 @MainActor @Observable
 final class AppModel {
   private(set) var client: APIClient?
@@ -21,7 +11,6 @@ final class AppModel {
   private var contextsLoaded = false
   var error: String?
   var loading = false
-  private(set) var filter = ConversationFilter.active
   private(set) var webOnly = false
   private(set) var narrowing = false
   private(set) var nextCursor: String?
@@ -31,7 +20,11 @@ final class AppModel {
   private(set) var updatingConversationIDs = Set<String>()
   var pushToken: String?
   var linkedWorkspace: URL?
-  var notifiedConversation: Conversation?
+  var requestedConversation: RequestedConversation?
+  var linkError: String?
+  private var pendingLink: (origin: URL, link: ConversationLink)?
+  private(set) var meetingsEnabled: Bool?
+  private(set) var startedConversation: Conversation?
   private var pushAccount: String?
   var showingInitialConversationLoad: Bool {
     loading && !hasLoadedConversations && conversations.isEmpty && error == nil
@@ -43,6 +36,8 @@ final class AppModel {
   private var pageRevision = UUID()
   private var paged = false
   private var leftThreads = Set<String>()
+  private var scheduledRefresh: Task<Void, Never>?
+  private var lastRefresh = ContinuousClock.now
 
   init(
     defaults: UserDefaults = .standard, configuredURL: String? = nil,
@@ -69,8 +64,60 @@ final class AppModel {
     defaults.set(url.absoluteString, forKey: "workspaceOrigin")
   }
 
-  func openWorkspaceLink(_ link: URL) {
+  func openLink(_ url: URL) {
+    if url.scheme == "qm", url.host == "workspace" { return openWorkspaceLink(url) }
+    let opened: (origin: URL?, link: ConversationLink)
+    do {
+      guard let found = try ConversationLink.opened(by: url) else { return }
+      opened = found
+    } catch {
+      linkError = error.localizedDescription
+      return
+    }
+    guard let target = opened.origin ?? client?.baseURL else {
+      linkError = "Choose a workspace, then open the link again."
+      return
+    }
+    pendingLink = (target, opened.link)
+    if target == client?.baseURL {
+      openPendingLink()
+    } else {
+      linkedWorkspace = target
+    }
+  }
+
+  private func openPendingLink() {
+    guard let pending = pendingLink, pending.origin == client?.baseURL, identity != nil else {
+      return
+    }
+    pendingLink = nil
+    Task { await openConversation(pending.link.id, sequence: pending.link.sequence) }
+  }
+
+  func openConversation(_ sessionID: String, sequence: Int? = nil) async {
+    if let known = conversations.first(where: { $0.id == sessionID }) {
+      requestedConversation = .init(conversation: known, sequence: sequence)
+      return
+    }
+    guard let client else { return }
+    do {
+      let response: ConversationUpdate = try await client.fetch(
+        "api/sessions/row", query: [.init(name: "id", value: sessionID)])
+      requestedConversation = .init(conversation: response.session, sequence: sequence)
+    } catch {
+      Log.background.failure("Opening a linked conversation", error)
+      linkError = error.localizedDescription
+    }
+  }
+
+  func dismissLinkedWorkspace() {
+    linkedWorkspace = nil
+    pendingLink = nil
+  }
+
+  private func openWorkspaceLink(_ link: URL) {
     guard link.scheme == "qm", link.host == "workspace" else { return }
+    pendingLink = nil
     guard link.path.isEmpty, link.fragment == nil,
       let items = URLComponents(url: link, resolvingAgainstBaseURL: false)?.queryItems,
       items.count == 1, items[0].name == "origin",
@@ -166,19 +213,89 @@ final class AppModel {
     }
   }
 
-  func watchConversations(interval: Duration = .seconds(5)) async {
+  func watchConversations(retry: Duration = .seconds(5)) async {
     guard let client else { return }
     let generation = client.generation
     var refreshContext = true
     while !Task.isCancelled, self.client === client, client.generation == generation,
       client.hasSession
     {
-      if !loading {
-        await load(refreshIdentity: false, refreshContexts: refreshContext)
-        refreshContext = false
+      var opened = false
+      do {
+        try await client.events(
+          "api/deliveries/events",
+          onOpen: {
+            opened = true
+            await self.load(refreshIdentity: false, refreshContexts: refreshContext)
+            refreshContext = false
+          },
+          onEvent: { event in
+            self.receive(event)
+            return false
+          })
+      } catch is CancellationError {
+        return
+      } catch QMError.signedOut {
+        return resetAfterSessionLoss()
+      } catch {
+        Log.background.failure("Watching conversation updates", error)
+        if !opened, !loading {
+          await load(refreshIdentity: false, refreshContexts: refreshContext)
+        }
       }
-      do { try await Task.sleep(for: interval) } catch { return }
+      do { try await Task.sleep(for: retry) } catch { return }
     }
+  }
+
+  private struct SessionState: Decodable {
+    let threadRef: String
+    let state: String
+  }
+
+  func receive(_ event: ServerEvent) {
+    switch event.name {
+    case "session_state":
+      do {
+        apply(try JSONDecoder().decode(SessionState.self, from: event.data))
+      } catch {
+        Log.decoding.failure("Decoding a conversation state change", error)
+      }
+    case "delivery", "session_state_resync": scheduleRefresh()
+    default: break
+    }
+  }
+
+  private func apply(_ change: SessionState) {
+    guard ["working", "awaiting_approval", "idle"].contains(change.state) else {
+      if change.state == "metadata" { scheduleRefresh() }
+      return
+    }
+    guard let index = conversations.firstIndex(where: { $0.threadRef == change.threadRef }) else {
+      return scheduleRefresh()
+    }
+    conversations[index].working = change.state == "working"
+    conversations[index].awaitingInput = change.state == "awaiting_approval"
+    if change.state == "idle" || conversations[index].isSubagent { scheduleRefresh() }
+  }
+
+  private func scheduleRefresh() {
+    guard scheduledRefresh == nil, let client else { return }
+    let generation = client.generation
+    scheduledRefresh = Task {
+      do { try await Task.sleep(until: lastRefresh + .seconds(2)) } catch { return }
+      scheduledRefresh = nil
+      lastRefresh = .now
+      guard self.client === client, client.generation == generation else { return }
+      await load(refreshIdentity: false)
+    }
+  }
+
+  func adopt(_ conversation: Conversation) {
+    guard conversation.localOnly != true, !conversation.isSubagent else { return }
+    startedConversation = conversation
+    conversations.removeAll { $0.threadRef == conversation.threadRef }
+    let index = conversations.firstIndex { $0.activityAt <= conversation.activityAt }
+    conversations.insert(conversation, at: index ?? conversations.endIndex)
   }
 
   func authenticate() async {
@@ -214,6 +331,9 @@ final class AppModel {
       async let fetchedContexts: WorkspaceContexts? =
         !contextsLoaded
         ? client.fetch("api/contexts") : nil
+      let checksMeetings = refreshIdentity || meetingsEnabled == nil
+      async let fetchedMeetings: MeetingsAvailability? =
+        checksMeetings ? client.fetch("api/meetings") : nil
       let user: Identity
       if !refreshIdentity, let identity {
         user = identity
@@ -243,6 +363,15 @@ final class AppModel {
       conversations = DraftStore.merging(firstPage(list), account: account)
       error = nil
       hasLoadedConversations = true
+      openPendingLink()
+      do {
+        if let meetings = try await fetchedMeetings, self.client === client,
+          current == client.generation
+        {
+          meetingsEnabled = meetings.enabled
+        }
+      } catch is CancellationError {
+      } catch { Log.background.failure("Checking whether meetings are on", error) }
       if let result = try await fetchedContexts {
         guard self.client === client, current == client.generation, loadRevision == revision else {
           return
@@ -268,13 +397,12 @@ final class AppModel {
 
   func visibleConversations(webOnly: Bool) -> [Conversation] {
     sidebarConversations(conversations).filter {
-      filter.includes($0) && (!webOnly || $0.surface == "web")
+      (!webOnly || $0.surface == "web") && !(meetingsEnabled == true && $0.meetingId != nil)
     }
   }
 
   private var listQuery: [URLQueryItem] {
-    filter.query
-      + (webOnly ? [URLQueryItem(name: "surface", value: "web")] : [])
+    webOnly ? [URLQueryItem(name: "surface", value: "web")] : []
   }
 
   func narrow(webOnly: Bool) async {
@@ -288,7 +416,7 @@ final class AppModel {
   }
 
   private func firstPage(_ list: ConversationList) -> [Conversation] {
-    guard paged, list.nextCursor != nil, let floor = list.sessions.last?.lastActivityAt else {
+    guard paged, list.nextCursor != nil, let floor = list.sessions.last?.activityAt else {
       paged = false
       nextCursor = list.nextCursor
       return list.sessions
@@ -296,8 +424,8 @@ final class AppModel {
     let servedIDs = Set(list.sessions.map(\.id))
     return list.sessions
       + conversations.filter { row in
-        !servedIDs.contains(row.id) && row.localOnly != true && filter.includes(row)
-          && (filter == .archived || row.pinned != true) && (row.lastActivityAt ?? 0) <= floor
+        !servedIDs.contains(row.id) && row.localOnly != true && row.archived != true
+          && row.pinned != true && row.activityAt <= floor
       }
   }
 
@@ -310,17 +438,6 @@ final class AppModel {
   func refresh() async {
     resetPaging()
     await load()
-  }
-
-  func select(_ filter: ConversationFilter) async {
-    guard filter != self.filter else { return }
-    self.filter = filter
-    resetPaging()
-    nextCursor = nil
-    conversations = []
-    hasLoadedConversations = false
-    error = nil
-    await load(refreshIdentity: false)
   }
 
   func loadMore() async {
@@ -351,49 +468,79 @@ final class AppModel {
     }
   }
 
-  private func mutate(
-    _ conversation: Conversation,
-    _ operation: (APIClient) async throws -> (inout Conversation) -> Void
-  ) async {
+  static func apply(_ patch: [String: Any], to row: inout Conversation) {
+    if let pinned = patch["pinned"] as? Bool { row.pinned = pinned }
+    if let archived = patch["archived"] as? Bool { row.archived = archived }
+    if let unread = patch["unread"] as? Bool {
+      row.unread = unread
+      if !unread { row.mentions = nil }
+    }
+    if patch.keys.contains("title") { row.title = patch["title"] as? String }
+    if patch.keys.contains("color") { row.color = patch["color"] as? String }
+  }
+
+  @discardableResult
+  func update(_ conversation: Conversation, patch: [String: Any]) async -> Bool {
     guard let client, conversation.localOnly != true,
       updatingConversationIDs.insert(conversation.id).inserted
-    else { return }
+    else { return false }
     let generation = client.generation
     defer {
       if self.client === client, client.generation == generation {
         updatingConversationIDs.remove(conversation.id)
       }
     }
+    let original = conversations.first { $0.id == conversation.id }
+    var patched = original ?? conversation
+    Self.apply(patch, to: &patched)
+    if original != nil { replace(patched) } else if patched.archived != true { adopt(patched) }
     do {
-      let apply = try await operation(client)
-      guard self.client === client, client.generation == generation else { return }
-      if let index = conversations.firstIndex(where: { $0.id == conversation.id }) {
-        apply(&conversations[index])
-      }
-      await load()
+      let updated: ConversationUpdate = try await client.fetch(
+        "api/sessions/\(conversation.id)", body: patch)
+      guard self.client === client, client.generation == generation else { return false }
+      var resolved = conversations.first { $0.id == conversation.id } ?? patched
+      resolved.title = updated.session.title
+      resolved.pinned = updated.session.pinned
+      resolved.archived = updated.session.archived
+      resolved.color = updated.session.color
+      resolved.unread = updated.session.unread
+      resolved.mentions = updated.session.mentions
+      replace(resolved)
+      return true
     } catch QMError.signedOut {
       if self.client === client { resetAfterSessionLoss() }
     } catch is CancellationError {
     } catch {
-      guard self.client === client, client.generation == generation else { return }
+      guard self.client === client, client.generation == generation else { return false }
+      Log.background.failure("Updating a conversation", error)
       self.error = error.localizedDescription
+      await load(refreshIdentity: false)
     }
+    return false
   }
 
-  func update(_ conversation: Conversation, patch: [String: Any]) async {
-    await mutate(conversation) { client in
-      let updated: ConversationUpdate = try await client.fetch(
-        "api/sessions/\(conversation.id)", body: patch)
-      let resolved = updated.session
-      return { row in
-        guard resolved.id == row.id else { return }
-        row.title = resolved.title
-        row.pinned = resolved.pinned
-        row.archived = resolved.archived
-        row.color = resolved.color
-        row.unread = resolved.unread
-        row.mentions = resolved.mentions
+  private func replace(_ row: Conversation) {
+    guard let index = conversations.firstIndex(where: { $0.id == row.id }) else { return }
+    conversations[index] = row
+  }
+
+  func refreshTitle(_ conversation: Conversation) async -> String? {
+    guard let client else { return nil }
+    struct Refreshed: Decodable { let title: String? }
+    do {
+      let refreshed: Refreshed = try await client.fetch(
+        "api/sessions/\(conversation.id)/title", body: [:])
+      guard let title = refreshed.title, conversation.label == conversation.defaultTitle else {
+        return nil
       }
+      if let index = conversations.firstIndex(where: { $0.id == conversation.id }) {
+        conversations[index].title = title
+      }
+      return title
+    } catch {
+      Log.background.failure("Refreshing a conversation title", error)
+      self.error = error.localizedDescription
+      return nil
     }
   }
 
@@ -452,6 +599,8 @@ final class AppModel {
 
   func resetAfterSessionLoss() {
     guard client?.hasSession != true else { return }
+    scheduledRefresh?.cancel()
+    scheduledRefresh = nil
     loadRevision = UUID()
     resetPaging()
     loading = false
@@ -459,12 +608,12 @@ final class AppModel {
     pushAccount = nil
     identity = nil
     conversations = []
-    filter = .active
     nextCursor = nil
     openThread = nil
     leftThreads = []
     contexts = []
     contextsLoaded = false
+    meetingsEnabled = nil
     hasLoadedConversations = false
     updatingConversationIDs = []
   }

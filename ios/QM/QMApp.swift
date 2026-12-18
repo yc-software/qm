@@ -15,7 +15,7 @@ struct QMApp: App {
 
 struct RootView: View {
   private enum Page: Hashable {
-    case search, archived, setup
+    case search, browse, setup
   }
 
   @State private var page = ShellPage.main
@@ -23,11 +23,14 @@ struct RootView: View {
   @State private var homePath: [Page] = []
   @Bindable var model: AppModel
   @State private var selectedConversation: Conversation?
+  @State private var openedAt: RequestedConversation?
   @State private var showingConversations = false
   @AppStorage("appearance") private var appearance = "system"
   @AppStorage("webOnly") private var webOnly = false
   @State private var rename: Conversation?
+  @State private var renameBrowser: ConversationBrowser?
   @State private var renamedTitle = ""
+  @State private var sharing: Conversation?
   @State private var choosingWorkspace = false
   @State private var confirmingSignOut = false
   @Environment(\.scenePhase) private var phase
@@ -64,8 +67,8 @@ struct RootView: View {
             }
             NativeConversationSections(
               conversations: visibleConversations, contexts: contexts,
-              selectedID: selectedConversation?.id, updatingIDs: model.updatingConversationIDs,
-              onOpen: open, actions: conversationActions
+              selectedThread: selectedConversation?.threadRef, onOpen: open, onNew: newChat,
+              menu: { conversationMenu($0) }, swipe: { conversationSwipe($0) }
             )
             .id(model.client?.baseURL)
             loadMoreRow
@@ -101,11 +104,14 @@ struct RootView: View {
       .navigationDestination(for: Page.self) { page in
         if let client = model.client, let identity = model.identity {
           switch page {
-          case .search: SearchView(client: client, user: identity.user)
-          case .archived:
-            archivedConversations
-              .task { await model.select(.archived) }
-              .onDisappear { Task { await model.select(.active) } }
+          case .search:
+            SearchView(client: client, user: identity.user) { id, sequence in
+              Task { await model.openConversation(id, sequence: sequence) }
+            }
+          case .browse:
+            NativeConversationBrowser(
+              client: client, selectedThread: selectedConversation?.threadRef, onOpen: open,
+              menu: { conversationMenu($0, in: $1) }, swipe: { conversationSwipe($0, in: $1) })
           case .setup: NativeSetupView(client: client, identity: identity)
           }
         }
@@ -139,7 +145,12 @@ struct RootView: View {
       Button("Cancel", role: .cancel) { rename = nil }
       Button("Save") {
         if let conversation = rename {
-          Task { await model.update(conversation, patch: ["title": renamedTitle]) }
+          let title = renamedTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+          if title != conversation.label {
+            let value: Any =
+              title.isEmpty || title == conversation.defaultTitle ? NSNull() : title
+            update(conversation, ["title": value], in: renameBrowser)
+          }
         }
         rename = nil
       }
@@ -152,13 +163,27 @@ struct RootView: View {
     )
     .onChange(of: appearance) { NativeThemeStore.shared.enabled = appearance == "custom" }
     .sheet(isPresented: $choosingWorkspace) { WorkspacePicker(model: model) }
-    .onOpenURL { model.openWorkspaceLink($0) }
+    .sheet(item: $sharing) { conversation in
+      if let client = model.client {
+        NativeConversationShare(client: client, conversation: conversation)
+      }
+    }
+    .onOpenURL { model.openLink($0) }
+    .alert(
+      "Couldn’t open the conversation",
+      isPresented: Binding(
+        get: { model.linkError != nil }, set: { if !$0 { model.linkError = nil } })
+    ) {
+      Button("OK", role: .cancel) { model.linkError = nil }
+    } message: {
+      Text(model.linkError ?? "")
+    }
     .alert(
       "Switch to \(model.linkedWorkspace?.host() ?? "this workspace")?",
       isPresented: Binding(
-        get: { model.linkedWorkspace != nil }, set: { if !$0 { model.linkedWorkspace = nil } })
+        get: { model.linkedWorkspace != nil }, set: { if !$0 { model.dismissLinkedWorkspace() } })
     ) {
-      Button("Cancel", role: .cancel) { model.linkedWorkspace = nil }
+      Button("Cancel", role: .cancel) { model.dismissLinkedWorkspace() }
       Button("Switch") {
         choosingWorkspace = false
         guard model.confirmLinkedWorkspace() else { return }
@@ -189,14 +214,18 @@ struct RootView: View {
     }
     .modifier(
       ConversationDrawerEffects(
-        isOpen: $showingConversations, selected: selectedConversation,
-        listVisible: homePath.isEmpty, phase: phase, model: model)
+        isOpen: $showingConversations, selected: selectedConversation, phase: phase, model: model)
     )
     .task(id: webOnly) { await model.narrow(webOnly: webOnly) }
-    .onChange(of: model.notifiedConversation, initial: true) { _, conversation in
-      guard let conversation else { return }
-      model.notifiedConversation = nil
-      open(conversation)
+    .onChange(of: model.startedConversation) { _, started in
+      if let started, started.threadRef == selectedConversation?.threadRef {
+        selectedConversation = started
+      }
+    }
+    .onChange(of: model.requestedConversation, initial: true) { _, request in
+      guard let request else { return }
+      model.requestedConversation = nil
+      open(request.conversation, at: request.sequence)
     }
     .onChange(of: model.client?.hasSession) { _, hasSession in
       if hasSession == false {
@@ -209,12 +238,18 @@ struct RootView: View {
   }
 
   private func open(_ conversation: Conversation) {
+    open(conversation, at: nil)
+  }
+
+  private func open(_ conversation: Conversation, at sequence: Int?) {
     UIApplication.shared.sendAction(
       #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     selectedConversation = conversation
+    openedAt = RequestedConversation(conversation: conversation, sequence: sequence)
     homePath = []
     page = .main
     showingConversations = false
+    if conversation.surface != "web" { webOnly = false }
   }
 
   @ViewBuilder
@@ -264,10 +299,10 @@ struct RootView: View {
           Button("Show all conversations") { webOnly = false }
         }
       } else {
-        let empty = ConversationEmptyState(filter: model.filter)
+        let empty = ConversationEmptyState(filter: .active)
         ContentUnavailableView(
           empty.title, systemImage: empty.systemImage, description: Text(empty.description))
-        if model.filter == .active, model.client != nil {
+        if model.client != nil {
           NavigationLink("Set up QM", value: Page.setup)
         }
       }
@@ -277,7 +312,6 @@ struct RootView: View {
   private func accountMenu(_ identity: Identity) -> some View {
     Menu {
       Text(identity.displayName ?? identity.user)
-      NavigationLink("Archived conversations", value: Page.archived)
       Toggle("Web conversations only", isOn: $webOnly)
       Button("Change workspace") { choosingWorkspace = true }
       Picker("App appearance", selection: $appearance) {
@@ -306,14 +340,16 @@ struct RootView: View {
         NavigationStack { MoreGrid(identity: identity, client: client) }
           .modifier(NavRoom())
       } else if let conversation = selectedConversation {
+        let opened = openedAt?.conversation.threadRef == conversation.threadRef ? openedAt : nil
         NavigationStack {
           ChatView(
             model: ChatModel(
               conversation: conversation, client: client, user: identity.user,
-              knownSession: conversation.localOnly != true))
+              knownSession: conversation.localOnly != true),
+            initialSequence: opened?.sequence, jump: opened)
         }
         .modifier(NavRoom(composer: true))
-        .id(conversation.id)
+        .id(conversation.threadRef)
         .environment(\.scenePhase, homePath.isEmpty ? phase : .background)
       } else {
         QMTheme.paper.ignoresSafeArea()
@@ -333,6 +369,14 @@ struct RootView: View {
     }
   }
 
+  private func newChat(in context: WorkspaceContext) {
+    guard let identity = model.identity else { return }
+    open(
+      .draft(
+        user: identity.user, scopeId: context.scopeId,
+        channelName: context.isPersonal ? nil : context.name))
+  }
+
   // Search and settings float in a glass pill; the list scrolls all the way up behind it.
   private func listHeader(_ identity: Identity) -> some View {
     HStack {
@@ -343,6 +387,11 @@ struct RootView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Search")
+        NavigationLink(value: Page.browse) {
+          Image(systemName: "tray.full").frame(width: 44, height: 44)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("All conversations")
         accountMenu(identity).frame(width: 44, height: 44)
       }
       .font(.system(size: 18, weight: .medium))
@@ -360,8 +409,10 @@ struct RootView: View {
       Button {
         Task { await model.loadMore() }
       } label: {
-        NativeActionLabel(title: "Load more", busyTitle: "Loading…", busy: model.loadingMore)
-          .frame(maxWidth: .infinity, minHeight: 44)
+        NativeActionLabel(
+          title: "Show more conversations", busyTitle: "Loading…", busy: model.loadingMore
+        )
+        .frame(maxWidth: .infinity, minHeight: 44)
       }
       .disabled(model.loadingMore)
       .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
@@ -370,66 +421,85 @@ struct RootView: View {
     }
   }
 
-  private var archivedConversations: some View {
-    let contexts = Dictionary(uniqueKeysWithValues: model.contexts.map { ($0.scopeId, $0) })
-    return QMList {
-      if model.showingInitialConversationLoad {
-        NativeConversationListLoading()
-          .listRowSeparator(.hidden)
-      }
-      ForEach(
-        sidebarConversations(model.conversations).filter { $0.archived == true }
-      ) { conversation in
-        Button {
-          open(conversation)
-        } label: {
-          NativeConversationRow(
-            conversation: conversation,
-            contextTitle: contexts[conversation.scopeId].flatMap { $0.isPersonal ? nil : $0.title },
-            updating: model.updatingConversationIDs.contains(conversation.id))
-        }
-        .contextMenu { conversationActions(conversation) }
-        .swipeActions { conversationActions(conversation) }
-      }
+  private func update(
+    _ conversation: Conversation, _ patch: [String: Any], in browser: ConversationBrowser? = nil
+  ) {
+    browser?.apply(patch, to: conversation.id)
+    if patch["archived"] as? Bool == true, selectedConversation?.id == conversation.id {
+      selectedConversation = nil
     }
-    .navigationTitle("Archived conversations")
-    .safeAreaInset(edge: .bottom) { ConversationErrorBanner(model: model) }
-    .refreshable { await model.load() }
-    .overlay {
-      if !model.showingInitialConversationLoad, model.error == nil,
-        !sidebarConversations(model.conversations).contains(where: {
-          $0.archived == true
-        })
-      {
-        ContentUnavailableView("No archived conversations", systemImage: "archivebox")
-      }
+    Task {
+      if await !model.update(conversation, patch: patch) { await browser?.load() }
     }
   }
 
   @ViewBuilder
-  private func conversationActions(_ conversation: Conversation) -> some View {
+  private func conversationSwipe(
+    _ conversation: Conversation, in browser: ConversationBrowser? = nil
+  ) -> some View {
     if conversation.localOnly != true {
       Button(conversation.pinned == true ? "Unpin" : "Pin", systemImage: "pin") {
-        Task {
-          await model.update(conversation, patch: ["pinned": conversation.pinned != true])
-        }
+        update(conversation, ["pinned": conversation.pinned != true], in: browser)
       }
       .tint(QMTheme.ink)
       .disabled(model.updatingConversationIDs.contains(conversation.id))
-      Button("Rename", systemImage: "pencil") {
-        renamedTitle = conversation.label
-        rename = conversation
-      }
-      .tint(QMTheme.ink.opacity(0.55))
-      .disabled(model.updatingConversationIDs.contains(conversation.id))
       Button(
-        conversation.archived == true ? "Restore" : "Archive", systemImage: "archivebox"
+        conversation.archived == true ? "Unarchive" : "Archive", systemImage: "archivebox"
       ) {
-        Task {
-          await model.update(conversation, patch: ["archived": conversation.archived != true])
-        }
+        update(conversation, ["archived": conversation.archived != true], in: browser)
       }
       .tint(QMTheme.navy)
+      .disabled(model.updatingConversationIDs.contains(conversation.id))
+    }
+  }
+
+  @ViewBuilder
+  private func conversationMenu(
+    _ conversation: Conversation, in browser: ConversationBrowser? = nil
+  ) -> some View {
+    if conversation.localOnly != true, let client = model.client {
+      conversationSwipe(conversation, in: browser)
+      Group {
+        Button(
+          conversation.unread == true ? "Mark as read" : "Mark as unread",
+          systemImage: conversation.unread == true ? "envelope.open" : "envelope.badge"
+        ) {
+          update(conversation, ["unread": conversation.unread != true], in: browser)
+        }
+        Button("Share", systemImage: "square.and.arrow.up") { sharing = conversation }
+        Button("Copy link", systemImage: "link") {
+          UIPasteboard.general.url = client.url("s/\(conversation.id)")
+        }
+        Button("Rename", systemImage: "pencil") {
+          renamedTitle = conversation.label
+          renameBrowser = browser
+          rename = conversation
+        }
+        Button("Refresh title", systemImage: "arrow.clockwise") {
+          Task {
+            if let title = await model.refreshTitle(conversation) {
+              browser?.apply(["title": title], to: conversation.id)
+            }
+          }
+        }
+        Menu("Color", systemImage: "paintpalette") {
+          ForEach(Conversation.rowColors, id: \.1) { name, color in
+            Button {
+              update(conversation, ["color": color], in: browser)
+            } label: {
+              Label {
+                Text(name)
+              } icon: {
+                Image(systemName: "circle.fill").symbolRenderingMode(.palette)
+                  .foregroundStyle(NativeThemePalette.RGB.hex(color)?.color ?? .clear)
+              }
+            }
+          }
+          if conversation.color != nil {
+            Button("Clear color") { update(conversation, ["color": NSNull()], in: browser) }
+          }
+        }
+      }
       .disabled(model.updatingConversationIDs.contains(conversation.id))
     }
   }
@@ -484,12 +554,11 @@ private struct ConversationErrorBanner: View {
 private struct ConversationDrawerEffects: ViewModifier {
   @Binding var isOpen: Bool
   let selected: Conversation?
-  let listVisible: Bool
   let phase: ScenePhase
   let model: AppModel
 
   private var syncURL: URL? {
-    guard phase == .active, isOpen, listVisible, model.client?.hasSession == true else {
+    guard phase == .active, model.identity != nil, model.client?.hasSession == true else {
       return nil
     }
     return model.client?.baseURL

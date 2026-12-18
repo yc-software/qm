@@ -1,3 +1,4 @@
+import MarkdownUI
 import SwiftUI
 
 struct NativeConversationTools: View {
@@ -551,7 +552,9 @@ struct NativeSideChat: Decodable, Identifiable {
     struct Result: Decodable { let session: Conversation }
     guard let sequence = message.sequence,
       let quote = message.text.components(separatedBy: "\n\n")
-        .map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) }).first(where: { !$0.isEmpty })
+        .map({
+          MarkdownContent($0).renderPlainText().trimmingCharacters(in: .whitespacesAndNewlines)
+        }).first(where: { !$0.isEmpty })
     else { throw QMError.message("This message hasn’t synced yet. Try again in a moment.") }
     let result: Result = try await client.fetch(
       "api/sessions/\(sessionID.apiComponent)/fork",

@@ -32,6 +32,16 @@ jobs:
           persist-credentials: false
       - run: brew install xcodegen fastlane
       - run: xcodegen generate
+      - name: Associated domains
+        if: vars.QM_ASSOCIATED_DOMAINS != ''
+        env:
+          DOMAINS: ${{ vars.QM_ASSOCIATED_DOMAINS }}
+        run: |
+          key=com.apple.developer.associated-domains
+          /usr/libexec/PlistBuddy -c "Add :$key array" QM/QM.entitlements
+          for domain in $DOMAINS; do
+            /usr/libexec/PlistBuddy -c "Add :$key: string applinks:$domain" QM/QM.entitlements
+          done
       - env:
           ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
         run: printf '%s\n' "$ASC_PRIVATE_KEY" > "$RUNNER_TEMP/AuthKey.p8"
