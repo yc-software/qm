@@ -129,6 +129,7 @@ async function visitThenLeave(id: string, canContinue = true) {
 }
 
 test("the latest rows paint before older cached history without losing the full transcript", async () => {
+  shell.appState.me.permissions = ["bot-first"];
   const history = page(0, 1, 2, 3, 4, 5);
   transcripts.set("long", history.items);
   cache.storeTranscript("long", history);

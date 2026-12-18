@@ -197,7 +197,7 @@ import { htmlPreviewCard } from "./html-preview";
 import { filePreviewKind } from "./file-open";
 import { audioPlayer, dataUrl, mediaFeed, mediaKind, openMediaViewer, videoThumb, type MediaItem } from "./media";
 import { checkedReplyStep, createLiveStepLine, currentStep, preStepWork, THINKING_STEP } from "./live-step";
-import { appState, renderSidebarTop, syncUrlFromState } from "./shell";
+import { appState, botRailLayout, renderSidebarTop, syncUrlFromState } from "./shell";
 import { freshThreadRef } from "./shell-state";
 import { contextScope, contextsState, scopeCrumb } from "./contexts";
 import { openContextPage, sessionTopbarTpl } from "./session-scope";
@@ -1821,7 +1821,7 @@ export function createChatSurface(
     const showWelcome = !chatState.ephemeral && !ctx.inbox && !editingApp && welcome.show;
     let messageContent: Array<TemplateResult | typeof nothing> | TemplateResult | typeof nothing = nothing;
     const inheritedOffset = chatState.inheritedExpanded ? chatState.inheritedMessages.length : 0;
-    const start = ctx.inbox || chatState.inheritedExpanded ? 0 : transcriptViewport.start(messages);
+    const start = !botRailLayout() || ctx.inbox || chatState.inheritedExpanded ? 0 : transcriptViewport.start(messages);
     if (messages.length) {
       messageContent = messages.slice(start).map((m, offset) => {
         const i = start + offset;
