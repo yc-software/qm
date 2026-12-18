@@ -11,18 +11,26 @@ struct RuntimeSelection: Codable, Equatable {
     if let fastMode { options["fastMode"] = fastMode }
     return options
   }
+}
 
-  static func effortLabel(_ level: String) -> String {
-    level == "xhigh" ? "Extra high" : level.capitalized
-  }
+struct EffortOption: Decodable, Hashable {
+  let value: String
+  let label: String
 }
 
 struct RuntimeModelMetadata: Decodable {
   let id: String
   let label: String
   let provider: String?
+  let brand: String?
   let reasoning: Bool?
-  let effortLevels: [String]
+  let efforts: [EffortOption]?
+  let nearestEffort: [String: String]?
+  let defaultEffort: String?
+  let ultrafastOf: String?
+  let ultrafastCost: String?
+  let releaseOrder: Int?
+  let latest: Bool?
 }
 
 struct RuntimeConfiguration: Decodable {
@@ -33,31 +41,74 @@ struct RuntimeConfiguration: Decodable {
   let scopeOverride: RuntimeSelection?
   let effective: RuntimeSelection
   let unavailableReason: String?
+  let upgradeAvailable: Bool
   let fastModeModelIds: [String]
 
-  func efforts(model: String) -> [String] {
-    modelCatalog[model]?.effortLevels ?? []
+  func efforts(model: String) -> [EffortOption] {
+    modelCatalog[model]?.efforts ?? []
+  }
+
+  func effortLabel(_ effort: String, model: String) -> String {
+    efforts(model: model).first { $0.value == effort }?.label ?? effort
+  }
+
+  func defaultEffort(model: String) -> String {
+    modelCatalog[model]?.defaultEffort ?? "auto"
+  }
+
+  func offeredEffort(_ effort: String, model: String) -> String {
+    modelCatalog[model]?.nearestEffort?[effort] ?? defaultEffort(model: model)
   }
 
   func supportsFastMode(model: String) -> Bool {
     fastModeModelIds.contains(model)
   }
+
+  func presetModel(_ model: String) -> String {
+    modelCatalog[model]?.ultrafastOf ?? model
+  }
+
+  func isUltrafast(_ model: String) -> Bool {
+    modelCatalog[model]?.ultrafastOf != nil
+  }
+
+  func ultrafastCost(_ model: String) -> String {
+    modelCatalog[model]?.ultrafastCost ?? ""
+  }
+
+  func ultrafastChoice(_ model: String) -> String? {
+    let base = modelCatalog[model]?.ultrafastOf
+    return models.first { id in
+      base.map { id == $0 } ?? (modelCatalog[id]?.ultrafastOf == model)
+    }
+  }
+
+  func isDefault(_ draft: RuntimeDraft) -> Bool {
+    RuntimeDraft(effective, self) == draft
+  }
 }
 
-struct RuntimeDraft {
+struct RuntimeDraft: Equatable {
   var model: String
   var effort: String
   var fast: Bool
 
-  init(_ selection: RuntimeSelection) {
+  init(_ selection: RuntimeSelection, _ configuration: RuntimeConfiguration) {
     model = selection.modelId
-    effort = selection.effortLevel ?? "auto"
+    effort = selection.effortLevel ?? configuration.defaultEffort(model: model)
     fast = selection.fastMode == true
+    normalize(using: configuration)
   }
 
   mutating func normalize(using configuration: RuntimeConfiguration) {
-    if !configuration.efforts(model: model).contains(effort) { effort = "auto" }
+    effort = configuration.offeredEffort(effort, model: model)
     if !configuration.supportsFastMode(model: model) { fast = false }
+  }
+
+  mutating func toggleFast(using configuration: RuntimeConfiguration) {
+    model = configuration.presetModel(model)
+    fast.toggle()
+    normalize(using: configuration)
   }
 
   var selection: RuntimeSelection {
@@ -66,6 +117,87 @@ struct RuntimeDraft {
 
   func body(scopeID: String) -> [String: Any] {
     ["scopeId": scopeID, "modelId": model, "effortLevel": effort, "fastMode": fast]
+  }
+}
+
+@MainActor
+enum ScopeRuntimeStore {
+  static func load(_ scopeID: String, client: APIClient) async throws -> RuntimeConfiguration {
+    try await client.fetch("api/runtime-config", query: [.init(name: "scopeId", value: scopeID)])
+  }
+
+  static func save(_ change: [String: Any], scopeID: String, client: APIClient) async throws
+    -> RuntimeConfiguration
+  {
+    try await client.fetch(
+      "api/runtime-config", body: change.merging(["scopeId": scopeID]) { $1 }, method: "PUT")
+  }
+
+  static func save(_ change: [String: Any], for chat: ChatModel, keepingSelection: Bool = false)
+    async
+  {
+    do {
+      chat.runtimeConfiguration = try await save(
+        change, scopeID: chat.conversation.scopeId, client: chat.client)
+      if !keepingSelection { chat.selectRuntime(nil) }
+    } catch {
+      chat.error = "Could not update the default. \(error.localizedDescription)"
+    }
+  }
+
+  static func makeDefault(_ draft: RuntimeDraft, for chat: ChatModel) async {
+    await save(draft.body(scopeID: chat.conversation.scopeId), for: chat, keepingSelection: true)
+  }
+}
+
+extension ChatModel {
+  var effectiveRuntime: RuntimeSelection? { runtimeSelection ?? runtimeConfiguration?.effective }
+
+  var runtimeLabel: String {
+    guard let selection = effectiveRuntime else {
+      return "Model"
+    }
+    guard let runtimeConfiguration else { return selection.modelId }
+    return ModelBrand.presetLabel(selection.modelId, runtimeConfiguration)
+  }
+
+  var runtimeDraft: RuntimeDraft? {
+    guard let configuration = runtimeConfiguration, let selection = effectiveRuntime else {
+      return nil
+    }
+    return RuntimeDraft(selection, configuration)
+  }
+
+  var runtimeDetail: String? {
+    guard let draft = runtimeDraft, let configuration = runtimeConfiguration else { return nil }
+    var parts = [configuration.effortLabel(draft.effort, model: draft.model)]
+    if configuration.isUltrafast(draft.model) { parts.append("Ultrafast") }
+    if draft.fast { parts.append("Fast") }
+    return parts.joined(separator: " · ")
+  }
+
+  var runtimeUnavailable: Bool {
+    guard let configuration = runtimeConfiguration, let selection = effectiveRuntime else {
+      return false
+    }
+    return !configuration.models.contains(selection.modelId)
+  }
+
+  func loadRuntime() async {
+    runtimeError = nil
+    do {
+      let configuration = try await ScopeRuntimeStore.load(conversation.scopeId, client: client)
+      guard !Task.isCancelled else { return }
+      runtimeConfiguration = configuration
+    } catch {
+      Log.background.failure("Loading runtime settings", error)
+      runtimeError = "Could not load runtime settings. \(error.localizedDescription)"
+    }
+  }
+
+  func selectRuntime(_ selection: RuntimeSelection?) {
+    runtimeSelection = selection
+    saveDraft()
   }
 }
 
@@ -103,10 +235,8 @@ struct RuntimeControlsView: View {
             }
             if configuration.efforts(model: draft.model).count > 1 {
               Picker("Reasoning effort", selection: effortBinding) {
-                ForEach(
-                  configuration.efforts(model: draft.model), id: \.self
-                ) {
-                  Text(RuntimeSelection.effortLabel($0)).tag($0)
+                ForEach(configuration.efforts(model: draft.model), id: \.value) {
+                  Text($0.label).tag($0.value)
                 }
               }
             }
@@ -196,12 +326,9 @@ struct RuntimeControlsView: View {
     error = nil
     defer { busy = false }
     do {
-      let loaded: RuntimeConfiguration = try await client.fetch(
-        "api/runtime-config", query: [.init(name: "scopeId", value: scopeID)])
+      let loaded = try await ScopeRuntimeStore.load(scopeID, client: client)
       configuration = loaded
-      var next = RuntimeDraft(loaded.effective)
-      next.normalize(using: loaded)
-      draft = next
+      draft = RuntimeDraft(loaded.effective, loaded)
     } catch {
       self.error = "Could not load model settings. \(error.localizedDescription)"
     }
@@ -215,11 +342,8 @@ struct RuntimeControlsView: View {
     do {
       var normalized = draft
       normalized.normalize(using: configuration)
-      let body: [String: Any] =
-        inherit
-        ? ["scopeId": scopeID, "inherit": true] : normalized.body(scopeID: scopeID)
-      let _: RuntimeConfiguration = try await client.fetch(
-        "api/runtime-config", body: body, method: "PUT")
+      let change: [String: Any] = inherit ? ["inherit": true] : normalized.body(scopeID: scopeID)
+      _ = try await ScopeRuntimeStore.save(change, scopeID: scopeID, client: client)
       dismiss()
     } catch {
       self.error = "Model settings were not saved. \(error.localizedDescription)"

@@ -97,6 +97,7 @@ test("Sonnet 5.5 never turns thinking off, rejects temperature and fast mode, an
   assert.ok(!FAST_MODE_MODEL_IDS.includes(id));
   assert.equal(modelSupported(id), true);
   assert.equal(defaultModel(), "claude-opus-5");
+  assert.equal(safeModelMetadata("gpt-6.2-sol-ultrafast")?.ultrafastCost, "6× cost");
 });
 
 test("Haiku 5.5 offers every effort, keeps thinking off available, rejects temperature and fast mode, and leaves defaults alone", () => {
@@ -109,17 +110,10 @@ test("Haiku 5.5 offers every effort, keeps thinking off available, rejects tempe
   assert.equal((model.compat as { forceAdaptiveThinking?: boolean }).forceAdaptiveThinking, true);
   assert.equal((model.compat as { supportsTemperature?: boolean }).supportsTemperature, false);
   assert.equal(safeModelMetadata(id)?.label, "Haiku 5.5");
-  assert.deepEqual(safeModelMetadata(id)?.effortLevels, [
-    "auto",
-    "default",
-    "adaptive",
-    "low",
-    "medium",
-    "high",
-    "xhigh",
-    "max",
-    "ultracode",
-  ]);
+  assert.deepEqual(
+    safeModelMetadata(id)?.efforts.map(({ value }) => value),
+    ["auto", "adaptive", "default", "low", "medium", "high", "xhigh", "max", "ultracode"],
+  );
   assert.ok(!FAST_MODE_MODEL_IDS.includes(id));
   assert.equal(modelSupported(id), true);
   assert.equal(defaultModel(), "claude-opus-5");

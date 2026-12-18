@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { harness, SESSION } from "./deep-link-boot-fixture.ts";
 import { until } from "./until.ts";
+import { efforts } from "./model-metadata.ts";
 
 const MODEL = {
   id: "m",
@@ -17,6 +18,7 @@ const MODEL = {
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   contextWindow: 100_000,
   maxTokens: 4096,
+  ...efforts(),
 };
 
 const toolSteps = (startedAt: number): RunActivityEntry[] => [

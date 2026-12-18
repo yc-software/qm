@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test, { after, beforeEach } from "node:test";
 import { browserEnv } from "./browser-env.ts";
+import { efforts } from "./model-metadata.ts";
 
 const persona = (id: string, name: string, role: string, extra: Record<string, unknown> = {}) => ({
   id,
@@ -211,7 +212,9 @@ const { vite, dom, close } = await browserEnv({
       return json({
         scopeId: new URL(path, "http://localhost").searchParams.get("scopeId") ?? "personal:tester",
         models: ["alpha"],
-        modelCatalog: { alpha: { id: "alpha", label: "Alpha", buttonLabel: "Alpha", provider: "anthropic" } },
+        modelCatalog: {
+          alpha: { id: "alpha", label: "Alpha", buttonLabel: "Alpha", provider: "anthropic", ...efforts() },
+        },
         orgDefault: { modelId: "alpha", revision: 1 },
         effective: { modelId: "alpha" },
         scopeOverride: null,

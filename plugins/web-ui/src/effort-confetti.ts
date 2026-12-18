@@ -1,17 +1,10 @@
-import { effortLevelsForModel } from "./composer-loadout.ts";
-
 const COLORS = ["#e8843a", "#e45d79", "#a78bfa", "#60a5fa", "#5cc074", "#f6cc46"];
 let activeBurst: HTMLElement | null = null;
 let activeAnchor: Element | null = null;
 
-function isHighestEffort(level: string): boolean {
-  const levels = effortLevelsForModel();
-  return levels.length > 1 && levels.at(-1)?.value === level;
-}
-
 export function burstEffortConfetti(event: Event, level: string): void {
   const target = event.currentTarget as HTMLElement | null;
-  if (target && isHighestEffort(level)) burstConfetti(target.querySelector<HTMLElement>(".effort-peak") ?? target);
+  if (target && level === "ultracode") burstConfetti(target.querySelector<HTMLElement>(".effort-peak") ?? target);
 }
 
 export function burstConfetti(anchor: HTMLElement): void {

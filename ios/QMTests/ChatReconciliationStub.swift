@@ -254,7 +254,7 @@ final class ChatReconciliationProtocol: URLProtocol, @unchecked Sendable {
       return Reply(
         body: payload?["midTurn"] as? String == "queue"
           ? #"{"runId":"next","status":"queued"}"#
-          : #"{"runId":"run","status":"queued","steered":true}"#)
+          : #"{"runId":"run","status":"queued","steered":true,"steerTs":"steer-next"}"#)
     }
     if host.hasPrefix("accepted") { return Reply(body: #"{"runId":"run","status":"queued"}"#) }
     return Reply(body: #"{"status":"ok","reply":"Answer"}"#)

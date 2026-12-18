@@ -7,21 +7,6 @@ export interface GoalStripState {
 
 export const GOAL_RESUME_PROMPT = "Continue the goal.";
 
-export function goalFloorLabel(floor: Record<string, unknown> | null): string | null {
-  if (!floor || typeof floor !== "object") return null;
-  const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null);
-  const parts: string[] = [];
-  const ms = num(floor.minMs);
-  if (ms !== null) parts.push(goalElapsedLabel(0, ms));
-  const turns = num(floor.minTurns);
-  if (turns !== null) parts.push(`${turns} turns`);
-  const tokens = num(floor.minTokens);
-  if (tokens !== null) parts.push(`${tokens.toLocaleString()} tokens`);
-  const usd = num(floor.minUsd);
-  if (usd !== null) parts.push(`$${usd}`);
-  return parts.length ? parts.join(", ") : null;
-}
-
 export function goalElapsedLabel(startedAt: number, now: number): string {
   const s = Math.max(0, Math.round((now - startedAt) / 1000));
   if (s < 60) return `${s}s`;

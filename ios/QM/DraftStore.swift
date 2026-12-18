@@ -24,6 +24,7 @@ struct DraftStore {
     var attachments: [UploadAttachment]?
     var inbox: NativeInboxDraft?
     var runtime: RuntimeSelection?
+    var mentions: SavedMentions?
   }
 
   private static func hashKey(_ value: String) -> String {

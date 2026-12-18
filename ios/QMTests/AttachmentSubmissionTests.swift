@@ -55,6 +55,23 @@ final class AttachmentSubmissionTests: XCTestCase {
     ChatModel(conversation: conversation, client: client, user: "test", knownSession: false)
   }
 
+  func testAnInterruptedSendComesBackOnceAsTheDraft() throws {
+    let base = URL(string: "https://\(UUID().uuidString).example.test")!
+    let client = APIClient(baseURL: base, configuration: .ephemeral)
+    let conversation = Conversation(
+      id: "draft", scopeId: "personal:test", threadRef: "web:test:draft", surface: "web",
+      localOnly: true)
+    defer { DraftStore.removeAccount(base.absoluteString + "test") }
+    try DraftStore(account: base.absoluteString + "test", thread: conversation.threadRef).write(
+      .init(pending: PendingSend(text: "Ship it", idempotencyKey: "key", typed: "Ship it")))
+    let restored = draftChat(conversation, client)
+    XCTAssertEqual(restored.draft, "Ship it")
+    XCTAssertEqual(restored.pending?.idempotencyKey, "key")
+    restored.draft = ""
+    restored.saveDraft()
+    XCTAssertEqual(draftChat(conversation, client).draft, "")
+  }
+
   func testSendingIntoAConversationBlockedOnAnApprovalKeepsTheMessage() async throws {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [AttachmentSubmissionProtocol.self]

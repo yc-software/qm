@@ -247,7 +247,7 @@ export interface Session {
   backgroundJobs?: number;
   watches?: number;
   crons?: number;
-  goal?: { objective: string; activeMs: number; runningSince?: number; floor?: Record<string, number> };
+  goal?: { objective: string; activeMs: number; runningSince?: number; floor?: string };
   subagents?: { running: number; waiting: number };
   workingSince?: number;
   workingRun?: string;

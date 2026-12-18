@@ -8,7 +8,7 @@ import "./slack-account";
 import { onSpeakerAvatars, speakerAvatar } from "./speaker-avatars";
 import { avatarTpl } from "./ui";
 import "./slack-reply.css";
-import { toSlackWire } from "./mention-wire";
+import { toSlackWire } from "../../chassis/src/mention-wire";
 import type { SlackSending } from "./slack-outbox";
 
 const FOCUS_REFRESH_MS = 60_000;

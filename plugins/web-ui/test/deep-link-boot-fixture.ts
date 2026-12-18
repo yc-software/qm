@@ -4,6 +4,7 @@ import { welcomeThreadRef } from "../src/welcome-session.ts";
 import type { Conversation } from "../src/conv-types.ts";
 import type { ActivitySeeds } from "../../chassis/src/suggested-activities.ts";
 import type { CoreContext, CoreSession, TranscriptPage } from "../src/core-bridge.ts";
+import { efforts } from "./model-metadata.ts";
 
 export interface Harness {
   requests: string[];
@@ -375,6 +376,7 @@ export const runtimeConfig = {
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: 10000,
       maxTokens: 1000,
+      ...efforts(),
     },
   },
   effective: { modelId: "test-model" },

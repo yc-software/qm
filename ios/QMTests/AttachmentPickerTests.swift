@@ -56,6 +56,20 @@ final class AttachmentPickerTests: XCTestCase {
     }
   }
 
+  func testLongPastesAttachAsNumberedTextFilesLabelledByLength() async throws {
+    try await withChat { chat in
+      await chat.uploadAttachments([.pastedText(String(repeating: "a", count: 2400), besides: [])])
+      await chat.uploadAttachments([
+        .pastedText(String(repeating: "b", count: 12_600), besides: chat.attachments.map(\.name))
+      ])
+      XCTAssertEqual(chat.attachments.map(\.name), ["pasted-text.txt", "pasted-text-2.txt"])
+      XCTAssertEqual(chat.attachments.map(\.mimetype), ["text/plain", "text/plain"])
+      XCTAssertEqual(
+        chat.attachments.map(\.label),
+        ["Pasted text · 2.4k chars", "Pasted text · 13k chars"])
+    }
+  }
+
   func testCancelledSelectionClearsPendingFilenameWithoutUploading() async throws {
     try await withChat { chat in
       let request = Task {

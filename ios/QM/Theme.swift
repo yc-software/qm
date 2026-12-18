@@ -68,6 +68,12 @@ enum QMTheme {
   static let unread = Color(red: 47 / 255, green: 129 / 255, blue: 247 / 255)
   static let mention = Color(red: 231 / 255, green: 0, blue: 11 / 255)
   static let onMention = Color.white
+  static let ultrafast = Color(
+    uiColor: UIColor { traits in
+      traits.userInterfaceStyle == .dark
+        ? UIColor(red: 206 / 255, green: 173 / 255, blue: 1, alpha: 1)
+        : UIColor(red: 117 / 255, green: 64 / 255, blue: 189 / 255, alpha: 1)
+    })
   /// An "on" switch track — the web's `--success`.
   static let switchOn = Color(
     uiColor: UIColor { traits in
