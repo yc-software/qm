@@ -27,6 +27,7 @@ import {
 import { enqueuePull, markReady, type GitHubRequest } from "../auto-pilot/github-merge.ts";
 import { type ConsentCheck, describeMerge } from "../auto-pilot/merge-consent.ts";
 import type { ReviewStore } from "../auto-pilot/review.ts";
+import { cronIdOf } from "../sessions/session-store.ts";
 
 export interface BrokerFetchResponse {
   status: number;
@@ -355,6 +356,7 @@ export async function admitBrokerDailyCall(
 
 export async function brokerCredentialCall(opts: {
   tenant: Tenant;
+  scheduledSubmission?: (id: string, target: ReviewedTarget) => Promise<boolean>;
   claims: CapabilityClaims;
   body: BrokerRequest;
   orgScopeId: ScopeId;
@@ -512,6 +514,14 @@ export async function brokerCredentialCall(opts: {
       return { ...deny(error === "consent_used" ? 409 : 403, error, message, rec.host), json: current.refusal };
     }
   }
+  const cronId = cronIdOf(claims.threadRef);
+  if (merge && cronId && !(await opts.scheduledSubmission?.(cronId, merge.target)))
+    return deny(
+      403,
+      "auto_pilot_merge_held",
+      "The scheduled watch or original conversation has changed or cannot be verified. Return to live chat before submitting.",
+      rec.host,
+    );
   let result: BrokerResult;
   let action = opts.approvedMerge ? "credential.broker.merge_consent" : undefined;
   if (merge?.readyPullId) {

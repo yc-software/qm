@@ -1,6 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
 import { canReconfigureCron } from "../../plugins/chassis/src/cron.ts";
 import type { Cron } from "../triggers/types.ts";
+import type { SessionStore } from "../sessions/session-store.ts";
+import type { MergeTarget } from "../auto-pilot/merge-gate.ts";
+import type { CapabilityClaims } from "../auth/capability-token.ts";
 import type { CreateCronInput } from "./cron-store.ts";
 import { assertCronRuntime } from "./runtime.ts";
 import { isOneShotSchedule } from "./schedule.ts";
@@ -46,6 +49,33 @@ export function assertWatch(input: CreateCronInput) {
     (input.schedule.until === undefined && !isOneShotSchedule(input.schedule))
   )
     throw new Error("watchKey requires a one-shot or bounded agent task in the originating session without a script");
+}
+
+export async function watchSession(
+  cron: Cron,
+  sessions?: Partial<Pick<SessionStore, "getByThread" | "getForParticipant">>,
+) {
+  if (!cron.watchKey || !cron.sessionRef) return;
+  const origin = await sessions?.getByThread?.(cron.sessionRef);
+  if (!origin || origin.archived || origin.scopeId !== cron.ownerScopeId) return;
+  if (await sessions?.getForParticipant?.(origin.id, cron.owner)) return origin.id;
+}
+
+export async function watchAllowsSubmission(
+  cron: Cron | null,
+  sessions: SessionStore | undefined,
+  actor: CapabilityClaims,
+  target: MergeTarget,
+): Promise<boolean> {
+  if (!cron || !cron.enabled || cron.archived || cron.owner !== actor.actorId || cron.ownerScopeId !== actor.scopeId)
+    return false;
+  if (!cron.watchKey) return true;
+  if (!sessions || cron.watchKey !== `github.com/${target.owner}/${target.repo}#${target.number}`.toLowerCase())
+    return false;
+  const session = await watchSession(cron, sessions);
+  if (!session) return false;
+  const [latest] = await sessions.getItems(session, { messagesOnly: "user", limit: 1 });
+  return !!latest && latest.createdAt < cron.createdAt;
 }
 
 export function validateEdit(before: Cron, fields: Partial<Cron>) {

@@ -5,7 +5,7 @@ import { wornOn, type ScopeId, type TurnRequest, type TurnResult } from "../type
 import type { Cron, CronFireLogEntry, CronFireNote, CronOrigin, CronScript } from "../triggers/types.ts";
 import type { RuntimeChoice } from "../agent/agent.ts";
 import type { IdentityService } from "../identity/identity-service.ts";
-import { isBangCommand } from "./watch.ts";
+import { isBangCommand, watchSession } from "./watch.ts";
 import { cronEnabled, isDeferred, type CronStore } from "./cron-store.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
 import type { IdempotencyStore } from "../idempotency/idempotency-store.ts";
@@ -167,6 +167,7 @@ function renderCronFireInput(
   runtimeProblem?: string | null,
   refusedDelivery?: string,
   finalWatch?: boolean,
+  originSession?: string,
 ): string {
   const task = cron.action ?? "";
   if (!task.trim() || isBangCommand(task)) return task;
@@ -182,6 +183,13 @@ function renderCronFireInput(
     "Follow the task's posting rules. Deliver reminders and scheduled briefings when due, even on quiet runs (one line if nothing is new).",
     "Otherwise, notify only when you need the user's help, something materially changes, or a verified result is worth sharing. One ping per state, not per tick. Check the last note or fire log before asking again. An unchanged blocker, an unanswered question or work merely started isn't news. If there's nothing to report, use finish_silently.",
     ...(readsNotes ? fireNoteLine(cron.lastFireNote) : []),
+    ...(cron.watchKey
+      ? [
+          originSession
+            ? `Before acting read the originating conversation with sessions(action="read", target="${originSession}"). This fire's history is NOT the origin. Stop on cancellation, changed scope or uncertainty. A new user message since arming blocks automatic PR submission; hand back to live chat.`
+            : "The originating conversation is unavailable. Do not act. Stop the watch and report the blocker.",
+        ]
+      : []),
     ...(finalWatch
       ? ["This is the last scheduled run. Report any outstanding blocker; no further wake is scheduled."]
       : []),
@@ -322,12 +330,20 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
           : undefined;
       const notebookOnly = await deps.notebookOnlyMemory?.(cron);
       const managedByQm = await deps.managedByQm?.(cron);
+      const originSession = await watchSession(cron, deps.sessions);
       outcome = await runTrigger(
         { ...triggerDeps, run: deps.run },
         {
           ...cronTriggerAuthority(cron),
           input: (homeRoster) =>
-            renderCronFireInput(cron, cronMentionRoster(cron, homeRoster), runtimeProblem, refusedDelivery, finalWatch),
+            renderCronFireInput(
+              cron,
+              cronMentionRoster(cron, homeRoster),
+              runtimeProblem,
+              refusedDelivery,
+              finalWatch,
+              originSession,
+            ),
           fireKey,
           threadRef,
           surface: "cron",
