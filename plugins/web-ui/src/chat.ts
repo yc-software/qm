@@ -28,6 +28,7 @@ import { Agent } from "@earendil-works/pi-agent-core";
 import type { Attachment } from "@earendil-works/pi-web-ui";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { SlackOutbox } from "./slack-outbox";
+import { inDesktopApp } from "./desktop-computer";
 import { appTag, openInSurface, reactionChips, slackTitle, slackWireBubble } from "./slack-thread-view";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { UserMessageWithAttachments } from "@earendil-works/pi-web-ui";
@@ -928,12 +929,15 @@ export function createChatSurface(
   const keepUnsentSlack = (event: Event): void => {
     if (slackOutbox.unsent()) event.preventDefault();
   };
-  window.addEventListener("beforeunload", keepUnsentSlack);
+  const askBeforeLeaving = (event: Event): void => {
+    if (!inDesktopApp()) keepUnsentSlack(event);
+  };
+  window.addEventListener("beforeunload", askBeforeLeaving);
   window.addEventListener("qm:prepare-update", keepUnsentSlack);
 
   function dispose(): void {
     window.removeEventListener("pagehide", onPageHide);
-    window.removeEventListener("beforeunload", keepUnsentSlack);
+    window.removeEventListener("beforeunload", askBeforeLeaving);
     window.removeEventListener("qm:prepare-update", keepUnsentSlack);
     syncSubagentRowsRefresh(null);
     redrawHooks.delete(redrawForConnector);
