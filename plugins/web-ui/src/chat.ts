@@ -776,6 +776,7 @@ export function createChatSurface(
       },
       convertToLlm: () => [],
     });
+    transcriptViewport.open(messages);
     chatState.agent = agent;
     clearLiveWork();
     resetBackgroundPanel();
@@ -1663,14 +1664,21 @@ export function createChatSurface(
     drawActiveChat();
   }
 
-  function earlierNotice(): TemplateResult | typeof nothing {
-    if (chatState.loadedPage?.page.hasEarlier) return html`<div class="earlier-messages">Latest messages</div>`;
-    if (!chatState.earlierCount) return nothing;
+  function earlierNotice(hidden: number): TemplateResult | typeof nothing {
+    const preview = chatState.loadedPage?.page.hasEarlier;
+    if (!hidden && !preview && !chatState.earlierCount) return nothing;
     return html`<div class="earlier-messages">
       <button
         class="earlier-messages-btn"
+        ?data-preview=${preview && !hidden}
         ?disabled=${chatState.loadingEarlier}
-        @click=${() => void loadEarlierMessages()}
+        @click=${() => {
+          if (hidden) {
+            transcriptViewport.expand();
+            drawActiveChat();
+          } else if (preview && chatState.agent) void replaceTranscriptFromItems(chatState.agent);
+          else void loadEarlierMessages();
+        }}
       >
         ${chatState.loadingEarlier ? "Loading earlier messages…" : "Show earlier messages"}
       </button>
@@ -1813,8 +1821,10 @@ export function createChatSurface(
     const showWelcome = !chatState.ephemeral && !ctx.inbox && !editingApp && welcome.show;
     let messageContent: Array<TemplateResult | typeof nothing> | TemplateResult | typeof nothing = nothing;
     const inheritedOffset = chatState.inheritedExpanded ? chatState.inheritedMessages.length : 0;
+    const start = roSession || chatState.inheritedExpanded ? 0 : transcriptViewport.start(messages);
     if (messages.length) {
-      messageContent = messages.map((m, i) => {
+      messageContent = messages.slice(start).map((m, offset) => {
+        const i = start + offset;
         const at = workRows.drawn.get(i) ?? i;
         const row = messages[at]!;
         const live = (workRows.tails.get(row) ?? row) === liveRow;
@@ -1907,7 +1917,7 @@ export function createChatSurface(
           <section class="chat-scroll readonly-scroll" tabindex="0" aria-label="Conversation">
             ${pinnedStrip()}
             <div class="message-stack">
-              ${inheritedHeader()} ${earlierNotice()} ${messageContent}
+              ${inheritedHeader()} ${earlierNotice(start)} ${messageContent}
               ${
                 !messages.length && !agent.state.isStreaming
                   ? html`<div class="empty compact">No readable messages in this conversation.</div>`
@@ -1925,7 +1935,7 @@ export function createChatSurface(
     } else if (ctx.inbox) {
       content = assistantSidebar({
         context: ctx.inbox.context(),
-        messages: html`${pinnedStrip()} ${inheritedHeader()} ${earlierNotice()} ${messageContent}
+        messages: html`${pinnedStrip()} ${inheritedHeader()} ${earlierNotice(start)} ${messageContent}
         ${waitingSteerRows(agent)}
         ${showStateError(messages, agent.state.errorMessage) ? html`<div class="composer-error inline">${agent.state.errorMessage}</div>` : nothing}`,
         status: liveWorkStatus(agent),
@@ -1966,8 +1976,9 @@ export function createChatSurface(
               <div
                 class="message-stack ${emptyChat ? "empty-stack" : ""} ${sideChats.hasChats() ? "with-side-chats" : ""} ${chatState.groupLayout ? "group-chat" : ""}"
               >
-                ${showWelcome ? welcomeGreeting(!messages.length) : nothing} ${inheritedHeader()} ${earlierNotice()}
-                ${messageContent} ${waitingSteerRows(agent)} ${glanceTier ? nothing : liveWorkStatus(agent)}
+                ${showWelcome ? welcomeGreeting(!messages.length) : nothing} ${inheritedHeader()}
+                ${earlierNotice(start)} ${messageContent} ${waitingSteerRows(agent)}
+                ${glanceTier ? nothing : liveWorkStatus(agent)}
                 ${emptyChat && chatState.ephemeral ? ephemeralEmptyTpl() : nothing}
                 ${emptyChat && !chatState.ephemeral && !editingApp && !showWelcome ? emptyHeading() : nothing}
                 ${ctx.pane ? suggestions : nothing}
@@ -4137,6 +4148,7 @@ export function createChatSurface(
     scrollToBottom,
     holdTranscript: (element) => transcriptViewport.hold(element),
     revealEntry: (seq: number) => {
+      if (transcriptViewport.expand(seq)) drawActiveChat();
       if (chatState.inheritedMessages.some((message) => messageEntrySeqs(message).includes(seq))) {
         chatState.inheritedExpanded = true;
         drawActiveChat();

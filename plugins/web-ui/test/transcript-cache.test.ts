@@ -128,6 +128,20 @@ async function visitThenLeave(id: string, canContinue = true) {
   requests.length = 0;
 }
 
+test("the latest rows paint before older cached history without losing the full transcript", async () => {
+  const history = page(0, 1, 2, 3, 4, 5);
+  transcripts.set("long", history.items);
+  cache.storeTranscript("long", history);
+  await sessions.openSession(session("long"));
+  const stack = () => document.querySelector(".message-stack")!.textContent!;
+  assert.match(stack(), /message 5/);
+  assert.doesNotMatch(stack(), /message 0/);
+  assert.match(mounted(), /message 0/);
+  document.querySelector<HTMLButtonElement>(".earlier-messages-btn")!.click();
+  await settle();
+  assert.match(stack(), /message 0[\s\S]*message 5/);
+});
+
 test("revisiting a session mounts from cache at once, then refreshes the tail in the background", async () => {
   transcripts.set("a", [entry(0, "first question"), entry(1, "first answer")]);
   await visitThenLeave("a");
