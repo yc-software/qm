@@ -7,7 +7,6 @@ import {
   credential,
   activeOwnedAccount,
   type OwnedAccount,
-  proxyAccount,
   request,
   sendExecutionFailure,
   usableAccount,
@@ -256,7 +255,8 @@ async function proxy(ctx: ApiCtx): Promise<void> {
       access.key,
       "/tools/execute/proxy",
       {
-        ...proxyAccount(account),
+        connected_account_id: account.id,
+        user_id: account.user_id,
         endpoint: input.url.href,
         method: input.method,
         ...(input.headers.length

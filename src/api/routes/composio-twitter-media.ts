@@ -1,12 +1,4 @@
-import {
-  ACCOUNT_ID,
-  composioUserIds,
-  credential,
-  activeOwnedAccount,
-  type OwnedAccount,
-  proxyAccount,
-  request,
-} from "./composio.ts";
+import { ACCOUNT_ID, composioUserIds, credential, activeOwnedAccount, type OwnedAccount, request } from "./composio.ts";
 import { sendJson } from "../http.ts";
 import { sniffImageDimensions } from "../../core/image-downscale.ts";
 import { redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
@@ -46,7 +38,7 @@ async function xMedia(
     ctx,
     key,
     "/tools/execute/proxy",
-    { ...proxyAccount(account), endpoint, method: "POST", ...(body ? { body } : {}) },
+    { connected_account_id: account.id, user_id: account.user_id, endpoint, method: "POST", ...(body ? { body } : {}) },
     UPLOAD_TIMEOUT_MS,
   );
   const status = typeof result.status === "number" ? result.status : 0;

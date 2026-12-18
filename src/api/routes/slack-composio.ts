@@ -6,7 +6,6 @@ import {
   ComposioHttpError,
   composioUserIds,
   hasAccountOwner,
-  proxyAccount,
   credential,
   nullIfNotFound,
   request as composioRequest,
@@ -49,7 +48,8 @@ export async function composioSlackConnection(ctx: ApiCtx) {
       continue;
     const proxy = async (method: string, payload?: Record<string, unknown>) => {
       const result = await request(ctx, access.key, "/tools/execute/proxy", {
-        ...proxyAccount(account),
+        connected_account_id: account.id,
+        user_id: account.user_id,
         endpoint: `https://slack.com/api/${method}`,
         method: method === "chat.postMessage" ? "POST" : "GET",
         ...(method === "chat.postMessage"

@@ -171,10 +171,6 @@ export function hasAccountOwner<T extends ComposioAccountRecord>(
   return typeof item.id === "string" && typeof item.user_id === "string" && userIds.includes(item.user_id);
 }
 
-export function proxyAccount(account: OwnedAccount) {
-  return { connected_account_id: account.id, user_id: account.user_id };
-}
-
 export function usableAccount<T extends ComposioAccountRecord>(
   item: T | null | undefined,
   userIds: readonly string[],
@@ -774,7 +770,8 @@ async function completeSlack(ctx: ApiCtx): Promise<void> {
         message: "Slack authorization has not completed. Try again after approving access.",
       });
     const result = await request(ctx, access.key, "/tools/execute/proxy", {
-      ...proxyAccount(account),
+      connected_account_id: account.id,
+      user_id: account.user_id,
       endpoint: "https://slack.com/api/auth.test",
       method: "GET",
     });
