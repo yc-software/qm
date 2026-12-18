@@ -110,7 +110,7 @@ export function modelBudgetMessage(opts: {
   if (opts.ownKey) {
     const where = opts.providersUrl ? `: ${opts.providersUrl}` : " in Settings → Onboarding";
     const next = opts.isAdmin ? `Check that key${where}` : "Ask an admin to check it";
-    return `This workspace's included model budget is used up, and its own model provider key couldn't answer in its place. ${next}.`;
+    return `This workspace's included model budget is used up, and this turn couldn't continue on the workspace's own model provider key. ${next}.`;
   }
   if (opts.isAdmin) {
     return opts.providersUrl
