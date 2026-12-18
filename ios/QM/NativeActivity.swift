@@ -430,13 +430,51 @@ struct NativeActivityService {
 }
 
 private struct NativeActivityIcon: View {
-  let item: NativeWorkItem
+  let name: String
+
+  init(name: String) { self.name = name }
+  init(item: NativeWorkItem) { name = item.activityKind?.icon ?? "wrench" }
 
   var body: some View {
-    Image("Activity-\(item.activityKind?.icon ?? "wrench")")
+    Image("Activity-\(name)")
       .resizable().renderingMode(.template).scaledToFit()
       .frame(width: 15, height: 15)
       .accessibilityHidden(true)
+  }
+}
+
+private struct NativeStepRoll: Transition {
+  func body(content: Content, phase: TransitionPhase) -> some View {
+    content
+      .rotation3DEffect(.degrees(78 * phase.value), axis: (x: 1, y: 0, z: 0), perspective: 0.25)
+      .offset(y: -7 * phase.value)
+      .opacity(phase.isIdentity ? 1 : 0)
+  }
+}
+
+private struct NativeLiveStep: View {
+  let icon: String
+  let title: String
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  private var roll: AnyTransition {
+    reduceMotion
+      ? .identity
+      : AnyTransition(
+        AsymmetricTransition(
+          insertion: NativeStepRoll().animation(QMMotion.stepIconIn),
+          removal: NativeStepRoll().animation(QMMotion.stepIconOut)))
+  }
+
+  var body: some View {
+    ZStack {
+      NativeActivityIcon(name: icon).id(icon).transition(roll)
+    }
+    .animation(reduceMotion ? nil : QMMotion.stepFade, value: icon)
+    ZStack(alignment: .leading) {
+      NativeThinkingLabel(text: title).id(title).transition(.opacity)
+    }
+    .animation(reduceMotion ? nil : QMMotion.stepFade, value: title)
   }
 }
 
@@ -451,7 +489,7 @@ final class NativeWorkDisclosureState {
       get: { self.expanded[key] ?? initiallyExpanded },
       set: { value in
         onInspect()
-        withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : .smooth(duration: 0.25)) {
+        withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : QMMotion.disclosure) {
           self.expanded[key] = value
         }
       })
@@ -606,7 +644,7 @@ struct NativeTimelineWorkRow: View {
           item: item, client: client, user: user, onShowAgents: onShowAgents, onInspect: onInspect
         )
         .padding(.leading, 21).padding(.bottom, 8)
-        .transition(.opacity.combined(with: .offset(y: -4)))
+        .transition(.fold)
       }
     }
     .clipped()
@@ -668,7 +706,7 @@ struct NativeTimelineActivityGroup: View {
             }
           }
           .padding(.top, 4)
-          .transition(.opacity.combined(with: .offset(y: -4)))
+          .transition(.fold)
         }
       }
     }
@@ -702,12 +740,10 @@ struct NativeTimelineActivityGroup: View {
     -> some View
   {
     HStack(spacing: 6) {
-      Image("Activity-\(presentation.icon)")
-        .resizable().renderingMode(.template).scaledToFit()
-        .frame(width: 15, height: 15).accessibilityHidden(true)
       if presentation.animating {
-        NativeThinkingLabel(text: presentation.title)
+        NativeLiveStep(icon: presentation.icon, title: presentation.title)
       } else {
+        NativeActivityIcon(name: presentation.icon)
         Text(presentation.title).font(.footnote).fixedSize(horizontal: false, vertical: true)
       }
       Spacer(minLength: 0)
@@ -729,8 +765,7 @@ struct NativeTimelineActivityGroup: View {
         binding.wrappedValue.toggle()
       } label: {
         HStack(spacing: 6) {
-          Image("Activity-brain").resizable().renderingMode(.template).scaledToFit()
-            .frame(width: 15, height: 15).accessibilityHidden(true)
+          NativeActivityIcon(name: "brain")
           Text(thought.title).font(.footnote)
             .frame(maxWidth: .infinity, alignment: .leading)
           NativeDisclosureChevron(expanded: binding.wrappedValue)
@@ -747,7 +782,7 @@ struct NativeTimelineActivityGroup: View {
         .padding(.leading, 10)
         .overlay(alignment: .leading) { Rectangle().fill(QMTheme.border).frame(width: 2) }
         .padding(.leading, 21).padding(.bottom, 8)
-        .transition(.opacity.combined(with: .offset(y: -4)))
+        .transition(.fold)
       }
     }
     .clipped()
@@ -757,30 +792,32 @@ struct NativeTimelineActivityGroup: View {
 
 struct NativeThinkingLabel: View {
   var text = "Thinking"
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
     Text(text)
       .font(.footnote)
-      .foregroundStyle(.secondary)
       .overlay {
-        if !reduceMotion {
-          TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
+        NativeAnimationTimeline(minimumInterval: 1.0 / 30) { date, moving in
+          if moving {
             GeometryReader { geometry in
               let phase =
-                context.date.timeIntervalSinceReferenceDate
+                date.timeIntervalSinceReferenceDate
                 .truncatingRemainder(dividingBy: 2.55) / 2.55
+              let glint = QMTheme.paper.mix(with: QMTheme.ink, by: 0.2)
               LinearGradient(
-                colors: [.clear, QMTheme.ink.opacity(0.7), .clear],
+                stops: [
+                  .init(color: .clear, location: 0.38), .init(color: glint, location: 0.5),
+                  .init(color: .clear, location: 0.62),
+                ],
                 startPoint: .leading, endPoint: .trailing
               )
               .frame(width: 46)
-              .offset(x: -56 + (geometry.size.width + 112) * min(phase / 0.46, 1))
+              .offset(x: -56 + (geometry.size.width + 66) * min(phase / 0.46, 1))
             }
           }
-          .mask(Text(text).font(.footnote))
-          .accessibilityHidden(true)
         }
+        .mask(Text(text).font(.footnote))
+        .accessibilityHidden(true)
       }
   }
 }

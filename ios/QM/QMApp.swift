@@ -31,6 +31,8 @@ struct RootView: View {
   @State private var choosingWorkspace = false
   @State private var confirmingSignOut = false
   @Environment(\.scenePhase) private var phase
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var listDrawn = false
 
   private var narrowing: Bool {
     model.narrowing || model.webOnly != webOnly
@@ -42,6 +44,7 @@ struct RootView: View {
 
   private var home: some View {
     let contexts = Dictionary(uniqueKeysWithValues: model.contexts.map { ($0.scopeId, $0) })
+    let sections = NativeConversationSection.grouped(visibleConversations, contexts: contexts)
     return NavigationStack(path: $homePath) {
       Group {
         if let identity = model.identity {
@@ -63,7 +66,7 @@ struct RootView: View {
                 .listRowSeparator(.hidden)
             }
             NativeConversationSections(
-              conversations: visibleConversations, contexts: contexts,
+              sections: sections, contexts: contexts,
               selectedID: selectedConversation?.id, updatingIDs: model.updatingConversationIDs,
               onOpen: open, actions: conversationActions
             )
@@ -76,6 +79,11 @@ struct RootView: View {
           .listStyle(.plain)
           .listSectionSpacing(0)
           .listRowSpacing(0)
+          .animation(
+            reduceMotion || !listDrawn || sections.isEmpty ? nil : QMMotion.glide,
+            value: sections.flatMap { [$0.id] + $0.conversations.map(\.id) }
+          )
+          .onChange(of: sections.isEmpty, initial: true) { listDrawn = !sections.isEmpty }
           .environment(\.defaultMinListRowHeight, 40)
           .frame(maxWidth: QMTheme.conversationWidth)
           .frame(maxWidth: .infinity)

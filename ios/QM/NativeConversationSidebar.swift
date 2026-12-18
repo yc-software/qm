@@ -177,7 +177,7 @@ struct NativeGroupAvatars: View {
 }
 
 struct NativeConversationSections<Actions: View>: View {
-  let conversations: [Conversation]
+  let sections: [NativeConversationSection]
   let contexts: [String: WorkspaceContext]
   let selectedID: String?
   let updatingIDs: Set<String>
@@ -185,9 +185,10 @@ struct NativeConversationSections<Actions: View>: View {
   @ViewBuilder let actions: (Conversation) -> Actions
   @State private var collapsedScopes = Set<String>()
   @State private var expandedFolderScopes = Set<String>()
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
-    ForEach(NativeConversationSection.grouped(conversations, contexts: contexts)) { section in
+    ForEach(sections) { section in
       conversationSection(section, contexts: contexts)
     }
   }
@@ -198,8 +199,10 @@ struct NativeConversationSections<Actions: View>: View {
   ) -> some View {
     let expanded = !collapsedScopes.contains(section.id)
     Button {
-      if !collapsedScopes.insert(section.id).inserted {
-        collapsedScopes.remove(section.id)
+      withAnimation(reduceMotion ? nil : QMMotion.glide) {
+        if !collapsedScopes.insert(section.id).inserted {
+          collapsedScopes.remove(section.id)
+        }
       }
     } label: {
       HStack(spacing: 8) {
@@ -253,8 +256,10 @@ struct NativeConversationSections<Actions: View>: View {
     }
     if expanded, section.hasPreview {
       Button(expandedFolderScopes.contains(section.id) ? "Show less" : "Show more") {
-        if !expandedFolderScopes.insert(section.id).inserted {
-          expandedFolderScopes.remove(section.id)
+        withAnimation(reduceMotion ? nil : QMMotion.glide) {
+          if !expandedFolderScopes.insert(section.id).inserted {
+            expandedFolderScopes.remove(section.id)
+          }
         }
       }
       .font(.subheadline).foregroundStyle(.secondary)

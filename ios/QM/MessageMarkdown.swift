@@ -7,6 +7,7 @@ struct MessageMarkdown: View {
   var files: [DeliveredFile] = []
   var textScale: Double = 1
   var textColor: Color? = nil
+  var streaming = false
   @State private var copiedCode: String?
   @State private var previewFile: DeliveredFile?
 
@@ -46,6 +47,7 @@ struct MessageMarkdown: View {
           }
         }
         .background(QMTheme.surface, in: RoundedRectangle(cornerRadius: 10))
+        .streamSolid()
         .markdownMargin(top: 0, bottom: 16)
       }
       .markdownBlockStyle(\.table) { configuration in
@@ -71,6 +73,7 @@ struct MessageMarkdown: View {
       }
       .markdownTheme(.gitHub)
       .textSelection(.enabled)
+      .modifier(StreamFadeEffect(active: streaming, length: text.utf8.count))
       .task(id: copiedCode) {
         guard copiedCode != nil else { return }
         do {

@@ -124,7 +124,7 @@ struct ModelPicker: View {
       VStack(alignment: .leading, spacing: 2) {
         Text(ModelBrand.label(pick.value, configuration)).lineLimit(1)
         if let summary = summary(pick, configuration) {
-          Text(summary).font(.footnote).foregroundStyle(.secondary)
+          summary.font(.footnote).foregroundStyle(.secondary)
         }
       }
       Spacer(minLength: 8)
@@ -150,13 +150,14 @@ struct ModelPicker: View {
     }
   }
 
-  private func summary(_ pick: ModelPick, _ configuration: RuntimeConfiguration) -> String? {
-    var parts: [String] = []
+  private func summary(_ pick: ModelPick, _ configuration: RuntimeConfiguration) -> Text? {
+    var parts: [Text] = []
     if configuration.efforts(model: pick.value).count > 1 {
-      parts.append(RuntimeSelection.effortLabel(pick.effort))
+      parts.append(RuntimeSelection.effortText(pick.effort))
     }
-    if pick.fast { parts.append("Fast") }
-    return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    if pick.fast { parts.append(Text("Fast")) }
+    guard let first = parts.first else { return nil }
+    return parts.dropFirst().reduce(first) { Text("\($0) · \($1)") }
   }
 
   private func caption(_ configuration: RuntimeConfiguration) -> String? {

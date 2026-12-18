@@ -175,8 +175,8 @@ struct NativeDictationSendButton: View {
       } label: {
         Image(systemName: "arrow.clockwise")
           .font(.system(size: 14, weight: .bold))
-          .foregroundStyle(QMTheme.paper)
-          .composerCircle(QMTheme.ink)
+          .foregroundStyle(QMTheme.onCTA)
+          .composerCircle(QMTheme.cta)
       }
       .buttonStyle(.plain)
       .accessibilityLabel(model.retryRecordsAgain ? "Record again" : "Retry transcription")

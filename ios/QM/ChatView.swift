@@ -4,7 +4,7 @@ import SwiftUI
 struct ChatView: View {
   @State private var model: ChatModel
   var initialSequence: Int? = nil
-  @State private var targetSequence: Int?
+  @State private var target: TranscriptTarget?
   @State private var pinsExpanded = false
   @State private var dictation: NativeDictationModel
   @State private var suggestions: NativeSuggestedActivitiesModel
@@ -41,6 +41,8 @@ struct ChatView: View {
   @State private var micPressed = false
   @State private var widenedApproval = "once"
   @State private var approvalReceipt: NativeApprovalReceipt?
+  @State private var awayFromLatest = false
+  @State private var linkedMessageID: String?
   @Environment(\.shellNavRoom) private var navRoom
 
   init(
@@ -52,7 +54,8 @@ struct ChatView: View {
         provider: WorkspaceSpeechToTextProvider(client: model.client)))
     _suggestions = State(initialValue: NativeSuggestedActivitiesModel(client: model.client))
     self.initialSequence = initialSequence
-    _targetSequence = State(initialValue: initialSequence)
+    _target = State(
+      initialValue: initialSequence.map { TranscriptTarget(sequence: $0, linked: true) })
     _followsLatest = State(initialValue: initialSequence == nil)
     _inheritedExpanded = State(initialValue: initialSequence != nil)
   }
@@ -93,7 +96,16 @@ struct ChatView: View {
       guard await model.decide(decided, approved: approved, scope: scope), docked, whole else {
         return
       }
-      approvalReceipt = NativeApprovalReceipt(decided, approved: approved, scope: scope)
+      settle(NativeApprovalReceipt(decided, approved: approved, scope: scope))
+    }
+  }
+
+  private func settle(_ receipt: NativeApprovalReceipt?) {
+    withAnimation(
+      reduceMotion
+        ? nil : QMMotion.ease(receipt == nil ? QMMotion.receiptOut : QMMotion.receiptIn)
+    ) {
+      approvalReceipt = receipt
     }
   }
 
@@ -107,8 +119,8 @@ struct ChatView: View {
     .onScrollGeometryChange(for: TranscriptGeometry.self) { geometry in
       TranscriptGeometry(
         contentHeight: geometry.contentSize.height, viewportHeight: geometry.containerSize.height,
-        nearLatest: geometry.contentSize.height + geometry.contentInsets.bottom
-          - geometry.visibleRect.maxY <= 44)
+        distance: geometry.contentSize.height + geometry.contentInsets.bottom
+          - geometry.visibleRect.maxY)
     } action: { previous, current in
       transcriptLaidOut = current.viewportHeight > 0
       guard transcriptLaidOut else { return }
@@ -119,6 +131,7 @@ struct ChatView: View {
       } else {
         followsLatest = current.nearLatest
       }
+      awayFromLatest = !followsLatest && current.away
     }
     .onScrollPhaseChange { _, phase in
       readerScrolling = [.tracking, .interacting, .decelerating].contains(phase)
@@ -126,7 +139,9 @@ struct ChatView: View {
     .defaultScrollAnchor(initialSequence == nil ? .bottom : .top, for: .initialOffset)
     .defaultScrollAnchor(followsLatest ? .bottom : nil, for: .sizeChanges)
     .defaultScrollAnchor(.top, for: .alignment)
-    .overlay(alignment: .bottomTrailing) { jumpToLatest(proxy) }
+    .overlay(alignment: .bottom) {
+      jumpToLatest(proxy).frame(maxWidth: QMTheme.conversationWidth, alignment: .trailing)
+    }
     .onChange(of: inheritedExpanded) { _, expanded in
       if expanded { proxy.scrollTo("fork-origin", anchor: .top) }
     }
@@ -139,30 +154,31 @@ struct ChatView: View {
     .onChange(of: transcriptLaidOut) { _, laidOut in
       if laidOut { Task { await position(proxy) } }
     }
-    .onChange(of: targetSequence) { _, target in
-      if target != nil { Task { await position(proxy) } }
+    .onChange(of: target) { _, next in
+      if next != nil { Task { await position(proxy) } }
     }
     .onChange(of: model.readingSequence) { _, reading in
       guard let reading else { return }
       model.readingSequence = nil
-      if targetSequence == nil, !followsLatest { targetSequence = reading }
+      if target == nil, !followsLatest { target = TranscriptTarget(sequence: reading) }
     }
   }
 
   private func position(_ proxy: ScrollViewProxy) async {
-    guard transcriptLaidOut, let targetSequence, !model.transcriptEntries.isEmpty else { return }
-    if model.needsEarlierHistory(for: targetSequence) {
+    guard transcriptLaidOut, let target, !model.transcriptEntries.isEmpty else { return }
+    if model.needsEarlierHistory(for: target.sequence) {
       await model.loadEarlier()
       return
     }
     let messages = model.messages
-    let target =
+    let landed =
       messages.last {
-        ($0.sequence ?? Int.max) <= targetSequence
+        ($0.sequence ?? Int.max) <= target.sequence
       } ?? messages.first
-    if let target {
-      proxy.scrollTo(target.id, anchor: .top)
-      self.targetSequence = nil
+    if let landed {
+      proxy.scrollTo(landed.id, anchor: .top)
+      if target.linked { linkedMessageID = landed.id }
+      self.target = nil
     }
   }
 
@@ -282,8 +298,8 @@ struct ChatView: View {
     .onChange(of: model.attachments) { _, _ in model.saveDraft() }
     .onChange(of: model.approvals.map(\.id)) { widenedApproval = "once" }
     .task(id: approvalReceipt?.id) {
-      do { try await Task.sleep(for: .milliseconds(2600)) } catch { return }
-      approvalReceipt = nil
+      do { try await Task.sleep(for: .seconds(QMMotion.receiptHold)) } catch { return }
+      settle(nil)
     }
     .task(id: phase == .background) {
       if phase != .background { await model.resume() } else { model.pause() }
@@ -379,22 +395,17 @@ struct ChatView: View {
     }
   }
 
-  @ViewBuilder
   private func jumpToLatest(_ proxy: ScrollViewProxy) -> some View {
-    if !followsLatest {
-      Button {
-        targetSequence = nil
-        proxy.scrollTo("transcript", anchor: .bottom)
-      } label: {
-        Image(systemName: "arrow.down")
-          .font(.system(size: 18, weight: .semibold)).frame(width: 44, height: 44)
-          .background(QMTheme.paper, in: Circle())
-          .overlay(Circle().strokeBorder(QMTheme.border))
-          .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
+    ZStack {
+      if awayFromLatest {
+        NativeJumpToLatest(model: model) {
+          target = nil
+          proxy.scrollTo("transcript", anchor: .bottom)
+        }
+        .transition(.rise)
       }
-      .accessibilityLabel("Jump to latest message")
-      .padding(16)
     }
+    .animation(reduceMotion ? nil : QMMotion.jump, value: awayFromLatest)
   }
 
   @ViewBuilder
@@ -416,7 +427,7 @@ struct ChatView: View {
             if let sequence = pin.entrySeq {
               Button("Go to message") {
                 followsLatest = false
-                targetSequence = sequence
+                target = TranscriptTarget(sequence: sequence, linked: true)
               }
             }
           }.padding(.vertical, 6)
@@ -527,7 +538,7 @@ struct ChatView: View {
           } label: {
             NativeActionLabel(
               title: "Load earlier messages",
-              busyTitle: targetSequence != nil
+              busyTitle: target != nil
                 ? "Loading selected message…" : "Loading earlier messages…",
               busy: model.loadingEarlier)
           }.disabled(model.loadingEarlier)
@@ -558,7 +569,7 @@ struct ChatView: View {
           }
           .containerRelativeFrame(.vertical, alignment: .center) { height, _ in height * 0.85 }
           // Glide up with the keyboard rather than snapping to the new centre.
-          .animation(.smooth(duration: 0.3), value: composerFocused)
+          .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: composerFocused)
         }
         ForEach(sections) { section in
           VStack(alignment: .leading, spacing: 16) {
@@ -584,11 +595,16 @@ struct ChatView: View {
             }
           }
           .frame(maxWidth: .infinity, alignment: .leading)
+          .overlay {
+            if section.id == linkedMessageID {
+              NativeLinkedFlash { if linkedMessageID == section.id { linkedMessageID = nil } }
+            }
+          }
           .id(section.id)
         }
         if liveTimeline == nil, !model.displayedPartial.isEmpty {
           VStack(alignment: .leading, spacing: 8) {
-            MessageMarkdown(text: model.displayedPartial, client: model.client)
+            MessageMarkdown(text: model.displayedPartial, client: model.client, streaming: true)
           }.accessibilityIdentifier("streamingResponse")
         }
       }
@@ -809,13 +825,13 @@ struct ChatView: View {
   private func send(_ proxy: ScrollViewProxy, declining declined: [Approval] = []) {
     showingAgents = false
     composerFocused = false
-    targetSequence = nil
+    target = nil
     proxy.scrollTo("transcript", anchor: .bottom)
     Task {
       guard await model.send(decliningApprovals: !declined.isEmpty), !declined.isEmpty else {
         return
       }
-      approvalReceipt = NativeApprovalReceipt(declined, approved: false, scope: "once")
+      settle(NativeApprovalReceipt(declined, approved: false, scope: "once"))
     }
   }
 
@@ -829,7 +845,9 @@ struct ChatView: View {
         decide(decided, approved: approved, scope: scope)
       }
       .padding(.horizontal, 8).padding(.top, 6).padding(.bottom, 4)
+      .transition(.arrive)
       Rectangle().fill(QMTheme.border).frame(height: 1).padding(.horizontal, -8)
+        .transition(.arrive)
     } else if let approvalReceipt {
       NativeApprovalReceiptRow(receipt: approvalReceipt)
         .padding(.horizontal, 8).padding(.top, 6)
@@ -930,7 +948,7 @@ struct ChatView: View {
           .disabled(model.sending)
           .transition(.opacity)
           if composerApproves {
-            approveButton.transition(.opacity)
+            approveButton.transition(.arrive)
           } else if !dictation.busy, model.activeRunID != nil,
             model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
             model.attachments.isEmpty
@@ -941,8 +959,8 @@ struct ChatView: View {
               Image(systemName: "stop.fill")
                 .font(.system(size: 12, weight: .bold))
                 .modifier(NativeLoadingPulse(active: stopping))
-                .foregroundStyle(QMTheme.paper)
-                .composerCircle(QMTheme.ink)
+                .foregroundStyle(QMTheme.ink)
+                .composerCircle(QMTheme.paper, border: QMTheme.border)
             }
             .accessibilityLabel(stopping ? "Stopping response" : "Stop response")
             .disabled(stopping)
@@ -964,11 +982,13 @@ struct ChatView: View {
         }
       }
       .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: hasDraft)
+      .animation(reduceMotion ? nil : QMMotion.approve, value: composerApproves)
       if !dictation.busy, dynamicTypeSize.isAccessibilitySize, verticalSizeClass != .compact {
         modelSelector
       }
     }
     .padding(8)
+    .animation(reduceMotion ? nil : QMMotion.rise, value: approvals.map(\.id))
     // Behind the content but above the composer fill, so the glow tints the panel from its
     // edges inward without covering the text.
     .background {
@@ -1054,35 +1074,26 @@ struct ComposerSendLabel: View {
   var body: some View {
     Group {
       if sending {
-        NativeWave().foregroundStyle(QMTheme.paper)
+        NativeWave()
           .transition(.opacity.combined(with: .scale(scale: 0.8)))
       } else {
         Image(systemName: "arrow.up").font(.system(size: 14, weight: .bold))
           .transition(.opacity.combined(with: .scale(scale: 0.8)))
       }
     }
-    .foregroundStyle(QMTheme.paper)
-    .composerCircle(QMTheme.ink.opacity(enabled ? 1 : 0.25))
+    .foregroundStyle(QMTheme.onCTA)
+    .composerCircle(QMTheme.cta.opacity(enabled ? 1 : 0.35))
   }
 }
 
 extension View {
   /// The composer's round buttons: a 32pt circle inside a full 44pt tap target.
-  func composerCircle(_ fill: Color) -> some View {
+  func composerCircle(_ fill: Color, border: Color = .clear) -> some View {
     frame(width: 32, height: 32)
       .background(fill, in: Circle())
+      .overlay(Circle().strokeBorder(border))
       .frame(width: 44, height: 44)
       .contentShape(Rectangle())
-  }
-}
-
-private struct TranscriptGeometry: Equatable {
-  let contentHeight: CGFloat
-  let viewportHeight: CGFloat
-  let nearLatest: Bool
-
-  func sizeChanged(since previous: Self) -> Bool {
-    contentHeight != previous.contentHeight || viewportHeight != previous.viewportHeight
   }
 }
 

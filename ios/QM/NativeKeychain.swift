@@ -188,7 +188,7 @@ struct NativeKeychainView: View {
                 Button(connection.needsReconnect == true ? "Reconnect" : "Connect") {
                   Task { await model.connect(provider) }
                 }
-                .primaryConnectionAction()
+                .primaryAction()
               }
               if connection.connected == true || connection.needsReconnect == true {
                 Button("Disconnect", role: .destructive) { revokingProvider = provider }

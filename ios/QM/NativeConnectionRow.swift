@@ -76,12 +76,6 @@ private struct NativeRemoteLogo: View {
   }
 }
 
-extension View {
-  func primaryConnectionAction() -> some View {
-    buttonStyle(.borderedProminent).foregroundStyle(QMTheme.paper)
-  }
-}
-
 struct NativeServiceLabel<Title: View>: View {
   let service: String
   @ViewBuilder let title: Title
