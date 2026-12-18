@@ -90,7 +90,7 @@ export interface TriggerSpec extends Pick<
   readOnly?: boolean;
   turnWallClockMs?: number;
   errorNotice?: (noteOrStatus: string) => string;
-  requireReply?: () => Promise<boolean>;
+  requireReply?: boolean;
   redrivesHandOff?: boolean;
   onClaimed?: () => Promise<void>;
 }
@@ -538,7 +538,7 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
     scriptVerdict = res.scriptVerdict;
     if (
       (res.status === "silent" || (res.status === "ok" && !res.reply && !res.attachments?.length)) &&
-      (await spec.requireReply?.())
+      spec.requireReply
     ) {
       note = "The check returned no result.";
       await sendErrorNotice(note);

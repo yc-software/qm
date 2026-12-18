@@ -148,7 +148,7 @@ export function cronTools(kit: ToolKit) {
           minLength: 1,
           maxLength: WATCH_KEY_MAX_LENGTH,
           description:
-            "create: stable printable ASCII key without spaces for one bounded task in this session. Reuses the original watch unchanged; check returned task and schedule. No scripts.",
+            "create: stable printable ASCII key without spaces for one bounded task requiring a final report. Silence on the last check sends a missing-result notice. Reuses the original watch unchanged; check returned task and schedule. No scripts.",
         }),
       ),
       title: Type.Optional(

@@ -9,13 +9,13 @@ export function isBangCommand(task: string): boolean {
   return /^!(run|scratch)\s/.test(task.trimStart());
 }
 
-const GITHUB_OWNER_MAX_LENGTH = 39;
-const GITHUB_REPOSITORY_MAX_LENGTH = 100;
+const GITHUB_SIGNUP_LOGIN_MAX_LENGTH = 39;
+const GITHUB_NEW_REPOSITORY_NAME_MAX_LENGTH = 100;
 export const WATCH_KEY_MAX_LENGTH =
   "github.com/".length +
-  GITHUB_OWNER_MAX_LENGTH +
+  GITHUB_SIGNUP_LOGIN_MAX_LENGTH +
   "/".length +
-  GITHUB_REPOSITORY_MAX_LENGTH +
+  GITHUB_NEW_REPOSITORY_NAME_MAX_LENGTH +
   "#".length +
   String(Number.MAX_SAFE_INTEGER).length;
 export const INVALID_WATCH_KEY = `watchKey must be 1 to ${WATCH_KEY_MAX_LENGTH} printable ASCII characters without spaces`;

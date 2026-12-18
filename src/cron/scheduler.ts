@@ -33,7 +33,7 @@ const BUSY_DEFER_MS = 30_000;
 const MAINTENANCE_INTERVAL_MS = 5000;
 const REPAIR_INTERVAL_MS = 60_000;
 
-type FireResult = { authzFailed: boolean; inFlight?: boolean };
+type FireResult = { authzFailed: boolean; inFlight?: boolean; advanced?: boolean };
 
 export type ScriptTrialCron = Pick<Cron, "owner" | "ownerScopeId" | "botActor">;
 
@@ -344,7 +344,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
           },
           ...(cron.message !== undefined ? { message: cron.message } : {}),
           ...(destination ? { destination } : {}),
-          ...(finalWatch ? { requireReply: async () => cronEnabled(await deps.crons.get(cron.id)) } : {}),
+          requireReply: finalWatch,
           ...(failingAlready && !finalWatch
             ? {}
             : {
@@ -378,6 +378,10 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     if (outcome.ownerLeft) await (deps.deleteCron ? deps.deleteCron(cron.id) : deps.crons.delete(cron.id));
     else if (outcome.authzFailed) await deps.crons.setEnabled(cron.id, false);
     if (outcome.authzFailed) return { authzFailed: true };
+    if (finalWatch && scheduledAt !== undefined) {
+      await deps.crons.markFired(cron, t, scheduledAt);
+      return { authzFailed: false, advanced: true };
+    }
     if (retire) await deps.crons.retireCompleted(cron);
     return { authzFailed: false };
   }
@@ -436,9 +440,9 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
   }
 
   async function fireThenAdvance(cron: Cron, t: number, slot: number) {
-    const { authzFailed, inFlight } = await fire(cron, t, `cron:${cron.id}:${slot}`, slot);
+    const { authzFailed, inFlight, advanced } = await fire(cron, t, `cron:${cron.id}:${slot}`, slot);
     if (inFlight) await deps.crons.defer(cron.id, now() + BUSY_DEFER_MS);
-    else if (!authzFailed) await deps.crons.markFired(cron, t, slot);
+    else if (!authzFailed && !advanced) await deps.crons.markFired(cron, t, slot);
   }
 
   const fireDue = async (t: number, observed: number): Promise<void> => {

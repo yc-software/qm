@@ -156,6 +156,7 @@ export function createCronStore(
       const title = normalizeTitle(input.title);
       const { schedule, nextFireAt } = normalizeSchedule(input.schedule, now);
       assertWatch(input);
+      if (input.watchKey !== undefined && input.enabled === false) throw new Error("a watch must start enabled");
       const key = input.watchKey?.toLowerCase();
       const contentId =
         key !== undefined
@@ -301,7 +302,13 @@ export function createCronStore(
         if (!isDeepStrictEqual(cron.schedule, fired.schedule)) return cron;
         const advanceFrom = isCalendarSchedule(cron.schedule) ? (scheduledAt ?? at) : at;
         const { deferUntil: _cleared, ...rest } = cron;
-        return { ...rest, lastFiredAt: at, nextFireAt: advanceNextFireAt(cron.schedule, advanceFrom) };
+        const nextFireAt = advanceNextFireAt(cron.schedule, advanceFrom);
+        return {
+          ...rest,
+          lastFiredAt: at,
+          nextFireAt,
+          ...(cron.watchKey && nextFireAt === undefined ? { enabled: false } : {}),
+        };
       });
     },
     async retireCompleted(fired) {
