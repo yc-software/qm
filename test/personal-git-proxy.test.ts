@@ -18,6 +18,8 @@ import { credentialHandle } from "../src/credentials/keychain.ts";
 import { verifyCapabilityToken, type CapabilityClaims } from "../src/auth/capability-token.ts";
 import { brokerGitHttp } from "../src/api/git-http-broker.ts";
 import type { ApiCtx, BaseCtx } from "../src/api/routes/route.ts";
+import { orgScope } from "../src/config.ts";
+import { createControlService } from "../src/api/control-service.ts";
 import { credentialRoutes } from "../src/api/routes/credentials.ts";
 import { withoutGitHubTokens } from "../src/core/orchestrator/credential-catalog.ts";
 import { personalCredentialId } from "../src/credentials/personal-git.ts";
@@ -88,6 +90,149 @@ async function mergeSession() {
   const { id: sessionId } = await built.sessions.getOrCreateByThread(threadRef, "dm", scope, undefined, "web");
   return { built, sessionId, threadRef };
 }
+
+test("a live personal PR creation arms one bounded watch only for the author's reviewed head", async () => {
+  const { built, github, execute } = await setup();
+  await execute(github, "web");
+  const who = { id: "U1", type: "internal" as const };
+  const threadRef = "dm:U1:git",
+    scope = scopeId("personal", who.id),
+    sha = "b".repeat(40);
+  const { run } = await built.runs.enqueue({
+    sessionId: threadRef,
+    request: {
+      actor: who,
+      surface: "web",
+      origin: { kind: "human" },
+      conversation: { kind: "dm", threadRef, audience: [who] },
+      text: "Deliver the change",
+    },
+  });
+  const live = await built.runs.claimById(run.id, "worker", 60000);
+  assert.ok(live?.leaseToken);
+  const session = await built.sessions.getByThread(threadRef);
+  assert.ok(session);
+  const item = await built.sessions.append(
+    { sessionId: session.id, turnId: run.id },
+    { kind: "UserMessage", text: run.request.text, body: { speakerId: who.id } },
+  );
+  await built.runs.noteTurnUserSeq(run.id, item.seq);
+  const capability: CapabilityClaims = {
+    memory: { read: [scope, orgScope()] },
+    actorId: who.id,
+    scopeId: scope,
+    audienceScopeId: scope,
+    internalAudience: true,
+    personAuthority: true,
+    autoPilot: true,
+    credentials: [github],
+    threadRef,
+    runId: run.id,
+    chatReplyRunId: run.id,
+    runLeaseToken: live.leaseToken,
+    exp: Date.now() + 60000,
+  };
+  const repo = { full_name: "Acme/Repo" };
+  const pull = { state: "open", draft: false, number: 42, base: { repo }, head: { repo, sha } };
+  const body = { method: "POST", url: "https://api.github.com/repos/acme/repo/pulls", credential: github };
+  let answer = "stop";
+  let calls = 0;
+  const send = async (extra = {}, claims = {}, status = 201) => {
+    const text = JSON.stringify({ ...pull, ...extra });
+    let returned;
+    await credentialRoutes[0]!.handle({
+      tenant: testTenant,
+      body,
+      capability: { ...capability, ...claims },
+      app: built.app,
+      deps: {
+        ...built,
+        control: createControlService(built.app, built.scheduler),
+        autoPilotAsk: async () => {
+          calls++;
+          return { answer, model: "test" };
+        },
+        brokerFetch: async () => ({ status, text: async () => text }),
+      },
+      res: { writeHead: () => {}, getHeader: () => undefined, end: (s: string) => (returned = JSON.parse(s).body) },
+    } as unknown as ApiCtx);
+    assert.equal(returned, text);
+  };
+  const jobs = () => built.crons.ownedBy(scope);
+  const review = async (by: string) =>
+    built.autoPilotReviews!.put(sha, {
+      id: sha,
+      by,
+      at: Date.now(),
+      subject: { kind: "commit", repo: "acme/repo", base: "origin/main", from: "c".repeat(40) },
+      verdict: "accept",
+      findings: [],
+      answer: "",
+      model: "test",
+    });
+  await send();
+  await review("other");
+  await send();
+  await review(who.id);
+  await send({ draft: true });
+  await send({ head: { sha, repo: { full_name: "someone/repo" } } });
+  await send({}, { runLeaseToken: "stale" });
+  await send({}, { chatReplyRunId: "different" });
+  await send({}, { autoPilot: undefined });
+  await send({}, {}, 422);
+  assert.equal(calls, 0);
+  await send();
+  assert.equal(calls, 1);
+  assert.equal((await jobs()).length, 0);
+  answer = "submit";
+  await Promise.all([send(), send()]);
+  const watches = await jobs();
+  assert.equal(watches.length, 1);
+  const watch = watches[0]!;
+  assert.equal(watch.sessionRef, threadRef);
+  assert.equal(watch.watchKey, "github.com/acme/repo#42");
+  assert.equal(watch.watchSubmitSha, sha);
+  assert.ok(watch.nextFireAt! > Date.now());
+  assert.ok(watch.schedule.until! > watch.nextFireAt!);
+  assert.ok(watch.schedule.until! <= watch.createdAt + 30 * 60_000);
+  await built.crons.update(watch.id, { enabled: false });
+  await send();
+  assert.equal((await jobs())[0]?.enabled, false);
+  answer = "unknown";
+  await send({ number: 43 });
+  const uncertain = (await jobs()).find((job) => job.watchKey === "github.com/acme/repo#43");
+  assert.ok(uncertain);
+  assert.equal(uncertain.watchSubmitSha, undefined);
+  assert.equal(uncertain.schedule.everyMs, undefined);
+  answer = "once";
+  await send({ number: 44 });
+  const once = (await jobs()).find((job) => job.watchKey === "github.com/acme/repo#44");
+  assert.equal(once?.watchSubmitSha, sha);
+  assert.equal(once?.schedule.everyMs, undefined);
+  const childRef = `agent:main:subagent:${randomUUID()}`;
+  const child = await built.sessions.getOrCreateByThread(childRef, "dm", scope);
+  const opened = await built.runs.enqueue({
+    sessionId: childRef,
+    request: {
+      ...run.request,
+      origin: { kind: "automation" },
+      sessionSenderId: session.id,
+      delegatingRunId: run.id,
+      conversation: { ...run.request.conversation, threadRef: childRef },
+    },
+  });
+  const worker = await built.runs.claimById(opened.run.id, "other-worker", 60000);
+  const delegated = { threadRef: childRef, runId: opened.run.id, runLeaseToken: worker?.leaseToken };
+  answer = "monitor";
+  await send({ number: 45 }, delegated);
+  assert.equal((await jobs()).length, 3);
+  await built.sessions.setParentSession(child.id, session.id);
+  await send({ number: 45 }, delegated);
+  const monitored = (await jobs()).find((job) => job.watchKey === "github.com/acme/repo#45");
+  assert.equal(monitored?.sessionRef, threadRef);
+  assert.equal(monitored?.watchSubmitSha, undefined);
+  assert.equal(monitored?.schedule.everyMs, 600000);
+});
 
 test("a submission claim checks the transcript, queue, lease and question in the same statement", async () => {
   const { built, sessionId, threadRef } = await mergeSession();

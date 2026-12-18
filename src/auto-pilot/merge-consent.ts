@@ -11,8 +11,8 @@ import type { MergeQuestionStore } from "./merge-questions.ts";
 import { delegatedAuthorization } from "../sessions/session-syscalls.ts";
 import type { Run, RunStore } from "../runs/run-store.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
-import { answersPersonInChat } from "../core/turn-origin.ts";
 import { untrustedText } from "../util/text.ts";
+import { liveBrokerRun, originalChatReply } from "./broker-chat-run.ts";
 
 const MERGE_CONSENT_PROMPT = readFileSync(new URL("./merge-consent.md", import.meta.url), "utf8");
 
@@ -81,18 +81,7 @@ export async function chatMergeConsent(
         : `Leave the PR open: ${reason}.`,
     },
   });
-  const liveRun = async () => {
-    const run = claims.runId ? await deps.runs.get(claims.runId) : undefined;
-    return run &&
-      run.request.actor.id === claims.actorId &&
-      run.sessionId === claims.threadRef &&
-      run.status === "running" &&
-      run.leaseToken &&
-      run.leaseToken === claims.runLeaseToken &&
-      (run.leaseExpiresAt ?? 0) > Date.now()
-      ? run
-      : undefined;
-  };
+  const liveRun = () => liveBrokerRun(deps.runs, claims);
   const run = await liveRun();
   if (!run) return refuse("this turn's run is no longer live");
   const question = (id: string, threadRef: string) => ({
@@ -117,16 +106,11 @@ export async function chatMergeConsent(
   if (!ask) return refuse("no model is configured to read the reply");
   if (!claims.chatReplyRunId) return askAgain("this turn does not answer the person's own message");
   const replyId = claims.chatReplyRunId;
-  const replyFor = (live: Run) => (replyId === live.id ? live : deps.runs.get(replyId));
-  const eligible = (live: Run, original: Run | null): original is Run =>
-    !!original &&
-    original.id === replyId &&
-    original.request.actor.id === live.request.actor.id &&
-    answersPersonInChat(original.request, original.request.conversation.kind);
+  const replyFor = (live: Run) => originalChatReply(deps.runs, live, replyId);
   const validContinuation = (live: Run, original: Run) =>
     !live.request.approval || (live.request.approval.approved && original.sessionId === live.sessionId);
   const replied = await replyFor(run);
-  if (!eligible(run, replied)) return refuse("the original turn no longer answers the person's own message");
+  if (!replied) return refuse("the original turn no longer answers the person's own message");
   if (!validContinuation(run, replied)) return askAgain("the original reply is no longer valid for this continuation");
   const source = run.sessionId === replied.sessionId ? run : replied;
   if (deps.questionOnly) return askAgain("this request only prepares a question; it cannot approve or merge", source);
@@ -158,7 +142,7 @@ export async function chatMergeConsent(
     if (!live) return { why: "the turn stopped or its lease changed before submission" };
     const original = await replyFor(live);
     if (
-      !eligible(live, original) ||
+      !original ||
       original.sessionId !== replied.sessionId ||
       original.turnUserSeq !== replied.turnUserSeq ||
       original.createdAt !== replied.createdAt ||

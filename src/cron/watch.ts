@@ -54,7 +54,7 @@ export function assertWatch(input: CreateCronInput) {
 }
 
 export async function watchSession(
-  cron: Cron,
+  cron: Pick<Cron, "watchKey" | "sessionRef" | "ownerScopeId" | "owner">,
   sessions?: Partial<Pick<SessionStore, "getByThread" | "getForParticipant">>,
 ) {
   if (!cron.watchKey || !cron.sessionRef) return;

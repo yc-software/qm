@@ -87,7 +87,8 @@ export async function followUps(
   run: Run,
   replied: Run,
 ): Promise<
-  { evidence: Reply[]; inputs: ChatInput[]; lastUserItem: Item; completed: Record<string, number> } | { why: string }
+  | { evidence: Reply[]; inputs: ChatInput[]; lastUserItem: Item; completed: Record<string, number> }
+  | { why: string; stopped?: true }
 > {
   const { actor, conversation, text } = replied.request;
   const items = await sessions.getItems(sessionId, { sinceSeq: reply.seq, messagesOnly: "user" });
@@ -128,7 +129,7 @@ export async function followUps(
         input.reason === PARENT_INTERRUPT
       )
         continue;
-      return { why: "the run was stopped" };
+      return { why: "the run was stopped", stopped: true };
     }
     if (kind === "unknown") return { why: "unverified steering receipt" };
     const item = kind === "done" ? byTurn.get(runId) : recorded[index];
