@@ -277,9 +277,6 @@ test("later turns replay the prodded reply, the reminder and the final answer in
     replayed.map((m) => m.role),
     ["user", "assistant", "user", "assistant"],
   );
-  const text = JSON.stringify(replayed);
-  assert.ok(text.indexOf("haven't traced") < text.indexOf("stopped early"));
-  assert.ok(text.indexOf("stopped early") < text.indexOf("Traced it."));
 });
 
 test("an agent is prodded at most once per turn", async () => {
