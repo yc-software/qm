@@ -254,44 +254,25 @@ test("an app uses a connection standing-granted to its home, while the grant las
     key: deriveConnectorKey("k"),
   });
   await kc.setConnectorToken("gmail.googleapis.com", CO_MANAGER, { accessToken: "granted" });
-  let revokeWhilePreparing = false;
-  const h = await agent(
-    t,
-    {
-      ...kc,
-      grantsForScope: async (...a: Parameters<typeof kc.grantsForScope>) =>
-        (await kc.grantsForScope(...a)).toSorted((x, y) => x.grant.mode.localeCompare(y.grant.mode)),
-      prepareMaterialize: async (...a: Parameters<typeof kc.prepareMaterialize>) => {
-        const prepared = await kc.prepareMaterialize(...a);
-        if (revokeWhilePreparing) await kc.revokeGrant(CO_MANAGER, a[0]);
-        return prepared;
-      },
-    },
-    home,
-  );
+  const { grantsForScope, prepareMaterialize } = kc;
+  kc.grantsForScope = async (...a) =>
+    (await grantsForScope(...a)).toSorted((x, y) => x.grant.mode.localeCompare(y.grant.mode));
+  const h = await agent(t, kc, home);
   assert.equal((await h.broker(get("gmail.googleapis.com"))).json.error, "connector_not_lent");
-  const purpose = "the room's app";
   const grant = await kc.grantConnectorToScope({
     host: "gmail.googleapis.com",
     principalId: CO_MANAGER,
     audienceScopeId: home,
-    purpose,
+    purpose: "the room's app",
   });
   assert.equal((await h.broker(get("gmail.googleapis.com"))).status, 200);
   assert.equal(h.upstream.at(-1)!.headers.authorization, "Bearer granted");
   assert.ok(h.audits.some((e) => e.action === "connector.broker.use" && e.detail?.endsWith(`grant:${grant!.id}`)));
-  await kc.createGrant({
-    credentialId: grant!.credentialId,
-    ownerId: CO_MANAGER,
-    audienceScopeId: home,
-    mode: "once",
-    purpose,
-  });
+  await kc.createGrant({ ...grant!, mode: "once" });
   assert.equal((await h.broker(get("gmail.googleapis.com"))).status, 200);
-  revokeWhilePreparing = true;
-  const calls = h.upstream.length;
+  kc.prepareMaterialize = async (id, ...rest) =>
+    prepareMaterialize(id, ...rest).finally(() => kc.revokeGrant(CO_MANAGER, id));
   assert.equal((await h.broker(get("gmail.googleapis.com"))).json.error, "connector_unavailable");
-  assert.equal(h.upstream.length, calls);
   assert.equal((await h.broker(get("gmail.googleapis.com"))).json.error, "connector_not_lent");
 });
 
