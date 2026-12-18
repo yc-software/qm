@@ -874,6 +874,9 @@ test("an armed turn reaches GitHub only through the broker, which calls the API 
   assert.equal(env.GITHUB_TOKEN, undefined);
   const claims = (await verifyCapabilityToken(env.AGENT_CREDENTIAL_TOKEN!, TEST_CAPABILITY_SECRET))!;
   assert.equal(claims.autoPilot, true);
+  assert.ok(claims.memory?.read.includes(claims.scopeId));
+  assert.equal(claims.memory?.write, undefined);
+  assert.equal(claims.memory?.orgWrite, undefined);
   assert.equal(claims.chatReplyRunId, undefined);
   const fromChat = await execute(github, "web");
   const chatClaims = (await verifyCapabilityToken(fromChat.AGENT_CREDENTIAL_TOKEN!, TEST_CAPABILITY_SECRET))!;

@@ -1,8 +1,9 @@
 import { contentId } from "../sandbox/review-gate.ts";
 import type { DeployFile } from "../deploy/deploy-service.ts";
-import { errMessage } from "../util/errors.ts";
+import { errMessage, swallow } from "../util/errors.ts";
 import { countTokensUntilOverBudget } from "../util/tokens.ts";
-import { tierOf, type Tier } from "./tier.ts";
+import { HOLD_REVIEW, type ApprovalPolicy } from "./approval-policy.ts";
+import { tierOf, protectedPaths, type Tier } from "./tier.ts";
 import {
   cleared,
   endingJson,
@@ -12,6 +13,7 @@ import {
   repoFacts,
   REVIEWER_PROMPT,
   reviewPrompt,
+  tierPrompt,
   TIER_REVIEWER_PROMPT,
   type ReviewRecord,
   type ReviewSource,
@@ -32,7 +34,7 @@ export interface AutoPilotTurn {
   run(sandboxId?: string): Promise<Run>;
   collect(dir: string, sandboxId?: string): Promise<DeployFile[]>;
   ownNotebook(): Promise<string>;
-  approvalFacts(): Promise<Array<{ text: string; org: boolean }>>;
+  approvalPolicy(repo: string): Promise<ApprovalPolicy>;
   searchMemory(query: string, limit: number): Promise<string[]>;
   signal?: AbortSignal;
 }
@@ -45,12 +47,13 @@ export interface ReviewOutcome {
 }
 
 export interface AutoPilot {
+  policy(repo: string): Promise<string>;
   review(request: ReviewRequest): Promise<ReviewOutcome>;
   waive(id: string, waivers: ReadonlyArray<{ finding: string; reason: string }>): Promise<ReviewRecord>;
   contentReviewed(files: readonly DeployFile[]): Promise<{ id: string; reviewed: boolean }>;
 }
 
-type ApprovalRules = { policy: string[]; holds: string[] } | { problem: string };
+type ApprovalRules = ApprovalPolicy | { problem: string };
 
 const MEMORY_PAGE = 50;
 const ANSWER_ROOM_TOKENS = 16_000;
@@ -74,25 +77,36 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
     return asked;
   }
 
-  async function decide(tier: Tier, change: string, rules: ApprovalRules): Promise<Tier> {
+  async function decide(tier: Tier, change: ReviewSource["change"], rules: ApprovalRules): Promise<Tier> {
     if (tier.label !== "review") return tier;
     if ("problem" in rules)
       return {
         label: "needs-human",
-        reasons: [`QM could not read this repo's auto-approval rules from memory: ${rules.problem}`],
+        reasons: [`QM could not read this repo's auto-approval policy: ${rules.problem}`],
       };
-    const prompt = [
-      change,
-      ...(rules.policy.length
-        ? [
-            `The organization's auto-approval policy for this repo. Where it differs from your instructions, follow it, whether it allows more or less:\n${rules.policy.join("\n")}`,
-          ]
-        : []),
-      ...(rules.holds.length
-        ? [`Further holds from other notebooks. They only add holds and never allow more:\n${rules.holds.join("\n")}`]
-        : []),
-    ].join("\n\n");
+    const prompt = tierPrompt(rules.repo, change, rules.policy);
     const { label, reason } = endingJson((await ask(TIER_REVIEWER_PROMPT, prompt)).answer, "label");
+    if (label === "low-risk" && (rules.guidance || rules.holds.length)) {
+      const limits = JSON.stringify({
+        repo: rules.repo,
+        conversationGuidance: rules.guidance,
+        additionalHolds: rules.holds,
+        change,
+      });
+      try {
+        const answer = await ask(HOLD_REVIEW, limits);
+        if (JSON.parse(answer.answer).held !== false)
+          return {
+            ...tier,
+            decision: "needs-human",
+            reason: "The conversation's merge limits require a person or are unclear.",
+          };
+      } catch (error) {
+        if (turn.signal?.aborted) throw error;
+        swallow("auto-pilot standing limits review", error);
+        return { ...tier, decision: "needs-human", reason: "Could not verify the conversation's merge limits." };
+      }
+    }
     return {
       ...tier,
       decision: label === "low-risk" ? "low-risk" : "needs-human",
@@ -105,18 +119,20 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
     subject: ReviewRecord["subject"],
     source: ReviewSource,
     raw?: string,
-    approval: ApprovalRules = { policy: [], holds: [] },
+    approval?: ApprovalRules,
   ) {
     const asked = await ask(REVIEWER_PROMPT, reviewPrompt(source));
     const review = parseReview(asked.answer);
-    const change = `<document name="${source.change.name}">\n${source.change.body}\n</document>`;
     const tier =
-      raw !== undefined && review.verdict === "accept" ? await decide(tierOf(raw), change, approval) : undefined;
+      raw !== undefined && approval && review.verdict === "accept"
+        ? await decide(tierOf(raw), source.change, approval)
+        : undefined;
     const record: ReviewRecord = {
       id,
       subject,
       ...review,
       ...(tier ? { tier } : {}),
+      ...(tier && approval && "revision" in approval ? { approvalRevision: approval.revision } : {}),
       model: asked.model,
       by: turn.actorId,
       at: Date.now(),
@@ -133,17 +149,21 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
     }
   }
 
-  async function approvalRules(repo: string): Promise<ApprovalRules> {
-    const prefixes = [repo, "*"].map((name) => `auto-pilot approval [${name.toLowerCase()}]`);
-    const facts = (await turn.approvalFacts())
-      .map((fact) => ({ ...fact, text: fact.text.trim() }))
-      .filter((fact) => prefixes.some((prefix) => fact.text.toLowerCase().startsWith(prefix)));
-    const policy = [...new Set(facts.filter((fact) => fact.org).map((fact) => fact.text))];
-    const holds = [...new Set(facts.filter((fact) => !fact.org).map((fact) => fact.text))];
-    return { policy, holds: holds.filter((fact) => !policy.includes(fact)) };
-  }
-
   return {
+    async policy(repo) {
+      const { revision, policy, holds, guidance } = await turn.approvalPolicy(repo);
+      return JSON.stringify({
+        repo: repo.toLowerCase(),
+        revision,
+        protectedPaths,
+        defaultPolicy: TIER_REVIEWER_PROMPT,
+        organizationOverrides: policy,
+        additionalHolds: holds,
+        conversationGuidance: guidance,
+        requires:
+          "Accepted review, no holds, current policy and reviewed range, passing checks, resolved threads, clean merge state. The request can further restrict delivery.",
+      });
+    },
     async review(request) {
       if ("publishDir" in request) {
         const files = await turn.collect(request.publishDir, request.sandboxId);
@@ -164,7 +184,7 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
           (facts) => ({ facts }),
           (error: unknown) => ({ facts: [], problem: errMessage(error) }),
         ),
-        approvalRules(checkout.repo).catch((error: unknown) => ({ problem: errMessage(error) })),
+        turn.approvalPolicy(checkout.repo).catch((error: unknown) => ({ problem: errMessage(error) })),
       ]);
       const record = await judge(
         checkout.sha,

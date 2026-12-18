@@ -10,6 +10,14 @@ const protectedNames = new Set(
 );
 const LINK_MODES = ["120000", "160000"];
 
+export const protectedPaths = {
+  directories: [...protectedDirectories],
+  names: [...protectedNames],
+  prefixes: ["dockerfile", "compose.", ".env"],
+  suffixes: [".tf", ".tfvars"],
+  modes: LINK_MODES,
+};
+
 export interface Tier {
   label: "review" | "needs-human";
   reasons: string[];
@@ -22,11 +30,8 @@ function protectedPath(path: string): boolean {
   const name = segments.at(-1)!.toLowerCase();
   return (
     protectedNames.has(name) ||
-    name.startsWith("dockerfile") ||
-    name.startsWith("compose.") ||
-    name.startsWith(".env") ||
-    name.endsWith(".tf") ||
-    name.endsWith(".tfvars") ||
+    protectedPaths.prefixes.some((prefix) => name.startsWith(prefix)) ||
+    protectedPaths.suffixes.some((suffix) => name.endsWith(suffix)) ||
     segments.slice(0, -1).some((part) => protectedDirectories.has(part.toLowerCase()))
   );
 }

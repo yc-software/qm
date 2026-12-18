@@ -1,3 +1,4 @@
+import { approvalMemory, HOLD_REVIEW, readApprovalPolicy } from "../src/auto-pilot/approval-policy.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -40,6 +41,8 @@ function checkout(carried = true, initial = false) {
 function pilot(dir: string, answer: string, facts: string[] = [], approval: { text: string; org: boolean }[] = []) {
   const records = new Map<string, ReviewRecord>();
   const prompts: string[] = [];
+  const access = approvalMemory({ read: ["personal:U1", "org:demo", "team:extra"] }, "personal:U1");
+  const limits = { guidance: "", held: false };
   const turn: Parameters<typeof createAutoPilot>[0] = {
     store: {
       get: async (id) => records.get(id) ?? null,
@@ -48,6 +51,7 @@ function pilot(dir: string, answer: string, facts: string[] = [], approval: { te
     },
     ask: async (system, prompt) => {
       prompts.push(prompt);
+      if (system === HOLD_REVIEW) return { answer: JSON.stringify({ held: limits.held }), model: "reviewer-model" };
       const tiering = system === TIER_REVIEWER_PROMPT;
       return { answer: tiering ? '{"label": "low-risk", "reason": "copy"}' : answer, model: "reviewer-model" };
     },
@@ -61,10 +65,26 @@ function pilot(dir: string, answer: string, facts: string[] = [], approval: { te
     },
     collect: async () => [],
     ownNotebook: async () => "",
-    approvalFacts: async () => approval,
+    approvalPolicy: (repo) =>
+      readApprovalPolicy(
+        repo,
+        { scopeId: "personal:U1", actorId: "U1", exp: 1 },
+        {
+          read: async (scope) =>
+            approval
+              .filter((f) => f.org === scope.startsWith("org:"))
+              .map((f) => f.text)
+              .join("\n"),
+          query: async () => [],
+          capture: async () => 0,
+          recall: async () => [],
+        },
+        { captureSoulSnapshot: async (scopeId) => ({ scopeId, version: 1, content: limits.guidance }) },
+        access,
+      ),
     searchMemory: async () => facts,
   };
-  return { autoPilot: createAutoPilot(turn), turn, records, prompts };
+  return { autoPilot: createAutoPilot(turn), turn, records, prompts, limits };
 }
 
 const finding = { file: "src/a.ts", line: 1, guardrail: "SC-1", severity: "high", why: "w", fix: "f" };
@@ -110,7 +130,7 @@ test("a clean app change goes to the tier reviewer with the org's approval polic
     { text: "Auto-pilot approval [acme/app] Hold changes to exported constants.", org: false },
     { text: "Auto-pilot approval [acme/web] X", org: false },
   ];
-  const { autoPilot, records, prompts, turn } = pilot(dir, ACCEPT, [], approval);
+  const { autoPilot, records, prompts, turn, limits } = pilot(dir, ACCEPT, [], approval);
   await autoPilot.review({ dir, base: "main" });
   assert.deepEqual(records.get(head)?.tier, {
     label: "review",
@@ -119,22 +139,46 @@ test("a clean app change goes to the tier reviewer with the org's approval polic
     reason: "copy",
   });
   assert.ok(prompts[1]!.includes("+export const a = 3"));
-  const [, orgPart, holdPart] = prompts[1]!.split("\n\n").slice(-3);
-  assert.ok(orgPart!.includes("follow it, whether it allows more or less") && orgPart!.endsWith("may merge."));
-  assert.equal(
-    holdPart,
-    "Further holds from other notebooks. They only add holds and never allow more:\nAuto-pilot approval [acme/app] Hold changes to exported constants.",
-  );
+  assert.equal(approvalMemory({ read: ["personal:U1"] }, "personal:U1"), undefined);
+  assert.deepEqual(approvalMemory({ read: ["personal:U1", "org:demo", "team:extra", "org:demo"] }, "personal:U1"), {
+    read: ["personal:U1", "org:demo"],
+  });
+  assert.equal(JSON.parse(prompts[1]!).repo, "acme/app");
+  assert.equal(JSON.parse(prompts[2]!).repo, "acme/app");
+  const inspect = async () => JSON.parse(await autoPilot.policy("ACME/APP"));
+  const initial = await inspect();
+  assert.deepEqual(initial.organizationOverrides, [policy]);
+  assert.deepEqual(initial.additionalHolds, [approval[3]!.text]);
+  assert.equal(records.get(head)?.approvalRevision, initial.revision);
   assert.equal(mergeable(records.get(head)!), true);
+  approval.push({ org: false, text: "Auto-pilot approval [other/repo] Hold all" });
+  assert.equal((await inspect()).revision, initial.revision);
+  approval.push({ org: true, text: "Auto-pilot approval [acme/app] Hold exports" });
+  const changed = await inspect();
+  assert.notEqual(changed.revision, initial.revision);
+  limits.guidance = "Only UI fixes can merge automatically.";
+  limits.held = true;
+  await autoPilot.review({ dir, base: "main" });
+  assert.notEqual(records.get(head)?.approvalRevision, changed.revision);
+  assert.equal(mergeable(records.get(head)!), false);
+  for (const failure of [undefined, { answer: "not JSON", model: "reviewer-model" }]) {
+    const flaky = createAutoPilot({
+      ...turn,
+      ask: async (system, prompt) => (system === HOLD_REVIEW ? failure : turn.ask(system, prompt)),
+    });
+    const { record } = await flaky.review({ dir, base: "main" });
+    assert.equal(record.verdict, "accept");
+    assert.equal(record.tier?.decision, "needs-human");
+  }
   const unread = createAutoPilot({
     ...turn,
-    approvalFacts: async () => {
+    approvalPolicy: async () => {
       throw new Error("memory_provider_timeout");
     },
   });
   await unread.review({ dir, base: "main" });
   assert.deepEqual(records.get(head)?.tier?.reasons, [
-    "QM could not read this repo's auto-approval rules from memory: memory_provider_timeout",
+    "QM could not read this repo's auto-approval policy: memory_provider_timeout",
   ]);
   assert.equal(mergeable(records.get(head)!), false);
 });
