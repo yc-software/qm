@@ -21,6 +21,7 @@ export interface SessionMessage {
   peerReturn?: true;
   consumedByRun?: string;
   reportDue?: true;
+  reportAfter?: number;
 }
 
 export function createSessionMailbox(backing: DurableMap<SessionMessage>) {
@@ -69,16 +70,17 @@ export function createSessionMailbox(backing: DurableMap<SessionMessage>) {
       return backing.select({ where: { field: "reportDue", anyOfFold: ["true"] }, limit: 100, afterId });
     },
     async reportsDueFrom(runId: string): Promise<SessionMessage[]> {
-      const rows = await backing.select({
-        where: { field: "reportDue", anyOfFold: ["true"], and: { field: "consumedByRun", anyOfFold: [runId] } },
-      });
+      const rows = await backing.select({ where: { field: "reportDue", anyOfFold: ["true"] } });
       return rows.filter((row) => row.consumedByRun === runId).sort((a, b) => a.createdAt - b.createdAt);
+    },
+    async deferReport(ids: string[], delayMs: number): Promise<void> {
+      for (const id of ids) await backing.merge(id, { reportAfter: Date.now() + delayMs });
     },
     async claimReportTenants(): Promise<ClaimedRow[]> {
       return backing.claimTenantsWhere("reportDue", "true");
     },
     async reported(ids: string[]): Promise<void> {
-      for (const id of ids) await backing.merge(id, { reportDue: undefined });
+      for (const id of ids) await backing.merge(id, { reportDue: undefined, reportAfter: undefined });
     },
   };
 }

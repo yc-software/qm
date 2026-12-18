@@ -66,6 +66,7 @@ import {
   stoppableRoot,
 } from "./sessions/session-syscalls.ts";
 import {
+  peerReportDue,
   returnPeerRun,
   returnSubagentRun,
   settleTreeWakes,
@@ -2751,8 +2752,10 @@ export function buildApp(
   let lastSignalPrune = 0;
   const returnSessionRun = (run: Run) =>
     advisoryLock.withLock("session-tree-admission", () => returnSubagentRun(subagentMail, run));
-  const returnPeerReport = (run: Run) =>
-    advisoryLock.withLock("session-tree-admission", () => returnPeerRun(subagentMail, run));
+  const returnPeerReport = async (run: Run) => {
+    if (await peerReportDue(subagentMail, run))
+      await advisoryLock.withLock("session-tree-admission", () => returnPeerRun(subagentMail, run));
+  };
   runs.onTerminal((run) => {
     if (isSubagentThreadRef(run.sessionId)) void returnSessionRun(run).catch(swallowAs("sessions: return", undefined));
     else void returnPeerReport(run).catch(swallowAs("sessions: peer report", undefined));
