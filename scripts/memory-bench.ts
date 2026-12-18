@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { writeFileSync } from "node:fs";
 import { createAgent, agentConfigOptions } from "../src/agent/agent-run.ts";
-import { configRouteOptions, createModelRoutes } from "../src/model/model-route.ts";
+import { configModelRoutes } from "../src/model/model-route.ts";
 import { loadConfig } from "../src/config.ts";
 import { createPostgresMemoryService } from "../src/memory/postgres-memory-service.ts";
 import { readBootTenant } from "../src/tenants/boot.ts";
@@ -51,7 +51,7 @@ if (!databaseUrl) throw new Error("DATABASE_URL is required");
 const config = loadConfig();
 const agent = createAgent({
   ...agentConfigOptions(config),
-  routes: createModelRoutes(configRouteOptions(config)),
+  routes: configModelRoutes(config),
   tempDirPrefix: "membench",
 });
 if (!agent.oneShot) {

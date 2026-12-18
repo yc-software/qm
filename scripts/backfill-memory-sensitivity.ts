@@ -3,7 +3,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import pg from "pg";
 import { createAgent, agentConfigOptions } from "../src/agent/agent-run.ts";
-import { configRouteOptions, createModelRoutes } from "../src/model/model-route.ts";
+import { configModelRoutes } from "../src/model/model-route.ts";
 import { loadConfig } from "../src/config.ts";
 import { classifyFacts } from "../src/memory/classification.ts";
 import type { MemorySensitivity } from "../src/memory/facts.ts";
@@ -82,7 +82,7 @@ async function main(): Promise<void> {
   const config = loadConfig();
   const agent = createAgent({
     ...agentConfigOptions(config),
-    routes: createModelRoutes(configRouteOptions(config)),
+    routes: configModelRoutes(config),
     tempDirPrefix: "membackfill",
   });
   if (!agent.oneShot) throw new Error("model agent has no oneShot configured");
