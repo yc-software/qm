@@ -103,7 +103,8 @@ import { enabledSandboxBackends, superserveGenerationKey } from "./sandbox/sandb
 import { actorAssertionActive, createIdentityService, type DeactivationRecord } from "./identity/identity-service.ts";
 import { createPrincipalLinkService, type PrincipalLinkService } from "./identity/principal-links.ts";
 import { createPostgresUserStore } from "./identity/user-store.ts";
-import type { SlackAccountLink, ComposioReturn } from "./api/routes/composio.ts";
+import type { SlackAccountLink } from "./api/routes/composio.ts";
+import type { ComposioReturn } from "./api/routes/composio-accounts.ts";
 import { installPrincipalLinks } from "./directory/person.ts";
 import type { ExternalMember } from "./identity/external-members.ts";
 import { resendMailer } from "../plugins/chassis/src/resend.ts";

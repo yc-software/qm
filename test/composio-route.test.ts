@@ -387,18 +387,19 @@ test("connections return only this actor's active accounts and strip credentials
   assert.doesNotMatch(r.text, /secret-token|private-key|user_id/);
 });
 
-test("connections report the scopes an app's configuration asks for that the connection was never asked for", async () => {
+test("connections report configured scopes the provider did not grant, or that were never asked for", async () => {
   const f = fixture();
   await f.own();
-  const account = (id: string, created: string, config = "ac_x") => ({
+  const account = (id: string, created: string, config = "ac_x", scope?: string) => ({
     id,
     user_id: composioUserId(orgId(), "alice"),
     status: "ACTIVE",
     toolkit: { slug: "twitter" },
     auth_config: { id: config },
     created_at: created,
-    state: { authScheme: "OAUTH2", val: { scope: "tweet.read", access_token: "secret-token" } },
+    state: { authScheme: "OAUTH2", val: { ...(scope ? { scope } : {}), access_token: "secret-token" } },
   });
+  const google = "https://www.googleapis.com/auth/";
   const bodies: Record<string, unknown> = {
     connected_accounts: {
       items: [
@@ -406,12 +407,20 @@ test("connections report the scopes an app's configuration asks for that the con
         account("ca_new", "2026-03-01T00:00:00Z"),
         account("ca_unrecorded", "2026-01-01T00:00:00Z"),
         account("ca_unreadable", "2026-01-01T00:00:00Z", "ac_gone"),
+        account("ca_granted", "2026-01-01T00:00:00Z", "ac_x", "DM.read,tweet.read,users.read,offline.access"),
+        account(
+          "ca_partial",
+          "2026-03-01T00:00:00Z",
+          "ac_g",
+          `openid ${google}userinfo.email ${google}userinfo.profile`,
+        ),
       ],
     },
     ac_x: {
       last_updated_at: "2026-02-01T00:00:00Z",
       credentials: { scopes: ["tweet.read", "users.read", "offline.access", "dm.read"], client_secret: "s3" },
     },
+    ac_g: { credentials: { scopes: ["https://mail.google.com/", `${google}userinfo.email`, "profile", "openid"] } },
     ca_old: {
       requested_scopes: ["tweet.read", "users.read", "https://graph.microsoft.com/offline.access"],
       state: { val: { access_token: "secret-token" } },
@@ -433,6 +442,8 @@ test("connections report the scopes an app's configuration asks for that the con
       ["ca_new", []],
       ["ca_unrecorded", []],
       ["ca_unreadable", []],
+      ["ca_granted", []],
+      ["ca_partial", ["https://mail.google.com/"]],
     ],
   );
   assert.deepEqual(same.data, r.data);
@@ -440,7 +451,10 @@ test("connections report the scopes an app's configuration asks for that the con
   const failed = reads("ac_gone");
   const again = await f.invoke("/v1/composio/connections");
   assert.deepEqual(again.data, r.data);
-  assert.deepEqual(["ac_x", "ca_old", "ca_unrecorded", "ca_new", "ca_unreadable"].map(reads), [1, 1, 1, 0, 0]);
+  assert.deepEqual(
+    ["ac_x", "ca_old", "ca_unrecorded", "ca_new", "ca_unreadable", "ca_granted"].map(reads),
+    [1, 1, 1, 0, 0, 0],
+  );
   assert.equal(reads("ac_gone"), failed + 1);
 });
 
@@ -1695,6 +1709,7 @@ test("each added account wakes the conversation it started from once; reconnects
   await connect("ca_first");
   await connect("ca_second");
   await connect("ca_again", "ca_first");
+  assert.equal((await f.invoke("/v1/composio/authorize", { toolkit: "gmail", replaces: "gmail" })).status, 400);
   assert.deepEqual(
     wakes,
     ["ca_first", "ca_second"].map((id) => ({
@@ -1703,5 +1718,54 @@ test("each added account wakes the conversation it started from once; reconnects
       linkId: `composio:${id}`,
       sessionId: "chat",
     })),
+  );
+});
+
+test("a reconnect removes the account it replaces only once the new one is active with every configured scope", async () => {
+  const f = fixture();
+  await f.own();
+  const user = composioUserId(orgId(), "alice");
+  const account = (id: string, scope: string) => ({
+    id,
+    user_id: user,
+    status: "ACTIVE",
+    toolkit: { slug: "gmail" },
+    auth_config: { id: "ac_g" },
+    state: { val: { scope } },
+  });
+  const accounts = new Map([["ca_old", account("ca_old", "https://mail.google.com/ openid")]]);
+  let next = "ca_partial";
+  f.deps.composioFetch = (async (input, init) => {
+    const path = new URL(String(input)).pathname.split("/").slice(3).join("/");
+    f.calls.push({ url: String(input), init });
+    if (path === "tool_router/session") return Response.json({ session_id: "trs_test" });
+    if (path === "tool_router/session/trs_test/link")
+      return Response.json({ redirect_url: "https://connect.composio.dev/link/lk_test", connected_account_id: next });
+    if (path === "connected_accounts/complete_auth") return Response.json({ connected_account_id: next });
+    if (path === "auth_configs/ac_g") return Response.json({ credentials: { scopes: ["https://mail.google.com/"] } });
+    if (path === "connected_accounts") return Response.json({ items: [...accounts.values()] });
+    const found = accounts.get(path.split("/").at(1) ?? "");
+    if (init?.method === "DELETE" && found) accounts.delete(found.id);
+    return found ? Response.json(found) : new Response("missing", { status: 404 });
+  }) as typeof fetch;
+  const listed = async () =>
+    (await f.invoke("/v1/composio/connections")).data.items.map((item: { id: string }) => item.id);
+  await f.invoke("/v1/composio/authorize", { toolkit: "gmail", replaces: "ca_old" });
+  accounts.set(next, account(next, "openid https://www.googleapis.com/auth/userinfo.email"));
+  assert.deepEqual(await listed(), ["ca_old", "ca_partial"]);
+  next = "ca_full";
+  await f.invoke("/v1/composio/authorize", { toolkit: "gmail", replaces: "ca_old" });
+  accounts.set(next, account(next, "https://mail.google.com/"));
+  assert.deepEqual(await listed(), ["ca_partial", "ca_full"]);
+  next = "ca_returned";
+  await f.invoke("/v1/composio/authorize", { toolkit: "gmail", replaces: "ca_full" });
+  accounts.set(next, account(next, "https://mail.google.com/"));
+  assert.equal((await f.invoke("/v1/composio/callback?session_uri=opaque")).status, 303);
+  assert.deepEqual([...accounts.keys()], ["ca_partial", "ca_returned"]);
+  assert.deepEqual(
+    f.calls
+      .filter((call) => call.init?.method === "DELETE")
+      .map((call) => new URL(call.url).pathname.split("/").at(-1)),
+    ["ca_old", "ca_full"],
   );
 });

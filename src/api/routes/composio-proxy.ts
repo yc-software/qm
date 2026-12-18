@@ -10,6 +10,7 @@ import {
   sendExecutionFailure,
   usableAccount,
 } from "./composio.ts";
+import { settleConfirmedLinks } from "./composio-accounts.ts";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
@@ -150,9 +151,11 @@ async function pickAccount(
   });
   const data = await request(ctx, access.key, `/connected_accounts?${query}`);
   if (!Array.isArray(data.items)) throw new Error("Invalid accounts");
-  const accounts = (data.items as Array<ComposioAccountRecord | null>)
+  const listed = (data.items as Array<ComposioAccountRecord | null>)
     .filter((item) => usableAccount(item, userIds))
     .filter((item) => toolkits.includes(item.toolkit.slug));
+  const retired = await settleConfirmedLinks(ctx, access, listed);
+  const accounts = listed.filter((item) => !retired.has(item.id));
   if (accounts.length === 1) return accounts[0]!.id;
   if (accounts.length === 0)
     sendJson(ctx.res, 409, {

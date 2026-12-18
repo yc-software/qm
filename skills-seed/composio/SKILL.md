@@ -55,11 +55,12 @@ A person can connect more than one account of an app, such as work and personal 
 
 ## Reconnect or disconnect an app
 
-Each account in `connections` lists `missingScopes`: permissions the app's configuration now requests that this connection was never asked for. Providers like X can't upgrade a token in place, so only a fresh consent fixes it.
+Each account in `connections` lists `missingScopes`: permissions the app's configuration requests that this connection lacks, because the configuration changed after it connected or the person left them unchecked at consent. Providers like X can't upgrade a token in place, so only a fresh consent fixes it.
 
 - When a tool fails with 403 or an insufficient-scope error and that account's `missingScopes` is non-empty, say so in one sentence and offer to reconnect instead of retrying.
-- In web chat, call `card` with kind `apps` and toolkit `twitter`. For a connected app it offers Reconnect and Disconnect, and removes the replaced account itself after a verified reconnect.
-- Elsewhere, `authorize` a new link (step 3 below) with `replaces` set to the old account ID, so it isn't announced as an added account. Once the new account ID is listed in `connections`, remove the old one with `apps("disconnect", {accountId})`, never before.
+- In web chat, call `card` with kind `apps` and toolkit `twitter`. For a connected app it offers Reconnect and Disconnect.
+- Elsewhere, `authorize` a new link (step 3 below) with `replaces` set to the old account ID, so it isn't announced as an added account.
+- QM removes the replaced account once the new one is connected with no `missingScopes`. If the new one still lists some, both stay: ask the person to reconnect and grant every permission.
 - When asked to remove or reset a connection, call `apps("disconnect", {accountId})`; it raises an approval card to the user, only removes their own connections and can't be undone.
 
 ## Backend API
