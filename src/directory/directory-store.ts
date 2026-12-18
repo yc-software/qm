@@ -85,8 +85,9 @@ export type ChannelResolution =
   { kind: "one"; channel: DirectoryChannel } | { kind: "ambiguous"; candidates: DirectoryChannel[] } | { kind: "none" };
 
 export interface DirectoryStore {
-  replace(members: DirectoryMember[], syncedAt?: number): Promise<boolean>;
+  replace(tenant: Tenant, members: DirectoryMember[], syncedAt?: number): Promise<boolean>;
   replaceChannels(
+    tenant: Tenant,
     channels: DirectoryChannel[],
     channelMembers?: ChannelMembership[],
     syncedAt?: number,
@@ -115,6 +116,7 @@ export interface DirectoryStore {
   rosterCoversAudience(id: string, kind?: "channel" | "group"): Promise<boolean | undefined>;
   rosterCoverage(tenant: Tenant, rooms: readonly RosterCoverageRoom[]): Promise<RosterCoverageResult>;
   replaceGroups(
+    tenant: Tenant,
     groupMembers: GroupMembership[],
     syncedAt?: number,
     groupIds?: string[],

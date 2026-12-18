@@ -122,7 +122,7 @@ async function pushDirectory(ctx: ApiCtx): Promise<void> {
         ...(typeof m.avatarUrl === "string" && m.avatarUrl.startsWith("https://") ? { avatarUrl: m.avatarUrl } : {}),
         ...(typeof m.isBot === "boolean" ? { isBot: m.isBot } : {}),
       }));
-    await app.upsertDirectory(members, numOrUndef(b.membersSyncedAt));
+    await app.upsertDirectory(tenantOf(ctx), members, numOrUndef(b.membersSyncedAt));
     memberCount = members.length;
   }
   let channelCount: number | undefined;
@@ -147,6 +147,7 @@ async function pushDirectory(ctx: ApiCtx): Promise<void> {
         )
       : undefined;
     const applied = await app.upsertChannels(
+      tenantOf(ctx),
       channels,
       channelMembers,
       numOrUndef(b.channelsSyncedAt),
@@ -172,7 +173,14 @@ async function pushDirectory(ctx: ApiCtx): Promise<void> {
     const observed = Array.isArray(b.groupObservedIds)
       ? b.groupObservedIds.filter((id): id is string => typeof id === "string")
       : undefined;
-    await app.upsertGroups(groupMembers, numOrUndef(b.groupsSyncedAt), groupIds, groupRosterIds, observed);
+    await app.upsertGroups(
+      tenantOf(ctx),
+      groupMembers,
+      numOrUndef(b.groupsSyncedAt),
+      groupIds,
+      groupRosterIds,
+      observed,
+    );
     groupMemberCount = groupMembers.length;
   }
   return sendJson(res, 200, {

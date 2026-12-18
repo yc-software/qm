@@ -339,7 +339,7 @@ async function createPersona(ctx: ApiCtx): Promise<void> {
       isActive: (id) => ctx.deps.identity.isInternal(ctx.deps.identity.classify(id)),
       refreshIdentity: () => ctx.deps.identity.refresh(true),
       directoryMembersFor: (ids) => ctx.app.directoryMembersFor(ids),
-      upsertChannels: (...args) => ctx.app.upsertChannels(...args),
+      upsertChannels: (...args) => ctx.app.upsertChannels(tenantOf(ctx), ...args),
     },
     principalId,
     body,
