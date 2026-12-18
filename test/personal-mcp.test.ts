@@ -3,6 +3,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
+import { Readable } from "node:stream";
+import { createPostgresMapFactory } from "../src/persistence/durable-map.ts";
+import { createDeployStore } from "../src/deploy/deploy-store.ts";
+import { MCP_READS } from "../plugins/chassis/src/mcp-reads.ts";
+import { orgScope } from "../src/config.ts";
 import { personalScope } from "../src/types.ts";
 import { createServer } from "../src/api/server.ts";
 import { composioUserIds } from "../src/api/routes/composio.ts";
@@ -13,11 +18,14 @@ import { browserSessionCookie, browserSessionDeps } from "./support/browser-sess
 import { buildApp } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { testMap } from "./support/test-database.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { loopbackFetch, startMcpTestServer } from "./support/mcp-test-server.ts";
 
 test("a personal MCP client reads the viewer's resources and calls connected tools without a turn", async (t) => {
-  const core = buildApp(testConfig());
-  const alice = "admin-alice";
+  const config = testConfig();
+  config.deployGitDir = config.dataDir + "/git";
+  const core = buildApp(config);
+  const alice = "alice";
   const upstream = await startMcpTestServer(t, {
     tools: [
       { name: "lookup", inputSchema: { type: "object" } },
@@ -68,38 +76,107 @@ test("a personal MCP client reads the viewer's resources and calls connected too
   await once(server, "listening");
   t.after(() => server.close());
   const base = "http://127.0.0.1:" + (server.address() as AddressInfo).port;
-  const manage = (method: string, cookie = browserSessionCookie(alice)) =>
-    fetch(base + "/api/mcp-token", { method, headers: { cookie, origin: browserSessionDeps.portalUrl } });
+  const manage = (method: string, cookie = browserSessionCookie(alice), reads?: readonly string[]) =>
+    fetch(base + "/api/mcp-token", {
+      method,
+      body: reads ? JSON.stringify({ reads }) : undefined,
+      headers: { cookie, "content-type": "application/json", origin: browserSessionDeps.portalUrl },
+    });
   assert.equal((await manage("POST", browserSessionCookie(alice, { appOnly: true }))).status, 403);
-  const issue = async () => {
-    const response = await manage("POST");
+  const issue = async (reads?: readonly string[]) => {
+    const response = await manage("POST", undefined, reads);
     assert.equal(response.status, 200, response.status === 200 ? "" : await response.text());
     return ((await response.json()) as { token: string }).token;
   };
-  for (const owner of [alice, "admin-bob"]) {
-    await core.crons.create({
+  const maps = createPostgresMapFactory(config.databaseUrl!);
+  const deployments = createDeployStore({
+    deployments: maps.map("deployments"),
+    drafts: maps.map("deployment_drafts"),
+    thumbnails: maps.map("deployment_thumbnails"),
+    pg: maps.pool,
+    git: { repoRoot: config.deployGitDir },
+  });
+  const seed = async (owner: string) => {
+    const scope = personalScope(owner);
+    const file = await core.app.uploadFileForViewer(testTenant, owner, {
+      name: owner + ".txt",
+      data: Readable.from([Buffer.from(owner.repeat(4000))]),
+    });
+    const skill = await core.app.createOwnedSkill({
+      principalId: owner,
+      name: "brief-" + owner,
+      description: "Prepare a brief",
+      body: "Check the " + owner + " report",
+    });
+    await core.memory.capture(scope, ["Prefers " + owner + " reports"], Date.now(), undefined, {
+      mode: "automatic",
+      sensitivities: ["ordinary"],
+    });
+    const session = await core.sessions.getOrCreateByThread("web:" + owner + ":report", "dm", scope);
+    await core.sessions.addParticipant(session.id, owner);
+    const writer = { sessionId: session.id };
+    await core.sessions.append(writer, { kind: "UserMessage", text: owner + " report", externalId: "100.1" });
+    const reply = await core.sessions.append(writer, { kind: "AgentMessage", text: "Draft ready" });
+    await core.sessions.append(writer, { kind: "UserMessage", text: "Next task" });
+    await core.sessions.append(writer, {
+      kind: "Retraction",
+      targetSeq: reply.seq,
+      body: { action: "edited", text: "Final version" },
+    });
+    await core.sessions.append(writer, { kind: "Retraction", body: { action: "deleted", ts: "100.1" } });
+    const app = await deployments.create({
+      ownerScopeId: scope,
+      createdBy: owner,
+      name: owner + "-app",
+      entrypoint: "index.html",
+      snapshotDir: "/snap",
+      files: [
+        { path: "index.html", data: owner },
+        { path: "image.bin", data: Buffer.alloc(20000) },
+      ],
+    });
+    const cron = await core.crons.create({
       owner,
       createdBy: owner,
-      ownerScopeId: personalScope(owner),
+      ownerScopeId: scope,
       title: owner,
       action: "Daily update",
       schedule: { cron: "0 9 * * *", timezone: "UTC" },
     });
-  }
+    await core.crons.recordFire(cron.id, {
+      fireKey: "k",
+      threadRef: "t",
+      firedAt: 1000,
+      endedAt: 2000,
+      status: "ok",
+      reply: owner + " update",
+    });
+    return { file: file!.id, skill: skill!.id, sessionId: session.id, app: app.id, cron: cron.id };
+  };
+  await core.memory.capture(orgScope(), ["Team reports on Fridays"], Date.now(), undefined, {
+    mode: "automatic",
+    sensitivities: ["ordinary"],
+  });
+  const mine = await seed(alice);
+  const other = await seed("bob");
+  assert.equal((await manage("POST", undefined, ["invalid"])).status, 400);
   const old = await issue();
   const token = await issue();
   const probe = (value: string) => fetch(base + "/mcp", { headers: { authorization: "Bearer " + value } });
   assert.equal((await probe(old)).status, 401);
   assert.equal((await probe(token)).status, 405);
-  const client = createMcpClient({ url: base, auth: { mode: "bearer", token }, fetch: loopbackFetch });
+  const connect = (token: string) =>
+    createMcpClient({ url: base, auth: { mode: "bearer", token }, fetch: loopbackFetch });
+  let client = connect(token);
   assert.equal((await client.listTools()).tools.length, 7);
   const read = async (name: string, input = {}) => (await client.callTool(name, input)).structuredContent;
   const crons = (await read("list_crons"))?.crons as { title: string }[];
+  assert.ok(crons.some((c) => c.title === alice) && !crons.some((c) => c.title === "bob"));
+  const apps = (await read("list_web_apps"))?.apps as { id: string }[];
   assert.deepEqual(
-    crons.map((c) => c.title),
-    [alice],
+    apps.map((a) => a.id),
+    [mine.app],
   );
-  assert.deepEqual(await read("list_web_apps"), { apps: [] });
   const connectors = await read("list_connectors");
   assert.deepEqual(connectors?.providers, ["github"]);
   assert.match(JSON.stringify(connectors?.tools), /crm_lookup/);
@@ -122,7 +199,51 @@ test("a personal MCP client reads the viewer's resources and calls connected too
   await assert.rejects(call("ca_bob"), /connection_not_authorized/);
   assert.deepEqual((await call("ca_" + alice))?.data, { rows: 3 });
   assert.equal(executions.length, 1);
+  await assert.rejects(read("get_conversation", { sessionId: mine.sessionId }));
+  client = connect(await issue(["skills"]));
+  assert.equal((await client.listTools()).tools.length, 9);
+  await assert.rejects(read("search_memory", { query: "reports" }));
+  const expanded = await issue(MCP_READS);
+  client = connect(expanded);
+  assert.equal((await client.listTools()).tools.length, 16);
+  assert.match(JSON.stringify(await read("list_files", { query: alice })), /alice.txt/);
+  const first = await read("read_file", { id: mine.file });
+  const second = await read("read_file", { id: mine.file, offset: first?.nextOffset });
+  assert.equal(String(first?.data) + second?.data, alice.repeat(4000));
+  assert.match(JSON.stringify(await read("list_skills")), /brief-alice/);
+  assert.equal((await read("get_skill", { id: mine.skill }))?.body, "Check the alice report");
+  const memory = JSON.stringify(await read("search_memory", { query: "reports" }));
+  assert.match(memory, /alice reports/);
+  assert.match(memory, /Team reports/);
+  assert.doesNotMatch(memory, /bob/);
+  const hits = JSON.stringify(await read("search_conversations", { query: "report" }));
+  assert.ok(hits.includes(mine.sessionId) && !hits.includes(other.sessionId));
+  const latest = await read("get_conversation", { sessionId: mine.sessionId, tailTurns: 1 });
+  assert.ok(latest?.nextBeforeSeq);
+  const previous = await read("get_conversation", { sessionId: mine.sessionId, beforeSeq: latest.nextBeforeSeq });
+  assert.deepEqual(
+    (previous!.messages as { text: string }[]).map((m) => m.text),
+    ["Final version"],
+  );
+  assert.match(JSON.stringify(await read("list_cron_runs", { id: mine.cron })), /alice update/);
+  assert.match(JSON.stringify(await read("get_web_app_source", { id: mine.app })), /index.html/);
+  assert.equal((await read("get_web_app_source", { id: mine.app, path: "index.html" }))?.data, alice);
+  const image = { id: mine.app, path: "image.bin" };
+  const metadata = await read("get_web_app_source", image);
+  assert.equal(metadata?.data, undefined);
+  const binary = await read("get_web_app_source", { ...image, maxBytes: metadata?.sizeBytes });
+  assert.equal(binary?.encoding, "base64");
+  assert.deepEqual(Buffer.from(String(binary?.data), "base64"), Buffer.alloc(20000));
+  for (const [name, args] of Object.entries({
+    read_file: { id: other.file },
+    get_skill: { id: other.skill },
+    get_conversation: { sessionId: other.sessionId },
+    list_cron_runs: { id: other.cron },
+    get_web_app_source: { id: other.app },
+  })) {
+    await assert.rejects(read(name, args), /Not found or unavailable/);
+  }
   assert.equal(core.modelCalls.length, 0);
   assert.equal((await manage("DELETE")).status, 200);
-  assert.equal((await probe(token)).status, 401);
+  assert.equal((await probe(expanded)).status, 401);
 });

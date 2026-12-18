@@ -3,6 +3,8 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { MCP_READS } from "../../../plugins/chassis/src/mcp-reads.ts";
+import { registerWorkspaceReads, result, failure } from "./mcp-reads.ts";
 import { MCP_AUD, mintCapabilityToken } from "../../auth/capability-token.ts";
 import { personalScope } from "../../types.ts";
 import { reportFailure } from "../../util/errors.ts";
@@ -26,6 +28,9 @@ async function manageToken(ctx: ApiCtx): Promise<void> {
     audit(ctx, { principalId: actorId, scopeLabel: scopeId, action: "mcp.revoke", resource: "token" });
     return sendJson(res, 200, { ok: true });
   }
+  const input = z.strictObject({ reads: z.array(z.enum(MCP_READS)).optional() }).safeParse(ctx.body);
+  if (!input.success) return sendJson(res, 400, { error: "invalid_permissions" });
+  const { reads } = input.data;
   const key = ctx.capabilityKeys?.[0];
   if (!key) return sendJson(res, 503, { error: "signing_unavailable" });
   const claims = {
@@ -37,17 +42,15 @@ async function manageToken(ctx: ApiCtx): Promise<void> {
     exp: Date.now() + deps.portalSession.maxAgeSeconds * 1000,
   };
   const token = await mintCapabilityToken(claims, key);
-  await deps.mcpTokens.put(actorId, { digest: digest(token) });
-  audit(ctx, { principalId: actorId, scopeLabel: scopeId, action: "mcp.issue", resource: "token" });
+  await deps.mcpTokens.put(actorId, { digest: digest(token), reads });
+  audit(ctx, {
+    principalId: actorId,
+    scopeLabel: scopeId,
+    action: "mcp.issue",
+    resource: "token",
+    detail: reads?.join(","),
+  });
   sendJson(res, 200, { token, expiresAt: claims.exp });
-}
-
-function result(data: Record<string, unknown>): CallToolResult {
-  return { content: [{ type: "text", text: JSON.stringify(data) }], structuredContent: data };
-}
-
-function failure(text: string): CallToolResult {
-  return { isError: true, content: [{ type: "text", text }] };
 }
 
 function composio([status, data]: ComposioReply): CallToolResult {
@@ -60,8 +63,8 @@ async function serve(base: BaseCtx): Promise<void> {
   const capability = base.capability!;
   const { actorId, scopeId } = capability;
   const token = bearerToken(req);
-  if (!token || (await deps.mcpTokens.get(actorId))?.digest !== digest(token))
-    return sendJson(res, 401, { error: "invalid_token" });
+  const stored = await deps.mcpTokens.get(actorId);
+  if (!token || stored?.digest !== digest(token)) return sendJson(res, 401, { error: "invalid_token" });
   if (req.headers.origin !== undefined && req.headers.origin !== deps.portalUrl)
     return sendJson(res, 403, { error: "invalid_origin" });
   if (base.method === "GET") {
@@ -189,6 +192,7 @@ async function serve(base: BaseCtx): Promise<void> {
       });
     },
   );
+  registerWorkspaceReads(server, ctx, stored.reads ?? []);
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   await server.connect(transport);
   res.once("close", () => void server.close());

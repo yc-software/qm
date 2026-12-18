@@ -142,6 +142,11 @@ export function createSessionItems(deps: {
       params.push(opts.targetSeqs);
       sql += ` AND i.target_seq = ANY($${params.length}::bigint[])`;
     }
+    if (opts?.revisionTimestamps) {
+      if (!opts.revisionTimestamps.length) return [];
+      params.push(opts.revisionTimestamps);
+      sql += ` AND i.kind='Retraction' AND i.body->>'ts'=ANY($${params.length}::text[])`;
+    }
     if (opts?.receiptsFor) {
       params.push(opts.receiptsFor);
       sql += ` AND i.external_id = ANY($${params.length}::text[]) AND i.kind = 'UserMessage' AND ${receipt("i")}`;

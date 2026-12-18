@@ -746,7 +746,7 @@ export function createMcpToolService(opts: {
       } catch (e) {
         if (e instanceof SignInRequired) {
           record("call", callResource(def, args), "sign-in required", principalId);
-          return e.message;
+          return { isError: true, content: [{ type: "text", text: e.message }] };
         }
         record("call", callResource(def, args), `error: ${errMessage(e)}`, principalId);
         throw e;

@@ -1,3 +1,4 @@
+import type { McpRead } from "../plugins/chassis/src/mcp-reads.ts";
 import { createMergeQuestionStore } from "./auto-pilot/merge-questions.ts";
 import type { ReviewRecord } from "./auto-pilot/review.ts";
 import { assertReviewFits } from "./auto-pilot/service.ts";
@@ -213,6 +214,7 @@ import {
 import { ambientWakeReaches, withAmbientWakes } from "./resolution/ambient-wake.ts";
 import type { DeployGitArchive } from "./deploy/deploy-git-store.ts";
 import type { MemoryService } from "./memory/memory-service.ts";
+import type { MemoryPolicy } from "./memory/policy.ts";
 import { createRegistryMemoryService } from "./memory/registry-memory.ts";
 import type { AddressFetch } from "./util/network.ts";
 import {
@@ -547,7 +549,8 @@ export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   principalLinks: PrincipalLinkService;
   slackAccounts: DurableMap<SlackAccountLink>;
   appPins: DurableMap<AppPinsDoc>;
-  mcpTokens: DurableMap<{ digest: string }>;
+  mcpTokens: DurableMap<{ digest: string; reads?: McpRead[] }>;
+  memoryPolicy: MemoryPolicy;
   composioReturns: DurableMap<ComposioReturn>;
   keychain?: Keychain;
   serviceCreds: ServiceCredentialStore;
@@ -2365,6 +2368,7 @@ export function buildApp(
     ...(apns ? { push: apns.send } : {}),
   });
   const inProcessApi: InProcessApi = {};
+  const memoryPolicy = { recall: config.memoryRecall, capture: config.memoryCapture, card: config.memoryCard };
   const orchestratorDeps: OrchestratorDeps = {
     advisoryLock,
     admittedWork,
@@ -2413,7 +2417,7 @@ export function buildApp(
     publicWebUrl: config.publicWebUrl,
     chatWebUrl: config.chatWebUrl,
     webhookPublicUrl: config.publicUrl,
-    memoryPolicy: { recall: config.memoryRecall, capture: config.memoryCapture, card: config.memoryCard },
+    memoryPolicy,
     memoryStrategy,
     skills,
     skillBundles,
@@ -3512,6 +3516,7 @@ export function buildApp(
     principalLinks,
     slackAccounts: artifactMap<SlackAccountLink>("slack_accounts"),
     appPins: artifactMap<AppPinsDoc>("app_pins"),
+    memoryPolicy,
     mcpTokens: createPostgresMap(pgArtifactMap.pool, "mcp_tokens", [], { versioned: false }),
     composioReturns,
     memory,

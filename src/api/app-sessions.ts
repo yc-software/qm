@@ -37,7 +37,7 @@ import { windowedTranscript, type SessionOrigin } from "../sessions/session-stor
 import { createTranscriptSource, type TranscriptRead } from "../sessions/transcript-source.ts";
 import { cancelGoal, goalCancelledItem, openGoal, resumeGoal } from "../agent/goal.ts";
 import { goalView } from "../runs/turn-stream.ts";
-import { SEARCH_HIT_LIMIT, searchSnippet, searchTerms } from "../sessions/entry-search.ts";
+import { MAX_SEARCH_HITS, SEARCH_HIT_LIMIT, searchSnippet, searchTerms } from "../sessions/entry-search.ts";
 import { supportsProcessSessions } from "../sandbox/sandbox.ts";
 import { ProcessSessionGoneError } from "../sandbox/exec-process-session.ts";
 import { cronIsActive, cronTiedTo } from "../cron/cron-store.ts";
@@ -1165,7 +1165,7 @@ export function createSessionMethods(
       { limit = SEARCH_HIT_LIMIT, titlesOnly = false, room, shared = false }: Parameters<App["searchSessions"]>[2] = {},
     ) {
       const principalId = viewer.actorId;
-      const capped = Math.max(1, Math.min(Math.floor(limit), 100));
+      const capped = Math.max(1, Math.min(Math.floor(limit), MAX_SEARCH_HITS));
       if (titlesOnly) return titleSearchHits(principalId, query, capped, viewer.botActor, room, shared);
       const [hits, titleHits] = await Promise.all([
         deps.sessions.searchEntries(principalId, query, capped, viewer.botActor, room, shared),

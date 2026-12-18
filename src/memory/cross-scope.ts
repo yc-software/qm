@@ -159,8 +159,9 @@ export function renderRecall(facts: readonly RecalledFact[], labels: ReadonlyMap
 export const renderCards = (cards: readonly BrainCard[]): string =>
   cards.length ? `### Brain cards\n${quotedData(cards.map(({ text }) => text).join("\n"))}` : "";
 
+export const MAX_NOTEBOOK_SEARCH_HITS = 50;
 export const notebookSearchLimit = (limit = 20) =>
-  Number.isFinite(limit) ? Math.max(1, Math.min(50, Math.floor(limit))) : 20;
+  Number.isFinite(limit) ? Math.max(1, Math.min(MAX_NOTEBOOK_SEARCH_HITS, Math.floor(limit))) : 20;
 
 export async function searchAcrossScopes(
   memory: MemoryService,

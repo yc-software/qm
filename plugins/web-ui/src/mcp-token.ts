@@ -1,6 +1,16 @@
 import { LitElement, html, nothing } from "lit";
 import { api } from "./core-fetch";
 import { reportHandledError } from "./browser-errors";
+import { MCP_READS, type McpRead } from "../../chassis/src/mcp-reads";
+
+const labels: Record<McpRead, string> = {
+  files: "Files and artifacts",
+  skills: "Skill instructions",
+  memory: "Personal and company memory",
+  conversations: "Conversation history",
+  cronRuns: "Cron runs and outputs",
+  appSource: "Web app source code",
+};
 
 class McpToken extends LitElement {
   static properties = {
@@ -23,7 +33,11 @@ class McpToken extends LitElement {
     this.manual = false;
     this.message = this.token = "";
     try {
-      const response = await api<{ token?: string; expiresAt: number }>("/api/mcp-token", { method });
+      const reads = Array.from(this.querySelectorAll<HTMLInputElement>("input:checked"), (input) => input.value);
+      const response = await api<{ token?: string; expiresAt: number }>("/api/mcp-token", {
+        method,
+        body: method === "POST" ? JSON.stringify({ reads }) : undefined,
+      });
       this.token = response.token ?? "";
       this.message = this.token
         ? `Copy this token now. It expires ${new Date(response.expiresAt).toLocaleString()}.`
@@ -46,7 +60,7 @@ class McpToken extends LitElement {
       this.message = "Select the token and copy it manually.";
       this.manual = true;
       await this.updateComplete;
-      this.querySelector("input")?.select();
+      this.querySelector<HTMLInputElement>("input[readonly]")?.select();
     }
   }
 
@@ -59,6 +73,17 @@ class McpToken extends LitElement {
           read your crons and web apps and run connector tools, including actions that change data. A new token replaces
           the previous one.
         </div>
+        <details class="settings-row-note">
+          <summary>Additional read access for the next token</summary>
+          ${MCP_READS.map(
+            (read) =>
+              html`<div>
+                <label
+                  ><input type="checkbox" value=${read} ?disabled=${this.busy || !!this.token} /> ${labels[read]}</label
+                >
+              </div>`,
+          )}
+        </details>
         ${
           this.manual && this.token
             ? html`<div class="project-name-field">
