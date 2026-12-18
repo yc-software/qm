@@ -37,7 +37,7 @@ export function createDrainController(opts: {
   const apply = async (target: boolean, current: BackgroundServices): Promise<void> => {
     if (superseded)
       console.error(
-        "[drain] newer build is live — draining: no new run claims, cron fires or Slack connections; finishing in-flight turns",
+        "[drain] newer build is live — draining: no new run claims, cron fires or Slack connections; in-flight turns hand off at their next step",
       );
     else if (target)
       console.error(
