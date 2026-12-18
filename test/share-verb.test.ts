@@ -407,13 +407,19 @@ test("ceding a skill to the org via MOVE is also refused for a non-admin (admin 
   if (!r.ok) assert.equal(r.code, "forbidden");
 });
 
-test("a non-member can't share into a scope they're not in (forbidden)", async () => {
+test("a non-member can't share into a scope they're not in (forbidden), but an org admin can move an app there", async () => {
   const state = await ownerState();
   const svc = createControlService(fakeApp(state));
   const r = await svc.shareArtifact({ type: "file", id: "F1", scope: scopeId("channel", "C9") }, cap("U1"));
   assert.equal(r.ok, false);
   if (!r.ok) assert.equal(r.code, "forbidden");
   assert.equal((await grantsOf(state)).length, 0);
+  const move = { type: "deploy", id: "D1", scope: scopeId("channel", "C9"), move: true } as const;
+  assert.equal(((await svc.shareArtifact(move, cap("U1"))) as { code?: string }).code, "forbidden");
+  state.admins.add("U1");
+  const ok = await svc.shareArtifact(move, cap("U1"));
+  assert.ok(ok.ok, JSON.stringify(ok));
+  assert.deepEqual(state.moves, [{ type: "deploy", id: "D1", toScope: scopeId("channel", "C9"), movedBy: "U1" }]);
 });
 
 test("a teammate with view access cannot share a personal-homed artifact", async () => {

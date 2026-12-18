@@ -215,6 +215,12 @@ and the app lists no connectors. While the app borrows
 connectors, only the publisher can share it with anyone else. The token comes from the
 publisher's personal connection, else their default, else their company one.
 
+An app also uses any connected app with a standing grant to its home, exactly as an agent
+turn in that conversation does, with no loan: a channel or group app reaches the connection
+its owner granted to that room. Public apps don't, and a one-time grant never reaches an
+app. The grant is checked on every call, so revoking it, or moving the app to another home,
+cuts the app off at once. The audit row names the grant used.
+
 The app's server sends the broker `connector` (the host) instead of `credential`, with
 the same `url`, `method`, `headers` and `body`. The broker pins the URL to that exact host
 over standard HTTPS, injects the token and returns only the response; the app never sees

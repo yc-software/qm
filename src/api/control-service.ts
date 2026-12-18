@@ -1051,6 +1051,8 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
           message: "a Slack bot's work cannot share or move anything into a person's own library",
         };
       const toKind = parseScopeId(toScope).kind;
+      const reachesTarget = async () =>
+        (await app.belongsToScope(capability.actorId, toScope)) || (await asOrgAdmin(app, capability));
 
       const isOrg = toKind === "org";
       const orgSkillCede = isOrg && req.type === "skill" && !remove;
@@ -1089,7 +1091,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       if (
         !remove &&
         (toKind === "channel" || toKind === "group" || toKind === "team" || toKind === "persona") &&
-        !(await app.belongsToScope(capability.actorId, toScope))
+        !(await reachesTarget())
       ) {
         return {
           ok: false,
@@ -1148,7 +1150,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
 
         if (req.move) {
           const deployPersonTransfer = req.type === "deploy" && toKind === "personal" && personAuthority;
-          if (!deployPersonTransfer && !(await app.belongsToScope(capability.actorId, toScope))) {
+          if (!deployPersonTransfer && !(await reachesTarget())) {
             return {
               ok: false,
               code: "forbidden",
