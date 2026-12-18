@@ -220,6 +220,7 @@ test("the durable store reconnects the same sandbox across backend instances", a
   const s2 = make({ store });
   const b = await s2.provision(scope);
   assert.equal(fake.current(b.id)?.sandboxId, first);
+  assert.deepEqual([a.providerSandboxId, b.providerSandboxId], [first, first]);
   assert.equal(await s2.readFile(b, "keep.txt"), "resident\n");
   assert.equal(fake.createdCount(scopeName()), 1);
 });
