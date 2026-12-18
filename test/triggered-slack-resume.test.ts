@@ -1,3 +1,4 @@
+import { groupPair, seedGroups, seedMembers, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -26,14 +27,8 @@ async function setup(t: TestContext) {
     b.scheduler.stop();
     await b.runtime.stop();
   });
-  await b.app.upsertDirectory([
-    { principalId: "U_ALICE", displayName: "Alice", type: "internal" },
-    { principalId: "U_BOB", displayName: "Bob", type: "internal" },
-  ]);
-  await b.app.upsertGroups([
-    { groupId: "G1", principalId: "U_ALICE" },
-    { groupId: "G1", principalId: "U_BOB" },
-  ]);
+  await seedMembers(b.app, [testMember("U_ALICE", "Alice"), testMember("U_BOB", "Bob")]);
+  await seedGroups(b.app, [groupPair("G1", "U_ALICE"), groupPair("G1", "U_BOB")]);
   return b;
 }
 

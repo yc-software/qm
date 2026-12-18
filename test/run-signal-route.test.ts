@@ -1,3 +1,13 @@
+import {
+  channelPair,
+  groupPair,
+  privateRoom,
+  publicRoom,
+  seedChannels,
+  seedGroups,
+  seedMembers,
+  testMember,
+} from "./support/directory-fixtures.ts";
 import { mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../plugins/chassis/src/portal-identity.ts";
 import "./support/auto-fake-sprites.ts";
 
@@ -155,14 +165,12 @@ test("core route: a bare steer without a ts gets one minted so agents persist it
 });
 
 test("signalRun carries a bare steer from a shared-scope viewer who is not the run's owner as theirs", async () => {
-  await built.app.upsertChannels(
-    [{ channelId: "C-STEER", name: "steer-room", isPrivate: true }],
-    [
-      { channelId: "C-STEER", principalId: "steer-owner" },
-      { channelId: "C-STEER", principalId: "steer-member" },
-    ],
+  await seedChannels(
+    built.app,
+    [privateRoom("C-STEER", "steer-room")],
+    [channelPair("C-STEER", "steer-owner"), channelPair("C-STEER", "steer-member")],
   );
-  await built.app.upsertDirectory([{ principalId: "steer-member", displayName: "Steer Member", type: "internal" }]);
+  await seedMembers(built.app, [testMember("steer-member", "Steer Member")]);
   const threadRef = "shared-steer:C-STEER";
   const owner = { id: "steer-owner", type: "internal" as const };
   const { run } = await built.runs.enqueue({
@@ -408,8 +416,7 @@ test("orphaned signal replay stays durable across errors/OCC, deduplicates retri
     surface,
     conversation: convOf(sid),
   });
-  const setMembers = async (all: boolean) =>
-    assert.equal(await built.app.upsertChannels(ch, all ? both : [both[0]!]), true);
+  const setMembers = async (all: boolean) => await seedChannels(built.app, ch, all ? both : [both[0]!]);
   const live = async (sid: string, extra?: InputExtra) => {
     const { run } = await enq(sid, extra);
     return { run, token: (await built.runs.claimById(run.id, "test-worker", 5_000))!.leaseToken! };
@@ -909,10 +916,10 @@ test("web: a steer claiming another user's thread is refused", async () => {
 });
 
 test("web: shared-chat roster revisions revoke pending run status, signals, and events", async () => {
-  await built.app.upsertDirectory([
-    { principalId: "chat-owner", displayName: "Chat Owner", type: "internal" },
-    { principalId: "chat-member", displayName: "Chat Member", type: "internal" },
-    { principalId: "chat-late-member", displayName: "Late Member", type: "internal" },
+  await seedMembers(built.app, [
+    testMember("chat-owner", "Chat Owner"),
+    testMember("chat-member", "Chat Member"),
+    testMember("chat-late-member", "Late Member"),
   ]);
   const chat = (await built.app.spawnSession("chat-owner", { scopeId: personalScope("chat-owner") }))!.session;
   assert.equal(
@@ -1037,9 +1044,9 @@ test("web: shared-chat roster revisions revoke pending run status, signals, and 
 });
 
 test("web: a shared-chat member can resolve their own approval in another member's thread", async () => {
-  await built.app.upsertDirectory([
-    { principalId: "approval-owner", displayName: "Approval Owner", type: "internal" },
-    { principalId: "approval-member", displayName: "Approval Member", type: "internal" },
+  await seedMembers(built.app, [
+    testMember("approval-owner", "Approval Owner"),
+    testMember("approval-member", "Approval Member"),
   ]);
   const chat = (await built.app.spawnSession("approval-owner", { scopeId: personalScope("approval-owner") }))!.session;
   assert.equal(
@@ -1096,20 +1103,12 @@ test("web: approving a Slack card resumes it with the card's Slack source", asyn
 });
 
 test("run control follows current shared membership while public history requires an active principal", async () => {
-  await built.app.upsertChannels(
-    [
-      { channelId: "C-RUN", name: "run-room", isPrivate: true },
-      { channelId: "C-PUBLIC-RUN", name: "public-run", isPrivate: false },
-    ],
-    [
-      { channelId: "C-RUN", principalId: "shared-owner" },
-      { channelId: "C-RUN", principalId: "shared-member" },
-    ],
+  await seedChannels(
+    built.app,
+    [privateRoom("C-RUN", "run-room"), publicRoom("C-PUBLIC-RUN", "public-run")],
+    [channelPair("C-RUN", "shared-owner"), channelPair("C-RUN", "shared-member")],
   );
-  await built.app.upsertGroups([
-    { groupId: "G-RUN", principalId: "shared-owner" },
-    { groupId: "G-RUN", principalId: "shared-member" },
-  ]);
+  await seedGroups(built.app, [groupPair("G-RUN", "shared-owner"), groupPair("G-RUN", "shared-member")]);
 
   for (const shared of [
     { kind: "channel" as const, ref: "C-RUN", scope: "channel:C-RUN" as const },
@@ -1131,15 +1130,13 @@ test("run control follows current shared membership while public history require
     await built.sessions.addParticipant(session.id, "shared-member");
     assert.ok(await built.app.getRun(run.id, "shared-member"));
     if (shared.kind === "channel") {
-      await built.app.upsertChannels(
-        [
-          { channelId: "C-RUN", name: "run-room", isPrivate: true },
-          { channelId: "C-PUBLIC-RUN", name: "public-run", isPrivate: false },
-        ],
-        [{ channelId: "C-RUN", principalId: "shared-owner" }],
+      await seedChannels(
+        built.app,
+        [privateRoom("C-RUN", "run-room"), publicRoom("C-PUBLIC-RUN", "public-run")],
+        [channelPair("C-RUN", "shared-owner")],
       );
     } else {
-      await built.app.upsertGroups([{ groupId: "G-RUN", principalId: "shared-owner" }]);
+      await seedGroups(built.app, [groupPair("G-RUN", "shared-owner")]);
     }
     assert.ok(
       await built.app.getSessionForViewer(session.id, { actorId: "shared-member" }),

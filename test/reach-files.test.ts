@@ -1,3 +1,4 @@
+import { channelPair, privateRoom, seedChannels, seedMembers, testMember } from "./support/directory-fixtures.ts";
 import { installGlobalFakeSprites } from "./support/fake-sprites.ts";
 
 const fakeSprites = installGlobalFakeSprites();
@@ -53,10 +54,7 @@ describe("POST /v1/reach with files", () => {
   before(async () => {
     void fakeSprites;
     built = buildApp(testConfig({ signingSecret: SECRET }));
-    await built.app.upsertDirectory([
-      { principalId: "U-carol", displayName: "Carol", type: "internal" },
-      { principalId: "U-alice", displayName: "Alice", type: "internal" },
-    ]);
+    await seedMembers(built.app, [testMember("U-carol", "Carol"), testMember("U-alice", "Alice")]);
     await selectDefaultSandbox(built, "U-carol", scopeId("personal", "U-carol"));
     server = createServer(built.app, {
       ...testCore(built),
@@ -133,10 +131,7 @@ describe("POST /v1/reach with files", () => {
 
   it("blocks personal stored file_id from guest or cross-scope turns while allowing current room files", async () => {
     const room = scopeId("channel", "C-REACH");
-    await built.app.upsertChannels(
-      [{ channelId: "C-REACH", name: "reach", isPrivate: true }],
-      [{ channelId: "C-REACH", principalId: "U-carol" }],
-    );
+    await seedChannels(built.app, [privateRoom("C-REACH", "reach")], [channelPair("C-REACH", "U-carol")]);
     const [personalId, roomId, roomId2] = await Promise.all([
       storeFile("U-carol", "dm-secret.txt", "carol dm\n"),
       storeFile("U-carol", "room-file.txt", "room ok\n", room),

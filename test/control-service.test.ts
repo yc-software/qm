@@ -1,3 +1,12 @@
+import {
+  channelPair,
+  privateRoom,
+  publicRoom,
+  seedChannels,
+  seedMembers,
+  testChannel,
+  testMember,
+} from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { test } from "node:test";
@@ -62,8 +71,8 @@ const chanClaims = (actor: string, extra: Partial<CapabilityClaims> = {}) =>
   });
 
 async function joinC9(built: Core, principalId: string): Promise<void> {
-  await built.app.upsertDirectory([{ principalId, displayName: principalId, type: "internal" }]);
-  await built.app.upsertChannels([{ channelId: "C9", name: "eng" }], [{ channelId: "C9", principalId }]);
+  await seedMembers(built.app, [testMember(principalId, principalId)]);
+  await seedChannels(built.app, [testChannel("C9", "eng")], [channelPair("C9", principalId)]);
 }
 
 function setup(): { built: Core; control: ControlService } {
@@ -74,13 +83,11 @@ function setup(): { built: Core; control: ControlService } {
 
 test("a write grantee who rewrites a shared cron's task becomes its owner, and the previous owner hears about it", async () => {
   const { built, control } = setup();
-  await built.app.upsertDirectory([
-    { principalId: "U1", displayName: "Una", type: "internal" },
-    { principalId: "U2", displayName: "Mia", type: "internal" },
-  ]);
-  await built.app.upsertChannels(
-    [{ channelId: "C9", name: "eng", isPrivate: true }],
-    ["U1", "U2"].map((principalId) => ({ channelId: "C9", principalId })),
+  await seedMembers(built.app, [testMember("U1", "Una"), testMember("U2", "Mia")]);
+  await seedChannels(
+    built.app,
+    [privateRoom("C9", "eng")],
+    ["U1", "U2"].map((principalId) => channelPair("C9", principalId)),
   );
   const made = await control.createCron(
     { title: "digest", schedule: { everyMs: 60_000 }, action: "digest" },
@@ -124,11 +131,8 @@ test("a write grantee who rewrites a shared cron's task becomes its owner, and t
 
 test("the owner rewriting their own shared cron's task keeps ownership and gets no notice", async () => {
   const { built, control } = setup();
-  await built.app.upsertDirectory([{ principalId: "U1", displayName: "Una", type: "internal" }]);
-  await built.app.upsertChannels(
-    [{ channelId: "C9", name: "eng", isPrivate: true }],
-    [{ channelId: "C9", principalId: "U1" }],
-  );
+  await seedMembers(built.app, [testMember("U1", "Una")]);
+  await seedChannels(built.app, [privateRoom("C9", "eng")], [channelPair("C9", "U1")]);
   const made = await control.createCron(
     { title: "digest", schedule: { everyMs: 60_000 }, action: "digest" },
     chanClaims("U1"),
@@ -265,10 +269,7 @@ test("cron create rejects unfurlLinks when there is no delivery destination", as
 
 test("cron create with `recipient` resolves a teammate by name and runs at the sender's personal scope", async () => {
   const { built, control } = setup();
-  await built.app.upsertDirectory([
-    { principalId: "U1", displayName: "Alice", type: "internal" },
-    { principalId: "U2", displayName: "Bob Jones", type: "internal" },
-  ]);
+  await seedMembers(built.app, [testMember("U1", "Alice"), testMember("U2", "Bob Jones")]);
   const r = await control.createCron(
     { title: "ping bob", schedule: { firstFireAt: Date.now() }, text: "standup in 5", recipient: "Bob" },
     claims("U1"),
@@ -284,10 +285,7 @@ test("cron create with `recipient` resolves a teammate by name and runs at the s
 
 test("a recurring cron addressed to a teammate targets them directly and sends nothing at creation", async () => {
   const { built, control } = setup();
-  await built.app.upsertDirectory([
-    { principalId: "U1", displayName: "Alice", type: "internal" },
-    { principalId: "U2", displayName: "Bob Jones", type: "internal" },
-  ]);
+  await seedMembers(built.app, [testMember("U1", "Alice"), testMember("U2", "Bob Jones")]);
   const r = await control.createCron(
     {
       title: "daily ping",
@@ -304,10 +302,7 @@ test("a recurring cron addressed to a teammate targets them directly and sends n
 
 test("a recurring teammate cron stops delivering once the recipient is no longer an addressable teammate", async () => {
   const { built, control } = setup();
-  await built.app.upsertDirectory([
-    { principalId: "U1", displayName: "Alice", type: "internal" },
-    { principalId: "U2", displayName: "Bob", type: "internal" },
-  ]);
+  await seedMembers(built.app, [testMember("U1", "Alice"), testMember("U2", "Bob")]);
   const r = await control.createCron(
     { schedule: { everyMs: 3_600_000 }, text: "standup notes are due", recipient: "Bob" },
     claims("U1"),
@@ -318,10 +313,7 @@ test("a recurring teammate cron stops delivering once the recipient is no longer
     (await built.deliveries.pending("principal")).map((d) => [d.destination.target, d.text]),
     [["U2", "standup notes are due"]],
   );
-  await built.app.upsertDirectory([
-    { principalId: "U1", displayName: "Alice", type: "internal" },
-    { principalId: "U2", displayName: "Bob", type: "guest" },
-  ]);
+  await seedMembers(built.app, [testMember("U1", "Alice"), { principalId: "U2", displayName: "Bob", type: "guest" }]);
   await runNowSettled(built.scheduler, r.cron.id);
   assert.equal((await built.deliveries.pending("principal")).length, 1);
   assert.equal((await built.crons.listFires(r.cron.id)).runs.at(-1)?.status, "refused");
@@ -330,10 +322,7 @@ test("a recurring teammate cron stops delivering once the recipient is no longer
 test("a teammate-addressed cron runs in the OWNER's scope; the recipient is delivery-only (run scope ⊆ owner-accessible)", async () => {
   const { built, control } = setup();
   await joinC9(built, "U1");
-  await built.app.upsertDirectory([
-    { principalId: "U1", displayName: "Alice", type: "internal" },
-    { principalId: "U2", displayName: "Bob", type: "internal" },
-  ]);
+  await seedMembers(built.app, [testMember("U1", "Alice"), testMember("U2", "Bob")]);
   const r = await control.createCron(
     { schedule: { everyMs: 3_600_000 }, action: "x", recipient: "Bob" },
     claims("U1", scopeId("channel", "C9")),
@@ -350,10 +339,7 @@ test("a teammate-addressed cron runs in the OWNER's scope; the recipient is deli
 
 test("an ambiguous recipient name returns candidates, not a created cron", async () => {
   const { built, control } = setup();
-  await built.app.upsertDirectory([
-    { principalId: "U2", displayName: "Sam Lee", type: "internal" },
-    { principalId: "U3", displayName: "Sam Park", type: "internal" },
-  ]);
+  await seedMembers(built.app, [testMember("U2", "Sam Lee"), testMember("U3", "Sam Park")]);
   const r = await control.createCron(
     { schedule: { firstFireAt: Date.now() }, text: "hi", recipient: "Sam" },
     claims("U1"),
@@ -375,16 +361,11 @@ test("an unknown recipient is recipient_not_found", async () => {
 
 test("cron create with `channel` resolves a public channel; a private channel needs membership", async () => {
   const { built, control } = setup();
-  await built.app.upsertDirectory([
-    { principalId: "U1", displayName: "User One", type: "internal" },
-    { principalId: "U2", displayName: "User Two", type: "internal" },
-  ]);
-  await built.app.upsertChannels(
-    [
-      { channelId: "C-pub", name: "general", isPrivate: false },
-      { channelId: "C-priv", name: "secret", isPrivate: true },
-    ],
-    [{ channelId: "C-priv", principalId: "U1" }],
+  await seedMembers(built.app, [testMember("U1", "User One"), testMember("U2", "User Two")]);
+  await seedChannels(
+    built.app,
+    [publicRoom("C-pub", "general"), privateRoom("C-priv", "secret")],
+    [channelPair("C-priv", "U1")],
   );
   const pub = await control.createCron(
     { schedule: { everyMs: 3_600_000 }, action: "post", channel: "general" },
@@ -480,13 +461,11 @@ test("recipient AND channel together is rejected", async () => {
 
 test("a channel cron belongs to its creator: members see it, only the owner or a write grantee changes it", async () => {
   const { built, control } = setup();
-  await built.app.upsertDirectory([
-    { principalId: "U1", displayName: "Una", type: "internal" },
-    { principalId: "U2", displayName: "Mia", type: "internal" },
-  ]);
-  await built.app.upsertChannels(
-    [{ channelId: "C9", name: "eng", isPrivate: true }],
-    ["U1", "U2"].map((principalId) => ({ channelId: "C9", principalId })),
+  await seedMembers(built.app, [testMember("U1", "Una"), testMember("U2", "Mia")]);
+  await seedChannels(
+    built.app,
+    [privateRoom("C9", "eng")],
+    ["U1", "U2"].map((principalId) => channelPair("C9", principalId)),
   );
 
   const made = await control.createCron(
@@ -725,10 +704,7 @@ test("soul write in a channel scope needs a member who manages it, so a public c
   await joinC9(built, "U1");
   const pub = await control.writeSoul("Public standing note.", claims("U1", scopeId("channel", "C9")));
   assert.equal(pub.ok ? "" : pub.code, "soul_update_denied");
-  await built.app.upsertChannels(
-    [{ channelId: "C9", name: "eng", isPrivate: true }],
-    [{ channelId: "C9", principalId: "U1" }],
-  );
+  await seedChannels(built.app, [privateRoom("C9", "eng")], [channelPair("C9", "U1")]);
   const w = await control.writeSoul("Channel standing note.", claims("U1", scopeId("channel", "C9")));
   assert.ok(w.ok, JSON.stringify(w));
   const after = control.readSoul(claims("U1", scopeId("channel", "C9")));
@@ -977,14 +953,11 @@ test("queued cron rechecks its runtime after admission and preserves the overrid
 
 test("a Slack bot's turn can't change a channel cron or webhook it doesn't own, through a write grant or channel membership", async () => {
   const { built, control } = setup();
-  await built.app.upsertDirectory([
-    { principalId: "U1", displayName: "Una", type: "internal" },
-    { principalId: "U2", displayName: "Mia", type: "internal" },
-    { principalId: "release-bot", displayName: "release-bot", type: "internal" },
-  ]);
-  await built.app.upsertChannels(
-    [{ channelId: "C9", name: "eng", isPrivate: true }],
-    ["U1", "U2", "release-bot"].map((principalId) => ({ channelId: "C9", principalId })),
+  await seedMembers(built.app, [testMember("U1", "Una"), testMember("U2", "Mia"), testMember("release-bot")]);
+  await seedChannels(
+    built.app,
+    [privateRoom("C9", "eng")],
+    ["U1", "U2", "release-bot"].map((principalId) => channelPair("C9", principalId)),
   );
   const made = await control.createCron(
     { title: "digest", schedule: { everyMs: 60_000 }, action: "digest" },
@@ -1246,14 +1219,14 @@ test("leaving a private channel ends native cron access from that channel", asyn
     destination: { type: ROOM.type, target: ROOM.target, audienceScopeId: chanScope },
   });
   const { built, control } = setup();
-  await built.app.upsertDirectory([{ principalId: "U1", displayName: "Una", type: "internal" }]);
+  await seedMembers(built.app, [testMember("U1", "Una")]);
   const channel = [{ channelId: "C9", name: "eng", isPrivate: true }];
-  await built.app.upsertChannels(channel, [{ channelId: "C9", principalId: "U1" }]);
+  await seedChannels(built.app, channel, [channelPair("C9", "U1")]);
   const made = await control.createCron({ schedule: { everyMs: 60_000 }, action: "digest" }, inChannel);
   assert.ok(made.ok, JSON.stringify(made));
   const before = await control.listCrons(inChannel, testTenant);
   assert.ok("crons" in before && before.crons.some((c) => c.id === made.cron.id));
-  await built.app.upsertChannels(channel, []);
+  await seedChannels(built.app, channel, []);
   assert.deepEqual(await control.listCrons(inChannel, testTenant), { crons: [], visible: [] });
 });
 
