@@ -480,6 +480,7 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
       return;
     }
     if (!homeAccess.ok) {
+      if (spec.requiresReport) status = "refused";
       note = homeAccess.note ?? MEMBERSHIP_SKIP_NOTE;
       return;
     }

@@ -87,7 +87,12 @@ test("a later message in the original session holds a scheduled submission even 
   await say("follow this change");
   const actor = claims("U1", personalScope("U1"), { threadRef });
   const made = await control.createCron(
-    { action: "Check CI", schedule: { firstFireAt: Date.now() + 60_000 }, watchKey: "github.com/example/app#42" },
+    {
+      action: "Check CI",
+      schedule: { firstFireAt: Date.now() + 60_000 },
+      watchKey: "github.com/example/app#42",
+      watchSubmitSha: "a".repeat(40),
+    },
     actor,
   );
   assert.ok(made.ok, JSON.stringify(made));
@@ -100,6 +105,11 @@ test("a later message in the original session holds a scheduled submission even 
     });
   assert.equal(await allowed(), true);
   assert.match(String(await allowed(43)), /different pull request/);
+  const { watchSubmitSha: _head, ...readOnly } = made.cron;
+  assert.match(String(await allowed(42, readOnly)), /read-only/);
+  assert.match(String(await allowed(42, { ...made.cron, watchSubmitSha: "b".repeat(40) })), /different head/);
+  assert.match(String(await allowed(42, { ...made.cron, lastFiredAt: Date.now() })), /stopped/);
+  assert.match(String(await allowed(42, { ...made.cron, nextFireAt: undefined })), /stopped/);
   const { watchKey: _key, ...unkeyed } = made.cron;
   assert.match(String(await allowed(42, unkeyed)), /Only a PR watch/);
   await say("cancel that merge");

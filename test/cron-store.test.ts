@@ -25,6 +25,10 @@ test("concurrent watch handoffs reuse the first task without changing its deadli
     store.create({ ...watch, action: "other", schedule: { firstFireAt: Date.now() + 300_000 } }),
   ]);
   assert.deepEqual(first, second);
+  const watchSubmitSha = "a".repeat(40);
+  await assert.rejects(store.create({ ...watch, watchSubmitSha: "short" }), /watchSubmitSha/);
+  await assert.rejects(store.create({ ...watch, watchSubmitSha }), /submission/);
+  assert.deepEqual(await store.get(first.id), first);
   for (const watchKey of ["", "x\ny", "x".repeat(257)])
     await assert.rejects(store.create({ ...watch, watchKey }), /watchKey/);
   assert.notEqual((await store.create({ ...watch, sessionRef: "elsewhere" })).id, first.id);

@@ -60,6 +60,7 @@ import { isOwnScopeBotWork, loadsScopeContext } from "../resolution/context-filt
 
 export interface CronCreateRequest {
   watchKey?: string;
+  watchSubmitSha?: string;
   runtime?: Cron["runtime"];
   schedule: CronSchedule;
   title?: string;
@@ -642,6 +643,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
 
       const input: CreateCronInput = {
         ...(req.watchKey !== undefined ? { watchKey: req.watchKey } : {}),
+        ...(req.watchSubmitSha !== undefined ? { watchSubmitSha: req.watchSubmitSha } : {}),
         schedule: withDefaultTimezone(req.schedule, capability),
         ...(req.runtime !== undefined ? { runtime: req.runtime } : {}),
         ...(req.action !== undefined ? { action: req.action } : {}),

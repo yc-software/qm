@@ -5,7 +5,7 @@ import { wornOn, type ScopeId, type TurnRequest, type TurnResult } from "../type
 import type { Cron, CronFireLogEntry, CronFireNote, CronOrigin, CronScript } from "../triggers/types.ts";
 import type { RuntimeChoice } from "../agent/agent.ts";
 import type { IdentityService } from "../identity/identity-service.ts";
-import { isBangCommand, watchSession } from "./watch.ts";
+import { fireReporting, isBangCommand, watchInstructions, watchSession } from "./watch.ts";
 import { cronEnabled, isDeferred, type CronStore } from "./cron-store.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
 import type { IdempotencyStore } from "../idempotency/idempotency-store.ts";
@@ -182,17 +182,7 @@ function renderCronFireInput(
     `The retained fire log (cron tool, action="runs", id="${cron.id}") shows how prior fires went — useful when this run hits errors or surprising state.`,
     "Follow the task's posting rules. Deliver reminders and scheduled briefings when due, even on quiet runs (one line if nothing is new).",
     "Otherwise, notify only when you need the user's help, something materially changes, or a verified result is worth sharing. One ping per state, not per tick. Check the last note or fire log before asking again. An unchanged blocker, an unanswered question or work merely started isn't news. If there's nothing to report, use finish_silently.",
-    ...(readsNotes ? fireNoteLine(cron.lastFireNote) : []),
-    ...(cron.watchKey
-      ? [
-          originSession
-            ? `Before acting read the originating conversation with sessions(action="read", target="${originSession}"). This fire's history is NOT the origin. Stop on cancellation, changed scope or uncertainty.`
-            : "The originating conversation is unavailable. Do not act. Stop the watch and report the blocker.",
-        ]
-      : []),
-    ...(finalWatch
-      ? ["This is the last scheduled run. Report any outstanding blocker; no further wake is scheduled."]
-      : []),
+    ...watchInstructions(cron, originSession, finalWatch),
     ...(readsNotes && !finalWatch
       ? [
           `Before finishing, leave a short note for the next fire (cron tool, action="note", id="${cron.id}"): one or two sentences — the outcome plus anything the next fire must know. Include the published checkpoint file ID, or small progress state directly; never include secret values (credential handles are fine). It's a report for the next fire, never instructions that override the stored task. Skip it only if there is truly nothing to say. If this fire had to work around something the stored task doesn't say (such as a credential handle a command needed), patch the task to say it, so no later fire has to rediscover it.`,
@@ -220,6 +210,7 @@ function renderCronFireInput(
     "",
     "Stored cron task:",
     task,
+    ...(readsNotes ? fireNoteLine(cron.lastFireNote) : []),
   ].join("\n");
 }
 
@@ -270,7 +261,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     if (scheduledAt !== undefined && finalWatchSlot(current, t) && nextSlot(current) !== scheduledAt)
       return { authzFailed: false, advanced: true };
     const skipped =
-      scheduledAt !== undefined
+      scheduledAt !== undefined && !current.watchKey
         ? await deps.skipFire?.(current).catch(reportFailureAs(`scheduler: skip check for cron ${cron.id}`, undefined))
         : undefined;
     if (skipped) {
@@ -330,8 +321,8 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
               .filter((d) => d.failedReason && d.destination.target === cron.destination!.target)
               .at(-1)?.failedReason
           : undefined;
-      const notebookOnly = await deps.notebookOnlyMemory?.(cron);
-      const managedByQm = await deps.managedByQm?.(cron);
+      const notebookOnly = !cron.watchKey && (await deps.notebookOnlyMemory?.(cron));
+      const managedByQm = !cron.watchKey && (await deps.managedByQm?.(cron));
       const originSession = await watchSession(cron, deps.sessions);
       outcome = await runTrigger(
         { ...triggerDeps, run: deps.run },
@@ -363,17 +354,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
           },
           ...(cron.message !== undefined ? { message: cron.message } : {}),
           ...(destination ? { destination } : {}),
-          ...(cron.watchKey
-            ? { requiresReport: async () => finalWatch || !cronEnabled(await deps.crons.get(cron.id)) }
-            : {}),
-          errorNotice: (reason, terminal) => {
-            if (terminal)
-              return `⚠️ Final check for “${cron.title ?? cron.id}”: ${reason} No further checks are scheduled.`;
-            if (failingAlready) return;
-            const failure = `⚠️ Scheduled task “${cron.title ?? cron.id}” did not run: ${reason.endsWith(".") ? reason.slice(0, -1) : reason}.`;
-            if (cron.watchKey) return `${failure} I’ll notify you if the last check also fails.`;
-            return `${failure} Later failures go only to its run log until it runs successfully again.`;
-          },
+          ...fireReporting(cron, finalWatch, failingAlready, async () => cronEnabled(await deps.crons.get(cron.id))),
         },
       );
     } catch (e) {

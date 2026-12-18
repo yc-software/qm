@@ -32,6 +32,7 @@ import { currentTenant } from "../tenants/context.ts";
 
 export interface CreateCronInput extends CreateTriggerInput {
   watchKey?: string;
+  watchSubmitSha?: string;
   runtime?: Cron["runtime"];
   enabled?: boolean;
   schedule: Cron["schedule"];
@@ -109,6 +110,10 @@ export function cronIsActive(cron: Pick<Cron, "enabled" | "archived" | "schedule
   return cronEnabled(cron) && !(isOneShotSchedule(cron.schedule) && cron.lastFiredAt !== undefined);
 }
 
+export function hasPendingFire(cron: Cron): boolean {
+  return cronIsActive(cron) && cron.nextFireAt !== undefined;
+}
+
 export function cronTiedTo(cron: Pick<Cron, "destination" | "sessionRef">, threadRef: string): boolean {
   return cron.destination?.target === threadRef || cron.sessionRef === threadRef;
 }
@@ -177,6 +182,7 @@ export function createCronStore(
       const cron = await createDeduped<Cron>(backing, contentId, (id) => ({
         ...buildTriggerBase(input, id, now),
         ...(key !== undefined ? { watchKey: key } : {}),
+        ...(input.watchSubmitSha !== undefined ? { watchSubmitSha: input.watchSubmitSha } : {}),
         enabled: input.sharedFrom ? false : input.enabled !== false,
         schedule,
         ...(nextFireAt !== undefined ? { nextFireAt } : {}),
@@ -200,8 +206,9 @@ export function createCronStore(
         )
           throw new Error("watch ownership or destination changed");
         assertWatch(cron);
-        if (!cronIsActive(cron) || cron.nextFireAt === undefined)
-          throw new Error(`watch ${cron.id} is stopped or has no next run`);
+        if (cron.watchSubmitSha !== input.watchSubmitSha)
+          throw new Error(`watch ${cron.id} has different submission limits`);
+        if (!hasPendingFire(cron)) throw new Error(`watch ${cron.id} is stopped or has no next run`);
       }
       return cron;
     },

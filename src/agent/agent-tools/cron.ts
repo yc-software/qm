@@ -18,6 +18,8 @@ function fmtCronSchedule(c: { schedule: CronSchedule }): string {
 }
 
 interface CronLike {
+  watchKey?: string;
+  watchSubmitSha?: string;
   runtime?: import("../agent.ts").RuntimeChoice | null;
   id: string;
   title?: string;
@@ -56,6 +58,9 @@ function fmtCronLine(c: CronLike, preview = false): string {
   let state = " [paused]";
   if (c.archived) state = " [archived]";
   else if (c.enabled) state = "";
+  const watch = c.watchKey
+    ? ` [watch ${c.watchKey}, ${c.watchSubmitSha ? `submit only ${c.watchSubmitSha}` : "read-only"}]`
+    : "";
   const dest = c.destination ? ` → ${c.destination.type}:${c.destination.target}` : "";
   const next = c.nextFireAt ? ` (next ${new Date(c.nextFireAt).toISOString()})` : "";
   const note =
@@ -68,7 +73,7 @@ function fmtCronLine(c: CronLike, preview = false): string {
     !preview && c.botActor
       ? `\n    bot-made: bot work made or edited this ${c.loopId ? "loop" : "cron"}, so it carries no person's authority; its owner can recreate it to run it as themselves`
       : "";
-  return `${c.id}${c.title ? ` "${c.title}"` : ""} — ${fmtCronSchedule(c)}${dest}${state}${next}${what ? `\n    ${what}` : ""}${runtime}${script}${authority}${preview ? "" : fmtSharing(c)}${note}`;
+  return `${c.id}${c.title ? ` "${c.title}"` : ""} — ${fmtCronSchedule(c)}${dest}${state}${watch}${next}${what ? `\n    ${what}` : ""}${runtime}${script}${authority}${preview ? "" : fmtSharing(c)}${note}`;
 }
 
 function fmtCronCreated(r: {
@@ -143,6 +148,12 @@ export function cronTools(kit: ToolKit) {
         Type.Literal("note"),
       ]),
       id: Type.Optional(Type.String({ description: "The cron id (all actions except create/list)." })),
+      watchSubmitSha: Type.Optional(
+        Type.String({
+          description:
+            "create with watchKey: immutable full reviewed head for authorized PR submission only. Omit for PR-only or draft work.",
+        }),
+      ),
       watchKey: Type.Optional(
         Type.String({
           minLength: 1,
@@ -290,6 +301,7 @@ export function cronTools(kit: ToolKit) {
           }
           const r = await tc.cronCreate({
             ...(params.watchKey !== undefined ? { watchKey: params.watchKey } : {}),
+            ...(params.watchSubmitSha !== undefined ? { watchSubmitSha: params.watchSubmitSha } : {}),
             schedule: params.schedule,
             ...(params.runtime !== undefined ? { runtime: params.runtime } : {}),
             ...(params.title !== undefined ? { title: params.title } : {}),

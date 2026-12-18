@@ -1,3 +1,4 @@
+import { isCommit } from "../../util/git.ts";
 import { isCronRuntime } from "../../cron/runtime.ts";
 import { CRON_SCRIPT_TOOL_ONLY } from "../../cron/script.ts";
 import type { Cron } from "../../triggers/types.ts";
@@ -25,6 +26,7 @@ function isCreateCron(b: unknown): b is CreateCronInput {
     isObj(b) &&
     isCronRuntime(b.runtime) &&
     (b.watchKey === undefined || validWatchKey(b.watchKey)) &&
+    (b.watchSubmitSha === undefined || isCommit(b.watchSubmitSha)) &&
     userScheduleFromBody(b.schedule) !== null &&
     (typeof b.action === "string" || typeof (b as { message?: unknown }).message === "string") &&
     typeof b.ownerScopeId === "string" &&
@@ -164,6 +166,9 @@ async function createCron(ctx: ApiCtx): Promise<void> {
   if (isObj(body) && body.script !== undefined)
     return sendJson(res, 400, { error: "bad_request", message: CRON_SCRIPT_TOOL_ONLY });
   const watchKey = isObj(body) ? body.watchKey : undefined;
+  const watchSubmitSha = isObj(body) ? body.watchSubmitSha : undefined;
+  if (watchSubmitSha !== undefined && !isCommit(watchSubmitSha))
+    return sendJson(res, 400, { error: "bad_request", message: "watchSubmitSha must be a full commit SHA" });
   if (watchKey !== undefined && !validWatchKey(watchKey))
     return sendJson(res, 400, { error: "bad_request", message: INVALID_WATCH_KEY });
   if (capability) {
@@ -183,6 +188,7 @@ async function createCron(ctx: ApiCtx): Promise<void> {
       {
         schedule,
         ...(watchKey !== undefined ? { watchKey } : {}),
+        ...(watchSubmitSha !== undefined ? { watchSubmitSha } : {}),
         ...(b.runtime !== undefined ? { runtime: b.runtime } : {}),
         ...(task !== undefined ? { action: task } : {}),
         ...(text !== undefined ? { text } : {}),

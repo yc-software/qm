@@ -1,5 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { canReconfigureCron } from "../../plugins/chassis/src/cron.ts";
+import { isCommit } from "../util/git.ts";
+import type { TriggerSpec } from "../triggers/run-trigger.ts";
 import type { Cron } from "../triggers/types.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { CreateCronInput } from "./cron-store.ts";
@@ -31,6 +33,8 @@ export function validWatchKey(value: unknown): value is string {
 }
 
 export function assertWatch(input: CreateCronInput) {
+  if (input.watchSubmitSha !== undefined && (!input.watchKey || !isCommit(input.watchSubmitSha)))
+    throw new Error("watchSubmitSha requires a watchKey and a full commit SHA");
   if (canReconfigureCron(input)) {
     if (input.schedule.until !== undefined) throw new Error("schedule.until requires a watchKey");
     return;
@@ -59,12 +63,47 @@ export async function watchSession(
   if (await sessions?.getForParticipant?.(origin.id, cron.owner)) return origin.id;
 }
 
+export function watchInstructions(cron: Cron, originSession?: string, finalWatch?: boolean): string[] {
+  if (!cron.watchKey) return [];
+  return [
+    originSession
+      ? `Before acting read the originating conversation with sessions(action="read", target="${originSession}"). This fire's history is NOT the origin. Stop on cancellation, changed scope or uncertainty.`
+      : "The originating conversation is unavailable. Do not act. Stop the watch and report the blocker.",
+    originSession && cron.watchSubmitSha
+      ? `PR submission is limited to ${cron.watchSubmitSha}; recheck permission and eligibility.`
+      : "Do not submit a PR merge or mark a draft ready.",
+    ...(finalWatch
+      ? ["This is the last scheduled run. Report any outstanding blocker; no further wake is scheduled."]
+      : []),
+  ];
+}
+
+export function fireReporting(
+  cron: Cron,
+  finalWatch: boolean,
+  failingAlready: boolean,
+  stillEnabled: () => Promise<boolean>,
+): Pick<TriggerSpec, "requiresReport" | "errorNotice"> {
+  return {
+    ...(cron.watchKey ? { requiresReport: async () => finalWatch || !(await stillEnabled()) } : {}),
+    errorNotice: (reason, terminal) => {
+      if (terminal) return `⚠️ Final check for “${cron.title ?? cron.id}”: ${reason} No further checks are scheduled.`;
+      if (failingAlready) return;
+      const failure = `⚠️ Scheduled task “${cron.title ?? cron.id}” did not run: ${reason.endsWith(".") ? reason.slice(0, -1) : reason}.`;
+      if (cron.watchKey) return `${failure} I’ll notify you if the last check also fails.`;
+      return `${failure} Later failures go only to its run log until it runs successfully again.`;
+    },
+  };
+}
+
 export function validateEdit(before: Cron, fields: Partial<Cron>) {
   const next = { ...before, ...fields };
   assertCronRuntime(next);
   if (
     !canReconfigureCron(before) &&
     (fields.schedule ||
+      next.watchKey !== before.watchKey ||
+      next.watchSubmitSha !== before.watchSubmitSha ||
       next.sessionRef !== before.sessionRef ||
       next.owner !== before.owner ||
       !isDeepStrictEqual(next.destination, before.destination))
