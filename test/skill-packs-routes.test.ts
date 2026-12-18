@@ -566,11 +566,12 @@ test("sync refreshes IMPORTED skills (update + archive) but does NOT add un-impo
     const patched = await json(
       await fetch(`${s.base}/v1/admin/skill-packs/${id}`, {
         method: "PATCH",
-        headers: ADMIN,
-        body: JSON.stringify({ syncMode: "tracked" }),
+        headers: { ...ADMIN, "x-admin-actor": "admin-bob@default-org" },
+        body: JSON.stringify({ syncMode: "tracked", url: `${dir}/.` }),
       }),
     );
     assert.equal(patched.pack.syncMode, "tracked");
+    assert.equal(patched.pack.createdBy, "admin-bob", "repointing a pack binds its fetch credentials to the editor");
 
     writeSkill("sync-new");
     writeSkill("sync-a", "CHANGED");
