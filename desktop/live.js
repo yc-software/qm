@@ -49,9 +49,9 @@ function preview(image, action) {
 let lastCapture;
 async function step(action) {
   const png = await window.live.step(action);
-  if (lastCapture?.png === png) return lastCapture.image;
+  if (lastCapture?.png === png && lastCapture.held === hold.hasPointerCapture(pointer)) return lastCapture.image;
   const image = encode(png, pc.sctp.maxMessageSize);
-  lastCapture = { png, image };
+  lastCapture = { png, image, held: hold.hasPointerCapture(pointer) };
   return image;
 }
 
@@ -61,7 +61,8 @@ async function encode(png, budget) {
   source.src = `data:image/png;base64,${png}`;
   await source.decode();
   const canvas = document.createElement("canvas");
-  const sameSize = lastSize?.width === source.width && lastSize.height === source.height;
+  const sameSize =
+    hold.hasPointerCapture(pointer) && lastSize?.width === source.width && lastSize.height === source.height;
   let width = sameSize ? lastSize.encoded : source.width;
   while (width > 0) {
     canvas.width = width;

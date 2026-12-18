@@ -398,11 +398,17 @@ test("desktop control requires web_voice and negotiates Realtime without chat co
   );
   const rejected = await connect();
   assert.equal(rejected.status, 502);
-  assert.equal((await rejected.json()).error, "voice_rejected");
+  assert.deepEqual(await rejected.json(), {
+    error: "voice_rejected",
+    message: "OpenAI rejected the request. Retrying will not help.",
+  });
   const log = logged.join("\n");
   for (const detail of ["req_offer", "invalid_request_error", "invalid_sdp", "bodySha256", "redacted"])
     assert.ok(log.includes(detail));
   assert.ok(!log.includes("private-example"));
+  openai = reply(400, { error: { message: "Missing session model", param: "session.model" } });
+  assert.equal((await connect()).status, 502);
+  assert.ok(logged.some((line) => line.includes("Missing session model")));
   openai = reply(200, {});
   assert.equal((await connect()).status, 503);
 });
