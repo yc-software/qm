@@ -274,10 +274,10 @@ test("message-only transcript reads filter before pagination and retain visibili
       [answer.seq],
     );
     assert.deepEqual(
-      (await store.visibleItems(session.id, ["alice"], { messagesOnly: true, limit: 1 })).map((e) => e.seq),
+      (await store.visibleItems(session.id, "alice", { messagesOnly: true, limit: 1 })).map((e) => e.seq),
       [answer.seq],
     );
-    assert.deepEqual(await store.visibleItems(session.id, ["outsider"], { messagesOnly: true, limit: 1 }), []);
+    assert.deepEqual(await store.visibleItems(session.id, "outsider", { messagesOnly: true, limit: 1 }), []);
   });
 });
 

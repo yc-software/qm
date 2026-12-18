@@ -667,7 +667,7 @@ test(`addParticipant can initialize a private title and later replace it`, async
   const writer = { sessionId: session.id };
   await store.append(writer, { kind: "UserMessage", text: "visible" });
   await store.addParticipant(session.id, "U1", "My project chat");
-  assert.equal((await store.visibleItems(session.id, ["U1"])).length, 1);
+  assert.equal((await store.visibleItems(session.id, "U1")).length, 1);
   assert.equal((await store.listByParticipant("U1"))[0]?.title, "My project chat");
 });
 

@@ -95,8 +95,8 @@ test("answerWebContextRequest reads the log as the asking viewer, refuses gracef
         ? [{ id: "sess-1", threadRef: TARGET, scopeId: "channel:C1" as const, type: "channel" as const }]
         : [];
     },
-    async visibleItems(_id: string, readers: readonly string[]) {
-      seen.push(...readers);
+    async visibleItems(_id: string, viewer: string) {
+      seen.push(viewer);
       return items;
     },
     async getItems() {

@@ -62,8 +62,7 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
   const { query: q, close: closePool } = pg;
 
   async function getRun(id: string): Promise<Run | null> {
-    const { rows } = await q("SELECT * FROM runs WHERE id = $1", [id]);
-    return rows[0] ? rowToRun(rows[0]) : null;
+    return (await getMany([id]))[0] ?? null;
   }
   const { close: closeWatch, ...watch } = createRunWatch(connectionString, pg, getRun);
   function loaded(claim: () => Promise<ClaimedRow[]>): Promise<Run[]> {

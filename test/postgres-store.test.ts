@@ -561,10 +561,10 @@ test("pg session store: one-per-thread, monotonic log, membership visibility", {
   assert.equal(await s.getItem(a.id, 99), undefined, "a missing seq is undefined");
   assert.equal(await s.getItem("nope", 0), undefined, "an unknown session is undefined");
 
-  assert.equal((await s.visibleItems(a.id, ["U1"])).length, 0, "a non-participant sees nothing");
+  assert.equal((await s.visibleItems(a.id, "U1")).length, 0, "a non-participant sees nothing");
   await s.addParticipant(a.id, "U1");
   assert.deepEqual(
-    (await s.visibleItems(a.id, ["U1"])).map((e) => e.text),
+    (await s.visibleItems(a.id, "U1")).map((e) => e.text),
     ["hi", "yo"],
     "a late joiner sees the earlier history",
   );
@@ -578,7 +578,7 @@ test("pg session store: one-per-thread, monotonic log, membership visibility", {
   assert.equal(await s.getByThread("never-written"), null, "missing thread → null, no session created");
 
   await s.removeParticipant(a.id, "U1");
-  assert.deepEqual(await s.visibleItems(a.id, ["U1"]), [], "a removed participant sees nothing");
+  assert.deepEqual(await s.visibleItems(a.id, "U1"), [], "a removed participant sees nothing");
   assert.equal(
     (await s.listByParticipant("U1")).some((x) => x.id === a.id),
     false,

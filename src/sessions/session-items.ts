@@ -115,6 +115,7 @@ export function createSessionItems(deps: {
   | "getItem"
   | "visibleItems"
   | "visibleItemsMany"
+  | "visibleTurnMessages"
   | "latestVisiblePromptAt"
   | "recentPrompts"
 > {
@@ -124,17 +125,13 @@ export function createSessionItems(deps: {
   const readItems = async (
     sessionId: string,
     opts?: GetItemsOptions & { receiptsFor?: readonly string[] },
-    readers?: readonly string[],
+    principalId?: string,
   ): Promise<TranscriptItem[]> => {
     const params: unknown[] = [sessionId, opts?.sinceSeq ?? 0];
     let sql = `SELECT ${ITEM_FIELDS} FROM ${ITEM_FROM} WHERE i.tenant_id = ${TENANT} AND i.session_id = $1 AND i.seq >= $2`;
-    if (readers !== undefined) {
-      if (!readers.length) return [];
-      params.push(JSON.stringify(readers.map(rosterIds)));
-      sql += ` AND NOT EXISTS (
-        SELECT FROM jsonb_array_elements($${params.length}::jsonb) AS reader(ids)
-        WHERE NOT EXISTS (SELECT FROM participants p WHERE p.tenant_id = ${TENANT} AND p.session_id = $1
-          AND p.principal_id IN (SELECT jsonb_array_elements_text(reader.ids))))`;
+    if (principalId !== undefined) {
+      params.push(rosterIds(principalId));
+      sql += ` AND EXISTS (SELECT 1 FROM participants p WHERE p.session_id = i.session_id AND p.principal_id = ANY($${params.length}::text[]))`;
     }
     if (opts?.seqs) {
       if (!opts.seqs.length) return [];
@@ -603,7 +600,31 @@ export function createSessionItems(deps: {
       return rows[0] ? Number(rows[0].at) : undefined;
     },
 
-    visibleItems: (sessionId, readers, opts) => readItems(sessionId, opts, readers),
+    visibleItems: (sessionId, principalId, opts) => readItems(sessionId, opts, principalId),
+
+    async visibleTurnMessages(turns) {
+      const messages = new Map<string, Item[]>();
+      if (!turns.length) return messages;
+      const rows = await q(
+        `SELECT ${ITEM_FIELDS}, t."turnId" AS requested
+        FROM jsonb_to_recordset($1::jsonb) t("sessionId" text, "turnId" text, "sinceSeq" bigint, readers jsonb)
+        JOIN items i ON i.tenant_id = ${TENANT} AND i.session_id = t."sessionId"
+          AND i.turn_id = t."turnId"::uuid AND i.seq >= t."sinceSeq" AND i.kind = 'AgentMessage'
+        WHERE jsonb_array_length(t.readers) > 0 AND NOT EXISTS (
+          SELECT FROM jsonb_array_elements(t.readers) reader(ids) WHERE NOT EXISTS (
+            SELECT FROM participants p WHERE p.tenant_id = ${TENANT} AND p.session_id = t."sessionId"
+              AND p.principal_id IN (SELECT jsonb_array_elements_text(reader.ids))))
+        ORDER BY i.seq`,
+        [jsonbStringify(turns.map((t) => ({ ...t, readers: t.readers.map(rosterIds) })))],
+      );
+      for (const row of rows) {
+        const id = row.requested as string;
+        const items = messages.get(id) ?? [];
+        items.push(rowToItem(row));
+        messages.set(id, items);
+      }
+      return messages;
+    },
 
     async visibleItemsMany(sessionIds, principalId, limit) {
       const bySession = new Map<string, Item[]>();
