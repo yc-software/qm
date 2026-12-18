@@ -7,27 +7,22 @@ import type { TurnRequest } from "../src/types.ts";
 import { personalScope } from "../src/types.ts";
 
 async function fixture(t: TestContext) {
-  const built = buildApp(testConfig());
+  const built = buildApp(testConfig({ securityScreen: "off" }));
   await built.deploymentLayerReady();
   for (const actor of ["U1", "U2"]) {
     const computer = await built.sandboxResources.create(actor, personalScope(actor), "sprites", "default");
     await built.sandboxResources.setDefault(actor, personalScope(actor), computer.id);
   }
-  t.after(async () => {
-    built.scheduler.stop();
-    await built.runtime.stop();
-  });
+  t.after(() => (built.scheduler.stop(), built.runtime.stop()));
   let provisions = 0;
   const provision = built.sandbox.provision.bind(built.sandbox);
-  built.sandbox.provision = async (...args) => {
-    provisions++;
-    return provision(...args);
-  };
-  const turn = async (text: string, actor = "U1") => {
+  built.sandbox.provision = async (...args) => (provisions++, provision(...args));
+  const turn = async (text: string, actor = "U1", conversation?: TurnRequest["conversation"]) => {
     const result = await built.app.turn({
       surface: "test",
-      actor: { externalId: actor },
-      conversation: { kind: "dm", threadRef: `dm:${actor}:skill-source` },
+      origin: { kind: "human" },
+      actor: { externalId: actor, type: "internal" },
+      conversation: conversation ?? { kind: "dm", threadRef: `dm:${actor}:skill-source` },
       text,
     } as TurnRequest);
     assert.equal(result.status, "ok", JSON.stringify(result));
@@ -63,10 +58,21 @@ test("published skill sources and assets read without a sandbox, respecting scop
   );
   assert.match(await b.turn("!skill source-helper references/example.txt"), /\nPUBLISHED_ASSET$/);
   assert.equal(await b.turn("!skill-run source-helper cat {dir}/references/example.txt"), "PUBLISHED_ASSET");
+  await b.config.setSharingPosture("org:default-org", "open");
+  const members = ["U1", "U2"].map((principalId) => ({ channelId: "C1", principalId }));
+  await b.directory.replaceChannels([{ channelId: "C1", name: "C1", isPrivate: false }], members);
+  const ch = await b.sandboxResources.create("U1", "channel:C1", "sprites", "ch");
+  await b.sandboxResources.setDefault("U1", "channel:C1", ch.id);
+  const audience = ["U1", "U2"].map((externalId) => ({ externalId, type: "internal" as const }));
+  const t1 = { kind: "channel" as const, channelRef: "C1", threadRef: "ch:C1:t1", audience, publishMembers: audience };
+  const chDir = (await b.turn("!skill source-helper", "U1", t1)).split("\n")[0]!;
+  await b.turn("!run echo hi", "U2", { ...t1, threadRef: "ch:C1:t2" });
+  assert.equal(await b.turn(`!run cat ${chDir}/references/example.txt`, "U1", t1), "PUBLISHED_ASSET");
   assert.match(await b.turn("!skill source-helper", "U2"), /no skill file/);
   await b.skills.archive(skill.id);
   assert.match(await b.turn("!skill source-helper"), /no skill file/);
-  assert.equal(b.provisions(), 3);
+  assert.match(await b.turn(`!run cat ${chDir}/references/example.txt`, "U1", t1), /No such file/);
+  assert.equal(b.provisions(), 7);
 });
 
 test("a body-only skill loads without any sandbox work", async (t) => {
@@ -158,9 +164,7 @@ test("a body read avoids sandbox work and a file request materializes that skill
         listDir: async () => [],
         removeDir: async () => {},
         readFile: async (_handle: unknown, path: string) => files.get(path) ?? null,
-        writeFile: async (_handle: unknown, path: string, content: string) => {
-          files.set(path, content);
-        },
+        writeFile: async (_handle: unknown, path: string, content: string) => void files.set(path, content),
       },
     },
     input: { origin: { kind: "human" } },

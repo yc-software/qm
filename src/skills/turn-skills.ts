@@ -42,8 +42,9 @@ export function createTurnSkills(ctx: TurnSkillsContext) {
     provisionResource,
     provision,
   } = ctx;
+  const conversationRoot = `${SKILLS_ROOT}/${turnSessionKey}`;
   const skillsRoot = (r: SkillResolution) =>
-    `${SKILLS_ROOT}/${turnSessionKey}/${hashId([r.skill!.id, String(r.skill!.version)], 16)}`;
+    `${conversationRoot}/${hashId([r.skill!.id, String(r.skill!.version)], 16)}`;
   const laidTrees = new Set<string>();
   const materializeSkillTree = async (handle: SandboxHandle, r: SkillResolution): Promise<void> => {
     const treeKey = `${handle.resourceId ?? handle.id}:${skillDir(skillsRoot(r), r)}`;
@@ -113,12 +114,12 @@ export function createTurnSkills(ctx: TurnSkillsContext) {
     const keep = new Set(visible.map((skill) => hashId([skill.id, String(skill.version)], 16)));
     const stale = new Set<string>();
     const listed = await deps.sandbox
-      .listDir(handle, SKILLS_ROOT)
+      .listDir(handle, conversationRoot)
       .catch(swallowAs("orchestrator: list skills to prune", [] as string[]));
     for (const path of listed) {
       const [root, conversation, identity] = path.split("/");
-      if (root === SKILLS_ROOT && conversation && identity && !keep.has(identity))
-        stale.add(`${SKILLS_ROOT}/${conversation}/${identity}`);
+      if (root === SKILLS_ROOT && conversation === turnSessionKey && identity && !keep.has(identity))
+        stale.add(`${conversationRoot}/${identity}`);
     }
     await Promise.all(
       [...stale].map((dir) =>
