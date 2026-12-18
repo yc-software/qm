@@ -398,12 +398,13 @@ export function createSmolmachinesSandbox(opts: SmolmachinesSandboxOptions): San
   ): Promise<{ coldStart: boolean }> {
     const stored = await store.get(scope);
     if (idByName.has(name) && !stored?.initializationPending) return { coldStart: false };
+    const existing = await findMachine(name);
     const restore = homeRestoreFor(
       scope,
       homeSnapshots,
       stored?.initializationPending ? stored.hydrationPending : undefined,
+      !!existing && stored?.initializationPending,
     );
-    const existing = await findMachine(name);
     if (existing && (!stored?.initializationPending || !restore)) {
       idByName.set(name, existing.id);
       if (!isRunning(existing)) await startMachine(existing.id);

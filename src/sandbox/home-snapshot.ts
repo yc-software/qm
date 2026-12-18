@@ -201,9 +201,13 @@ export function homeRestoreFor<S>(
   scope: string | undefined,
   snapshots: HomeSnapshotOps<S> | undefined,
   hydrationPending?: boolean,
+  pendingInstance = false,
 ) {
-  if (hydrationPending === false) return undefined;
-  if (!snapshots || !scope || isJobComputerScope(scope)) {
+  if (scope && isJobComputerScope(scope)) return undefined;
+  if (pendingInstance && hydrationPending === false) return undefined;
+  if (pendingInstance && hydrationPending === undefined)
+    throw new Error("Home restore intent is unknown; inspect the pending machine before retrying initialization");
+  if (!snapshots || !scope) {
     if (hydrationPending) throw new Error("Incomplete home restore: portable snapshot storage unavailable");
     return undefined;
   }

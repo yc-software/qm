@@ -838,12 +838,30 @@ for (const target of [scope, "job-1234", "no-storage"]) {
     const h = await sandbox.provision(target);
     await sandbox.writeFile(h, "ledger", "resident");
     const initializationStore = testMap<{ pending: boolean; hydrationPending?: boolean }>();
-    await initializationStore.put(h.id, { pending: true, ...(target === scope ? { hydrationPending: false } : {}) });
+    await initializationStore.put(h.id, {
+      pending: true,
+      ...(target === "job-1234" ? {} : { hydrationPending: false }),
+    });
     const next = make({ initializationStore, snapshots: target === "no-storage" ? undefined : testSnapshotStore() });
     assert.equal(await next.readFile(await next.provision(target), "ledger"), "resident");
     assert.equal(await initializationStore.get(h.id), null);
   });
 }
+
+test("an ambiguous pending sprite is preserved, but a missing one restores the saved home", async () => {
+  const initializationStore = testMap<{ pending: boolean; hydrationPending?: boolean }>();
+  const s = make({ initializationStore, snapshots: testSnapshotStore() });
+  const h = await s.provision(scope);
+  await s.writeFile(h, "ledger", "saved");
+  await s.persistHomeSnapshot!(scope);
+  await s.writeFile(h, "ledger", "resident");
+  await initializationStore.put(h.id, { pending: true });
+  await assert.rejects(s.provision(scope), /restore intent is unknown/);
+  assert.equal(await s.readFile(h, "ledger"), "resident");
+  await s.destroyScope!(scope);
+  await initializationStore.put(h.id, { pending: true, hydrationPending: false });
+  assert.equal(await s.readFile(await s.provision(scope), "ledger"), "saved");
+});
 
 test("failed hydration and failed deletion remain pending across adapters without overwriting the saved home", async () => {
   const snapshots = testSnapshotStore();

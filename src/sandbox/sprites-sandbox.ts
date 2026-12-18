@@ -461,8 +461,8 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
         const pending = stored?.pending;
         if (ensured.has(name) && !pending) return { coldStart: false };
         const scope = base.scopeFor(name);
-        const restore = homeRestoreFor(scope, homeSnapshots, stored?.hydrationPending);
         const exists = await spriteExists(name);
+        const restore = homeRestoreFor(scope, homeSnapshots, stored?.hydrationPending, exists && pending);
         if (exists && (!pending || !restore)) {
           await applyResources(name);
           if (pending) await initializationStore.delete(name);

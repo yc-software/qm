@@ -441,12 +441,30 @@ for (const target of [scope, "job-1234", "no-storage"]) {
     const h = await sandbox.provision(target);
     await sandbox.writeFile(h, "ledger", "resident");
     const store = testMap<StoredSmolmachinesSandbox>();
-    await store.put(target, { initializationPending: true, ...(target === scope ? { hydrationPending: false } : {}) });
+    await store.put(target, {
+      initializationPending: true,
+      ...(target === "job-1234" ? {} : { hydrationPending: false }),
+    });
     const next = make({ store, snapshots: target === "no-storage" ? undefined : testSnapshotStore() });
     assert.equal(await next.readFile(await next.provision(target), "ledger"), "resident");
     assert.equal((await store.get(target))?.initializationPending, undefined);
   });
 }
+
+test("an ambiguous pending machine is preserved, but a missing one restores the saved home", async () => {
+  const store = testMap<StoredSmolmachinesSandbox>();
+  const s = make({ store, snapshots: testSnapshotStore() });
+  const h = await s.provision(scope);
+  await s.writeFile(h, "ledger", "saved");
+  await s.persistHomeSnapshot!(scope);
+  await s.writeFile(h, "ledger", "resident");
+  await store.put(scope, { initializationPending: true });
+  await assert.rejects(s.provision(scope), /restore intent is unknown/);
+  assert.equal(await s.readFile(h, "ledger"), "resident");
+  fake.deleteBehindCore(h.id);
+  await store.put(scope, { initializationPending: true, hydrationPending: false });
+  assert.equal(await s.readFile(await s.provision(scope), "ledger"), "saved");
+});
 
 for (const lostResponse of ["disconnect", "503"] as const) {
   test(`accepted replacement create with ${lostResponse} restores the home on the next core`, async () => {
