@@ -525,6 +525,7 @@ test("a post the agent sends to another channel keeps the conversation's persona
         async channelMember() {
           return true;
         },
+        rosterCoversAudience: async () => true,
       },
     },
     input: { surfaceTools: true },

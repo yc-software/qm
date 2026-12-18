@@ -59,6 +59,7 @@ export interface ReachDirectory {
   resolveRecipient(query: string): Promise<RecipientResolution>;
   resolveChannel(query: string): Promise<ChannelResolution>;
   channelMember(channelId: string, principalId: string): Promise<boolean>;
+  rosterCoversAudience(channelId: string): Promise<boolean | undefined>;
   resolveGroup(participants: readonly string[]): Promise<GroupResolution>;
   groupMember(groupId: string, principalId: string): Promise<boolean>;
   directoryMember(principalId: string): Promise<{ type: string } | null>;
@@ -202,6 +203,14 @@ export async function resolveReachTarget(
       !(await isVisible(dir, authorityId, { kind: "channel", channelId: cid, isPrivate: r.channel.isPrivate === true }))
     ) {
       return membershipDenial(dir, authorityId, "channel");
+    }
+    if ((await dir.rosterCoversAudience(cid)) !== true) {
+      return {
+        ok: false,
+        status: 403,
+        error: "internal_audience_required",
+        message: `I only post to channels whose members are all in this workspace, and I can't confirm that for "${r.channel.name}": it may be shared with another organization or include guests`,
+      };
     }
     return {
       ok: true,

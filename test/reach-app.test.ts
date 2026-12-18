@@ -80,6 +80,15 @@ test("reachApp: org → any non-empty principal; personal → owner only; empty/
   assert.equal((await app.reachApp("no-such-id", "U1")).status, "not_found");
 });
 
+test("reach refuses Slack Connect channels and channels whose roster isn't confirmed all-internal", async () => {
+  const { app, directory } = appWithFakeRuntime();
+  const channels = ["eng", "partner", "guests"].map((name, i) => ({ channelId: `C${i}`, name, isExternal: i === 1 }));
+  await directory.replaceChannels(channels, [], undefined, ["C0", "C1"]);
+  const results = await Promise.all(channels.map(({ name }) => app.resolveReachTarget({ channel: name }, "U2")));
+  const errors = results.map((r) => (r.ok ? "ok" : r.error));
+  assert.deepEqual(errors, ["ok", "internal_audience_required", "internal_audience_required"]);
+});
+
 test("reachApp: a team-owned app is denied (membership ingress is a follow-up)", async () => {
   const { app } = appWithFakeRuntime();
   const team = await app.deploy({ ownerScopeId: scopeId("team", "eng"), createdBy: "U1", entrypoint: "x", files: [] });
