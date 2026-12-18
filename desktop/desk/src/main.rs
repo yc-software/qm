@@ -61,7 +61,7 @@ const USAGE: &str = "usage:
   desk press-menu <app> <menu> <item>...
   desk observe <app> [--png out.png]
   desk act <app> '<actions json>' [--png out.png]
-  desk serve            JSON lines on stdin/stdout (see PROTOCOL.md)
+  desk serve            JSON lines on stdin/stdout
   desk microphone       one JSON line whenever the apps using audio input change
   desk whisper <model> <vad model>  transcribe the speech in JSON lines of 16 kHz PCM on stdin to JSON lines of text";
 

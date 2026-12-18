@@ -22,7 +22,7 @@ Unlike vendor-hosted agents (ChatGPT Dots, Grok Bot), core, Postgres, and self-h
 
 ## Quickstart
 
-**Want to run QM on your own computer?** Follow the [step-by-step self-hosting guide](./docs/self-hosting.md) for Mac and Linux, including how to run a local model without a paid API key.
+**Want to run QM on your own computer?** Follow the [step-by-step self-hosting guide](https://labs.ycombinator.com/qm/guides/self-hosting/) for Mac and Linux, including how to run a local model without a paid API key.
 
 **Prerequisites for the hosted-model quickstart below:** Node.js `>=24.22.1`, npm `>=11.10.0`, Docker (with a local Unix socket), and a model provider API key (`ANTHROPIC_API_KEY` by default; pass `--model-provider openai` or `--model-provider openrouter` to `qm init` for `OPENAI_API_KEY` or `OPENROUTER_API_KEY`).
 
@@ -66,11 +66,11 @@ npm exec qm -- up           # starts Postgres, core, and the web UI on http://lo
 npm exec qm -- admin-login  # prints a 5-minute single-use administrator sign-in link
 ```
 
-Open the printed sign-in link and ask the agent to run a command in your sandbox (for example, `Run uname -a in my sandbox`). To materialize custom binaries like `example-tool` into sandbox containers, add `install.files` to `sandbox/tools/<id>/tool.json` (see [`docs/deploy-directory.md`](./docs/deploy-directory.md)).
+Open the printed sign-in link and ask the agent to run a command in your sandbox (for example, `Run uname -a in my sandbox`). To materialize custom binaries like `example-tool` into sandbox containers, add `install.files` to `sandbox/tools/<id>/tool.json` (see the [deploy-directory guide](https://labs.ycombinator.com/qm/guides/deploy-directory/)).
 
 ### Cloud deploys, templates, and hosted options
 
-- **AWS, Render, or Fly.io:** Initialize an empty private repo with `qm init . --org <slug> --target <aws|render|fly>` (`render` also requires `--repo <url> --branch <name>`) and follow [`docs/getting-started.md`](./docs/getting-started.md) and [`deployment.md`](./deployment.md). You can also tell your coding agent `Let's deploy https://github.com/yc-software/qm`; `qm init` writes a deployment skill and creates no deployment CI.
+- **AWS, Render, or Fly.io:** Initialize an empty private repo with `qm init . --org <slug> --target <aws|render|fly>` (`render` also requires `--repo <url> --branch <name>`) and follow the [getting-started guide](https://labs.ycombinator.com/qm/guides/getting-started/) and [`cli/templates/deployment/deployment.md`](./cli/templates/deployment/deployment.md). You can also tell your coding agent `Let's deploy https://github.com/yc-software/qm`; `qm init` writes a deployment skill and creates no deployment CI.
 - **Self-run templates:** [DigitalOcean](https://marketplace.digitalocean.com/apps/yc-qm), [E2B](https://e2b.dev/docs/agents/qm), [Render](https://render.com/docs/deploy-yc-qm), or [Superserve](https://docs.superserve.ai/integrations/agent-platforms/qm).
 - **Hosted:** Try [Agent 37](https://www.agent37.com/qm), reach out if you are an infra provider interested in offering hosted QM, or [submit hosted interest for larger companies](https://docs.google.com/forms/d/e/1FAIpQLSfEAhWOYgGHSNHHm7Ae5rS0qH72tZgjA32jDvNmhfFMGsTfOg/viewform).
 
@@ -103,9 +103,9 @@ flowchart LR
 
 Every turn runs through a headless core backed by Postgres (sessions, memory, run queue, and durable state). Core runs TypeScript directly on Node with Fastify for HTTP, calls configured model providers through Pi (its multi-provider agent loop), and exposes a small fixed tool surface including `execute`, which runs commands inside a scope's isolated sandbox.
 
-Core also serves the public front door: sign-in, the optional built-in auth broker, and the web UI built with Vite and Lit (on S3-backed deployments outside Render, `qm ui publish` updates the static UI bundle without restarting core; see [`docs/combined-services.md`](./docs/combined-services.md)). Slack is an optional in-process plugin that core starts and supervises through a direct service client using Bolt.
+Core also serves the public front door: sign-in, the optional built-in auth broker, and the web UI built with Vite and Lit (on S3-backed deployments outside Render, `qm ui publish` updates the static UI bundle without restarting core; see the [combined-services guide](https://labs.ycombinator.com/qm/guides/combined-services/)). Slack is an optional in-process plugin that core starts and supervises through a direct service client using Bolt.
 
-Org config, custom tools, skills, and sandbox layers live in a deployment directory managed by the [`qm` CLI](./cli/README.md). Memory can route per scope to [external providers](./docs/memory-providers.md) alongside the built-in notebook, and a deployment can add its own compute as a [sandbox provider](./docs/sandbox-providers.md).
+Org config, custom tools, skills, and sandbox layers live in a deployment directory managed by the [`qm` CLI](./cli/README.md). Memory can route per scope to [external providers](https://labs.ycombinator.com/qm/guides/memory-providers/) alongside the built-in notebook, and a deployment can add its own compute as a [sandbox provider](https://labs.ycombinator.com/qm/guides/sandbox-providers/).
 
 ## Local development
 
@@ -138,34 +138,34 @@ QM follows local coding agents (OpenCode, Codex, Claude Code): the agent acts as
 
 ## Customize your instance
 
-- **Config, tools, skills, and services:** Use a standalone `@yc-software/qm` deployment repository ([Quickstart](#quickstart)). It pins published release images and needs no source checkout; see [`deployment.md`](./deployment.md) and [`docs/deploy-directory.md`](./docs/deploy-directory.md).
-- **Changes to QM itself:** Maintain a public or private source fork, keep deployment layers in `deploy/layers/<org>/` (private fork) or a separate private repo (public fork), and deploy via the target-specific build commands in [`docs/source-forks.md`](./docs/source-forks.md). Upstream syncing and contributions use the `.claude/skills/` coding-agent skills (`update-qm` and `upstream-pr`); see [`deploy/layers/README.md`](./deploy/layers/README.md) for layer layout.
+- **Config, tools, skills, and services:** Use a standalone `@yc-software/qm` deployment repository ([Quickstart](#quickstart)). It pins published release images and needs no source checkout; see [`cli/templates/deployment/deployment.md`](./cli/templates/deployment/deployment.md) and the [deploy-directory guide](https://labs.ycombinator.com/qm/guides/deploy-directory/).
+- **Changes to QM itself:** Maintain a public or private source fork, keep deployment layers in `deploy/layers/<org>/` (private fork) or a separate private repo (public fork), and deploy via the target-specific build commands in the [source-forks guide](https://labs.ycombinator.com/qm/guides/source-forks/). Upstream syncing and contributions use the `.claude/skills/` coding-agent skills (`update-qm` and `upstream-pr`).
 
 ## Contributing
 
-We accept feature contributions as _human-written_ text, not code: open a PR adding an informal `.txt` or `.md` file in [`adrs/`](./adrs/), and if we are aligned we will handle implementation (see [`CONTRIBUTING.md`](./CONTRIBUTING.md)). Report bugs via GitHub issues and security vulnerabilities privately via [`SECURITY.md`](./SECURITY.md).
+We accept feature contributions as _human-written_ text, not code: open a GitHub issue with informal text, and if we are aligned we will handle implementation (see [`CONTRIBUTING.md`](./CONTRIBUTING.md)). Report bugs via GitHub issues and security vulnerabilities privately via [`SECURITY.md`](./SECURITY.md).
 
 ## Going deeper
 
-| Guide                                                       | Covers                                                          |
-| ----------------------------------------------------------- | --------------------------------------------------------------- |
-| [labs.ycombinator.com/qm](https://labs.ycombinator.com/qm/) | Documentation site                                              |
-| [`docs/self-hosting.md`](./docs/self-hosting.md)            | Run QM on Mac or Linux with a hosted model or Ollama            |
-| [`docs/getting-started.md`](./docs/getting-started.md)      | First production deployment, end to end                         |
-| [`docs/source-forks.md`](./docs/source-forks.md)            | Private source forks, target-specific builds, and upstream sync |
-| [`cli/README.md`](./cli/README.md)                          | The `qm` CLI and deployment directory contract                  |
-| [`docs/deploy-directory.md`](./docs/deploy-directory.md)    | Deployment directory schema and verification clauses            |
-| [`docs/combined-services.md`](./docs/combined-services.md)  | Core-hosted front door, auth broker, and `qm ui publish`        |
-| [`docs/principal-links.md`](./docs/principal-links.md)      | Linking multiple sign-ins to one person                         |
-| [`docs/memory-providers.md`](./docs/memory-providers.md)    | Routing scope memory to external providers                      |
-| [`docs/model-gateway.md`](./docs/model-gateway.md)          | Discovering and routing models through a gateway                |
-| [`docs/ollama.md`](./docs/ollama.md)                        | Running turns on local models with Ollama                       |
-| [`docs/swarms.md`](./docs/swarms.md)                        | Durable agent pools, scoped messages, and worker sandboxes      |
-| [`docs/porter.md`](./docs/porter.md)                        | Running QM on Porter                                            |
-| [`docs/sandbox-providers.md`](./docs/sandbox-providers.md)  | Adding a deployment-owned sandbox provider in core              |
-| [`docs/superserve.md`](./docs/superserve.md)                | Using Superserve for agent sandboxes                            |
-| [`.env.example`](./.env.example)                            | Environment variables documented in place                       |
-| [`plugins/`](./plugins)                                     | Core-hosted surfaces (web UI, portal, auth broker)              |
+| Guide                                                                          | Covers                                                          |
+| ------------------------------------------------------------------------------ | --------------------------------------------------------------- |
+| [labs.ycombinator.com/qm](https://labs.ycombinator.com/qm/)                    | Documentation site                                              |
+| [self-hosting](https://labs.ycombinator.com/qm/guides/self-hosting/)           | Run QM on Mac or Linux with a hosted model or Ollama            |
+| [getting-started](https://labs.ycombinator.com/qm/guides/getting-started/)     | First production deployment, end to end                         |
+| [source-forks](https://labs.ycombinator.com/qm/guides/source-forks/)           | Private source forks, target-specific builds, and upstream sync |
+| [cli](https://labs.ycombinator.com/qm/guides/cli/)                             | The `qm` CLI and deployment directory contract                  |
+| [deploy-directory](https://labs.ycombinator.com/qm/guides/deploy-directory/)   | Deployment directory schema and verification clauses            |
+| [combined-services](https://labs.ycombinator.com/qm/guides/combined-services/) | Core-hosted front door, auth broker, and `qm ui publish`        |
+| [principal-links](https://labs.ycombinator.com/qm/guides/principal-links/)     | Linking multiple sign-ins to one person                         |
+| [memory-providers](https://labs.ycombinator.com/qm/guides/memory-providers/)   | Routing scope memory to external providers                      |
+| [model-gateway](https://labs.ycombinator.com/qm/guides/model-gateway/)         | Discovering and routing models through a gateway                |
+| [ollama](https://labs.ycombinator.com/qm/guides/ollama/)                       | Running turns on local models with Ollama                       |
+| [swarms](https://labs.ycombinator.com/qm/guides/swarms/)                       | Durable agent pools, scoped messages, and worker sandboxes      |
+| [porter](https://labs.ycombinator.com/qm/guides/porter/)                       | Running QM on Porter                                            |
+| [sandbox-providers](https://labs.ycombinator.com/qm/guides/sandbox-providers/) | Adding a deployment-owned sandbox provider in core              |
+| [superserve](https://labs.ycombinator.com/qm/guides/superserve/)               | Using Superserve for agent sandboxes                            |
+| [`.env.example`](./.env.example)                                               | Environment variables documented in place                       |
+| [`plugins/`](./plugins)                                                        | Core-hosted surfaces (web UI, portal, auth broker)              |
 
 ## License
 
