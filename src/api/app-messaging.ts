@@ -28,7 +28,7 @@ import { signInMembers } from "../directory/sign-in-members.ts";
 import { hasRevisionEvents, recordMessageRevisions } from "../slack/message-revisions.ts";
 import { answerWebContextRequest } from "./web-context.ts";
 import { availableRuntimeError, validateRuntimeChoice } from "./runtime-config.ts";
-import { assertWatch } from "../cron/cron-store.ts";
+import { assertWatch } from "../cron/watch.ts";
 import { assertCronRuntime } from "../cron/runtime.ts";
 import type { Cron } from "../triggers/types.ts";
 import { linkedChanges, notifyLinkedCronPause, withSharing } from "./app-cron-share.ts";

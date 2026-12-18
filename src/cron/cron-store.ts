@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { canReconfigureCron } from "../../plugins/chassis/src/cron.ts";
+import { assertWatch, validateEdit } from "./watch.ts";
 import type { Destination } from "../types.ts";
 import type { Cron, CronFireLogEntry, CronFireNote, CronSchedule, CronScript } from "../triggers/types.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
@@ -20,7 +20,13 @@ import {
 } from "../triggers/trigger-store.ts";
 import { assertCronRuntime } from "./runtime.ts";
 import { hashId } from "../util/crypto.ts";
-import { advanceNextFireAt, isCalendarSchedule, normalizeSchedule, recoverNextFireAt } from "./schedule.ts";
+import {
+  advanceNextFireAt,
+  isCalendarSchedule,
+  isOneShotSchedule,
+  normalizeSchedule,
+  recoverNextFireAt,
+} from "./schedule.ts";
 import { claimThenBind, type ClaimedRow } from "../tenants/claim.ts";
 import { currentTenant } from "../tenants/context.ts";
 
@@ -93,57 +99,6 @@ export interface CronStore {
     priorLastFiredAt: number | undefined,
   ): Promise<void>;
   due(now: number): Promise<Array<Cron & { scheduledAt: number; tenantId: string }>>;
-}
-
-export function isBangCommand(task: string): boolean {
-  return /^!(run|scratch)\s/.test(task.trimStart());
-}
-
-export const WATCH_KEY_MAX_LENGTH = 256;
-
-export function validWatchKey(value: unknown): value is string {
-  return (
-    typeof value === "string" &&
-    value.length > 0 &&
-    value.length <= WATCH_KEY_MAX_LENGTH &&
-    [...value].every((c) => c >= "!" && c <= "~")
-  );
-}
-
-export function assertWatch(input: CreateCronInput) {
-  if (canReconfigureCron(input)) return;
-  if (
-    !validWatchKey(input.watchKey) ||
-    !input.sessionRef ||
-    !input.action?.trim() ||
-    isBangCommand(input.action) ||
-    input.message !== undefined ||
-    input.script ||
-    input.loopId ||
-    input.sharedFrom ||
-    (input.schedule.until === undefined && !isOneShotSchedule(input.schedule))
-  )
-    throw new Error("watchKey requires a one-shot or bounded agent task in the originating session without a script");
-}
-
-function validateEdit(before: Cron, fields: Partial<Cron>) {
-  const next = { ...before, ...fields };
-  assertCronRuntime(next);
-  if (!canReconfigureCron(before)) {
-    if (
-      fields.schedule ||
-      next.sessionRef !== before.sessionRef ||
-      next.owner !== before.owner ||
-      !isDeepStrictEqual(next.destination, before.destination)
-    )
-      throw new Error("a watch keeps its original schedule, owner, session and destination");
-    assertWatch(next);
-  }
-  return next;
-}
-
-export function isOneShotSchedule(schedule: CronSchedule): boolean {
-  return schedule.everyMs == null && schedule.cron == null;
 }
 
 export function cronEnabled<T extends Pick<Cron, "enabled" | "archived">>(cron: T | null): cron is T {
@@ -267,7 +222,6 @@ export function createCronStore(
       const before = await backing.get(id);
       if (!before) return [];
       const own = cronFields(patch);
-      validateEdit(before, own);
       const shared = cronFields(linked);
       const hasShared = Object.keys(shared).length > 0;
       const copies = hasShared ? (await copiesOf(id)).filter((c) => !c.forkedAt).map((c) => c.id) : [];

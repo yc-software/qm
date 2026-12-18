@@ -18,6 +18,7 @@ test("concurrent watch handoffs reuse the first task without changing its deadli
     sessionRef: "chat",
     schedule: { everyMs: 60_000, until: Date.now() + 180_000 },
   };
+  await assert.rejects(store.create({ ...base, schedule: watch.schedule }), /watchKey/);
   const [first, second] = await Promise.all([
     store.create(watch),
     store.create({ ...watch, action: "other", schedule: { firstFireAt: Date.now() + 300_000 } }),

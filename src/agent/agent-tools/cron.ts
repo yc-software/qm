@@ -1,7 +1,7 @@
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { CronFireLogEntry, CronSchedule } from "../../triggers/types.ts";
-import { WATCH_KEY_MAX_LENGTH } from "../../cron/cron-store.ts";
+import { WATCH_KEY_MAX_LENGTH } from "../../cron/watch.ts";
 import { intervalEnd } from "../../cron/schedule.ts";
 import { formatCronRuntime } from "../../cron/runtime.ts";
 import { CRON_FIRE_NOTE_MAX_CHARS } from "../../api/control-service.ts";
@@ -171,7 +171,7 @@ export function cronTools(kit: ToolKit) {
             until: Type.Optional(
               Type.Integer({
                 description:
-                  "With everyMs only: last allowed scheduled slot (inclusive epoch ms). Late delivery is possible.",
+                  "With watchKey and everyMs only: last allowed scheduled slot (inclusive epoch ms). Late delivery is possible.",
               }),
             ),
             firstFireAt: Type.Optional(Type.Integer({ description: "Epoch ms for a one-shot; past times rejected." })),

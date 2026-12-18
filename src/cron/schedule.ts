@@ -48,6 +48,10 @@ export function intervalEnd(schedule: CronSchedule): string {
   return schedule.until === undefined ? "" : ` until ${new Date(schedule.until).toISOString()}`;
 }
 
+export function isOneShotSchedule(schedule: CronSchedule): boolean {
+  return schedule.everyMs == null && schedule.cron == null;
+}
+
 export function isCalendarSchedule(schedule: CronSchedule): boolean {
   return schedule.cron !== undefined;
 }

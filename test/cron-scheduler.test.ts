@@ -77,6 +77,8 @@ test("an interval wakes through its last slot, then retires even after scheduler
   const { crons, calls, scheduler } = agent(undefined, undefined, undefined, () => now);
   const cron = await crons.create({
     schedule: { firstFireAt: now, everyMs: 60_000, until: now + 120_000 },
+    watchKey: "example/app#42",
+    sessionRef: "chat",
     action: "check status",
     owner: "U1",
     createdBy: "U1",
@@ -784,6 +786,42 @@ test("a failing cron fire is logged, not swallowed", async (t) => {
   assert.equal(after.length, 1);
   assert.equal(after[0]?.status, "failed");
   assert.equal(after[0]?.note, "boom");
+});
+
+test("queue mode: a watch keeps its final slot recoverable through the turn and retires before replay", async () => {
+  let onFire!: (job: CronFireJob) => Promise<void>;
+  const gate = Promise.withResolvers<TurnResult>();
+  const { crons, calls, scheduler } = agent(() => gate.promise, undefined, undefined, undefined, {
+    jobQueue: {
+      async start(h) {
+        onFire = h.onFire;
+      },
+      async enqueueFire() {},
+      healthy: () => true,
+      async stop() {},
+    },
+  });
+  scheduler.start(1000);
+  await scheduler.ready();
+  const cron = await crons.create({
+    owner: "U1",
+    createdBy: "U1",
+    ownerScopeId: personalScope("U1"),
+    action: "check status",
+    sessionRef: "chat",
+    watchKey: "example/app#42",
+    schedule: { firstFireAt: 1 },
+  });
+  const job = { tenantId: TEST_TENANT, cronId: cron.id, scheduledAt: 1 };
+  const running = onFire(job);
+  await settle(async () => calls.length > 0);
+  assert.equal((await crons.get(cron.id))?.nextFireAt, 1);
+  gate.resolve({ status: "ok", reply: "done" });
+  await running;
+  await onFire(job);
+  assert.equal(calls.length, 1);
+  assert.equal((await crons.get(cron.id))?.enabled, false);
+  await scheduler.stop();
 });
 
 test("queue mode: fires claim the slot before running, and stale or lost claims never run", async () => {
