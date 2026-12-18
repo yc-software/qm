@@ -204,15 +204,6 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
   const snapshotHome = (scope: string, id: string): Promise<void> => homeSnapshots.snapshotHome(scope, id);
   const hydrateHome = (scope: string, id: string): Promise<boolean> => homeSnapshots.hydrateHome(scope, id);
   const pastRotation = (rec: StoredMicrovm): boolean => Date.now() - rec.createdAtMs > rotateAfterMs;
-  const reportUnsavedLoss = (scope: string, rec: StoredMicrovm, state = "gone"): void => {
-    if (rec.homeDirty !== false && !rec.provisioning)
-      reportError(
-        "sandbox_snapshot",
-        "unsaved_home_lost",
-        `microVM ${rec.microvmId} is ${state} with home changes after its last save`,
-        scope,
-      );
-  };
   const saveHome = (
     scope: string,
     rec: StoredMicrovm,
@@ -229,6 +220,13 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
       },
       (message) => reportError("sandbox_snapshot", code, message, scope),
     );
+
+  const parked = (rec: StoredMicrovm): boolean =>
+    !(rec.orgId && rec.orgId !== configOrgId()) && !rec.provisioning && !activeByMicrovm.has(rec.microvmId);
+  const unsaved = (rec: StoredMicrovm): boolean =>
+    parked(rec) && snapshotDue(rec, { homeUnchanged: true }, snapshotIntervalMs);
+  const idleSince = (rec: StoredMicrovm, cutoff: number): boolean =>
+    parked(rec) && !!rec.lastActivityMs && rec.lastActivityMs <= cutoff;
 
   const resolvedImageArns = new Map<string, string>();
   async function imageArn(identifier: string): Promise<string> {
@@ -291,7 +289,6 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
         const desc = await api.tryGetMicrovm(stored.microvmId);
         const alive = desc && desc.state !== "TERMINATED" && desc.state !== "TERMINATING";
         const stale = pastRotation(stored);
-        if (!alive) reportUnsavedLoss(scope, stored, desc?.state);
         if (alive && stored.provisioning)
           throw new Error(`AWS sandbox ${stored.microvmId} has incomplete provisioning; retire it before retrying`);
         if (alive && !stale) {
@@ -568,50 +565,55 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
     async reapDeepIdle(idleMs): Promise<{ reaped: number }> {
       const cutoff = Date.now() - idleMs;
       let reaped = 0;
-      const parked = (rec: StoredMicrovm): boolean =>
-        !(rec.orgId && rec.orgId !== configOrgId()) && !rec.provisioning && !activeByMicrovm.has(rec.microvmId);
-      const reap = (rec: StoredMicrovm): boolean =>
-        idleMs > 0 && parked(rec) && !!rec.lastActivityMs && rec.lastActivityMs <= cutoff;
-      const save = (rec: StoredMicrovm): boolean =>
-        parked(rec) && snapshotDue(rec, { homeUnchanged: true }, snapshotIntervalMs);
       await claimThenBind(store.claimTenants, async () => {
-        const due = (await store.entries()).filter(([, rec]) => reap(rec) || save(rec));
-        await forEachConcurrent(due, SWEEP_CONCURRENCY, async ([scope]) => {
-          if (await withScopeLock(scope, () => sweepParkedScope(scope, reap, save))) reaped++;
-        });
+        const entries = await store.entries();
+        await forEachConcurrent(
+          entries.filter(([, rec]) => unsaved(rec)),
+          SWEEP_CONCURRENCY,
+          ([scope]) => withScopeLock(scope, () => saveParkedHome(scope)),
+        );
+        if (idleMs > 0)
+          for (const [scope, listed] of entries)
+            if (idleSince(listed, cutoff) && (await withScopeLock(scope, () => reapIdleScope(scope, cutoff)))) reaped++;
       });
       return { reaped };
     },
   };
 
-  async function sweepParkedScope(
-    scope: string,
-    reap: (rec: StoredMicrovm) => boolean,
-    save: (rec: StoredMicrovm) => boolean,
-  ): Promise<boolean> {
+  async function saveParkedHome(scope: string): Promise<void> {
     const rec = await store.get(scope);
-    if (!rec || !(reap(rec) || save(rec))) return false;
+    if (!rec || !unsaved(rec)) return;
+    const desc = await api.tryGetMicrovm(rec.microvmId);
+    if (desc?.state !== "SUSPENDED") return;
+    endpointById.set(rec.microvmId, rec.endpoint);
+    await saveHome(scope, rec, "sweep_snapshot_failed", desc);
+    await api
+      .suspend(rec.microvmId)
+      .catch((e: unknown) => reportError("sandbox_snapshot", "sweep_suspend_failed", errMessage(e), scope));
+  }
+
+  async function reapIdleScope(scope: string, cutoff: number): Promise<boolean> {
+    const rec = await store.get(scope);
+    if (!rec || !idleSince(rec, cutoff)) return false;
     const desc = await api.tryGetMicrovm(rec.microvmId);
     if (!desc || desc.state === "TERMINATED" || desc.state === "TERMINATING") {
-      reportUnsavedLoss(scope, rec, desc?.state);
       await store.delete(scope).catch(swallowAs("aws-sandbox: forget terminated microVM", undefined));
       return false;
     }
-    if (!reap(rec) && desc.state !== "SUSPENDED") return false;
     endpointById.set(rec.microvmId, rec.endpoint);
     if (rec.homeDirty !== false) await saveHome(scope, rec, "sweep_snapshot_failed", desc);
-    if (reap(rec) && (await store.get(scope))?.homeDirty === false) {
-      try {
-        await api.terminate(rec.microvmId);
-        await store.delete(scope);
-        return true;
-      } catch (e) {
-        reportError("sandbox_reap", "deep_idle_reap_failed", errMessage(e), scope);
-      }
+    if ((await store.get(scope))?.homeDirty !== false) {
+      reportError("sandbox_reap", "deep_idle_reap_failed", "home snapshot failed; keeping the microVM", scope);
+      return false;
     }
-    if (desc.state === "SUSPENDED")
-      await api.suspend(rec.microvmId).catch(swallowAs("aws-sandbox: suspend after sweep snapshot", undefined));
-    return false;
+    try {
+      await api.terminate(rec.microvmId);
+      await store.delete(scope);
+      return true;
+    } catch (e) {
+      reportError("sandbox_reap", "deep_idle_reap_failed", errMessage(e), scope);
+      return false;
+    }
   }
 
   async function scopeOf(microvmId: string): Promise<string | undefined> {
