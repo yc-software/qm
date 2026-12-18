@@ -5,6 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { ServerResponse } from "node:http";
 import { composioRoutes, composioUserId } from "../src/api/routes/composio.ts";
+import { composioProxyRoutes } from "../src/api/routes/composio-proxy.ts";
 import { composioAuthorizeRoutes } from "../src/api/routes/composio-authorize.ts";
 import { composioCallbackRoutes } from "../src/api/routes/composio-callback.ts";
 import { connectorRoutes } from "../src/api/routes/connectors.ts";
@@ -113,9 +114,12 @@ function fixture() {
       capability,
       actor: actor ? { p: actor, exp: Date.now() + 60_000, ...(impersonating ? { imp: "admin" } : {}) } : null,
     } as ApiCtx;
-    const route = [...composioRoutes, ...composioAuthorizeRoutes, ...composioCallbackRoutes].find(
-      (r) => "path" in r && r.path === url.pathname,
-    )!;
+    const route = [
+      ...composioRoutes,
+      ...composioProxyRoutes,
+      ...composioAuthorizeRoutes,
+      ...composioCallbackRoutes,
+    ].find((r) => "path" in r && r.path === url.pathname)!;
     await route.handle(ctx);
     return { status, data: text ? JSON.parse(text) : null, text, location, headers };
   }
@@ -563,6 +567,7 @@ test("Slack connection links verified workspace identity to the web owner and pe
     f.replies.push({ items: [] });
     const linked = await f.invoke("/v1/composio/slack/complete", { ticket: started.data.ticket });
     assert.equal(linked.status, 200);
+    assert.equal(JSON.parse(String(f.calls[3]!.init?.body)).user_id, account.user_id);
     assert.equal(canonicalPerson("work@example.test"), "alice");
     assert.equal((await f.deps.slackAccounts.get("alice"))?.accountId, "ca_test");
     assert.deepEqual(wakes, [{ principal: "alice", connector: "slack", linkId: "composio:ca_test", sessionId: null }]);
@@ -964,6 +969,12 @@ test("linked aliases can execute their existing accounts until the identity link
         arguments: execution.arguments,
       });
     }
+    const url = "https://gmail.googleapis.com/gmail/v1/users/me/profile";
+    for (const accountId of [account.id, undefined]) {
+      f.replies.push(accountId ? account : { items: [account] }, { status: 200, data: {} });
+      assert.equal((await f.invoke("/v1/composio/proxy", { url, accountId }, null, privateCap)).status, 200);
+      assert.equal(JSON.parse(String(f.calls.at(-1)!.init?.body)).user_id, aliasUserId);
+    }
     await links.unlink(aliasId);
     const before = f.calls.length;
     f.replies.push(account, gmailTool);
@@ -1235,6 +1246,7 @@ test("Slack replies use only the viewer's verified user connection and server-si
   });
   const request = JSON.parse(String(f.calls.at(-1)!.init!.body));
   assert.equal(request.connected_account_id, "ca_alice");
+  assert.equal(request.user_id, f.account.user_id);
   assert.equal(request.endpoint, "https://slack.com/api/chat.postMessage");
   assert.deepEqual(request.body, {
     channel: "C123",
