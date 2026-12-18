@@ -55,7 +55,7 @@ A person can connect more than one account of an app, such as work and personal 
 
 ## Reconnect or disconnect an app
 
-`missingScopes` lists configured permissions absent from a reported Gmail grant. Without grant data, it only detects permissions added since consent. Providers like X can't upgrade a token in place, so only a fresh consent fixes it.
+`missingScopes` lists configured permissions absent from a reported Gmail grant. When `grantReported` is false or absent, it only detects permissions added since consent. An empty list cannot prove access. Providers like X can't upgrade a token in place, so only a fresh consent fixes it.
 
 - If a provider explicitly reports insufficient scopes, offer to reconnect even with an empty list. For a generic 403, check for a matching missing permission first.
 - Verify Gmail access after reconnecting. If the scope error persists, stop and ask the operator to check the configured permissions.

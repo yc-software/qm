@@ -374,25 +374,29 @@ function scopeName(scope: string): string {
   return scope.slice(scope.lastIndexOf("/") + 1) || scope;
 }
 
-async function missingScopes(
+async function scopeReport(
   ctx: ApiCtx,
   key: string,
   account: ComposioAccountRecord & { id: string; created_at?: unknown },
   config: Scopes,
-): Promise<string[]> {
-  if (!config.scopes.length) return [];
+): Promise<{ missingScopes: string[]; grantReported?: boolean }> {
+  const gmail = account.toolkit?.slug === "gmail";
   const grant = account.state?.val?.scope;
+  const reported = gmail && typeof grant === "string" ? grant.trim() : "";
+  const grantReported = gmail ? Boolean(reported) : undefined;
+  const empty = { missingScopes: [], grantReported };
+  if (!config.scopes.length) return empty;
   let scopes: string[];
-  if (account.toolkit?.slug === "gmail" && typeof grant === "string" && grant.trim()) {
-    scopes = grant.trim().split(" ");
+  if (reported) {
+    scopes = reported.split(/\s+/);
   } else {
-    if (config.updatedAt <= Date.parse(String(account.created_at))) return [];
+    if (config.updatedAt <= Date.parse(String(account.created_at))) return empty;
     const asked = await scopesOf(ctx, key, "connected_accounts", account.id, (body) => body.requested_scopes);
     scopes = asked.scopes;
   }
-  if (!scopes.length) return [];
+  if (!scopes.length) return empty;
   const names = new Set(scopes.map(scopeName));
-  return config.scopes.filter((scope) => !names.has(scopeName(scope)));
+  return { missingScopes: config.scopes.filter((scope) => !names.has(scopeName(scope))), grantReported };
 }
 
 async function connections(ctx: ApiCtx): Promise<void> {
@@ -444,7 +448,7 @@ async function connections(ctx: ApiCtx): Promise<void> {
           toolkit: item.toolkit.slug,
           userId: item.user_id,
           ...accountLabel(item),
-          missingScopes: await missingScopes(ctx, access.key!, item, configs.get(item.auth_config?.id) ?? NO_SCOPES),
+          ...(await scopeReport(ctx, access.key!, item, configs.get(item.auth_config?.id) ?? NO_SCOPES)),
         })),
       )),
       ...external

@@ -375,6 +375,7 @@ test("connections return only this actor's active accounts and strip credentials
         toolkit: "gmail",
         userId: composioUserId(orgId(), "alice"),
         displayName: "alice@example.test",
+        grantReported: false,
         missingScopes: [],
       },
     ],
@@ -445,6 +446,7 @@ test("connections compare configured scopes with Gmail grants or the scopes requ
       ["ca_unreadable", []],
     ],
   );
+  assert.equal(r.data.items[0].grantReported, true);
   assert.deepEqual(same.data, r.data);
   assert.doesNotMatch(r.text, /secret-token|s3|private-key/);
   const failed = reads("ac_gone");
