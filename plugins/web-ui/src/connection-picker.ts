@@ -1,5 +1,5 @@
 import { html, nothing, render } from "lit";
-import { Search, ArrowUpRight, Check, RefreshCw } from "lucide";
+import { Search, ArrowUpRight, Check, RefreshCw, TriangleAlert } from "lucide";
 import { connectorLogo } from "./connector-logo";
 import { icon } from "./icons";
 import type { PickerState } from "./connection-preview";
@@ -14,6 +14,7 @@ export interface ConnectionService {
   connectUrl?: string;
   connected?: boolean;
   stale?: boolean;
+  replaces?: string;
 }
 
 export function mountConnectionPicker(
@@ -47,7 +48,9 @@ export function mountConnectionPicker(
         <div class="connection-picker-grid">
           ${shown.map((service) => {
             let action = { label: `Connect ${service.name}`, mark: ArrowUpRight };
-            if (service.stale) action = { label: `Reconnect ${service.name}`, mark: RefreshCw };
+            if (service.replaces) action = { label: `Reconnect ${service.name}`, mark: RefreshCw };
+            else if (service.stale)
+              action = { label: `${service.name} needs new permissions. Add another account`, mark: TriangleAlert };
             else if (service.connected && service.connectUrl)
               action = { label: `${service.name} connected`, mark: Check };
             else if (service.connected)

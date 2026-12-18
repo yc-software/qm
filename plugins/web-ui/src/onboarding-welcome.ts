@@ -48,6 +48,10 @@ import {
   type PickerState,
 } from "./connection-preview";
 
+function allMissingScopes(accounts: ConnectedAccount[]): boolean {
+  return accounts.length > 0 && accounts.every((account) => account.missingScopes?.length);
+}
+
 function canReconnect(service: ConnectionService, needsReconnect: boolean): boolean {
   return !service.connectUrl && (service.id === "gmail" || needsReconnect);
 }
@@ -252,16 +256,20 @@ export class OnboardingWelcome extends LitElement {
     const connected = new Set(
       this.preview ? previewConnections(this.previewUser()) : this.connections.map((account) => account.toolkit),
     );
-    const services = this.services.map((service) => ({
-      ...service,
-      connected: connected.has(service.id),
-      stale: connected.has(service.id) && Boolean(this.staleAccount(service)),
-    }));
+    const services = this.services.map((service) => {
+      const accounts =
+        !this.preview && connected.has(service.id) && !service.connectUrl
+          ? this.connections.filter((account) => account.toolkit === service.id)
+          : [];
+      const stale = allMissingScopes(accounts);
+      const replaces = stale && accounts.length === 1 ? accounts[0]?.id : undefined;
+      return { ...service, connected: connected.has(service.id), stale, replaces };
+    });
     if (target && !this.error && !this.loading)
       mountConnectionPicker(
         target,
         services,
-        (service) => this.authorize(service, this.staleAccount(service)),
+        (service) => this.authorize(service, service.replaces),
         this.pickerState,
         !this.seeded,
         this.seeded ? 15 : 6,
@@ -274,12 +282,6 @@ export class OnboardingWelcome extends LitElement {
     this.connectionsController?.abort();
     window.removeEventListener("focus", this.refreshConnections);
     document.removeEventListener("visibilitychange", this.refreshConnections);
-  }
-  private staleAccount(service: ConnectionService): string | undefined {
-    if (this.preview || service.connectUrl) return;
-    const accounts = this.connections.filter((account) => account.toolkit === service.id);
-    const sole = accounts.length === 1 ? accounts[0] : undefined;
-    return sole?.missingScopes?.length ? sole.id : undefined;
   }
   private async disconnect(account: ConnectedAccount, name: string): Promise<boolean> {
     this.disconnecting = account.id;
@@ -350,7 +352,7 @@ export class OnboardingWelcome extends LitElement {
     const accounts = listed.filter((account) => account.toolkit === service.id);
     const removable = accounts.filter((account) => account.id);
     const sole = removable.length === 1 ? removable[0] : undefined;
-    const stale = accounts.length > 0 && accounts.every((account) => account.missingScopes?.length);
+    const stale = allMissingScopes(accounts);
     const checked = this.preview || this.connectionsChecked;
     const problem = this.connectionError || this.authorizationError;
     const retry = this.connectionOutcome === "failed" && this.retryService?.id === service.id;
