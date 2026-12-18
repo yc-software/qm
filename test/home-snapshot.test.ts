@@ -193,14 +193,17 @@ test("a lost restore reply retains the caller error and the guest failure before
   await ops(a, store).snapshotHome("scope", a);
   const stored = await store.open("scope", AbortSignal.timeout(5000));
   assert.ok(stored);
-  for (const lost of ["timeout", "disconnect"]) {
+  for (const lost of ["timeout", "disconnect", "long line"]) {
     const b = box();
     const restore = ops(
       b,
       { ...store, open: async () => ({ ...stored, etag: '"changed"' }) },
       {
         timeoutMs: 500,
-        prepareNetwork: `printf 'password=%5000sboundary-value\\npassword=private-value\\n' x >&2`,
+        prepareNetwork:
+          lost === "long line"
+            ? `printf '%4096s\\n' boundary-value >&2; exit 1`
+            : `printf 'password=%5000sboundary-value\\npassword=private-value\\n' x >&2`,
         io: {
           ...io,
           async runCommand(target, script, ms) {
@@ -214,8 +217,11 @@ test("a lost restore reply retains the caller error and the guest failure before
     );
     await assert.rejects(restore.hydrateHome("scope", b), (error: Error) => {
       assert.match(error.message, lost === "timeout" ? /hydrate timed out/ : /poll disconnected/);
-      assert.match(error.message, /curl: .*412/);
-      assert.match(error.message, /password=\[redacted\]/);
+      assert.ok(error.message.includes("[stderr truncated to complete lines in last 4096 bytes]"));
+      if (lost !== "long line") {
+        assert.match(error.message, /curl: .*412/);
+        assert.match(error.message, /password=\[redacted\]/);
+      }
       assert.doesNotMatch(error.message, /private-value|boundary-value/);
       return true;
     });

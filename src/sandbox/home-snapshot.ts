@@ -30,14 +30,15 @@ export const ROTATION_HOLD_MS = 10 * 60_000;
 const MEASURED_RELAY_BYTES_PER_SECOND = 3 * 1024 * 1024;
 const MAX_SCOPE_LOCK_MS = 60 * 60_000;
 const SIGNING_CONCURRENCY = 8;
-const STDERR_BYTES = 4096;
+const STDERR_BYTES = 4 * 1024;
 const stderrTail = `if [[ -f "$d/stderr" && ! -L "$d/stderr" ]]; then tail -c ${STDERR_BYTES + 1} "$d/stderr"; fi`;
 
 function transferDiagnostic(stderr: string) {
   const tail = Buffer.from(stderr).subarray(-STDERR_BYTES - 1);
   if (tail.length <= STDERR_BYTES) return redactSecrets(stderr).trim();
   const newline = tail.indexOf("\n");
-  return newline < 0 ? "[truncated]" : redactSecrets(tail.subarray(newline + 1).toString()).trim();
+  const detail = newline < 0 ? "" : redactSecrets(tail.subarray(newline + 1).toString()).trim();
+  return `[stderr truncated to complete lines in last ${STDERR_BYTES} bytes]\n${detail}`.trimEnd();
 }
 
 export const HOME_SNAPSHOT_PRUNE = [
