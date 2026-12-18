@@ -1,6 +1,9 @@
+import { testTenant } from "./test-tenant.ts";
 import type { DirectoryStore } from "../../src/directory/directory-store.ts";
 import assert from "node:assert/strict";
 import type { App } from "../../src/api/app-types.ts";
+type SnapshotArgs<Method> = Method extends (tenant: typeof testTenant, ...args: infer Args) => unknown ? Args : never;
+
 export const testMember = (principalId: string, displayName = principalId) => ({
   principalId,
   displayName,
@@ -12,26 +15,26 @@ export const publicRoom = (channelId: string, name: string) => ({ channelId, nam
 export const channelPair = (channelId: string, principalId: string) => ({ channelId, principalId });
 export const groupPair = (groupId: string, principalId: string) => ({ groupId, principalId });
 
-export async function seedMembers(target: App, ...args: Parameters<App["upsertDirectory"]>) {
-  assert.equal(await target.upsertDirectory(...args), true);
+export async function seedMembers(target: App, ...args: SnapshotArgs<App["upsertDirectory"]>) {
+  assert.equal(await target.upsertDirectory(testTenant, ...args), true);
 }
 
-export async function seedChannels(target: App, ...args: Parameters<App["upsertChannels"]>) {
-  assert.equal(await target.upsertChannels(...args), true);
+export async function seedChannels(target: App, ...args: SnapshotArgs<App["upsertChannels"]>) {
+  assert.equal(await target.upsertChannels(testTenant, ...args), true);
 }
 
-export async function seedGroups(target: App, ...args: Parameters<App["upsertGroups"]>) {
-  assert.equal(await target.upsertGroups(...args), true);
+export async function seedGroups(target: App, ...args: SnapshotArgs<App["upsertGroups"]>) {
+  assert.equal(await target.upsertGroups(testTenant, ...args), true);
 }
 
-export async function storeMembers(target: DirectoryStore, ...args: Parameters<DirectoryStore["replace"]>) {
-  assert.equal(await target.replace(...args), true);
+export async function storeMembers(target: DirectoryStore, ...args: SnapshotArgs<DirectoryStore["replace"]>) {
+  assert.equal(await target.replace(testTenant, ...args), true);
 }
 
-export async function storeChannels(target: DirectoryStore, ...args: Parameters<DirectoryStore["replaceChannels"]>) {
-  assert.equal(await target.replaceChannels(...args), true);
+export async function storeChannels(target: DirectoryStore, ...args: SnapshotArgs<DirectoryStore["replaceChannels"]>) {
+  assert.equal(await target.replaceChannels(testTenant, ...args), true);
 }
 
-export async function storeGroups(target: DirectoryStore, ...args: Parameters<DirectoryStore["replaceGroups"]>) {
-  assert.equal(await target.replaceGroups(...args), true);
+export async function storeGroups(target: DirectoryStore, ...args: SnapshotArgs<DirectoryStore["replaceGroups"]>) {
+  assert.equal(await target.replaceGroups(testTenant, ...args), true);
 }

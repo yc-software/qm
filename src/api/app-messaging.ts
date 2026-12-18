@@ -492,9 +492,9 @@ export function createMessagingMethods(
       return found;
     },
 
-    async upsertDirectory(members, syncedAt) {
+    async upsertDirectory(tenant, members, syncedAt) {
       const previous = await deps.directory.list();
-      if (!(await deps.directory.replace(members, syncedAt))) return false;
+      if (!(await deps.directory.replace(tenant, members, syncedAt))) return false;
       const internal = members.filter((m) => m.type === "internal");
       const split = deps.admin
         ? await deps.admin.users.applyDirectoryBots(members).catch(reportFailureAs("users: directory bots", 0))
@@ -525,8 +525,9 @@ export function createMessagingMethods(
       }
       return true;
     },
-    async upsertChannels(channels, channelMembers, syncedAt, channelRosterIds, revocations, partial) {
+    async upsertChannels(tenant, channels, channelMembers, syncedAt, channelRosterIds, revocations, partial) {
       const applied = await deps.directory.replaceChannels(
+        tenant,
         channels,
         channelMembers,
         syncedAt,
@@ -536,8 +537,8 @@ export function createMessagingMethods(
       );
       return applied;
     },
-    async upsertGroups(groupMembers, syncedAt, groupIds, groupRosterIds, groupObservedIds) {
-      return deps.directory.replaceGroups(groupMembers, syncedAt, groupIds, groupRosterIds, groupObservedIds);
+    async upsertGroups(tenant, groupMembers, syncedAt, groupIds, groupRosterIds, groupObservedIds) {
+      return deps.directory.replaceGroups(tenant, groupMembers, syncedAt, groupIds, groupRosterIds, groupObservedIds);
     },
     registerGroupRoster(tenant, groupId, principalIds, observedAt) {
       return deps.directory.upsertGroup(tenant, groupId, principalIds, SLACK, observedAt);

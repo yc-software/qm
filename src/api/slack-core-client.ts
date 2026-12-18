@@ -351,10 +351,12 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
           appIconUrl: body.appIconUrl ?? null,
         });
       let applied = true;
-      if (body.members) applied = (await deps.app.upsertDirectory(body.members, body.membersSyncedAt)) && applied;
+      if (body.members)
+        applied = (await deps.app.upsertDirectory(tenant, body.members, body.membersSyncedAt)) && applied;
       if (body.channels) {
         applied =
           (await deps.app.upsertChannels(
+            tenant,
             body.channels,
             body.channelMembers,
             body.channelsSyncedAt,
@@ -366,6 +368,7 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
       if (body.groupMembers) {
         applied =
           (await deps.app.upsertGroups(
+            tenant,
             body.groupMembers,
             body.groupsSyncedAt,
             body.groupIds,

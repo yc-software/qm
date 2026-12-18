@@ -72,9 +72,10 @@ function fixture(t: TestContext) {
             pushes.push(body);
             return false;
           }
-          const members = await store.replace(body.members ?? [], body.membersSyncedAt);
+          const members = await store.replace(tenant, body.members ?? [], body.membersSyncedAt);
           const channels = body.channels
             ? await store.replaceChannels(
+                tenant,
                 body.channels,
                 body.channelMembers,
                 body.channelsSyncedAt,
@@ -85,6 +86,7 @@ function fixture(t: TestContext) {
             : true;
           const groups = body.groupMembers
             ? await store.replaceGroups(
+                tenant,
                 body.groupMembers,
                 body.groupsSyncedAt,
                 body.groupIds,
@@ -271,7 +273,7 @@ for (const change of ["absent", "unavailable"] as const) {
     await a.refresh();
     if (change === "absent") a.state.groups.shift();
     else {
-      await store.replace([], Date.now() + 1);
+      await store.replace(testTenant, [], Date.now() + 1);
       a.state.failMembers = true;
     }
     advance(2);
