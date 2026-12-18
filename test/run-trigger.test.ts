@@ -103,6 +103,7 @@ describe("runTrigger: a monitor fire runs first-class live and delivers its own 
     assert.equal(ranTurn, false, "the turn must not run — it would mount a scope the actor lost");
     assert.equal(out.ran, true, "the fire is consumed and recorded, not mistaken for a dedupe hit");
     assert.equal(out.authzFailed, false, "skip-not-disable: a stale directory must not kill the trigger");
+    assert.equal(out.status, "refused");
     assert.match(out.note ?? "", /no longer a member/);
     assert.equal((await d.deliveries.pending("slack")).length, 0);
   });
