@@ -542,8 +542,8 @@ export function createMessagingMethods(
     registerGroupRoster(tenant, groupId, principalIds, observedAt) {
       return deps.directory.upsertGroup(tenant, groupId, principalIds, SLACK, observedAt);
     },
-    async setDirectoryWorkspace(meta) {
-      await deps.directory.setWorkspace(meta);
+    async setDirectoryWorkspace(tenant, meta) {
+      await deps.directory.setWorkspace(tenant, meta);
     },
     directoryMeta() {
       return deps.directory.meta();
