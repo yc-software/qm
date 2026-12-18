@@ -47,27 +47,26 @@ async function watchScope(
   if (remaining <= 0) return "stop";
   const signal = AbortSignal.timeout(remaining);
   const { repo, policy: rules, holds, guidance } = policy ?? {};
-  let current = await snapshot();
-  while (!signal.aborted) {
-    if ("why" in current) {
-      if (current.stopped) return "stop";
-      throw new Error(current.why);
-    }
-    const result = await deps.autoPilotAsk(
-      WATCH_SCOPE,
-      JSON.stringify({ repo, rules, holds, guidance, messages: current.evidence }),
-      signal,
-    );
-    const scope = result?.answer.trim();
-    if (scope === "stop") return scope;
-    const prior = current;
-    current = await snapshot();
-    if ("why" in current || !isDeepStrictEqual(prior.evidence, current.evidence)) continue;
-    if (scope !== "read" && scope !== "monitor" && scope !== "submit" && scope !== "once")
-      throw new Error(result ? `Invalid watch scope from ${result.model}` : "Watch reviewer returned no answer");
-    return !policy || signal.aborted || run.request.attachments?.length ? "read" : scope;
+  const prior = await snapshot();
+  if ("why" in prior) {
+    if (prior.stopped) return "stop";
+    throw new Error(prior.why);
   }
-  throw new Error("Watch scope changed during classification");
+  const messages = prior.evidence.map(({ text, confirmed }) => ({ text, confirmed }));
+  const result = await deps
+    .autoPilotAsk(WATCH_SCOPE, JSON.stringify({ repo, rules, holds, guidance, messages }), signal)
+    .catch(swallowAs("auto-pilot: PR watch classification", undefined));
+  const scope = result?.answer.trim();
+  if (scope === "stop" || signal.aborted) return "stop";
+  const current = await snapshot();
+  if ("why" in current || !isDeepStrictEqual(prior.evidence, current.evidence)) return "stop";
+  if (scope !== "read" && scope !== "monitor" && scope !== "submit" && scope !== "once")
+    throw new Error(
+      result
+        ? `Invalid watch scope from ${result.model} (${result.answer.length} characters)`
+        : "Watch reviewer returned no answer",
+    );
+  return !policy || run.request.attachments?.length ? "read" : scope;
 }
 
 export async function watchCreatedPull(

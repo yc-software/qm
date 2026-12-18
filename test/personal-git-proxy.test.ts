@@ -136,6 +136,7 @@ test("a live personal PR creation arms one bounded watch only for the author's r
   const pull = { state: "open", draft: false, number: 42, base: { repo }, head: { repo, sha } };
   const body = { method: "POST", url: "https://api.github.com/repos/acme/repo/pulls", credential: github };
   let answer = "stop";
+  let steer = false;
   let calls = 0;
   const send = async (extra = {}, claims = {}, status = 201) => {
     const text = JSON.stringify({ ...pull, ...extra });
@@ -150,6 +151,17 @@ test("a live personal PR creation arms one bounded watch only for the author's r
         control: createControlService(built.app, built.scheduler),
         autoPilotAsk: async () => {
           calls++;
+          if (steer) {
+            steer = false;
+            const request: TurnRequest = {
+              actor: { externalId: who.id },
+              conversation: { kind: "dm", threadRef, audience: [] },
+              surface: "web",
+              origin: { kind: "human" },
+              text: "Hold this PR",
+            };
+            await built.signals.send(run.id, { kind: "steer", text: request.text, ts: "hold", request });
+          }
           return { answer, model: "test" };
         },
         brokerFetch: async () => ({ status, text: async () => text }),
@@ -232,6 +244,12 @@ test("a live personal PR creation arms one bounded watch only for the author's r
   assert.equal(monitored?.sessionRef, threadRef);
   assert.equal(monitored?.watchSubmitSha, undefined);
   assert.equal(monitored?.schedule.everyMs, 600000);
+  const before = calls;
+  steer = true;
+  answer = "submit";
+  await send({ number: 46 });
+  assert.equal(calls, before + 1);
+  assert.equal((await jobs()).length, 4);
 });
 
 test("a submission claim checks the transcript, queue, lease and question in the same statement", async () => {
