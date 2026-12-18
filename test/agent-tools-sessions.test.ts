@@ -468,7 +468,9 @@ test("sessions search forwards a bounded query and preserves source references a
   const tool = createAgentTools({ current: tc }, { surfaceName: "web" }).find((t) => t.name === "sessions")!;
   assert.match(textOut(await call(tool, { action: "search" })), /requires `query`/);
   assert.deepEqual(seen, []);
-  const output = JSON.parse(textOut(await call(tool, { action: "search", query: "memo", limit: 3 })));
+  const [warning, json] = textOut(await call(tool, { action: "search", query: "memo", limit: 3 })).split("\n");
+  assert.match(warning!, /^\[error\] search failed in conversations.*not evidence that nothing matches/);
+  const output = JSON.parse(json!);
   assert.deepEqual(seen, [{ query: "memo", limit: 3 }]);
   assert.deepEqual(output.hits[0].metadata, { sessionId: "source", seq: 7 });
   assert.deepEqual(output.failedBackends, ["conversations"]);

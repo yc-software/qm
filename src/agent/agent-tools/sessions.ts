@@ -346,10 +346,16 @@ export function sessionTools(kit: ToolKit) {
         if (!p.query?.trim()) return fail("search requires `query`.");
         if (!syscalls?.search) return fail("session search isn't available on this turn.");
         const result = await syscalls.search({ query: p.query, ...(p.limit !== undefined ? { limit: p.limit } : {}) });
+        const failed = result.failedBackends.length > 0;
         return recordResult(
           callId,
           { tool: "sessions", action: "search", count: result.hits.length, failedBackends: result.failedBackends },
-          text(JSON.stringify(result)),
+          text(
+            failed
+              ? `[error] search failed in ${result.failedBackends.join(", ")}, so these results are incomplete and missing matches are not evidence that nothing matches. Retry the search.\n${JSON.stringify(result)}`
+              : JSON.stringify(result),
+          ),
+          failed,
         );
       }
       if (!syscalls?.list || !syscalls.start) return fail("sessions aren't available on this turn.");
