@@ -26,6 +26,7 @@ import {appendFileSync} from 'node:fs';
 createInterface({input:process.stdin}).on('line',line=>{
  const {id,cmd}=JSON.parse(line);
  if (cmd.type==='act') appendFileSync(${JSON.stringify(join(dir, "actions"))},JSON.stringify(cmd)+'\\n');
+ if (cmd.type==='observe') appendFileSync(${JSON.stringify(join(dir, "captures"))},'1');
  const frame={x:10,y:20,w:720,h:350};
  const reply={apps:{apps:[{name:'Notes',pid:7,bundle_id:'test.notes'}]},windows:{windows:[{id:42,title:'Grocery list'}]},observe:{pid:7,bundle_id:'test.notes',window_id:42,frame,screenshot:{png_base64:${JSON.stringify(png)},frame,width:720,height:350,pixels_per_point:1}},act:{completed:1}}[cmd.type];
  console.log(JSON.stringify({id,reply}));
@@ -99,7 +100,8 @@ createInterface({input:process.stdin}).on('line',line=>{
       [command.app, command.window, command.actions],
       ["test.notes", 42, [{ type: "click", target: { point: { x: 180, y: 175 } } }]],
     );
-    assert.equal(await remote('messages.filter(m=>m.item?.content?.[0].type==="input_image").length'), 3);
+    assert.equal(await readFile(join(dir, "captures"), "utf8"), "111");
+    assert.equal(await remote('messages.filter(m=>m.item?.content?.[0].type==="input_image").length'), 1);
     liveWindow.close();
     assert.equal(liveWindow.active(), false);
     console.log("PASS: Electron, microphone opt-in, WebRTC, preview, selected window action, fresh image and shutdown");

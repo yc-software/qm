@@ -23,6 +23,16 @@ export function liveLoop({ send, step, interrupt, preview, status, ready }) {
     held = false;
   }
 
+  async function whileStopping(stopped, sendEvents) {
+    try {
+      sendEvents();
+    } catch (error) {
+      await stopped.catch((cause) => console.error("Live Control interruption failed", cause));
+      throw error;
+    }
+    await stopped;
+  }
+
   async function cancel() {
     epoch++;
     active = false;
@@ -35,12 +45,10 @@ export function liveLoop({ send, step, interrupt, preview, status, ready }) {
     proposal = undefined;
     const stopped = interrupt();
     preview();
-    try {
+    await whileStopping(stopped, () => {
       if (responding) send({ type: "response.cancel" });
       if (pending) result(pending.id, "interrupted");
-    } finally {
-      await stopped;
-    }
+    });
   }
 
   async function observe(action) {
@@ -151,11 +159,9 @@ export function liveLoop({ send, step, interrupt, preview, status, ready }) {
       const stopped = cancel();
       const current = epoch;
       active = true;
-      try {
+      await whileStopping(stopped, () => {
         if (text) message({ type: "input_text", text });
-      } finally {
-        await stopped;
-      }
+      });
       if (current === epoch) await observe();
     },
   };

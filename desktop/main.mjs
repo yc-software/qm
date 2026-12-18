@@ -277,6 +277,13 @@ async function showInstance(url) {
   const trusted = (requestingUrl) => requestingUrl !== "about:blank" && internalUrl(requestingUrl, origin);
   const allowed = (permission, requestingUrl) => ALLOWED_PERMISSIONS.has(permission) && trusted(requestingUrl);
   let voice = false;
+  const liveItem = process.platform === "darwin" ? Menu.getApplicationMenu().getMenuItemById("live-control") : null;
+  let permissionCheck;
+  const disableLive = () => {
+    permissionCheck = undefined;
+    if (liveItem && mainWindow === window) liveItem.enabled = false;
+  };
+  disableLive();
   const voiceOn = async () => {
     try {
       const response = await session.fetch(new URL("/me", origin).href, {
@@ -367,6 +374,7 @@ async function showInstance(url) {
       }
     };
     page.webContents.on("render-process-gone", (_event, details) => {
+      if (page === window) disableLive();
       liveWindow.close();
       stopComputer();
       console.error("QM desktop renderer gone", details);
@@ -378,6 +386,7 @@ async function showInstance(url) {
         retryUrl = undefined;
         clearTimeout(retryTimer);
         retryTimer = undefined;
+        if (page === window) disableLive();
         liveWindow.close();
         stopComputer();
       }
@@ -391,10 +400,10 @@ async function showInstance(url) {
     page.webContents.on("did-finish-load", () => {
       if (loadFailed) return;
       loaded = true;
-      if (page === window && process.platform === "darwin") {
-        const item = Menu.getApplicationMenu().getMenuItemById("live-control");
-        void voiceOn().then((enabled) => {
-          if (window === mainWindow) item.enabled = enabled;
+      if (page === window && liveItem) {
+        const check = (permissionCheck = voiceOn());
+        void check.then((enabled) => {
+          if (window === mainWindow && permissionCheck === check) liveItem.enabled = enabled;
         });
       }
       retryUrl = undefined;
@@ -454,6 +463,7 @@ async function showInstance(url) {
     window.setFullScreen(false);
   });
   window.on("closed", () => {
+    disableLive();
     liveWindow.close();
     stopComputer();
     for (const child of children) if (!child.isDestroyed()) child.destroy();

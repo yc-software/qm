@@ -50,10 +50,17 @@ export class VoiceProviderError extends Error {
   }
 }
 
-function providerError(body: string): { code?: string; param?: string; type?: string } {
+function providerError(body: string, token: string, form?: FormData) {
   try {
-    const error = (JSON.parse(body) as { error?: { code?: unknown; param?: unknown; type?: unknown } } | null)?.error;
+    const error = (JSON.parse(body) as { error?: Record<string, unknown> } | null)?.error;
+    const message = form && typeof error?.message === "string" ? error.message.split(token).join("[redacted]") : "";
+    const reflected =
+      message &&
+      String(form?.get("sdp"))
+        .split("\r\n")
+        .some((line) => line && message.includes(line));
     return {
+      ...(message && !reflected ? { message: message.slice(0, 500) } : {}),
       ...(typeof error?.type === "string" ? { type: error.type } : {}),
       ...(typeof error?.code === "string" ? { code: error.code } : {}),
       ...(typeof error?.param === "string" ? { param: error.param } : {}),
@@ -116,7 +123,7 @@ async function openaiResponse(
   if (!response.ok)
     throw new VoiceProviderError(`OpenAI ${path} returned HTTP ${response.status}`, {
       ...detail,
-      ...providerError(text),
+      ...providerError(text, token, body instanceof FormData ? body : undefined),
       ...(body instanceof FormData ? {} : { body: text.slice(0, 500) }),
     });
   return { text, detail };

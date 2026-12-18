@@ -35,7 +35,7 @@ export function actionFor(name, args) {
 
 export function deskAction({ type, x, y, ...args }, observation) {
   if (type === "type_text" || type === "press_key") return { type, ...args };
-  const point = screenshotPoint(observation, { width: grid, height: grid })(x, y);
+  const point = screenshotPoint(observation)({ width: grid, height: grid })(x, y);
   const { frame } = observation;
   if (!(point.x >= 0 && point.y >= 0 && point.x < frame.w && point.y < frame.h))
     throw new Error("Target outside the selected window");
