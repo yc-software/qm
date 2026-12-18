@@ -1,11 +1,11 @@
-import { replyEditNote } from "../delivery/run-result-delivery.ts";
-import type { OutgoingAttachment, WornPersona } from "../types.ts";
+import { outboxReply, replyEditNote } from "../delivery/run-result-delivery.ts";
+import type { OutgoingAttachment, TurnResult, WornPersona } from "../types.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
 import { AWAITING_APPROVAL } from "./approval-cards.ts";
 import { unreadFilesNotice, type SurfaceFile } from "./attachments.ts";
 import type { ReplyReaction } from "./reactions.ts";
 import { postThenAckRunDelivery, refusalDelivery, refusalNote } from "./refusals.ts";
-import { turnFailureText, typedOffDesktop, type CoreTurnBody, type SurfaceResult, type TurnFlow } from "./turn-flow.ts";
+import { turnFailureText, typedOffDesktop, type CoreTurnBody, type TurnFlow } from "./turn-flow.ts";
 import {
   createAckPresenter,
   createGoalNoticePresenter,
@@ -129,7 +129,7 @@ export async function runSurfaceTurn(
       .post(unreadFilesNotice(body.inboundNotes), { notice: true, idempotencyKey: `inbound-files:${turn.trigger}` })
       .catch(swallowAs(`${label}: unread files notice`, undefined));
 
-  let result: SurfaceResult;
+  let result: TurnResult;
   try {
     const origin = turnOrigin(turn);
     result = await callCore(
@@ -221,13 +221,19 @@ export async function runSurfaceTurn(
     return;
   }
 
+  if (
+    queuedRunId &&
+    body.surfaceOrigin?.outboxOnly &&
+    outboxReply(result, !unprompted && body.conversation.kind === "dm")
+  ) {
+    inFlightRuns.delete(queuedRunId);
+    await settleAck();
+    if (result.status === "ok") await transport.applyReactions(transport.readReply(result.reply ?? "").reactions);
+    return;
+  }
+
   if (result.status === "ok") {
     const { text: replyBody, reactions } = transport.readReply(result.reply ?? "");
-    if (result.outboxOnly) {
-      await settleAck();
-      await transport.applyReactions(reactions);
-      return;
-    }
     const hasNonText = !!(result.attachments?.length || reactions.length || result.pendingApprovals?.length);
     let reply = result.stopped ? "" : "(no response)";
     if (replyBody) reply = transport.render?.(replyBody) ?? replyBody;

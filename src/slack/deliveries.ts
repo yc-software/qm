@@ -105,6 +105,7 @@ export function createSlackDeliverer(deps: {
   clientForAccount?: (accountId: string, teamId?: string) => any;
   forAccount?: (accountId: string) =>
     | {
+        clientForIdentity?(identity: string): any;
         inFlightRuns?: Pick<TurnFlow["inFlightRuns"], "has">;
         threads?: ReturnType<typeof createThreadTracker>;
         card?: (channel: string, threadTs: string) => SlackStatusCard | undefined;
@@ -225,7 +226,9 @@ export function createSlackDeliverer(deps: {
             await deps.continuePrivate(runId, continuation.task);
             return undefined;
           }
-          const postClient = d.destination.identity ? clientForIdentity(d.destination.identity) : client;
+          const postClient = d.destination.identity
+            ? (posting?.clientForIdentity ?? clientForIdentity)(d.destination.identity)
+            : client;
           const { channel, threadTs } = parseDeliveryTarget(d.destination.target);
           if (d.destination.keychainAskId) {
             await deliverKeychainCard(core, client, d, channel, threadTs, appPersonaOf(d), deps.chatWebUrl);
@@ -287,7 +290,7 @@ export function createSlackDeliverer(deps: {
               });
             return { messageTs: d.destination.edit.messageTs };
           }
-          let editRef = d.destination.outboxOnly ? undefined : d.destination.editRef;
+          let editRef = d.destination.editRef;
           if (!editRef && runId && !d.destination.outboxOnly) {
             const placeholder = await findPostedByKey(
               client,
@@ -376,9 +379,7 @@ export function createSlackDeliverer(deps: {
               ...(footerBlocks ? { blocks: footerBlocks } : {}),
             },
             d.idempotencyKey ?? d.id,
-            (runId && !d.destination.outboxOnly) || recoveredRow(d)
-              ? { verifyFirst: true, ...(verifyOldest ? { verifyOldest } : {}) }
-              : undefined,
+            runId || recoveredRow(d) ? { verifyFirst: true, ...(verifyOldest ? { verifyOldest } : {}) } : undefined,
           );
           const root = threadTs ?? (res?.ts ? String(res.ts) : undefined);
           if (root) threads.mark(channel, root, true);

@@ -1,5 +1,4 @@
 import { recordErrorInBinding, type ErrorEvent } from "../admin/error-log.ts";
-import { runResultDelivery } from "../delivery/run-result-delivery.ts";
 import { isSessionTurn } from "../core/turn-origin.ts";
 import { replayableRequest } from "../core/orchestrator/turn-helpers.ts";
 import {
@@ -310,7 +309,6 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
       runs: deps.runs,
       turnStream: deps.turnStream,
       getRun: (id) => deps.app.getRun(id),
-      outboxOwns: (run) => runResultDelivery(run)?.destination.outboxOnly === true,
       shutdown: deps.shutdown,
     }),
 

@@ -55,6 +55,7 @@ const slackAccountClients = perTenant(
       {
         client: any;
         deliveryClient: WebClient;
+        clientForIdentity(identity: string): WebClient;
         teamId: string;
         policy?: ExternalSlackAccess;
         inFlightRuns?: { add(id: string): void; delete(id: string): void; has(id: string): boolean };
@@ -529,6 +530,7 @@ export async function startSlackPlugin(
     accounts.set(ACCOUNT_LABEL, {
       client: app.client,
       deliveryClient,
+      clientForIdentity,
       inFlightRuns: flow.inFlightRuns,
       threads,
       card: statusCard,
@@ -580,10 +582,7 @@ export async function startSlackPlugin(
   }
 
   statusSweep.start();
-  const stopServingDeliveries =
-    CORE_SINGLETON || cfg.externalAccess
-      ? core.serveDeliveries(tenant, (d) => deliveries.deliver(deliveryClient, d))
-      : () => {};
+  const stopServingDeliveries = core.serveDeliveries(tenant, (d) => deliveries.deliver(deliveryClient, d));
 
   const contextRequestsInFlight = new Set<string>();
 

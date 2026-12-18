@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
-import { createSlackCoreClient, type SlackCoreClient, type SlackCoreClientDeps } from "../src/api/slack-core-client.ts";
-import { createTurnStream } from "../src/runs/turn-stream.ts";
+import type { SlackCoreClient } from "../src/slack/index.ts";
 import type { Run } from "../src/runs/run-store.ts";
 import type { DeliveryLane } from "../src/slack/delivery-jobs.ts";
 import { runResultDelivery } from "../src/delivery/run-result-delivery.ts";
@@ -323,6 +322,9 @@ class FakeCore implements SlackCoreClient {
     if (this.engageRun) hooks?.onReplying?.();
     if (this.firstBlock) hooks?.onFirstBlock?.(this.firstBlock.text, this.firstBlock.persona);
     if (this.runGate) await this.runGate;
+    const request = { ...this.turns[0], surface: "slack" };
+    const job = runResultDelivery({ id: runId, status: "done", sessionId: "s1", request, result: this.result } as Run);
+    if (job) await this.lane!({ ...job, id: "job", createdAt: Date.now(), deliveredAt: null });
     return this.result;
   }
   holdRun(runId: string): void {
@@ -627,31 +629,11 @@ test("a stop with no reply text tells only the person who stopped it, in the thr
 test("only the claimed delivery posts and acknowledges a queued reply, even while the handler is live", async (t) => {
   const f = await fixture();
   t.after(f.stop);
-  const result = { status: "ok", reply: "Done" } as const;
-  const run = () =>
-    ({ id: "R1", status: "done", sessionId: "s1", request: { ...f.core.turns[0], surface: "slack" }, result }) as Run;
-  const gate = Promise.withResolvers<void>();
-  const waiting = Promise.withResolvers<void>();
+  f.core.result = { status: "ok", reply: "Done" };
   f.core.queuedRunId = "R1";
-  f.core.waitRun = createSlackCoreClient({
-    runs: { get: async () => run(), watchSession: () => ({ close() {} }) },
-    turnStream: createTurnStream(),
-    app: {
-      getRun: async () => {
-        waiting.resolve();
-        await gate.promise;
-        return { result };
-      },
-    },
-  } as unknown as SlackCoreClientDeps).waitRun;
   const ack = t.mock.method(f.core, "ackDelivery");
   const live = t.mock.method(f.core, "ackRunDelivery");
-  const turn = f.app.emitMessage({ channel: "D1", channel_type: "im", user: "U1", text: "ask", ts: "500.1" });
-  await waiting.promise;
-  const job = runResultDelivery(run())!;
-  await withTenant(TENANT, () => f.core.lane!({ ...job, id: "job", createdAt: Date.now(), deliveredAt: null }));
-  gate.resolve();
-  await turn;
+  await f.app.emitMessage({ channel: "D1", channel_type: "im", user: "U1", text: "ask", ts: "500.1" });
   assert.deepEqual(
     f.client.posts.map((p) => p.text),
     ["Done"],
@@ -682,7 +664,7 @@ test("a queued run's ok reply carries the recovery delivery's marker, so a repla
       verifyFirst: true,
       verifyOldest: "0",
     });
-    assert.equal(replayed.ts, "posted-1", "the recovery probe finds the live handler's reply");
+    assert.equal(replayed.ts, "posted-1", "the recovery probe finds the queued reply");
     assert.equal(f.client.posts.length, postsBefore, "an already-posted reply is never re-posted");
   } finally {
     await f.stop();
@@ -1712,11 +1694,11 @@ test("an allowFrom account drops unlisted members before any core work", async (
   }
 });
 
-test("a non-singleton account still serves turns but runs no core-singleton subsystems", async () => {
+test("a non-singleton account serves replies without running directory or context sync", async () => {
   const f = await fixture({ coreSingleton: false });
   try {
     assert.deepEqual(f.core.directories, []);
-    assert.equal(f.core.deliverySubscriptions, 0);
+    assert.equal(f.core.deliverySubscriptions, 1);
     assert.equal(f.core.contextSubscriptions, 0);
     assert.equal(f.core.modelChangeListeners.length, 0);
     assert.equal(f.core.headerPinChangeListeners.length, 0);

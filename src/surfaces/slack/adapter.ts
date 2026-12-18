@@ -34,6 +34,7 @@ export function slackSurfaceOrigin(source: {
   return {
     author: { surface: "slack", account: source.accountId, id: source.userId },
     workspace: source.teamId,
+    outboxOnly: true,
     ...(source.policyNamespace ? { policyNamespace: source.policyNamespace } : {}),
     ...(source.replyThreadTs ? { replyThread: source.replyThreadTs } : {}),
     ...(source.external

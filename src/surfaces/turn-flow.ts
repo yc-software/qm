@@ -35,11 +35,9 @@ export interface RunHooks {
   onGoal?(goal: GoalNoticeView): void | Promise<void>;
 }
 
-export type SurfaceResult = TurnResult & { outboxOnly?: true };
-
 export interface TurnCore {
   submitTurn(body: CoreTurnBody): Promise<TurnResult>;
-  waitRun(runId: string, hooks?: RunHooks): Promise<SurfaceResult | null>;
+  waitRun(runId: string, hooks?: RunHooks): Promise<TurnResult | null>;
   ackRunDelivery(runId: string): Promise<void>;
 }
 
@@ -54,7 +52,7 @@ interface TurnHooks {
 }
 
 export interface TurnFlow {
-  callCore(body: CoreTurnBody, hooks?: TurnHooks): Promise<SurfaceResult>;
+  callCore(body: CoreTurnBody, hooks?: TurnHooks): Promise<TurnResult>;
   inFlightRuns: { add(runId: string): void; delete(runId: string): void; has(runId: string): boolean };
   ackRunDelivery(runId: string): void;
 }
@@ -124,7 +122,7 @@ export function createTurnFlow(core: TurnCore, label: string): TurnFlow {
     return new TurnFailure(GENERIC_FAILURE_TEXT, err);
   }
 
-  async function callCore(body: CoreTurnBody, hooks: TurnHooks = {}): Promise<SurfaceResult> {
+  async function callCore(body: CoreTurnBody, hooks: TurnHooks = {}): Promise<TurnResult> {
     let queued: TurnResult;
     try {
       queued = await core.submitTurn({ async: true, ...body });
@@ -145,9 +143,9 @@ export function createTurnFlow(core: TurnCore, label: string): TurnFlow {
     }
   }
 
-  async function pollRun(runId: string, hooks: TurnHooks): Promise<SurfaceResult> {
+  async function pollRun(runId: string, hooks: TurnHooks): Promise<TurnResult> {
     inFlightRuns.add(runId);
-    let result: SurfaceResult | null;
+    let result: TurnResult | null;
     try {
       result = await core.waitRun(runId, {
         ...(hooks.onReplying ? { onReplying: hooks.onReplying } : {}),
@@ -158,10 +156,6 @@ export function createTurnFlow(core: TurnCore, label: string): TurnFlow {
     } catch (err) {
       inFlightRuns.delete(runId);
       throw coreFailure(err);
-    }
-    if (result?.outboxOnly) {
-      inFlightRuns.delete(runId);
-      return result;
     }
     if (result?.status === "refused" && result.refusalKind === "security_quarantine") {
       return result;

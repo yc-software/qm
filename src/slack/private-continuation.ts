@@ -1,4 +1,3 @@
-import { userFacingFailureClause } from "../core/failure-copy.ts";
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
 import type { ExternalSlackAccess } from "./external-access.ts";
 import { companySlackActor, externalSlackNamespace } from "./external-access.ts";
@@ -84,22 +83,4 @@ export async function continueInPrivate(
   });
   if (result.status !== "queued" && result.status !== "silent" && result.status !== "ok")
     throw new Error("Private continuation could not be queued");
-  if (result.status !== "queued" || !result.runId) return;
-  const dmRunId = result.runId;
-  const outcome = await core.waitRun(dmRunId);
-  if (outcome?.status === "refused") {
-    await postWithVerify(
-      client,
-      {
-        ...slackReplyArgs(
-          dm,
-          `I couldn't finish the private continuation: ${userFacingFailureClause(outcome)}`,
-          undefined,
-          { appPersonaId: current.personaId },
-        ),
-      },
-      `run:${dmRunId}`,
-      { verifyFirst: true, verifyOldest: sourceTs },
-    );
-  }
 }

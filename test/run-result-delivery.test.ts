@@ -91,6 +91,12 @@ test("runResultDelivery retains the Slack policy used for private admission", ()
       policyNamespace: "external-slack:TPARTNER:policy",
     }),
   };
+  const refused = run({
+    request: { ...request, origin: { kind: "human" } },
+    result: { status: "refused", reason: "declined" },
+  });
+  assert.equal(runResultDelivery(refused)?.destination.outboxOnly, true);
+  assert.equal(runResultDelivery(refused)?.destination.target, "DPRIVATE");
   assert.deepEqual(runResultDelivery(run({ request }))?.destination, {
     type: "slack",
     target: "DPRIVATE",
