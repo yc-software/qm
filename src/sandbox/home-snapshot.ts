@@ -197,8 +197,16 @@ export interface HomeSnapshotOpsOptions<S> {
 export const JOB_COMPUTER_SCOPE_PREFIX = "job-";
 export const isJobComputerScope = (scope: string): boolean => scope.startsWith(JOB_COMPUTER_SCOPE_PREFIX);
 
-export function homeRestoreFor<S>(scope: string | undefined, snapshots: HomeSnapshotOps<S> | undefined) {
-  if (!snapshots || !scope || isJobComputerScope(scope)) return undefined;
+export function homeRestoreFor<S>(
+  scope: string | undefined,
+  snapshots: HomeSnapshotOps<S> | undefined,
+  hydrationPending?: boolean,
+) {
+  if (hydrationPending === false) return undefined;
+  if (!snapshots || !scope || isJobComputerScope(scope)) {
+    if (hydrationPending) throw new Error("Incomplete home restore: portable snapshot storage unavailable");
+    return undefined;
+  }
   return (session: S) => snapshots.hydrateHome(scope, session);
 }
 

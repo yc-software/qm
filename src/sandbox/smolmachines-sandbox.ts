@@ -74,6 +74,7 @@ interface MachineExecResponse {
 
 export interface StoredSmolmachinesSandbox extends SnapshotBookkeeping {
   initializationPending?: boolean;
+  hydrationPending?: boolean;
   snapshotError?: string;
 }
 
@@ -397,17 +398,22 @@ export function createSmolmachinesSandbox(opts: SmolmachinesSandboxOptions): San
   ): Promise<{ coldStart: boolean }> {
     const stored = await store.get(scope);
     if (idByName.has(name) && !stored?.initializationPending) return { coldStart: false };
-    const restore = homeRestoreFor(scope, homeSnapshots);
+    const restore = homeRestoreFor(
+      scope,
+      homeSnapshots,
+      stored?.initializationPending ? stored.hydrationPending : undefined,
+    );
     const existing = await findMachine(name);
     if (existing && (!stored?.initializationPending || !restore)) {
       idByName.set(name, existing.id);
       if (!isRunning(existing)) await startMachine(existing.id);
-      if (stored?.initializationPending) await mergeStored(scope, { initializationPending: undefined });
+      if (stored?.initializationPending)
+        await mergeStored(scope, { initializationPending: undefined, hydrationPending: undefined });
       return { coldStart: !!stored?.initializationPending };
     }
     idByName.delete(name);
     if (existing) await deleteMachine(name, existing.id);
-    await mergeStored(scope, { initializationPending: true });
+    await mergeStored(scope, { initializationPending: true, hydrationPending: !!restore });
     onStatus?.("Preparing the sandbox…");
     try {
       const { info, created } = await createMachine(name, false, scope);
@@ -415,7 +421,11 @@ export function createSmolmachinesSandbox(opts: SmolmachinesSandboxOptions): San
         throw new Error(`smolmachines ${name}: replacement name still in use after incomplete initialization`);
       idByName.set(name, info.id);
       const hydrated = restore ? await restore(name) : false;
-      await mergeStored(scope, { initializationPending: undefined, ...(hydrated ? { homeDirty: false } : {}) });
+      await mergeStored(scope, {
+        initializationPending: undefined,
+        hydrationPending: undefined,
+        ...(hydrated ? { homeDirty: false } : {}),
+      });
       return { coldStart: !hydrated };
     } catch (e) {
       if (idByName.has(name))

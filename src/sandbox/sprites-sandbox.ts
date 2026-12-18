@@ -102,6 +102,7 @@ export function processKeepaliveScript(processId: string): string {
 
 export interface StoredSprite extends SnapshotBookkeeping {
   pending?: boolean;
+  hydrationPending?: boolean;
 }
 
 export interface SpritesSandboxOptions extends BlobStagingOptions {
@@ -456,10 +457,11 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
     readAbsBytes,
     ensureResident(name, onStatus) {
       return withLifecycle(name, async () => {
-        const pending = (await initializationStore.get(name))?.pending;
+        const stored = await initializationStore.get(name);
+        const pending = stored?.pending;
         if (ensured.has(name) && !pending) return { coldStart: false };
         const scope = base.scopeFor(name);
-        const restore = homeRestoreFor(scope, homeSnapshots);
+        const restore = homeRestoreFor(scope, homeSnapshots, stored?.hydrationPending);
         const exists = await spriteExists(name);
         if (exists && (!pending || !restore)) {
           await applyResources(name);
@@ -471,7 +473,7 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
           forget(name);
           await deleteInstance(name);
         }
-        if (!pending) await initializationStore.put(name, { pending: true });
+        await initializationStore.put(name, { pending: true, hydrationPending: !!restore });
         onStatus?.("Preparing the sandbox…");
         try {
           await attempt(`create ${name}`, () => client.createSprite(name, { waitForCapacity: true }));

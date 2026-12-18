@@ -543,6 +543,21 @@ test("recovery snapshots follow the native interval and supersede the previous c
   assert.deepEqual(fake.snapshots(), [], "destroying the scope deletes its snapshot");
 });
 
+test("a native pause bookkeeping failure does not destroy a job computer", async () => {
+  const store = testMap<StoredE2bSandbox>();
+  const job = "job-1234";
+  const interrupted = make({
+    store: {
+      ...store,
+      merge: async () => {
+        throw new Error("write failed");
+      },
+    },
+  });
+  await assert.rejects(interrupted.provision(job), /write failed/);
+  assert.equal((await make({ store }).provision(job)).coldStart, false);
+});
+
 test("an interrupted job creation resumes without replacing the computer", () =>
   assertJobResume(testMap<StoredE2bSandbox>(), make));
 

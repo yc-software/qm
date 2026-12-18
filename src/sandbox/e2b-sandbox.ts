@@ -163,6 +163,7 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
       if (cached) return pauseFailed.delete(name) ? adopt(cached, {}) : { session: cached, coldStart: false };
 
       const stored = await store.get(scope);
+      const restore = homeRestoreFor(scope, homeSnapshots, stored?.hydrationPending);
       if (stored?.hydrationPending) {
         await client.kill(stored.sandboxId);
       } else if (stored) {
@@ -212,7 +213,6 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
       onStatus?.("Creating the sandbox…");
       const template = await opts.imageFor?.(scope);
       const session = await client.create({ metadata: { name }, autoPause: true, ...(template ? { template } : {}) });
-      const restore = homeRestoreFor(scope, homeSnapshots);
       await store.put(scope, {
         sandboxId: session.sandboxId,
         createdAtMs: Date.now(),
@@ -223,7 +223,6 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
       let hydrated: boolean;
       try {
         hydrated = restore ? await restore(session) : false;
-        await store.merge(scope, { nativePause: client.nativePause, hydrationPending: undefined });
       } catch (e) {
         reportError("sandbox_hydrate", "hydrate_failed", errMessage(e), scope);
         sessionByName.delete(name);
@@ -234,6 +233,7 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
           cause: e,
         });
       }
+      await store.merge(scope, { nativePause: client.nativePause, hydrationPending: undefined });
       sessionByName.set(name, session);
       noteInfo(await client.info?.(session.sandboxId).catch(() => undefined));
       return { session, coldStart: !hydrated };

@@ -247,6 +247,7 @@ export function createManagedAgentsSandbox(opts: ManagedAgentsSandboxOptions): S
       if (cached) return pauseFailed.delete(name) ? adopt(cached) : { session: cached, coldStart: false };
 
       const stored = await store.get(scope);
+      const restore = homeRestoreFor(scope, homeSnapshots, stored?.hydrationPending);
       if (stored?.hydrationPending) {
         await client.kill(stored.sessionId).catch((err: unknown) => {
           if (!(err instanceof ManagedAgentsSandboxGoneError)) throw err;
@@ -275,12 +276,10 @@ export function createManagedAgentsSandbox(opts: ManagedAgentsSandboxOptions): S
       onStatus?.("Creating the sandbox…");
       const template = await opts.imageFor?.(scope);
       const session = await client.create({ name, ...egressAllow, ...(template ? { template } : {}) });
-      const restore = homeRestoreFor(scope, homeSnapshots);
       await recordSession(scope, session, !!restore);
       let hydrated: boolean;
       try {
         hydrated = restore ? await restore(session) : false;
-        if (restore) await store.merge(scope, { hydrationPending: undefined });
       } catch (e) {
         reportError("sandbox_hydrate", "hydrate_failed", errMessage(e), scope);
         sessionByName.delete(name);
@@ -294,6 +293,7 @@ export function createManagedAgentsSandbox(opts: ManagedAgentsSandboxOptions): S
           },
         );
       }
+      if (restore) await store.merge(scope, { hydrationPending: undefined });
       sessionByName.set(name, session);
       return { session, coldStart: !hydrated };
     });

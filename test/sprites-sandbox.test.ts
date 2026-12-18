@@ -833,13 +833,13 @@ for (const outcome of ["healthy", "unknown", "403", "503"]) {
   });
 }
 
-for (const target of [scope, "job-1234"]) {
+for (const target of [scope, "job-1234", "no-storage"]) {
   test(`pending creation without portable restore keeps the existing sprite for ${target}`, async () => {
     const h = await sandbox.provision(target);
     await sandbox.writeFile(h, "ledger", "resident");
-    const initializationStore = testMap<{ pending: boolean }>();
-    await initializationStore.put(h.id, { pending: true });
-    const next = make({ initializationStore, snapshots: target === scope ? undefined : testSnapshotStore() });
+    const initializationStore = testMap<{ pending: boolean; hydrationPending?: boolean }>();
+    await initializationStore.put(h.id, { pending: true, ...(target === scope ? { hydrationPending: false } : {}) });
+    const next = make({ initializationStore, snapshots: target === "no-storage" ? undefined : testSnapshotStore() });
     assert.equal(await next.readFile(await next.provision(target), "ledger"), "resident");
     assert.equal(await initializationStore.get(h.id), null);
   });
@@ -868,7 +868,8 @@ test("failed hydration and failed deletion remain pending across adapters withou
   fake.refuseDelete(403);
   await assert.rejects(a.provision(scope), /hydrate: received .* bytes, expected/);
   writeFileSync(`${fake.homeDir(h.id)}/stale`, "partial restore");
-  assert.deepEqual(await initializationStore.get(h.id), { pending: true });
+  await assert.rejects(make({ ...options, snapshots: undefined }).provision(scope), /restore.*unavailable/);
+  assert.deepEqual(await initializationStore.get(h.id), { pending: true, hydrationPending: true });
   const b = make(options);
   await assert.rejects(b.persistHomeSnapshot!(scope), /initialization is incomplete/);
   await assert.rejects(b.restartComputer!(scope), /initialization is incomplete/);
