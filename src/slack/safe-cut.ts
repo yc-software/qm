@@ -9,11 +9,19 @@ function isLowSurrogate(code: number): boolean {
   return code >= 0xdc00 && code <= 0xdfff;
 }
 
+function naturalCut(text: string, max: number, floor: number): number {
+  const line = text.lastIndexOf("\n", max - 1);
+  if (line >= Math.max(floor, Math.floor(max / 2))) return line + 1;
+  const space = text.lastIndexOf(" ", max - 1);
+  if (space >= floor) return space + 1;
+  return max;
+}
+
 export function safeCutIndex(text: string, max: number): number {
   if (text.length <= max) return text.length;
-  let cut = max;
-  if (isLowSurrogate(text.charCodeAt(cut))) cut--;
   const floor = Math.max(1, Math.floor(max * FLOOR_FRACTION));
+  let cut = naturalCut(text, max, floor);
+  if (isLowSurrogate(text.charCodeAt(cut))) cut--;
   const lastOpen = text.lastIndexOf("<", cut - 1);
   if (lastOpen >= 0) {
     const lastClose = text.lastIndexOf(">", cut - 1);

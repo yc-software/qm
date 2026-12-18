@@ -58,7 +58,11 @@ export function createSlackTurnTransport(at: {
           hideOrigin: await personaContinues(at.readSurfaceMessages, { channel, threadTs }, opts.persona),
         });
     if (opts.idempotencyKey) {
-      const posted = await postWithVerify(client, args, opts.idempotencyKey);
+      const posted = await postWithVerify(client, args, opts.idempotencyKey, {
+        verifyFirst: true,
+        verifyBestEffort: true,
+        verifyOldest: at.triggerTs,
+      });
       const blocks = args.blocks as Record<string, unknown>[] | undefined;
       if (opts.runId && threadTs && posted.ts && !posted.parts)
         void at.card?.(channel, threadTs)?.posted({ text: msg, ...(blocks ? { blocks } : {}) }, posted.ts, opts.runId);
