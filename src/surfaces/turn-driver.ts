@@ -204,7 +204,7 @@ export async function runSurfaceTurn(
     if (queuedRunId) void transport.typing(false).catch(swallowAs(`${label}: typing off`, undefined));
   }
 
-  const afterPost = (runId: string, post: () => Promise<void>) =>
+  const afterPost = (runId: string, post: () => Promise<unknown>) =>
     postThenAckRunDelivery({
       post,
       ack: () => ackRunDelivery(runId),
@@ -292,10 +292,8 @@ export async function runSurfaceTurn(
         await transport.post(note);
         return;
       }
-      await afterPost(queuedRunId, async () => {
-        await transport.post(note, runKey);
-        await finishTaskAck();
-      });
+      await afterPost(queuedRunId, () => transport.post(note, runKey));
+      await finishTaskAck();
       return;
     }
     if (delivery === "silent") {
@@ -310,7 +308,6 @@ export async function runSurfaceTurn(
     const postFailure = async (): Promise<void> => {
       if (turn.kind === "dm" || ack?.postedAck()) await transport.post(note, runKey);
       else await transport.postPrivate(note);
-      await finishTaskAck();
     };
     if (queuedRunId) await afterPost(queuedRunId, postFailure);
     else await postFailure();
