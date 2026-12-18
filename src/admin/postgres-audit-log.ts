@@ -22,6 +22,7 @@ const COLS = "at, principal_id, action, resource, scope_label, status, detail, i
 const MAX = 50000;
 const COMPACT_KEY_BYTES = 2000;
 const PROBE_ROWS = 100;
+const PROBED_KEYS = 20;
 const KEY_BYTES = "octet_length(action) + octet_length(resource)";
 const COMPACT = `${KEY_BYTES} <= ${COMPACT_KEY_BYTES}`;
 
@@ -123,14 +124,13 @@ export function createPostgresAuditLog(connectionString: string): AuditLog {
         async (client) => {
           const run = async (sql: string, params: unknown[]) => (await client.query(sql, params)).rows;
           const lookup: unknown[] = [tenant.id, only];
-          const maxKeys = Math.ceil(limit / PROBE_ROWS);
           const found = (
             await run(
-              `SELECT DISTINCT resource FROM audit_resources WHERE tenant_id = $1 AND action = $2 AND ${like(lookup)} LIMIT $${lookup.push(maxKeys + 1)}`,
+              `SELECT DISTINCT resource FROM audit_resources WHERE tenant_id = $1 AND action = $2 AND ${like(lookup)} LIMIT $${lookup.push(PROBED_KEYS + 1)}`,
               lookup,
             )
           ).map((r) => r.resource as string);
-          if (found.length > maxKeys) {
+          if (found.length > PROBED_KEYS) {
             const params: unknown[] = [];
             const where = `${filter(params)} AND ${like(params)}`;
             return (
@@ -157,7 +157,7 @@ export function createPostgresAuditLog(connectionString: string): AuditLog {
             };
             const from = async (at: number) => {
               await client.query(
-                "SAVEPOINT audit_scan; SET LOCAL enable_indexscan = off; SET LOCAL effective_io_concurrency = 16",
+                "SAVEPOINT audit_scan; SET LOCAL enable_indexscan = off; SELECT set_config('effective_io_concurrency', greatest(current_setting('effective_io_concurrency')::int, 16)::text, true)",
               );
               const params: unknown[] = [];
               const where = `${filter(params)} AND resource = ANY($${params.push(short)}::text[]) AND ${COMPACT}
