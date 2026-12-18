@@ -16,6 +16,7 @@ import type { BaseCtx } from "./route.ts";
 import { brokerCredentialReader, personalCredentialId } from "../../credentials/personal-git.ts";
 import { readApprovalPolicy } from "../../auto-pilot/approval-policy.ts";
 import { memoryForRequest } from "./memory-access.ts";
+import { recordMergeContext } from "../../auto-pilot/merge-context.ts";
 import { chatMergeConsent, type ConsentCheck } from "../../auto-pilot/merge-consent.ts";
 
 export function appBorrows(ctx: BaseCtx): (deployment: string, slug: string) => Promise<boolean> {
@@ -79,9 +80,12 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       ...(approvedMerge ? { approvedMerge } : {}),
     });
   const result = await call();
-  const target = result.mergeQuestion ?? result.mergeConsent;
-  if (!target || !deps.mergeQuestions || typeof slug !== "string" || !personalCredentialId(slug) || !capability)
+  if (!deps.mergeQuestions || typeof slug !== "string" || !personalCredentialId(slug) || !capability)
     return sendJson(res, result.status, result.json);
+  if (result.mergeContext)
+    await recordMergeContext(tenantOf(ctx), deps.mergeQuestions, deps, capability, result.mergeContext);
+  const target = result.mergeQuestion ?? result.mergeConsent;
+  if (!target) return sendJson(res, result.status, result.json);
   const decision = await chatMergeConsent(
     tenantOf(ctx),
     {
