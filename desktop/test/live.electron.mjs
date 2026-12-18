@@ -18,17 +18,19 @@ import { setTimeout as delay } from "node:timers/promises";
     const png = await remote(
       `(()=>{const c=document.createElement('canvas');c.width=720;c.height=350;const g=c.getContext('2d');g.fillStyle='#fefefe';g.fillRect(0,0,720,350);g.fillStyle='#1b3043';g.font='bold 32px sans-serif';g.fillText('Notes',40,70);g.font='26px sans-serif';g.fillText('Saturday   /   Grocery list',40,120);g.strokeRect(40,150,640,53);g.fillText('Add an item…',61,185);return c.toDataURL().split(',')[1]})()`,
     );
+    const frameFile = join(dir, "frame");
+    await writeFile(frameFile, png);
     await writeFile(
       process.env.QM_DESK_BIN,
       `#!/usr/bin/env node
 import {createInterface} from 'node:readline';
-import {appendFileSync} from 'node:fs';
+import {appendFileSync,readFileSync} from 'node:fs';
 createInterface({input:process.stdin}).on('line',line=>{
  const {id,cmd}=JSON.parse(line);
  if (cmd.type==='act') appendFileSync(${JSON.stringify(join(dir, "actions"))},JSON.stringify(cmd)+'\\n');
  if (cmd.type==='observe') appendFileSync(${JSON.stringify(join(dir, "captures"))},'1');
  const frame={x:10,y:20,w:720,h:350};
- const reply={apps:{apps:[{name:'Notes',pid:7,bundle_id:'test.notes'}]},windows:{windows:[{id:42,title:'Grocery list'}]},observe:{pid:7,bundle_id:'test.notes',window_id:42,frame,screenshot:{png_base64:${JSON.stringify(png)},frame,width:720,height:350,pixels_per_point:1}},act:{completed:1}}[cmd.type];
+ const reply={apps:{apps:[{name:'Notes',pid:7,bundle_id:'test.notes'}]},windows:{windows:[{id:42,title:'Grocery list'}]},observe:{pid:7,bundle_id:'test.notes',window_id:42,frame,screenshot:{png_base64:readFileSync(${JSON.stringify(frameFile)},'utf8'),frame,width:720,height:350,pixels_per_point:1}},act:{completed:1}}[cmd.type];
  console.log(JSON.stringify({id,reply}));
 });`,
       { mode: 0o700 },
@@ -104,6 +106,22 @@ createInterface({input:process.stdin}).on('line',line=>{
     );
     assert.equal(await readFile(join(dir, "captures"), "utf8"), "111");
     assert.equal(await remote('messages.filter(m=>m.item?.content?.[0].type==="input_image").length'), 1);
+    const askWidth = async (image) => {
+      await writeFile(frameFile, image);
+      await ui(`text.value='Click the new item field';ask.requestSubmit()`);
+      await wait("!once.disabled && document.querySelector('img').complete");
+      return ui("document.querySelector('img').naturalWidth");
+    };
+    const [plain, noisy] = await remote(`(()=>{
+      const c=document.createElement('canvas');c.width=1440;c.height=700;
+      const g=c.getContext('2d'), pixels=g.createImageData(c.width,c.height);
+      const frame=()=>c.toDataURL().split(',')[1];
+      const plain=frame();
+      for(let i=0;i<pixels.data.length;i+=65536) crypto.getRandomValues(pixels.data.subarray(i,i+65536));
+      g.putImageData(pixels,0,0);return [plain,frame()];
+    })()`);
+    assert.ok((await askWidth(noisy)) < 1440);
+    assert.equal(await askWidth(plain), 1440);
     liveWindow.close();
     assert.equal(liveWindow.active(), false);
     console.log("PASS: Electron, microphone opt-in, WebRTC, preview, selected window action, fresh image and shutdown");

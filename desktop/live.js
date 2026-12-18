@@ -55,13 +55,12 @@ async function step(action) {
   return image;
 }
 
-let preferredWidth = Infinity;
 async function encode(png, budget) {
   const source = new Image();
   source.src = `data:image/png;base64,${png}`;
   await source.decode();
   const canvas = document.createElement("canvas");
-  let width = Math.min(source.width, preferredWidth);
+  let width = source.width;
   while (width > 0) {
     canvas.width = width;
     canvas.height = Math.max(1, Math.round((width * source.height) / source.width));
@@ -70,7 +69,6 @@ async function encode(png, budget) {
     if (!blob) throw new Error("Window image could not be encoded.");
     const bytes = 4 * Math.ceil(blob.size / 3) + 256;
     if (bytes <= budget) {
-      preferredWidth = width === source.width ? Infinity : Math.floor(width * Math.sqrt(budget / bytes));
       return new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(reader.result);
@@ -78,7 +76,7 @@ async function encode(png, budget) {
         reader.readAsDataURL(blob);
       });
     }
-    width = Math.floor(width * 0.75);
+    width = Math.min(width - 1, Math.floor(width * Math.sqrt(budget / bytes)));
   }
   throw new Error("Window image exceeds the connection's message size.");
 }
