@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { canReconfigureCron } from "../../plugins/chassis/src/cron.ts";
 import type { Destination } from "../types.ts";
 import type { Cron, CronFireLogEntry, CronSchedule, CronScript, Webhook } from "../triggers/types.ts";
 import { cronScriptFrom, scriptTrialRefusal } from "../cron/script.ts";
@@ -275,7 +276,7 @@ async function canShareArtifact(
   actor: ActingClaims,
 ): Promise<boolean> {
   if (type === "deploy") return app.canManageApp(home.id, actor);
-  if (type === "cron") return cron !== null && administersCron(app, cron, actor);
+  if (type === "cron") return cron !== null && canReconfigureCron(cron) && administersCron(app, cron, actor);
   if (!(await personOrOwningBot(actor, () => app.samePerson(home.createdBy, actor.actorId)))) return false;
   return (
     (await managesHome(app, type, home, actor)) ||

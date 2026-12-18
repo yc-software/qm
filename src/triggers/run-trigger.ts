@@ -90,6 +90,7 @@ export interface TriggerSpec extends Pick<
   readOnly?: boolean;
   turnWallClockMs?: number;
   errorNotice?: (noteOrStatus: string) => string;
+  requireReply?: () => Promise<boolean>;
   redrivesHandOff?: boolean;
   onClaimed?: () => Promise<void>;
 }
@@ -535,6 +536,14 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
     sessionId = res.sessionId;
     heldForApproval = res.pendingApprovals?.some((approval) => !releasesQuarantinedContent(approval)) === true;
     scriptVerdict = res.scriptVerdict;
+    if (
+      (res.status === "silent" || (res.status === "ok" && !res.reply && !res.attachments?.length)) &&
+      (await spec.requireReply?.())
+    ) {
+      note = "The check returned no result.";
+      await sendErrorNotice(note);
+      return;
+    }
     if (res.status === "silent") return;
     if (res.status === "pending_approval") {
       const reasons = (res.pendingApprovals ?? []).map((approval) => approval.reason).join("; ");

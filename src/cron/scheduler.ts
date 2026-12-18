@@ -344,12 +344,14 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
           },
           ...(cron.message !== undefined ? { message: cron.message } : {}),
           ...(destination ? { destination } : {}),
+          ...(finalWatch ? { requireReply: async () => cronEnabled(await deps.crons.get(cron.id)) } : {}),
           ...(failingAlready && !finalWatch
             ? {}
             : {
                 errorNotice: (reason: string) => {
                   const failure = `⚠️ Scheduled task “${cron.title ?? cron.id}” did not run: ${reason.endsWith(".") ? reason.slice(0, -1) : reason}.`;
-                  if (finalWatch) return `${failure} No further checks are scheduled.`;
+                  if (finalWatch)
+                    return `⚠️ Final check for “${cron.title ?? cron.id}”: ${reason} No further checks are scheduled.`;
                   if (cron.watchKey) return `${failure} I’ll notify you if the last check also fails.`;
                   return `${failure} Later failures go only to its run log until it runs successfully again.`;
                 },

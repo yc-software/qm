@@ -72,6 +72,21 @@ function setup(): { built: Core; control: ControlService } {
   return { built, control };
 }
 
+test("a watch cannot be granted or moved outside its session even by its owner", async () => {
+  const { built, control } = setup();
+  await joinC9(built, "U1");
+  const actor = claims("U1", personalScope("U1"), { threadRef: "web:U1:chat" });
+  const made = await control.createCron(
+    { action: "Check CI", schedule: { firstFireAt: Date.now() + 60_000 }, watchKey: "example/app#42" },
+    actor,
+  );
+  assert.ok(made.ok, JSON.stringify(made));
+  for (const move of [false, true]) {
+    const result = await control.shareArtifact({ type: "cron", id: made.cron.id, scope: chanScope, move }, actor);
+    assert.equal(result.ok ? "shared" : result.code, "forbidden");
+  }
+});
+
 test("a write grantee who rewrites a shared cron's task becomes its owner, and the previous owner hears about it", async () => {
   const { built, control } = setup();
   await built.app.upsertDirectory([
