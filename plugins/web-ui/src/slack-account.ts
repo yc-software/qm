@@ -33,9 +33,10 @@ const LINK_ERRORS: Record<string, string> = {
   slack_link_failed: "These accounts need an administrator's help to connect. Your existing data has not been moved.",
 };
 
-export function captureSlackReturn(url: string): void {
+export function captureSlackReturn(url: string): boolean {
   const parsed = new URL(url);
   returnUrl = parsed.searchParams.has("slackReturn") || parsed.searchParams.has("slackLink") ? parsed : null;
+  return returnUrl !== null;
 }
 
 export class SlackAccount extends LitElement {

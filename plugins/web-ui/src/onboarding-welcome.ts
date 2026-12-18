@@ -76,7 +76,7 @@ export class OnboardingWelcome extends LitElement {
   declare onIdea: ((prompt: string) => void) | undefined;
   declare animateWelcome: boolean;
   declare setupOnly: boolean;
-  declare widget: "all" | "apps" | "slack" | "slack-account";
+  declare widget: "all" | "handoff" | "apps" | "slack" | "slack-account";
   declare toolkit: string;
   declare returnKey: string;
   declare base: string;
@@ -160,6 +160,10 @@ export class OnboardingWelcome extends LitElement {
     if (moved && !this.services.some((service) => service.id === this.toolkit)) void this.loadCatalog();
   }
   protected firstUpdated(): void {
+    if (this.widget === "handoff") {
+      void this.loadCatalog();
+      return;
+    }
     void this.refreshWorkspace();
     const params = previewParameters();
     const returnUrl =
@@ -236,12 +240,17 @@ export class OnboardingWelcome extends LitElement {
   private connectRequested(): void {
     const url = new URL(location.href);
     const service = this.services.find((item) => item.id === url.searchParams.get("connect"));
-    if (!service) return;
+    if (!service) {
+      if (this.widget === "handoff")
+        throw new Error(`No exact match for ${this.toolkit} in ${this.services.length} toolkit results.`);
+      return;
+    }
     const replaces = url.searchParams.get("replaces") ?? undefined;
     url.searchParams.delete("connect");
     url.searchParams.delete("replaces");
     history.replaceState(history.state, "", url);
-    void this.authorize(service, replaces);
+    if (this.widget === "handoff" && service.connectUrl) location.replace(service.connectUrl);
+    else void this.authorize(service, replaces);
   }
   private drawPicker(): void {
     const target = this.querySelector<HTMLElement>(".welcome-picker");
@@ -471,6 +480,11 @@ export class OnboardingWelcome extends LitElement {
       return services;
     };
     try {
+      if (this.widget === "handoff") {
+        this.services = await load(this.toolkit);
+        if (!controller.signal.aborted) this.connectRequested();
+        return;
+      }
       const asked = this.widget === "apps" ? this.toolkit : "";
       let services = asked ? await load(asked) : [];
       if (services.length === 1) this.toolkit = services[0]!.id;
@@ -478,6 +492,7 @@ export class OnboardingWelcome extends LitElement {
       await show(services);
     } catch (error) {
       if (controller.signal.aborted) return;
+      if (this.widget === "handoff") reportHandledError("app_lookup", error);
       this.error = errMessage(error, "Could not load apps. Please try again.");
       this.loading = false;
     }
@@ -538,6 +553,7 @@ export class OnboardingWelcome extends LitElement {
       saveConnectionAttempt({ ...attempt, accountId: result.accountId });
       window.location.assign(result.url);
     } catch (error) {
+      if (this.widget === "handoff") reportHandledError("app_authorization", error);
       this.authorizationError = errMessage(error, "Could not open authorization. Please try again.");
     } finally {
       this.authorizing = "";
@@ -596,6 +612,11 @@ export class OnboardingWelcome extends LitElement {
       <p class="welcome-beat" style="--welcome-delay:700ms">The easiest way to get up and running:</p>`;
   }
   protected render() {
+    if (this.widget === "handoff") {
+      return this.error || this.authorizationError
+        ? html`<div role="alert">Couldn’t open the app. <a href=${location.pathname}>View my connections</a></div>`
+        : html`<div class="chat-loading signin-body" role="status">Opening sign-in…</div>`;
+    }
     if (this.preview && previewParameters().has("connectionConsent")) {
       return html`<section class="connection-consent-preview">
         <span class="connection-preview-label">Provider simulation · No account access</span>

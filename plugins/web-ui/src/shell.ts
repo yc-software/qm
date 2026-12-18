@@ -3,9 +3,10 @@ import { initializeBrowserErrors, reportHandledError, stopBrowserErrors } from "
 import { showAppShare } from "./embedder";
 import { initializeAnalytics, capturePageview, stopAnalytics } from "./product-analytics";
 import { captureSlackReturn } from "./slack-account";
+import { inDesktopApp } from "./desktop-computer";
 import { captureHostReturn } from "./host-return";
 import { clearTranscriptCache } from "./transcript-cache";
-import { captureConnectionReturn } from "./connection-return";
+import { captureConnectionReturn, isConnectionReturn } from "./connection-return";
 import "./model-connect";
 import { html, nothing, render, type TemplateResult } from "lit";
 import {
@@ -1273,7 +1274,7 @@ export async function boot(): Promise<void> {
   if (new URLSearchParams(location.search).get("themeOnly") === "1") return;
   captureHostReturn(location.href);
   captureConnectionReturn(location.href);
-  captureSlackReturn(location.href);
+  const returningFromSlack = captureSlackReturn(location.href);
   const params = new URLSearchParams(location.search);
   const {
     view: wanted,
@@ -1356,6 +1357,27 @@ export async function boot(): Promise<void> {
       gateShell(html`<qm-model-connect gate @model-connect-ready=${retryBoot}></qm-model-connect>`),
       appEl as HTMLElement,
     );
+    return;
+  }
+  const connect = params.get("connect");
+  if (
+    connect &&
+    location.pathname === withBase("/settings/connections") &&
+    !isConnectionReturn() &&
+    !returningFromSlack &&
+    !inDesktopApp()
+  ) {
+    const setup =
+      connect === "slack"
+        ? html`<qm-slack-account .user=${`${appState.me.org}:${appState.me.user}`}></qm-slack-account>`
+        : html`<qm-onboarding-welcome
+            .me=${appState.me}
+            widget="handoff"
+            .toolkit=${connect}
+            .returnKey=${"settings"}
+            .base=${withBase("")}
+          ></qm-onboarding-welcome>`;
+    render(html`<main class="main signin"><div class="signin-panel">${setup}</div></main>`, appEl as HTMLElement);
     return;
   }
   const sessions = refreshSessions({ showLoading: true });
