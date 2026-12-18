@@ -161,13 +161,15 @@ test("non-2xx responses exit with the status and body excerpt", { skip: !havePyt
     `#!/usr/bin/env python3\nimport sys\nsys.stdin.read()\nprint('{"error":"nope"}\\n403', end="")\n`,
   );
   chmodSync(stub, 0o755);
-  const res = spawnSync("python3", [SCRIPT, "send-draft", "d1"], {
-    encoding: "utf8",
-    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, VAULT_TOKEN_GMAIL_GOOGLEAPIS_COM: "tok" },
-  });
-  assert.notEqual(res.status, 0);
-  assert.ok(res.stderr.includes("gmail api 403"));
-  assert.ok(res.stderr.includes("nope"));
+  for (const args of [["send-draft", "d1"], ["check-read"]]) {
+    const res = spawnSync("python3", [SCRIPT, ...args], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, VAULT_TOKEN_GMAIL_GOOGLEAPIS_COM: "tok" },
+    });
+    assert.notEqual(res.status, 0);
+    assert.ok(res.stderr.includes("gmail api 403"));
+    assert.ok(res.stderr.includes("nope"));
+  }
 });
 
 test("app-connection calls reuse the account the proxy resolved on the first call", { skip: !havePython }, () => {
@@ -181,7 +183,7 @@ test("app-connection calls reuse the account the proxy resolved on the first cal
       `open(args[args.index("-D") + 1], "w").write("HTTP/1.1 200 OK\\r\\nX-Composio-Account: ca_resolved1\\r\\n\\r\\n")\n` +
       `meta = json.dumps({"threadId": "t1", "payload": {"headers": []}})\n` +
       `part = "--b\\nContent-ID: <response-%s>\\n\\nHTTP/1.1 200 OK\\n\\n" + meta + "\\n"\n` +
-      `listing = json.dumps({"messages": [{"id": "m1"}, {"id": "m2"}]})\n` +
+      `listing = '{"resultSizeEstimate":0}' if "resultSizeEstimate" in body else json.dumps({"messages": [{"id": "m1"}, {"id": "m2"}]})\n` +
       `print((part % "m1" + part % "m2" + "--b--" if "/batch/" in body else listing) + "\\n200", end="")\n`,
   );
   chmodSync(stub, 0o755);
@@ -193,14 +195,19 @@ test("app-connection calls reuse the account the proxy resolved on the first cal
   };
   delete env.VAULT_TOKEN_GMAIL_GOOGLEAPIS_COM;
   execFileSync("python3", [SCRIPT, "search", "is:unread", "--limit", "2"], { encoding: "utf8", env });
+  const check = execFileSync("python3", [SCRIPT, "check-read"], { encoding: "utf8", env });
+  assert.deepEqual(JSON.parse(check), { readable: true, accountId: "ca_resolved1" });
+  env.VAULT_TOKEN_GMAIL_GOOGLEAPIS_COM = "tok";
+  execFileSync("python3", [SCRIPT, "--account", "ca_resolved1", "check-read"], { env });
   const calls = readFileSync(log, "utf8")
     .trim()
     .split("\n")
     .map((line) => JSON.parse(line));
   assert.deepEqual(
     calls.map((c: { accountId?: string }) => c.accountId),
-    [undefined, "ca_resolved1"],
+    [undefined, "ca_resolved1", undefined, "ca_resolved1"],
   );
+  assert.equal(new URL(calls[2].url).searchParams.get("fields"), "resultSizeEstimate");
 });
 
 const ids = Array.from({ length: 45 }, (_, i) => `m${i}`);

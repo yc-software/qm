@@ -99,6 +99,12 @@ export function inboxConnection(deps: ConnectionContext["deps"], config: PushCon
     const profile = await gmailProfile(request, email);
     return {
       async start(cursor) {
+        const result = await request<{ resultSizeEstimate?: number }>(
+          "messages?q=in%3Ainbox&maxResults=1&fields=resultSizeEstimate",
+        );
+        const count = result?.resultSizeEstimate;
+        if (count === undefined || !Number.isInteger(count) || count < 0)
+          throw new Error("Gmail did not confirm inbox search access.");
         const watch = topic ? await registerGmailWatch(request, topic) : undefined;
         let route;
         if (webhookAccount) {
