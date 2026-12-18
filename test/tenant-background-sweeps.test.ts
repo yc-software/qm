@@ -30,7 +30,7 @@ import { boundTenant, currentTenant, withTenant } from "../src/tenants/context.t
 import { onTenantLoad } from "../src/tenants/cache.ts";
 import { loadTenantSettings } from "../src/tenants/settings.ts";
 import { createModalSandbox, type StoredModalSandbox } from "../src/sandbox/modal-sandbox.ts";
-import { createMemorySnapshotStore } from "../src/sandbox/home-snapshot.ts";
+import { testSnapshotStore } from "./support/snapshot-stores.ts";
 import { installFakeModal } from "./support/fake-modal.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
 import { assertRowsByTenant, describeTwoTenants } from "./support/two-tenants.ts";
@@ -362,7 +362,7 @@ describeTwoTenants("background sweeps claim across tenants and work each row und
       await createTestMapTables(db.ownerDatabaseUrl, { t_tenant_modal: [] });
       const store = createPostgresMap<StoredModalSandbox>(db.app, "t_tenant_modal");
       const modal = createModalSandbox({
-        snapshots: createMemorySnapshotStore(),
+        snapshots: testSnapshotStore(),
         store,
         ...singleProcessDeps(),
         client: fake.client,

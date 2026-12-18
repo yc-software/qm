@@ -1,6 +1,6 @@
 import type { Tenant } from "../tenants/context.ts";
 import { isComposioHost, KeychainError } from "../credentials/keychain.ts";
-import { errMessage } from "../util/errors.ts";
+import { errMessage, swallow } from "../util/errors.ts";
 import { PrivateNetworkAddressError, publicFetch } from "../util/network.ts";
 import { createExactSecretValueMasker } from "../security/secret-masking.ts";
 import { redactSecrets } from "../../plugins/chassis/src/redact-secrets.ts";
@@ -21,6 +21,7 @@ import {
   autoPilotMergeCheck,
   mergeStatus,
   type ChangesAt,
+  reviewedBase,
   reviewedHead,
   type ReviewedTarget,
 } from "../auto-pilot/merge-gate.ts";
@@ -76,6 +77,7 @@ export type BrokerAudit = (e: {
 export interface BrokerResult {
   status: number;
   json: unknown;
+  mergeContext?: ReviewedTarget;
   mergeConsent?: ReviewedTarget;
   changesAt?: ChangesAt;
   mergeQuestion?: ReviewedTarget;
@@ -484,7 +486,20 @@ export async function brokerCredentialCall(opts: {
   }
   if (body.mergeStatusFor !== undefined) {
     if (method !== "GET") return deny(400, "bad_request", "Merge status is read-only. Use GET.", rec.host);
-    return mergeStatus(parsed, body.mergeStatusFor, github);
+    const status = await mergeStatus(parsed, body.mergeStatusFor, github);
+    if (!claims.autoPilot || !claims.chatReplyRunId || !("openTarget" in status) || !status.openTarget) return status;
+    const review = await reviewedHead(status.openTarget, opts.reviews);
+    if (typeof review === "string") {
+      swallow("auto-pilot: cannot bind PR context", review);
+      return status;
+    }
+    const mergeContext = { ...status.openTarget, from: review.subject.from! };
+    const compared = await reviewedBase(github, status.base, mergeContext, review.slug);
+    if (typeof compared === "string") {
+      swallow("auto-pilot: cannot bind PR context", compared);
+      return status;
+    }
+    return { status: status.status, json: status.json, mergeContext };
   }
   const merge =
     claims.autoPilot || opts.approvedMerge
