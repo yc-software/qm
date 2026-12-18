@@ -11,21 +11,16 @@ export function refusalDelivery(
 
 export async function postThenAckRunDelivery(opts: {
   post: () => Promise<unknown>;
-  ack: () => unknown;
+  ack: () => void;
   release: () => void;
-  guard?: (send: () => Promise<void>) => Promise<boolean>;
 }): Promise<void> {
-  const send = async () => {
-    await opts.post();
-    await opts.ack();
-  };
   try {
-    if (!opts.guard) return await send();
-    if (!(await opts.guard(send))) opts.release();
+    await opts.post();
   } catch (err) {
     opts.release();
     throw err;
   }
+  opts.ack();
 }
 
 export function refusalNote(

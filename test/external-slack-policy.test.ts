@@ -1,4 +1,3 @@
-import { withRunDelivery } from "./support/slack-delivery.ts";
 import { createSlackCoreClient, type SlackCoreClientDeps } from "../src/api/slack-core-client.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -248,10 +247,11 @@ test("handoff preserves request and participant list, runs in requester DM, and 
   await continueInPrivate(f.core, "source-run", "Create the invite using my calendar", lookup);
   assert.deepEqual(f.opened, ["UEMPLOYEE", "UEMPLOYEE"]);
   assert.equal(f.work.size, 1);
-  assert.equal(f.posts.length, 2);
-  assert.equal(f.posts[0]?.text, PRIVATE_CONTINUATION_ACK);
-  assert.equal(f.posts[1]?.channel, "DPRIVATE");
-  assert.equal(f.posts[1]?.text, "Synthetic private answer");
+  assert.deepEqual(
+    f.posts.map((post) => post.text),
+    [PRIVATE_CONTINUATION_ACK],
+    "the DM job owns the answer",
+  );
   const request = f.submissions[0]!;
   assert.equal(request.actor.externalId, f.source.actor.externalId);
   assert.equal(request.conversation.kind, "dm");
@@ -305,7 +305,6 @@ test("delivery recovery routes private result only through its originating accou
     },
   };
   const deliverer = createSlackDeliverer({
-    withRunDelivery,
     core: core as never,
     flow: { inFlightRuns: new Set() } as never,
     threads: { mark: () => {} } as never,
@@ -365,7 +364,6 @@ test("external account poller neither claims default identity nor releases pre-p
       },
     };
     const deliverer = createSlackDeliverer({
-      withRunDelivery,
       core: core as never,
       flow: { inFlightRuns: new Set() } as never,
       threads: {} as never,

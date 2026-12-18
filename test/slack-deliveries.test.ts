@@ -1,4 +1,3 @@
-import { withRunDelivery } from "./support/slack-delivery.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createSlackDeliverer } from "../src/slack/deliveries.ts";
@@ -128,7 +127,6 @@ async function deliver(
   });
   const accounts = ["default", ...(row.apps ?? [])];
   const deliverer = createSlackDeliverer({
-    withRunDelivery,
     clientForAccount: (id: string) => (accounts.includes(id) ? as(id) : undefined),
     forAccount: (app: string) =>
       app === "default"

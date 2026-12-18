@@ -42,7 +42,7 @@ import {
 } from "./lib.ts";
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
 import type { Delivery } from "../types.ts";
-import { liveRunHoldsDelivery, runDeliveryId, type RunDeliveryGuard, type TurnFlow } from "../surfaces/turn-flow.ts";
+import { liveRunHoldsDelivery, runDeliveryId, type TurnFlow } from "../surfaces/turn-flow.ts";
 import { cleanAgentReplyForSlack, stripSlackDirectives } from "./messaging.ts";
 import { cronIdOf } from "../sessions/session-store.ts";
 import { slackErrorCode } from "./payloads.ts";
@@ -102,7 +102,6 @@ function swallowUnlessRateLimited(label: string): (err: unknown) => undefined {
 }
 
 export function createSlackDeliverer(deps: {
-  withRunDelivery: RunDeliveryGuard;
   clientForAccount?: (accountId: string, teamId?: string) => any;
   forAccount?: (accountId: string) =>
     | {
@@ -208,9 +207,9 @@ export function createSlackDeliverer(deps: {
     const posting = deps.forAccount?.(account?.id ?? "default");
     const threads = posting?.threads ?? deps.threads;
     const card = posting?.card ?? deps.card;
-    if (liveRunHoldsDelivery(posting?.inFlightRuns ?? inFlightRuns, d)) return;
+    if (!d.destination.outboxOnly && liveRunHoldsDelivery(posting?.inFlightRuns ?? inFlightRuns, d)) return;
     let slackApiMs: number | undefined;
-    const attempt: Parameters<typeof deliverWithRetry>[0] = {
+    await deliverWithRetry({
       tracker: deliveryTracker,
       id: d.id,
       post: async () => {
@@ -288,8 +287,8 @@ export function createSlackDeliverer(deps: {
               });
             return { messageTs: d.destination.edit.messageTs };
           }
-          let editRef = d.destination.editRef;
-          if (!editRef && runId) {
+          let editRef = d.destination.outboxOnly ? undefined : d.destination.editRef;
+          if (!editRef && runId && !d.destination.outboxOnly) {
             const placeholder = await findPostedByKey(
               client,
               { channel, ...(threadTs ? { thread_ts: threadTs } : {}) },
@@ -377,7 +376,9 @@ export function createSlackDeliverer(deps: {
               ...(footerBlocks ? { blocks: footerBlocks } : {}),
             },
             d.idempotencyKey ?? d.id,
-            runId || recoveredRow(d) ? { verifyFirst: true, ...(verifyOldest ? { verifyOldest } : {}) } : undefined,
+            (runId && !d.destination.outboxOnly) || recoveredRow(d)
+              ? { verifyFirst: true, ...(verifyOldest ? { verifyOldest } : {}) }
+              : undefined,
           );
           const root = threadTs ?? (res?.ts ? String(res.ts) : undefined);
           if (root) threads.mark(channel, root, true);
@@ -400,10 +401,7 @@ export function createSlackDeliverer(deps: {
         return acked;
       },
       onError: logDeliveryError(d.id),
-    };
-    const send = () => deliverWithRetry(attempt);
-    if (runId) await deps.withRunDelivery(runId, send);
-    else await send();
+    });
   }
 
   async function deliverToPrincipal(defaultClient: any, d: Delivery): Promise<void> {

@@ -1,17 +1,11 @@
 import { replyEditNote } from "../delivery/run-result-delivery.ts";
-import type { OutgoingAttachment, TurnResult, WornPersona } from "../types.ts";
+import type { OutgoingAttachment, WornPersona } from "../types.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
 import { AWAITING_APPROVAL } from "./approval-cards.ts";
 import { unreadFilesNotice, type SurfaceFile } from "./attachments.ts";
 import type { ReplyReaction } from "./reactions.ts";
 import { postThenAckRunDelivery, refusalDelivery, refusalNote } from "./refusals.ts";
-import {
-  turnFailureText,
-  typedOffDesktop,
-  type CoreTurnBody,
-  type RunDeliveryGuard,
-  type TurnFlow,
-} from "./turn-flow.ts";
+import { turnFailureText, typedOffDesktop, type CoreTurnBody, type SurfaceResult, type TurnFlow } from "./turn-flow.ts";
 import {
   createAckPresenter,
   createGoalNoticePresenter,
@@ -58,8 +52,6 @@ export interface SurfaceTurn {
   prepare(): Promise<SurfaceTurnBody | undefined>;
   ackEmoji: { candidates(): readonly string[]; pick(): Promise<string | undefined> };
   taskAck?: { move(runId: string, first: boolean): Promise<void>; finish(runId: string): Promise<void> };
-  withRunDelivery?: RunDeliveryGuard;
-  handOff?(runId: string, reply: string): Promise<boolean>;
   onAccepted?(): void;
   onRejected?(reason: string): void;
 }
@@ -137,7 +129,7 @@ export async function runSurfaceTurn(
       .post(unreadFilesNotice(body.inboundNotes), { notice: true, idempotencyKey: `inbound-files:${turn.trigger}` })
       .catch(swallowAs(`${label}: unread files notice`, undefined));
 
-  let result: TurnResult;
+  let result: SurfaceResult;
   try {
     const origin = turnOrigin(turn);
     result = await callCore(
@@ -204,13 +196,8 @@ export async function runSurfaceTurn(
     if (queuedRunId) void transport.typing(false).catch(swallowAs(`${label}: typing off`, undefined));
   }
 
-  const afterPost = (runId: string, post: () => Promise<unknown>) =>
-    postThenAckRunDelivery({
-      post,
-      ack: () => ackRunDelivery(runId),
-      release: () => inFlightRuns.delete(runId),
-      guard: turn.withRunDelivery?.bind(turn, runId),
-    });
+  const afterPost = (runId: string, post: () => Promise<unknown>): Promise<void> =>
+    postThenAckRunDelivery({ post, ack: () => ackRunDelivery(runId), release: () => inFlightRuns.delete(runId) });
 
   if (result.steered) {
     await settleAck();
@@ -235,13 +222,12 @@ export async function runSurfaceTurn(
   }
 
   if (result.status === "ok") {
-    if (queuedRunId && (await turn.handOff?.(queuedRunId, result.reply ?? ""))) {
-      ackRunDelivery(queuedRunId);
+    const { text: replyBody, reactions } = transport.readReply(result.reply ?? "");
+    if (result.outboxOnly) {
       await settleAck();
-      await finishTaskAck();
+      await transport.applyReactions(reactions);
       return;
     }
-    const { text: replyBody, reactions } = transport.readReply(result.reply ?? "");
     const hasNonText = !!(result.attachments?.length || reactions.length || result.pendingApprovals?.length);
     let reply = result.stopped ? "" : "(no response)";
     if (replyBody) reply = transport.render?.(replyBody) ?? replyBody;
@@ -261,11 +247,12 @@ export async function runSurfaceTurn(
         });
       if (uploaded.failureNote) await transport.post(uploaded.failureNote, persona ? { persona } : undefined);
       await transport.applyReactions(reactions);
+      await settleAck();
+      await finishTaskAck();
     };
     try {
       if (queuedRunId) await afterPost(queuedRunId, deliverReply);
       else await deliverReply();
-      await settleAck();
     } catch (err) {
       await settleAck();
       if (!queuedRunId) throw err;
@@ -292,8 +279,10 @@ export async function runSurfaceTurn(
         await transport.post(note);
         return;
       }
-      await afterPost(queuedRunId, () => transport.post(note, runKey));
-      await finishTaskAck();
+      await afterPost(queuedRunId, async () => {
+        await transport.post(note, runKey);
+        await finishTaskAck();
+      });
       return;
     }
     if (delivery === "silent") {
@@ -308,6 +297,7 @@ export async function runSurfaceTurn(
     const postFailure = async (): Promise<void> => {
       if (turn.kind === "dm" || ack?.postedAck()) await transport.post(note, runKey);
       else await transport.postPrivate(note);
+      await finishTaskAck();
     };
     if (queuedRunId) await afterPost(queuedRunId, postFailure);
     else await postFailure();

@@ -1,4 +1,5 @@
 import { recordErrorInBinding, type ErrorEvent } from "../admin/error-log.ts";
+import { runResultDelivery } from "../delivery/run-result-delivery.ts";
 import { isSessionTurn } from "../core/turn-origin.ts";
 import { replayableRequest } from "../core/orchestrator/turn-helpers.ts";
 import {
@@ -49,7 +50,6 @@ import { modelDisplayName } from "../model/pi-models.ts";
 import type { ConversationEvent } from "../loops/sources/adapter.ts";
 import { slackConversationRef } from "../loops/sources/slack.ts";
 import { ambientTenant } from "../tenants/context.ts";
-import type { DeliveryStore } from "../delivery/delivery-store.ts";
 import type { DeliveryLane, SlackDeliveryJobs } from "../slack/delivery-jobs.ts";
 
 interface StoredApprovalView extends Omit<PendingApproval, "reason"> {
@@ -109,7 +109,6 @@ export interface SlackCoreClient {
   holdRoom?(container: string, source: SurfaceSource, left?: string): Promise<void>;
   submitTurn(body: CoreTurnBody): Promise<TurnResult>;
   waitRun(runId: string, hooks?: RunHooks): Promise<TurnResult | null>;
-  withRunDelivery(tenant: string, runId: string, send: () => Promise<void>): Promise<boolean>;
   ackRunDelivery(runId: string): Promise<void>;
   reportRunEditRef(runId: string, editRef: string): Promise<void>;
   getApproval(requestId: string): Promise<StoredApprovalView | null>;
@@ -169,7 +168,6 @@ export interface SlackCoreClientDeps {
   config: ScopedConfigStore;
   runtimeFallback: RuntimeChoice;
   blobTransfer: BlobTransferStore;
-  deliveries: Pick<DeliveryStore, "listByKeys">;
   deliveryJobs: SlackDeliveryJobs;
   errors?: ErrorLog;
   runs: RunStore;
@@ -312,21 +310,9 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
       runs: deps.runs,
       turnStream: deps.turnStream,
       getRun: (id) => deps.app.getRun(id),
+      outboxOwns: (run) => runResultDelivery(run)?.destination.outboxOnly === true,
       shutdown: deps.shutdown,
     }),
-
-    async withRunDelivery(tenant, runId, send) {
-      const key = `run:${runId}`;
-      const sent = await lease.hold(`slack:delivery:${tenant}:${key}`, async (lost) => {
-        let held = true;
-        void lost.then(() => (held = false));
-        const [row] = await deps.deliveries.listByKeys([key]);
-        if (!held || row?.deliveredAt != null) return false;
-        await send();
-        return true;
-      });
-      return sent === true;
-    },
 
     async ackRunDelivery(runId) {
       await deps.app.ackDeliveryByKey(`run:${runId}`);

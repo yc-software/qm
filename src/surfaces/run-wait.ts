@@ -1,10 +1,10 @@
 import type { App } from "../api/app-types.ts";
-import { isTerminal, type RunStore, type SessionWatch } from "../runs/run-store.ts";
+import { isTerminal, type Run, type RunStore, type SessionWatch } from "../runs/run-store.ts";
 import type { TurnStream } from "../runs/turn-stream.ts";
 import type { TurnResult } from "../types.ts";
 import { sleep } from "../util/async.ts";
 import { swallowAs } from "../util/errors.ts";
-import type { RunHooks } from "./turn-flow.ts";
+import type { RunHooks, SurfaceResult } from "./turn-flow.ts";
 
 const RUN_FALLBACK_POLL_MS = 1_000;
 const RUN_STALL_BUDGET_MS = 300_000;
@@ -13,9 +13,10 @@ export function createRunWaiter(deps: {
   runs: Pick<RunStore, "get" | "watchSession">;
   turnStream: TurnStream;
   getRun: App["getRun"];
+  outboxOwns?(run: Run): boolean;
   shutdown?: () => AbortSignal;
 }) {
-  return async function waitRun(runId: string, hooks: RunHooks = {}): Promise<TurnResult | null> {
+  return async function waitRun(runId: string, hooks: RunHooks = {}): Promise<SurfaceResult | null> {
     let replyingSignaled = false;
     let firstBlockSignaled = false;
     let surfaceSignaled = false;
@@ -70,7 +71,8 @@ export function createRunWaiter(deps: {
             const view = await deps.getRun(runId);
             await emitGoal().catch(swallowAs("run wait: terminal goal refresh", undefined));
             if (view?.surfacePosted) signalSurface();
-            return (view?.result as TurnResult | null | undefined) ?? null;
+            const result = view?.result as TurnResult | null | undefined;
+            return result && deps.outboxOwns?.(run) ? { ...result, outboxOnly: true } : (result ?? null);
           }
           signalReplying(run.deliveryState?.replying === true);
           await emitGoal().catch(swallowAs("run wait: goal refresh", undefined));

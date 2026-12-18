@@ -23,7 +23,7 @@ import {
   slackAccountConfigsFromEnv,
   slackPluginConfigFromEnv,
 } from "./config.ts";
-import { createTurnFlow, type RunDeliveryGuard } from "../surfaces/turn-flow.ts";
+import { createTurnFlow } from "../surfaces/turn-flow.ts";
 import { createActorGate, createDenyResponder } from "./allow-from.ts";
 import { createAckEmojiPicker } from "./ack-emoji.ts";
 import { type BotIdentity, createDirectory } from "./directory.ts";
@@ -380,15 +380,11 @@ export async function startSlackPlugin(
     return statusSync;
   };
   const statusSweep = createSweeper(reconcileStatus, 5_000, { label: "slack session status", immediate: true });
-  const withRunDelivery: RunDeliveryGuard = (runId, send) => core.withRunDelivery(tenant, runId, send);
   const handler = createTurnHandler({
-    withRunDelivery,
     accountId: ACCOUNT_LABEL,
     ...(cfg.personaId ? { personaId: cfg.personaId } : {}),
     siblings,
     ...(cfg.externalAccess ? { externalAccess: cfg.externalAccess } : {}),
-    continuePrivate: (runId, task) =>
-      continueInPrivate(core, runId, task, (id) => slackAccountClients().get(id), cfg.chatWebUrl),
     onEngaged: (runId, channel, threadTs) => {
       void core.sessionStatus
         ?.start(statusClient, statusAccount(), runId, channel, threadTs)
@@ -489,7 +485,6 @@ export async function startSlackPlugin(
     clientOptions: CLIENT_OPTIONS,
   });
   const deliveries = createSlackDeliverer({
-    withRunDelivery,
     clientForAccount: (id, teamId) => {
       const account = slackAccountClients().get(id);
       if (!account || (teamId && account.teamId !== teamId)) return undefined;
@@ -500,8 +495,7 @@ export async function startSlackPlugin(
       const account = slackAccountClients().get(id);
       return account?.policy ? externalSlackNamespace(account.teamId, account.policy) : undefined;
     },
-    continuePrivate: (runId, task) =>
-      continueInPrivate(core, runId, task, (id) => slackAccountClients().get(id), cfg.chatWebUrl),
+    continuePrivate: (runId, task) => continueInPrivate(core, runId, task, (id) => slackAccountClients().get(id)),
     core,
     flow,
     threads,

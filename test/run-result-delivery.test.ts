@@ -94,6 +94,7 @@ test("runResultDelivery retains the Slack policy used for private admission", ()
   assert.deepEqual(runResultDelivery(run({ request }))?.destination, {
     type: "slack",
     target: "DPRIVATE",
+    outboxOnly: true,
     account: { id: "partner", workspace: "TPARTNER", policyNamespace: "external-slack:TPARTNER:policy" },
   });
 });

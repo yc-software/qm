@@ -99,8 +99,14 @@ export function runResultDelivery(run: Run, adminUrlFor?: AdminUrlFor, notice?: 
   if (run.result?.status === "ok" && (run.result.reply || run.result.attachments?.length)) {
     const editNote = replyEditNote(run.result.retracted);
     const persona = run.result.persona;
+    const outboxOnly = surface === "slack" && !run.request.approval && !!surfaceOrigin;
     return {
-      destination: { ...destination, ...(editNote ? { editNote } : {}), ...(persona ? { persona } : {}) },
+      destination: {
+        ...destination,
+        ...(outboxOnly ? { outboxOnly: true } : {}),
+        ...(editNote ? { editNote } : {}),
+        ...(persona ? { persona } : {}),
+      },
       text: run.result.reply ?? "",
       ...(run.result.attachments?.length ? { attachments: run.result.attachments } : {}),
       provenance,

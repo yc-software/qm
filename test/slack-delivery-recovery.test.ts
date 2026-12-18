@@ -1,4 +1,3 @@
-import { withRunDelivery } from "./support/slack-delivery.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createSlackDeliverer } from "../src/slack/deliveries.ts";
@@ -42,7 +41,6 @@ function agent(opts: { thread?: Array<Record<string, unknown>>; errors?: Record<
     },
   };
   const deliverer = createSlackDeliverer({
-    withRunDelivery,
     core: core as never,
     flow: { inFlightRuns: new Set<string>() } as never,
     threads: { mark: () => {} } as never,

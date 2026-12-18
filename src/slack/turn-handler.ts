@@ -1,6 +1,5 @@
 import {
   externalSlackNamespace,
-  extractPrivateContinuation,
   PRIVATE_CONTINUATION_INSTRUCTION,
   type ExternalSlackAccess,
 } from "./external-access.ts";
@@ -43,7 +42,7 @@ import { isOwnSlackMessage } from "./message-gating.ts";
 import type { GatewayContext } from "../types.ts";
 import type { AckGate } from "./deferred-ack.ts";
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
-import type { RunDeliveryGuard, TurnFlow } from "../surfaces/turn-flow.ts";
+import type { TurnFlow } from "../surfaces/turn-flow.ts";
 import { HANDOFF_INSTRUCTION, runSurfaceTurn, type SurfaceTurnBody } from "../surfaces/turn-driver.ts";
 import { createSlackTurnTransport } from "./turn-transport.ts";
 import type { BotIdentity, Directory } from "./directory.ts";
@@ -122,12 +121,10 @@ function channelLocation(
 }
 
 export function createTurnHandler(deps: {
-  withRunDelivery: RunDeliveryGuard;
   accountId?: string;
   personaId?: string;
   siblings?(): (BotIdentity & { client?: any })[];
   externalAccess?: ExternalSlackAccess;
-  continuePrivate?: (runId: string, task: string) => Promise<void>;
   rateLimitNotice?: SlackRateLimitNotice;
   onEngaged?: (runId: string, channel: string, threadTs?: string) => void;
   onSettled?: () => void;
@@ -351,7 +348,6 @@ export function createTurnHandler(deps: {
     const pickAckEmoji = (): Promise<string | undefined> =>
       ackEmoji.requestAckEmoji(text, ackEmoji.ackPickCandidates(client), { channel: inc.channel, ts: inc.ts });
     const taskAcks = !inc.unprompted && !actor.isBot && inc.kind === "dm" ? core.taskAcknowledgements : undefined;
-    const continuePrivate = deps.externalAccess && inc.kind === "channel" ? deps.continuePrivate : undefined;
 
     const prepare = async (): Promise<SurfaceTurnBody | undefined> => {
       if (inc.message) {
@@ -476,7 +472,6 @@ export function createTurnHandler(deps: {
       {
         kind: inc.kind,
         trigger: inc.ts,
-        withRunDelivery: deps.withRunDelivery,
         where: `ch=${inc.channel} ts=${inc.ts}`,
         ...(inc.unprompted ? { unprompted: true } : {}),
         ...(inc.synthetic ? { synthetic: true } : {}),
@@ -497,15 +492,6 @@ export function createTurnHandler(deps: {
                     .move(client, runId, inc.channel, inc.ts, first ? pickAckEmoji : undefined)
                     .catch(swallowAs("slack: task ack move", undefined)),
                 finish: (runId) => taskAcks.finish(client, runId),
-              },
-            }
-          : {}),
-        ...(continuePrivate
-          ? {
-              handOff: async (runId, reply) => {
-                const task = extractPrivateContinuation(reply).task;
-                if (task) await continuePrivate(runId, task);
-                return !!task;
               },
             }
           : {}),

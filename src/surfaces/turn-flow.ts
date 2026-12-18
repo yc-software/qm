@@ -35,9 +35,11 @@ export interface RunHooks {
   onGoal?(goal: GoalNoticeView): void | Promise<void>;
 }
 
+export type SurfaceResult = TurnResult & { outboxOnly?: true };
+
 export interface TurnCore {
   submitTurn(body: CoreTurnBody): Promise<TurnResult>;
-  waitRun(runId: string, hooks?: RunHooks): Promise<TurnResult | null>;
+  waitRun(runId: string, hooks?: RunHooks): Promise<SurfaceResult | null>;
   ackRunDelivery(runId: string): Promise<void>;
 }
 
@@ -51,12 +53,10 @@ interface TurnHooks {
   onGoal?: (goal: GoalNoticeView) => void;
 }
 
-export type RunDeliveryGuard = (runId: string, send: () => Promise<void>) => Promise<boolean>;
-
 export interface TurnFlow {
-  callCore(body: CoreTurnBody, hooks?: TurnHooks): Promise<TurnResult>;
+  callCore(body: CoreTurnBody, hooks?: TurnHooks): Promise<SurfaceResult>;
   inFlightRuns: { add(runId: string): void; delete(runId: string): void; has(runId: string): boolean };
-  ackRunDelivery(runId: string): void | Promise<void>;
+  ackRunDelivery(runId: string): void;
 }
 
 const ACK_RETRY_DELAYS_MS = [2_000, 5_000, 15_000, 30_000];
@@ -93,8 +93,8 @@ export function createTurnFlow(core: TurnCore, label: string): TurnFlow {
     has: (runId: string): boolean => inFlightRunPins.has(runId),
   };
 
-  function ackRunDelivery(runId: string): Promise<void> {
-    return (async () => {
+  function ackRunDelivery(runId: string): void {
+    void (async () => {
       for (let attempt = 0; ; attempt++) {
         try {
           await core.ackRunDelivery(runId);
@@ -124,7 +124,7 @@ export function createTurnFlow(core: TurnCore, label: string): TurnFlow {
     return new TurnFailure(GENERIC_FAILURE_TEXT, err);
   }
 
-  async function callCore(body: CoreTurnBody, hooks: TurnHooks = {}): Promise<TurnResult> {
+  async function callCore(body: CoreTurnBody, hooks: TurnHooks = {}): Promise<SurfaceResult> {
     let queued: TurnResult;
     try {
       queued = await core.submitTurn({ async: true, ...body });
@@ -145,9 +145,9 @@ export function createTurnFlow(core: TurnCore, label: string): TurnFlow {
     }
   }
 
-  async function pollRun(runId: string, hooks: TurnHooks): Promise<TurnResult> {
+  async function pollRun(runId: string, hooks: TurnHooks): Promise<SurfaceResult> {
     inFlightRuns.add(runId);
-    let result: TurnResult | null;
+    let result: SurfaceResult | null;
     try {
       result = await core.waitRun(runId, {
         ...(hooks.onReplying ? { onReplying: hooks.onReplying } : {}),
@@ -158,6 +158,10 @@ export function createTurnFlow(core: TurnCore, label: string): TurnFlow {
     } catch (err) {
       inFlightRuns.delete(runId);
       throw coreFailure(err);
+    }
+    if (result?.outboxOnly) {
+      inFlightRuns.delete(runId);
+      return result;
     }
     if (result?.status === "refused" && result.refusalKind === "security_quarantine") {
       return result;

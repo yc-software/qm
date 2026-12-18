@@ -1,4 +1,3 @@
-import { withRunDelivery } from "./support/slack-delivery.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
@@ -124,7 +123,6 @@ test("slack drainer delivers adapter posts under an external policy namespace on
     },
   };
   const deliverer = createSlackDeliverer({
-    withRunDelivery,
     core: {
       ackDelivery: async (id: string) => {
         acks.push(id);

@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import { createSlackCoreClient, type SlackCoreClient, type SlackCoreClientDeps } from "../src/api/slack-core-client.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
-import { createPgPool } from "../src/persistence/pg-pool.ts";
-import { createPostgresLeaderLease } from "../src/persistence/leader-lease.ts";
-import { withRunDelivery } from "./support/slack-delivery.ts";
+import { createTurnStream } from "../src/runs/turn-stream.ts";
+import type { Run } from "../src/runs/run-store.ts";
+import type { DeliveryLane } from "../src/slack/delivery-jobs.ts";
+import { runResultDelivery } from "../src/delivery/run-result-delivery.ts";
 import type { TurnResult } from "../src/types.ts";
 import { withTenant } from "../src/tenants/context.ts";
 import { personalScope } from "../src/types.ts";
@@ -225,6 +225,9 @@ mock.module("@slack/socket-mode", { namedExports: { SocketModeClient: FakeSocket
 mock.module("@slack/web-api", {
   namedExports: {
     WebClient: class {
+      get chat() {
+        return FakeApp.instances.at(-1)!.client.chat;
+      }
       get conversations() {
         return FakeApp.instances.at(-1)!.client.conversations;
       }
@@ -331,7 +334,6 @@ class FakeCore implements SlackCoreClient {
     this.result = result;
     this.releaseRun?.();
   }
-  withRunDelivery: SlackCoreClient["withRunDelivery"] = (_, id, send) => withRunDelivery(id, send);
   async ackRunDelivery(): Promise<void> {}
   async reportRunEditRef(): Promise<void> {}
   async getApproval(): Promise<null> {
@@ -356,7 +358,9 @@ class FakeCore implements SlackCoreClient {
   async ackDelivery(): Promise<void> {}
   async failDelivery(): Promise<void> {}
   deliverySubscriptions = 0;
-  serveDeliveries(): () => void {
+  lane?: DeliveryLane;
+  serveDeliveries(_: string, lane: DeliveryLane): () => void {
+    this.lane = lane;
     this.deliverySubscriptions++;
     return () => {};
   }
@@ -554,29 +558,6 @@ test("a redelivery of a message still in flight on this instance is not treated 
   }
 });
 
-test("recovery excludes live replies during and after delivery", { skip: !process.env.DATABASE_URL }, async (t) => {
-  const f = await fixture();
-  const pg = createPgPool(process.env.DATABASE_URL!);
-  t.after(() => f.stop());
-  t.after(() => pg.close());
-  const deliveries = createDeliveryStore();
-  const sender = () =>
-    createSlackCoreClient({ leaderLease: createPostgresLeaderLease(pg), deliveries } as unknown as SlackCoreClientDeps)
-      .withRunDelivery;
-  f.core.withRunDelivery = sender();
-  const reply = async (ts: string) => {
-    f.core.holdRun("R1");
-    f.core.finishRun({ status: "ok", reply: "agent reply" });
-    await f.app.emitMessage({ channel: "D1", channel_type: "im", user: "U1", text: "ask", ts });
-  };
-  const recover = sender();
-  await recover(TENANT, "R1", () => reply("300.1"));
-  await deliveries.ackByKey("run:R1", Date.now());
-  await reply("300.2");
-  assert.deepEqual(f.core.polled, ["R1", "R1"]);
-  assert.deepEqual(f.client.posts, []);
-});
-
 test("a mid-turn message that STEERS the live run does not post the reply twice", async () => {
   const f = await fixture();
   try {
@@ -641,6 +622,42 @@ test("a stop with no reply text tells only the person who stopped it, in the thr
   } finally {
     await f.stop();
   }
+});
+
+test("only the claimed delivery posts and acknowledges a queued reply, even while the handler is live", async (t) => {
+  const f = await fixture();
+  t.after(f.stop);
+  const result = { status: "ok", reply: "Done" } as const;
+  const run = () =>
+    ({ id: "R1", status: "done", sessionId: "s1", request: { ...f.core.turns[0], surface: "slack" }, result }) as Run;
+  const gate = Promise.withResolvers<void>();
+  const waiting = Promise.withResolvers<void>();
+  f.core.queuedRunId = "R1";
+  f.core.waitRun = createSlackCoreClient({
+    runs: { get: async () => run(), watchSession: () => ({ close() {} }) },
+    turnStream: createTurnStream(),
+    app: {
+      getRun: async () => {
+        waiting.resolve();
+        await gate.promise;
+        return { result };
+      },
+    },
+  } as unknown as SlackCoreClientDeps).waitRun;
+  const ack = t.mock.method(f.core, "ackDelivery");
+  const live = t.mock.method(f.core, "ackRunDelivery");
+  const turn = f.app.emitMessage({ channel: "D1", channel_type: "im", user: "U1", text: "ask", ts: "500.1" });
+  await waiting.promise;
+  const job = runResultDelivery(run())!;
+  await withTenant(TENANT, () => f.core.lane!({ ...job, id: "job", createdAt: Date.now(), deliveredAt: null }));
+  gate.resolve();
+  await turn;
+  assert.deepEqual(
+    f.client.posts.map((p) => p.text),
+    ["Done"],
+  );
+  assert.equal(ack.mock.callCount(), 1);
+  assert.equal(live.mock.callCount(), 0);
 });
 
 test("a queued run's ok reply carries the recovery delivery's marker, so a replay reuses it", async () => {
