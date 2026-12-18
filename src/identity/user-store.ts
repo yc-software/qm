@@ -14,8 +14,6 @@ import type { Tenant } from "../tenants/context.ts";
 import { markBotWork, unlessSlackListsAPerson } from "../triggers/trigger-store.ts";
 import { holdBotLoopShips } from "../loops/loop-store.ts";
 
-export { fold };
-
 type UserSource = "turn" | "invite" | "admin";
 type UserKind = "person" | "app";
 
@@ -192,7 +190,10 @@ async function linkedUsers(q: Query, aliases: readonly string[]): Promise<Map<st
 
 async function ensureUsersIn(client: PoolClient, aliases: readonly string[]): Promise<Map<string, string>> {
   const q = onClient(client);
-  const users = await linkedUsers(q, aliases);
+  return createMissingIn(q, aliases, await linkedUsers(q, aliases));
+}
+
+async function createMissingIn(q: Query, aliases: readonly string[], users: Map<string, string>) {
   const missing = [...new Set(aliases)].filter((alias) => !users.has(alias)).sort();
   if (!missing.length) return users;
   await q(`LOCK TABLE user_links IN ROW EXCLUSIVE MODE`);
@@ -316,10 +317,8 @@ export function createPostgresUserStore(connectionString: string): UserStore {
     withPgTransaction(await pg.pool(), fn);
   const ensureUsers = async (aliases: readonly string[]): Promise<Map<string, string>> => {
     const users = await linkedUsers(q, aliases);
-    const missing = aliases.filter((alias) => !users.has(alias));
-    if (!missing.length) return users;
-    for (const [alias, user] of await transaction((client) => ensureUsersIn(client, missing))) users.set(alias, user);
-    return users;
+    if (aliases.every((alias) => users.has(alias))) return users;
+    return transaction((client) => createMissingIn(onClient(client), aliases, users));
   };
   const ensureUser = async (alias: string): Promise<string> => (await ensureUsers([alias])).get(alias)!;
   return {
