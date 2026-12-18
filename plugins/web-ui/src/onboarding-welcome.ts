@@ -249,20 +249,19 @@ export class OnboardingWelcome extends LitElement {
   }
   private drawPicker(): void {
     const target = this.querySelector<HTMLElement>(".welcome-picker");
-    const connected = this.preview
-      ? previewConnections(this.previewUser())
-      : this.connections.map((account) => account.toolkit);
-    const stale = this.staleToolkits();
+    const connected = new Set(
+      this.preview ? previewConnections(this.previewUser()) : this.connections.map((account) => account.toolkit),
+    );
     const services = this.services.map((service) => ({
       ...service,
-      connected: connected.includes(service.id),
-      stale: stale.has(service.id),
+      connected: connected.has(service.id),
+      stale: connected.has(service.id) && Boolean(this.staleAccount(service)),
     }));
     if (target && !this.error && !this.loading)
       mountConnectionPicker(
         target,
         services,
-        (service) => this.authorize(service, this.staleAccount(service.id)),
+        (service) => this.authorize(service, this.staleAccount(service)),
         this.pickerState,
         !this.seeded,
         this.seeded ? 15 : 6,
@@ -276,19 +275,11 @@ export class OnboardingWelcome extends LitElement {
     window.removeEventListener("focus", this.refreshConnections);
     document.removeEventListener("visibilitychange", this.refreshConnections);
   }
-  private staleToolkits(): Set<string> {
-    if (this.preview) return new Set();
-    const toolkits = new Set(this.connections.map((account) => account.toolkit));
-    return new Set(
-      [...toolkits].filter((toolkit) =>
-        this.connections.every((account) => account.toolkit !== toolkit || account.missingScopes?.length),
-      ),
-    );
-  }
-  private staleAccount(toolkit: string): string | undefined {
-    return this.staleToolkits().has(toolkit)
-      ? this.connections.find((account) => account.toolkit === toolkit)?.id
-      : undefined;
+  private staleAccount(service: ConnectionService): string | undefined {
+    if (this.preview || service.connectUrl) return;
+    const accounts = this.connections.filter((account) => account.toolkit === service.id);
+    const sole = accounts.length === 1 ? accounts[0] : undefined;
+    return sole?.missingScopes?.length ? sole.id : undefined;
   }
   private async disconnect(account: ConnectedAccount, name: string): Promise<boolean> {
     this.disconnecting = account.id;
@@ -359,7 +350,7 @@ export class OnboardingWelcome extends LitElement {
     const accounts = listed.filter((account) => account.toolkit === service.id);
     const removable = accounts.filter((account) => account.id);
     const sole = removable.length === 1 ? removable[0] : undefined;
-    const stale = this.staleToolkits().has(service.id);
+    const stale = accounts.length > 0 && accounts.every((account) => account.missingScopes?.length);
     const checked = this.preview || this.connectionsChecked;
     const problem = this.connectionError || this.authorizationError;
     const retry = this.connectionOutcome === "failed" && this.retryService?.id === service.id;
