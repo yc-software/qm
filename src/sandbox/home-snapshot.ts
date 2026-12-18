@@ -11,7 +11,8 @@ import {
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { shq } from "../util/shell.ts";
-import { errMessage, swallow, swallowAs } from "../util/errors.ts";
+import { errMessage, errText, swallow, swallowAs } from "../util/errors.ts";
+import { redactSecrets } from "../../plugins/chassis/src/redact-secrets.ts";
 import { forEachConcurrent, withTimeout } from "../util/async.ts";
 import { isNoSuchKey, s3Client } from "../persistence/s3.ts";
 import { displacedPruneGlobs } from "../credentials/resident-paths.ts";
@@ -29,6 +30,16 @@ export const ROTATION_HOLD_MS = 10 * 60_000;
 const MEASURED_RELAY_BYTES_PER_SECOND = 3 * 1024 * 1024;
 const MAX_SCOPE_LOCK_MS = 60 * 60_000;
 const SIGNING_CONCURRENCY = 8;
+const STDERR_BYTES = 4096;
+const stderrTail = `if [[ -f "$d/stderr" && ! -L "$d/stderr" ]]; then tail -c ${STDERR_BYTES + 1} "$d/stderr"; fi`;
+
+function transferDiagnostic(stderr: string) {
+  const tail = Buffer.from(stderr).subarray(-STDERR_BYTES - 1);
+  if (tail.length <= STDERR_BYTES) return redactSecrets(stderr).trim();
+  const newline = tail.indexOf("\n");
+  return newline < 0 ? "[truncated]" : redactSecrets(tail.subarray(newline + 1).toString()).trim();
+}
+
 export const HOME_SNAPSHOT_PRUNE = [
   "./.cred-state*",
   ...displacedPruneGlobs(),
@@ -210,7 +221,11 @@ export function createHomeSnapshotOps<S>(opts: HomeSnapshotOpsOptions<S>): HomeS
   if (!Number.isSafeInteger(partBytes) || partBytes < S3_MIN_PART_BYTES || partBytes > S3_MAX_PART_BYTES)
     throw new Error(`${label} snapshot part size ${partBytes} is outside S3's 5 MiB to 5 GiB range`);
   const maxUploadBytes = S3_MAX_PARTS * partBytes;
-  const network = opts.prepareNetwork ? `${opts.prepareNetwork}\n` : "";
+  const archive = (script: string) => `trap 'if (( $? )); then ${stderrTail} >&2; fi' EXIT
+(
+${opts.prepareNetwork ?? ""}
+${script}
+) 2>"$d/stderr"`;
 
   async function transfer<T>(
     session: S,
@@ -230,14 +245,21 @@ export function createHomeSnapshotOps<S>(opts: HomeSnapshotOpsOptions<S>): HomeS
         operation,
       );
       if (result.exitCode !== 0)
-        throw new Error(`${label} ${operation} failed (${result.exitCode}): ${result.stderr.slice(0, 300)}`);
-      return result.stdout.trim();
+        throw new Error(`${label} ${operation} failed (${result.exitCode}): ${transferDiagnostic(result.stderr)}`);
+      return result.stdout;
     };
+    const cleanup = (probe = "") =>
+      run(`${probe}\nrm -rf -- "$d"`, 30_000).catch(swallowAs(`${label}-sandbox: ${operation} cleanup`, ""));
+    let result: T;
     try {
-      return await action(dir, run);
-    } finally {
-      await run('rm -rf -- "$d"', 30_000).catch(swallowAs(`${label}-sandbox: ${operation} cleanup`, undefined));
+      result = await action(dir, run);
+    } catch (cause) {
+      const detail = transferDiagnostic(await cleanup(`${stderrTail} || :`));
+      if (!detail || errText(cause).includes(detail)) throw cause;
+      throw new Error(`${errText(cause)}; ${label} ${operation} stderr: ${detail}`, { cause });
     }
+    await cleanup();
+    return result;
   }
 
   return {
@@ -270,7 +292,7 @@ export function createHomeSnapshotOps<S>(opts: HomeSnapshotOpsOptions<S>): HomeS
           await withTimeout(() => write("urls", Buffer.from(urls.join("\n") + "\n")), left(), "snapshot URL delivery");
           await withUploadProxy(
             { network: opts.network, scope, url: urls[0]!, partMs: baseMs, left, write, run },
-            (proxied) => run(network + uploadHomeArchive(homeDir, partBytes, baseMs, proxied), left()),
+            (proxied) => run(archive(uploadHomeArchive(homeDir, partBytes, baseMs, proxied)), left()),
           );
           const data = await withTimeout(() => io.readFileBytes(session, `${dir}/tags`), left(), "snapshot receipts");
           await upload.complete(archiveReceipts(data, count), AbortSignal.timeout(Math.min(baseMs, left())));
@@ -299,7 +321,7 @@ export function createHomeSnapshotOps<S>(opts: HomeSnapshotOpsOptions<S>): HomeS
           left(),
           "hydrate URL delivery",
         );
-        const bytes = Number(await run(network + extractHomeArchive(homeDir, baseMs, left()), left()));
+        const bytes = Number(await run(archive(extractHomeArchive(homeDir, baseMs, left())), left()));
         if (bytes !== stored.size)
           throw new Error(`${label} hydrate: received ${bytes} bytes, expected ${stored.size}`);
         return true;
