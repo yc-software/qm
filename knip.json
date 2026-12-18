@@ -28,6 +28,8 @@
         "scripts/backfill-memory-sensitivity.ts",
         "scripts/migrate-principals-to-email.mjs",
         "scripts/mine-slack-scenarios.ts",
+        "scripts/trace-replay/fetch-trace.ts",
+        "scripts/trace-replay/replay.ts",
         "scripts/skills-materialize-smoke.ts",
         "scripts/slack-user-token.ts",
         "scripts/tenant.ts",
