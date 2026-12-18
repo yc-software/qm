@@ -104,6 +104,8 @@ test("a later message in the original session holds a scheduled submission even 
       sha: "a".repeat(40),
     });
   assert.equal(await allowed(), true);
+  const interval = { ...made.cron, schedule: { everyMs: 60_000, until: Date.now() - 1 } };
+  assert.match(String(await allowed(42, interval)), /expired/);
   assert.match(String(await allowed(43)), /different pull request/);
   const { watchSubmitSha: _head, ...readOnly } = made.cron;
   assert.match(String(await allowed(42, readOnly)), /read-only/);

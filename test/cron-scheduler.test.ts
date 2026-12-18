@@ -1665,34 +1665,25 @@ test("a failing cron posts one notice to its destination, then stays quiet until
   );
 });
 
-for (const refusal of ["lost home access", "skip decision"])
-  test(`a final watch with a ${refusal} reports refusal to a visible destination`, async () => {
-    const { crons, deliveries, calls, scheduler } = agent(
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      refusal === "lost home access"
-        ? {
-            currentScopeMembers: async () => [],
-          }
-        : { skipFire: async () => "task skipped" },
-    );
-    const watch = await crons.create({
-      schedule: { firstFireAt: Date.now() },
-      owner: "U1",
-      createdBy: "U1",
-      ownerScopeId: scopeId("channel", "C1"),
-      watchKey: "example/app#42",
-      sessionRef: "chat",
-      action: "check status",
-      destination: { type: "principal", target: "U1", audienceScopeId: personalScope("U1") },
-    });
-    await scheduler.tick();
-    assert.equal(calls.length, 0);
-    assert.equal((await crons.listFires(watch.id)).runs[0]?.status, "refused");
-    assert.match((await deliveries.pending("principal"))[0]!.text, /No further checks/);
+test("a final watch with lost home access reports refusal to a visible destination", async () => {
+  const { crons, deliveries, calls, scheduler } = agent(undefined, undefined, undefined, undefined, {
+    currentScopeMembers: async () => [],
   });
+  const watch = await crons.create({
+    schedule: { firstFireAt: Date.now() },
+    owner: "U1",
+    createdBy: "U1",
+    ownerScopeId: scopeId("channel", "C1"),
+    watchKey: "example/app#42",
+    sessionRef: "chat",
+    action: "check status",
+    destination: { type: "principal", target: "U1", audienceScopeId: personalScope("U1") },
+  });
+  await scheduler.tick();
+  assert.equal(calls.length, 0);
+  assert.equal((await crons.listFires(watch.id)).runs[0]?.status, "refused");
+  assert.match((await deliveries.pending("principal"))[0]!.text, /No further checks/);
+});
 
 for (const finalStatus of ["failed", "silent"] as const)
   test(`a watch reports a ${finalStatus} last check even after earlier failures`, async () => {

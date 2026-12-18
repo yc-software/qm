@@ -22,5 +22,6 @@ export async function watchSubmissionHold(
   if (!sessions || !session) return "The original conversation is no longer available to this watch.";
   const [latest] = await sessions.getItems(session, { messagesOnly: "user", limit: 1 });
   if (!latest) return "The original request is missing.";
+  if (cron.schedule.until !== undefined && Date.now() > cron.schedule.until) return "The submission window expired.";
   return latest.createdAt < cron.createdAt || "The original conversation has new instructions. Reassess in live chat.";
 }

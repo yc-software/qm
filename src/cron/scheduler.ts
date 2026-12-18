@@ -182,6 +182,7 @@ function renderCronFireInput(
     `The retained fire log (cron tool, action="runs", id="${cron.id}") shows how prior fires went — useful when this run hits errors or surprising state.`,
     "Follow the task's posting rules. Deliver reminders and scheduled briefings when due, even on quiet runs (one line if nothing is new).",
     "Otherwise, notify only when you need the user's help, something materially changes, or a verified result is worth sharing. One ping per state, not per tick. Check the last note or fire log before asking again. An unchanged blocker, an unanswered question or work merely started isn't news. If there's nothing to report, use finish_silently.",
+    ...(readsNotes && !cron.watchKey ? fireNoteLine(cron.lastFireNote) : []),
     ...watchInstructions(cron, originSession, finalWatch),
     ...(readsNotes && !finalWatch
       ? [
@@ -210,7 +211,7 @@ function renderCronFireInput(
     "",
     "Stored cron task:",
     task,
-    ...(readsNotes ? fireNoteLine(cron.lastFireNote) : []),
+    ...(readsNotes && cron.watchKey ? fireNoteLine(cron.lastFireNote) : []),
   ].join("\n");
 }
 
@@ -264,20 +265,14 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       scheduledAt !== undefined
         ? await deps.skipFire?.(current).catch(reportFailureAs(`scheduler: skip check for cron ${cron.id}`, undefined))
         : undefined;
-    if (skipped && !finalWatchSlot(current, t)) {
+    if (skipped) {
       await recordEnded(cron.id, fireKey, t, scheduledAt, { status: "silent", note: skipped });
       return { authzFailed: false };
     }
-    return fireEnabled(current, t, fireKey, scheduledAt, skipped);
+    return fireEnabled(current, t, fireKey, scheduledAt);
   }
 
-  async function fireEnabled(
-    cron: Cron,
-    t: number,
-    fireKey: string,
-    scheduledAt?: number,
-    skipped?: string,
-  ): Promise<FireResult> {
+  async function fireEnabled(cron: Cron, t: number, fireKey: string, scheduledAt?: number): Promise<FireResult> {
     const retire = isOneShotSchedule(cron.schedule) || (scheduledAt !== undefined && finalWatchSlot(cron, t));
     const threadRef = cronFireThreadRef(cron.id, fireKey);
     const runningEntry: CronFireLogEntry = {
@@ -331,7 +326,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       const managedByQm = await deps.managedByQm?.(cron);
       const originSession = await watchSession(cron, deps.sessions);
       outcome = await runTrigger(
-        { ...triggerDeps, run: skipped ? async () => ({ status: "refused", reason: skipped }) : deps.run },
+        { ...triggerDeps, run: deps.run },
         {
           ...cronTriggerAuthority(cron),
           input: (homeRoster) =>
