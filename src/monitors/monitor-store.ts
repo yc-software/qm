@@ -37,6 +37,8 @@ export interface MonitorStore {
   recordError(id: string, error: string): Promise<void>;
 }
 
+export const isArmed = (monitor: Monitor, now: number): boolean => monitor.enabled && monitor.expiresAt > now;
+
 export async function armedWatches(
   monitors: Pick<MonitorStore, "ownedBy">,
   scopeId: string,
@@ -44,7 +46,7 @@ export async function armedWatches(
   now: number,
 ): Promise<Monitor[]> {
   return (await monitors.ownedBy(scopeId)).filter(
-    (monitor) => monitor.enabled && threadRefs.has(monitor.threadRef) && monitor.expiresAt > now,
+    (monitor) => isArmed(monitor, now) && threadRefs.has(monitor.threadRef),
   );
 }
 
