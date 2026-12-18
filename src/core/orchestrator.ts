@@ -2240,7 +2240,12 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             turnAbort.signal,
           );
           return trial.passed
-            ? { status: "silent", sessionId: session.id, scriptVerdict: trial.exit }
+            ? {
+                status: "silent",
+                sessionId: session.id,
+                scriptVerdict: trial.exit,
+                ...(trial.output ? { reply: trial.output } : {}),
+              }
             : { status: "refused", sessionId: session.id, reason: trial.exit, reply: trial.output };
         }
         const cronScript = script

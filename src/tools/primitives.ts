@@ -345,7 +345,7 @@ export interface ToolContext extends SurfaceToolDeps {
     id: string,
     req: CronPatchRequest,
   ): Promise<
-    | ControlOk<{ cron: Cron }>
+    | ControlOk<{ cron: Cron; scriptTrial?: import("../cron/script.ts").CronScriptTrialOutcome }>
     | ControlErr<"not_found" | "forbidden" | "bad_request" | "cron_update_failed">
     | ControlUnavailable
   >;

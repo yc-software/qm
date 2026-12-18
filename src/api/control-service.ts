@@ -1,7 +1,13 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Destination } from "../types.ts";
 import type { Cron, CronFireLogEntry, CronSchedule, CronScript, Webhook } from "../triggers/types.ts";
-import { cronScriptFrom, scriptTrialRefusal } from "../cron/script.ts";
+import {
+  cronScriptFrom,
+  scriptTrialRefusal,
+  type CronScriptInput,
+  type CronScriptTrial,
+  type CronScriptTrialOutcome,
+} from "../cron/script.ts";
 import { selfReadAudience } from "../auth/self-read-audience.ts";
 import type { CreateCronInput, CronPatch } from "../cron/cron-store.ts";
 import {
@@ -70,7 +76,7 @@ export interface CronCreateRequest {
   destinationKey?: string;
   unfurlLinks?: boolean;
   session?: boolean;
-  script?: CronScript;
+  script?: CronScriptInput;
   persona?: string | null;
 }
 
@@ -78,6 +84,7 @@ export type CronCreateResult =
   | {
       ok: true;
       cron: Cron;
+      scriptTrial?: CronScriptTrialOutcome;
       recipient?: { principalId: string; displayName: string };
       channel?: { channelId: string; name: string };
       group?: { groupId: string };
@@ -132,7 +139,7 @@ export interface CronPatchRequest {
   archived?: boolean;
   unfurlLinks?: boolean;
   session?: boolean;
-  script?: CronScript | null;
+  script?: CronScriptInput | null;
 }
 
 export interface CronRunsRequest {
@@ -171,7 +178,10 @@ export interface ControlService {
     id: string,
     req: CronPatchRequest,
     claims: CapabilityClaims,
-  ): Promise<ControlOk<{ cron: Cron }> | ControlErr<"not_found" | "forbidden" | "bad_request" | "cron_update_failed">>;
+  ): Promise<
+    | ControlOk<{ cron: Cron; scriptTrial?: CronScriptTrialOutcome }>
+    | ControlErr<"not_found" | "forbidden" | "bad_request" | "cron_update_failed">
+  >;
   noteCron(
     id: string,
     text: string,
@@ -453,18 +463,21 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       changeSummary,
       ...(detail ? { detail } : {}),
     });
-  const trialIn =
-    (cron: ScriptTrialCron, capability: CapabilityClaims) =>
-    async (script: CronScript): Promise<string | undefined> => {
+  const makeTrial = (cron: ScriptTrialCron, capability: CapabilityClaims) => {
+    let outcome: CronScriptTrialOutcome | undefined;
+    const trial: CronScriptTrial = async (script: CronScript): Promise<string | undefined> => {
       if (!scheduler) return "the scheduler isn't running here, so a cron's script can't be tried";
       const run = await scheduler.trialScript(cron, script);
-      if (run.status === "silent" && run.scriptVerdict) return undefined;
       const { inOwnPrivate, roomScope } = selfReadAudience(capability, capability.actorId);
-      return scriptTrialRefusal(
-        run.reason ?? run.status,
-        inOwnPrivate || roomScope === cron.ownerScopeId ? run.reply : undefined,
-      );
+      const output = inOwnPrivate || roomScope === cron.ownerScopeId ? run.reply : undefined;
+      if (run.status === "silent" && run.scriptVerdict) {
+        outcome = { exit: run.scriptVerdict, ...(output ? { output } : {}) };
+        return undefined;
+      }
+      return scriptTrialRefusal(run.reason ?? run.status, output);
     };
+    return { trial, outcome: () => outcome };
+  };
   const inInternalRoom = async (capability: CapabilityClaims) =>
     (await app.authorizesCapabilityScope(scopeAuthorizationClaims(capability))) &&
     (await app.roomAudience(capability)).internalRoom;
@@ -532,7 +545,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       if (req.action !== undefined && req.text !== undefined) {
         return { ok: false, code: "bad_request", message: "provide either task or text, not both" };
       }
-      const script = req.script ? cronScriptFrom(req.script, req) : undefined;
+      const script = req.script ? cronScriptFrom(req.script, { action: req.action, text: req.text }) : undefined;
       if (typeof script === "string") return { ok: false, code: "bad_request", message: script };
       const hasParticipants = Array.isArray(req.participants);
       const wantsGroup = hasParticipants && req.participants!.length > 0;
@@ -668,10 +681,13 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       const sessionRef = req.session === false ? undefined : conversationSessionRef(capability, ownerScopeId);
       if (sessionRef) input.sessionRef = sessionRef;
       try {
-        const cron = await app.createCron(input, trialIn(input, capability));
+        const { trial, outcome } = makeTrial(input, capability);
+        const cron = await app.createCron(input, trial);
+        const scriptTrial = outcome();
         return {
           ok: true,
           cron,
+          ...(scriptTrial ? { scriptTrial } : {}),
           ...(resolvedRecipient ? { recipient: resolvedRecipient } : {}),
           ...(resolvedChannel ? { channel: resolvedChannel } : {}),
           ...(resolvedGroup ? { group: resolvedGroup } : {}),
@@ -731,8 +747,10 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       if (rewritesTask || patch.script) Object.assign(patch, await cronTaskRewrite(app, before, capability.actorId));
       if (!cronPatchChanges(before, patch)) return { ok: true, cron: before };
       try {
-        const cron = await app.updateCron(id, patch, capability, trialIn({ ...before, ...patch }, capability));
+        const { trial, outcome } = makeTrial({ ...before, ...patch }, capability);
+        const cron = await app.updateCron(id, patch, capability, trial);
         if (!cron) return { ok: false, code: "not_found", message: `no cron ${id}` };
+        const scriptTrial = outcome();
         const changeSummary: string[] = [];
         if (req.runtime !== undefined) changeSummary.push("runtime");
         if (req.title !== undefined) changeSummary.push("title");
@@ -750,7 +768,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
           ...(req.schedule !== undefined ? { schedule: withDefaultTimezone(req.schedule, capability) } : {}),
         };
         await notifyEdit({ ...cron, owner: before.owner }, capability, changeSummary, detail);
-        return { ok: true, cron };
+        return { ok: true, cron, ...(scriptTrial ? { scriptTrial } : {}) };
       } catch (e) {
         return { ok: false, code: "cron_update_failed", message: errMessage(e) };
       }

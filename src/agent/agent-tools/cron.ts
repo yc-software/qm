@@ -1,6 +1,7 @@
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import type { CronFireLogEntry } from "../../triggers/types.ts";
+import type { CronFireLogEntry, CronScript } from "../../triggers/types.ts";
+import type { CronScriptTrialOutcome } from "../../cron/script.ts";
 import { formatCronRuntime } from "../../cron/runtime.ts";
 import { CRON_FIRE_NOTE_MAX_CHARS } from "../../api/control-service.ts";
 import { utcMinute } from "../../util/time.ts";
@@ -29,7 +30,7 @@ interface CronLike {
   nextFireAt?: number;
   destination?: { type: string; target: string };
   lastFireNote?: { text: string; at: number; by?: string };
-  script?: { command: string };
+  script?: CronScript;
   botActor?: boolean;
   loopId?: string;
   sharedFrom?: string;
@@ -48,6 +49,23 @@ function fmtSharing(c: CronLike): string {
   return out;
 }
 
+function fmtCronScript(script: CronScript): string {
+  const lines = [`\n    script: ${script.command}`];
+  if (script.credentials?.length) lines.push(`\n    script credentials: ${script.credentials.join(", ")}`);
+  if (script.sandboxId) lines.push(`\n    script sandboxId: ${script.sandboxId}`);
+  return lines.join("");
+}
+
+function fmtScriptTrial(trial?: CronScriptTrialOutcome): string {
+  if (!trial) return "";
+  const meaning =
+    trial.exit === "exit 0"
+      ? "handled — would not wake the agent"
+      : "escalated — would wake the agent; verify this isn't an error";
+  const out = trial.output ? `\nTrial output:\n${trial.output}` : "";
+  return `\nScript trial: ${trial.exit} (${meaning}).${out}`;
+}
+
 function fmtCronLine(c: CronLike, preview = false): string {
   const body = c.action || c.message;
   let shown: string | undefined;
@@ -63,7 +81,7 @@ function fmtCronLine(c: CronLike, preview = false): string {
       ? `\n    shift-change note (${utcMinute(c.lastFireNote.at)}${c.lastFireNote.by ? `, by ${c.lastFireNote.by}` : ""}): ${c.lastFireNote.text}`
       : "";
   const runtime = c.runtime ? `\n    runtime: ${formatCronRuntime(c.runtime)}` : "";
-  const script = c.script && !preview ? `\n    script: ${c.script.command}` : "";
+  const script = c.script && !preview ? fmtCronScript(c.script) : "";
   const authority =
     !preview && c.botActor
       ? `\n    bot-made: bot work made or edited this ${c.loopId ? "loop" : "cron"}, so it carries no person's authority; its owner can recreate it to run it as themselves`
@@ -73,6 +91,7 @@ function fmtCronLine(c: CronLike, preview = false): string {
 
 function fmtCronCreated(r: {
   cron: CronLike;
+  scriptTrial?: CronScriptTrialOutcome;
   recipient?: { displayName: string };
   channel?: { name: string };
   group?: { groupId: string };
@@ -81,7 +100,7 @@ function fmtCronCreated(r: {
   if (r.recipient) to = `\nAddressed to ${r.recipient.displayName} (DM).`;
   else if (r.channel) to = `\nAddressed to #${r.channel.name}.`;
   else if (r.group) to = `\nAddressed to a group DM.`;
-  return `Created cron ${fmtCronLine(r.cron)}${to}`;
+  return `Created cron ${fmtCronLine(r.cron)}${to}${fmtScriptTrial(r.scriptTrial)}`;
 }
 
 function fmtCronRunLine(entry: CronFireLogEntry): string {
@@ -221,12 +240,21 @@ export function cronTools(kit: ToolKit) {
             Type.Object({
               command: Type.String({ description: "Shell command run on the cron owner's computer." }),
               credentials: Type.Optional(
-                Type.Array(Type.String(), { description: "Credential handles the command needs, as for execute." }),
+                Type.Array(Type.String(), {
+                  description: "Credential handles the command needs, as for execute (patch: omit to keep, [] clears).",
+                }),
               ),
-              sandboxId: Type.Optional(Type.String({ description: "Run on this computer instead of the default." })),
+              sandboxId: Type.Optional(
+                Type.Union([Type.Null(), Type.String()], {
+                  description: "Run on this computer instead of the default (patch: omit to keep, null clears).",
+                }),
+              ),
             }),
           ],
-          { description: "create/patch: the task cron's script (patch replaces; null removes)." },
+          {
+            description:
+              "create/patch: the task cron's script (patch preserves omitted credentials/sandboxId; pass credentials: [] or sandboxId: null to clear them; script: null removes the script).",
+          },
         ),
       ),
       persona: Type.Optional(
@@ -394,7 +422,11 @@ export function cronTools(kit: ToolKit) {
           });
           if (isUnavailable(r)) return unavailable(callId, "cron");
           if (!r.ok) return recordResult(callId, { tool: "cron", error: r.code }, text(`[error] ${r.message}`), true);
-          return recordResult(callId, { tool: "cron", id }, text(`Updated cron ${fmtCronLine(r.cron)}`));
+          return recordResult(
+            callId,
+            { tool: "cron", id },
+            text(`Updated cron ${fmtCronLine(r.cron)}${fmtScriptTrial(r.scriptTrial)}`),
+          );
         }
         case "delete": {
           const id = needId();
