@@ -396,7 +396,9 @@ test("desktop control requires web_voice and negotiates Realtime without chat co
     },
     { "x-request-id": "req_offer" },
   );
-  assert.equal((await connect()).status, 503);
+  const rejected = await connect();
+  assert.equal(rejected.status, 502);
+  assert.equal((await rejected.json()).error, "voice_rejected");
   const log = logged.join("\n");
   for (const detail of ["req_offer", "invalid_request_error", "invalid_sdp", "bodySha256", "redacted"])
     assert.ok(log.includes(detail));

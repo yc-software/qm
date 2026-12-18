@@ -39,8 +39,5 @@ export function deskAction({ type, x, y, ...args }, observation) {
   const { frame } = observation;
   if (!(point.x >= 0 && point.y >= 0 && point.x < frame.w && point.y < frame.h))
     throw new Error("Target outside the selected window");
-  const target = { point };
-  if (type === "click") return { type, target };
-  const extent = args.direction === "up" || args.direction === "down" ? frame.h : frame.w;
-  return { type, target, direction: args.direction, amount: { pixels: Math.floor(extent * 0.85) } };
+  return { type, target: { point }, ...args };
 }

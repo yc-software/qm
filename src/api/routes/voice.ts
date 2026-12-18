@@ -271,12 +271,9 @@ async function chooseVoice(ctx: ApiCtx): Promise<void> {
   return sendJson(ctx.res, 200, { voice });
 }
 
-async function negotiateSession(
-  ctx: ApiCtx,
-  credential: OpenAICredential | undefined,
-  create: (sdp: string, caller: Caller, briefing?: string) => Promise<unknown>,
-): Promise<void> {
+async function liveVoice(ctx: ApiCtx): Promise<void> {
   const { req, res } = ctx;
+  const credential = voiceCredential(ctx);
   if (!credential) return sendJson(res, 404, { error: "voice_disabled" });
   let offer: { sdp?: unknown; briefing?: unknown } | null;
   try {
@@ -289,11 +286,26 @@ async function negotiateSession(
     return sendJson(res, 400, { error: "invalid_offer" });
   }
   const sdp = offer?.sdp;
-  if (typeof sdp !== "string" || !sdp.startsWith("v=0") || sdp.length > 60_000)
-    return sendJson(res, 400, { error: "invalid_offer" });
-  const briefing = typeof offer?.briefing === "string" ? offer.briefing : undefined;
+  if (typeof sdp === "string" && sdp.length > 60_000) return sendJson(res, 400, { error: "invalid_offer" });
+  return negotiateSession(ctx, credential, sdp, async (offerSdp, caller) =>
+    createLiveVoice(
+      offerSdp,
+      caller,
+      typeof offer?.briefing === "string" ? offer.briefing : undefined,
+      await savedVoice(ctx),
+    ),
+  );
+}
+
+async function negotiateSession(
+  ctx: ApiCtx,
+  credential: OpenAICredential,
+  sdp: unknown,
+  create: (sdp: string, caller: Caller) => Promise<unknown>,
+): Promise<void> {
+  if (typeof sdp !== "string" || !sdp.startsWith("v=0")) return sendJson(ctx.res, 400, { error: "invalid_offer" });
   return callProvider(ctx, credential, "voice", async (caller) =>
-    sendJson(res, 201, await create(sdp, caller(LIVE_SESSION_TIMEOUT_MS), briefing)),
+    sendJson(ctx.res, 201, await create(sdp, caller(LIVE_SESSION_TIMEOUT_MS))),
   );
 }
 
@@ -341,10 +353,7 @@ export const voiceRoutes: ReadonlyArray<Route<ApiCtx>> = [
     actor: "person",
     auth: "source",
     streamBody: true,
-    handle: (ctx) =>
-      negotiateSession(ctx, voiceCredential(ctx), async (sdp, caller, briefing) =>
-        createLiveVoice(sdp, caller, briefing, await savedVoice(ctx)),
-      ),
+    handle: liveVoice,
   },
   {
     method: "POST",
@@ -352,7 +361,10 @@ export const voiceRoutes: ReadonlyArray<Route<ApiCtx>> = [
     browser: true,
     actor: "person",
     auth: "source",
-    streamBody: true,
-    handle: async (ctx) => negotiateSession(ctx, await webVoiceCredential(ctx), createComputerSession),
+    handle: async (ctx) => {
+      const credential = await webVoiceCredential(ctx);
+      if (!credential) return sendJson(ctx.res, 404, { error: "voice_disabled" });
+      return negotiateSession(ctx, credential, (ctx.body as { sdp?: unknown } | null)?.sdp, createComputerSession);
+    },
   },
 ];

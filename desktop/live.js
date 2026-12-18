@@ -55,12 +55,14 @@ async function step(action) {
   return image;
 }
 
+let lastSize;
 async function encode(png, budget) {
   const source = new Image();
   source.src = `data:image/png;base64,${png}`;
   await source.decode();
   const canvas = document.createElement("canvas");
-  let width = source.width;
+  const sameSize = lastSize?.width === source.width && lastSize.height === source.height;
+  let width = sameSize ? lastSize.encoded : source.width;
   while (width > 0) {
     canvas.width = width;
     canvas.height = Math.max(1, Math.round((width * source.height) / source.width));
@@ -68,6 +70,7 @@ async function encode(png, budget) {
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.82));
     if (!blob) throw new Error("Window image could not be encoded.");
     if (4 * Math.ceil(blob.size / 3) + 256 <= budget) {
+      lastSize = { width: source.width, height: source.height, encoded: width };
       return new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(reader.result);
