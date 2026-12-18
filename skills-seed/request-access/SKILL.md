@@ -12,7 +12,7 @@ Use this when a command needs someone's credential and the Credentials section s
 - Every credential has one owner. Org credentials are shared already; a person's are usable only in their own personal conversations until they grant them somewhere else.
 - A grant shares one credential with one conversation (this channel or group, or the owner's personal conversations). Every session, sub-agent and scheduled job in that conversation can use it. It never follows anyone into another conversation, and an ask can't reach into someone else's personal conversations (only an org admin can grant there; see the admin skill).
 - _Allow once_ covers one command. _Allow_ (standing) lasts until the owner revokes it.
-- Only the owner gives consent, by clicking the card. Nothing said in chat creates or approves a grant, not even the owner saying "share it", so never tell anyone that a phrase will. When the owner asks you to share theirs, file the ask yourself from their turn; their card is the consent.
+- Only the owner gives consent, by clicking the card; nothing said in chat creates or approves a grant. When the owner asks you to share theirs, file the ask yourself from their turn; their card is the consent, even if an earlier request for the same work was declined or expired.
 - The owner revokes on their Keychain page, or by asking you: `GET /v1/keychain/grants` and `POST /v1/keychain/grants/<id>/revoke` from their turn.
 
 ## Request
@@ -30,7 +30,7 @@ curl -sS -X POST "$AGENT_API_URL/v1/keychain/asks" \
 
 - The server finds the credential from `owner` and `service`. If it can't tell which one you mean,
   it answers 404 or 409 with `candidates`; pick one and send `{"credential":"<its credential id>", ...}` instead.
-- App connections are listed by provider (several are all "Google"). Send the `handle` of the one you need (e.g. the gmail one), not the provider name.
+- `service` also accepts a `handle` from `/unshared`, which tells apart connections listed under one provider.
 - `requestedMode` picks the card's main button. Use `once` for a single command, `standing` for ongoing work.
 - `purpose` is one plain sentence about the command or the ongoing work, not the whole task.
 - If a request for that credential is already pending, the same one comes back. Don't ask twice.
@@ -38,8 +38,8 @@ curl -sS -X POST "$AGENT_API_URL/v1/keychain/asks" \
 ## Ongoing work on someone else's account
 
 When someone works on another member's account again and again (an assistant running a principal's
-inbox or calendar), ask that owner once with `"requestedMode":"standing"`. Don't use the requester's
-own login for the owner's account, and don't make the owner approve each step.
+inbox or calendar), ask that owner once with `"requestedMode":"standing"`. The requester's own logins
+act as the requester, not the owner, and one-time grants mean a new card for every step.
 
 ## Where the card shows up
 

@@ -335,6 +335,7 @@ interface CreateAskInput {
   requesterSeq?: number;
   requesterMessageTs?: string;
   ownerSurfaceUser?: Pick<SurfaceUser, "surface" | "account" | "id">;
+  ownerSpoke?: boolean;
   purpose: string;
   requestedMode?: GrantMode;
   botActor?: boolean;
@@ -1439,9 +1440,7 @@ export function createKeychain(deps: {
         const a = await freshAsk(rec, t);
         if (askTask(a) !== task) continue;
         if (a.status === "pending") return { ask: a, existing: true };
-        if (a.status === "approved") break;
-        if (samePerson(input.requesterId, cred.ownerId) && !input.botActor && !cronIdOf(input.requesterThreadRef))
-          break;
+        if (a.status === "approved" || input.ownerSpoke) break;
         throw new KeychainError(
           409,
           `the owner ${a.status === "declined" ? "declined" : "did not answer"} this task's earlier request, so it isn't asked again; if the owner asks you here to share it, file the ask from their turn and they approve their own card`,

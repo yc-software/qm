@@ -8,8 +8,8 @@ description: Get work done that needs another person's own logins, files or memo
 ## First, can you do it yourself?
 
 - **Open posture** (your prompt has `## Sharing posture: Open`): do the work yourself with the
-  requester's own logins. Don't hand it off. Work on someone else's account still needs that
-  person's credential (`request-access`), not the requester's.
+  requester's own logins. Don't hand it off. Those act as the requester; work on someone else's
+  account needs that person's credential (`request-access`).
 - **Isolated:** hand off only when the work needs that person's own logins, keys, files or memory.
   Shared services and org credentials don't need a hand-off. If you only need one of their
   credentials, use the `request-access` skill instead, with standing access when the work on
