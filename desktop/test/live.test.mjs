@@ -39,6 +39,19 @@ function fixture(overrides = {}) {
   return { loop, steps, sent, previews, response };
 }
 
+test("repeated session updates initialize media once even while permission is pending", async (t) => {
+  const permission = Promise.withResolvers();
+  const ready = t.mock.fn(() => permission.promise);
+  const { loop } = fixture({ ready });
+  await loop.event({ type: "session.created" });
+  const update = () => loop.event({ type: "session.updated" });
+  const pending = [update(), update()];
+  permission.resolve();
+  await Promise.all(pending);
+  await update();
+  assert.equal(ready.mock.callCount(), 1);
+});
+
 test("hold advances one step per new image; release pauses, and speech interrupts a pending action", async () => {
   const { loop, steps, previews, response, sent } = fixture();
   await loop.ask("Scroll down");

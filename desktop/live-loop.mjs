@@ -6,6 +6,7 @@ function failure(label, error) {
 
 export function liveLoop({ send, step, interrupt, preview, status, ready }) {
   let epoch = 0;
+  let initialization;
   let waiting;
   let proposal;
   let executing;
@@ -99,7 +100,7 @@ export function liveLoop({ send, step, interrupt, preview, status, ready }) {
         });
         return;
       case "session.updated":
-        return ready();
+        return (initialization ??= ready());
       case "input_audio_buffer.speech_started": {
         const stopped = cancel();
         speaking = e.item_id;
