@@ -151,6 +151,7 @@ test("a live personal PR creation arms one bounded watch only for the author's r
         control: createControlService(built.app, built.scheduler),
         autoPilotAsk: async () => {
           calls++;
+          if (answer === "offline") throw new Error("private reviewer error");
           if (steer) {
             steer = false;
             const request: TurnRequest = {
@@ -244,12 +245,16 @@ test("a live personal PR creation arms one bounded watch only for the author's r
   assert.equal(monitored?.sessionRef, threadRef);
   assert.equal(monitored?.watchSubmitSha, undefined);
   assert.equal(monitored?.schedule.everyMs, 600000);
+  answer = "offline";
+  await send({ number: 47 });
+  const fallback = (await jobs()).find((job) => job.watchKey === "github.com/acme/repo#47");
+  assert.ok(fallback && !fallback.watchSubmitSha && !fallback.schedule.everyMs);
   const before = calls;
   steer = true;
   answer = "submit";
   await send({ number: 46 });
   assert.equal(calls, before + 1);
-  assert.equal((await jobs()).length, 4);
+  assert.equal((await jobs()).length, 5);
 });
 
 test("a submission claim checks the transcript, queue, lease and question in the same statement", async () => {

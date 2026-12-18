@@ -4,6 +4,7 @@ import type { CapabilityClaims } from "../auth/capability-token.ts";
 import { resolveTurnDelivery } from "../core/orchestrator/turn-helpers.ts";
 import { personalCredentialId } from "../credentials/personal-git.ts";
 import { validWatchKey, watchSession } from "../cron/watch.ts";
+import { hookSignal } from "../decisions/hooks.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { Run } from "../runs/run-store.ts";
 import { isDeepStrictEqual } from "node:util";
@@ -45,7 +46,7 @@ async function watchScope(
   const snapshot = () => followUps(tenant, deps, { sessionId, reply }, run, run);
   const remaining = deadline - Date.now();
   if (remaining <= 0) return "stop";
-  const signal = AbortSignal.timeout(remaining);
+  const cancel = AbortSignal.timeout(remaining);
   const { repo, policy: rules, holds, guidance } = policy ?? {};
   const prior = await snapshot();
   if ("why" in prior) {
@@ -53,13 +54,16 @@ async function watchScope(
     throw new Error(prior.why);
   }
   const messages = prior.evidence.map(({ text, confirmed }) => ({ text, confirmed }));
+  const signal = hookSignal({ cancel });
   const result = await deps
     .autoPilotAsk(WATCH_SCOPE, JSON.stringify({ repo, rules, holds, guidance, messages }), signal)
-    .catch(swallowAs("auto-pilot: PR watch classification", undefined));
+    .catch(() => null);
   const scope = result?.answer.trim();
-  if (scope === "stop" || signal.aborted) return "stop";
+  if (scope === "stop" || cancel.aborted) return "stop";
   const current = await snapshot();
   if ("why" in current || !isDeepStrictEqual(prior.evidence, current.evidence)) return "stop";
+  if (signal.aborted) throw new Error("Watch classification timed out");
+  if (result === null) throw new Error("Watch reviewer call failed");
   if (scope !== "read" && scope !== "monitor" && scope !== "submit" && scope !== "once")
     throw new Error(
       result
