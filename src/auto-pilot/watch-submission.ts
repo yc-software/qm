@@ -4,10 +4,7 @@ import { watchSession } from "../cron/watch.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { Cron } from "../triggers/types.ts";
 import type { MergeTarget } from "./merge-gate.ts";
-
-export function pullWatchKey({ owner, repo, number }: MergeTarget) {
-  return `github.com/${owner}/${repo}#${number}`.toLowerCase();
-}
+import { pullWatchKey } from "./pull-watch.ts";
 
 export async function watchSubmissionHold(
   cron: Cron | null,

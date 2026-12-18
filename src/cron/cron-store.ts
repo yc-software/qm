@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
-import { assertWatch, validateEdit } from "./watch.ts";
+import { assertWatch, isBangCommand, validateEdit } from "./watch.ts";
+import { CI_WINDOW, citedPullKeys } from "../auto-pilot/pull-watch.ts";
 import type { Destination } from "../types.ts";
 import type { Cron, CronFireLogEntry, CronFireNote, CronSchedule, CronScript } from "../triggers/types.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
@@ -163,9 +164,42 @@ export function createCronStore(
       assertWatch(input);
       if (input.watchKey !== undefined && input.enabled === false) throw new Error("a watch must start enabled");
       const key = input.watchKey?.toLowerCase();
+      const watchId = (value: string) =>
+        hashId(["watch", contentPart([input.owner, input.ownerScopeId, input.sessionRef, value])]);
+      if (
+        !key &&
+        input.sessionRef &&
+        input.action &&
+        !input.script &&
+        !input.loopId &&
+        !input.sharedFrom &&
+        !isBangCommand(input.action) &&
+        isOneShotSchedule(schedule) &&
+        nextFireAt !== undefined &&
+        nextFireAt <= now + CI_WINDOW
+      ) {
+        const keys = citedPullKeys(input.action);
+        if (keys.size) {
+          const watches = await backing.getMany(Array.from(keys, watchId));
+          const active = watches.find(
+            (watch) =>
+              watch.watchKey &&
+              keys.has(watch.watchKey) &&
+              watch.owner === input.owner &&
+              watch.ownerScopeId === input.ownerScopeId &&
+              watch.sessionRef === input.sessionRef &&
+              hasPendingFire(watch) &&
+              nextFireAt <= watch.createdAt + CI_WINDOW,
+          );
+          if (active)
+            throw new Error(
+              `PR watch ${active.id} already covers ${active.watchKey}. Check it with cron get instead of scheduling another task.`,
+            );
+        }
+      }
       const contentId =
         key !== undefined
-          ? hashId(["watch", contentPart([input.owner, input.ownerScopeId, input.sessionRef, key])])
+          ? watchId(key)
           : hashId([
               contentPart(input.owner),
               contentPart(input.ownerScopeId),

@@ -44,6 +44,36 @@ test("concurrent watch handoffs reuse the first task without changing its deadli
   await assert.rejects(store.create({ ...watch, schedule: { everyMs: 60_000 } }), /bounded/);
 });
 
+test("a second unkeyed PR check cannot duplicate a pending watch in the same chat", async (t) => {
+  const store = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const sessionRef = "chat";
+  const url = "https://github.com/Example/App/pull/43";
+  const watch = await store.create({
+    ...base,
+    sessionRef,
+    watchKey: "github.com/example/app#43",
+    watchSubmitSha: "a".repeat(40),
+    schedule: { firstFireAt: now + 599999 },
+  });
+  t.mock.method(Date, "now", () => now + 7114);
+  const check = {
+    ...base,
+    sessionRef,
+    action: `One-time check of ${url}. Verify CI.`,
+    schedule: { firstFireAt: watch.nextFireAt! + 3657 },
+  };
+  await assert.rejects(store.create(check), (e: Error) => e.message.includes(watch.id));
+  assert.deepEqual(await store.list(), [watch]);
+  await store.create({ ...check, sessionRef: "other" });
+  await store.create({ ...check, action: `Review ${url}0` });
+  await store.create({ ...check, action: `Retrospective on ${url}`, schedule: { firstFireAt: now + 3600000 } });
+  await store.create({ ...base, sessionRef, schedule: check.schedule, message: url, action: undefined });
+  await store.setEnabled(watch.id, false);
+  assert.equal((await store.create(check)).watchKey, undefined);
+});
+
 test("a recurring cron does NOT fire immediately — first fire is one interval out", async () => {
   const store = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
   const cron = await store.create({ ...base, schedule: { everyMs: 60_000 } });

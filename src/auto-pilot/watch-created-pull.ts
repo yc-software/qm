@@ -11,7 +11,7 @@ import { swallow } from "../util/errors.ts";
 import { ProviderTurnError } from "../core/turn-error.ts";
 import { isCommit } from "../util/git.ts";
 import { followUps } from "./merge-chat.ts";
-import { pullWatchKey } from "./watch-submission.ts";
+import { CI_WINDOW, pullWatchKey } from "./pull-watch.ts";
 import type { ApprovalPolicy } from "./approval-policy.ts";
 import { brokerChatRun, liveBrokerRun } from "./broker-chat-run.ts";
 import { reviewedHead } from "./merge-gate.ts";
@@ -35,7 +35,6 @@ export function watchFailure<T>(stage: string, fallback: T) {
 }
 
 const CHECK_INTERVAL = 10 * 60_000;
-const CI_WINDOW = 30 * 60_000;
 
 type WatchDeps = Pick<ServerDeps, "runs" | "sessions" | "signals" | "autoPilotReviews" | "autoPilotAsk" | "control">;
 
