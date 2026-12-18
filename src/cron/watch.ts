@@ -9,7 +9,16 @@ export function isBangCommand(task: string): boolean {
   return /^!(run|scratch)\s/.test(task.trimStart());
 }
 
-export const WATCH_KEY_MAX_LENGTH = "github.com/".length + 39 + 1 + 100 + 1 + String(Number.MAX_SAFE_INTEGER).length;
+const GITHUB_OWNER_MAX_LENGTH = 39;
+const GITHUB_REPOSITORY_MAX_LENGTH = 100;
+export const WATCH_KEY_MAX_LENGTH =
+  "github.com/".length +
+  GITHUB_OWNER_MAX_LENGTH +
+  "/".length +
+  GITHUB_REPOSITORY_MAX_LENGTH +
+  "#".length +
+  String(Number.MAX_SAFE_INTEGER).length;
+export const INVALID_WATCH_KEY = `watchKey must be 1 to ${WATCH_KEY_MAX_LENGTH} printable ASCII characters without spaces`;
 
 export function validWatchKey(value: unknown): value is string {
   return (
@@ -25,8 +34,8 @@ export function assertWatch(input: CreateCronInput) {
     if (input.schedule.until !== undefined) throw new Error("schedule.until requires a watchKey");
     return;
   }
+  if (!validWatchKey(input.watchKey)) throw new Error(INVALID_WATCH_KEY);
   if (
-    !validWatchKey(input.watchKey) ||
     !input.sessionRef ||
     !input.action?.trim() ||
     isBangCommand(input.action) ||

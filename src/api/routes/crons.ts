@@ -1,7 +1,7 @@
 import { isCronRuntime } from "../../cron/runtime.ts";
 import { CRON_SCRIPT_TOOL_ONLY } from "../../cron/script.ts";
 import type { Cron } from "../../triggers/types.ts";
-import { validWatchKey } from "../../cron/watch.ts";
+import { INVALID_WATCH_KEY, validWatchKey } from "../../cron/watch.ts";
 import type { CreateCronInput, CronPatch } from "../../cron/cron-store.ts";
 import { describeRunNowRefusal } from "../../cron/scheduler.ts";
 import { DEFAULT_CRON_TIMEZONE, userScheduleFromBody } from "../../cron/schedule.ts";
@@ -36,7 +36,6 @@ function isCreateCron(b: unknown): b is CreateCronInput {
 }
 
 type CapabilityCronBody = {
-  watchKey?: unknown;
   runtime?: unknown;
   schedule?: unknown;
   title?: unknown;
@@ -164,6 +163,9 @@ async function createCron(ctx: ApiCtx): Promise<void> {
   const { res, app, body, capability } = ctx;
   if (isObj(body) && body.script !== undefined)
     return sendJson(res, 400, { error: "bad_request", message: CRON_SCRIPT_TOOL_ONLY });
+  const watchKey = isObj(body) ? body.watchKey : undefined;
+  if (watchKey !== undefined && !validWatchKey(watchKey))
+    return sendJson(res, 400, { error: "bad_request", message: INVALID_WATCH_KEY });
   if (capability) {
     const b = body as CapabilityCronBody;
     const schedule = userScheduleFromBody(b.schedule, defaultTimezoneFor(capability));
@@ -177,12 +179,10 @@ async function createCron(ctx: ApiCtx): Promise<void> {
       });
     }
     if (!isCronRuntime(b.runtime)) return sendJson(res, 400, { error: "bad_request", message: "invalid cron runtime" });
-    if (b.watchKey !== undefined && !validWatchKey(b.watchKey))
-      return sendJson(res, 400, { error: "bad_request", message: "invalid watchKey" });
     const result = await ctx.deps.control.createCron(
       {
         schedule,
-        ...(b.watchKey !== undefined ? { watchKey: b.watchKey } : {}),
+        ...(watchKey !== undefined ? { watchKey } : {}),
         ...(b.runtime !== undefined ? { runtime: b.runtime } : {}),
         ...(task !== undefined ? { action: task } : {}),
         ...(text !== undefined ? { text } : {}),

@@ -307,6 +307,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       .filter((r) => r.fireKey !== fireKey)
       .at(-1);
     const failingAlready = previous?.status === "failed" || previous?.status === "refused";
+    const finalWatch = retire && cron.watchKey !== undefined;
     let outcome: Awaited<ReturnType<typeof runTrigger>>;
     try {
       const runtimeProblem = cron.runtime ? await deps.runtimeError?.(cron.ownerScopeId, cron.runtime) : null;
@@ -325,13 +326,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
         {
           ...cronTriggerAuthority(cron),
           input: (homeRoster) =>
-            renderCronFireInput(
-              cron,
-              cronMentionRoster(cron, homeRoster),
-              runtimeProblem,
-              refusedDelivery,
-              retire && cron.watchKey !== undefined,
-            ),
+            renderCronFireInput(cron, cronMentionRoster(cron, homeRoster), runtimeProblem, refusedDelivery, finalWatch),
           fireKey,
           threadRef,
           surface: "cron",
@@ -349,11 +344,15 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
           },
           ...(cron.message !== undefined ? { message: cron.message } : {}),
           ...(destination ? { destination } : {}),
-          ...(failingAlready
+          ...(failingAlready && !finalWatch
             ? {}
             : {
-                errorNotice: (reason: string) =>
-                  `⚠️ Scheduled task “${cron.title ?? cron.id}” did not run: ${reason.endsWith(".") ? reason.slice(0, -1) : reason}. Later failures go only to its run log until it runs successfully again.`,
+                errorNotice: (reason: string) => {
+                  const failure = `⚠️ Scheduled task “${cron.title ?? cron.id}” did not run: ${reason.endsWith(".") ? reason.slice(0, -1) : reason}.`;
+                  if (finalWatch) return `${failure} No further checks are scheduled.`;
+                  if (cron.watchKey) return `${failure} I’ll notify you if the last check also fails.`;
+                  return `${failure} Later failures go only to its run log until it runs successfully again.`;
+                },
               }),
         },
       );

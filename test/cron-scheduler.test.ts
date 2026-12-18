@@ -1665,6 +1665,36 @@ test("a failing cron posts one notice to its destination, then stays quiet until
   );
 });
 
+test("a watch reports a failed last check even after earlier failures", async () => {
+  let now = Date.now();
+  const { crons, deliveries, scheduler } = agent(
+    async () => ({ status: "failed", reason: "internal details" }),
+    undefined,
+    undefined,
+    () => now,
+  );
+  const cron = await crons.create({
+    schedule: { firstFireAt: now, everyMs: 60_000, until: now + 120_000 },
+    watchKey: "example/app#42",
+    sessionRef: "chat",
+    action: "check status",
+    title: "PR 42",
+    owner: "U1",
+    createdBy: "U1",
+    ownerScopeId: scopeId("channel", "C1"),
+    destination: { type: "slack", target: "C1", audienceScopeId: scopeId("channel", "C1") },
+  });
+  for (let i = 0; i < 4; i++) {
+    await scheduler.tick();
+    now += 60_000;
+  }
+  const notices = await deliveries.pending("slack");
+  assert.equal(notices.length, 2);
+  assert.match(notices[1]!.text, /PR 42.*No further checks are scheduled/);
+  assert.doesNotMatch(notices[1]!.text, /internal details|Later failures/);
+  assert.equal((await crons.get(cron.id))?.enabled, false);
+});
+
 test("a cron whose model can't run fires on the default model and is told why", async () => {
   const unavailable = new Set(["claude-sonnet-5"]);
   const { crons, calls, scheduler } = agent("standup posted", undefined, undefined, undefined, {
