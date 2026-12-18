@@ -167,7 +167,6 @@ test("configModelRoutes sends provider requests to the configured provider base 
     keys.push(request.headers["x-api-key"]);
     streamSse(response, anthropicStream("Deploy investigation"));
   });
-  setProviderBaseUrls({});
   t.after(() => setProviderBaseUrls({}));
   const routes = configModelRoutes(
     testConfig({ modelProvider: "anthropic", anthropicApiKey: "sk-config", providerBaseUrls: { anthropic: url } }),
