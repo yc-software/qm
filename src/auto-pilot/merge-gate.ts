@@ -1,6 +1,6 @@
-import { isCommit } from "../util/git.ts";
 import { compareBase, readPull, type GitHubRequest } from "./github-merge.ts";
 import { mergeable, type ReviewStore } from "./review.ts";
+import { isCommit } from "../util/git.ts";
 
 type Pull = Omit<MergeTarget, "sha">;
 type Merge = { heads: string[]; pull: Pull; ready: boolean } | { refused: string };
