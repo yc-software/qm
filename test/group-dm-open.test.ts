@@ -1,3 +1,4 @@
+import { testTenant } from "./support/test-tenant.ts";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
@@ -317,6 +318,7 @@ describe("pushing the group roster when Slack won't list group DMs", () => {
       },
     };
     const dir = createDirectory({
+      tenant: testTenant,
       core: core as never,
       ids: {
         ownTeamId: "T1",
@@ -361,6 +363,7 @@ describe("the directory crawl when another instance holds the sync lease", () =>
       },
     };
     const dir = createDirectory({
+      tenant: testTenant,
       core: core as never,
       ids: {
         ownTeamId: "T1",
@@ -412,6 +415,7 @@ describe("the directory crawl when another instance holds the sync lease", () =>
       },
     };
     const dir = createDirectory({
+      tenant: testTenant,
       core: core as never,
       syncRetryMs: 5,
       ids: {
@@ -468,6 +472,7 @@ describe("the directory crawl when another instance holds the sync lease", () =>
       },
     };
     const dir = createDirectory({
+      tenant: testTenant,
       core: core as never,
       syncRetryMs: 5,
       ids: {
@@ -514,6 +519,7 @@ describe("the directory crawl when another instance holds the sync lease", () =>
       },
     };
     const dir = createDirectory({
+      tenant: testTenant,
       core: core as never,
       ids: {
         ownTeamId: "T1",
@@ -560,7 +566,7 @@ describe("directory group upsert", () => {
     await store.replaceGroups([]);
     assert.equal((await store.resolveGroupByParticipants(["a", "b"], "slack")).kind, "none");
 
-    await store.upsertGroup("C-new", ["a", "b"], "slack");
+    await store.upsertGroup(testTenant, "C-new", ["a", "b"], "slack");
     assert.deepEqual(await store.resolveGroupByParticipants(["b", "a"], "slack"), { kind: "one", groupId: "C-new" });
     assert.equal(await store.groupMember("C-new", "a"), true);
     assert.equal(await store.groupMember("C-new", "c"), false);

@@ -48,7 +48,7 @@ import type { RuntimeChoice } from "../agent/agent.ts";
 import { modelDisplayName } from "../model/pi-models.ts";
 import type { ConversationEvent } from "../loops/sources/adapter.ts";
 import { slackConversationRef } from "../loops/sources/slack.ts";
-import { ambientTenant } from "../tenants/context.ts";
+import { ambientTenant, type Tenant } from "../tenants/context.ts";
 import type { DeliveryLane, SlackDeliveryJobs } from "../slack/delivery-jobs.ts";
 
 interface StoredApprovalView extends Omit<PendingApproval, "reason"> {
@@ -113,6 +113,7 @@ export interface SlackCoreClient {
   getApproval(requestId: string): Promise<StoredApprovalView | null>;
   pushDirectory(body: DirectoryPush): Promise<boolean>;
   registerGroupRoster(
+    tenant: Tenant,
     groupId: string,
     principalIds: readonly string[] | undefined,
     observedAt: number,
@@ -372,8 +373,8 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
       return applied;
     },
 
-    registerGroupRoster(groupId, principalIds, observedAt) {
-      return deps.app.registerGroupRoster(groupId, principalIds, observedAt);
+    registerGroupRoster(tenant, groupId, principalIds, observedAt) {
+      return deps.app.registerGroupRoster(tenant, groupId, principalIds, observedAt);
     },
 
     serveDeliveries(tenant, lane) {
