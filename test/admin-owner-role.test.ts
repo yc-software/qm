@@ -1,4 +1,4 @@
-import { seedMembers, testMember } from "./support/directory-fixtures.ts";
+import { channelPair, publicRoom, seedMembers, storeChannels, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { test } from "node:test";
@@ -312,10 +312,7 @@ test("owner manages org memory registry config while member-owned brains stay or
         },
       ),
     );
-    await s.built.directory.replaceChannels(
-      [{ channelId: "C1", name: "general", isPrivate: false }],
-      [{ channelId: "C1", principalId: "owner-pat" }],
-    );
+    await storeChannels(s.built.directory, [publicRoom("C1", "general")], [channelPair("C1", "owner-pat")]);
 
     const orgBrain = {
       preset: "gbrain-v1",

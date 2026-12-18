@@ -1,3 +1,4 @@
+import { storeMembers } from "./support/directory-fixtures.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -47,7 +48,8 @@ async function fixture(t: { after(fn: () => void): void }) {
   const deliveries = createDeliveryStore();
   const identity = createIdentityService(testMap(), { externalMembers: testMap() });
   const directory = createPostgresDirectoryStore(testDatabaseUrl());
-  await directory.replace(
+  await storeMembers(
+    directory,
     [owner, requester, "carol@example.com"].map((principalId) => ({
       principalId,
       displayName: principalId,

@@ -1,3 +1,4 @@
+import { channelPair, privateRoom, storeChannels, storeMembers, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import { mock, test } from "node:test";
 import assert from "node:assert/strict";
@@ -27,11 +28,8 @@ const PNG = Buffer.from(
 
 async function scopeWithoutDefault() {
   const built = buildApp(testConfig());
-  await built.directory.replace([{ principalId: "U1", displayName: "Synthetic User", type: "internal" }]);
-  await built.directory.replaceChannels(
-    [{ channelId: "C1", name: "synthetic-upload", isPrivate: true }],
-    [{ channelId: "C1", principalId: "U1" }],
-  );
+  await storeMembers(built.directory, [testMember("U1", "Synthetic User")]);
+  await storeChannels(built.directory, [privateRoom("C1", "synthetic-upload")], [channelPair("C1", "U1")]);
   await built.sandboxResources.initialize();
   const base: Omit<NonWebTurn, "text"> = {
     surface: "slack",

@@ -1,3 +1,11 @@
+import {
+  channelPair,
+  privateRoom,
+  publicRoom,
+  storeChannels,
+  storeMembers,
+  testMember,
+} from "./support/directory-fixtures.ts";
 import type { TurnOrigin } from "../src/types.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -110,16 +118,14 @@ test("a channel cron runs in the channel scope and delivers its real output to t
 
 test("a channel cron fire gives the agent the people-here roster with real <@…> mention ids", async () => {
   const directory = createPostgresDirectoryStore(testDatabaseUrl());
-  await directory.replace([
+  await storeMembers(directory, [
     { principalId: "eve@acme.com", displayName: "Eve", type: "internal", slackId: "U9" },
-    { principalId: "U5", displayName: "Dana", type: "internal" },
+    testMember("U5", "Dana"),
   ]);
-  await directory.replaceChannels(
-    [{ channelId: "C1", name: "general", isPrivate: false }],
-    [
-      { channelId: "C1", principalId: "eve@acme.com" },
-      { channelId: "C1", principalId: "U5" },
-    ],
+  await storeChannels(
+    directory,
+    [publicRoom("C1", "general")],
+    [channelPair("C1", "eve@acme.com"), channelPair("C1", "U5")],
   );
   const { crons, calls, scheduler } = agent("done", directory);
   const cron = await crons.create({
@@ -140,7 +146,7 @@ test("a channel cron fire gives the agent the people-here roster with real <@…
 
 test("a DM cron fire carries no mention roster (DMs already notify their owner)", async () => {
   const directory = createPostgresDirectoryStore(testDatabaseUrl());
-  await directory.replace([{ principalId: "U1", displayName: "Ann", type: "internal", slackId: "U1" }]);
+  await storeMembers(directory, [{ principalId: "U1", displayName: "Ann", type: "internal", slackId: "U1" }]);
   const { crons, calls, scheduler } = agent("done", directory);
   const cron = await crons.create({
     schedule: { everyMs: 1000 },
@@ -307,14 +313,8 @@ test("a conversation-owned cron keeps running as the conversation, whoever creat
 
 test("a person-owned cron is deleted once its owner has left the conversation", async () => {
   const directory = createPostgresDirectoryStore(testDatabaseUrl());
-  await directory.replace([
-    { principalId: "U1", displayName: "Ann", type: "internal" },
-    { principalId: "U2", displayName: "Bo", type: "internal" },
-  ]);
-  await directory.replaceChannels(
-    [{ channelId: "C1", name: "eng", isPrivate: true }],
-    [{ channelId: "C1", principalId: "U2" }],
-  );
+  await storeMembers(directory, [testMember("U1", "Ann"), testMember("U2", "Bo")]);
+  await storeChannels(directory, [privateRoom("C1", "eng")], [channelPair("C1", "U2")]);
   const { crons, calls, scheduler } = agent("done", directory);
   const cron = await crons.create({
     schedule: { everyMs: 1000 },

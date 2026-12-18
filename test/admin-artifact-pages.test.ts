@@ -1,4 +1,4 @@
-import { seedMembers, testMember } from "./support/directory-fixtures.ts";
+import { channelPair, privateRoom, seedMembers, storeChannels, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import { testTenant } from "./support/test-tenant.ts";
 
@@ -516,12 +516,10 @@ test("an admin edit cannot aim a cron at a channel its owner can't see by labell
   const s = start();
   try {
     await seedMembers(s.built.app, [testMember("U1", "Una")]);
-    await s.built.directory.replaceChannels(
-      [
-        { channelId: "C-home", name: "home", isPrivate: true },
-        { channelId: "C-secret", name: "secret", isPrivate: true },
-      ],
-      [{ channelId: "C-home", principalId: "U1" }],
+    await storeChannels(
+      s.built.directory,
+      [privateRoom("C-home", "home"), privateRoom("C-secret", "secret")],
+      [channelPair("C-home", "U1")],
     );
     const homes = [
       {

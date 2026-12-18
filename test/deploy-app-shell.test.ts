@@ -1,3 +1,4 @@
+import { channelPair, privateRoom, storeChannels } from "./support/directory-fixtures.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
@@ -368,10 +369,7 @@ test("app shell: a manager from the creation scope can load the app and its asse
   const f = await widgetFixture();
   try {
     await f.acl.revoke(tenant, f.d.ownerScopeId, `deployment:${f.d.id}`, scopeId("channel", "CBUILT"));
-    await f.directory.replaceChannels(
-      [{ channelId: "CBUILT", name: "builders", isPrivate: true }],
-      [{ channelId: "CBUILT", principalId: "U2" }],
-    );
+    await storeChannels(f.directory, [privateRoom("CBUILT", "builders")], [channelPair("CBUILT", "U2")]);
     assert.equal(await f.app.canManageApp("mysite", { actorId: "U2" }), true);
     assert.equal((await f.app.reachApp("mysite", "U2")).status, "denied");
     const headers = { Host: HOST, Cookie: `portal_session=${mintPortalSession("U2")}` };
@@ -382,7 +380,7 @@ test("app shell: a manager from the creation scope can load the app and its asse
       assert.equal(resource.status, 200);
       assert.equal(resource.body, "<html><body>APP</body></html>");
     }
-    await f.directory.replaceChannels([{ channelId: "CBUILT", name: "builders", isPrivate: true }], []);
+    await storeChannels(f.directory, [privateRoom("CBUILT", "builders")], []);
     const denied = await httpGet(f.port, "/", headers);
     assert.equal(denied.status, 403);
   } finally {

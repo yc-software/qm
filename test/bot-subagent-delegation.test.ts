@@ -1,3 +1,4 @@
+import { channelPair, storeChannels, testChannel } from "./support/directory-fixtures.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createRuntimeService } from "../src/agent/runtime-control.ts";
@@ -73,9 +74,10 @@ test("subagents a Slack bot's turns open and message keep the bot marker and its
   const auditLog = createPostgresAuditLog(testDatabaseUrl());
   const config = testConfigStore("org");
   const deps = orchestratorTestDeps();
-  await deps.directory.replaceChannels(
-    [{ channelId: "C1", name: "eng" }],
-    [bot, alice].map((p) => ({ channelId: "C1", principalId: p.id })),
+  await storeChannels(
+    deps.directory,
+    [testChannel("C1", "eng")],
+    [bot, alice].map((p) => channelPair("C1", p.id)),
   );
   const orchestrator = createOrchestrator({
     ...deps,

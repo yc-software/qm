@@ -1,3 +1,4 @@
+import type { DirectoryStore } from "../../src/directory/directory-store.ts";
 import assert from "node:assert/strict";
 import type { App } from "../../src/api/app-types.ts";
 export const testMember = (principalId: string, displayName = principalId) => ({
@@ -21,4 +22,16 @@ export async function seedChannels(target: App, ...args: Parameters<App["upsertC
 
 export async function seedGroups(target: App, ...args: Parameters<App["upsertGroups"]>) {
   assert.equal(await target.upsertGroups(...args), true);
+}
+
+export async function storeMembers(target: DirectoryStore, ...args: Parameters<DirectoryStore["replace"]>) {
+  assert.equal(await target.replace(...args), true);
+}
+
+export async function storeChannels(target: DirectoryStore, ...args: Parameters<DirectoryStore["replaceChannels"]>) {
+  assert.equal(await target.replaceChannels(...args), true);
+}
+
+export async function storeGroups(target: DirectoryStore, ...args: Parameters<DirectoryStore["replaceGroups"]>) {
+  assert.equal(await target.replaceGroups(...args), true);
 }
