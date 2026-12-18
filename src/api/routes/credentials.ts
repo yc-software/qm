@@ -7,8 +7,7 @@ import {
 } from "../credential-broker.ts";
 import { personalScope, scopeId as makeScopeId } from "../../types.ts";
 import { brokerConnectorCall } from "../connector-broker.ts";
-import { watchCreatedPull } from "../../auto-pilot/watch-created-pull.ts";
-import { swallowAs } from "../../util/errors.ts";
+import { watchCreatedPull, watchFailure } from "../../auto-pilot/watch-created-pull.ts";
 import { watchSubmissionHold } from "../../auto-pilot/watch-submission.ts";
 import { sendJson } from "../http.ts";
 import { tenantOf, type ApiCtx, type Route } from "./route.ts";
@@ -83,7 +82,7 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
   const result = await call();
   if (capability && upstreamStatus(result) === 201)
     await watchCreatedPull(tenantOf(ctx), deps, capability, body as BrokerRequest, result, policyFor).catch(
-      swallowAs("auto-pilot: watch created PR", undefined),
+      watchFailure("enrollment", undefined),
     );
   if (!deps.mergeQuestions || typeof slug !== "string" || !personalCredentialId(slug) || !capability)
     return sendJson(res, result.status, result.json);

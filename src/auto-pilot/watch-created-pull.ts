@@ -8,13 +8,29 @@ import { hookSignal } from "../decisions/hooks.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { Run } from "../runs/run-store.ts";
 import { isDeepStrictEqual } from "node:util";
-import { swallowAs } from "../util/errors.ts";
+import { swallow } from "../util/errors.ts";
+import { ProviderTurnError } from "../core/turn-error.ts";
 import { isCommit } from "../util/git.ts";
 import { followUps } from "./merge-chat.ts";
 import { pullWatchKey } from "./watch-submission.ts";
 import type { ApprovalPolicy } from "./approval-policy.ts";
 import { brokerChatRun, liveBrokerRun } from "./broker-chat-run.ts";
 import { reviewedHead } from "./merge-gate.ts";
+
+class WatchError extends Error {}
+
+export function watchFailure<T>(stage: string, fallback: T) {
+  return (error: unknown) => {
+    const reason =
+      error instanceof WatchError
+        ? error.message
+        : error instanceof ProviderTurnError
+          ? error.code
+          : "unexpected failure";
+    swallow(`auto-pilot: PR watch ${stage}`, reason);
+    return fallback;
+  };
+}
 
 const CHECK_INTERVAL = 10 * 60_000;
 const CI_WINDOW = 30 * 60_000;
@@ -36,13 +52,14 @@ async function watchScope(
   policy: ApprovalPolicy | undefined,
   deadline: number,
 ) {
-  if (!deps.autoPilotAsk || run.turnUserSeq == null) throw new Error("Watch reviewer or original turn unavailable");
+  if (!deps.autoPilotAsk || run.turnUserSeq == null)
+    throw new WatchError("Watch reviewer or original turn unavailable");
   const [reply] = await deps.sessions.getItems(sessionId, {
     turnId: run.id,
     seqs: [run.turnUserSeq],
     messagesOnly: "user",
   });
-  if (!reply) throw new Error("Original watch request unavailable");
+  if (!reply) throw new WatchError("Original watch request unavailable");
   const snapshot = () => followUps(tenant, deps, { sessionId, reply }, run, run);
   const remaining = deadline - Date.now();
   if (remaining <= 0) return "stop";
@@ -51,21 +68,24 @@ async function watchScope(
   const prior = await snapshot();
   if ("why" in prior) {
     if (prior.stopped) return "stop";
-    throw new Error(prior.why);
+    throw new WatchError(prior.why);
   }
   const messages = prior.evidence.map(({ text, confirmed }) => ({ text, confirmed }));
   const signal = hookSignal({ cancel });
   const result = await deps
     .autoPilotAsk(WATCH_SCOPE, JSON.stringify({ repo, rules, holds, guidance, messages }), signal)
-    .catch(() => null);
+    .catch(watchFailure("classification", null));
   const scope = result?.answer.trim();
   if (scope === "stop" || cancel.aborted) return "stop";
   const current = await snapshot();
-  if ("why" in current || !isDeepStrictEqual(prior.evidence, current.evidence)) return "stop";
-  if (signal.aborted) throw new Error("Watch classification timed out");
-  if (result === null) throw new Error("Watch reviewer call failed");
+  if ("why" in current || !isDeepStrictEqual(prior.evidence, current.evidence)) {
+    swallow("auto-pilot: PR watch stopped", "why" in current ? current.why : "instructions changed");
+    return "stop";
+  }
+  if (signal.aborted) throw new WatchError("Watch classification timed out");
+  if (result === null) return "read";
   if (scope !== "read" && scope !== "monitor" && scope !== "submit" && scope !== "once")
-    throw new Error(
+    throw new WatchError(
       result
         ? `Invalid watch scope from ${result.model} (${result.answer.length} characters)`
         : "Watch reviewer returned no answer",
@@ -105,7 +125,7 @@ export async function watchCreatedPull(
   try {
     pr = JSON.parse(body);
   } catch {
-    throw new Error(`Invalid JSON in GitHub PR response (${status}, ${body.length} characters)`);
+    throw new WatchError(`Invalid JSON in GitHub PR response (${status}, ${body.length} characters)`);
   }
   const number: number = pr?.number;
   const sha: unknown = pr?.head?.sha;
@@ -130,7 +150,7 @@ export async function watchCreatedPull(
   const origin = { watchKey, sessionRef: run.sessionId, ownerScopeId: claims.scopeId, owner: claims.actorId };
   const sessionId = await watchSession(origin, deps.sessions);
   if (!sessionId) return;
-  const policy = await policyFor(slug).catch(swallowAs("auto-pilot: PR watch policy", undefined));
+  const policy = await policyFor(slug).catch(watchFailure("policy", undefined));
   const scope = await watchScope(
     tenant,
     deps,
@@ -138,7 +158,7 @@ export async function watchCreatedPull(
     sessionId,
     policy,
     Math.min(live.leaseExpiresAt!, claims.exp || Infinity),
-  ).catch(swallowAs("auto-pilot: PR watch scope", "read"));
+  ).catch(watchFailure("scope", "read"));
   if (scope === "stop" || (claims.exp !== 0 && claims.exp <= Date.now()) || !(await liveBrokerRun(deps.runs, claims)))
     return;
   const { defaultDestination } = resolveTurnDelivery({
@@ -161,5 +181,5 @@ export async function watchCreatedPull(
     },
     { ...claims, threadRef: run.sessionId, destination: defaultDestination },
   );
-  if (!made.ok) throw new Error(`${made.code}: ${made.message}`);
+  if (!made.ok) throw new WatchError(made.code);
 }
