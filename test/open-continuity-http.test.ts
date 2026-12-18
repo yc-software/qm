@@ -1,3 +1,4 @@
+import { seedMembers } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import { test, mock, type TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -54,7 +55,8 @@ async function fixture(t: TestContext) {
   await b.config.hydrate?.();
   await b.identity.refresh();
   await b.deploymentLayerReady();
-  await b.app.upsertDirectory(
+  await seedMembers(
+    b.app,
     ["alice", "bob", "stranger"].map((principalId) => ({
       principalId,
       displayName: principalId,

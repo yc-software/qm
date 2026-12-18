@@ -1,3 +1,4 @@
+import { seedMembers, testMember } from "./support/directory-fixtures.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,7 +9,7 @@ import { testConfig } from "./support/test-config.ts";
 
 test("capability scope checks follow current shared rosters", async () => {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "capability-roster-")) }));
-  await built.app.upsertDirectory([{ principalId: "member", displayName: "Member", type: "internal" }]);
+  await seedMembers(built.app, [testMember("member", "Member")]);
   await built.directory.replaceChannels(
     [
       { channelId: "C-public", name: "public" },
@@ -45,9 +46,7 @@ test("capability scope checks follow current shared rosters", async () => {
 
 test("capability scope checks honor a linked identity's room membership", async () => {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "capability-linked-")) }));
-  await built.app.upsertDirectory([
-    { principalId: "slack-person@example.com", displayName: "Person", type: "internal" },
-  ]);
+  await seedMembers(built.app, [testMember("slack-person@example.com", "Person")]);
   await built.directory.replaceChannels(
     [{ channelId: "C-private", name: "private", isPrivate: true }],
     [{ channelId: "C-private", principalId: "slack-person@example.com" }],
@@ -75,7 +74,7 @@ test("capability scope checks honor a linked identity's room membership", async 
 
 test("channel capabilities open a public channel to active internal members and honor deactivation", async () => {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "capability-transition-")) }));
-  await built.app.upsertDirectory([{ principalId: "member", displayName: "Member", type: "internal" }]);
+  await seedMembers(built.app, [testMember("member", "Member")]);
   await built.directory.replaceChannels([{ channelId: "C-public", name: "public" }], []);
   assert.equal(await built.app.authorizesCapabilityScope({ actorId: "member", scopeId: "channel:C-public" }), true);
   await built.identity.deactivate("member");

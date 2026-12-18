@@ -1,3 +1,4 @@
+import { seedChannels, seedMembers, testChannel, testMember } from "./support/directory-fixtures.ts";
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
@@ -53,11 +54,8 @@ describe("POST /v1/reach with edit", () => {
         genericChat: { url: "https://chat.example", secret: SECRET, issuer: "https://idp.example" },
       }),
     );
-    await built.app.upsertDirectory([
-      { principalId: "U-carol", displayName: "Carol", type: "internal" },
-      { principalId: "U-alice", displayName: "Alice", type: "internal" },
-    ]);
-    await built.app.upsertChannels([{ channelId: "C-eng", name: "eng" }]);
+    await seedMembers(built.app, [testMember("U-carol", "Carol"), testMember("U-alice", "Alice")]);
+    await seedChannels(built.app, [testChannel("C-eng", "eng")]);
     server = createServer(built.app, {
       ...testCore(built),
       replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),

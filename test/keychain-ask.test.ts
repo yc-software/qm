@@ -1,3 +1,13 @@
+import {
+  channelPair,
+  groupPair,
+  privateRoom,
+  seedChannels,
+  seedGroups,
+  seedMembers,
+  testChannel,
+  testMember,
+} from "./support/directory-fixtures.ts";
 import { signedRequestHeaders } from "../plugins/chassis/src/source-auth-sign.ts";
 import "./support/auto-fake-sprites.ts";
 
@@ -669,25 +679,26 @@ describe("/v1/keychain/asks — card approval end to end", async () => {
 
   before(async () => {
     built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "kc-asks-")), signingSecret: SECRET }));
-    await built.app.upsertDirectory([
-      { principalId: "U_ALICE", displayName: "Alice", type: "internal" },
-      { principalId: "U_BOB", displayName: "Bob", type: "internal" },
-      { principalId: "U_RELEASE_BOT", displayName: "Release bot", type: "internal" },
+    await seedMembers(built.app, [
+      testMember("U_ALICE", "Alice"),
+      testMember("U_BOB", "Bob"),
+      testMember("U_RELEASE_BOT", "Release bot"),
     ]);
-    await built.app.upsertChannels(
+    await seedChannels(
+      built.app,
       [
-        { channelId: "C_INFRA", name: "infra", isPrivate: true },
-        { channelId: "C_NOALICE", name: "no-alice", isPrivate: true },
-        { channelId: "C_PUBLIC", name: "public-room" },
-        { channelId: "C_RELEASE", name: "release", isPrivate: true },
+        privateRoom("C_INFRA", "infra"),
+        privateRoom("C_NOALICE", "no-alice"),
+        testChannel("C_PUBLIC", "public-room"),
+        privateRoom("C_RELEASE", "release"),
       ],
       [
-        { channelId: "C_INFRA", principalId: "U_ALICE" },
-        { channelId: "C_INFRA", principalId: "U_BOB" },
-        { channelId: "C_NOALICE", principalId: "U_BOB" },
-        { channelId: "C_PUBLIC", principalId: "U_BOB" },
-        { channelId: "C_RELEASE", principalId: "U_ALICE" },
-        { channelId: "C_RELEASE", principalId: "U_RELEASE_BOT" },
+        channelPair("C_INFRA", "U_ALICE"),
+        channelPair("C_INFRA", "U_BOB"),
+        channelPair("C_NOALICE", "U_BOB"),
+        channelPair("C_PUBLIC", "U_BOB"),
+        channelPair("C_RELEASE", "U_ALICE"),
+        channelPair("C_RELEASE", "U_RELEASE_BOT"),
       ],
     );
     approvals = createKeychainApprovals({
@@ -1109,10 +1120,7 @@ describe("/v1/keychain/asks — card approval end to end", async () => {
         let scopeVersion: string | undefined;
         if (kind === "group") {
           scope = "group:G_SHARED";
-          await built.app.upsertGroups([
-            { groupId: "G_SHARED", principalId: "U_ALICE" },
-            { groupId: "G_SHARED", principalId: "U_BOB" },
-          ]);
+          await seedGroups(built.app, [groupPair("G_SHARED", "U_ALICE"), groupPair("G_SHARED", "U_BOB")]);
         } else if (kind === "shared") {
           const spawned = await built.app.spawnSession("U_ALICE", { scopeId: personalScope("U_ALICE") });
           assert.ok(spawned);
@@ -1193,16 +1201,13 @@ describe("/v1/keychain/asks — card approval end to end", async () => {
       secret: "dummy",
       envKey: "QA_TOKEN",
     });
-    await built.app.upsertDirectory([
-      { principalId: "U_ALICE", displayName: "Alice", type: "internal" },
-      { principalId: "U_BOB", displayName: "Bob", type: "internal" },
-      { principalId: "U_EVE", displayName: "Eve", type: "internal" },
+    await seedMembers(built.app, [
+      testMember("U_ALICE", "Alice"),
+      testMember("U_BOB", "Bob"),
+      testMember("U_EVE", "Eve"),
       { principalId: "U_EXTERNAL", displayName: "External", type: "guest" },
     ]);
-    await built.app.upsertGroups([
-      { groupId: "G_GUEST_QA", principalId: "U_ALICE" },
-      { groupId: "G_GUEST_QA", principalId: "U_EXTERNAL" },
-    ]);
+    await seedGroups(built.app, [groupPair("G_GUEST_QA", "U_ALICE"), groupPair("G_GUEST_QA", "U_EXTERNAL")]);
     const external = await built.keychain!.save({
       ownerId: "U_EXTERNAL",
       service: "external-gate",

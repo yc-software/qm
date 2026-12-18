@@ -1,3 +1,4 @@
+import { seedMembers, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import { testTenant } from "./support/test-tenant.ts";
 
@@ -74,13 +75,7 @@ test("/v1/admin/users: org_admin sees the roster + grants; a non-admin is denied
       { principalId: "Uno@Example.com", displayName: "Uno", type: "internal" as const, slackId: "U1" },
       { principalId: "Seven@Example.com", displayName: "Seven", type: "internal" as const, slackId: "U7" },
     ];
-    assert.equal(
-      await s.built.app.upsertDirectory(
-        [...members, { principalId: "U-bot", displayName: "Some App", type: "internal" }],
-        Date.now() - 1000,
-      ),
-      true,
-    );
+    await seedMembers(s.built.app, [...members, testMember("U-bot", "Some App")], Date.now() - 1000);
     const dm: TurnRequest = {
       surface: "test",
       actor: { externalId: "U1" },
@@ -118,16 +113,14 @@ test("/v1/admin/users: org_admin sees the roster + grants; a non-admin is denied
       actor: { externalId: "U-app2" },
       conversation: { kind: "dm", threadRef: "dm:U-app2:t1" },
     });
-    assert.equal(
-      await s.built.app.upsertDirectory(
-        [
-          ...members,
-          { principalId: "U-bot", displayName: "Some App", type: "internal", isBot: true },
-          { principalId: "U-app2", displayName: "Other App", type: "internal", isBot: true },
-        ],
-        Date.now(),
-      ),
-      true,
+    await seedMembers(
+      s.built.app,
+      [
+        ...members,
+        { principalId: "U-bot", displayName: "Some App", type: "internal", isBot: true },
+        { principalId: "U-app2", displayName: "Other App", type: "internal", isBot: true },
+      ],
+      Date.now(),
     );
     const r = await fetch(`${s.base}/v1/admin/users`, { headers: { "x-admin-actor": "admin-alice@default-org" } });
     assert.equal(r.status, 200);
