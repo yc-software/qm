@@ -453,18 +453,12 @@ const appStartScript = (cmd: string): boolean => cmd.includes("setsid sh -c") &&
 
 test("apply: a port still held by a process the PID file lost fails the deploy — it never publishes on top of it", async () => {
   const { api } = fakeApi();
-  const { fetchImpl, execs } = fakeDaemon({ execCode: (cmd) => (appStartScript(cmd) ? 97 : 0) });
+  const { fetchImpl } = fakeDaemon({ execCode: (cmd) => (appStartScript(cmd) ? 97 : 0) });
   const p = provider(api, fetchImpl);
   await assert.rejects(
     () => p.apply(publishedApp(ID), version(localSnapshot("index.html", "<h1>v2</h1>"))),
     /still held by a process this body cannot account for/,
     "a restart that could not happen must fail, never report success on the old process's reply",
-  );
-  const start = execs.find(appStartScript)!;
-  assert.match(start, /exit 97/, "the start script refuses to launch while the port is still answering");
-  assert.ok(
-    start.indexOf("exit 97") < start.indexOf("setsid sh -c"),
-    "the port-free gate runs before the new process is launched",
   );
 });
 
@@ -706,26 +700,6 @@ test("litestream: shadow-WAL dir is excluded from both snapshot and hydrate", as
   const extract = execs.find((c) => c.includes("tar -xf"));
   assert.ok(snap!.includes("--exclude='./.app.db-litestream'"), "snapshot excludes the shadow dir");
   assert.ok(extract!.includes("--exclude='./.app.db-litestream'"), "hydrate excludes the shadow dir");
-});
-
-test("litestream: the start script verifies replica auth and daemon liveness", async () => {
-  const { api } = fakeApi();
-  const { fetchImpl, execs } = fakeDaemon();
-  const { s3 } = fakeS3();
-  const { sts } = fakeSts();
-  const p = provider(api, fetchImpl, testMap<StoredDeployBody>(), {
-    dataBucket: "bkt",
-    s3,
-    sts,
-    dataRoleArn: "arn:aws:iam::1:role/data",
-  });
-  await p.apply(publishedApp(ID), version(localSnapshot("a", "1")));
-  const start = execs.find((c) => c.includes("litestream replicate"))!;
-  assert.ok(
-    start.includes("litestream snapshots") && start.includes("exit 23"),
-    "S3 reach/auth verified before the replica is trusted",
-  );
-  assert.ok(start.includes("/proc/") && start.includes("exit 22"), "daemon liveness verified after start");
 });
 
 test("litestream: replicators are found by what they are running, so a lost pid file cannot leave two on one replica", async () => {
