@@ -24,9 +24,9 @@ export function runDeliveryGuard(
 ): RunDeliveryGuard {
   return async (runId, send) => {
     const key = runDeliveryKey(runId);
-    const sent = await lease.hold(`slack:delivery:${tenant}:${key}`, async () => {
-      const [row] = await store.listByKeys([key]);
-      if (row?.deliveredAt != null) return false;
+    const sent = await lease.hold(`slack:delivery:${tenant}:${key}`, async (lost) => {
+      const rows = await Promise.race([lost, store.listByKeys([key])]);
+      if (!rows || rows[0]?.deliveredAt != null) return false;
       await send();
       return true;
     });
