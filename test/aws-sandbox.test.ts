@@ -19,7 +19,7 @@ function makeSandbox(fake: FakeMicrovm, opts: Record<string, unknown> = {}) {
     ...singleProcessDeps(),
     region: "us-west-2",
     imageIdentifier: "img",
-    s3Bucket: "bucket",
+    s3Bucket: fake.bucket,
     api: fake.api,
     s3: fake.s3,
     fetchImpl: fake.fetchImpl,
@@ -129,17 +129,42 @@ test("durable $HOME: state survives the body dying via the S3 snapshot", async (
 
 test("a body nearing the 8h cap is rotated: snapshot, terminate, relaunch, rehydrate", async () => {
   const fake = installFakeMicrovm();
-  const sb = makeSandbox(fake, { rotateAfterSeconds: 0, snapshotIntervalMs: 0 });
+  const store = testMap<StoredMicrovm>();
+  const options = { store, rotateAfterSeconds: 0, snapshotIntervalMs: 0 };
+  const sb = makeSandbox(fake, options);
   const scope = scopeId("personal", "U4");
   const h1 = await sb.provision(scope);
   await sb.writeFile(h1, "keep.txt", "v1");
   await sb.teardown(h1);
   await sleep(3);
 
-  const h2 = await sb.provision(scope);
+  await store.merge(scope, { lastSnapshotAttemptMs: Date.now() });
+  const send = fake.s3.send;
+  let attempts = 0;
+  fake.s3.send = async () => {
+    attempts++;
+    throw new Error("rotation upload failed");
+  };
+  const held = await sb.provision(scope);
+  assert.equal(held.id, h1.id);
+  await sb.writeFile(held, "keep.txt", "after failure");
+  await sb.teardown(held);
+  const next = makeSandbox(fake, options);
+  const resumed = await next.provision(scope);
+  assert.equal(resumed.id, h1.id);
+  await next.teardown(resumed);
+  assert.equal(attempts, 1);
+  assert.equal(fake.runCount, 1);
+  fake.s3.send = send;
+  await store.merge(scope, { rotationHoldUntilMs: Date.now() - 1 });
+  const h2 = await next.provision(scope);
   assert.notEqual(h2.id, h1.id);
   assert.equal(fake.bodies.get(h1.id)!.state, "TERMINATED", "old body terminated");
-  assert.equal(await sb.readFile(h2, "keep.txt"), "v1", "state carried across the rotation");
+  assert.equal(
+    await next.readFile(h2, "keep.txt"),
+    "after failure",
+    "the retry used the source home, not its older snapshot",
+  );
 });
 
 test("reapDeepIdle terminates a parked body but keeps its durable S3 state", async () => {
@@ -315,8 +340,8 @@ for (const writer of ["teardown", "reaper"] as const) {
     }
     const uploading = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
-    const send = fake.s3.send;
-    fake.s3.send = async (command: unknown) => {
+    const send = fake.s3.send.bind(fake.s3);
+    fake.s3.send = async (command: Parameters<typeof send>[0]) => {
       if (command?.constructor.name === "CompleteMultipartUploadCommand") {
         uploading.resolve();
         await release.promise;

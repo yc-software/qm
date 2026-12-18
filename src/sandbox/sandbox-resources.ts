@@ -108,6 +108,7 @@ export interface SandboxResources {
   status(actorId: string, id: string): Promise<ComputerStatus>;
   restart(actorId: string, id: string, memoryGb?: number): Promise<void>;
   imageFor(backingScopeId: string): Promise<string | undefined>;
+  ownerOf(backingScopeId: string): Promise<ScopeId>;
   creatorOf(backingScopeId: string): Promise<string | undefined>;
   retire(actorId: string, id: string): Promise<void>;
   notePersonUse(id: string): Promise<SandboxResource>;
@@ -335,6 +336,13 @@ export function createSandboxResources(opts: {
     async imageFor(backingScopeId) {
       const record = await backedBy(backingScopeId);
       return record && imageRef(record);
+    },
+    async ownerOf(backingScopeId) {
+      const { kind, ref } = parseScopeId(backingScopeId);
+      if (kind && ref) return backingScopeId;
+      const record = await backedBy(backingScopeId);
+      if (!record) throw new Error("Home snapshot needs a known computer owner");
+      return record.ownerScopeId;
     },
     async creatorOf(backingScopeId) {
       const record = await backedBy(backingScopeId);
