@@ -1,44 +1,20 @@
-import { cleanupFailedProvision } from "./sandbox.ts";
 import { randomUUID } from "node:crypto";
-import { createKeyedQueue, fetchWithRetry, sleep } from "../util/async.ts";
-import { withRequestId, swallowAs, errMessage } from "../util/errors.ts";
+import { fetchWithRetry, sleep } from "../util/async.ts";
+import { withRequestId, swallowAs } from "../util/errors.ts";
 import { NonRetryableTurnError } from "../core/turn-error.ts";
 import { shq } from "../util/shell.ts";
-import { commandScript } from "./sandbox-env.ts";
 import { createExecProcessSessions, type ExecProcessIo } from "./exec-process-session.ts";
-import {
-  createExecByteFiles,
-  createExecExport,
-  createBackendBlobStaging,
-  createExecFileOps,
-  posixJoin,
-} from "./exec-file-ops.ts";
+import { createExecByteFiles, createExecExport, createBackendBlobStaging, createExecFileOps } from "./exec-file-ops.ts";
 import { awaitDetached } from "./exec-detached.ts";
-import {
-  ephemeralCredLinkScript,
-  ephemeralCredLinkPaths,
-  type CredentialPathSpec,
-} from "../credentials/resident-paths.ts";
-import { turnEnv } from "./sandbox-env.ts";
+import { ephemeralCredLinkPaths, type CredentialPathSpec } from "../credentials/resident-paths.ts";
 import type { BlobTransferStore } from "../persistence/blob-transfer.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
-import { runAbortable } from "./exec-kill.ts";
 import { visibleNotInstalled, visibleTools } from "./sandbox.ts";
-import { sandboxScopeName } from "./exec-sandbox-base.ts";
-import type {
-  AgentComputerProfile,
-  ExecOptions,
-  ExecResult,
-  ProvisionOptions,
-  Sandbox,
-  SandboxHandle,
-  TeardownOptions,
-  ImageFor,
-} from "./sandbox.ts";
+import { createExecSandboxBase, sandboxScopeName } from "./exec-sandbox-base.ts";
+import type { AgentComputerProfile, ExecResult, Sandbox, ImageFor } from "./sandbox.ts";
 import { trimTrailingSlashes } from "../util/text.ts";
 
 const HOME_DIR = "/home/node";
-const WORKSPACE_BASENAME = "workspace";
 const INLINE_LIMIT = 128 * 1024;
 const MAX_EXEC_OUTPUT_BYTES = 16 * 1024 * 1024;
 const EXEC_SYNC_MAX_SEC = 240;
@@ -136,13 +112,9 @@ export function createAgent37Sandbox(opts: Agent37SandboxOptions): Sandbox {
   };
   const defaultTimeoutSec = opts.defaultTimeoutSec ?? 600;
   const advisoryLock = opts.advisoryLock;
-  const workspaceDir = `${HOME_DIR}/${WORKSPACE_BASENAME}`;
-  const provisionQueue = createKeyedQueue<string>();
 
   const idByName = new Map<string, string>();
-  const scopeByName = new Map<string, string>();
-  const scratchKeyByName = new Map<string, string>();
-  const activeScratch = new Map<string, number>();
+  const sizeByName = new Map<string, number>();
 
   function send(
     method: string,
@@ -348,43 +320,43 @@ export function createAgent37Sandbox(opts: Agent37SandboxOptions): Sandbox {
     return { stdout: outBuf.toString("utf8"), stderr: errBuf.toString("utf8"), code, timedOut: code === 124 };
   }
 
-  async function ensureInstance(
-    key: string,
-    name: string,
-    onStatus?: (text: string) => void,
-    memoryGb?: number,
-  ): Promise<{ coldStart: boolean }> {
-    return provisionQueue(key, () =>
-      advisoryLock.withLock(`agent37-provision:${key}`, async () => {
-        if (idByName.has(name)) return { coldStart: false };
-        const existing = await findInstance(name);
-        if (existing) {
-          idByName.set(name, existing.id);
-          if (existing.status !== "running") await ensureRunning(existing.id);
-          return { coldStart: false };
-        }
-        onStatus?.("Creating the sandbox…");
-        const info = await createInstance(name, memoryGb, await opts.imageFor?.(key));
-        idByName.set(name, info.id);
-        return { coldStart: true };
-      }),
-    );
-  }
-
-  async function ensureScratch(key: string): Promise<{ name: string; coldStart: boolean }> {
-    const name = sandboxScopeName(`${prefix}-scratch`, key);
-    return provisionQueue(`scratch:${key}`, async () => {
-      scratchKeyByName.set(name, key);
-      const active = activeScratch.get(name) ?? 0;
-      if (active === 0 && !idByName.has(name)) {
-        await deleteInstance(name).catch(swallowAs("agent37-sandbox: stale scratch delete", undefined));
-        const info = await createInstance(name);
-        idByName.set(name, info.id);
+  function ensureInstance(name: string, onStatus?: (text: string) => void): Promise<{ coldStart: boolean }> {
+    const scope = base.scopeFor(name) ?? name;
+    return advisoryLock.withLock(`agent37-provision:${scope}`, async () => {
+      if (idByName.has(name)) return { coldStart: false };
+      const existing = await findInstance(name);
+      if (existing) {
+        idByName.set(name, existing.id);
+        if (existing.status !== "running") await ensureRunning(existing.id);
+        return { coldStart: false };
       }
-      activeScratch.set(name, active + 1);
-      return { name, coldStart: active === 0 };
+      onStatus?.("Creating the sandbox…");
+      const info = await createInstance(name, sizeByName.get(name), await opts.imageFor?.(scope));
+      idByName.set(name, info.id);
+      return { coldStart: true };
     });
   }
+
+  const base = createExecSandboxBase({
+    label: "agent37",
+    prefix,
+    homeDir: HOME_DIR,
+    defaultTimeoutSec,
+    credentialPaths: opts.credentialPaths ?? [],
+    egressProxyUrl: opts.egressProxyUrl,
+    deleteFailureCode: "instance_delete_failed",
+    onError: opts.onError,
+    exec: execRaw,
+    writeAbsBytes,
+    readAbsBytes,
+    ensureResident: ensureInstance,
+    isProvisioned: (name) => idByName.has(name),
+    async recreateScratch(name) {
+      await deleteInstance(name).catch(swallowAs("agent37-sandbox: stale scratch delete", undefined));
+      idByName.set(name, (await createInstance(name)).id);
+    },
+    deleteInstance,
+  });
 
   const profile: AgentComputerProfile = {
     backend: "agent37",
@@ -405,7 +377,7 @@ export function createAgent37Sandbox(opts: Agent37SandboxOptions): Sandbox {
       memoryMb: resources.memory * 1024,
       diskGb: resources.disk,
       homeDir: HOME_DIR,
-      workdir: workspaceDir,
+      workdir: base.workspaceDir,
     },
   };
 
@@ -443,101 +415,28 @@ export function createAgent37Sandbox(opts: Agent37SandboxOptions): Sandbox {
     ...execFileOps,
     ...blobStaging,
 
-    async provision(scope: string, provOpts?: ProvisionOptions): Promise<SandboxHandle> {
-      const scratch = provOpts?.scratch;
-      let name: string;
-      let coldStart: boolean;
-      if (scratch) {
-        ({ name, coldStart } = await ensureScratch(scratch.key));
-      } else {
-        name = sandboxScopeName(prefix, scope);
-        scopeByName.set(name, scope);
-        ({ coldStart } = await ensureInstance(scope, name, provOpts?.onStatus, provOpts?.memoryGb));
+    provision(scope, provOpts) {
+      if (!provOpts?.scratch) {
+        const name = sandboxScopeName(prefix, scope);
+        if (provOpts?.memoryGb) sizeByName.set(name, provOpts.memoryGb);
+        else sizeByName.delete(name);
       }
-
-      const env = turnEnv(opts.egressProxyUrl, provOpts);
-      const handle: SandboxHandle = {
-        id: name,
-        rootDir: workspaceDir,
-        homeDir: HOME_DIR,
-        coldStart,
-        ...(scratch ? { scratch: true } : {}),
-        ...(Object.keys(env).length ? { env } : {}),
-      };
-
-      try {
-        const credLinks = scratch ? "" : ` && ${ephemeralCredLinkScript(HOME_DIR, opts.credentialPaths ?? [])}`;
-        const prep = await execRaw(name, `mkdir -p ${shq(workspaceDir)}${credLinks}`, 60);
-        if (prep.code !== 0)
-          throw new Error(`agent37 provision prep failed: ${(prep.stderr || prep.stdout).slice(0, 200)}`);
-
-        return handle;
-      } catch (err) {
-        await cleanupFailedProvision(sandbox, handle, err);
-        throw err;
-      }
+      return base.provision(scope, provOpts);
     },
-
-    async run(handle, command, execOpts?: ExecOptions): Promise<ExecResult> {
-      const timeoutSec = execOpts?.timeoutMs ? Math.ceil(execOpts.timeoutMs / 1000) : defaultTimeoutSec;
-      const script = commandScript(handle, command);
-      return runAbortable(
-        execOpts?.signal,
-        script,
-        (s) => execRaw(handle.id, s, timeoutSec),
-        (s) => execRaw(handle.id, s, 15),
-        "agent37-sandbox",
-      );
-    },
-
-    async writeFileBytes(handle, relPath, data): Promise<void> {
-      await writeAbsBytes(handle.id, posixJoin(handle.rootDir, relPath), data);
-    },
-    async writeFile(handle, relPath, data): Promise<void> {
-      await sandbox.writeFileBytes(handle, relPath, Buffer.from(data, "utf8"));
-    },
-    async readFileBytes(handle, relPath): Promise<Uint8Array | null> {
-      return readAbsBytes(handle.id, posixJoin(handle.rootDir, relPath));
-    },
-    async readFile(handle, relPath): Promise<string | null> {
-      const bytes = await sandbox.readFileBytes(handle, relPath);
-      return bytes === null ? null : Buffer.from(bytes).toString("utf8");
-    },
+    run: base.run,
+    writeFileBytes: base.writeFileBytes,
+    writeFile: base.writeFile,
+    readFileBytes: base.readFileBytes,
+    readFile: base.readFile,
+    teardown: base.teardown,
 
     exportFiles: execBackup.exportFiles,
 
     async destroyScope(scopeId: string): Promise<void> {
-      return provisionQueue(scopeId, async () => {
+      return base.provisionQueue(scopeId, async () => {
         await advisoryLock.withLock(`agent37-provision:${scopeId}`, () =>
           deleteInstance(sandboxScopeName(prefix, scopeId)),
         );
-      });
-    },
-
-    async teardown(handle, tdOpts?: TeardownOptions): Promise<void> {
-      if (handle.scratch) {
-        const key = scratchKeyByName.get(handle.id);
-        return provisionQueue(key ? `scratch:${key}` : handle.id, async () => {
-          const remaining = (activeScratch.get(handle.id) ?? 1) - 1;
-          if (remaining > 0) {
-            activeScratch.set(handle.id, remaining);
-            return;
-          }
-          activeScratch.delete(handle.id);
-          if (tdOpts?.destroy) await deleteInstance(handle.id);
-          else await deleteInstance(handle.id).catch(swallowAs("agent37-sandbox: scratch delete", undefined));
-          scratchKeyByName.delete(handle.id);
-        });
-      }
-      if (!tdOpts?.destroy) return;
-      await deleteInstance(handle.id).catch((e) => {
-        const scope = scopeByName.get(handle.id);
-        opts.onError?.({
-          category: "sandbox_teardown",
-          code: "instance_delete_failed",
-          message: errMessage(e),
-          ...(scope ? { scopeLabel: scope } : {}),
-        });
       });
     },
   };
