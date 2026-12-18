@@ -1662,6 +1662,7 @@ export function createChatSurface(
     return html`<div class="earlier-messages">
       <button
         class="earlier-messages-btn"
+        ?data-preview=${chatState.loadedPage?.page.preview}
         ?disabled=${chatState.loadingEarlier}
         @click=${() => void loadEarlierMessages()}
       >

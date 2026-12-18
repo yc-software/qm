@@ -376,7 +376,9 @@ export function createTranscriptViewport(options: { pinPrompt?: () => boolean } 
   }
 
   function earlierButton(): HTMLButtonElement | null {
-    return scroller?.querySelector<HTMLButtonElement>(".earlier-messages-btn:not(:disabled)") ?? null;
+    return (
+      scroller?.querySelector<HTMLButtonElement>(".earlier-messages-btn:not(:disabled):not([data-preview])") ?? null
+    );
   }
 
   function loadEarlier(): void {

@@ -20,11 +20,13 @@ export async function warmTranscripts(ids: string[]): Promise<void> {
   for (const id of missing) pending.add(id);
   try {
     const qs = new URLSearchParams(missing.map((id) => ["id", id]));
-    const { previews } = await api<{ previews: Array<{ id: string; preview: TranscriptPage["items"] }> }>(
-      `/api/sessions/tails?${qs}`,
-    );
+    const { previews } = await api<{
+      previews: Array<{ id: string; preview: TranscriptPage["items"]; hasEarlier: boolean }>;
+    }>(`/api/sessions/tails?${qs}`);
     if (pending !== warming) return;
-    for (const { id, preview } of previews) if (!cache.has(id)) storeTranscript(id, { items: preview });
+    for (const { id, preview, hasEarlier } of previews)
+      if (!cache.has(id))
+        storeTranscript(id, { items: preview, preview: hasEarlier, earlierItems: hasEarlier ? 1 : 0 });
   } catch (error) {
     swallow("web-ui: preload recent transcripts", error);
   } finally {
@@ -101,6 +103,7 @@ export function withEarlierItems(loaded: TranscriptPage, earlier: TranscriptPage
 }
 
 export function transcriptChanged(cached: TranscriptPage, fresh: TranscriptPage): boolean {
+  if (cached.preview) return true;
   const seen = new Set(cached.items.map((item) => item.seq));
   if (fresh.items.some((item) => !seen.has(item.seq))) return true;
   const extras = (page: TranscriptPage) => JSON.stringify([page.pins ?? [], page.goal ?? null, page.runtime ?? null]);
