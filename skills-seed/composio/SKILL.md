@@ -59,7 +59,7 @@ Each account in `connections` lists `missingScopes`: permissions the app's confi
 
 - When a tool fails with 403 or an insufficient-scope error and that account's `missingScopes` is non-empty, say so in one sentence and offer to reconnect instead of retrying.
 - In web chat, call `card` with kind `apps` and toolkit `twitter`. For a connected app it offers Reconnect and Disconnect, and removes the replaced account itself after a verified reconnect.
-- Elsewhere, pass the old ID as `replaces` to `authorize`. Keep the returned `accountId`. A pending `replaces` in `connections` records intent only. For reconnects, listing the new ID is insufficient. Verify the same identity and test access with a read using only the new ID (Gmail `--account`). On failure keep both connections and affected watches paused. On success pin the new ID before resuming the watch and request approval to disconnect the old ID.
+- Elsewhere, pass the old ID as `replaces` to `authorize`. Keep the returned `accountId`. A pending `replaces` in `connections` records intent only. For reconnects, listing the new ID is insufficient. Verify the same identity and test access with a read using only the new ID (Gmail `--account`). Keep both connections on failure. Only after verification, use the new ID for subsequent calls and request approval to disconnect the old ID.
 - When asked to remove or reset a connection, call `apps("disconnect", {accountId})`; it raises an approval card to the user, only removes their own connections and can't be undone.
 
 ## Backend API

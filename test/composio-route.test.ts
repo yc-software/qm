@@ -1706,7 +1706,7 @@ test("each added account wakes the conversation it started from once; reconnects
   );
 });
 
-test("agent reconnects identify the replacement only alongside the active original", async () => {
+test("agent reconnects identify the active original even across connection pages", async () => {
   const f = fixture();
   await f.own();
   f.link("ca_new");
@@ -1722,4 +1722,6 @@ test("agent reconnects identify the replacement only alongside the active origin
   const [replacement, original] = await list();
   assert.equal(replacement.replaces, "ca_old");
   assert.equal(original.replaces, undefined);
+  f.replies.push({ items: [current], next_cursor: "more" }, old);
+  assert.equal((await list())[0].replaces, "ca_old");
 });

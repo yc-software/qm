@@ -404,7 +404,21 @@ async function connections(ctx: ApiCtx): Promise<void> {
     ]);
     if (!Array.isArray(data.items)) throw new Error("Invalid accounts");
     const accounts = data.items.filter((item) => usableAccount(item, userIds));
-    const replacements = await confirmLinks(ctx, accounts).catch(reportFailureAs("composio: confirm links", undefined));
+    const pending = await confirmLinks(ctx, accounts).catch(reportFailureAs("composio: confirm links", undefined));
+    const active = new Map(accounts.map((account) => [account.id, account.toolkit.slug]));
+    const replacementFor = async (id: string, toolkit: string) => {
+      const link = pending?.get(id);
+      if (!link || link.toolkit !== toolkit || link.replaces === id) return;
+      const { replaces } = link;
+      if (active.has(replaces)) return active.get(replaces) === toolkit ? replaces : undefined;
+      if (!access.key || !(cursor || data.next_cursor)) return;
+      try {
+        const original = await activeOwnedAccount(ctx, { principal: access.principal, key: access.key }, replaces);
+        if (original?.toolkit === toolkit) return replaces;
+      } catch (error) {
+        reportFailure("composio: original account", maskedError(access.key, error), replaces);
+      }
+    };
     const configIds = [
       ...new Set(
         accounts
@@ -436,7 +450,7 @@ async function connections(ctx: ApiCtx): Promise<void> {
           toolkit: item.toolkit.slug,
           userId: item.user_id,
           ...accountLabel(item),
-          replaces: replacements?.get(item.id),
+          replaces: await replacementFor(item.id, item.toolkit.slug),
           missingScopes: await missingScopes(ctx, access.key!, item, configs.get(item.auth_config?.id) ?? NO_SCOPES),
         })),
       )),
@@ -633,24 +647,18 @@ export function wakeComposioLink(ctx: ApiCtx, saved: ComposioReturn | null): voi
 
 async function confirmLinks(
   ctx: ApiCtx,
-  accounts: ReadonlyArray<{ id: string; user_id?: unknown; toolkit: { slug: string } }>,
-): Promise<Map<string, string>> {
-  const replacements = new Map<string, string>();
+  accounts: ReadonlyArray<{ id: string; user_id?: unknown }>,
+): Promise<Map<string, { toolkit: string; replaces: string }>> {
+  const replacements = new Map<string, { toolkit: string; replaces: string }>();
   if (!accounts.length) return replacements;
   const returns = ctx.deps.composioReturns;
-  const active = new Map(accounts.map((account) => [account.id, account]));
-  const keys = accounts.map((account) => `${String(account.user_id)}:${account.id}`);
-  for (const { wake, replacement, toolkit, expiresAt } of await returns.getMany(keys)) {
-    const linked = wake && active.get(wake.accountId);
-    if (linked) wakeComposioLink(ctx, await returns.take(`${String(linked.user_id)}:${linked.id}`));
-    if (!ctx.capability || !replacement || expiresAt <= Date.now()) continue;
-    const { accountId, replaces } = replacement;
-    if (
-      accountId !== replaces &&
-      active.get(accountId)?.toolkit.slug === toolkit &&
-      active.get(replaces)?.toolkit.slug === toolkit
-    )
-      replacements.set(accountId, replaces);
+  const keys = new Map(accounts.map((account) => [account.id, `${String(account.user_id)}:${account.id}`]));
+  for (const pending of await returns.getMany([...keys.values()])) {
+    const key = pending.wake && keys.get(pending.wake.accountId);
+    if (key) wakeComposioLink(ctx, await returns.take(key));
+    const { replacement, toolkit, expiresAt } = pending;
+    if (ctx.capability && replacement && expiresAt > Date.now())
+      replacements.set(replacement.accountId, { toolkit, replaces: replacement.replaces });
   }
   return replacements;
 }
