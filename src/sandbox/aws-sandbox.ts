@@ -203,30 +203,22 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
   const snapshotHome = (scope: string, id: string): Promise<void> => homeSnapshots.snapshotHome(scope, id);
   const hydrateHome = (scope: string, id: string): Promise<boolean> => homeSnapshots.hydrateHome(scope, id);
   const pastRotation = (rec: StoredMicrovm): boolean => Date.now() - rec.createdAtMs > rotateAfterMs;
-  const saveHome = async (
+  const saveHome = (
     scope: string,
     rec: StoredMicrovm,
     code: string,
     observed?: Awaited<ReturnType<AwsMicrovmApi["getMicrovm"]>>,
-  ): Promise<string | undefined> => {
-    let failure: string | undefined;
-    await attemptSnapshot(
+  ): Promise<void> =>
+    attemptSnapshot(
       rec,
       (patch) => store.merge(scope, patch),
       async () => {
-        try {
-          if (observed) await ensureRunning(rec.microvmId, observed);
-          await snapshotHome(scope, rec.microvmId);
-        } catch (e) {
-          failure = errMessage(e);
-          throw e;
-        }
+        if (observed) await ensureRunning(rec.microvmId, observed);
+        await snapshotHome(scope, rec.microvmId);
         await store.merge(scope, { lastSnapshotMs: Date.now(), homeDirty: false });
       },
       (message) => reportError("sandbox_snapshot", code, message, scope),
     );
-    return failure;
-  };
   const parked = (rec: StoredMicrovm): boolean =>
     !(rec.orgId && rec.orgId !== configOrgId()) && !rec.provisioning && !activeByMicrovm.has(rec.microvmId);
   const unsaved = (rec: StoredMicrovm): boolean =>
@@ -597,7 +589,7 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
     await saveHome(scope, rec, "sweep_snapshot_failed", desc);
     await api
       .suspend(rec.microvmId)
-      .catch((e: unknown) => reportError("sandbox_snapshot", "sweep_suspend_failed", errMessage(e), scope));
+      .catch((e: unknown) => reportError("sandbox_snapshot", "sweep_failed", errMessage(e), scope));
   }
 
   async function reapIdleScope(scope: string, cutoff: number): Promise<boolean> {
@@ -608,13 +600,7 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
       await store.delete(scope).catch(swallowAs("aws-sandbox: forget terminated microVM", undefined));
       return false;
     }
-    endpointById.set(rec.microvmId, rec.endpoint);
-    const failure = unsaved(rec) ? await saveHome(scope, rec, "sweep_snapshot_failed", desc) : undefined;
-    if ((await store.get(scope))?.homeDirty !== false) {
-      const cause = failure ?? "the last home snapshot failed; retrying after the snapshot interval";
-      reportError("sandbox_reap", "deep_idle_reap_failed", `keeping the microVM: ${cause}`, scope);
-      return false;
-    }
+    if (rec.homeDirty !== false) return false;
     try {
       await api.terminate(rec.microvmId);
       await store.delete(scope);
