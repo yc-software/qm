@@ -215,14 +215,9 @@ and the app lists no connectors. While the app borrows
 connectors, only the publisher can share it with anyone else. The token comes from the
 publisher's personal connection, else their default, else their company one.
 
-An app also uses any connected app with a standing grant to its home, exactly as an agent
-turn there does, with no loan: a channel or group app reaches the connection its owner
-granted to that room, a team or persona app the team's or persona's grants, and an app in
-the publisher's library what others granted to the publisher's own conversations. Public
-apps don't, and a one-time grant never reaches an app. The grant is checked on every call,
-so revoking it, or moving the app to another home, cuts the app off at once. The audit row
-names the grant used. An org admin may share or move an app into a channel, group or team
-they are not in.
+Without a loan, a non-public app uses any connected app standing-granted to its home, as a
+turn there would (a room's grants for a channel or group app). The grant is checked on every
+call and the audit row names it. An org admin may move an app into a room they are not in.
 
 The app's server sends the broker `connector` (the host) instead of `credential`, with
 the same `url`, `method`, `headers` and `body`. The broker pins the URL to that exact host
