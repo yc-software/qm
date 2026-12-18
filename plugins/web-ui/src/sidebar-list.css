@@ -706,7 +706,8 @@ a.chat-row-open {
 .layout.bot-rail-shown .bot-rail {
   display: flex;
 }
-.bot-rail > :not(.bot-inbox-top, .list-search) {
+.bot-contacts,
+.bot-shared {
   contain: inline-size;
 }
 .layout.bot-layout.sidebar-closed .brand {
