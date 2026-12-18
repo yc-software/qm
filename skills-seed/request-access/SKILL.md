@@ -1,6 +1,6 @@
 ---
 name: request-access
-description: How credential sharing works, and how to ask a person for one of their keychain credentials when this conversation has no grant yet — for one command, or standing access when someone works on another person's account over and over (an assistant running someone's inbox or calendar). Also when an owner asks to share, or stop sharing, their credential here.
+description: How credential sharing works, and how to ask a person for one of their keychain credentials when this conversation has no grant yet — for one command, or standing access when someone works on another person's account over and over (an assistant running someone's inbox or calendar). Also when someone asks you to use another person's account or says the owner already agreed, and when an owner asks to share, or stop sharing, their credential here.
 ---
 
 # Request access to someone's credential
