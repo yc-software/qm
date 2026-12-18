@@ -423,11 +423,15 @@ export function createSessionItems(deps: {
       if (!ranges.length) return [];
       return (
         await q(
-          `SELECT i.session_id, i.seq FROM items i
-        JOIN jsonb_to_recordset($1::jsonb) AS wanted("sessionId" text, "sinceSeq" bigint)
-          ON i.session_id = wanted."sessionId" AND i.seq >= wanted."sinceSeq"
-        WHERE i.tenant_id = ${TENANT} AND i.kind IN ('UserMessage', 'SteeringMessage')
-          AND ${transcriptItemPredicate("i")}`,
+          `SELECT DISTINCT i.session_id, i.seq
+        FROM jsonb_to_recordset($1::jsonb) AS wanted("sessionId" text, "sinceSeq" bigint, "throughSeq" bigint)
+        CROSS JOIN LATERAL (
+          SELECT session_id, seq FROM items i
+          WHERE i.tenant_id = ${TENANT} AND i.session_id = wanted."sessionId"
+            AND i.seq BETWEEN wanted."sinceSeq" AND coalesce(wanted."throughSeq", 9223372036854775807)
+            AND i.kind IN ('UserMessage', 'SteeringMessage') AND ${transcriptItemPredicate("i")}
+          ORDER BY i.seq
+        ) i`,
           [JSON.stringify(ranges)],
         )
       ).map((row) => ({ sessionId: row.session_id as string, seq: Number(row.seq) }));

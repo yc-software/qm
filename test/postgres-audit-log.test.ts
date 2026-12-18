@@ -13,6 +13,7 @@ async function reset(): Promise<void> {
   const pg = (await import("pg")).default;
   const p = new pg.Pool({ connectionString: URL });
   await p.query("DELETE FROM audit_log");
+  await p.query("DELETE FROM audit_resources");
   await p.end();
 }
 
@@ -70,6 +71,116 @@ test("pg audit log: recordOnce is durable and idempotent across instances", { sk
   const events = await first.events(testTenant);
   assert.equal(events.length, 1);
   assert.equal(events[0]?.action, "layer-updated");
+});
+
+test("pg audit log: filtered tails find older matches and break ties by insertion order", { skip }, async () => {
+  await reset();
+  const log = createPostgresAuditLog(URL!);
+  const action = "file.read";
+  const resourceContains = "a_b%\\x";
+  const read = () => log.tail(testTenant, { action, resourceContains, limit: 1 });
+  log.record(testTenant, { ...ev(1, action), resource: resourceContains });
+  for (let i = 0; i < 10; i++) log.record(testTenant, ev(2, action));
+  assert.equal((await read())[0]?.at, 1);
+  log.record(testTenant, { ...ev(2, action), resource: resourceContains + "-new" });
+  log.record(testTenant, { ...ev(3, "other"), resource: resourceContains });
+  assert.deepEqual(
+    (await read()).map((e) => e.resource),
+    [resourceContains + "-new"],
+  );
+});
+
+test("pg audit log: broad and sparse filters preserve ties, repeated keys and other predicates", { skip }, async () => {
+  await reset();
+  const log = createPostgresAuditLog(URL!);
+  const action = "download";
+  const large = "file-" + "a".repeat(4000);
+  log.recordMany!(
+    testTenant,
+    ["file-1", "file-2", "file-3", large, large].map((resource, i) => ({
+      ...ev(10, action),
+      resource,
+      detail: String(i),
+    })),
+  );
+  for (const [resourceContains, limit] of [
+    ["file-", 2],
+    [large, 5],
+  ] as const) {
+    const events = await log.tail(testTenant, {
+      action,
+      resourceContains,
+      limit,
+      scopeLabel: scopeId("personal", "U1"),
+      principalId: "U1",
+      since: 10,
+    });
+    assert.deepEqual(
+      events.map((e) => e.detail),
+      ["4", "3"],
+    );
+  }
+  assert.deepEqual(await log.tail(testTenant, { action, resourceContains: "missing", limit: 1 }), []);
+  log.recordMany!(
+    testTenant,
+    [5, 10, 10, 10].map((at, i) => ({ ...ev(at, action), resource: "busy", detail: `busy${i}` })),
+  );
+  for (const [limit, principalId, details] of [
+    [2, undefined, ["busy3", "busy2"]],
+    [4, undefined, ["busy3", "busy2", "busy1", "busy0"]],
+    [2, "U1", ["busy3", "busy2"]],
+    [2, "U2", []],
+  ] as const) {
+    const events = await log.tail(testTenant, { action, resourceContains: "busy", limit, principalId });
+    assert.deepEqual(
+      events.map((e) => e.detail),
+      details,
+    );
+  }
+});
+
+test("pg audit log: busy keys page exactly whether the recent rate predicts the page or not", { skip }, async () => {
+  await reset();
+  const log = createPostgresAuditLog(URL!);
+  const ats = [
+    ...Array.from({ length: 200 }, (_, i) => 1 + i * 5),
+    ...Array.from({ length: 150 }, (_, i) => 5000 + (i >> 1)),
+  ];
+  const events = ats.map((at, i) => ({ ...ev(at, "use"), resource: i % 3 ? "key-a" : "key-b", detail: String(i) }));
+  log.recordMany!(testTenant, events);
+  log.record(testTenant, { ...ev(6000, "other"), resource: "key-a" });
+  const expected = events.map((e, i) => ({ e, i })).sort((a, b) => b.e.at - a.e.at || b.i - a.i);
+  for (const limit of [120, 250, 400]) {
+    const page = await log.tail(testTenant, { action: "use", resourceContains: "key-", limit });
+    assert.deepEqual(
+      page.map((e) => e.detail),
+      expected.slice(0, limit).map(({ e }) => e.detail),
+    );
+  }
+});
+
+test("pg audit log: filtered tails read one snapshot while new keys are written", { skip }, async () => {
+  await reset();
+  const writer = createPostgresAuditLog(URL!);
+  const reader = createPostgresAuditLog(URL!);
+  const total = 400;
+  let written = 0;
+  const writing = (async () => {
+    for (; written < total; written++) {
+      const resource = written % 20 ? "key-a" : `key-${written}`;
+      await writer.recordOnce!(testTenant, `w${written}`, { ...ev(written + 1, "use"), resource });
+    }
+  })();
+  while (written < total) {
+    for (const limit of [30, 150]) {
+      const ats = (await reader.tail(testTenant, { action: "use", resourceContains: "key-", limit })).map((e) => e.at);
+      assert.deepEqual(
+        ats,
+        ats.map((_, i) => ats[0]! - i),
+      );
+    }
+  }
+  await writing;
 });
 
 test("pg audit log: resource filter treats % and _ as literal characters", { skip }, async () => {

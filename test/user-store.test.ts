@@ -378,6 +378,11 @@ test("activity is one row per user across every linked sign-in, counting only th
     [[null, "person", 1, 0]],
     "a participant with no user row still counts, under their own sign-in, but is not credited with others' turns",
   );
+  await sessions.deleteSession(channel.id);
+  const remaining = (await roster.activity(ambientTenant())).find((r) => r.userId === user.id);
+  assert.equal(remaining?.turns, 1);
+  assert.equal(remaining?.lastSeenAt, first.createdAt);
+  assert.deepEqual(remaining?.days, [Math.floor(first.createdAt / 86_400_000)]);
 });
 
 test("resolve and get find a user by any sign-in or by its id, with every sign-in listed primary first", async () => {

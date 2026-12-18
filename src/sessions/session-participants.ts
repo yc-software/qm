@@ -1,3 +1,4 @@
+import { distinctKeys } from "./session-admin-reads.ts";
 import { hasAllPeople, rosterIds } from "../directory/person.ts";
 import type { PgPool } from "../persistence/pg-pool.ts";
 import type { Tenant } from "../tenants/context.ts";
@@ -430,7 +431,7 @@ export function createSessionParticipants(
     },
 
     async distinctParticipants(): Promise<string[]> {
-      const rows = await q("SELECT DISTINCT principal_id FROM participants");
+      const rows = await q(`${distinctKeys("participants")} SELECT id AS principal_id FROM keys`);
       return rows.map((r) => r.principal_id as string);
     },
 
