@@ -33,7 +33,7 @@ export class VoiceBridge {
   private waiting: { id: string; offset: number; deadline: number } | null = null;
   private delegation: string | null = null;
   private consumed = -Infinity;
-  private remarked = false;
+  private handedOffThrough = -Infinity;
   private runs: string[] = [];
   private pending = new Set<string>();
   private runDelegations = new Map<string, string>();
@@ -88,9 +88,11 @@ export class VoiceBridge {
         const id = delegation && typeof delegation === "object" ? delegation.id : undefined;
         if (typeof id !== "string" || !id) return [];
         this.append("session.thinking.append", id, "");
-        const earlier = this.release();
         const offset = wireNumber(event.offset_ms) ?? Infinity;
-        if ((this.heard.at(-1)?.end ?? -Infinity) >= offset) return [...earlier, ...this.handOff(id)];
+        if (offset <= Math.max(this.consumed, this.handedOffThrough)) return [];
+        if (Number.isFinite(offset) && offset === this.waiting?.offset) return [];
+        const earlier = this.release();
+        if ((this.heard.at(-1)?.end ?? -Infinity) >= offset) return [...earlier, ...this.handOff(id, offset)];
         this.waiting = { id, offset, deadline: now + SETTLE_SECONDS };
         return earlier;
       }
@@ -113,8 +115,6 @@ export class VoiceBridge {
       fragment.sent = true;
     }
     this.consumed = Math.max(this.consumed, ...pending.map((fragment) => fragment.end));
-    this.remarked = true;
-    this.append("session.thinking.append", id, fill(this.prompts.remarkSent, "words", words));
     return [{ kind: "steer", text: words, delegation: id, remark: true }];
   }
 
@@ -125,15 +125,15 @@ export class VoiceBridge {
   started(run: string, delegation: string | null): void {
     this.observe(run);
     if (delegation !== null) {
-      this.pending.delete(delegation);
       this.runDelegations.set(run, delegation);
+      if (this.pending.delete(delegation)) this.say(this.prompts.started, delegation);
     }
-    this.append("session.thinking.append", delegation, this.prompts.started);
   }
 
   steered(run: string, delegation: string | null, remark: boolean): void {
-    if (delegation !== null) this.runDelegations.set(run, delegation);
-    if (!remark) this.append("session.thinking.append", delegation, this.prompts.steered);
+    if (delegation === null) return;
+    this.runDelegations.set(run, delegation);
+    if (!remark) this.pending.delete(delegation);
   }
 
   say(text: string, delegation: string | null): void {
@@ -141,7 +141,8 @@ export class VoiceBridge {
   }
 
   unconfirmed(delegation: string | null): void {
-    this.append("session.commentary.append", delegation, this.prompts.unconfirmed);
+    if (delegation !== null) this.pending.delete(delegation);
+    this.say(this.prompts.unconfirmed, delegation);
   }
 
   finish(outcome: {
@@ -162,7 +163,6 @@ export class VoiceBridge {
     const lost = this.unsentWhileBusy();
     const words = joinWords(lost);
     for (const fragment of lost) fragment.handled = true;
-    this.remarked = false;
     const text = voiceResult(this.prompts, status, reply, reason, id !== null);
     if (text === null) return null;
     if (words) this.append("session.thinking.append", id, fill(this.prompts.lostWords, "words", words));
@@ -186,10 +186,10 @@ export class VoiceBridge {
     const waiting = this.waiting;
     if (!waiting) return [];
     this.waiting = null;
-    return this.handOff(waiting.id);
+    return this.handOff(waiting.id, waiting.offset);
   }
 
-  private handOff(id: string): VoiceAction[] {
+  private handOff(id: string, offset: number): VoiceAction[] {
     const from = this.consumed;
     const fresh = this.heard.filter((fragment) => fragment.end > from && !fragment.sent);
     const words = joinWords(fresh);
@@ -197,15 +197,12 @@ export class VoiceBridge {
     this.consumed = Math.max(this.consumed, ...fresh.map((fragment) => fragment.end));
     this.delegation = id;
     if (!words) {
-      let note = this.prompts.noRequest;
-      if (this.remarked && this.busy) note = this.prompts.alreadyAdded;
-      else if (this.busy || this.pending.size) note = this.prompts.alreadyWorking;
-      this.append("session.thinking.append", id, note);
+      if (!this.busy && !this.pending.size) this.say(this.prompts.noRequest, id);
       return [];
     }
-    this.remarked = false;
-    if (this.busy) return [{ kind: "steer", text: words, delegation: id, remark: false }];
+    if (Number.isFinite(offset)) this.handedOffThrough = offset;
     this.pending.add(id);
+    if (this.busy) return [{ kind: "steer", text: words, delegation: id, remark: false }];
     return [{ kind: "submit", text: words, delegation: id }];
   }
 
