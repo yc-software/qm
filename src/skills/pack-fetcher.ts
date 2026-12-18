@@ -6,6 +6,7 @@ import { join, relative, sep } from "node:path";
 import { lookup as dnsLookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { credentialRequestHeaders, type CredentialInjection } from "../credentials/credential-injection.ts";
+import { brokerPathAllowed } from "../api/credential-broker.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
 import { commitShaPrefixSchema } from "../util/ids.ts";
 import { isPrivateNetworkIp } from "../util/network.ts";
@@ -133,10 +134,7 @@ export async function resolvePackAuth(
     if (methods && (!methods.includes("GET") || !methods.includes("POST"))) {
       throw new Error("skill pack credential must allow Git HTTP GET and POST");
     }
-    if (
-      credential.allowedPathPrefixes?.length &&
-      !credential.allowedPathPrefixes.some((prefix) => repo.pathname.startsWith(prefix))
-    ) {
+    if (!brokerPathAllowed(repo.pathname, credential.allowedPathPrefixes)) {
       throw new Error(`skill pack credential is not authorized for ${repo.pathname}`);
     }
     return { headers: credentialRequestHeaders(credential), secret: credential.secret };
