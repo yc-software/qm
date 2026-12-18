@@ -10,7 +10,7 @@ import { speakerAvatar } from "./speaker-avatars";
 import { avatarTpl } from "./ui";
 import "./slack-reply.css";
 import { toSlackWire } from "./mention-wire";
-import type { SlackDraft, SlackPost } from "./slack-outbox";
+import { slackDraftKey, type SlackDraft, type SlackPost } from "./slack-outbox";
 
 const FOCUS_REFRESH_MS = 60_000;
 const KNOWN_KEY = "qm-slack-reply-known";
@@ -197,7 +197,7 @@ export class SlackReply extends LitElement {
     if (this.connected === true)
       return html`<div class="slack-reply-box">
         ${embeddedComposer(
-          `slack-reply:${this.sessionId}`,
+          slackDraftKey(this.sessionId),
           {
             prepareSubmit: this.submit,
             runtimeAccount: "company",

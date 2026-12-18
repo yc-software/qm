@@ -61,14 +61,8 @@ test("Slack replies use the normal composer, show at once, and keep a rejected s
     assert.deepEqual(Object.keys(messages[0]!).sort(), ["clientMessageId", "sessionId", "text"]);
     const press = (label: RegExp) =>
       [...sent()!.querySelectorAll("button")].find((button) => label.test(button.textContent!))!.click();
-    const leaveHeld = () => !window.dispatchEvent(new window.Event("beforeunload", { cancelable: true }));
-    assert.equal(leaveHeld(), true);
-    Object.assign(window, { qmDesktop: {} });
-    const updateHeld = !window.dispatchEvent(
-      new window.CustomEvent("qm:prepare-update", { cancelable: true, detail: { ready: false } }),
-    );
-    assert.deepEqual([leaveHeld(), updateHeld], [false, true]);
-    Reflect.deleteProperty(window, "qmDesktop");
+    window.dispatchEvent(new window.Event("pagehide"));
+    assert.match(localStorage.getItem("web-ui:drafts")!, /Hello Slack/);
     press(/Retry/);
     await until(() => messages.length === 2 && /Slack denied/.test(sent()?.textContent ?? ""));
     assert.equal(messages[1]!.clientMessageId, messages[0]!.clientMessageId);
@@ -81,7 +75,6 @@ test("Slack replies use the normal composer, show at once, and keep a rejected s
     await until(() => transcriptReads() > beforeSend);
     await until(() => document.activeElement === widget.querySelector("textarea"));
     assert.doesNotMatch(sent()!.textContent!, /Slack denied/);
-    assert.equal(leaveHeld(), false);
     assert.equal(messages.length, 3);
     recorded = false;
     const again = widget.querySelector("textarea")!;
@@ -91,7 +84,6 @@ test("Slack replies use the normal composer, show at once, and keep a rejected s
     widget.querySelector("form")!.dispatchEvent(new window.Event("submit", { cancelable: true }));
     await until(() => messages.length === 4 && transcriptReads() > beforeUnrecorded);
     assert.equal(document.querySelector(".send-failure"), null);
-    assert.equal(leaveHeld(), false);
     assert.equal(document.querySelectorAll("textarea, .empty-chat").length, 1);
     assert.equal(
       h.requests.some((path) => path === "/api/turn"),

@@ -28,7 +28,6 @@ import { Agent } from "@earendil-works/pi-agent-core";
 import type { Attachment } from "@earendil-works/pi-web-ui";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { SlackOutbox } from "./slack-outbox";
-import { inDesktopApp } from "./desktop-computer";
 import { appTag, openInSurface, reactionChips, slackTitle, slackWireBubble } from "./slack-thread-view";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { UserMessageWithAttachments } from "@earendil-works/pi-web-ui";
@@ -924,21 +923,19 @@ export function createChatSurface(
   const stopAvatarWatch = onSpeakerAvatars(() => {
     drawActiveChat();
   });
-  const onPageHide = () => cleanupEphemeral(true);
+  const onPageHide = (): void => {
+    cleanupEphemeral(true);
+    slackOutbox.saveFailedAsDrafts();
+  };
   window.addEventListener("pagehide", onPageHide);
-  const keepUnsentSlack = (event: Event): void => {
-    if (slackOutbox.unsent()) event.preventDefault();
+  const holdUpdateWhileSlackSends = (event: Event): void => {
+    if (slackOutbox.sending()) event.preventDefault();
   };
-  const askBeforeLeaving = (event: Event): void => {
-    if (!inDesktopApp()) keepUnsentSlack(event);
-  };
-  window.addEventListener("beforeunload", askBeforeLeaving);
-  window.addEventListener("qm:prepare-update", keepUnsentSlack);
+  window.addEventListener("qm:prepare-update", holdUpdateWhileSlackSends);
 
   function dispose(): void {
     window.removeEventListener("pagehide", onPageHide);
-    window.removeEventListener("beforeunload", askBeforeLeaving);
-    window.removeEventListener("qm:prepare-update", keepUnsentSlack);
+    window.removeEventListener("qm:prepare-update", holdUpdateWhileSlackSends);
     syncSubagentRowsRefresh(null);
     redrawHooks.delete(redrawForConnector);
     stopAvatarWatch();
