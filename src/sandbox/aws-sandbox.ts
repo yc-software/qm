@@ -221,8 +221,10 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
     );
   const parked = (rec: StoredMicrovm): boolean =>
     !(rec.orgId && rec.orgId !== configOrgId()) && !rec.provisioning && !activeByMicrovm.has(rec.microvmId);
+  const failingFor = (rec: StoredMicrovm): number =>
+    (rec.lastSnapshotAttemptMs ?? 0) - (rec.lastSnapshotMs ?? rec.createdAtMs);
   const unsaved = (rec: StoredMicrovm): boolean =>
-    parked(rec) && snapshotDue(rec, { homeUnchanged: true }, snapshotIntervalMs);
+    parked(rec) && snapshotDue(rec, { homeUnchanged: true }, Math.max(snapshotIntervalMs, failingFor(rec)));
   const idleSince = (rec: StoredMicrovm, cutoff: number): boolean =>
     parked(rec) && !!rec.lastActivityMs && rec.lastActivityMs <= cutoff;
 
