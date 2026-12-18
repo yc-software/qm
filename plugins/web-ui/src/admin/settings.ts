@@ -3,7 +3,7 @@ import { classMap } from "lit/directives/class-map.js";
 import { repeat } from "lit/directives/repeat.js";
 import { VIEW_TITLE, type AdminPage } from "./sections.ts";
 import { pageHeader, skeletonCards } from "./shared.ts";
-import { saveButton, settingStatus, saveFooter, reviewChange } from "./setting-controls.ts";
+import { saveButton, settingStatus, reviewChange } from "./setting-controls.ts";
 import { SettingState, putSetting } from "./setting-state.ts";
 import {
   credentialsCard,
@@ -12,12 +12,13 @@ import {
   credentialActions,
   credentialState,
 } from "./settings-credentials.ts";
-import { providersCard, useProviders, loadProviders } from "./settings-providers.ts";
+import { providersSection, useProviders, loadProviders } from "./settings-providers.ts";
 import { flagsCard, loadFlags } from "./settings-flags.ts";
 import { decisionsCard, loadDecisions } from "./settings-decisions.ts";
 import { brandingCard } from "./settings-branding.ts";
 import { appHandleCard, appHandleError } from "./settings-app-handle.ts";
-import { runtimesCard } from "./settings-runtimes.ts";
+import { defaultModelsSection, memorySection } from "./settings-runtimes.ts";
+import { modelListSection } from "./settings-model-list.ts";
 import { errMessage } from "../../../chassis/src/errors.ts";
 
 type Model = { id: string; name?: string };
@@ -26,8 +27,7 @@ const runtimeKeys = ["runtime", "cron-runtime", "subagent-runtime", "fallback-ru
 export const RECALL = "memory-embedding-model";
 export const COMPACTION = "compaction-keep-percent";
 export const BUDGET = "history-budget-tokens";
-export const runtimeCardKeys = [...runtimeKeys, RECALL, COMPACTION, BUDGET];
-const modelKeys = [...runtimeCardKeys, "webui-models"];
+const modelKeys = [...runtimeKeys, RECALL, COMPACTION, BUDGET, "webui-models"];
 const runtimeReadKey = (key: string) => key.replace(/-runtime$/, "Runtime");
 export class SettingsState extends SettingState {
   context: Data = {};
@@ -166,6 +166,22 @@ async function freshSoul(current: () => boolean) {
   return current() ? fresh : null;
 }
 
+async function soulConflict(s: SettingsState, current: () => boolean) {
+  const fresh = await freshSoul(current);
+  if (fresh?.ok) refreshSoul(fresh.data);
+  Object.assign(s, {
+    message: "SOUL changed; latest revision loaded and your draft was preserved.",
+    tone: "err",
+  }).render();
+}
+
+async function soulAfterWrite(s: SettingsState, current: () => boolean, done: string): Promise<Data | null> {
+  const fresh = await freshSoul(current);
+  if (fresh && !fresh.ok)
+    Object.assign(s, { message: done + ", but the latest version could not be refreshed.", tone: "warn" }).render();
+  return fresh?.ok ? fresh.data : null;
+}
+
 async function saveSetting(s: SettingsState) {
   let body: Data;
   try {
@@ -181,13 +197,8 @@ async function saveSetting(s: SettingsState) {
   const r = await putSetting(view, view.orgScope, s, s.key, branding);
   if (!r) return;
   if (!r.ok) {
-    if (s.key !== "soul" || r.status !== 409) return;
-    const fresh = await freshSoul(view.current);
-    if (fresh?.ok) refreshSoul(fresh.data);
-    return Object.assign(s, {
-      message: "SOUL changed; latest revision loaded and your draft was preserved.",
-      tone: "err",
-    }).render();
+    if (s.key === "soul" && r.status === 409) await soulConflict(s, view.current);
+    return;
   }
   s.commit(body);
   if (s.key === "branding") {
@@ -195,14 +206,9 @@ async function saveSetting(s: SettingsState) {
     if (![...states.values()].some((x) => x.available && x.dirty)) location.reload();
   }
   if (s.key !== "soul") return;
-  const fresh = await freshSoul(view.current);
+  const fresh = await soulAfterWrite(s, view.current, "Saved");
   if (!fresh) return;
-  if (!fresh.ok)
-    return Object.assign(s, {
-      message: "Saved, but the latest version could not be refreshed.",
-      tone: "warn",
-    }).render();
-  refreshSoul(fresh.data);
+  refreshSoul(fresh);
   if (!s.dirty) Object.assign(s, { message: "Saved", tone: "ok" }).render();
 }
 
@@ -228,26 +234,12 @@ async function restoreSoul(revision: Data) {
   const r = await view.api("PUT", scopeUrl("/soul"), { content: revision.content, expectedVersion });
   s.saving = false;
   if (!view.current()) return;
-  if (!r.ok) {
-    if (r.status === 409) {
-      const fresh = await freshSoul(view.current);
-      if (fresh?.ok) refreshSoul(fresh.data);
-    }
-    const message =
-      r.status === 409
-        ? "SOUL changed; latest revision loaded and your draft was preserved."
-        : r.data?.message || "Restore failed.";
-    return Object.assign(s, { message, tone: "err" }).render();
-  }
-  const fresh = await freshSoul(view.current);
+  if (r.status === 409) return soulConflict(s, view.current);
+  if (!r.ok) return Object.assign(s, { message: r.data?.message || "Restore failed.", tone: "err" }).render();
+  const fresh = await soulAfterWrite(s, view.current, "Restored");
   if (!fresh) return;
-  if (!fresh.ok)
-    return Object.assign(s, {
-      message: "Restored, but the latest version could not be refreshed.",
-      tone: "warn",
-    }).render();
-  if (JSON.stringify(s.collect(false)) === draftBefore) load(fresh.data, view.orgScope, "soul");
-  else refreshSoul(fresh.data);
+  if (JSON.stringify(s.collect(false)) === draftBefore) load(fresh, view.orgScope, "soul");
+  else refreshSoul(fresh);
   if (!s.dirty)
     Object.assign(s, { message: "Version " + revision.version + " restored as a new revision", tone: "ok" }).render();
 }
@@ -305,7 +297,7 @@ function template() {
   const view = page.view;
   const s = (key: string) => states.get(key)!;
   const cards: Data = {
-    models: () => [runtimesCard(), providersCard(), modelsCard(s("webui-models"))],
+    models: () => [defaultModelsSection(), modelListSection(s("webui-models")), providersSection(), memorySection()],
     credentials: () => [credentialsCard(), keychainCard()],
     customize: () => [
       soulCard(s("soul")),
@@ -320,80 +312,13 @@ function template() {
       <div id="view-governance">${skeletonCards(`Loading ${(VIEW_TITLE[view] || view).toLowerCase()}…`, 3)}</div>`;
   return html`${pageHeader({ actions: view === "credentials" ? credentialActions() : nothing })}
     <div id="view-governance">
-      <div class=${view === "credentials" ? "settings-sections" : "governance-content"}>
+      <div class=${view === "customize" ? "governance-content" : "settings-sections"}>
         ${status ? html`<p class="hint" role="status">${status}</p>` : nothing}${cards[view]()}
       </div>
     </div>`;
 }
 
 const value = (event: Event) => (event.target as HTMLInputElement).value;
-const label = (s: SettingsState, id: string) => {
-  const m = s.catalog.find((x) => x.id === id);
-  return m?.name && m.name !== id ? `${m.name} (${id})` : id;
-};
-function modelsCard(s: SettingsState) {
-  const ids: string[] = s.draft.ids || [];
-  const available = s.catalog.filter((m) => !ids.includes(m.id));
-  const canAdd = available.some((m) => m.id === s.selected);
-  return html`<section
-    class=${classMap({ card: true, "sv-models": true, hidden: !s.available, dirty: s.dirty })}
-    id="card-webui-models"
-  >
-    <div class="head"><h2>Enabled models</h2></div>
-    <div class="body">
-      <div class="model-add-row">
-        <div class="model-add-field">
-          <label for="webui-models-add">Add a model</label
-          ><input
-            id="webui-models-add"
-            list="webui-models-options"
-            autocomplete="off"
-            placeholder="Search models…"
-            .value=${s.selected}
-            ?disabled=${!available.length}
-            @input=${(e: Event) => {
-              s.selected = value(e);
-              s.render();
-            }}
-            @keydown=${(e: KeyboardEvent) => e.key === "Enter" && canAdd && s.add()}
-          /><datalist id="webui-models-options">
-            ${available.map((m) => html`<option value=${m.id}>${label(s, m.id)}</option>`)}
-          </datalist>
-        </div>
-        <button class="btn" type="button" id="webui-models-add-button" ?disabled=${!canAdd} @click=${() => s.add()}>
-          + Add model
-        </button>
-      </div>
-      <div id="webui-models-list" class="model-list">
-        <p id="webui-models-empty" class=${classMap({ hint: true, hidden: !!ids.length })}>
-          No additional models enabled.
-        </p>
-        ${repeat(
-          ids,
-          (id) => id,
-          (id) =>
-            html`<span data-chip=${id} class="model-chip"
-              ><span>${label(s, id)}</span
-              ><button class="btn" type="button" aria-label=${"Remove " + id} @click=${() => s.remove(id)}>
-                <svg
-                  width="12"
-                  height="12"
-                  viewBox="0 0 16 16"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.5"
-                  stroke-linecap="round"
-                  aria-hidden="true"
-                >
-                  <path d="m4 4 8 8M12 4l-8 8" />
-                </svg></button
-            ></span>`,
-        )}
-      </div>
-    </div>
-    ${saveFooter(s)}
-  </section>`;
-}
 function soulCard(s: SettingsState) {
   const saved = JSON.parse(s.baseline).content || "";
   const content = s.draft.content || "";

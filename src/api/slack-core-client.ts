@@ -52,6 +52,7 @@ import { ambientTenant, type Tenant } from "../tenants/context.ts";
 import type { DeliveryLane, SlackDeliveryJobs } from "../slack/delivery-jobs.ts";
 
 interface StoredApprovalView extends Omit<PendingApproval, "reason"> {
+  batch?: PendingApproval[];
   createdAt?: number;
   reason?: string;
   sessionId?: string;
@@ -301,7 +302,7 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
     },
 
     submitTurn(body, tenant) {
-      return deps.app.turn({ ...body, surface: turnSurface(body) }, undefined, tenant);
+      return deps.app.turn({ ...body, surface: turnSurface(body) }, undefined, undefined, tenant);
     },
 
     waitRun: createRunWaiter({
@@ -324,6 +325,7 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
       const record = await deps.app.getApproval(requestId);
       if (!record) return null;
       return {
+        ...(record.batch ? { batch: record.batch } : {}),
         requestId: record.requestId,
         ...(record.createdAt !== undefined ? { createdAt: record.createdAt } : {}),
         command: record.command,
@@ -333,6 +335,9 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
         ...(record.summary !== undefined ? { summary: record.summary } : {}),
         ...(record.summaryDetail !== undefined ? { summaryDetail: record.summaryDetail } : {}),
         ...(record.grantModes !== undefined ? { grantModes: record.grantModes } : {}),
+        ...(record.grantCovers ? { grantCovers: record.grantCovers } : {}),
+        ...(record.grantCaution ? { grantCaution: record.grantCaution } : {}),
+        ...(record.call ? { call: record.call } : {}),
         ...(record.kind !== undefined ? { kind: record.kind } : {}),
         ...(record.request !== undefined ? { request: record.request as unknown as Record<string, unknown> } : {}),
       };

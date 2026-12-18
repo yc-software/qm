@@ -5,6 +5,8 @@ import { deliveryCandidatesFor } from "../src/core/orchestrator/turn-helpers.ts"
 import { jsonbStringify } from "../src/util/text.ts";
 import { createSessionMailbox, type SessionMessage } from "../src/sessions/session-mailbox.ts";
 import { test } from "node:test";
+import { createAgentTools } from "../src/agent/agent-tools.ts";
+import { call, fakeToolContext } from "./support/agent-tools-fixtures.ts";
 import assert from "node:assert/strict";
 import {
   requiresDelegation,
@@ -251,7 +253,7 @@ async function webChildRig(audience: Principal[] = [actor]) {
   const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
     session: room,
     scopeId: scope,
-    request: { surface: "web", conversation: webConversation, actor },
+    request: { surface: "web", conversation: webConversation, actor, origin: { kind: "human" } },
   });
   const opened = await api.open({ task: "inspect logs" });
   assert.ok(opened.ok);
@@ -265,12 +267,35 @@ async function webChildRig(audience: Principal[] = [actor]) {
 
 test("a finished child wakes an idle web parent without spine tools once", async () => {
   const r = await webChildRig();
+  const current = fakeToolContext();
+  const waits: number[] = [];
+  current.sessionSyscalls = {
+    ...r.api,
+    receive: async (ms = 0) => {
+      waits.push(ms);
+      return [];
+    },
+  };
+  const tools = createAgentTools({ current });
+  assert.ok(tools.some((tool) => tool.name === "execute"));
+  await call(
+    tools.find((tool) => tool.name === "subagents")!,
+    { action: "wait", timeoutMs: 60000 },
+  );
+  assert.ok(waits.length && waits.every((ms) => ms === 0));
   assert.equal(await r.deliver(), false);
   assert.equal(await r.deliver(), false);
   const wakes = await r.runs.inFlightForThread(r.room.threadRef);
   assert.equal(wakes.length, 1);
   assert.equal(wakes[0]!.dedupKey, r.wakeKey);
   assert.equal(wakes[0]!.request.surfaceTools, undefined);
+  const factory = testSessionSyscalls({ ...r, maxAttempts: 3 });
+  const binding = { session: r.room, scopeId: scope, request: wakes[0]!.request };
+  assert.equal(factory.forTurn(binding).backgroundSubagents, true);
+  for (const kind of ["direct", "automation", "ambient"] as const) {
+    const request = { ...binding.request, origin: { kind } };
+    assert.equal(factory.forTurn({ ...binding, request }).backgroundSubagents, kind === "direct");
+  }
   assert.equal(wakes[0]!.request.actor.id, actor.id);
   assert.equal((await r.mailbox.pending(r.room.id)).length, 1);
 });

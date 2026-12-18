@@ -41,7 +41,7 @@ type Step =
   | ((turn: AgentTurnInput) => Promise<void>)
   | { search: string }
   | { memory: string }
-  | { call: { server?: string; tool: string; args?: Row } }
+  | { call: { server?: string; tool: string; args?: Row; purpose?: string } }
   | "revoke"
   | "crash";
 interface Call {
@@ -226,6 +226,17 @@ async function brainApp(t: { after(fn: () => Promise<void>): void }, config = te
       ...binding,
     });
   };
+  const scopeBrain = async (sources: string[][]) => {
+    await admin("PUT", "/v1/admin/memory-registry/brains/beta", {
+      preset: "gbrain-scope-v5",
+      url: "https://brain.beta.example/mcp",
+      clientId: "qm",
+      clientSecret: "brain-secret",
+      label: "Shared",
+    });
+    for (const [id, scope] of sources)
+      await admin("PUT", `/v1/admin/memory-registry/bindings/${id}`, { brain: "beta", scope, sourceId: id });
+  };
   await bind("acme", "Acme brain");
   const turn = async (steps: Step[], request: TurnExtra = {}) => {
     script.splice(0, script.length, ...steps);
@@ -240,7 +251,16 @@ async function brainApp(t: { after(fn: () => Promise<void>): void }, config = te
     });
     return runs.length > before ? runs.at(-1)! : undefined;
   };
-  return { built, acme, beta, admin, bind, turn, base: `http://localhost:${(server.address() as AddressInfo).port}` };
+  return {
+    built,
+    acme,
+    beta,
+    admin,
+    bind,
+    scopeBrain,
+    turn,
+    base: `http://localhost:${(server.address() as AddressInfo).port}`,
+  };
 }
 
 const lookups = (brain: { calls: Call[] }) => {
@@ -274,22 +294,14 @@ test("a captionless personal turn keeps the earlier conversation out of automati
 
 test("the same member recalls only the room and company sources in an internal channel turn", async (t) => {
   const config = testConfig({ memoryCard: "off" });
-  const { acme, beta, turn, admin, built, base } = await brainApp(t, config);
+  const { acme, beta, turn, admin, scopeBrain, built, base } = await brainApp(t, config);
   acme.facts.set("dm", "Private train ticket");
   beta.facts.set("atlas", "Atlas room milestone");
   beta.facts.set("company", "Company picnic timetable");
-  await admin("PUT", "/v1/admin/memory-registry/brains/beta", {
-    preset: "gbrain-scope-v5",
-    url: "https://brain.beta.example/mcp",
-    clientId: "qm",
-    clientSecret: "brain-secret",
-    label: "Shared",
-  });
-  for (const [id, scope] of [
+  await scopeBrain([
     ["atlas", "channel:C1"],
     ["company", "org"],
-  ])
-    await admin("PUT", `/v1/admin/memory-registry/bindings/${id}`, { brain: "beta", scope, sourceId: id });
+  ]);
   assert.match((await turn([]))!.environment!, /Private train ticket/);
   assert.equal(beta.calls.length, 0);
   const dmCalls = acme.calls.length;
@@ -499,7 +511,7 @@ test("the same member recalls only the room and company sources in an internal c
 });
 
 test("an internal room reads its own and the company's sources as scope reads that stay out of the transcript, and a DM, another room, a guest or a person-mode client gets nothing", async (t) => {
-  const { acme, beta, turn, admin, built } = await brainApp(t);
+  const { acme, beta, turn, scopeBrain, built } = await brainApp(t);
   acme.facts.set("dm", "Private train ticket");
   acme.pages.push(PAGE);
   beta.pages.push(
@@ -507,19 +519,11 @@ test("an internal room reads its own and the company's sources as scope reads th
     { ...PAGE, source_id: "company", slug: "handbook/travel" },
     { ...PAGE, source_id: "foreign", slug: "projects/borealis" },
   );
-  await admin("PUT", "/v1/admin/memory-registry/brains/beta", {
-    preset: "gbrain-scope-v5",
-    url: "https://brain.beta.example/mcp",
-    clientId: "qm",
-    clientSecret: "brain-secret",
-    label: "Shared",
-  });
-  for (const [id, scope] of [
+  await scopeBrain([
     ["atlas", "channel:C1"],
     ["company", "org"],
     ["foreign", "channel:C2"],
-  ])
-    await admin("PUT", `/v1/admin/memory-registry/bindings/${id}`, { brain: "beta", scope, sourceId: id });
+  ]);
   const members = [{ externalId: "U1" }, { externalId: "U2" }];
   const sync = async (guests: string[] = []) => {
     await built.directory.replace([
@@ -871,8 +875,10 @@ test("a lookup outlasts recall's timeout, and a refusal or failure answers with 
 test("strict posture holds a brain lookup for approval, and dangerous runs it", async (t) => {
   const { built, acme, turn } = await brainApp(t);
   await built.config.setSecurityPosture(personalScope("U1"), "strict");
-  assert.match((await turn([whois]))!.texts[0]!, /needs human approval/);
-  assert.deepEqual(lookups(acme), [VOLUNTEER]);
+  assert.match((await turn([whois]))!.texts[0]!, /Call again with `purpose`/, "a held call asks in the agent's words");
+  const asked = { call: { ...whois.call, purpose: "Can I look up Priya Raman?" } };
+  assert.match((await turn([asked]))!.texts[0]!, /needs human approval/);
+  assert.deepEqual(lookups(acme), [VOLUNTEER, VOLUNTEER]);
   await built.config.setSecurityPosture(personalScope("U1"), "dangerous");
   assert.match((await turn([whois]))!.texts[0]!, /"query":"Priya Raman"/);
 });

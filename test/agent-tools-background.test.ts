@@ -18,12 +18,13 @@ import {
 
 test("background dispatches each action and emits tool_call/tool_result", async () => {
   const { emitted, ref } = recordingRef();
-  const background = createAgentTools(ref).find((t) => t.name === "background");
+  const tools = createAgentTools(ref);
+  const background = tools.find((t) => t.name === "background");
   assert.ok(background);
 
   const started = textOut(
     await call(
-      createAgentTools(ref).find((t) => t.name === "execute"),
+      tools.find((t) => t.name === "execute"),
       { background: true, command: "npm run build", purpose: "Run background tests" },
     ),
   );

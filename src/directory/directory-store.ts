@@ -1,3 +1,4 @@
+import type { TeamsBot } from "../surfaces/teams/ids.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { PrincipalType, ScopeId } from "../types.ts";
 
@@ -100,6 +101,7 @@ export interface DirectoryStore {
   getMany(principalIds: readonly string[]): Promise<Map<string, DirectoryMember>>;
   get(principalId: string): Promise<DirectoryMember | null>;
   getBySlackIds(slackIds: readonly string[]): Promise<Map<string, DirectoryMember>>;
+  membersForSlackUser(slackUserId: string): Promise<DirectoryMember[]>;
   resolve(query: string): Promise<RecipientResolution>;
   resolveChannel(query: string): Promise<ChannelResolution>;
   channelMember(channelId: string, principalId: string): Promise<boolean>;
@@ -145,6 +147,7 @@ export interface DirectoryStore {
   tenantsForEmail?(email: string): Promise<SignInTenant[]>;
   tenantsForPrincipal?(principal: string): Promise<SignInTenant[]>;
   setAppHandle?(handle: string): Promise<"ok" | "taken" | "app_taken">;
+  setTeamsBot?(tenant: Tenant, bot: TeamsBot | null): Promise<"ok" | "taken">;
   tenantForAppHost?(label: string): Promise<string | undefined>;
 }
 

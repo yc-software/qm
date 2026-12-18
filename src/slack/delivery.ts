@@ -521,6 +521,21 @@ export interface PostVerifyClient {
   };
 }
 
+export async function findInConversation<T>(
+  readPage: (cursor: string | undefined) => Promise<unknown>,
+  pick: (page: unknown) => T | undefined,
+): Promise<T | undefined> {
+  let cursor: string | undefined;
+  do {
+    const page = await readPage(cursor);
+    const hit = pick(page);
+    if (hit !== undefined) return hit;
+    cursor =
+      (page as { response_metadata?: { next_cursor?: string } }).response_metadata?.next_cursor?.trim() || undefined;
+  } while (cursor);
+  return undefined;
+}
+
 export async function findPostedByKey(
   client: PostVerifyClient,
   args: PostMessageArgs,
@@ -528,33 +543,27 @@ export async function findPostedByKey(
   oldest: string,
 ): Promise<{ ts: string; channel: string } | undefined> {
   const channel = args.channel;
-  let cursor: string | undefined;
-  do {
-    const paging = {
-      channel,
-      limit: 100,
-      include_all_metadata: true,
-      oldest,
-      inclusive: true,
-      ...(cursor ? { cursor } : {}),
-    };
-    const scan = args.thread_ts
-      ? await client.conversations.replies({ ...paging, ts: args.thread_ts })
-      : await client.conversations.history(paging);
-    const page = scan as {
-      messages?: Array<{
-        ts?: string;
-        metadata?: { event_type?: string; event_payload?: { idempotency_key?: string } };
-      }>;
-      response_metadata?: { next_cursor?: string };
-    };
-    const hit = (page.messages ?? []).find(
-      (m) => m.metadata?.event_type === "qm_delivery" && m.metadata.event_payload?.idempotency_key === idempotencyKey,
-    );
-    if (hit?.ts) return { ts: String(hit.ts), channel };
-    cursor = page.response_metadata?.next_cursor?.trim() || undefined;
-  } while (cursor);
-  return undefined;
+  type Posted = { ts?: string; metadata?: { event_type?: string; event_payload?: { idempotency_key?: string } } };
+  const ts = await findInConversation(
+    (cursor) => {
+      const paging = {
+        channel,
+        limit: 100,
+        include_all_metadata: true,
+        oldest,
+        inclusive: true,
+        ...(cursor ? { cursor } : {}),
+      };
+      return args.thread_ts
+        ? client.conversations.replies({ ...paging, ts: args.thread_ts })
+        : client.conversations.history(paging);
+    },
+    (page) =>
+      ((page as { messages?: Posted[] }).messages ?? []).find(
+        (m) => m.metadata?.event_type === "qm_delivery" && m.metadata.event_payload?.idempotency_key === idempotencyKey,
+      )?.ts,
+  );
+  return ts ? { ts: String(ts), channel } : undefined;
 }
 
 export function recoveryVerifyOldest(createdAt: number | undefined, editRef: string | undefined): string | undefined {

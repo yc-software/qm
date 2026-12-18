@@ -51,6 +51,10 @@ async function purgeSessionRows(
     tenantId,
     sessionIds,
   ]);
+  await client.query("DELETE FROM approval_grants WHERE tenant_id = $1 AND session_id = ANY($2::text[])", [
+    tenantId,
+    sessionIds,
+  ]);
   if (!threadRefs.length) return;
   const goneRuns = await client.query<{ id: string }>(
     "DELETE FROM runs WHERE tenant_id = $1 AND session_id = ANY($2::text[]) AND status NOT IN ('pending', 'running') RETURNING id",
@@ -82,18 +86,19 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
   const descendantsOf = async (rootIds: readonly string[]): Promise<SessionDescendant[]> => {
     if (!rootIds.length) return [];
     const rows = await q(
-      `WITH RECURSIVE tree(id, root_id, thread_ref, scope_id) AS (
-         SELECT id, parent_session_id, thread_ref, scope_id FROM sessions WHERE parent_session_id = ANY($1::text[])
+      `WITH RECURSIVE tree(id, root_id, thread_ref, parent_id, scope_id) AS (
+         SELECT id, parent_session_id, thread_ref, parent_session_id, scope_id FROM sessions WHERE parent_session_id = ANY($1::text[])
          UNION
-         SELECT c.id, t.root_id, c.thread_ref, c.scope_id FROM tree t
+         SELECT c.id, t.root_id, c.thread_ref, t.id, c.scope_id FROM tree t
            CROSS JOIN LATERAL (SELECT id, thread_ref, scope_id FROM sessions WHERE parent_session_id = t.id OFFSET 0) c
        )
-       SELECT id, root_id, thread_ref, scope_id FROM tree`,
+       SELECT id, root_id, thread_ref, parent_id, scope_id FROM tree`,
       [[...rootIds]],
     );
     return rows.map((r) => ({
       id: r.id as string,
       rootId: r.root_id as string,
+      parentId: r.parent_id as string,
       threadRef: r.thread_ref as string,
       scopeId: r.scope_id as ScopeId,
     }));
@@ -483,8 +488,7 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       return (rows[0]?.origin as SessionOrigin | undefined) ?? "conversation";
     },
 
-    async listDescendantsForParticipant(rootId, principalId, limit): Promise<Session[]> {
-      const ids = (await descendantsOf([rootId])).map((d) => d.id).slice(0, Math.max(0, Math.floor(limit)));
+    async listDescendantsForParticipant(principalId, ids): Promise<Session[]> {
       if (!ids.length) return [];
       const rows = await q(
         participantSessionsSql(" AND s.id = ANY($2::text[])", LIST_COLUMNS, "$3") + " ORDER BY s.created_at, s.id",
@@ -495,14 +499,14 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
 
     async sameScopeAncestors(threadRefs) {
       const rows = await q(
-        `WITH RECURSIVE up(leaf_scope, id, scope_id, parent_id, depth, path) AS (
-           SELECT l.scope_id, p.id, p.scope_id, p.parent_session_id, 1, ARRAY[l.id, p.id]
-             FROM sessions l JOIN sessions p ON p.id = l.parent_session_id AND p.id <> l.id WHERE l.thread_ref = ANY($1::text[])
+        `WITH RECURSIVE up(leaf_scope, tenant_id, id, scope_id, parent_id, depth, path) AS (
+           SELECT l.scope_id, p.tenant_id, p.id, p.scope_id, p.parent_session_id, 1, ARRAY[l.id, p.id]
+             FROM sessions l JOIN sessions p ON p.tenant_id = l.tenant_id AND p.id = l.parent_session_id AND p.id <> l.id WHERE l.thread_ref = ANY($1::text[])
            UNION ALL
-           SELECT u.leaf_scope, p.id, p.scope_id, p.parent_session_id, u.depth + 1, u.path || p.id FROM up u
-             CROSS JOIN LATERAL (SELECT * FROM sessions WHERE id = u.parent_id OFFSET 0) p WHERE NOT p.id = ANY(u.path)
-         ), hits AS (SELECT id, min(depth) AS depth FROM up WHERE scope_id = leaf_scope GROUP BY id)
-         SELECT s.* FROM hits JOIN sessions s ON s.id = hits.id ORDER BY hits.depth, s.id`,
+           SELECT u.leaf_scope, p.tenant_id, p.id, p.scope_id, p.parent_session_id, u.depth + 1, u.path || p.id FROM up u
+             CROSS JOIN LATERAL (SELECT * FROM sessions WHERE tenant_id = u.tenant_id AND id = u.parent_id OFFSET 0) p WHERE NOT p.id = ANY(u.path)
+         ), hits AS (SELECT tenant_id, id, min(depth) AS depth FROM up WHERE scope_id = leaf_scope GROUP BY tenant_id, id)
+         SELECT s.* FROM hits JOIN sessions s ON s.tenant_id = hits.tenant_id AND s.id = hits.id ORDER BY hits.depth, s.id`,
         [[...threadRefs]],
       );
       return rows.map(rowToSession);

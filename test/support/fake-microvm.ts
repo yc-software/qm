@@ -11,7 +11,6 @@ interface FakeBody {
   id: string;
   endpoint: string;
   state: MicrovmLifecycleState;
-  createdAtMs: number;
   fs: Map<string, Uint8Array>;
 }
 
@@ -33,7 +32,6 @@ export function installFakeMicrovm(): FakeMicrovm {
   const bodies = new Map<string, FakeBody>();
   const s3store = new Map<string, Uint8Array>();
   let n = 0;
-  const self = { runCount: 0, failS3Reads: false } as FakeMicrovm;
 
   const byEndpoint = (endpoint: string): FakeBody | undefined =>
     [...bodies.values()].find((b) => b.endpoint === endpoint);
@@ -58,7 +56,7 @@ export function installFakeMicrovm(): FakeMicrovm {
     },
     async runMicrovm(): Promise<MicrovmDescription> {
       const id = `mvm-${++n}`;
-      bodies.set(id, { id, endpoint: `${id}.fake.on.aws`, state: "RUNNING", createdAtMs: Date.now(), fs: new Map() });
+      bodies.set(id, { id, endpoint: `${id}.fake.on.aws`, state: "RUNNING", fs: new Map() });
       self.runCount++;
       return { microvmId: id, endpoint: `${id}.fake.on.aws`, state: "RUNNING" };
     },
@@ -223,15 +221,19 @@ export function installFakeMicrovm(): FakeMicrovm {
     },
   };
 
-  self.api = api;
-  self.s3 = s3;
-  self.fetchImpl = fetchImpl;
-  self.bodies = bodies;
-  self.s3store = s3store;
-  self.commands = [];
-  self.killBody = (id: string) => {
-    const b = bodies.get(id);
-    if (b) b.state = "TERMINATED";
+  const self: FakeMicrovm = {
+    api,
+    s3,
+    fetchImpl,
+    bodies,
+    s3store,
+    commands: [],
+    runCount: 0,
+    failS3Reads: false,
+    killBody: (id) => {
+      const b = bodies.get(id);
+      if (b) b.state = "TERMINATED";
+    },
   };
   return self;
 }

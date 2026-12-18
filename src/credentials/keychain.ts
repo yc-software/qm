@@ -335,6 +335,7 @@ interface CreateAskInput {
   requesterSeq?: number;
   requesterMessageTs?: string;
   ownerSurfaceUser?: Pick<SurfaceUser, "surface" | "account" | "id">;
+  ownerSpoke?: boolean;
   purpose: string;
   requestedMode?: GrantMode;
   botActor?: boolean;
@@ -675,6 +676,13 @@ export function createKeychain(deps: {
       );
       return null;
     }
+  }
+
+  async function getCredentials(ids: readonly string[]): Promise<Map<string, KeychainCredentialMeta>> {
+    const unique = [...new Set(ids)];
+    if (!unique.length) return new Map();
+    const recs = await deps.creds.getMany(unique);
+    return new Map(recs.map((rec) => [rec.id, toMeta(rec)]));
   }
 
   async function activeGrantsFor(scopeId: ScopeId): Promise<KeychainGrant[]> {
@@ -1339,12 +1347,7 @@ export function createKeychain(deps: {
       return rec ? toMeta(rec) : null;
     },
 
-    async getCredentials(ids) {
-      const unique = [...new Set(ids)];
-      if (!unique.length) return new Map();
-      const recs = await deps.creds.getMany(unique);
-      return new Map(recs.map((rec) => [rec.id, toMeta(rec)]));
-    },
+    getCredentials,
 
     async readOwnSecret(ownerId, id) {
       const rec = await getOwned(ownerId, id);
@@ -1404,11 +1407,14 @@ export function createKeychain(deps: {
 
     async grantsForScope(scopeId, opts) {
       const out: Array<{ grant: KeychainGrant; credential: KeychainCredentialMeta }> = [];
-      for (const grant of await activeGrantsFor(scopeId)) {
-        if (!opts?.includePersonGrants && grant.botActor !== true) continue;
-        const cred = await deps.creds.get(grant.credentialId);
-        if (cred && (cred.managed === "connector" || !credExpired(cred, now())))
-          out.push({ grant, credential: toMeta(cred) });
+      const grants = (await activeGrantsFor(scopeId)).filter(
+        (grant) => opts?.includePersonGrants || grant.botActor === true,
+      );
+      const credentials = await getCredentials(grants.map((grant) => grant.credentialId));
+      for (const grant of grants) {
+        const credential = credentials.get(grant.credentialId);
+        if (credential && (credential.managed === "connector" || !credExpired(credential, now())))
+          out.push({ grant, credential });
       }
       return out;
     },
@@ -1434,13 +1440,11 @@ export function createKeychain(deps: {
         const a = await freshAsk(rec, t);
         if (askTask(a) !== task) continue;
         if (a.status === "pending") return { ask: a, existing: true };
-        if (a.status === "approved") break;
-        if (a.status === "declined" || a.status === "expired") {
-          throw new KeychainError(
-            409,
-            "the owner declined or did not answer this task's earlier request, so it isn't asked again; the owner can still share it from their own conversation",
-          );
-        }
+        if (a.status === "approved" || input.ownerSpoke) break;
+        throw new KeychainError(
+          409,
+          `the owner ${a.status === "declined" ? "declined" : "did not answer"} this task's earlier request, so it isn't asked again; if the owner asks here to share it, file a new ask while handling their message and their card is the consent`,
+        );
       }
       const ask: KeychainAsk = {
         id: randomBytes(6).toString("hex"),
@@ -1815,6 +1819,7 @@ export interface KeychainManifestInput {
   entriesByOwner: Map<string, KeychainCredentialMeta[]>;
   connectorsByOwner?: Map<string, ConnectorMeta[]>;
   scopeGrants: Array<{ grant: KeychainGrant; credential: KeychainCredentialMeta }>;
+  unshared?: number;
   execution?: Array<{
     handle: string;
     ownerId: string;
@@ -1923,6 +1928,54 @@ function listed(c: Pick<KeychainCredential, "managed" | "kind">): boolean {
 
 const ORGANIZATION_OWNER_KEY = personKey("Organization");
 
+export const grantable = (c: KeychainCredentialMeta): boolean => c.kind !== "broker" && !isBackendCredential(c);
+
+export const liveConnector = (c: Pick<ConnectorMeta, "connected" | "needsReconnect"> | undefined): boolean =>
+  !!c?.connected && !c.needsReconnect;
+
+export async function turnScopeGrants(
+  keychain: Pick<Keychain, "grantsForScope">,
+  scopeId: ScopeId,
+  personaScope: ScopeId | undefined,
+  botActor: boolean,
+): Promise<Array<Awaited<ReturnType<Keychain["grantsForScope"]>>[number] & { grantScope: ScopeId }>> {
+  const rows = (
+    await Promise.all(
+      [scopeId, ...(personaScope ? [personaScope] : [])].map(async (grantScope) =>
+        (
+          await keychain.grantsForScope(grantScope, { includePersonGrants: !botActor || grantScope === personaScope })
+        ).map((row) => ({ ...row, grantScope })),
+      ),
+    )
+  ).flat();
+  return rows.filter((row, i) => rows.findIndex((r) => r.credential.id === row.credential.id) === i);
+}
+
+export const mayListUnshared = (turn: { botActor?: boolean; internalAudience?: boolean }): boolean =>
+  !turn.botActor && turn.internalAudience === true;
+
+export function unsharedCredentials(
+  turn: { actorId: string; ownerConnections?: boolean; keychainMembers?: KeychainManifestInput["members"] },
+  keychain: Pick<KeychainManifestInput, "entriesByOwner" | "connectorsByOwner">,
+  shared: ReadonlySet<string>,
+  now: number = Date.now(),
+): Array<{ owner: string; service: string; handle: string }> {
+  const owners: KeychainManifestInput["members"] = [
+    ...(turn.ownerConnections ? [] : [{ id: turn.actorId }]),
+    ...(turn.keychainMembers ?? []).filter((p) => !samePerson(p.id, turn.actorId)),
+  ];
+  return owners.flatMap((owner) =>
+    [
+      ...(keychain.entriesByOwner.get(owner.id) ?? [])
+        .filter((c) => !shared.has(c.id) && grantable(c) && !credExpired(c, now))
+        .map((c) => ({ service: c.service, handle: credentialHandle(c) })),
+      ...(keychain.connectorsByOwner?.get(owner.id) ?? [])
+        .filter((c) => !shared.has(c.credentialId) && liveConnector(c))
+        .map((c) => ({ service: connectorHostLabel(c.host), handle: connectorHandle(c.host, c.accountType) })),
+    ].map((row) => ({ owner: owner.displayName ?? owner.id, ...row })),
+  );
+}
+
 export interface KeychainManifestEntry {
   ownerId: string;
   ownerName: string;
@@ -2023,7 +2076,11 @@ export function renderKeychainManifest(
     lines.push(`### ${ownerNames.get(owner)}`, ...sorted.map((item) => item.text));
     manifestEntries.push(...sorted);
   }
-  if (!owners.length) lines.push("No credentials available.");
+  if (!owners.length) lines.push("No credentials currently shared with this conversation.");
+  if (input.unshared)
+    lines.push(
+      `${input.unshared} ${input.unshared === 1 ? "credential is owned by someone" : "credentials are owned by people"} here but not shared. Before saying a service isn't connected or asking for a new key, check \`GET /v1/keychain/unshared\`. When a request needs one of them or works on someone's account (their inbox, calendar, a key), filing an ask with the request-access skill is how you ask the owner, so file it right away rather than turning the request down, offering to, or asking them in chat to share (from a subagent if you can't run commands here; standing for ongoing work). An ask grants nothing by itself, even for private data like someone's DMs: it puts an approval card in front of the owner, their only way to consent. Nothing typed in chat counts, whoever types it.`,
+    );
   return { text: lines.join("\n"), entries: manifestEntries };
 }
 

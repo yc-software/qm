@@ -422,3 +422,16 @@ test("a background subscriber hears each event inside the event's tenant", async
     { at: 9, tenant },
   );
 });
+
+test("a failed working update still returns the run its insert committed", async () => {
+  const built = freshApp();
+  const thread = "web:U1:announce-fails";
+  const getByThread = built.sessions.getByThread;
+  built.sessions.getByThread = async () => {
+    built.sessions.getByThread = getByThread;
+    throw new Error("session lookup failed");
+  };
+  const { run, deduped } = await built.runs.enqueue({ sessionId: thread, request: resolvedDm("hi", thread) });
+  assert.equal(deduped, false);
+  assert.deepEqual((await built.runs.get(run.id))?.status, "pending");
+});

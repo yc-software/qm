@@ -68,6 +68,7 @@ interface Incoming {
   rawText: string;
   subtype?: string;
   files: SlackFile[];
+  content?: () => Promise<{ text: string; files: SlackFile[] }>;
   threadTs?: string;
   ts: string;
   unprompted?: boolean;
@@ -213,6 +214,7 @@ export function createTurnHandler(deps: {
 
   async function handleIncoming(inc: Incoming, client: any): Promise<void> {
     deps.markEvent?.();
+    const content = inc.content?.();
     let classified: { actor: ActorAssertion; timezone?: string };
     if (inc.actor) classified = { actor: inc.actor };
     else if (inc.prefetched)
@@ -231,10 +233,12 @@ export function createTurnHandler(deps: {
     if (deps.allowActor && !deps.allowActor(classified.actor)) return;
     const actor = botAuthoredActor(classified.actor, inc, ids.identityMode);
     const timezone = classified.timezone;
-    const text = resolveMentions(
-      decodeSlackEntities(inc.rawText).trim(),
-      ids.botUserId && ids.botHandle ? new Map([[ids.botUserId, ids.botHandle]]) : undefined,
-    );
+    const plainText = (raw: string): string =>
+      resolveMentions(
+        decodeSlackEntities(raw).trim(),
+        ids.botUserId && ids.botHandle ? new Map([[ids.botUserId, ids.botHandle]]) : undefined,
+      );
+    const text = plainText(inc.rawText);
     if (!hasContent(text, inc.files)) return;
 
     let audience: ActorAssertion[] = [actor];
@@ -400,7 +404,9 @@ export function createTurnHandler(deps: {
         nameById = serialized.view.nameById;
       }
 
-      const ownFiles = [...inc.files, ...threadFiles].map((f) =>
+      const unfurled = await content;
+      const turnText = unfurled ? plainText(unfurled.text) : text;
+      const ownFiles = [...(unfurled?.files ?? inc.files), ...threadFiles].map((f) =>
         f.user || !inc.userId ? f : { ...f, user: inc.userId },
       );
       const { attachments, issues } = await stageSlackFiles(client, ownFiles, {
@@ -411,7 +417,7 @@ export function createTurnHandler(deps: {
         directory,
       });
 
-      if (inc.unprompted && !text.trim() && attachments.length === 0) return;
+      if (inc.unprompted && !turnText.trim() && attachments.length === 0) return;
 
       const turn: SurfaceTurnBody = {
         actor,
@@ -444,7 +450,7 @@ export function createTurnHandler(deps: {
           const candidates = deliveryCandidatesFor(conversationKind, inc.channel, replyThreadTs, channelName);
           return candidates ? { deliveryCandidates: candidates } : {};
         })(),
-        text: resolveMentions(text, nameById),
+        text: resolveMentions(turnText, nameById),
         gatewayContext,
         ...(deps.personaId ? { personaId: deps.personaId } : {}),
         ...(actor.isBot ? { botActor: true } : {}),

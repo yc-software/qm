@@ -1335,6 +1335,7 @@ test("pg run store: Unicode stays jsonb-safe through enqueue, edit and both stee
     assert.equal((await runs.get(first.id))?.request.displayText, `edit ${safe}`);
     assert.ok(
       await runs.steerQueued(
+        testTenant,
         first.id,
         privateRun.id,
         {

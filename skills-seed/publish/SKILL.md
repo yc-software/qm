@@ -39,7 +39,9 @@ no UI.
 
 ## Publishing
 
-First publish, and every later update — same call, same `name`, a new immutable version:
+Omitting `expected` means create only. Before working on an existing app, read `GET /v1/apps/:id` and keep `expected = {id: app.id, version: app.currentVersion}` with `draftCommit: app.savedEdits.commit` if present. Pass it with each update. If the revision changed, stop and reconcile the edits.
+
+First publish:
 
 ```
 apps({ action: "publish", dir: "dist", entrypoint: "node server.js", name: "status-board", sandbox_id: "<selected sandbox ID>" })
@@ -48,13 +50,13 @@ apps({ action: "publish", dir: "dist", entrypoint: "node server.js", name: "stat
 Roll back to an earlier version (an instant pointer flip):
 
 ```
-apps({ action: "publish", name: "status-board", rollbackTo: 3 })
+apps({ action: "publish", name: "status-board", expected, rollbackTo: 3 })
 ```
 
 Give an auto-named app a friendly link:
 
 ```
-apps({ action: "publish", renameFrom: "s-1176-p-5050", name: "status-board" })
+apps({ action: "publish", renameFrom: "s-1176-p-5050", name: "status-board", expected })
 ```
 
 `apps` action `publish` returns `{ id, name, version, url, dataDir? }` — give the user the full absolute `url`, whose path is `/d/<name>/`.

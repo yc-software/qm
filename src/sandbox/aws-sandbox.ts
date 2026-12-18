@@ -273,11 +273,11 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
         }
         if (alive && stale) {
           endpointById.set(stored.microvmId, stored.endpoint);
-          await ensureRunning(stored.microvmId).catch(() => {});
+          await ensureRunning(stored.microvmId).catch(swallowAs("aws-sandbox: resume before rotation", undefined));
           await snapshotHome(scope, stored.microvmId).catch((e) =>
             reportError("sandbox_snapshot", "rotate_snapshot_failed", errMessage(e), scope),
           );
-          await api.terminate(stored.microvmId).catch(() => {});
+          await api.terminate(stored.microvmId).catch(swallowAs("aws-sandbox: terminate on rotation", undefined));
         }
       }
       const body = await launchBody(scope);
@@ -523,7 +523,9 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
           const stored = await store.get(scope);
           if (stored?.microvmId !== handle.id) return;
           if (!tdOpts?.homeUnchanged) await store.merge(scope, { homeDirty: true });
-          await store.merge(scope, { lastActivityMs: Date.now() }).catch(() => {});
+          await store
+            .merge(scope, { lastActivityMs: Date.now() })
+            .catch(swallowAs("aws-sandbox: record teardown activity", undefined));
           if (snapshotDue(stored, tdOpts, snapshotIntervalMs))
             await attemptSnapshot(
               stored,
@@ -556,7 +558,7 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
               if (!rec || !idle(rec)) return;
               const desc = await api.tryGetMicrovm(rec.microvmId);
               if (!desc || desc.state === "TERMINATED" || desc.state === "TERMINATING") {
-                await store.delete(scope).catch(() => {});
+                await store.delete(scope).catch(swallowAs("aws-sandbox: forget terminated microVM", undefined));
                 return;
               }
               try {

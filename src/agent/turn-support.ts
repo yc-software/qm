@@ -10,7 +10,7 @@ import type { Item, NewItem } from "../sessions/items.ts";
 import { DuplicateCallError } from "../sessions/session-store.ts";
 import type { StepFields } from "./step-recorder.ts";
 import type { SelfApiCall } from "../tools/self-api.ts";
-import { APPROVED_ACTION_HEADER, API_ACTION_TOOL } from "../api/contract.ts";
+import { API_ACTION_TOOL } from "../api/contract.ts";
 
 type SelfApiMethod = Parameters<SelfApiCall>[0];
 
@@ -29,6 +29,7 @@ export type BridgedTool = {
 
 export interface SteerIntake {
   text: string;
+  display?: string;
   prompt?: string;
   ts?: string;
   attachments?: AgentTurnInput["attachments"];
@@ -60,6 +61,7 @@ export async function recordSteerIntake(turn: AgentTurnInput, steer: SteerIntake
       author: steer.author ?? null,
       body: {
         ...(steer.authorName ? { name: steer.authorName } : {}),
+        ...(steer.display?.trim() ? { display: steer.display } : {}),
         ...(steer.speakerId ? { speakerId: steer.speakerId } : {}),
         ...(steer.source ? { source: steer.source } : {}),
         ...(steer.prompt !== undefined && steer.prompt !== steer.text ? { prompt: steer.prompt } : {}),
@@ -260,11 +262,10 @@ function approvedApiTool(call: ApprovedToolCall, ref: ToolContextRef): BridgedTo
       const selfApi = ref.current?.selfApi;
       if (!selfApi) throw new Error("the approved request can't be sent from this turn");
       const { method, path, body } = call.input as { method: SelfApiMethod; path: string; body?: unknown };
-      const response = await selfApi(method, path, body, ref.abortSignal, {
-        [APPROVED_ACTION_HEADER]: call.requestId,
-      });
+      const response = await selfApi(method, path, body, ref.abortSignal, call.requestId);
       const text = `HTTP ${response.status}\n${typeof response.body === "string" ? response.body : JSON.stringify(response.body)}`;
-      if (response.status >= 400) throw new Error(text);
+      const reraised = (response.body as { error?: unknown } | null)?.error === "approval_required";
+      if (response.status >= 400 || reraised) throw new Error(text);
       return { content: [{ type: "text", text }] };
     },
   };

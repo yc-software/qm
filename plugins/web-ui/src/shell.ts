@@ -3,6 +3,7 @@ import { initializeBrowserErrors, reportHandledError, stopBrowserErrors } from "
 import { showAppShare } from "./embedder";
 import { initializeAnalytics, capturePageview, stopAnalytics } from "./product-analytics";
 import { captureSlackReturn } from "./slack-account";
+import { captureHostReturn } from "./host-return";
 import { clearTranscriptCache } from "./transcript-cache";
 import { captureConnectionReturn } from "./connection-return";
 import "./model-connect";
@@ -103,6 +104,7 @@ import {
   openNewChat,
   openConversationIds,
 } from "./sessions";
+import { landOnMainChat } from "./bot-details";
 import { openCronById, renderCronsPage, resetActiveCron, routeCronsHistory } from "./crons";
 import { renderLoopsPage, resetActiveLoop } from "./loops";
 import { meetingsNavRow } from "./meeting-note";
@@ -570,11 +572,13 @@ export function mountShell(): void {
   render(
     html`
       ${banner}
-      <div class="layout ${sidebarOpen ? "" : "sidebar-closed"} ${banner !== nothing ? "bannered" : ""}">
+      <div
+        class="layout ${navExpanded() ? "" : "sidebar-closed"} ${botRailLayout() ? "bot-layout" : ""} ${botRailShown() ? "bot-rail-shown" : ""} ${banner !== nothing ? "bannered" : ""}"
+      >
         <aside
           class="sidebar"
           aria-label="Navigation"
-          data-tip-placement=${sidebarOpen ? "top" : "right"}
+          data-tip-placement=${navExpanded() ? "top" : "right"}
           @keydown=${onSidebarKeydown}
         >
           <div class="brand">
@@ -611,9 +615,11 @@ export function mountShell(): void {
         >
           ${icon(Menu, 20)}
         </button>
+        <aside class="bot-rail" id="bot-rail" aria-label="Bots"></aside>
         <section class="main" id="main" tabindex="-1">
           <div class="empty">Pick a conversation, or start a new chat.</div>
         </section>
+        <aside class="bot-details" id="bot-details" aria-label="Bot details" hidden></aside>
       </div>
     `,
     appEl as HTMLElement,
@@ -621,6 +627,8 @@ export function mountShell(): void {
   appState.topEl = (appEl as HTMLElement).querySelector("#sidebar-top");
   appState.listEl = (appEl as HTMLElement).querySelector("#sidebar-body");
   appState.mainEl = (appEl as HTMLElement).querySelector("#main");
+  appState.botRailEl = (appEl as HTMLElement).querySelector("#bot-rail");
+  appState.botDetailsEl = (appEl as HTMLElement).querySelector("#bot-details");
   footerEl = (appEl as HTMLElement).querySelector("#sidebar-footer");
   renderSidebarFooter();
   renderSidebarTop();
@@ -633,7 +641,7 @@ const actionRow = (glyph: IconNode | TemplateResult, label: string, run: (event:
     class="navrow ${active ? "active" : ""}"
     type="button"
     aria-label=${label}
-    ${tip(sidebarOpen ? "" : label)}
+    ${tip(navExpanded() ? "" : label)}
     @click=${(event: MouseEvent) => {
       closeSidebarOnNarrowView();
       run(event);
@@ -725,7 +733,7 @@ export function renderSidebarTop(): void {
       href=${deepLinkPath(UI_BASE, v, null)}
       data-view=${v}
       aria-label=${label}
-      ${tip(sidebarOpen ? "" : label)}
+      ${tip(navExpanded() ? "" : label)}
     >
       ${icon(glyph, 17)}<span>${label}</span>
     </a>`;
@@ -743,7 +751,7 @@ export function renderSidebarTop(): void {
         ${getStartedRow()}
         ${pinnedRows({
           activeId: appState.currentView === "app" ? pinnedAppTarget() : null,
-          collapsed: !sidebarOpen,
+          collapsed: !navExpanded(),
         })}
         ${actionRow(Search, "Search", () => {
           hideTooltip();
@@ -752,7 +760,7 @@ export function renderSidebarTop(): void {
         ${sidebarDestinations().map((d) => navRow(d.view, d.glyph, d.label))}
         ${meetingsNavRow({
           active: highlighted("meetings"),
-          collapsed: !sidebarOpen,
+          collapsed: !navExpanded(),
           open: (sessionId) => {
             closeSidebarOnNarrowView();
             openMeetingSession(sessionId);
@@ -1043,6 +1051,27 @@ function showConversationError(unavailable: boolean): void {
   document.title = `${unavailable ? "Couldn't load conversation" : "Conversation not found"} · ${brandName()}`;
 }
 
+export function botRailLayout(): boolean {
+  return can("bot-first") && !isPhone();
+}
+
+function navExpanded(): boolean {
+  return sidebarOpen && !botRailLayout();
+}
+
+function botRailShown(): boolean {
+  return sidebarOpen && botRailLayout();
+}
+
+function syncSidebarLayout(): void {
+  const root = appEl as HTMLElement;
+  const layout = root.querySelector(".layout");
+  layout?.classList.toggle("sidebar-closed", !navExpanded());
+  layout?.classList.toggle("bot-layout", botRailLayout());
+  layout?.classList.toggle("bot-rail-shown", botRailShown());
+  root.querySelector(".sidebar")?.setAttribute("data-tip-placement", navExpanded() ? "top" : "right");
+}
+
 function toggleSidebar(): void {
   setSidebarOpen(!sidebarOpen);
 }
@@ -1089,17 +1118,22 @@ appEl.addEventListener("touchcancel", () => (swipe = null), { passive: true });
 
 onPhoneChange((phone) => {
   if (phone && sidebarOpen) setSidebarOpen(false, false);
-  else syncSidebarAccessibility(false);
+  else {
+    syncSidebarLayout();
+    renderSidebarTop();
+    renderList();
+    syncSidebarAccessibility(false);
+  }
 });
 
 function setSidebarOpen(open: boolean, moveFocus = true): void {
   if (open && isPhone()) document.dispatchEvent(new CustomEvent("qm:close-overlays"));
   if (!open) closeFormMenus();
   sidebarOpen = open;
-  (appEl as HTMLElement).querySelector(".layout")?.classList.toggle("sidebar-closed", !sidebarOpen);
-  (appEl as HTMLElement).querySelector(".sidebar")?.setAttribute("data-tip-placement", open ? "top" : "right");
+  syncSidebarLayout();
   updateSidebarToggleLabels();
   renderSidebarTop();
+  renderList();
   syncSidebarAccessibility(moveFocus);
 }
 
@@ -1135,6 +1169,7 @@ function onSidebarKeydown(event: KeyboardEvent): void {
 }
 
 function sidebarToggleLabel(): string {
+  if (botRailLayout()) return sidebarOpen ? "Hide bots" : "Show bots";
   return sidebarOpen ? "Hide sidebar" : "Show sidebar";
 }
 
@@ -1236,6 +1271,7 @@ document.addEventListener("click", (e) => {
 
 export async function boot(): Promise<void> {
   if (new URLSearchParams(location.search).get("themeOnly") === "1") return;
+  captureHostReturn(location.href);
   captureConnectionReturn(location.href);
   captureSlackReturn(location.href);
   const params = new URLSearchParams(location.search);
@@ -1258,7 +1294,11 @@ export async function boot(): Promise<void> {
   document.body.classList.toggle("app-edit-embed", appEditEmbed);
   markDesktopEmbed(appEditEmbed);
   let wantedSession = sessionFromUrl;
-  const linkedThread = wanted === "chats" && !wantedSession ? params.get("threadRef") : null;
+  const surfaceMessageId = params.get("surfaceMessageId") ?? undefined;
+  const linkedThread =
+    wanted === "chats" && !wantedSession
+      ? params.get(surfaceMessageId === undefined ? "threadRef" : "surfaceThreadRef")
+      : null;
   const prefillRoute = wanted === null || wanted === "new";
   const prefill = prefillRoute && !wantedSession ? params.get("q") : null;
   const onboard = wanted === "onboard" && !wantedSession;
@@ -1321,8 +1361,11 @@ export async function boot(): Promise<void> {
   const sessions = refreshSessions({ showLoading: true });
   const fallbackThread = params.get("fallbackThreadRef");
   const linkedSession = linkedThread
-    ? fetchSessionRow({ threadRef: linkedThread })
-        .then((session) => session ?? (fallbackThread ? fetchSessionRow({ threadRef: fallbackThread }) : null))
+    ? fetchSessionRow({ threadRef: linkedThread, surfaceMessageId })
+        .then(
+          (session) =>
+            session ?? (fallbackThread ? fetchSessionRow({ threadRef: fallbackThread, surfaceMessageId }) : null),
+        )
         .catch((error: unknown) => reportHandledError("web-ui: resolve linked thread", error))
     : null;
   const personalScope = appState.me.personalScope;
@@ -1439,8 +1482,9 @@ export async function boot(): Promise<void> {
     if (restoreLast) openNewChat(null, null, welcomeThreadRef(me.user));
     else mainConversation().newChat(undefined, welcomeThreadRef(me.user));
     renderSidebarTop();
-  } else if (!(restoreLast && mountRestoredCanvas()) && !mainConversation().state.threadRef) {
-    mainConversation().newChat();
+  } else {
+    if (!(restoreLast && mountRestoredCanvas()) && !mainConversation().state.threadRef) mainConversation().newChat();
+    if (bareEntry && restoreLast) void landOnMainChat();
   }
 }
 

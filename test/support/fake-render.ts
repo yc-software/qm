@@ -71,7 +71,6 @@ export function createFakeRender() {
   const terminated: string[] = [];
   let checkpointError: Error | undefined;
   let loseCheckpointReply: RenderSnapshot["status"] | undefined;
-  let terminateError: Error | undefined;
   const terminateErrors = new Map<string, Error>();
   const home = (id: string): string => join(root, id);
   const requireRunning = (id: string): RenderSandboxInfo => {
@@ -206,7 +205,8 @@ export function createFakeRender() {
         .map((info) => ({ id: info.id, createdAtMs: labels.get(info.id)!.createdAtMs }));
     },
     async terminate(id) {
-      if (terminateError ?? terminateErrors.get(id)) throw terminateError ?? terminateErrors.get(id);
+      const refused = terminateErrors.get("*") ?? terminateErrors.get(id);
+      if (refused) throw refused;
       terminated.push(id);
       const info = sandboxes.get(id);
       if (info) info.status = "terminated";
@@ -321,11 +321,9 @@ export function createFakeRender() {
     snapshotSource(snapshotId: string) {
       return snapshotSources.get(snapshotId);
     },
-    failTerminate(error?: Error, sandboxId?: string) {
-      if (sandboxId) {
-        if (error) terminateErrors.set(sandboxId, error);
-        else terminateErrors.delete(sandboxId);
-      } else terminateError = error;
+    failTerminate(error?: Error, sandboxId = "*") {
+      if (error) terminateErrors.set(sandboxId, error);
+      else terminateErrors.delete(sandboxId);
     },
     cleanup() {
       rmSync(root, { recursive: true, force: true });

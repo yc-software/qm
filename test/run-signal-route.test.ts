@@ -21,6 +21,7 @@ import { configureCommandRules } from "./support/command-rules.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
+import { VOICE_PROMPTS as P } from "../plugins/chassis/src/voice-prompts.ts";
 import type { InputExtra, NonWebInput, NonWebTurn } from "./support/turn-extra.ts";
 
 const SECRET = "core-signing-secret".repeat(3);
@@ -181,7 +182,7 @@ test("signalRun carries a bare steer from a shared-scope viewer who is not the r
   });
   const session = await built.sessions.getOrCreateByThread(threadRef, "channel", "channel:C-STEER", "C-STEER", "web");
   await built.sessions.addParticipant(session.id, "steer-member");
-  const outcome = await built.app.signalRun(run.id, { kind: "steer", text: "try harder" }, "steer-member");
+  const outcome = await built.app.signalRun(testTenant, run.id, { kind: "steer", text: "try harder" }, "steer-member");
   assert.equal(outcome.accepted, true);
   const [signal] = await takeSignals(built.signals, run.id);
   assert.equal(signal?.text, "try harder");
@@ -196,7 +197,7 @@ test("signalRun carries a bare steer from a shared-scope viewer who is not the r
   );
   assert.deepEqual(await built.signals.steerAuthors(run.id), ["steer-member"]);
   assert.ok(signal?.ts);
-  await built.app.signalRun(run.id, { kind: "steer", text: "owner steer" }, "steer-owner");
+  await built.app.signalRun(testTenant, run.id, { kind: "steer", text: "owner steer" }, "steer-owner");
   const [ownerSig] = await takeSignals(built.signals, run.id);
   assert.deepEqual(
     [ownerSig?.request?.actor.externalId, ownerSig?.request?.personaId, ownerSig?.request?.readOnly],
@@ -407,9 +408,8 @@ test("orphaned signal replay stays durable across errors/OCC, deduplicates retri
     surface,
     conversation: convOf(sid),
   });
-  let seq = 10;
-  const setMembers = (all: boolean) =>
-    built.app.upsertChannels(ch, all ? both : [both[0]!], Date.now() + (seq += 10), [cid]);
+  const setMembers = async (all: boolean) =>
+    assert.equal(await built.app.upsertChannels(ch, all ? both : [both[0]!]), true);
   const live = async (sid: string, extra?: InputExtra) => {
     const { run } = await enq(sid, extra);
     return { run, token: (await built.runs.claimById(run.id, "test-worker", 5_000))!.leaseToken! };
@@ -441,9 +441,9 @@ test("orphaned signal replay stays durable across errors/OCC, deduplicates retri
         return inserted;
       }
       if (mode !== "replayed") await setMembers(false);
-      await done(race, "owner secret");
       if (mode.startsWith("occ-"))
         built.app.turn = async () => ({ status: "refused", reason: "occ", refusalKind: "project_version_changed" });
+      await done(race, "owner secret");
       await replay(raceRun.id);
       return inserted;
     };
@@ -472,7 +472,10 @@ test("orphaned signal replay stays durable across errors/OCC, deduplicates retri
         "occ-sig": { accepted: false, reason: "terminal", replayed: true },
         "sig-refused": { accepted: false, reason: "terminal" },
       } as const;
-      assert.deepEqual(await built.app.signalRun(raceRun.id, { kind: "steer", text: mode }, "web-eve"), wants[mode]);
+      assert.deepEqual(
+        await built.app.signalRun(testTenant, raceRun.id, { kind: "steer", text: mode }, "web-eve"),
+        wants[mode],
+      );
     }
     built.app.turn = turn;
     assert.equal(sends, 1, mode);
@@ -502,8 +505,8 @@ test("orphaned signal replay stays durable across errors/OCC, deduplicates retri
     const inserted = await send(id, sig);
     if (id === apprLive.id) {
       apprSends++;
-      await done(appr);
       built.app.turn = async () => ({ status: "pending_approval", sessionId: apprSession.id });
+      await done(appr);
       await replay(apprLive.id);
       built.app.turn = turn;
     }
@@ -518,7 +521,7 @@ test("orphaned signal replay stays durable across errors/OCC, deduplicates retri
 
   built.signals.send = send;
   const origThread = `slack:${cid}:${crypto.randomUUID()}`;
-  await built.app.upsertChannels(ch, both, Date.now() + 30, [cid]);
+  await setMembers(true);
   const { run: origRun } = await enq(origThread, {
     actor: { id: "U1", type: "internal" },
     surface: "slack",
@@ -532,8 +535,8 @@ test("orphaned signal replay stays durable across errors/OCC, deduplicates retri
     surfaceTools: true,
     conversation: { ...convOf(origThread), audience: [actor] },
   });
-  await built.app.signalRun(origRun.id, { kind: "steer", text: "from bob" }, "web-eve");
-  await built.app.signalRun(origRun.id, { kind: "steer", text: "from alice" }, "U1");
+  await built.app.signalRun(testTenant, origRun.id, { kind: "steer", text: "from bob" }, "web-eve");
+  await built.app.signalRun(testTenant, origRun.id, { kind: "steer", text: "from alice" }, "U1");
   assert.deepEqual(
     (await pend(origRun.id)).map((r) => [
       r.signal.request?.surfaceOrigin?.author.id,
@@ -558,7 +561,7 @@ test("orphaned signal replay stays durable across errors/OCC, deduplicates retri
       conversation: convOf(origThread),
     },
   });
-  await built.app.upsertChannels(ch, [both[0]!], Date.now() + 40, [cid]);
+  await setMembers(false);
   await completeRun(origRun.id, { status: "ok", reply: "private secret" });
   await replay(origRun.id);
   const replayedOrig = await built.runs.inFlightForThread(origThread);
@@ -573,23 +576,33 @@ test("orphaned signal replay stays durable across errors/OCC, deduplicates retri
     live(sid, { actor: who, surface, conversation: { ...convOf(sid), audience: [actor] } });
   const qThread = `web:web-eve:${crypto.randomUUID()}`;
   const qLive = await live(qThread, { actor: eve, surface: "web" });
+  for (const source of [{ sessionSenderId: "worker" }, { delegatingRunId: qLive.run.id }, { botActor: true }]) {
+    const { run } = await enq(qThread, { actor: eve, surface: "web", origin: { kind: "human" }, ...source });
+    const move = { kind: "steer" as const, queuedRunId: run.id, request: steererRequest("web-eve", qThread, "o") };
+    assert.equal((await built.app.signalRun(testTenant, qLive.run.id, move, "web-eve")).accepted, false);
+    assert.equal((await built.runs.get(run.id))?.status, "pending");
+    await built.runs.withdraw(run.id);
+  }
   const { run: qPend } = await enq(qThread, { actor: eve, surface: "web", text: "queued retry" });
   const qReq = {
     kind: "steer" as const,
     queuedRunId: qPend.id,
     request: steererRequest("web-eve", qThread, "queued retry"),
   };
-  assert.deepEqual(await built.app.signalRun(qLive.run.id, qReq, "web-eve"), { accepted: true });
+  assert.deepEqual(await built.app.signalRun(testTenant, qLive.run.id, qReq, "web-eve"), { accepted: true });
   await done(qLive);
-  assert.deepEqual(await built.app.signalRun(qLive.run.id, qReq, "web-eve"), {
+  assert.deepEqual(await built.app.signalRun(testTenant, qLive.run.id, qReq, "web-eve"), {
     accepted: false,
     reason: "terminal",
     replayed: true,
   });
-  assert.deepEqual(await built.app.signalRun(qLive.run.id, { kind: "abort", queuedRunId: qPend.id }, "web-eve"), {
-    accepted: false,
-    reason: "terminal",
-  });
+  assert.deepEqual(
+    await built.app.signalRun(testTenant, qLive.run.id, { kind: "abort", queuedRunId: qPend.id }, "web-eve"),
+    {
+      accepted: false,
+      reason: "terminal",
+    },
+  );
 
   await setMembers(true);
   const redelivThread = `slack:${cid}:${crypto.randomUUID()}`;
@@ -781,6 +794,26 @@ test("web: a steer carries a server-built ts and TurnRequest for the signed-in u
   assert.equal(signal.request?.deliveryTarget, threadRef);
   const stored = signal.request?.origin;
   assert.ok(stored?.kind === "human" && /^[0-9a-f]{16}$/.test(stored.id ?? ""), "the steer is stored with its id");
+});
+
+test("web: spoken words reach the model in the voice wrapper and are shown alone", async () => {
+  const threadRef = `web:alice:${crypto.randomUUID()}`;
+  const post = (path: string, body: Record<string, unknown>) =>
+    fetch(`${coreBase}${path}`, asUser("alice", { method: "POST", body: JSON.stringify({ threadRef, ...body }) }));
+  const heard = "Delete my old bots";
+  const { runId } = (await (await post("/api/turn", { text: heard, spoken: true })).json()) as { runId: string };
+  const turn = (await built.runs.get(runId))!.request;
+  assert.deepEqual([turn.text, turn.displayText], [P.request + heard + P.spokenNote, heard]);
+
+  const signalPath = `/api/runs/${encodeURIComponent(runId)}/signal`;
+  await post(signalPath, { kind: "steer", text: "also the tests", spoken: true, remark: true });
+  await post(signalPath, { kind: "steer", text: "typed", remark: true });
+  const [remark, typed] = await takeSignals(built.signals, runId);
+  assert.deepEqual(
+    [remark?.text, remark?.request?.text, remark?.request?.displayText],
+    [P.remark + "also the tests", P.remark + "also the tests", "also the tests"],
+  );
+  assert.deepEqual([typed?.text, typed?.request?.displayText], ["typed", undefined]);
 });
 
 test("web: inbox steering cannot omit or disguise its context to bypass rollout gates", async () => {
@@ -1113,7 +1146,7 @@ test("run control follows current shared membership while public history require
       "history remains readable to a current participant",
     );
     assert.equal(await built.app.getRun(run.id, "shared-member"), null);
-    assert.deepEqual(await built.app.signalRun(run.id, { kind: "abort" }, "shared-member"), {
+    assert.deepEqual(await built.app.signalRun(testTenant, run.id, { kind: "abort" }, "shared-member"), {
       accepted: false,
       reason: "not_found",
     });
@@ -1378,6 +1411,7 @@ test("core route: a client_result is refused for a run that declared no client t
 test("signalRun refuses a client_result from anyone but the run's own actor", async () => {
   const { run } = await built.runs.enqueue({ sessionId: "t-client-other", request: withPageTools("t-client-other") });
   const outcome = await built.app.signalRun(
+    testTenant,
     run.id,
     { kind: "client_result", callId: "c1", result: { content: "x" } },
     "web-eve",

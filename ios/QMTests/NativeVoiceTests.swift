@@ -402,7 +402,7 @@ final class NativeVoiceTests: XCTestCase {
       client: APIClient(baseURL: URL(string: "https://voice.example")!), conversation: nil)
     model.connected = true
     defer { model.finish() }
-    var bridge = NativeVoiceBridge()
+    let bridge = NativeVoiceBridge()
     model.interruptAudio(AVAudioSession.InterruptionType.began.rawValue)
     bridge.say("Verified result", delegation: "d1")
     XCTAssertFalse(model.canSpeak)
