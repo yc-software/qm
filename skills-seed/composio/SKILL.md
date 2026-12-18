@@ -55,9 +55,10 @@ A person can connect more than one account of an app, such as work and personal 
 
 ## Reconnect or disconnect an app
 
-`missingScopes` lists configured permissions missing from a reported Gmail grant. Without grant data, it only detects permissions added since consent. An empty list does not prove access. Verify the operation before reporting success.
+`missingScopes` lists configured permissions absent from a reported Gmail grant. Without grant data, it only detects permissions added since consent. Providers like X can't upgrade a token in place, so only a fresh consent fixes it.
 
-- When the provider reports insufficient scopes, even with an empty `missingScopes`, or a 403 matches a listed missing permission, say so in one sentence and offer to reconnect instead of retrying.
+- When a tool fails with 403 or an insufficient-scope error and that account's `missingScopes` is non-empty, say so in one sentence and offer to reconnect instead of retrying.
+- For Gmail, check access even with an empty list. Offer one reconnect for insufficient scopes. If it fails again, stop and ask the operator to check the configured permissions.
 - In web chat, call `card` with kind `apps` and toolkit `twitter`. For a connected app it offers Reconnect and Disconnect, and removes the replaced account itself after a verified reconnect.
 - Elsewhere, `authorize` a new link (step 3 below) with `replaces` set to the old account ID, so it isn't announced as an added account. Once the new account ID is listed in `connections`, remove the old one with `apps("disconnect", {accountId})`, never before.
 - When asked to remove or reset a connection, call `apps("disconnect", {accountId})`; it raises an approval card to the user, only removes their own connections and can't be undone.
