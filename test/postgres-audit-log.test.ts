@@ -167,12 +167,12 @@ test("pg audit log: filtered tails read one snapshot while new keys are written"
   let written = 0;
   const writing = (async () => {
     for (; written < total; written++) {
-      const resource = written % 20 ? "key-a" : `key-${written}`;
+      const resource = written % 25 ? "key-a" : `key-${written}`;
       await writer.recordOnce!(testTenant, `w${written}`, { ...ev(written + 1, "use"), resource });
     }
   })();
   while (written < total) {
-    for (const limit of [30, 150]) {
+    for (const limit of [1000, 2000]) {
       const ats = (await reader.tail(testTenant, { action: "use", resourceContains: "key-", limit })).map((e) => e.at);
       assert.deepEqual(
         ats,

@@ -123,23 +123,23 @@ export function createPostgresAuditLog(connectionString: string): AuditLog {
         async (client) => {
           const run = async (sql: string, params: unknown[]) => (await client.query(sql, params)).rows;
           const lookup: unknown[] = [tenant.id, only];
+          const maxKeys = Math.ceil(limit / PROBE_ROWS);
           const found = (
             await run(
-              `SELECT resource FROM audit_resources WHERE tenant_id = $1 AND action = $2 AND ${like(lookup)} LIMIT $${lookup.push(limit + 1)}`,
+              `SELECT DISTINCT resource FROM audit_resources WHERE tenant_id = $1 AND action = $2 AND ${like(lookup)} LIMIT $${lookup.push(maxKeys + 1)}`,
               lookup,
             )
           ).map((r) => r.resource as string);
-          if (found.length > limit) {
+          if (found.length > maxKeys) {
             const params: unknown[] = [];
             const where = `${filter(params)} AND ${like(params)}`;
             return (
               await run(`SELECT ${COLS} FROM audit_log WHERE ${where} ${order} LIMIT $${params.push(limit)}`, params)
             ).map(rowToEvent);
           }
-          const keys = [...new Set(found)];
-          if (!keys.length) return [];
-          const short = keys.filter((key) => Buffer.byteLength(only) + Buffer.byteLength(key) <= COMPACT_KEY_BYTES);
-          const long = keys.filter((key) => !short.includes(key));
+          if (!found.length) return [];
+          const short = found.filter((key) => Buffer.byteLength(only) + Buffer.byteLength(key) <= COMPACT_KEY_BYTES);
+          const long = found.filter((key) => Buffer.byteLength(only) + Buffer.byteLength(key) > COMPACT_KEY_BYTES);
           if (!long.length && scopeLabel === undefined && principalId === undefined) {
             const newest = async (n: number) => {
               const params: unknown[] = [];
