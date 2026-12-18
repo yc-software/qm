@@ -46,7 +46,8 @@ import { liveRunHoldsDelivery, runDeliveryId, type TurnFlow } from "../surfaces/
 import { cleanAgentReplyForSlack, stripSlackDirectives } from "./messaging.ts";
 import { cronIdOf } from "../sessions/session-store.ts";
 import { slackErrorCode } from "./payloads.ts";
-import { SLACK_DELIVERY_CLAIM_MS, type RunDeliveryGuard } from "./delivery-jobs.ts";
+import { SLACK_DELIVERY_CLAIM_MS } from "./delivery-jobs.ts";
+import { assertRunDeliveryHeld, type RunDeliveryGuard } from "./run-delivery.ts";
 import { slackRetryAfterMs, slackUserIdFor } from "./delivery.ts";
 import type { SlackStatusCard } from "./session-status.ts";
 
@@ -315,6 +316,7 @@ export function createSlackDeliverer(deps: {
           let text = toSlackMrkdwn(runId ? cleanAgentReplyForSlack(d.text).text : stripSlackDirectives(d.text));
           const replayAttachments = async (root?: string): Promise<void> => {
             if (!d.attachments?.length) return;
+            assertRunDeliveryHeld();
             try {
               await uploadAttachments(client, channel, root, d.attachments, core);
             } catch (err) {
@@ -361,6 +363,7 @@ export function createSlackDeliverer(deps: {
             try {
               const alreadyDelivered = d.attachments?.length ? await deliveredMarker() : undefined;
               if (threadTs) await card?.(channel, threadTs)?.release(editRef);
+              assertRunDeliveryHeld();
               await client.chat.update({
                 channel,
                 ts: editRef,

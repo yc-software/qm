@@ -1,8 +1,6 @@
 import type { Job } from "pg-boss";
 import { poolBoss } from "../cron/job-queue.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
-import type { LeaderLease } from "../persistence/leader-lease.ts";
-import { runDeliveryKey } from "../surfaces/turn-flow.ts";
 import type { PgPool } from "../persistence/pg-pool.ts";
 import { inTenant } from "../tenants/claim.ts";
 import { type Tenant, withoutTenant } from "../tenants/context.ts";
@@ -14,25 +12,6 @@ export const SLACK_DELIVERY_CLAIM_MS = 15_000;
 const SLACK_DELIVERY_WORKERS = 10;
 const QUEUE = "slack-delivery";
 const SWEEP = "slack-delivery-sweep";
-
-export type RunDeliveryGuard = (runId: string, send: () => Promise<void>) => Promise<boolean>;
-
-export function runDeliveryGuard(
-  tenant: string,
-  lease: LeaderLease,
-  store: Pick<DeliveryStore, "listByKeys">,
-): RunDeliveryGuard {
-  return async (runId, send) => {
-    const key = runDeliveryKey(runId);
-    const sent = await lease.hold(`slack:delivery:${tenant}:${key}`, async (lost) => {
-      const rows = await Promise.race([lost, store.listByKeys([key])]);
-      if (!rows || rows[0]?.deliveredAt != null) return false;
-      await send();
-      return true;
-    });
-    return sent === true;
-  };
-}
 
 export type DeliveryLane = (d: Delivery) => Promise<void>;
 export type SlackDeliveryJobs = ReturnType<typeof createSlackDeliveryJobs>;

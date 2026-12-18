@@ -50,12 +50,8 @@ import { modelDisplayName } from "../model/pi-models.ts";
 import type { ConversationEvent } from "../loops/sources/adapter.ts";
 import { slackConversationRef } from "../loops/sources/slack.ts";
 import { ambientTenant } from "../tenants/context.ts";
-import {
-  runDeliveryGuard,
-  type RunDeliveryGuard,
-  type DeliveryLane,
-  type SlackDeliveryJobs,
-} from "../slack/delivery-jobs.ts";
+import { type DeliveryLane, type SlackDeliveryJobs } from "../slack/delivery-jobs.ts";
+import { runDeliveryGuard, type RunDeliveryGuard } from "../slack/run-delivery.ts";
 
 interface StoredApprovalView extends Omit<PendingApproval, "reason"> {
   batch?: PendingApproval[];

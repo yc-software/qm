@@ -1,3 +1,4 @@
+import { assertRunDeliveryHeld } from "./run-delivery.ts";
 import { errMessage, reportFailure, reportFailureAs, swallowAs } from "../util/errors.ts";
 import { safeChunks, safeClip } from "./safe-cut.ts";
 import { isExternallyShared, isMpim, type ChannelMeta } from "./identity.ts";
@@ -660,6 +661,7 @@ export async function postWithVerify(
   }
   let lastErr: unknown;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    assertRunDeliveryHeld();
     try {
       const res = (await client.chat.postMessage(args)) as { ts?: string; channel?: string };
       return { ts: res.ts === undefined ? undefined : String(res.ts), channel: String(res.channel ?? args.channel) };

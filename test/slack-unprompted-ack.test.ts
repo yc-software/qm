@@ -1,5 +1,5 @@
 import { createSlackCoreClient } from "../src/api/slack-core-client.ts";
-import { runDeliveryGuard } from "../src/slack/delivery-jobs.ts";
+import { runDeliveryGuard } from "../src/slack/run-delivery.ts";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createNoopLeaderLease } from "../src/persistence/leader-lease.ts";
 

@@ -1,4 +1,4 @@
-import type { RunDeliveryGuard } from "./delivery-jobs.ts";
+import type { RunDeliveryGuard } from "./run-delivery.ts";
 import {
   externalSlackNamespace,
   extractPrivateContinuation,

@@ -531,6 +531,25 @@ test("postWithVerify: ambiguous error + message found on verify returns existing
   assert.equal(h.historyCalled, true);
 });
 
+test("a sender that loses its lease while checking history does not post", async () => {
+  const { runDeliveryGuard } = await import("../src/slack/run-delivery.ts");
+  const lost = Promise.withResolvers<void>();
+  const guard = runDeliveryGuard("tenant", { hold: (_, fn) => fn(lost.promise) }, { listByKeys: async () => [] });
+  let posts = 0;
+  const read = async () => {
+    lost.resolve();
+    return { messages: [] };
+  };
+  const client = { chat: { postMessage: async () => posts++ }, conversations: { history: read, replies: read } };
+  await assert.rejects(
+    guard("r", async () => {
+      await postWithVerify(client, { channel: "D", text: "Done" }, "run:r", { verifyFirst: true });
+    }),
+    /lease lost/,
+  );
+  assert.equal(posts, 0);
+});
+
 test("postWithVerify: recovery preflight returns an existing keyed post without posting again", async () => {
   const h = verifyHarness({ historyMessages: [foundMsg] });
   const res = await postWithVerify(h.client, { channel: "C1", text: "hi" } as any, KEY, { verifyFirst: true });
