@@ -1,6 +1,6 @@
 ---
 name: zoom
-description: Find, create, reschedule, and cancel the user's Zoom meetings through their own Zoom connection.
+description: Find, create, reschedule, and cancel the user's Zoom meetings, and fetch their cloud recordings and transcripts, through their own Zoom connection.
 requiredCapabilities:
   - egress:api.zoom.us
 ---
@@ -39,9 +39,11 @@ them to reconnect; empty in their DM means they haven't connected Zoom — point
 Connectors page.
 
 Zoom error codes: `124` (invalid access token) means they need to reconnect Zoom. `4711`
-("does not contain scopes") means their token lacks that scope — if the org's Zoom app
-already has it they reconnect, otherwise an admin adds it to the app first. `3001` means the
-meeting does not exist or is not theirs.
+("does not contain scopes") means their token lacks the scope the message names. A token
+only carries the scopes the org's Zoom app had when they last connected: tell them which
+scope is missing, that an admin must add it to the Zoom app if it isn't there yet, and give
+them a fresh connect link (connect-apps skill) so they reconnect afterwards. `3001` means
+the meeting does not exist or is not theirs.
 
 ## Writes require approval
 
@@ -85,6 +87,26 @@ curl -sS "https://api.zoom.us/v2/meetings/$MEETING_ID" \
 A join URL carries the meeting ID: `https://us06web.zoom.us/j/85012345678?pwd=...` is
 meeting `85012345678`. A `type` of `4`, or a `/my/<name>` link, is the user's personal
 meeting room, shared by every meeting that uses it — never reschedule or delete it.
+
+## Recordings and transcripts
+
+Cloud recordings the user hosted (`from`/`to` are dates, at most a month apart):
+
+```bash
+curl -sS --get 'https://api.zoom.us/v2/users/me/recordings' \
+  -H "Authorization: Bearer $VAULT_TOKEN_API_ZOOM_US" \
+  --data-urlencode 'from=2026-11-01' --data-urlencode 'to=2026-11-30' \
+  | jq '{next_page_token, meetings: [.meetings[]? | {uuid, id, topic, start_time, files: [.recording_files[]? | {id, file_type, recording_type, file_size, download_url}]}], code, message}'
+```
+
+One meeting's files come from `/v2/meetings/$MEETING_ID/recordings`; for one occurrence
+of a recurring meeting pass its `uuid` instead, URL-encoded twice when it starts with `/`
+or contains `//`. The transcript is the file with `file_type` `TRANSCRIPT` (WebVTT).
+Download a file with the same token, following the redirect:
+
+```bash
+curl -sSL -o transcript.vtt "$DOWNLOAD_URL" -H "Authorization: Bearer $VAULT_TOKEN_API_ZOOM_US"
+```
 
 ## Create a meeting
 
