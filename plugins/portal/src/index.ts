@@ -37,6 +37,7 @@ import {
 } from "./pages.ts";
 import { createHash } from "node:crypto";
 import { createServer, METHODS, type IncomingMessage, type ServerResponse } from "node:http";
+import { BlockList, isIP } from "node:net";
 import { failUpgrade, isWebSocketUpgrade, responseOnSocket } from "../../chassis/src/websocket-relay.ts";
 import type { Duplex } from "node:stream";
 import { ADMIN_LOGIN_SCRIPT, ADMIN_LOGIN_SCRIPT_HASH, openAdminLogin } from "./admin-login.ts";
@@ -470,6 +471,17 @@ export function hostIsWithinDomain(host: string, domain: string): boolean {
   return !!h && !!d && (h === d || h.endsWith(`.${d}`));
 }
 
+const PRIVATE_NETWORKS = new BlockList();
+for (const [network, prefix] of [
+  ["127.0.0.0", 8],
+  ["10.0.0.0", 8],
+  ["172.16.0.0", 12],
+  ["192.168.0.0", 16],
+] as const)
+  PRIVATE_NETWORKS.addSubnet(network, prefix, "ipv4");
+PRIVATE_NETWORKS.addAddress("::1", "ipv6");
+PRIVATE_NETWORKS.addSubnet("fc00::", 7, "ipv6");
+
 export function isPrivateNetworkUrl(raw: string): boolean {
   let url: URL;
   try {
@@ -478,15 +490,11 @@ export function isPrivateNetworkUrl(raw: string): boolean {
     return false;
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") return false;
-  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  const host = url.hostname.startsWith("[") ? url.hostname.slice(1, -1) : url.hostname;
   if (host === "localhost" || host.endsWith(".localhost")) return true;
   if (host.endsWith(".internal") || host.endsWith(".flycast") || host.endsWith(".local")) return true;
-  if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host) || /^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
-  if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
-  if (/^172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
-  if (host === "::1" || host === "0:0:0:0:0:0:0:1") return true;
-  if (/^f[cd][0-9a-f]{2}:/.test(host)) return true;
-  return false;
+  const family = isIP(host);
+  return family !== 0 && PRIVATE_NETWORKS.check(host, family === 4 ? "ipv4" : "ipv6");
 }
 
 export function isLoopbackAddress(address: string | null | undefined): boolean {
@@ -582,23 +590,6 @@ async function handleConsentRedeem(
   }
 }
 
-function readRequestBody(req: IncomingMessage, maxBytes = 64 * 1024): Promise<string> {
-  return new Promise((resolve, reject) => {
-    let b = "";
-    let over = false;
-    req.on("data", (c) => {
-      if (over) return;
-      b += c;
-      if (b.length > maxBytes) {
-        over = true;
-        reject(new Error("body too large"));
-      }
-    });
-    req.on("end", () => !over && resolve(b));
-    req.on("error", reject);
-  });
-}
-
 async function handleSecretDrop(
   req: IncomingMessage,
   res: ServerResponse,
@@ -608,8 +599,9 @@ async function handleSecretDrop(
   let rawBody = "";
   if (isPost) {
     try {
-      rawBody = await readRequestBody(req);
-    } catch {
+      rawBody = await readBody(req, 64 * 1024);
+    } catch (error) {
+      if (!(error instanceof PayloadTooLargeError)) throw error;
       return json(res, 413, { error: "too_large", message: "that value is too large" });
     }
   }
@@ -935,7 +927,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
           signal: AbortSignal.timeout(4_000),
         });
         if (!response.ok) return json(res, 503, { error: "revocation_failed" });
-      } catch {
+      } catch (error) {
+        console.warn(`[portal] session revocation failed: ${errMessage(error)}`);
         return json(res, 503, { error: "revocation_failed" });
       }
     }
@@ -1441,7 +1434,8 @@ async function inviteLogin(req: IncomingMessage, res: ServerResponse): Promise<v
     setAuthenticatedSession(res, data.email, "", false, data.tenant);
     res.writeHead(303, { location: "/", "cache-control": "no-store" });
     res.end();
-  } catch {
+  } catch (error) {
+    console.warn(`[portal] invitation redeem failed: ${errMessage(error)}`);
     return sendHtml(res, 503, signInErrorHtml("Sign-in is temporarily unavailable. Please try again."));
   }
 }
