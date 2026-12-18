@@ -54,7 +54,7 @@ interface TurnHooks {
 export interface TurnFlow {
   callCore(body: CoreTurnBody, hooks?: TurnHooks): Promise<TurnResult>;
   inFlightRuns: { add(runId: string): void; delete(runId: string): void; has(runId: string): boolean };
-  ackRunDelivery(runId: string): void | Promise<void>;
+  ackRunDelivery(runId: string): void;
 }
 
 const ACK_RETRY_DELAYS_MS = [2_000, 5_000, 15_000, 30_000];
@@ -64,14 +64,8 @@ export function drivenLive(request: Pick<TurnRequest, "liveReplies" | "approval"
   return request.liveReplies === true && !request.approval;
 }
 
-const RUN_PREFIX = "run:";
-
-export function runDeliveryKey(runId: string): string {
-  return RUN_PREFIX + runId;
-}
-
 export function runDeliveryId(d: Pick<Delivery, "idempotencyKey">): string | undefined {
-  return d.idempotencyKey?.startsWith(RUN_PREFIX) ? d.idempotencyKey.slice(RUN_PREFIX.length) : undefined;
+  return d.idempotencyKey?.startsWith("run:") ? d.idempotencyKey.slice("run:".length) : undefined;
 }
 
 export function liveRunHoldsDelivery(
@@ -97,8 +91,8 @@ export function createTurnFlow(core: TurnCore, label: string): TurnFlow {
     has: (runId: string): boolean => inFlightRunPins.has(runId),
   };
 
-  function ackRunDelivery(runId: string): Promise<void> {
-    return (async () => {
+  function ackRunDelivery(runId: string): void {
+    void (async () => {
       for (let attempt = 0; ; attempt++) {
         try {
           await core.ackRunDelivery(runId);

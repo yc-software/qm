@@ -1,3 +1,4 @@
+import type { SlackCoreClient } from "../api/slack-core-client.ts";
 import type { SurfaceTransport } from "../surfaces/turn-driver.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
 import { attachmentList, logAttachmentFailure } from "../surfaces/attachments.ts";
@@ -25,6 +26,7 @@ const noticeBlocks = (text: string): Array<Record<string, unknown>> => [
 
 export function createSlackTurnTransport(at: {
   client: any;
+  deliveryReceipt: SlackCoreClient["deliveryReceipt"];
   blobs: Parameters<typeof uploadAttachments>[4];
   kind: "dm" | "channel";
   channel: string;
@@ -58,6 +60,8 @@ export function createSlackTurnTransport(at: {
           hideOrigin: await personaContinues(at.readSurfaceMessages, { channel, threadTs }, opts.persona),
         });
     if (opts.idempotencyKey) {
+      const receipt = await at.deliveryReceipt(opts.idempotencyKey);
+      if (receipt) return receipt.messageTs;
       const posted = await postWithVerify(client, args, opts.idempotencyKey);
       const blocks = args.blocks as Record<string, unknown>[] | undefined;
       if (opts.runId && threadTs && posted.ts && !posted.parts)

@@ -1,8 +1,3 @@
-import { createSlackCoreClient } from "../src/api/slack-core-client.ts";
-import { runDeliveryGuard } from "../src/slack/run-delivery.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
-import { createNoopLeaderLease } from "../src/persistence/leader-lease.ts";
-
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createTurnHandler } from "../src/slack/turn-handler.ts";
@@ -16,7 +11,7 @@ const directory = {
   classifyUserCached: async () => ({ actor }),
 } as unknown as Directory;
 
-function agent(run: (hooks: any) => Promise<unknown>, deliveries = createDeliveryStore()) {
+function agent(run: (hooks: any) => Promise<unknown>) {
   const reactions: string[] = [];
   const posts: string[] = [];
   const postArgs: Array<Record<string, unknown>> = [];
@@ -42,9 +37,9 @@ function agent(run: (hooks: any) => Promise<unknown>, deliveries = createDeliver
     },
   };
   const handler = createTurnHandler({
-    withRunDelivery: runDeliveryGuard("tenant", createNoopLeaderLease(), deliveries),
     core: {
       stageBlob: async () => ({ blobId: "b", sizeBytes: 0 }),
+      deliveryReceipt: async () => undefined,
       reportRunEditRef: async () => {},
     },
     flow: {
@@ -129,23 +124,6 @@ test("an answered followup whose reply post fails still clears its ack", async (
   assert.deepEqual(h.reactions, ["+eyes@2.000", "-eyes@2.000"]);
 });
 
-test("a late live reply does not repeat a reply already sent by recovery", async () => {
-  const deliveries = createDeliveryStore();
-  const h = agent(async (hooks) => {
-    await hooks.onQueued("r1");
-    const row = await deliveries.enqueue({
-      destination: { type: "slack", target: "C1:1.000" },
-      text: "Done",
-      idempotencyKey: "run:r1",
-    });
-    await deliveries.ack(row.id, Date.now());
-    return { status: "ok", reply: "Done" };
-  }, deliveries);
-  await h.handler.handleIncoming(h.followup, h.client);
-  assert.deepEqual(h.posts, []);
-  assert.deepEqual(h.acked, []);
-});
-
 test("an unprompted followup whose run fails stays quiet and closes its run delivery", async () => {
   const h = agent(async (hooks) => {
     await hooks.onQueued?.("r1");
@@ -181,6 +159,7 @@ for (const outcome of [{ status: "silent" }, { status: "react", reactions: ["thu
 }
 
 test("waitRun signals replying only once the run has passed detection and begun its reply", async () => {
+  const { createSlackCoreClient } = await import("../src/api/slack-core-client.ts");
   const { createTurnStream } = await import("../src/runs/turn-stream.ts");
   const turnStream = createTurnStream();
   let polls = 0;

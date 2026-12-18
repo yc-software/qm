@@ -1,4 +1,3 @@
-import { withRunDelivery } from "./support/slack-delivery.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createSlackDeliverer } from "../src/slack/deliveries.ts";
@@ -26,7 +25,6 @@ test("a threaded principal delivery posts and records the DM thread", async () =
     },
   };
   const deliverer = createSlackDeliverer({
-    withRunDelivery,
     core: {
       ackDelivery: async (id: string, body: unknown) => void acks.push({ id, body }),
     } as any,

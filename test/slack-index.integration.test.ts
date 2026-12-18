@@ -1,4 +1,3 @@
-import { withRunDelivery } from "./support/slack-delivery.ts";
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import type { SlackCoreClient } from "../src/slack/index.ts";
@@ -328,7 +327,7 @@ class FakeCore implements SlackCoreClient {
     this.result = result;
     this.releaseRun?.();
   }
-  runDeliveryGuard = () => withRunDelivery;
+  deliveryReceipt: SlackCoreClient["deliveryReceipt"] = async () => undefined;
   async ackRunDelivery(): Promise<void> {}
   async reportRunEditRef(): Promise<void> {}
   async getApproval(): Promise<null> {
@@ -549,6 +548,18 @@ test("a redelivery of a message still in flight on this instance is not treated 
   } finally {
     await f.stop();
   }
+});
+
+test("a late live sender skips a reply already delivered by recovery", async (t) => {
+  const f = await fixture();
+  t.after(() => f.stop());
+  f.core.holdRun("R1");
+  f.core.deliveryReceipt = async (key) => (key === "run:R1" ? { messageTs: "301.1" } : undefined);
+  const dm = f.app.emitMessage({ channel: "D1", channel_type: "im", user: "U1", text: "ask", ts: "300.1" });
+  await waitFor(() => f.core.polled.length === 1);
+  f.core.finishRun({ status: "ok", reply: "agent reply" });
+  await dm;
+  assert.deepEqual(f.client.posts, []);
 });
 
 test("a mid-turn message that STEERS the live run does not post the reply twice", async () => {
