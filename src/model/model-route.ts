@@ -177,31 +177,20 @@ export function createModelRoutes(opts: ModelRouteOptions = {}): ModelRoutes {
     },
     async fallback(fromModelIds, providerKeys, failureCode) {
       const runtime = opts.resolveFallbackRuntime?.();
-      const tried = (id: string) => fromModelIds.has(id) || fromModelIds.has(servedId(id, providerKeys));
-      const configured = async () => {
-        if (!runtime || tried(runtime.modelId) || !resolveModel(servedId(runtime.modelId, providerKeys), !providerKeys))
-          return undefined;
-        const r = servable(await route(runtime.modelId, providerKeys));
-        return r && { ...r, runtime };
-      };
-      const ownKey = async () => {
-        const own = providerKeys ? undefined : await opts.ownProviders?.();
-        if (!own?.size) return undefined;
-        const candidates = [
-          runtime?.modelId,
-          baseModelId(),
-          ...[...own].map((p) => isModelProvider(p) && defaultModelForProvider(p)),
-        ];
-        for (const id of new Set(candidates)) {
-          if (!id || tried(id) || !own.has(String(resolveModel(servedId(id))?.provider))) continue;
-          const r = servable(await route(id));
-          if (r?.billing === "org_key") return { ...r, runtime: runtime?.modelId === id ? runtime : { modelId: id } };
-        }
-        return undefined;
-      };
-      return failureCode === "model_budget"
-        ? ((await ownKey()) ?? (await configured()))
-        : ((await configured()) ?? (await ownKey()));
+      const own = providerKeys ? undefined : await opts.ownProviders?.();
+      const ownKeyDefaults = own?.size
+        ? [baseModelId(), ...[...own].map((p) => isModelProvider(p) && defaultModelForProvider(p))]
+        : [];
+      for (const id of new Set([runtime?.modelId, ...ownKeyDefaults])) {
+        if (!id) continue;
+        const served = servedId(id, providerKeys);
+        if (fromModelIds.has(id) || fromModelIds.has(served) || !resolveModel(served, !providerKeys)) continue;
+        const r = servable(await route(id, providerKeys));
+        if (!r || (failureCode === "model_budget" && r.billing === "model_gateway")) continue;
+        if (id === runtime?.modelId) return { ...r, runtime };
+        if (r.billing === "org_key") return { ...r, runtime: { modelId: id } };
+      }
+      return undefined;
     },
   };
 }
