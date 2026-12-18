@@ -2875,7 +2875,8 @@ CREATE TABLE public.instance_heartbeats (
     build_sha text NOT NULL,
     started_at bigint NOT NULL,
     beat_at timestamp with time zone NOT NULL,
-    running boolean DEFAULT false NOT NULL
+    running boolean DEFAULT false NOT NULL,
+    listening boolean DEFAULT false NOT NULL
 );
 
 CREATE TABLE public.interactive_fast_mode_flag (
@@ -5952,3 +5953,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0057-d
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0058-user-link-origin', '934c41147c8ecd4bdf1b2140e562d2b3d7909efcb6fe75cee4b1ade830385caf');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0059-ando-workspace', 'd7c6fdfa2c6ff3adb7ba11b8d4e91b80926a801b0a05b8dd69585e7869955be9');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0060-teams-tenant', 'c7d5347780196c2e8e2d87d04d42c11fa9e128cf93caf4a2b0e2f524c9e58dc4');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0061-instance-heartbeats-listening', '398673bb1eace122cdb8cd58bc66f2f6f09c16faade7d5956eaf8f5630d2fc58');

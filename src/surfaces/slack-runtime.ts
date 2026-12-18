@@ -25,6 +25,7 @@ export function createSlackRuntimeReconciler<Config>(opts: {
   let stopping: Promise<void> | null = null;
   let stopped = opts.startPaused ?? false;
   let pendingCleanup: (() => Promise<void>) | null = null;
+  let reconciled = false;
 
   const reconcile = async (): Promise<void> => {
     if (pendingCleanup) {
@@ -73,9 +74,19 @@ export function createSlackRuntimeReconciler<Config>(opts: {
   const run = (): Promise<void> => {
     if (stopped) return Promise.resolve();
     if (inFlight) return inFlight;
-    inFlight = reconcile().finally(() => {
-      inFlight = null;
-    });
+    inFlight = reconcile()
+      .then(
+        () => {
+          reconciled = !stopped;
+        },
+        (error: unknown) => {
+          reconciled = false;
+          throw error;
+        },
+      )
+      .finally(() => {
+        inFlight = null;
+      });
     return inFlight;
   };
   const tick = (): void => {
@@ -91,9 +102,11 @@ export function createSlackRuntimeReconciler<Config>(opts: {
       timer.unref();
     },
     reconcile: run,
+    listening: () => reconciled && !stopped,
     stop(): Promise<void> {
       if (stopping) return stopping;
       stopped = true;
+      reconciled = false;
       if (timer) clearInterval(timer);
       timer = null;
       stopping = (async () => {

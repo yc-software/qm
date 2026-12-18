@@ -124,7 +124,12 @@ test("background claims skip work owned by a tenant that is not serving", { skip
   const discovery = createTenantSlackRuntimes({
     runtimeFor: (tenant) => {
       discovered.push(tenant);
-      return { start: () => undefined, reconcile: async () => undefined, stop: async () => undefined };
+      return {
+        start: () => undefined,
+        reconcile: async () => undefined,
+        listening: () => true,
+        stop: async () => undefined,
+      };
     },
     tenants: () => sessions.tenantLookup.slackTenants(),
     onError: (error) => assert.ifError(error),

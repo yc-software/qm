@@ -3121,7 +3121,10 @@ export function buildApp(
           startedAt: Date.now(),
         })
       : createNoopInstanceRegistry();
-  const drain: DrainController = createDrainController({ registry: instanceRegistry });
+  const drain: DrainController = createDrainController({
+    registry: instanceRegistry,
+    handoverMs: config.shutdownDrainMs,
+  });
   const canClaimRuns = () => drain.canClaim() && (overrides.canClaimRuns?.() ?? true);
   const worker = createWorker({
     admittedWork,
@@ -3432,7 +3435,15 @@ export function buildApp(
     return releasing;
   }
   const runtime: Runtime = {
-    start(services = { resume() {}, standDown: async () => {} }) {
+    start(
+      services = {
+        resume() {},
+        standDown: async () => {},
+        openIngress() {},
+        closeIngress: async () => {},
+        ingressListening: () => true,
+      },
+    ) {
       if (turnWaitShutdown.signal.aborted) turnWaitShutdown = new AbortController();
       releasing = null;
       stopLayerWatch ??= layerChanges.subscribe(refreshDeploymentLayer, { onResync: refreshDeploymentLayer });
