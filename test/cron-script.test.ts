@@ -14,6 +14,7 @@ import { CAPABILITY_TTL_MS, type CapabilityClaims } from "../src/auth/capability
 import { testConfig } from "./support/test-config.ts";
 import { runNowSettled } from "./support/settle.ts";
 import { isUserItem } from "../src/sessions/items.ts";
+import { credentialHandle } from "../src/credentials/keychain.ts";
 
 const OWNER = "U1";
 const HOME = scopeId("personal", OWNER);
@@ -132,4 +133,24 @@ test("a script's trial runs in the cron's scope from any room and keeps it only 
   assert.deepEqual((await built.app.getCron(found.cron.id))?.script, { command: "echo row 7; exit 1" });
   const trials = (await built.sessions.listByScope(HOME)).filter((s) => s.threadRef.startsWith("cron:trial-"));
   assert.equal(trials.length, 4);
+});
+
+test("a script's trial wears the cron's persona so persona-granted credentials work", async () => {
+  const { built, control } = await setup();
+  const p = built.app.personas!;
+  const ada = await p.create("U2", { name: "Ada", access: [{ scopeId: HOME, role: "read" }] });
+  assert.equal(ada.status, "ok");
+  const cred = await built.keychain!.save({ ownerId: "U2", service: "acme", secret: "s3cret", envKey: "ACME_TOKEN" });
+  await p.attachCredential("U2", ada.value.id, cred.id);
+  await p.assign(
+    OWNER,
+    await built.sessions.getOrCreateByThread("web:U1:p", "dm", HOME, undefined, "web"),
+    ada.value.id,
+  );
+  const script = { command: 'test "$ACME_TOKEN" = s3cret', credentials: [credentialHandle(cred)] };
+  const made = await control.createCron(
+    { schedule: { everyMs: 3_600_000 }, action: "check", script },
+    { ...claims(), threadRef: "web:U1:p" },
+  );
+  assert.ok(made.ok, made.ok ? "" : made.message);
 });
