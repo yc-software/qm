@@ -89,8 +89,8 @@ export interface TriggerSpec extends Pick<
   thinkingLevel?: string;
   readOnly?: boolean;
   turnWallClockMs?: number;
-  errorNotice?: (noteOrStatus: string) => string;
-  requireReply?: boolean;
+  errorNotice?: (noteOrStatus: string, terminal: boolean) => string | undefined;
+  requiresReport?: () => Promise<boolean>;
   redrivesHandOff?: boolean;
   onClaimed?: () => Promise<void>;
 }
@@ -440,11 +440,13 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
   let sessionId: string | undefined;
   let heldForApproval = false;
   let scriptVerdict: string | undefined;
-  const sendErrorNotice = async (reason: string): Promise<void> => {
+  const sendErrorNotice = async (reason: string, terminal = false): Promise<void> => {
     if (!spec.errorNotice || !spec.destination || !deliverable) return;
+    const text = spec.errorNotice(reason, terminal);
+    if (!text) return;
     await deps.deliveries.enqueue({
       destination: spec.destination,
-      text: spec.errorNotice(reason),
+      text,
       idempotencyKey: `${spec.fireKey}:err`,
       provenance: deliveryProvenance(spec, threadRef),
       ...(spec.shadow ? { shadow: true } : {}),
@@ -528,10 +530,10 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
     scriptVerdict = res.scriptVerdict;
     if (
       (res.status === "silent" || (res.status === "ok" && !res.reply && !res.attachments?.length)) &&
-      spec.requireReply
+      (await spec.requiresReport?.())
     ) {
       note = "The check returned no result.";
-      await sendErrorNotice(note);
+      await sendErrorNotice(note, true);
       return;
     }
     if (res.status === "silent") return;
@@ -566,10 +568,14 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
       userNote = userFacingFailureClause(res);
     }
   };
+  let deferredNotice: string | undefined;
   const ran = await deps.idempotency.once(spec.fireKey, async () => {
     await runOnce();
-    if (status && status !== "ok" && status !== "silent" && status !== "pending_approval")
-      await sendErrorNotice(userNote ?? note ?? status);
+    if (status && status !== "ok" && status !== "silent" && status !== "pending_approval") {
+      const reason = userNote ?? note ?? status;
+      if (await spec.requiresReport?.()) await sendErrorNotice(reason, true);
+      else deferredNotice = reason;
+    }
   });
 
   if (!ran) {
@@ -577,6 +583,7 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
     return { authzFailed: false, ran: false, ...(inFlight ? { inFlight: true as const } : {}) };
   }
 
+  if (deferredNotice) await sendErrorNotice(deferredNotice);
   const loggedNote = scriptVerdict && note ? `${scriptVerdict}; ${note}` : (scriptVerdict ?? note);
   return {
     authzFailed: false,

@@ -856,7 +856,7 @@ test("a scheduled merge must clear its current watch after GitHub checks and bef
       scheduledSubmission: async (id, target) => {
         assert.equal(id, "abc");
         assert.equal(target.number, 7);
-        return false;
+        return "Watch stopped";
       },
     }),
   );

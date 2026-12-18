@@ -356,7 +356,7 @@ export async function admitBrokerDailyCall(
 
 export async function brokerCredentialCall(opts: {
   tenant: Tenant;
-  scheduledSubmission?: (id: string, target: ReviewedTarget) => Promise<boolean>;
+  scheduledSubmission?: (id: string, target: ReviewedTarget) => Promise<true | string>;
   claims: CapabilityClaims;
   body: BrokerRequest;
   orgScopeId: ScopeId;
@@ -515,13 +515,11 @@ export async function brokerCredentialCall(opts: {
     }
   }
   const cronId = cronIdOf(claims.threadRef);
-  if (merge && cronId && !(await opts.scheduledSubmission?.(cronId, merge.target)))
-    return deny(
-      403,
-      "auto_pilot_merge_held",
-      "The scheduled watch or original conversation has changed or cannot be verified. Return to live chat before submitting.",
-      rec.host,
-    );
+  if (merge && cronId) {
+    const decision = await opts.scheduledSubmission?.(cronId, merge.target);
+    if (decision !== true)
+      return deny(403, "auto_pilot_merge_held", decision ?? "Could not verify the PR watch.", rec.host);
+  }
   let result: BrokerResult;
   let action = opts.approvedMerge ? "credential.broker.merge_consent" : undefined;
   if (merge?.readyPullId) {

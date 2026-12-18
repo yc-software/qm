@@ -1,6 +1,6 @@
 # A PR watch fired
 
-Verify Auto-pilot is on, this watch is active and unchanged, and check the latest messages in the originating session. Keep the last verified message ID in the cron note; read back to that ID, expanding only if needed. On cancellation, uncertainty or expiry stop. Recheck before acting. No wake inherits chat consent or expands the request.
+Verify Auto-pilot is on, this watch is active and unchanged, and check the latest messages in the originating session. Keep the last verified message ID in the cron note; read back to that ID, expanding only if needed. On cancellation, uncertainty or expiry stop. Recheck before acting. No wake inherits chat consent or expands the request. Only a matching keyed watch can submit. Any new user message since arming blocks submission; return to live chat.
 
 Check the PR merge URL through the credential broker with `method: "GET"`, `mergeStatusFor: "<reviewed SHA>"` and no body.
 

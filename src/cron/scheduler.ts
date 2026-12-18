@@ -186,7 +186,7 @@ function renderCronFireInput(
     ...(cron.watchKey
       ? [
           originSession
-            ? `Before acting read the originating conversation with sessions(action="read", target="${originSession}"). This fire's history is NOT the origin. Stop on cancellation, changed scope or uncertainty. A new user message since arming blocks automatic PR submission; hand back to live chat.`
+            ? `Before acting read the originating conversation with sessions(action="read", target="${originSession}"). This fire's history is NOT the origin. Stop on cancellation, changed scope or uncertainty.`
             : "The originating conversation is unavailable. Do not act. Stop the watch and report the blocker.",
         ]
       : []),
@@ -267,6 +267,8 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       await recordEnded(cron.id, fireKey, t, undefined, { status: "silent", note: "Cron is no longer enabled" });
       return { authzFailed: true };
     }
+    if (scheduledAt !== undefined && finalWatchSlot(current, t) && nextSlot(current) !== scheduledAt)
+      return { authzFailed: false, advanced: true };
     const skipped =
       scheduledAt !== undefined
         ? await deps.skipFire?.(current).catch(reportFailureAs(`scheduler: skip check for cron ${cron.id}`, undefined))
@@ -361,18 +363,17 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
           },
           ...(cron.message !== undefined ? { message: cron.message } : {}),
           ...(destination ? { destination } : {}),
-          requireReply: finalWatch,
-          ...(failingAlready
-            ? {}
-            : {
-                errorNotice: (reason: string) => {
-                  const failure = `⚠️ Scheduled task “${cron.title ?? cron.id}” did not run: ${reason.endsWith(".") ? reason.slice(0, -1) : reason}.`;
-                  if (finalWatch)
-                    return `⚠️ Final check for “${cron.title ?? cron.id}”: ${reason} No further checks are scheduled.`;
-                  if (cron.watchKey) return `${failure} I’ll notify you if the last check also fails.`;
-                  return `${failure} Later failures go only to its run log until it runs successfully again.`;
-                },
-              }),
+          ...(cron.watchKey
+            ? { requiresReport: async () => finalWatch || !cronEnabled(await deps.crons.get(cron.id)) }
+            : {}),
+          errorNotice: (reason, terminal) => {
+            if (terminal)
+              return `⚠️ Final check for “${cron.title ?? cron.id}”: ${reason} No further checks are scheduled.`;
+            if (failingAlready) return;
+            const failure = `⚠️ Scheduled task “${cron.title ?? cron.id}” did not run: ${reason.endsWith(".") ? reason.slice(0, -1) : reason}.`;
+            if (cron.watchKey) return `${failure} I’ll notify you if the last check also fails.`;
+            return `${failure} Later failures go only to its run log until it runs successfully again.`;
+          },
         },
       );
     } catch (e) {
@@ -556,9 +557,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     const result = await withCronLifecycle(job.cronId, true, async () => {
       if (stopped || observed !== epoch) return;
       if (finalWatchSlot(cron, t)) {
-        const current = await deps.crons.get(cron.id);
-        if (!cronEnabled(current) || nextSlot(current) !== slot || stopped || observed !== epoch) return;
-        await fireThenAdvance(current, t, slot);
+        await fireThenAdvance(cron, t, slot);
         return;
       }
       if (!(await deps.crons.claimSlot(job.cronId, slot, t))) return;

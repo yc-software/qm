@@ -10,7 +10,7 @@ import { buildApp } from "./support/build-app.ts";
 import { createControlService, type ControlService } from "../src/api/control-service.ts";
 import { scopeId, type ScopeId, personalScope } from "../src/types.ts";
 import { CAPABILITY_TTL_MS, type CapabilityClaims } from "../src/auth/capability-token.ts";
-import { watchAllowsSubmission } from "../src/cron/watch.ts";
+import { watchSubmissionHold } from "../src/auto-pilot/watch-submission.ts";
 import { testConfig } from "./support/test-config.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { runNowSettled } from "./support/settle.ts";
@@ -91,17 +91,19 @@ test("a later message in the original session holds a scheduled submission even 
     actor,
   );
   assert.ok(made.ok, JSON.stringify(made));
-  const allowed = (number = 42) =>
-    watchAllowsSubmission(made.cron, built.sessions, actor, {
+  const allowed = (number = 42, cron = made.cron) =>
+    watchSubmissionHold(cron, built.sessions, actor, {
       owner: "Example",
       repo: "app",
       number,
       sha: "a".repeat(40),
     });
   assert.equal(await allowed(), true);
-  assert.equal(await allowed(43), false);
+  assert.match(String(await allowed(43)), /different pull request/);
+  const { watchKey: _key, ...unkeyed } = made.cron;
+  assert.match(String(await allowed(42, unkeyed)), /Only a PR watch/);
   await say("cancel that merge");
-  assert.equal(await allowed(), false);
+  assert.match(String(await allowed()), /new instructions/);
 });
 
 test("a watch cannot be granted or moved outside its session even by its owner", async () => {
