@@ -33,7 +33,7 @@ function toolsWithDeliveries(opts: {
             return settled(id) as never;
           },
           async posted() {
-            return null;
+            return [];
           },
         },
         directory: {

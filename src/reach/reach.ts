@@ -342,7 +342,7 @@ export async function throughItsPoster(
   made: Destination,
 ): Promise<Destination> {
   const ts = (made.edit ?? made.delete)?.messageTs;
-  const posted = ts ? await deliveries.posted(tenant, made.target, ts) : null;
+  const [posted] = ts ? await deliveries.posted(tenant, made.target, [ts]) : [];
   if (!posted) return made;
   const { account: _made, ...destination } = made;
   return posted.destination.account ? { ...destination, account: posted.destination.account } : destination;

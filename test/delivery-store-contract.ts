@@ -461,7 +461,7 @@ export async function exerciseDeliveryPosted(store: DeliveryStore): Promise<void
     return d.id;
   };
   const through = async (target: string, ts: string) => {
-    const d = await withTenant(currentTenant(), (tenant) => store.posted(tenant, target, ts));
+    const [d] = await withTenant(currentTenant(), (tenant) => store.posted(tenant, target, [ts]));
     return d ? [d.text, d.destination.account ?? null] : null;
   };
   await post("own app", { account: { id: "persona:a" } }, "7.1");

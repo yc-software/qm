@@ -115,6 +115,7 @@ import {
   turnGuidance,
 } from "./orchestrator/reply-check.ts";
 import { turnDeliveryProvenance } from "../delivery/delivery-store.ts";
+import { withPostOrigins } from "../delivery/slack-thread-echo.ts";
 import { resolveEnvironmentId } from "../environments/environment-store.ts";
 import type { SessionWriter } from "../sessions/session-store.ts";
 import { contextSummary, isWebThread, sessionOrigin } from "../sessions/session-store.ts";
@@ -2308,6 +2309,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           const toImport = await transcripts
             .forRender(session.id)
             .then((read) => selectOverheardToImport(input.overheard!, recordedMessageTimestamps(read.items)))
+            .then((fresh) =>
+              withPostOrigins(deps, tenant, session.threadRef, fresh).catch(
+                swallowAs("orchestrator: overheard post origins", fresh),
+              ),
+            )
             .catch(swallowAs("orchestrator: overheard catch-up import", [] as OverheardEntryPayload[]));
           historyAppended ||= toImport.length > 0;
           let importedEntries: Item[] = [];
