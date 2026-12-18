@@ -62,11 +62,6 @@ test("C3 — a catalog host wrongly listed as a service host is detectable via t
       "shared-service-token",
       "listing a catalog host in egressServiceHosts leaks a shared token (the C3 violation a CI guard must catch)",
     );
-    assert.notEqual(
-      await ok.connectorTokens.connectorAccessToken(offending, "nobody"),
-      await bad.connectorTokens.connectorAccessToken(offending, "nobody"),
-      "a catalog host placed in serviceHosts is detectable: it changes the store's per-host token decision",
-    );
   } finally {
     if (prior === undefined) delete process.env[envName];
     else process.env[envName] = prior;

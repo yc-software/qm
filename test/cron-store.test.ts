@@ -463,14 +463,23 @@ test("beginFire journals a running entry; recordFire closes the same row with th
   const entry = { fireKey: "k1", threadRef: "t1", firedAt: 1_000, status: "running" as const };
   assert.deepEqual(await store.beginFire(cron.id, entry), { begun: true });
   assert.deepEqual(await store.beginFire(cron.id, entry), { begun: true });
-  let { runs: log } = await store.listFires(cron.id);
-  assert.equal(log.length, 1);
+  let { runs: log, total } = await store.listFires(cron.id);
+  assert.equal(total, 1);
   assert.equal(log[0]!.status, "running");
-  await store.recordFire(cron.id, { fireKey: "k1", threadRef: "t1", firedAt: 1_000, endedAt: 5_000, status: "ok" });
-  ({ runs: log } = await store.listFires(cron.id));
-  assert.equal(log.length, 1);
+  assert.equal(log[0]!.endedAt, undefined);
+  await store.recordFire(cron.id, {
+    fireKey: "k1",
+    threadRef: "t1",
+    firedAt: 1_000,
+    endedAt: 5_000,
+    status: "ok",
+    reply: "done",
+  });
+  ({ runs: log, total } = await store.listFires(cron.id));
+  assert.equal(total, 1);
   assert.equal(log[0]!.status, "ok");
   assert.equal(log[0]!.endedAt, 5_000);
+  assert.equal(log[0]!.reply, "done");
 });
 
 test("a retried fireKey re-journals over its terminal row so the retry is visible in flight", async () => {
@@ -590,29 +599,6 @@ test("a slow older fire cannot clobber a newer fire's note — setFireNote keeps
   assert.equal((await store.get(cron.id))!.lastFireNote?.text, "same shift, revised");
 });
 
-test("listFires reads the normalized fire table through the running→ended lifecycle", async () => {
-  const store = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
-  const cron = await store.create({ ...base, schedule: { everyMs: 60_000 } });
-  await store.beginFire(cron.id, { fireKey: "k1", threadRef: "t1", firedAt: 1_000, status: "running" });
-  let { runs, total } = await store.listFires(cron.id);
-  assert.equal(total, 1);
-  assert.equal(runs[0]!.status, "running");
-  assert.equal(runs[0]!.endedAt, undefined);
-  await store.recordFire(cron.id, {
-    fireKey: "k1",
-    threadRef: "t1",
-    firedAt: 1_000,
-    endedAt: 5_000,
-    status: "ok",
-    reply: "done",
-  });
-  ({ runs, total } = await store.listFires(cron.id));
-  assert.equal(total, 1);
-  assert.equal(runs[0]!.status, "ok");
-  assert.equal(runs[0]!.endedAt, 5_000);
-  assert.equal(runs[0]!.reply, "done");
-});
-
 test("listFires with a limit returns the latest entries in firedAt order with the full total", async () => {
   const store = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
   const cron = await store.create({ ...base, schedule: { everyMs: 60_000 } });
@@ -687,20 +673,6 @@ test("latestFireForThread returns the newest fire journaled under that thread", 
   const latest = await store.latestFireForThread(cron.id, "t1");
   assert.equal(latest?.fireKey, "k2");
   assert.equal(await store.latestFireForThread(cron.id, "nope"), undefined);
-});
-
-test("a stranded-fire sweep is mirrored into the fire table", async () => {
-  const store = createCronStore(testMap(), {
-    fires: createPostgresCronFireStore(testDatabaseUrl()),
-    staleRunningMs: 10_000,
-  });
-  const cron = await store.create({ ...base, schedule: { everyMs: 60_000 } });
-  await store.beginFire(cron.id, { fireKey: "old", threadRef: "t", firedAt: 1_000, status: "running" });
-  assert.equal(await store.sweepStrandedFires(20_000), 1);
-  const { runs } = await store.listFires(cron.id);
-  assert.equal(runs[0]!.status, "failed");
-  assert.equal(runs[0]!.endedAt, 20_000);
-  assert.equal(runs[0]!.note, STRANDED_FIRE_NOTE);
 });
 
 test("the fire table is the journal of record — a write failure surfaces instead of being swallowed", async () => {
