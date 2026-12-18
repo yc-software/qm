@@ -1236,6 +1236,8 @@ test("Slack replies use only the viewer's verified user connection and server-si
   const request = JSON.parse(String(f.calls.at(-1)!.init!.body));
   assert.equal(request.connected_account_id, "ca_alice");
   assert.equal(request.endpoint, "https://slack.com/api/chat.postMessage");
+  assert.equal(JSON.parse(String(f.calls.at(-2)!.init!.body)).parameters[0].type, "query");
+  assert.equal(request.parameters[0].type, "header");
   assert.deepEqual(request.body, {
     channel: "C123",
     thread_ts: "123.456",
