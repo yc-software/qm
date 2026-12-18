@@ -1,3 +1,4 @@
+import { isModelProvider, MODEL_PROVIDER_NAMES } from "../model/provider-endpoints.ts";
 import type { MessageSource } from "../../plugins/chassis/src/client-surface.ts";
 import { headSlice } from "../util/text.ts";
 import type { NewItem } from "../sessions/items.ts";
@@ -114,7 +115,6 @@ const GENERIC_TURN_FAILURE = "That turn failed and couldn't be completed. The de
 export const MODEL_BUDGET_TEXT =
   "This workspace has used up its included model budget. Ask an admin to add an organization API key.";
 
-const PROVIDER_NAMES: Record<string, string> = { anthropic: "Anthropic", openai: "OpenAI", openrouter: "OpenRouter" };
 const OWN_KEY_REASONS: Partial<Record<ProviderErrorCode, string>> = {
   account: "is out of quota or credits",
   auth: "was rejected as invalid or revoked",
@@ -125,7 +125,7 @@ function ownKeyFailureMessage(
   failure: OwnKeyFailure,
   opts: { isAdmin?: boolean | undefined; providersUrl?: string | undefined; supportUrl?: string | undefined },
 ): string {
-  const provider = PROVIDER_NAMES[failure.provider] ?? failure.provider;
+  const provider = isModelProvider(failure.provider) ? MODEL_PROVIDER_NAMES[failure.provider] : failure.provider;
   const what = `This workspace's included model budget is used up, and its ${provider} API key ${OWN_KEY_REASONS[failure.code] ?? "returned an error"}.`;
   if (!opts.isAdmin) return `${what} Pick another model, or ask an admin to check the ${provider} key.`;
   const where = opts.providersUrl ? `: ${opts.providersUrl}` : " in Settings → Onboarding.";

@@ -5,12 +5,12 @@ import { principalDestination } from "../../reach/reach.ts";
 import type { Tenant } from "../../tenants/context.ts";
 import { appAccount, viaApp, type Conversation, type Principal, type WornPersona } from "../../types.ts";
 import { adminProvidersUrl, personalSettingsUrl } from "../../util/admin-links.ts";
-import { swallow } from "../../util/errors.ts";
+import { swallow, swallowAs } from "../../util/errors.ts";
 import { modelBudgetMessage, type OwnKeyFailure } from "../turn-error.ts";
 import type { OrchestratorDeps } from "./types.ts";
 
 export async function handleModelBudgetCap(
-  deps: Pick<OrchestratorDeps, "admin" | "deliveries" | "chatWebUrl" | "userModelCredentials">,
+  deps: Pick<OrchestratorDeps, "admin" | "deliveries" | "chatWebUrl" | "userModelCredentials" | "ownModelProviders">,
   tenant: Tenant,
   conversation: Pick<Conversation, "kind">,
   actor: Principal,
@@ -32,9 +32,15 @@ export async function handleModelBudgetCap(
     }
   }
   const isAdmin = internalMember && inDm && adminStatusFromGrants(grants, actor.id).isAdmin;
+  const ownProviders = await deps
+    .ownModelProviders?.()
+    .catch(swallowAs("orchestrator: own model providers for model budget cap", undefined));
+  const failed = cause.ownKeyFailure;
+  const ownKeyFailure = failed && ownProviders?.has(failed.provider) ? failed : undefined;
+  const facts = { ownKeyFailure, supportUrl: cause.supportUrl };
 
-  if (grants.length) {
-    const adminNotice = modelBudgetMessage({ ...cause, isAdmin: true, providersUrl });
+  if (grants.length && (ownKeyFailure || !ownProviders?.size)) {
+    const adminNotice = modelBudgetMessage({ ...facts, isAdmin: true, providersUrl });
     const dayBucket = Math.floor(Date.now() / 86_400_000);
     const seen = new Set<string>();
     const targets: Array<{ id: string; key: string }> = [];
@@ -52,7 +58,7 @@ export async function handleModelBudgetCap(
           .enqueue({
             destination: viaApp(principalDestination(id, actor.id), appAccount(persona)),
             text: adminNotice,
-            idempotencyKey: `model-budget-cap:${key}:${dayBucket}`,
+            idempotencyKey: `model-budget-cap:${ownKeyFailure ? `${ownKeyFailure.provider}-key:` : ""}${key}:${dayBucket}`,
           })
           .catch((e) => swallow("orchestrator: notify admin of model budget cap", e)),
       ),
@@ -60,7 +66,7 @@ export async function handleModelBudgetCap(
   }
 
   return modelBudgetMessage({
-    ...(internalMember ? cause : {}),
+    ...(internalMember ? facts : {}),
     isAdmin,
     providersUrl: isAdmin ? providersUrl : undefined,
     settingsUrl: internalMember ? settingsUrl : undefined,

@@ -66,7 +66,7 @@ test("cap hit after the workspace's own key also failed names the provider and w
       supportUrl: "https://example.slack.com/archives/C1",
     };
     const msg = await handleModelBudgetCap(
-      { admin: fakeAdmin, deliveries, chatWebUrl: URL },
+      { admin: fakeAdmin, deliveries, chatWebUrl: URL, ownModelProviders: async () => new Set(["openai"]) },
       tenant,
       { kind: "dm" },
       member,
