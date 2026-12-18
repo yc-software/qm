@@ -22,7 +22,7 @@ test("bot-first lists work alongside existing sessions, not their helpers, then 
       const path = String(input);
       if (path.startsWith("/api/sessions/tails?")) {
         batches.push(new URL(path, "http://localhost").searchParams.getAll("id").sort());
-        return Response.json(batches.at(-1)!.map((id) => ({ id, items: [] })));
+        return Response.json(batches.at(-1)!.map((id) => ({ id, preview: [] })));
       }
       if (path.startsWith("/api/sessions?") && new URL(path, "http://localhost").searchParams.get("bot") === "overview")
         return Response.json({

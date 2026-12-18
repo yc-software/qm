@@ -1070,7 +1070,10 @@ export function createSessionMethods(
         principalId,
         LAST_SAID_SCAN,
       );
-      return allowed.map(({ id }) => ({ id, items: windowedTranscript(tails.get(id) ?? [], { tailTurns: 1 }).items }));
+      return allowed.map(({ id }) => ({
+        id,
+        preview: windowedTranscript(tails.get(id) ?? [], { tailTurns: 1 }).items,
+      }));
     },
 
     async botOverview(tenant, principalId, query) {

@@ -1144,9 +1144,7 @@ export function createChatSurface(
 
   function commitTranscriptPage(agent: Agent, page: TranscriptPage, messages: AgentMessage[]): void {
     const fork = chatState.forkSession ?? {};
-    chatState.pins = page.pins ?? [];
-    chatState.goal = page.goal ?? null;
-    if (page.runtime) chatState.turnRuntime = page.runtime;
+    setTranscriptMetadata(page);
     const refreshedInherited = inheritedRefreshItems(fork, page.items, chatState.inheritedLoaded);
     if (refreshedInherited) chatState.inheritedMessages = itemsToMessages(refreshedInherited, transcriptModel());
     agent.state.messages = messages;
@@ -1575,6 +1573,7 @@ export function createChatSurface(
     );
     if (chatState.sessionId === s.id) chatState.loadedPage = { sessionId: s.id, page };
     setTranscriptMetadata(page);
+    drawActiveChat();
   }
 
   function welcomeGreeting(animate = true): TemplateResult {
@@ -1596,7 +1595,6 @@ export function createChatSurface(
     chatState.turnRuntime = page.runtime ?? null;
     chatState.goal = page.goal ?? null;
     chatState.pins = page.pins ?? [];
-    drawActiveChat();
   }
 
   function togglePins(e: Event): void {
@@ -1657,6 +1655,7 @@ export function createChatSurface(
     chatState.earlierCount = currentEarlierCount(chatState.forkSession ?? {}, page.earlierItems ?? 0);
     chatState.loadedPage = chatState.sessionId ? { sessionId: chatState.sessionId, page } : null;
     setTranscriptMetadata(page);
+    drawActiveChat();
   }
 
   function earlierNotice(): TemplateResult {
