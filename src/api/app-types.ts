@@ -775,7 +775,7 @@ export interface App {
     principalIds: readonly string[] | undefined,
     observedAt: number,
   ): Promise<boolean>;
-  setDirectoryWorkspace(meta: DirectoryMeta): Promise<void>;
+  setDirectoryWorkspace(tenant: Tenant, meta: DirectoryMeta): Promise<void>;
   directoryMeta(): Promise<DirectoryMeta>;
   resolveRecipient(query: string): Promise<RecipientResolution>;
   resolveChannel(query: string): Promise<ChannelResolution>;

@@ -103,7 +103,7 @@ async function pushDirectory(ctx: ApiCtx): Promise<void> {
   }
   const workspaceUrl = typeof b.workspaceUrl === "string" ? trimTrailingSlashes(b.workspaceUrl) : "";
   if (/^https:\/\/[^\s/]+$/.test(workspaceUrl))
-    await app.setDirectoryWorkspace({
+    await app.setDirectoryWorkspace(tenantOf(ctx), {
       workspaceUrl,
       appIconUrl: typeof b.appIconUrl === "string" ? b.appIconUrl : null,
     });

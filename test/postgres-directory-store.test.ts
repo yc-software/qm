@@ -3,9 +3,25 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
+import { describeTwoTenants } from "./support/two-tenants.ts";
+import { withTenant } from "../src/tenants/context.ts";
 
 const URL = process.env.DATABASE_URL;
 const skip = URL ? false : "set DATABASE_URL (a Postgres) to run the Postgres directory-store tests";
+
+if (URL)
+  describeTwoTenants("directory workspace", (db) => {
+    test("workspace metadata stays separate for the same organization", async () => {
+      const writer = createPostgresDirectoryStore(db.ownerDatabaseUrl);
+      const reader = createPostgresDirectoryStore(db.appDatabaseUrl);
+      for (const [id, name] of db.pairs())
+        await withTenant(id, (tenant) =>
+          writer.setWorkspace(tenant, { workspaceUrl: `https://${name}.example`, appIconUrl: null }),
+        );
+      for (const [id, name] of db.pairs())
+        await withTenant(id, async () => assert.equal((await reader.meta()).workspaceUrl, `https://${name}.example`));
+    });
+  });
 
 const seed = async (store: ReturnType<typeof createPostgresDirectoryStore>) => {
   await store.replace([
@@ -359,13 +375,13 @@ test("pg directory: workspace URL and app icon survive roster swaps and read bac
   const acme = { workspaceUrl: "https://acme.slack.com", appIconUrl: "https://avatars.slack-edge.com/app_72.png" };
 
   assert.deepEqual(await store.meta(), { workspaceUrl: null, appIconUrl: null });
-  await store.setWorkspace(acme);
+  await store.setWorkspace(testTenant, acme);
   assert.deepEqual(await store.meta(), acme);
 
   await seed(store);
   assert.deepEqual(await store.meta(), acme);
 
-  await store.setWorkspace({ workspaceUrl: "https://acme2.slack.com", appIconUrl: null });
+  await store.setWorkspace(testTenant, { workspaceUrl: "https://acme2.slack.com", appIconUrl: null });
   assert.deepEqual(
     await store.meta(),
     { ...acme, workspaceUrl: "https://acme2.slack.com" },
