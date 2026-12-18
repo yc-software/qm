@@ -321,7 +321,10 @@ export function createDeployGitStore(opts: DeployGitStoreOptions = {}): DeployGi
       const tmp = await mkdtemp(join(tmpdir(), "qm-deploy-git-bundle-"));
       try {
         const bundle = join(tmp, "repo.bundle");
-        await git(["--git-dir", repo, "bundle", "create", bundle, `refs/deploy-commits/${commitSha}`]);
+        const ref = `refs/deploy-commits/${commitSha}`;
+        const at = (await git(["--git-dir", repo, "rev-parse", "--verify", `${ref}^{commit}`])).toString("utf8").trim();
+        if (at !== commitSha) throw new Error(`deploy git ${ref} points at ${at}, not ${commitSha}`);
+        await git(["--git-dir", repo, "bundle", "create", bundle, ref]);
         return await readFile(bundle);
       } finally {
         await rm(tmp, { recursive: true, force: true });

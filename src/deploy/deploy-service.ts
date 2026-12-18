@@ -955,12 +955,12 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
           ownerScopeId = before.ownerScopeId;
           const pushed = await deps.deployStore.refOf(id, deployCurrentGitRef);
           if (!pushed) return result;
+          await withdrawLoanUnlessPublisher(before, actor);
           const tree = await deps.deployStore.commitTreeOf(id, pushed);
           assertAppSize(
             tree.map((f) => f.size),
             deps.provider.profile.maxAppBytes,
           );
-          await withdrawLoanUnlessPublisher(before, actor);
           if (await liveEdits.save(before, actor ?? before.createdBy, { commit: pushed })) return result;
           await publishCommit(before, pushed, { principalId: before.createdBy, action: "deploy_git_push" });
         } catch (e) {
