@@ -1,6 +1,9 @@
+.layout {
+  --bot-details-w: 300px;
+}
 .bot-details {
   --details-amber: var(--awaiting-dot, var(--warning));
-  flex: 0 0 300px;
+  flex: 0 0 var(--bot-details-w);
   box-sizing: border-box;
   min-height: 0;
   padding: 12px 14px 20px;
@@ -121,10 +124,10 @@
   text-align: left;
 }
 @media (max-width: 1180px) {
-  .bot-details {
-    flex-basis: 24vw;
+  .layout {
+    --bot-details-w: 24vw;
   }
   .layout.bot-rail-shown .bot-rail {
-    width: var(--bot-rail-w, 24vw);
+    width: var(--bot-rail-w, var(--bot-details-w));
   }
 }
