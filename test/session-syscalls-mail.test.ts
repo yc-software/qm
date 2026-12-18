@@ -14,6 +14,7 @@ import type { SessionStore } from "../src/sessions/session-store.ts";
 import type { Run, RunStore } from "../src/runs/run-store.ts";
 import type { OrchestratorInput } from "../src/core/orchestrator.ts";
 import { liveSubagentsNote } from "../src/sessions/subagent-status.ts";
+import type { SessionShare } from "../src/sessions/session-share.ts";
 import {
   actor,
   scope,
@@ -509,8 +510,29 @@ test("a detached child sends no mail; any in-scope session can still be read", a
   await deliverSubagentMail({ mailbox: r.mailbox, sessions: r.sessions, runs: r.runs, maxAttempts: 3 }, finished!);
   assert.equal((await r.runs.inFlightForThread(r.room.threadRef)).length, 0);
 
-  const read = await r.syscallsFor(r.room).read({ target: child.id });
+  const read = await r.syscallsFor(r.room).read({ target: `https://qm.example.test/settings/history/s/${child.id}` });
+  assert.ok(read.ok && read.mode === "transcript" && read.sessionId === child.id);
+});
+
+test("read opens an internal share link only for an all-internal room", async () => {
+  const r = await rig();
+  const share = { messages: [{ role: "user", text: "the shared question" }] } as SessionShare;
+  const syscalls = testSessionSyscalls({
+    ...r,
+    maxAttempts: 3,
+    openInternalShare: async (token) => (token === "tok" ? share : null),
+  });
+  const turn = (audience: Principal[]) =>
+    syscalls.forTurn({
+      session: r.room,
+      scopeId: scope,
+      request: { surface: "slack", actor, conversation: { ...conversation, audience } },
+    });
+  const link = "https://qm.example.test/share/internal/tok";
+  const read = await turn([actor]).read({ target: link });
   assert.ok(read.ok && read.mode === "transcript");
+  assert.match(read.rendered, /the shared question/);
+  assert.ok(!(await turn([actor, { id: "G1", type: "guest" }]).read({ target: link })).ok);
 });
 
 test("mail envelope attributes stay well-formed and machine-parseable when the title holds quotes", () => {
