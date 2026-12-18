@@ -1,5 +1,5 @@
 import { continueInPrivate } from "./private-continuation.ts";
-import { withTenant } from "../tenants/context.ts";
+import { type Tenant, withTenant } from "../tenants/context.ts";
 import { perTenant } from "../tenants/cache.ts";
 import { externalSlackNamespace, type ExternalSlackAccess } from "./external-access.ts";
 import { registerKeychainApprovalActions } from "./keychain-approvals.ts";
@@ -69,7 +69,7 @@ const slackAccountClients = perTenant(
 export async function startSlackPlugin(
   cfg: SlackPluginConfig,
   core: SlackCoreClient,
-  tenant: string,
+  tenant: Tenant,
 ): Promise<{ stop(): Promise<void> }> {
   const accounts = slackAccountClients();
   const EVENTS_MODE = cfg.eventsMode ?? "socket";
@@ -197,7 +197,7 @@ export async function startSlackPlugin(
     logLevel: parseLogLevel(cfg.logLevel),
     clientOptions: { ...CLIENT_OPTIONS },
   });
-  app.use(({ next }) => withTenant(tenant, next));
+  app.use(({ next }) => withTenant(tenant.id, next));
   if (cfg.externalAccess)
     app.use(async ({ body, next }) => {
       const envelope = body as unknown as { team_id?: string; team?: { id?: string } };
@@ -234,6 +234,7 @@ export async function startSlackPlugin(
   const flow = createTurnFlow(core, "slack");
   const ackEmoji = createAckEmojiPicker(core, { candidatesOverride: ackEmojiOverride });
   const directory = createDirectory({
+    tenant,
     ...(cfg.externalAccess ? { externalAccess: cfg.externalAccess } : {}),
     core,
     ids,
@@ -585,7 +586,7 @@ export async function startSlackPlugin(
   statusSweep.start();
   const stopServingDeliveries =
     CORE_SINGLETON || cfg.externalAccess
-      ? core.serveDeliveries(tenant, (d) => deliveries.deliver(deliveryClient, d))
+      ? core.serveDeliveries(tenant.id, (d) => deliveries.deliver(deliveryClient, d))
       : () => {};
 
   const contextRequestsInFlight = new Set<string>();

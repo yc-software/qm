@@ -539,8 +539,8 @@ export function createMessagingMethods(
     async upsertGroups(groupMembers, syncedAt, groupIds, groupRosterIds, groupObservedIds) {
       return deps.directory.replaceGroups(groupMembers, syncedAt, groupIds, groupRosterIds, groupObservedIds);
     },
-    registerGroupRoster(groupId, principalIds, observedAt) {
-      return deps.directory.upsertGroup(groupId, principalIds, SLACK, observedAt);
+    registerGroupRoster(tenant, groupId, principalIds, observedAt) {
+      return deps.directory.upsertGroup(tenant, groupId, principalIds, SLACK, observedAt);
     },
     async setDirectoryWorkspace(meta) {
       await deps.directory.setWorkspace(meta);
@@ -636,7 +636,7 @@ export function createMessagingMethods(
             ...(input.participants !== undefined ? { participants: input.participants } : {}),
           },
           input.senderId,
-          { mayOpenGroup: !input.react && !input.delete && !input.edit },
+          !input.react && !input.delete && !input.edit ? input.tenant : undefined,
         );
         if (!r.ok) return r;
         baseDestination = r.destination;
@@ -701,8 +701,6 @@ export function createMessagingMethods(
       return { ok: true, delivery, ...extra };
     },
 
-    resolveReachTarget(target, authorityId, opts) {
-      return resolveReachTargetFor(target, authorityId, opts);
-    },
+    resolveReachTarget: resolveReachTargetFor,
   };
 }

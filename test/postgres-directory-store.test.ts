@@ -1,3 +1,4 @@
+import { testTenant } from "./support/test-tenant.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
@@ -504,22 +505,22 @@ test("pg directory: an unknown group roster clears the previous membership", { s
 test("pg directory: group observations are ordered per room", { skip }, async () => {
   const store = createPostgresDirectoryStore(testDatabaseUrl());
   const group = "G-fresh";
-  await store.upsertGroup(group, ["U-one"], "slack", 100);
-  assert.equal(await store.upsertGroup(group, ["U-one"], "slack", 50), true);
-  assert.equal(await store.upsertGroup(group, ["U-two"], "slack", 100), false);
+  await store.upsertGroup(testTenant, group, ["U-one"], "slack", 100);
+  assert.equal(await store.upsertGroup(testTenant, group, ["U-one"], "slack", 50), true);
+  assert.equal(await store.upsertGroup(testTenant, group, ["U-two"], "slack", 100), false);
   assert.equal(await store.rosterCoversAudience(group, "group"), false);
-  await store.upsertGroup(group, undefined, "slack", 300);
-  assert.equal(await store.upsertGroup(group, undefined, "slack", 300), true);
-  assert.equal(await store.upsertGroup(group, ["U-one"], "slack", 300), false);
-  await store.upsertGroup(group, ["U-one"], "slack", 200);
+  await store.upsertGroup(testTenant, group, undefined, "slack", 300);
+  assert.equal(await store.upsertGroup(testTenant, group, undefined, "slack", 300), true);
+  assert.equal(await store.upsertGroup(testTenant, group, ["U-one"], "slack", 300), false);
+  await store.upsertGroup(testTenant, group, ["U-one"], "slack", 200);
   await store.replaceGroups([{ groupId: group, principalId: "U-one" }], 250);
   assert.deepEqual(await store.rosterPrincipalIds("group", group), []);
   assert.equal(await store.groupMembership(group, "U-one"), false);
   await store.replaceGroups([], 400);
-  assert.equal(await store.upsertGroup("partner-chat:1:group:88", undefined, "partner-chat", 350), true);
-  await store.upsertGroup(group, ["U-one"], "slack", 350);
+  assert.equal(await store.upsertGroup(testTenant, "partner-chat:1:group:88", undefined, "partner-chat", 350), true);
+  await store.upsertGroup(testTenant, group, ["U-one"], "slack", 350);
   assert.equal(await store.groupMember(group, "U-one"), false);
-  await store.upsertGroup(group, ["U-two"], "slack", 450);
+  await store.upsertGroup(testTenant, group, ["U-two"], "slack", 450);
   assert.equal(await store.groupMember(group, "U-two"), true);
 });
 
@@ -527,9 +528,9 @@ for (const listing of ["protected", "unstamped"] as const) {
   test(`pg directory: group omissions remain definitive for a ${listing} listing`, { skip }, async () => {
     const store = createPostgresDirectoryStore(testDatabaseUrl());
     await store.replaceGroups([{ groupId: "G-old", principalId: "U-one" }], 100);
-    if (listing === "protected") await store.upsertGroup("G-new", ["U-two"], "slack", 300);
+    if (listing === "protected") await store.upsertGroup(testTenant, "G-new", ["U-two"], "slack", 300);
     await store.replaceGroups([], listing === "protected" ? 200 : undefined);
-    if (listing === "unstamped") await store.upsertGroup("G-old", ["U-one"], "slack", 150);
+    if (listing === "unstamped") await store.upsertGroup(testTenant, "G-old", ["U-one"], "slack", 150);
     assert.equal(await store.groupMembership("G-old", "U-one"), false);
   });
 }

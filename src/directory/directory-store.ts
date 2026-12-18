@@ -122,6 +122,7 @@ export interface DirectoryStore {
     groupObservedIds?: string[],
   ): Promise<boolean>;
   upsertGroup(
+    tenant: Tenant,
     groupId: string,
     principalIds: readonly string[] | undefined,
     surface: string,

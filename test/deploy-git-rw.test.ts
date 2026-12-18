@@ -494,12 +494,12 @@ test("room/shared-chat Git URLs enforce live roomAudience, shared-chat scopeVers
     await seed(["U1", "U2", "G1"]);
     assert.equal(await refsStatus(botUrl), 403);
     await seed(["U1", "U2"]);
-    await f.directory.upsertGroup("GSLACK", ["U1", "U2"], "slack");
+    await f.directory.upsertGroup(tenant, "GSLACK", ["U1", "U2"], "slack");
     const grpUrl = (
       await get<{ url: string }>(`/v1/apps/${orgApp.id}/git-url`, await capFor("U1", scopeId("group", "GSLACK")))
     ).body.url;
     assert.equal(await refsStatus(grpUrl), 200);
-    await f.directory.upsertGroup("GSLACK", ["U1", "U2", "G1"], "slack");
+    await f.directory.upsertGroup(tenant, "GSLACK", ["U1", "U2", "G1"], "slack");
     assert.equal(await refsStatus(grpUrl), 403);
     const unattested = {
       actorId: "B1",

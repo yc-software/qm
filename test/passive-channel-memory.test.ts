@@ -163,7 +163,10 @@ test("passive capture extracts verified Slack channels, Slack groups, and Generi
   );
 
   const gcGroup = chatContainer({ surface: GENERIC_CHAT, account: "acc1", kind: "group", chat: "team-ops" });
-  assert.equal(await directory.upsertGroup(gcGroup, ["maya@example.com", "sam@example.com"], GENERIC_CHAT, 1000), true);
+  assert.equal(
+    await directory.upsertGroup(testTenant, gcGroup, ["maya@example.com", "sam@example.com"], GENERIC_CHAT, 1000),
+    true,
+  );
   await surfaceCache.ingest([
     msg("C_ENG", "1700000001.000100", "Heads up <@U02SAM002>, staging deploys move to Friday 2pm PT", {
       authorId: "U01MAYA01",
@@ -278,9 +281,10 @@ test("passive capture excludes bots, DMs, external/unverified rooms, disabled-pe
   const gcDm = chatContainer({ surface: GENERIC_CHAT, account: "acc1", kind: "dm", chat: "dm1" });
   const gcGuest = chatContainer({ surface: GENERIC_CHAT, account: "acc1", kind: "group", chat: "guest-grp" });
   const gcThread = `${chatContainer({ surface: GENERIC_CHAT, account: "acc1", kind: "group", chat: "ok-grp" })}:t1`;
-  assert.equal(await directory.upsertGroup(gcGuest, undefined, GENERIC_CHAT, 2000), true);
+  assert.equal(await directory.upsertGroup(testTenant, gcGuest, undefined, GENERIC_CHAT, 2000), true);
   assert.equal(
     await directory.upsertGroup(
+      testTenant,
       chatContainer({ surface: GENERIC_CHAT, account: "acc1", kind: "group", chat: "ok-grp" }),
       ["maya@example.com"],
       GENERIC_CHAT,
@@ -713,7 +717,10 @@ test("passive capture binds tenant in onError, bounds batch size safely, separat
       ),
       true,
     );
-    assert.equal(await directory.upsertGroup("G_NON_SLACK", ["alice@example.com"], GENERIC_CHAT, 7000), true);
+    assert.equal(
+      await directory.upsertGroup(testTenant, "G_NON_SLACK", ["alice@example.com"], GENERIC_CHAT, 7000),
+      true,
+    );
   });
 
   const cov = await directory.rosterCoverage(testTenant, [
