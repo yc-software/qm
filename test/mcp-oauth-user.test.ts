@@ -166,6 +166,11 @@ test("oauth-user tools offer a sign-in link until the caller connects, then use 
     "learned tools are stored with the server so every instance and restart sees them",
   );
   assert.equal((await store.get("orders"))!.instructions, "Look up past orders.");
+  assert.deepEqual(
+    (await service.personalConnectors("internal:alice")).tools.map((tool) => tool.name),
+    ["orders_search"],
+  );
+  assert.deepEqual((await service.personalConnectors("internal:bob")).tools, []);
   assert.equal((await service.toolDefsFor("internal:alice"))[0]!.serverInstructions, "Look up past orders.");
   assert.equal(await service.call("orders_search", { q: "tacos" }, "internal:alice"), "found tacos");
   assert.match(await service.call("orders_search", { q: "x" }, "internal:bob"), /Connect Orders/);

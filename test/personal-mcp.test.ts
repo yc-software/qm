@@ -31,7 +31,14 @@ test("a personal MCP client reads the viewer's resources and calls connected too
       { name: "lookup", inputSchema: { type: "object" } },
       { name: "remove", inputSchema: { type: "object" }, annotations: { destructiveHint: true } },
     ],
-    call: async (name, input) => ({ content: [], structuredContent: { name, input } }),
+    call: async (name, input) =>
+      input.invalid
+        ? {
+            isError: true,
+            content: [{ type: "text", text: "Invalid field" }],
+            structuredContent: { code: "invalid_field", field: "email" },
+          }
+        : { content: [], structuredContent: { name, input } },
   });
   const servers = createMcpServerStore(testMap<McpServer>());
   const mcpToolService = createMcpToolService({ servers, userTokens: core.keychain, fetch: loopbackFetch });
@@ -76,15 +83,15 @@ test("a personal MCP client reads the viewer's resources and calls connected too
   await once(server, "listening");
   t.after(() => server.close());
   const base = "http://127.0.0.1:" + (server.address() as AddressInfo).port;
-  const manage = (method: string, cookie = browserSessionCookie(alice), reads?: readonly string[]) =>
+  const manage = (method: string, cookie = browserSessionCookie(alice), permissions?: object) =>
     fetch(base + "/api/mcp-token", {
       method,
-      body: reads ? JSON.stringify({ reads }) : undefined,
+      body: permissions && JSON.stringify(permissions),
       headers: { cookie, "content-type": "application/json", origin: browserSessionDeps.portalUrl },
     });
   assert.equal((await manage("POST", browserSessionCookie(alice, { appOnly: true }))).status, 403);
-  const issue = async (reads?: readonly string[]) => {
-    const response = await manage("POST", undefined, reads);
+  const issue = async (permissions?: object, principal = alice) => {
+    const response = await manage("POST", browserSessionCookie(principal), permissions);
     assert.equal(response.status, 200, response.status === 200 ? "" : await response.text());
     return ((await response.json()) as { token: string }).token;
   };
@@ -96,6 +103,7 @@ test("a personal MCP client reads the viewer's resources and calls connected too
     pg: maps.pool,
     git: { repoRoot: config.deployGitDir },
   });
+  const binaryData = Buffer.from("abc\0d".repeat(4000));
   const seed = async (owner: string) => {
     const scope = personalScope(owner);
     const file = await core.app.uploadFileForViewer(testTenant, owner, {
@@ -132,7 +140,7 @@ test("a personal MCP client reads the viewer's resources and calls connected too
       snapshotDir: "/snap",
       files: [
         { path: "index.html", data: owner },
-        { path: "image.bin", data: Buffer.alloc(20000) },
+        { path: "image.bin", data: binaryData },
       ],
     });
     const cron = await core.crons.create({
@@ -159,7 +167,7 @@ test("a personal MCP client reads the viewer's resources and calls connected too
   });
   const mine = await seed(alice);
   const other = await seed("bob");
-  assert.equal((await manage("POST", undefined, ["invalid"])).status, 400);
+  assert.equal((await manage("POST", undefined, { reads: ["invalid"] })).status, 400);
   const old = await issue();
   const token = await issue();
   const probe = (value: string) => fetch(base + "/mcp", { headers: { authorization: "Bearer " + value } });
@@ -168,8 +176,14 @@ test("a personal MCP client reads the viewer's resources and calls connected too
   const connect = (token: string) =>
     createMcpClient({ url: base, auth: { mode: "bearer", token }, fetch: loopbackFetch });
   let client = connect(token);
-  assert.equal((await client.listTools()).tools.length, 7);
+  assert.equal((await client.listTools()).tools.length, 5);
   const read = async (name: string, input = {}) => (await client.callTool(name, input)).structuredContent;
+  await assert.rejects(read("call_connector", { name: "crm_lookup", arguments: {} }));
+  await assert.rejects(
+    read("call_composio_tool", { accountId: "ca_" + alice, tool: tool.slug, version: tool.version, arguments: {} }),
+  );
+  assert.equal(executions.length, 0);
+  client = connect(await issue({ executeConnectors: true }));
   const crons = (await read("list_crons"))?.crons as { title: string }[];
   assert.ok(crons.some((c) => c.title === alice) && !crons.some((c) => c.title === "bob"));
   const apps = (await read("list_web_apps"))?.apps as { id: string }[];
@@ -189,6 +203,13 @@ test("a personal MCP client reads the viewer's resources and calls connected too
   );
   await assert.rejects(read("call_connector", { name: "crm_remove", arguments: {} }), /Approval required/);
   assert.equal(upstream.requests.filter((r) => r.rpc === "tools/call").length, 1);
+  await assert.rejects(read("call_connector", { name: "crm_lookup", arguments: { invalid: true } }), {
+    result: {
+      isError: true,
+      content: [{ type: "text", text: "Invalid field" }],
+      structuredContent: { code: "invalid_field", field: "email" },
+    },
+  });
   assert.deepEqual(await read("list_composio_connections"), {
     items: [{ id: "ca_" + alice, toolkit: "crm" }],
     nextCursor: null,
@@ -204,10 +225,10 @@ test("a personal MCP client reads the viewer's resources and calls connected too
   assert.deepEqual((await call("ca_" + alice))?.data, { rows: 3 });
   assert.equal(executions.length, 1);
   await assert.rejects(read("get_conversation", { sessionId: mine.sessionId }));
-  client = connect(await issue(["skills"]));
-  assert.equal((await client.listTools()).tools.length, 9);
+  client = connect(await issue({ reads: ["skills"] }));
+  assert.equal((await client.listTools()).tools.length, 7);
   await assert.rejects(read("search_memory", { query: "reports" }));
-  const expanded = await issue(MCP_READS);
+  const expanded = await issue({ reads: MCP_READS, executeConnectors: true });
   client = connect(expanded);
   assert.equal((await client.listTools()).tools.length, 16);
   assert.match(JSON.stringify(await read("list_files", { query: alice })), /alice.txt/);
@@ -233,11 +254,14 @@ test("a personal MCP client reads the viewer's resources and calls connected too
   assert.match(JSON.stringify(await read("get_web_app_source", { id: mine.app })), /index.html/);
   assert.equal((await read("get_web_app_source", { id: mine.app, path: "index.html" }))?.data, alice);
   const image = { id: mine.app, path: "image.bin" };
-  const metadata = await read("get_web_app_source", image);
-  assert.equal(metadata?.data, undefined);
-  const binary = await read("get_web_app_source", { ...image, maxBytes: metadata?.sizeBytes });
+  const binary = await read("get_web_app_source", image);
   assert.equal(binary?.encoding, "base64");
-  assert.deepEqual(Buffer.from(String(binary?.data), "base64"), Buffer.alloc(20000));
+  assert.ok(binary?.nextOffset);
+  const rest = await read("get_web_app_source", { ...image, offset: binary.nextOffset, commit: binary.commit });
+  assert.equal(rest?.nextOffset, null);
+  assert.deepEqual(Buffer.concat([binary, rest].map((part) => Buffer.from(String(part?.data), "base64"))), binaryData);
+  await assert.rejects(read("get_web_app_source", { ...image, offset: binary.nextOffset, commit: "outdated" }));
+
   for (const [name, args] of Object.entries({
     read_file: { id: other.file },
     get_skill: { id: other.skill },
@@ -247,6 +271,10 @@ test("a personal MCP client reads the viewer's resources and calls connected too
   })) {
     await assert.rejects(read(name, args), /Not found or unavailable/);
   }
+  const admin = "admin-alice";
+  assert.equal(await core.app.isOrgAdmin(admin), true);
+  const adminClient = connect(await issue({ reads: ["cronRuns"] }, admin));
+  await assert.rejects(adminClient.callTool("list_cron_runs", { id: mine.cron }), /Not found or unavailable/);
   assert.equal(core.modelCalls.length, 0);
   assert.equal((await manage("DELETE")).status, 200);
   assert.equal((await probe(expanded)).status, 401);

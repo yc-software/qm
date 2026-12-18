@@ -611,8 +611,13 @@ export function createMcpToolService(opts: {
     state.version = version;
   }
 
-  async function connected(server: McpServer, principalId: string | undefined): Promise<boolean> {
+  async function connected(
+    server: McpServer,
+    principalId: string | undefined,
+    handles?: Set<string>,
+  ): Promise<boolean> {
     if (!principalId || !server.credentialHost || !opts.userTokens) return false;
+    if (handles) return handles.has(connectorHandle(server.credentialHost, server.credentialAccountType));
     const status = await opts.userTokens
       .connectorTokenStatus(server.credentialHost, principalId, server.credentialAccountType)
       .catch(reportFailureAs("mcp: connector status", null));
@@ -644,25 +649,41 @@ export function createMcpToolService(opts: {
     return state;
   }
 
+  async function audienceTools(principalId?: string, audienceScopeId?: ScopeId, turn?: AttestingTurn) {
+    const { snapshot, servers, perUserServers } = await upToDate();
+    const tools = snapshot.filter((tool) =>
+      servesTurn(servers.get(tool.serverId)!, principalId, audienceScopeId, turn),
+    );
+    return { tools, servers, perUserServers };
+  }
+
+  async function connectedServers(
+    tools: McpToolDescriptor[],
+    gated: Map<string, McpServer>,
+    principalId?: string,
+    handles?: Set<string>,
+  ) {
+    const withTools = new Set(tools.filter((t) => gated.has(t.serverId) && !t.signIn).map((t) => t.serverId));
+    const ready = new Set<string>();
+    await Promise.all(
+      [...withTools].map(async (id) => {
+        if (await connected(gated.get(id)!, principalId, handles)) ready.add(id);
+      }),
+    );
+    return ready;
+  }
+
   async function toolDefsFor(
     principalId?: string,
     audienceScopeId?: ScopeId,
     turn?: AttestingTurn,
   ): Promise<McpToolDescriptor[]> {
-    const { snapshot, perUserServers: gated, servers } = await upToDate();
+    const { tools, perUserServers: gated, servers } = await audienceTools(principalId, audienceScopeId, turn);
     const current = await Promise.all(
-      snapshot
-        .filter((t) => servesTurn(servers.get(t.serverId)!, principalId, audienceScopeId, turn))
-        .map((t) => (t.catalog ? withCatalogInstructions(t, servers.get(t.serverId)!, principalId) : t)),
+      tools.map((t) => (t.catalog ? withCatalogInstructions(t, servers.get(t.serverId)!, principalId) : t)),
     );
     if (!gated.size) return current;
-    const withTools = new Set(current.filter((t) => gated.has(t.serverId) && !t.signIn).map((t) => t.serverId));
-    const ready = new Set<string>();
-    await Promise.all(
-      [...withTools].map(async (id) => {
-        if (await connected(gated.get(id)!, principalId)) ready.add(id);
-      }),
-    );
+    const ready = await connectedServers(current, gated, principalId);
     return current.filter((t) => !gated.has(t.serverId) || Boolean(t.signIn) !== ready.has(t.serverId));
   }
 
@@ -681,27 +702,20 @@ export function createMcpToolService(opts: {
     toolDefs: async () => (await loaded()).snapshot,
     toolDefsFor,
     async personalConnectors(principalId) {
-      const [{ snapshot, servers }, inventory] = await Promise.all([
-        upToDate(),
+      const [{ tools: visible, servers }, inventory] = await Promise.all([
+        audienceTools(principalId, personalScope(principalId)),
         opts.userTokens?.listConnectorsByOwners?.([principalId]),
         publicOAuthClientsReady(),
       ]);
       const accounts = inventory?.get(principalId)?.filter(liveConnector) ?? [];
-      const handles = new Set(accounts.map((item) => connectorHandle(item.host, item.accountType)));
+      const handles = inventory && new Set(accounts.map((item) => connectorHandle(item.host, item.accountType)));
       const hosts = new Set(accounts.map((item) => item.host));
       const providers = oauthProviderEntries()
         .filter(([, provider]) => provider.hosts.some((host) => hosts.has(host)))
         .map(([name]) => name);
-      const tools = snapshot.filter((tool) => {
-        const server = servers.get(tool.serverId)!;
-        if (tool.signIn || !servesTurn(server, principalId, personalScope(principalId))) return false;
-        return (
-          server.credentialScope !== "per-user" ||
-          Boolean(
-            server.credentialHost && handles.has(connectorHandle(server.credentialHost, server.credentialAccountType)),
-          )
-        );
-      });
+      const gated = new Map([...servers].filter(([, server]) => server.credentialScope === "per-user"));
+      const ready = await connectedServers(visible, gated, principalId, handles);
+      const tools = visible.filter((tool) => !tool.signIn && (!gated.has(tool.serverId) || ready.has(tool.serverId)));
       return { providers, tools };
     },
     async needsApproval(name, args, principalId, audienceScopeId, turn) {

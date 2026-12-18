@@ -549,7 +549,7 @@ export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   principalLinks: PrincipalLinkService;
   slackAccounts: DurableMap<SlackAccountLink>;
   appPins: DurableMap<AppPinsDoc>;
-  mcpTokens: DurableMap<{ digest: string; reads?: McpRead[] }>;
+  mcpTokens: DurableMap<{ digest: string; reads?: McpRead[]; executeConnectors?: boolean }>;
   memoryPolicy: MemoryPolicy;
   composioReturns: DurableMap<ComposioReturn>;
   keychain?: Keychain;

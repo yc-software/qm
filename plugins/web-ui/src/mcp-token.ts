@@ -33,10 +33,14 @@ class McpToken extends LitElement {
     this.manual = false;
     this.message = this.token = "";
     try {
-      const reads = Array.from(this.querySelectorAll<HTMLInputElement>("input:checked"), (input) => input.value);
+      const reads = Array.from(
+        this.querySelectorAll<HTMLInputElement>("input[name=read]:checked"),
+        (input) => input.value,
+      );
+      const executeConnectors = this.querySelector<HTMLInputElement>("input[name=executeConnectors]")?.checked;
       const response = await api<{ token?: string; expiresAt: number }>("/api/mcp-token", {
         method,
-        body: method === "POST" ? JSON.stringify({ reads }) : undefined,
+        body: method === "POST" ? JSON.stringify({ reads, executeConnectors }) : undefined,
       });
       this.token = response.token ?? "";
       this.message = this.token
@@ -70,8 +74,13 @@ class McpToken extends LitElement {
         <div class="settings-row-title">Personal MCP token</div>
         <div class="settings-row-note">
           Use <code>${location.origin}/mcp</code> with bearer authentication in Claude Code or Codex. This token can
-          read your crons and web apps and run connector tools, including actions that change data. A new token replaces
-          the previous one.
+          list connectors, crons and web apps. A new token replaces the previous one.
+        </div>
+        <div class="settings-row-note">
+          <label
+            ><input type="checkbox" name="executeConnectors" ?disabled=${this.busy || !!this.token} /> Run connector
+            tools, including actions that change data</label
+          >
         </div>
         <details class="settings-row-note">
           <summary>Additional read access for the next token</summary>
@@ -79,7 +88,8 @@ class McpToken extends LitElement {
             (read) =>
               html`<div>
                 <label
-                  ><input type="checkbox" value=${read} ?disabled=${this.busy || !!this.token} /> ${labels[read]}</label
+                  ><input type="checkbox" name="read" value=${read} ?disabled=${this.busy || !!this.token} />
+                  ${labels[read]}</label
                 >
               </div>`,
           )}

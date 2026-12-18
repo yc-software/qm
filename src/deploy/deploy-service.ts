@@ -72,6 +72,7 @@ export type Reach =
 type PublishedAppWithLiveEdit = PublishedApp & { liveEdit?: LiveEditSaved };
 
 export interface AppSourceReader {
+  readChunk(path: string, offset: number, maxBytes: number): Promise<{ data: Uint8Array; sizeBytes: number } | null>;
   commit: string;
   source(paths?: string[], commit?: string): Promise<AppSource>;
 }
@@ -429,12 +430,21 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     const head = await liveEdits.savedHeadOf(d);
     if (!head) return null;
     const trees = new Map<string, Promise<AppSource["tree"]>>();
+    const treeOf = (commit: string) => {
+      const tree = trees.get(commit) ?? deps.deployStore.commitTreeOf(d.id, commit);
+      trees.set(commit, tree);
+      return tree;
+    };
     return {
       commit: head.commit,
+      async readChunk(path, offset, maxBytes) {
+        const entry = (await treeOf(head.commit)).find((file) => file.path === path);
+        if (!entry || (offset && offset >= entry.size)) return null;
+        const data = await deps.deployStore.blobRange(d.id, entry.sha, offset, Math.min(maxBytes, entry.size - offset));
+        return { data, sizeBytes: entry.size };
+      },
       async source(paths, commit = head.commit) {
-        const tree = trees.get(commit) ?? deps.deployStore.commitTreeOf(d.id, commit);
-        trees.set(commit, tree);
-        return sourceOf(d.id, { commit, tree: await tree }, paths);
+        return sourceOf(d.id, { commit, tree: await treeOf(commit) }, paths);
       },
     };
   }

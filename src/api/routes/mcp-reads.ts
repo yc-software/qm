@@ -9,6 +9,7 @@ import { MAX_NOTEBOOK_SEARCH_HITS, searchAcrossScopes } from "../../memory/cross
 import { recallMemoryScopes } from "../../memory/policy.ts";
 import { currentTranscriptMessages } from "../../sessions/message-revisions.ts";
 import { DEFAULT_INLINE_TOKENS, inlineChars } from "../../sessions/tool-output.ts";
+import { parseScopeId } from "../../types.ts";
 import { collectBytes } from "../../util/bytes.ts";
 import { reportFailure } from "../../util/errors.ts";
 import { administersCron } from "../cron-administration.ts";
@@ -175,7 +176,10 @@ export function registerWorkspaceReads(server: McpServer, ctx: ApiCtx, reads: Mc
       { id, limit },
       async ({ id, limit }) => {
         const cron = await app.getCron(id);
-        if (!cron || !(await administersCron(app, cron, viewer))) return null;
+        if (!cron) return null;
+        const owner = parseScopeId(cron.ownerScopeId);
+        if (owner.kind === "personal" && !(await app.samePerson(owner.ref, actorId))) return null;
+        if (!(await administersCron(app, cron, viewer))) return null;
         return app.listCronFires(id, { limit });
       },
     );
@@ -184,19 +188,14 @@ export function registerWorkspaceReads(server: McpServer, ctx: ApiCtx, reads: Mc
   if (reads.includes("appSource")) {
     read(
       "get_web_app_source",
-      "List the saved source tree for an app you can edit. Supply path for one file. If data is omitted, set maxBytes to sizeBytes to fetch it.",
-      { id, path: id.optional(), maxBytes: positive.default(maxChunkBytes) },
-      async ({ id, path, maxBytes }) => {
+      "List saved source for an app you can edit. Supply path to read a file. Continue with the returned commit and nextOffset as offset until null.",
+      { id, path: id.optional(), offset, commit: id.optional() },
+      async ({ id, path, offset, commit }) => {
         const reader = await deps.deploy.sourceReader(id, viewer, scopeId);
-        if (!reader) return null;
-        const { commit, tree } = await reader.source();
-        if (!path) return { commit, tree };
-        const entry = tree.find((file) => file.path === path);
-        if (!entry) return null;
-        if (entry.size > maxBytes) return { commit, path, sizeBytes: entry.size };
-        const { files } = await reader.source([path]);
-        const file = files[0];
-        return file ? { commit, path, ...chunk(file.data, entry.size, 0) } : null;
+        if (!reader || (commit && commit !== reader.commit) || (offset && !commit)) return null;
+        if (!path) return { commit: reader.commit, tree: (await reader.source()).tree };
+        const file = await reader.readChunk(path, offset, maxChunkBytes);
+        return file ? { commit: reader.commit, path, ...chunk(file.data, file.sizeBytes, offset) } : null;
       },
     );
   }
