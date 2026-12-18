@@ -1542,6 +1542,7 @@ export function createChatSurface(
       initialState: { systemPrompt: "", model: transcriptModel(), messages, tools: [] },
       convertToLlm: () => [],
     });
+    if (!sameSession) transcriptViewport.open(messages);
     chatState.agent = agent;
     chatState.resolvingApprovals.clear();
     openThinking.clear();
@@ -1821,7 +1822,7 @@ export function createChatSurface(
     const showWelcome = !chatState.ephemeral && !ctx.inbox && !editingApp && welcome.show;
     let messageContent: Array<TemplateResult | typeof nothing> | TemplateResult | typeof nothing = nothing;
     const inheritedOffset = chatState.inheritedExpanded ? chatState.inheritedMessages.length : 0;
-    const start = roSession || chatState.inheritedExpanded ? 0 : transcriptViewport.start(messages);
+    const start = ctx.inbox || chatState.inheritedExpanded ? 0 : transcriptViewport.start(messages);
     if (messages.length) {
       messageContent = messages.slice(start).map((m, offset) => {
         const i = start + offset;
