@@ -83,10 +83,20 @@ function nextCalendarFireAfter(schedule: CronSchedule, after: number): number | 
   return next ? next.getTime() : undefined;
 }
 
+function utcOffsetMs(at: number, timeZone: string): number {
+  const field = { year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric" } as const;
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone, hourCycle: "h23", ...field }).formatToParts(new Date(at));
+  const part = (type: keyof typeof field) => Number(parts.find((p) => p.type === type)?.value);
+  const wallClock = Date.UTC(part("year"), part("month") - 1, part("day"), part("hour"), part("minute"));
+  return wallClock - (at - (at % 60_000));
+}
+
 export function firesAtMostDaily(schedule: CronSchedule, from: number): boolean {
   if (!isCalendarSchedule(schedule)) return schedule.everyMs === undefined;
   const job = calendarJob(schedule);
-  const end = from + 7 * DAY_MS;
+  const timezone = normalizeTimezone(schedule.timezone);
+  const weekLater = from + 7 * DAY_MS;
+  const end = weekLater - (utcOffsetMs(weekLater, timezone) - utcOffsetMs(from, timezone));
   let cursor = from - 1;
   for (let fires = 0; fires <= 7; fires++) {
     const next = job.nextRun(new Date(cursor))?.getTime();
