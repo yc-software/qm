@@ -1938,6 +1938,7 @@ export async function turnScopeGrants(
   scopeId: ScopeId,
   personaScope: ScopeId | undefined,
   botActor: boolean,
+  keep: (row: Awaited<ReturnType<Keychain["grantsForScope"]>>[number]) => boolean = () => true,
 ): Promise<Array<Awaited<ReturnType<Keychain["grantsForScope"]>>[number] & { grantScope: ScopeId }>> {
   const rows = (
     await Promise.all(
@@ -1947,7 +1948,9 @@ export async function turnScopeGrants(
         ).map((row) => ({ ...row, grantScope })),
       ),
     )
-  ).flat();
+  )
+    .flat()
+    .filter(keep);
   return rows.filter((row, i) => rows.findIndex((r) => r.credential.id === row.credential.id) === i);
 }
 
