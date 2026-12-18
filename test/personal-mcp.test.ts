@@ -197,6 +197,10 @@ test("a personal MCP client reads the viewer's resources and calls connected too
   const call = (accountId: string) =>
     read("call_composio_tool", { accountId, tool: tool.slug, version: tool.version, arguments: {} });
   await assert.rejects(call("ca_bob"), /connection_not_authorized/);
+  await assert.rejects(
+    read("call_composio_tool", { accountId: "ca_" + alice, tool: tool.slug, version: "latest", arguments: {} }),
+    /Supply tool, accountId, a concrete version/,
+  );
   assert.deepEqual((await call("ca_" + alice))?.data, { rows: 3 });
   assert.equal(executions.length, 1);
   await assert.rejects(read("get_conversation", { sessionId: mine.sessionId }));

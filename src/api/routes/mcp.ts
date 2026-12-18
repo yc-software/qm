@@ -54,8 +54,7 @@ async function manageToken(ctx: ApiCtx): Promise<void> {
 }
 
 function composio([status, data]: ComposioReply): CallToolResult {
-  if (status !== 200) return failure(String(data.error ?? "Composio request failed"));
-  return { ...result(data), isError: data.successful === false };
+  return { ...result(data), isError: status !== 200 || data.successful === false };
 }
 
 async function serve(base: BaseCtx): Promise<void> {
