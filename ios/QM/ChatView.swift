@@ -295,6 +295,7 @@ struct ChatView: View {
         model.queue.stop()
       }
     }
+    .onChange(of: model.conversation.localOnly) { app?.adopt(model.conversation) }
     .onDisappear {
       showingAgents = false
       dictation.cancel()

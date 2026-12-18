@@ -1,18 +1,23 @@
 import SwiftUI
 
+extension Conversation {
+  static let rowColors = [
+    ("Red", "#f43f5e"), ("Amber", "#f59e0b"), ("Green", "#10b981"), ("Blue", "#3b82f6"),
+    ("Purple", "#8b5cf6"), ("Pink", "#ec4899"),
+  ]
+
+  var rowColor: Color? { color.flatMap { NativeThemePalette.RGB.hex($0)?.color } }
+}
+
 struct NativeConversationSection: Identifiable {
   let id: String
-  let title: String
+  let title: String?
   let icon: String
   var conversations: [Conversation]
-  /// Mixes conversations from several scopes, so rows show their scope and never collapse.
-  var crossScope = false
-  var members: [WorkspaceContext.GroupMember] = []
+  var context: WorkspaceContext? = nil
+  var members: [WorkspaceContext.GroupMember] { context?.groupMembers ?? [] }
 
-  var hasPreview: Bool {
-    !crossScope && conversations.count > 5
-      && conversations.first.map { ScopeKind(scopeId: $0.scopeId) != .personal } == true
-  }
+  var hasPreview: Bool { context?.isPersonal == false && conversations.count > 5 }
 
   func preview(showAll: Bool, selectedID: String?) -> [Conversation] {
     guard hasPreview, !showAll else { return conversations }
@@ -24,38 +29,43 @@ struct NativeConversationSection: Identifiable {
     _ conversations: [Conversation], contexts: [String: WorkspaceContext]
   ) -> [Self] {
     var sections: [Self] = []
-    let waiting = conversations.filter { $0.awaitingInput == true }
-    if !waiting.isEmpty {
-      sections.append(
-        Self(
-          id: "waiting", title: "Waiting on you", icon: "clock", conversations: waiting,
-          crossScope: true))
+    let now = conversations.filter(\.needsYou)
+    if !now.isEmpty {
+      sections.append(Self(id: "now", title: "Now", icon: "bolt", conversations: now))
     }
-    let rest = conversations.filter { $0.awaitingInput != true }
+    let rest = conversations.filter { !$0.needsYou }
     let pinned = rest.filter { $0.pinned == true }
     if !pinned.isEmpty {
-      sections.append(
-        Self(id: "pinned", title: "Pinned", icon: "pin", conversations: pinned, crossScope: true))
+      sections.append(Self(id: "pinned", title: "Pinned", icon: "pin", conversations: pinned))
     }
+    let leading = sections.count
     var indices: [String: Int] = [:]
     for conversation in rest where conversation.pinned != true {
-      let scope = conversation.scopeId
-      if let index = indices[scope] {
-        sections[index].conversations.append(conversation)
+      if let context = contexts[conversation.scopeId] {
+        if let index = indices[context.scopeId] {
+          sections[index].conversations.append(conversation)
+        } else {
+          indices[context.scopeId] = sections.count
+          sections.append(
+            Self(
+              id: "scope:\(context.scopeId)", title: context.title, icon: context.icon,
+              conversations: [conversation], context: context))
+        }
+      } else if let last = sections.indices.last, sections[last].id.hasPrefix("recent:") {
+        sections[last].conversations.append(conversation)
       } else {
-        let context = contexts[scope]
-        let kind = ScopeKind(scopeId: scope)
-        let title = context?.title ?? conversation.contextLabel ?? "Personal"
-        let icon =
-          context?.icon
-          ?? (kind == .channel
-            ? "number" : kind == .group ? "person.2" : kind == .personal ? "person" : "folder")
-        indices[scope] = sections.count
         sections.append(
           Self(
-            id: "scope:\(scope)", title: title, icon: icon, conversations: [conversation],
-            members: kind == .group ? context?.groupMembers ?? [] : []))
+            id: "recent:\(conversation.id)",
+            title: leading > 0 && sections.count == leading ? "Recent" : nil, icon: "clock",
+            conversations: [conversation]))
       }
+    }
+    for context in contexts.values where context.isPersonal && indices[context.scopeId] == nil {
+      sections.append(
+        Self(
+          id: "scope:\(context.scopeId)", title: context.title, icon: context.icon,
+          conversations: [], context: context))
     }
     return sections
   }
@@ -64,30 +74,46 @@ struct NativeConversationSection: Identifiable {
 struct NativeConversationRow: View {
   let conversation: Conversation
   var showsContext = true
-  var contextTitle: String?
-  var updating = false
   var selected = false
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
   private var context: String? {
-    guard showsContext else { return nil }
-    let title = contextTitle ?? conversation.contextLabel
+    guard showsContext, let title = conversation.contextLabel else { return nil }
     return title == conversation.label ? nil : title
   }
 
   private var showsUnread: Bool { conversation.unread == true && !selected }
   private var unreadMentions: Int { showsUnread ? conversation.mentions ?? 0 : 0 }
+  private var readOnly: Bool { !conversation.canReply && conversation.surface != "slack" }
+
+  @ViewBuilder
+  private var indicator: some View {
+    if conversation.needsInput {
+      Image(systemName: "questionmark.bubble").foregroundStyle(.secondary)
+    } else if conversation.working == true {
+      NativeWorkingMark()
+    } else if unreadMentions > 0 {
+      Text("\(unreadMentions)")
+        .font(.caption2.weight(.semibold)).monospacedDigit()
+        .foregroundStyle(QMTheme.onMention)
+        .padding(.horizontal, 5).frame(minWidth: 18, minHeight: 18)
+        .background(QMTheme.mention, in: Capsule())
+    } else if showsUnread {
+      Circle().fill(QMTheme.unread).frame(width: 8, height: 8)
+    } else if conversation.surface == "slack" {
+      Image("Service-slack")
+        .resizable().renderingMode(.template).scaledToFit()
+        .frame(width: 14, height: 14)
+        .foregroundStyle(.secondary)
+    }
+  }
 
   var body: some View {
     HStack(spacing: 8) {
-      if conversation.working == true { NativeWorkingMark() }
-      if conversation.surface == "slack" {
-        Image("Service-slack")
-          .resizable().renderingMode(.template).scaledToFit()
-          .frame(width: 14, height: 14)
-          .foregroundStyle(.secondary)
-      }
+      indicator.frame(minWidth: 19)
       Text(conversation.label)
+        .fontWeight(showsUnread ? .semibold : nil)
+        .foregroundStyle(readOnly ? HierarchicalShapeStyle.secondary : .primary)
         .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
         .fixedSize(horizontal: false, vertical: true)
         .layoutPriority(1)
@@ -97,28 +123,16 @@ struct NativeConversationRow: View {
           .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
           .frame(maxWidth: 110, alignment: .trailing)
       }
-      if updating {
-        ProgressView().controlSize(.mini)
-      } else if conversation.awaitingInput == true {
-        Image(systemName: "clock").foregroundStyle(.secondary)
-      }
-      if let emoji = conversation.status?.emoji, !emoji.isEmpty {
-        Text(emoji)
-      }
-      if unreadMentions > 0 {
-        Text("\(unreadMentions)")
-          .font(.caption2.weight(.semibold)).monospacedDigit()
-          .foregroundStyle(QMTheme.onMention)
-          .padding(.horizontal, 5).frame(minWidth: 18, minHeight: 18)
-          .background(QMTheme.mention, in: Capsule())
-      } else if showsUnread {
-        Circle().fill(QMTheme.unread).frame(width: 8, height: 8)
-      }
     }
     .font(.subheadline)
     .padding(.horizontal, 8).padding(.vertical, 4)
     .frame(minHeight: 40)
-    .background(selected ? QMTheme.surface : .clear, in: RoundedRectangle(cornerRadius: 10))
+    .background(background, in: RoundedRectangle(cornerRadius: 10))
+    .overlay(alignment: .leading) {
+      if let tint = conversation.rowColor {
+        Capsule().fill(tint).frame(width: 3).padding(.vertical, 7).padding(.leading, 2)
+      }
+    }
     .contentShape(Rectangle())
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(
@@ -127,12 +141,16 @@ struct NativeConversationRow: View {
         unreadMentions > 0
           ? "\(unreadMentions) unread \(unreadMentions == 1 ? "mention" : "mentions")"
           : showsUnread ? "Unread" : nil,
-        conversation.awaitingInput == true ? "Needs attention" : nil,
+        conversation.needsInput ? "Waiting for your reply" : nil,
         conversation.working == true ? "Working" : nil,
-        conversation.status?.text, updating ? "Updating" : nil,
       ].compactMap { $0 }.joined(separator: ", ")
     )
     .accessibilityAddTraits(selected ? .isSelected : [])
+  }
+
+  private var background: Color {
+    guard let tint = conversation.rowColor else { return selected ? QMTheme.surface : .clear }
+    return tint.opacity(selected ? 0.21 : 0.09)
   }
 }
 
@@ -176,55 +194,85 @@ struct NativeGroupAvatars: View {
   }
 }
 
-struct NativeConversationSections<Actions: View>: View {
+struct NativeConversationSections<MenuItems: View, SwipeItems: View>: View {
   let conversations: [Conversation]
   let contexts: [String: WorkspaceContext]
-  let selectedID: String?
-  let updatingIDs: Set<String>
+  let selectedThread: String?
   let onOpen: (Conversation) -> Void
-  @ViewBuilder let actions: (Conversation) -> Actions
+  let onNew: (WorkspaceContext) -> Void
+  @ViewBuilder let menu: (Conversation) -> MenuItems
+  @ViewBuilder let swipe: (Conversation) -> SwipeItems
   @State private var collapsedScopes = Set<String>()
   @State private var expandedFolderScopes = Set<String>()
 
   var body: some View {
-    ForEach(NativeConversationSection.grouped(conversations, contexts: contexts)) { section in
-      conversationSection(section, contexts: contexts)
+    let sections = NativeConversationSection.grouped(conversations, contexts: contexts)
+    ForEach(sections) { section in
+      conversationSection(section)
+    }
+    .onChange(of: selectedThread) {
+      for section in sections
+      where section.conversations.contains(where: { $0.threadRef == selectedThread }) {
+        collapsedScopes.remove(section.id)
+      }
     }
   }
 
+  private var selectedID: String? {
+    conversations.first { $0.threadRef == selectedThread }?.id
+  }
+
   @ViewBuilder
-  private func conversationSection(
-    _ section: NativeConversationSection, contexts: [String: WorkspaceContext]
-  ) -> some View {
+  private func conversationSection(_ section: NativeConversationSection) -> some View {
     let expanded = !collapsedScopes.contains(section.id)
-    Button {
-      if !collapsedScopes.insert(section.id).inserted {
-        collapsedScopes.remove(section.id)
-      }
-    } label: {
+    if let title = section.title {
       HStack(spacing: 8) {
-        Image(systemName: section.icon)
-          .frame(width: 18)
-        Text(section.title).lineLimit(1)
-        Spacer(minLength: 0)
-        if !section.members.isEmpty { NativeGroupAvatars(members: section.members) }
-        NativeDisclosureChevron(expanded: expanded)
+        if let context = section.context {
+          Button {
+            if !collapsedScopes.insert(section.id).inserted {
+              collapsedScopes.remove(section.id)
+            }
+          } label: {
+            HStack(spacing: 8) {
+              Image(systemName: section.icon).frame(width: 18)
+              Text(title).lineLimit(1)
+              if !expanded, !section.conversations.isEmpty {
+                Text("\(section.conversations.count)").monospacedDigit()
+              }
+              Spacer(minLength: 0)
+              if !section.members.isEmpty { NativeGroupAvatars(members: section.members) }
+              NativeDisclosureChevron(expanded: expanded)
+            }
+            .frame(minHeight: 40)
+            .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel(
+            title
+              + (section.members.isEmpty
+                ? "" : ", with " + section.members.map(\.displayName).joined(separator: ", "))
+          )
+          .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+          .accessibilityHint("Show or hide conversations in this section")
+          Button {
+            onNew(context)
+          } label: {
+            Image(systemName: "plus").frame(width: 32, height: 40)
+          }
+          .buttonStyle(.borderless)
+          .accessibilityLabel("Start a new chat in \(title)")
+        } else {
+          Image(systemName: section.icon).frame(width: 18)
+          Text(title).lineLimit(1)
+          Spacer(minLength: 0)
+        }
       }
       .font(.subheadline)
       .foregroundStyle(.secondary)
       .frame(minHeight: 40)
-      .contentShape(Rectangle())
+      .listRowInsets(EdgeInsets(top: 8, leading: 20, bottom: 0, trailing: 12))
+      .listRowSeparator(.hidden)
     }
-    .buttonStyle(.plain)
-    .accessibilityLabel(
-      section.title
-        + (section.members.isEmpty
-          ? "" : ", with " + section.members.map(\.displayName).joined(separator: ", "))
-    )
-    .accessibilityValue(expanded ? "Expanded" : "Collapsed")
-    .accessibilityHint("Show or hide conversations in this section")
-    .listRowInsets(EdgeInsets(top: 8, leading: 20, bottom: 0, trailing: 20))
-    .listRowSeparator(.hidden)
     ForEach(
       expanded
         ? section.preview(
@@ -234,22 +282,15 @@ struct NativeConversationSections<Actions: View>: View {
         onOpen(conversation)
       } label: {
         NativeConversationRow(
-          conversation: conversation,
-          showsContext: section.crossScope,
-          contextTitle: contexts[conversation.scopeId].flatMap {
-            $0.isPersonal ? nil : $0.title
-          },
-          updating: updatingIDs.contains(conversation.id),
-          selected: selectedID == conversation.id)
+          conversation: conversation, showsContext: section.context == nil,
+          selected: selectedThread == conversation.threadRef)
       }
       .buttonStyle(.plain)
       .listRowInsets(EdgeInsets(top: 0, leading: 32, bottom: 0, trailing: 16))
       .listRowSeparator(.hidden)
       .listRowBackground(QMTheme.sidebar)
-      .contextMenu { actions(conversation) }
-      .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-        actions(conversation)
-      }
+      .contextMenu { menu(conversation) }
+      .swipeActions(edge: .trailing, allowsFullSwipe: false) { swipe(conversation) }
     }
     if expanded, section.hasPreview {
       Button(expandedFolderScopes.contains(section.id) ? "Show less" : "Show more") {
@@ -261,7 +302,7 @@ struct NativeConversationSections<Actions: View>: View {
       .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
       .accessibilityLabel(
         (expandedFolderScopes.contains(section.id) ? "Show less in " : "Show more in ")
-          + section.title
+          + (section.title ?? "")
       )
       .accessibilityValue(
         expandedFolderScopes.contains(section.id) ? "Expanded" : "Collapsed"
@@ -271,5 +312,4 @@ struct NativeConversationSections<Actions: View>: View {
       .listRowBackground(QMTheme.sidebar)
     }
   }
-
 }
