@@ -7,7 +7,7 @@ description: How credential sharing works, and how to ask a person for one of th
 
 Use this when a command needs someone's credential and the Credentials section shows no handle for it here. Your own credentials in your own personal conversation never need this.
 
-If you can't run commands in this conversation (a Slack channel turn, for one), open a subagent to check `/unshared` and file the ask. Don't ask the owner in chat to share it instead: filing the ask is what puts the card in front of them.
+If you can't run commands in this conversation (a Slack channel turn, for one), open a subagent to check `/unshared` and file the ask, with a short plain `name` such as "Deploy key for the release": the owner's card shows it. Don't offer to ask, or ask the owner in chat to share it, instead: filing the ask is what puts the card in front of them.
 
 ## How sharing works
 
