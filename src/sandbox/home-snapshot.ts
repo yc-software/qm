@@ -220,7 +220,12 @@ export function createHomeSnapshotOps<S>(opts: HomeSnapshotOpsOptions<S>): HomeS
     const dir = `${homeTarPath}.${randomUUID()}`;
     const run = async (script: string, ms: number) => {
       const result = await withTimeout(
-        () => io.runCommand(session, `bash -eo pipefail <<'QM_HOME'\numask 077\nd=${shq(dir)}\n${script}\nQM_HOME`, ms),
+        () =>
+          io.runCommand(
+            session,
+            `bash -eo pipefail <<'QM_HOME'\nhome_mask=$(umask)\numask 077\nd=${shq(dir)}\n${script}\nQM_HOME`,
+            ms,
+          ),
         ms,
         operation,
       );

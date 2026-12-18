@@ -360,7 +360,7 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
                     execRaw,
                     "/tmp",
                     name,
-                    `umask 077; setsid timeout -k 5 ${seconds} sh -c ${shq(script)}`,
+                    `mask=$(umask); umask 077; (umask "$mask"; exec setsid timeout -k 5 ${seconds} sh -c ${shq(script)})`,
                     seconds,
                     {
                       atomicCompletion: true,

@@ -681,7 +681,7 @@ test("destroying a scope exports the home to the snapshot store first and a repl
   const snapshots = testSnapshotStore();
   const s = make({ snapshots });
   const h = await s.provision(scope);
-  await s.run(h, 'printf survivor > "$HOME/notes.txt"');
+  const before = await s.run(h, 'printf survivor > "$HOME/notes.txt"; stat -c %a "$HOME/notes.txt"');
   assert.equal(await snapshots.open(scope, AbortSignal.timeout(5000)), null);
 
   await s.destroyScope!(scope);
@@ -693,6 +693,7 @@ test("destroying a scope exports the home to the snapshot store first and a repl
   assert.equal(again.coldStart, false, "the replacement is hydrated, not cold");
   const back = await s.run(again, 'cat "$HOME/notes.txt"');
   assert.equal(back.stdout, "survivor");
+  assert.equal((await s.run(again, 'stat -c %a "$HOME/notes.txt"')).stdout, before.stdout);
   assert.equal(typeof s.persistHomeSnapshot, "function", "explicit export is offered when a store is wired");
   assert.equal(typeof make().persistHomeSnapshot, "undefined");
 });

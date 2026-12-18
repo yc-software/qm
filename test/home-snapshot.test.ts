@@ -16,7 +16,7 @@ import {
   rmdirSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   createHomeSnapshotOps,
   snapshotDue,
@@ -46,6 +46,7 @@ const io: HomeSnapshotSessionIo<Box> = {
   },
   async writeFileBytes(_box, absPath, data) {
     assert.ok(absPath.endsWith("/urls") || absPath.endsWith("/config") || absPath.endsWith("/next"));
+    assert.equal(statSync(dirname(absPath)).mode & 0o777, 0o700);
     writeFileSync(absPath, data);
   },
 };
@@ -67,7 +68,7 @@ test("only signed requests and receipts cross core; the fresh home has the files
   const a = box();
   const name = "-quoted ' name\n" + "x".repeat(120);
   const big = Buffer.alloc(5 * 1024 ** 2 + 123, 73);
-  writeFileSync(join(a.home, name), big);
+  writeFileSync(join(a.home, name), big, { mode: 0o751 });
   mkdirSync(join(a.home, "node_modules"));
   writeFileSync(join(a.home, "node_modules/dep"), "ignored");
   writeFileSync(join(a.home, ".creds"), "ignored");
@@ -92,6 +93,7 @@ test("only signed requests and receipts cross core; the fresh home has the files
   rmdirSync(b.home);
   assert.equal(await ops(b, store).hydrateHome("scope", b), true);
   assert.deepEqual(readFileSync(join(b.home, name)), big);
+  assert.equal(statSync(join(b.home, name)).mode, statSync(join(a.home, name)).mode);
   assert.deepEqual(readdirSync(b.home).sort(), [name, "dangling", "empty", "link"].sort());
   assert.equal(readlinkSync(join(b.home, "link")), name);
   assert.equal(readlinkSync(join(b.home, "dangling")), "missing");

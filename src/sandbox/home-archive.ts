@@ -43,5 +43,5 @@ export function archiveReceipts(data: Uint8Array | null, count: number): string[
 export function extractHomeArchive(homeDir: string, stallMs: number, totalMs: number) {
   return `cd ${shq(homeDir)}
 exec 3>&1
-curl -q -fsS -K "$d/config" --speed-limit 1 --speed-time ${Math.ceil(stallMs / 1000)} --max-time ${Math.ceil(totalMs / 1000)} -o /proc/self/fd/4 -w '%{size_download}' 4>&1 >&3 | { tar -xBf -; cat >/dev/null; }`;
+curl -q -fsS -K "$d/config" --speed-limit 1 --speed-time ${Math.ceil(stallMs / 1000)} --max-time ${Math.ceil(totalMs / 1000)} -o /proc/self/fd/4 -w '%{size_download}' 4>&1 >&3 | { umask "$home_mask"; tar -xBf -; cat >/dev/null; }`;
 }
