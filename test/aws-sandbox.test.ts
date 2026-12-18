@@ -407,6 +407,21 @@ test("a throttled teardown leaves the home dirty and the maintenance sweep saves
   assert.equal(await sb.readFile(await sb.provision(scope), "late.txt"), "v2");
 });
 
+test("the sweep saves a keep-warm home once the provider suspends it", async () => {
+  const fake = installFakeMicrovm();
+  const sb = makeSandbox(fake);
+  const scope = scopeId("personal", "keep-warm-sweep");
+  const h = await sb.provision(scope);
+  await sb.writeFile(h, "job.txt", "done");
+  await sb.teardown(h, { keepWarm: true });
+  await sb.reapDeepIdle!(60_000);
+  assert.equal(fake.s3store.size, 0);
+  await fake.api.suspend(h.id);
+  await sb.reapDeepIdle!(60_000);
+  fake.killBody(h.id);
+  assert.equal(await sb.readFile(await sb.provision(scope), "job.txt"), "done");
+});
+
 test("a computer's chosen image is the microVM image, without the default image's version", async () => {
   const fake = installFakeMicrovm();
   const runs: unknown[] = [];

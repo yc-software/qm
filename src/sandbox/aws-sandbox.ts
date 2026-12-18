@@ -4,7 +4,7 @@ import { DeleteObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { orgId as configOrgId } from "../config.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
-import { createKeyedQueue } from "../util/async.ts";
+import { createKeyedQueue, forEachConcurrent } from "../util/async.ts";
 import { scopeStorageKey } from "../../cli/src/scope-storage-key.ts";
 import { swallowAs, errMessage } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
@@ -54,6 +54,7 @@ const PREP_TIMEOUT_SEC = 30;
 const HOME_TAR = "/tmp/agent-home.tar";
 const SNAPSHOT_PRUNE = [...HOME_SNAPSHOT_PRUNE, "./.npm", "./.aws"];
 const DEFAULT_SNAPSHOT_INTERVAL_MS = 5 * 60_000;
+const SWEEP_CONCURRENCY = 4;
 
 const DEFAULT_INGRESS = (region: string) =>
   `arn:aws:lambda:${region}:aws:network-connector:aws-network-connector:ALL_INGRESS`;
@@ -203,6 +204,15 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
   const snapshotHome = (scope: string, id: string): Promise<void> => homeSnapshots.snapshotHome(scope, id);
   const hydrateHome = (scope: string, id: string): Promise<boolean> => homeSnapshots.hydrateHome(scope, id);
   const pastRotation = (rec: StoredMicrovm): boolean => Date.now() - rec.createdAtMs > rotateAfterMs;
+  const reportUnsavedLoss = (scope: string, rec: StoredMicrovm, state = "gone"): void => {
+    if (rec.homeDirty !== false && !rec.provisioning)
+      reportError(
+        "sandbox_snapshot",
+        "unsaved_home_lost",
+        `microVM ${rec.microvmId} is ${state} with home changes after its last save`,
+        scope,
+      );
+  };
   const saveHome = (
     scope: string,
     rec: StoredMicrovm,
@@ -281,6 +291,7 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
         const desc = await api.tryGetMicrovm(stored.microvmId);
         const alive = desc && desc.state !== "TERMINATED" && desc.state !== "TERMINATING";
         const stale = pastRotation(stored);
+        if (!alive) reportUnsavedLoss(scope, stored, desc?.state);
         if (alive && stored.provisioning)
           throw new Error(`AWS sandbox ${stored.microvmId} has incomplete provisioning; retire it before retrying`);
         if (alive && !stale) {
@@ -558,14 +569,16 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
       const cutoff = Date.now() - idleMs;
       let reaped = 0;
       const parked = (rec: StoredMicrovm): boolean =>
-        !(rec.orgId && rec.orgId !== configOrgId()) && !!rec.lastActivityMs && !activeByMicrovm.has(rec.microvmId);
-      const reap = (rec: StoredMicrovm): boolean => idleMs > 0 && parked(rec) && rec.lastActivityMs! <= cutoff;
+        !(rec.orgId && rec.orgId !== configOrgId()) && !rec.provisioning && !activeByMicrovm.has(rec.microvmId);
+      const reap = (rec: StoredMicrovm): boolean =>
+        idleMs > 0 && parked(rec) && !!rec.lastActivityMs && rec.lastActivityMs <= cutoff;
       const save = (rec: StoredMicrovm): boolean =>
         parked(rec) && snapshotDue(rec, { homeUnchanged: true }, snapshotIntervalMs);
       await claimThenBind(store.claimTenants, async () => {
-        for (const [scope, listed] of await store.entries())
-          if (reap(listed) || save(listed))
-            if (await withScopeLock(scope, () => sweepParkedScope(scope, reap, save))) reaped++;
+        const due = (await store.entries()).filter(([, rec]) => reap(rec) || save(rec));
+        await forEachConcurrent(due, SWEEP_CONCURRENCY, async ([scope]) => {
+          if (await withScopeLock(scope, () => sweepParkedScope(scope, reap, save))) reaped++;
+        });
       });
       return { reaped };
     },
@@ -580,13 +593,7 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
     if (!rec || !(reap(rec) || save(rec))) return false;
     const desc = await api.tryGetMicrovm(rec.microvmId);
     if (!desc || desc.state === "TERMINATED" || desc.state === "TERMINATING") {
-      if (rec.homeDirty !== false)
-        reportError(
-          "sandbox_snapshot",
-          "unsaved_home_lost",
-          `microVM ${rec.microvmId} is ${desc?.state ?? "gone"} with home changes after its last save`,
-          scope,
-        );
+      reportUnsavedLoss(scope, rec, desc?.state);
       await store.delete(scope).catch(swallowAs("aws-sandbox: forget terminated microVM", undefined));
       return false;
     }
