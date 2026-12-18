@@ -616,7 +616,9 @@ async function redeemDrop(ctx: ApiCtx): Promise<void> {
     });
     if (mayShare && drop.audienceScopeId) {
       void (async () => {
-        const pending = (await deps.secretDrops.siblings(drop).catch(() => [])).map((s) => s.service);
+        const pending = (
+          await deps.secretDrops.siblings(drop).catch(reportFailureAs("secret-drop: pending siblings", []))
+        ).map((s) => s.service);
         await deps.fireDropResolution?.({
           id: params.id!,
           ownerId: drop.ownerId,
