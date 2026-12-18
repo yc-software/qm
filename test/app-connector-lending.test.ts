@@ -21,7 +21,9 @@ import type { AuditEvent } from "../src/audit/audit-log.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
-import { testDatabaseUrl, testMap, testDeployBackings } from "./support/test-database.ts";
+import { testAdvisoryLock, testDatabaseUrl, testMap, testDeployBackings } from "./support/test-database.ts";
+import { createKeychain } from "../src/credentials/keychain.ts";
+import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
@@ -36,7 +38,17 @@ const PUBLISHER = "pub@example.com";
 const CO_MANAGER = "co@example.com";
 const tokenOf = (host: string) => `publisher-token-for-${host}`;
 
-async function agent(t: { after: (fn: () => Promise<void>) => void }) {
+const publisherKeychain = {
+  grantsForScope: async () => [],
+  connectorAccessToken: async (host: string, principalId: string, accountType?: string) =>
+    principalId === PUBLISHER && accountType === "personal" && host !== "api.dropboxapi.com" ? tokenOf(host) : null,
+};
+
+async function agent(
+  t: { after: (fn: () => Promise<void>) => void },
+  keychain: object = publisherKeychain,
+  home = personalScope(PUBLISHER),
+) {
   const audits: AuditEvent[] = [];
   const auditLog = {
     record: (_t: unknown, e: AuditEvent) => void audits.push(e),
@@ -67,13 +79,7 @@ async function agent(t: { after: (fn: () => Promise<void>) => void }) {
     sessions: createPostgresSessionStore(testDatabaseUrl()),
     identity: createIdentityService(testMap(), { externalMembers: testMap() }),
   } as unknown as Parameters<typeof createApp>[0]);
-  const d = await app.deploy({
-    ownerScopeId: personalScope(PUBLISHER),
-    createdBy: PUBLISHER,
-    entrypoint: "x",
-    files: [],
-    name: "mailer",
-  });
+  const d = await app.deploy({ ownerScopeId: home, createdBy: PUBLISHER, entrypoint: "x", files: [], name: "mailer" });
   const upstream: Array<{ url: string; method: string; headers: Record<string, string>; body?: string }> = [];
   const signOff = signOffs({ getItems: async () => [] });
   const inProcessApi = {};
@@ -86,10 +92,7 @@ async function agent(t: { after: (fn: () => Promise<void>) => void }) {
     signingSecret: SIGNING,
     auditLog,
     runs: liveRunStore(),
-    keychain: {
-      connectorAccessToken: async (host: string, principalId: string, accountType?: string) =>
-        principalId === PUBLISHER && accountType === "personal" && host !== "api.dropboxapi.com" ? tokenOf(host) : null,
-    } as never,
+    keychain: keychain as never,
     brokerFetch: async (url, init) => {
       upstream.push({ url, ...init });
       return { status: 200, contentType: "application/json", text: async () => '{"ok":true}' };
@@ -239,6 +242,39 @@ test("only the publisher can lend, with a signed-off card, per app and per conne
     assert.equal((await h.control(path, body, {}, PUBLISHER, true)).status, 200);
     assert.notDeepEqual(await h.app.appGrantees(h.d.id), before);
   }
+});
+
+test("an app uses a connection standing-granted to its home, while the grant lasts", async (t) => {
+  const home = scopeId("group", "home");
+  const kc = createKeychain({
+    lock: testAdvisoryLock(),
+    creds: testMap(),
+    grants: testMap(),
+    asks: testMap(),
+    key: deriveConnectorKey("k"),
+  });
+  await kc.setConnectorToken("gmail.googleapis.com", CO_MANAGER, { accessToken: "granted" });
+  const { grantsForScope, prepareMaterialize } = kc;
+  kc.grantsForScope = async (...a) =>
+    (await grantsForScope(...a)).toSorted((x, y) => x.grant.mode.localeCompare(y.grant.mode));
+  const h = await agent(t, kc, home);
+  assert.equal((await h.broker(get("gmail.googleapis.com"))).json.error, "connector_not_lent");
+  const grant = await kc.grantConnectorToScope({
+    host: "gmail.googleapis.com",
+    principalId: CO_MANAGER,
+    audienceScopeId: home,
+    purpose: "the room's app",
+  });
+  assert.equal((await h.broker(get("gmail.googleapis.com"))).status, 200);
+  assert.equal(h.upstream.at(-1)!.headers.authorization, "Bearer granted");
+  assert.ok(h.audits.some((e) => e.action === "connector.broker.use" && e.detail?.endsWith(`grant:${grant!.id}`)));
+  await kc.createGrant({ ...grant!, mode: "once" });
+  assert.equal((await h.broker(get("gmail.googleapis.com"))).status, 200);
+  assert.ok(h.audits.at(-1)!.detail!.endsWith(`grant:${grant!.id}`));
+  kc.prepareMaterialize = async (id, ...rest) =>
+    prepareMaterialize(id, ...rest).finally(() => kc.revokeGrant(CO_MANAGER, id));
+  assert.equal((await h.broker(get("gmail.googleapis.com"))).json.error, "connector_unavailable");
+  assert.equal((await h.broker(get("gmail.googleapis.com"))).json.error, "connector_not_lent");
 });
 
 test("public apps cannot borrow connectors", async (t) => {

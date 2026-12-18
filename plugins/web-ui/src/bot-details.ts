@@ -28,7 +28,7 @@ import {
 } from "./sessions";
 import { descendantsOf } from "./subagent-activity";
 import { appState, personasState } from "./shell-state";
-import { focusedPaneConversation, splitState } from "./split";
+import { focusedPaneConversation, singlePaneSessionId, splitState } from "./split";
 import { tip } from "./tooltip";
 import { warmTranscripts } from "./transcript-cache";
 import { brandMark, brandName } from "./ui";
@@ -49,6 +49,7 @@ export interface RailBot {
 let opening: string | null = null;
 let openError = "";
 let detailsOpen = true;
+let displayedBot: RailBot | null = null;
 let landed = false;
 let drawQueued = false;
 export function railBots(): RailBot[] {
@@ -118,6 +119,7 @@ export function botOpenError(): string {
 }
 
 export function closeBotDetails(): void {
+  displayedBot = null;
   const host = appState.botDetailsEl;
   if (host && !host.hidden) host.hidden = true;
 }
@@ -151,7 +153,20 @@ function blankChat(): Conversation | null {
   return chat;
 }
 
-export async function openBot(bot: RailBot): Promise<void> {
+function onlyChat(session: CoreSession): boolean {
+  return (
+    appState.currentView === "chats" &&
+    (splitState.active ? singlePaneSessionId() === session.id : isActiveRow(session))
+  );
+}
+
+export function returnToMainChat(session: CoreSession): boolean {
+  if (!displayedBot || opening || !onlyChat(session) || mainChatBot(session.threadRef, appState.me?.user)) return false;
+  void openBot(displayedBot, session);
+  return true;
+}
+
+export async function openBot(bot: RailBot, replacing?: CoreSession): Promise<void> {
   if (opening) return;
   opening = bot.key;
   openError = "";
@@ -164,7 +179,8 @@ export async function openBot(bot: RailBot): Promise<void> {
       current?.canContinue && (current.personaId ?? PERSONAL_BOT) === bot.key
         ? current
         : await startPrivateChat(bot.key, true);
-    if (appState.me?.user === user && opening === bot.key) await openSession(session);
+    if (appState.me?.user !== user || opening !== bot.key || (replacing && !onlyChat(replacing))) return;
+    await openSession(session, undefined, undefined, replacing ? "replace" : "push");
   } catch (error) {
     reportHandledError("web:open_bot_chat", error);
     openError = errMessage(error, `Couldn't open your chat with ${bot.name}.`);
@@ -338,6 +354,7 @@ export function syncBotDetails(bots: readonly RailBot[], sessionsOf: (key: strin
   }
   const root = mainChatOf(bot.key, sessionsOf(bot.key))?.id;
   if (!opening && root && root !== host.dataset.root && !openConversationIds().includes(root)) refreshTree(root);
+  displayedBot = bot;
   host.dataset.root = root ?? "";
   host.hidden = false;
   render(detailsTpl(bot, sessionsOf(bot.key), liveThreads()), host);

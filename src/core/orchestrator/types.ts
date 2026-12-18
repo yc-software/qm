@@ -112,6 +112,7 @@ export interface OrchestratorDeps {
   config: ScopedConfigStore;
   defaultTurnWallClockMs: number;
   userModelCredentials?: UserModelCredentialStore;
+  ownModelProviders?: () => Promise<ReadonlySet<string>>;
   brandingDefault?: OrgBranding;
   surfaces: SurfaceRegistry;
   resolveSessionRuntime: (route: SessionRoute) => Promise<RuntimeChoice>;

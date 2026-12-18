@@ -215,6 +215,10 @@ and the app lists no connectors. While the app borrows
 connectors, only the publisher can share it with anyone else. The token comes from the
 publisher's personal connection, else their default, else their company one.
 
+Without a loan, a non-public app uses any connected app standing-granted to its home, as a
+turn there would (a room's grants for a channel or group app). The grant is checked on every
+call and the audit row names it. An org admin may move an app into a room they are not in.
+
 The app's server sends the broker `connector` (the host) instead of `credential`, with
 the same `url`, `method`, `headers` and `body`. The broker pins the URL to that exact host
 over standard HTTPS, injects the token and returns only the response; the app never sees

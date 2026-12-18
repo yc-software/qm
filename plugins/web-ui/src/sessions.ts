@@ -143,7 +143,7 @@ import { reportSessionSwitch } from "./browser-errors.ts";
 import { emptySelection, pruneSelection, selectionClick, type SessionSelection } from "./session-select";
 import { beginBotDrag, botDropHandlers, endBotDrag, SESSION_DRAG_TYPE } from "./bot-drop";
 import { drawBotSidebar } from "./bot-sidebar";
-import { closeBotDetails, resetBotRail } from "./bot-details";
+import { closeBotDetails, resetBotRail, returnToMainChat } from "./bot-details";
 import { glide, liveTimer, syncLiveTimers, whenLabel } from "./chat-row";
 import { SESSION_COLORS, sessionMenuTpl } from "./session-menu";
 import { hidePeekOfGoneRow, leavePeek, peekOnHover, takePeekedPage, type PeekSubject } from "./chat-peek";
@@ -1893,7 +1893,7 @@ async function bulkPatch(patch: SessionPatch): Promise<void> {
 
 function setArchived(s: CoreSession, archived: boolean): void {
   sessionsState.openMenuId = null;
-  if (archived && s.id) closeSessionSurfaces(s.id);
+  if (archived && s.id && !returnToMainChat(s)) closeSessionSurfaces(s.id);
   void persistSessionPatch(s.id, { archived });
 }
 
