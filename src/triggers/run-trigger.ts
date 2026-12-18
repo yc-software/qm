@@ -109,16 +109,6 @@ export interface TriggerOutcome {
   heldForApproval?: true;
 }
 
-function isTriggerFailure(outcome: TriggerOutcome): boolean {
-  return (
-    outcome.ran &&
-    outcome.status !== undefined &&
-    outcome.status !== "ok" &&
-    outcome.status !== "silent" &&
-    outcome.status !== "pending_approval"
-  );
-}
-
 const POLL_SURFACES = new Set(["cron", "webhook", "monitor"]);
 export const firedByPoll = (turn: { origin?: Pick<TurnOrigin, "kind">; surface?: string }): boolean =>
   turn.origin?.kind === "automation" && !!turn.surface && POLL_SURFACES.has(turn.surface);
@@ -460,7 +450,7 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
       ...(spec.shadow ? { shadow: true } : {}),
     });
   };
-  const ran = await deps.idempotency.once(spec.fireKey, async () => {
+  const runOnce = async () => {
     await spec.onClaimed?.();
     if (runsAsScope && !homeAccess.ok) {
       status = "refused";
@@ -575,6 +565,11 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
       note = res.reason ? `${res.status}: ${res.reason}` : res.status;
       userNote = userFacingFailureClause(res);
     }
+  };
+  const ran = await deps.idempotency.once(spec.fireKey, async () => {
+    await runOnce();
+    if (status && status !== "ok" && status !== "silent" && status !== "pending_approval")
+      await sendErrorNotice(userNote ?? note ?? status);
   });
 
   if (!ran) {
@@ -583,7 +578,7 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
   }
 
   const loggedNote = scriptVerdict && note ? `${scriptVerdict}; ${note}` : (scriptVerdict ?? note);
-  const outcome: TriggerOutcome = {
+  return {
     authzFailed: false,
     ran,
     ...(status ? { status } : {}),
@@ -594,8 +589,4 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
     ...(sessionId ? { sessionId } : {}),
     ...(heldForApproval ? { heldForApproval: true as const } : {}),
   };
-
-  if (isTriggerFailure(outcome)) await sendErrorNotice(userNote ?? note ?? status!);
-
-  return outcome;
 }

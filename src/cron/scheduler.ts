@@ -303,11 +303,12 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       if (retire) await deps.crons.retireCompleted(cron);
       return { authzFailed: false };
     }
-    const previous = (await deps.crons.listFires(cron.id, { limit: 2 })).runs
-      .filter((r) => r.fireKey !== fireKey)
-      .at(-1);
-    const failingAlready = previous?.status === "failed" || previous?.status === "refused";
     const finalWatch = retire && cron.watchKey !== undefined;
+    const previous =
+      !finalWatch && cron.destination
+        ? (await deps.crons.listFires(cron.id, { limit: 2 })).runs.filter((r) => r.fireKey !== fireKey).at(-1)
+        : undefined;
+    const failingAlready = previous?.status === "failed" || previous?.status === "refused";
     let outcome: Awaited<ReturnType<typeof runTrigger>>;
     try {
       const runtimeProblem = cron.runtime ? await deps.runtimeError?.(cron.ownerScopeId, cron.runtime) : null;
@@ -345,7 +346,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
           ...(cron.message !== undefined ? { message: cron.message } : {}),
           ...(destination ? { destination } : {}),
           requireReply: finalWatch,
-          ...(failingAlready && !finalWatch
+          ...(failingAlready
             ? {}
             : {
                 errorNotice: (reason: string) => {
