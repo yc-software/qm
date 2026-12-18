@@ -706,6 +706,9 @@ a.chat-row-open {
 .layout.bot-rail-shown .bot-rail {
   display: flex;
 }
+.bot-rail > :not(.bot-inbox-top, .list-search) {
+  contain: inline-size;
+}
 .layout.bot-layout.sidebar-closed .brand {
   flex-direction: column;
   gap: 8px;
