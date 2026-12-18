@@ -84,7 +84,7 @@ export interface ModelRoutes {
   utilityModelId(override?: string): string;
   servedId(id: string, personalKeys?: ProviderKeys): string;
   route(modelId: string, personalKeys?: ProviderKeys): Promise<ModelRoute>;
-  companyGateway(model: { id: string; provider: unknown }): Promise<ModelGatewayTransportConfig | undefined>;
+  companyGateway(): Promise<ModelGatewayTransportConfig | undefined>;
   servable(route: ModelRoute): ModelRoute | undefined;
   session(session: { runtime?: { modelId?: string }; providerKeys?: ProviderKeys }): Promise<ModelRoute>;
   utility(modelId?: string, personalKeys?: ProviderKeys): Promise<ModelRoute | undefined>;
@@ -112,13 +112,11 @@ export function createModelRoutes(opts: ModelRouteOptions = {}): ModelRoutes {
   const companyServedId = (id: string) => (opts.companyModelId ? opts.companyModelId(id) : id);
   const servedId = (id: string, personalKeys?: ProviderKeys) =>
     personalKeys ? personalModelId(id, personalKeys) : companyServedId(id);
-  const companyGateway = async (model: { id: string; provider: unknown }) => {
+  const companyGateway = async () => {
     const gateway = opts.modelGateway;
     const own = gateway && (await opts.ownProviders?.());
     if (!gateway || !own?.size) return gateway;
-    const ownKeyServes = (id: string, provider: unknown = resolveModel(id)?.provider) =>
-      !isGatewayModelId(id) && own.has(String(provider));
-    if (gateway.models[model.id] && ownKeyServes(model.id, model.provider)) return undefined;
+    const ownKeyServes = (id: string) => !isGatewayModelId(id) && own.has(String(resolveModel(id)?.provider));
     return {
       ...gateway,
       get models() {
@@ -134,7 +132,7 @@ export function createModelRoutes(opts: ModelRouteOptions = {}): ModelRoutes {
     const model = getRequiredModel(personalKeys ? modelId : companyServedId(modelId), !personalKeys);
     const [keys, gateway] = personalKeys
       ? [personalKeys, undefined]
-      : await Promise.all([companyKeys(), companyGateway(model)]);
+      : await Promise.all([companyKeys(), companyGateway()]);
     return {
       modelId,
       model,

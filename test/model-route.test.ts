@@ -197,16 +197,27 @@ test("with the gateway out of budget, the turn fallback and built-in title and s
   });
   const agent = createAgent({ routes });
   const pinned = createAgent({ routes, titleModelId: "claude-sonnet-5-5" });
+  let ownKey = errorReply(400, "invalid_request_error", "stop");
   await withFetch(
-    (url) => (url.includes("gateway.example") ? budgetRejection() : errorReply(400, "invalid_request_error", "stop")),
+    (url) => (url.includes("gateway.example") ? budgetRejection() : ownKey.clone()),
     async (calls) => {
       await turn(agent, "claude-sonnet-5-5").catch(() => undefined);
       await agent.generateTitle!("a transcript").catch(() => undefined);
       await agent.suggestNextPrompt!("system", "input").catch(() => undefined);
       await pinned.generateTitle!("a transcript").catch(() => undefined);
+      ownKey = errorReply(401, "authentication_error", "revoked");
+      await turn(agent, "gpt-6-astra").catch(() => undefined);
       assert.deepEqual(
         calls.map((call) => call.host),
-        ["gateway.example", "api.openai.com", "api.openai.com", "api.openai.com", "gateway.example"],
+        [
+          "gateway.example",
+          "api.openai.com",
+          "api.openai.com",
+          "api.openai.com",
+          "gateway.example",
+          "api.openai.com",
+          "gateway.example",
+        ],
       );
     },
   );
