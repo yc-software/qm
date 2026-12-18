@@ -406,9 +406,9 @@ test("desktop control requires web_voice and negotiates Realtime without chat co
   for (const detail of ["req_offer", "invalid_request_error", "invalid_sdp", "bodySha256", "redacted"])
     assert.ok(log.includes(detail));
   assert.ok(!log.includes("private-example"));
-  openai = reply(400, { error: { message: "Missing session model", param: "session.model" } });
+  openai = reply(400, { error: { code: "missing_required_parameter", param: "session.model" } });
   assert.equal((await connect()).status, 502);
-  assert.ok(logged.some((line) => line.includes("Missing session model")));
+  assert.ok(logged.some((line) => line.includes("missing_required_parameter") && line.includes("session.model")));
   openai = reply(200, {});
   assert.equal((await connect()).status, 503);
 });

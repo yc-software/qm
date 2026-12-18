@@ -49,29 +49,28 @@ function preview(image, action) {
 let lastCapture;
 async function step(action) {
   const png = await window.live.step(action);
-  if (lastCapture?.png === png && lastCapture.held === hold.hasPointerCapture(pointer)) return lastCapture.image;
+  if (lastCapture?.png === png) return lastCapture.image;
   const image = encode(png, pc.sctp.maxMessageSize);
-  lastCapture = { png, image, held: hold.hasPointerCapture(pointer) };
+  lastCapture = { png, image };
   return image;
 }
 
-let lastSize;
+let preferredWidth = Infinity;
 async function encode(png, budget) {
   const source = new Image();
   source.src = `data:image/png;base64,${png}`;
   await source.decode();
   const canvas = document.createElement("canvas");
-  const sameSize =
-    hold.hasPointerCapture(pointer) && lastSize?.width === source.width && lastSize.height === source.height;
-  let width = sameSize ? lastSize.encoded : source.width;
+  let width = Math.min(source.width, preferredWidth);
   while (width > 0) {
     canvas.width = width;
     canvas.height = Math.max(1, Math.round((width * source.height) / source.width));
     canvas.getContext("2d").drawImage(source, 0, 0, width, canvas.height);
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.82));
     if (!blob) throw new Error("Window image could not be encoded.");
-    if (4 * Math.ceil(blob.size / 3) + 256 <= budget) {
-      lastSize = { width: source.width, height: source.height, encoded: width };
+    const bytes = 4 * Math.ceil(blob.size / 3) + 256;
+    if (bytes <= budget) {
+      preferredWidth = width === source.width ? Infinity : Math.floor(width * Math.sqrt(budget / bytes));
       return new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(reader.result);

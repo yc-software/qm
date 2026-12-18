@@ -5,6 +5,7 @@ import { runtimeScript } from "./runtime-script.mjs";
 test("coordinate actions require a screenshot of the current process, window and geometry", async () => {
   const calls = [];
   let screenshotFrame = false;
+  let failEncode = false;
   const observation = {
     app: "Fixture",
     pid: 100,
@@ -55,6 +56,7 @@ test("coordinate actions require a screenshot of the current process, window and
         return { drawImage() {} };
       }
       async convertToBlob() {
+        if (failEncode) throw new Error("encode failed");
         return new Blob(["fixture"]);
       }
     },
@@ -117,6 +119,11 @@ test("coordinate actions require a screenshot of the current process, window and
     await app.getScreenshot({ emit: false });
     await app.click([20, 10]);
   }
+  failEncode = true;
+  await assert.rejects(alias.getScreenshot({ emit: false }), /encode failed/);
+  assert.throws(() => app.click([20, 10]), /screenshot/i);
+  assert.throws(() => alias.click([20, 10]), /screenshot/i);
+  failEncode = false;
   const nativeWindowId = observation.window_id;
   for (const invalidId of [undefined, null, 0, -1, 0.5, 0x100000000, "200"]) {
     observation.window_id = invalidId;

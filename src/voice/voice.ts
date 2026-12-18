@@ -50,19 +50,16 @@ export class VoiceProviderError extends Error {
   }
 }
 
-function providerError(body: string, mask?: (text: string) => string) {
+function providerError(body: string) {
   try {
     const error = (JSON.parse(body) as { error?: Record<string, unknown> } | null)?.error;
     return {
-      ...(mask && typeof error?.message === "string"
-        ? { body: error.param === "sdp" ? "[redacted: SDP]" : mask(error.message) }
-        : {}),
       ...(typeof error?.type === "string" ? { type: error.type } : {}),
       ...(typeof error?.code === "string" ? { code: error.code } : {}),
       ...(typeof error?.param === "string" ? { param: error.param } : {}),
     };
   } catch {
-    return mask ? { body: mask(body) } : {};
+    return {};
   }
 }
 
@@ -116,36 +113,19 @@ async function openaiResponse(
   } catch (error) {
     throw new VoiceProviderError(`OpenAI ${path} response could not be read`, detail, error);
   }
-  if (!response.ok) {
-    const ice =
-      body instanceof FormData
-        ? String(body.get("sdp"))
-            .split("\n")
-            .filter((line) => line.startsWith("a=ice-pwd:") || line.startsWith("a=ice-ufrag:"))
-            .map((line) => line.slice(line.indexOf(":") + 1).trim())
-            .filter(Boolean)
-        : [];
-    const mask = (value: string) => {
-      const clean = value.replaceAll(token, "[redacted]");
-      if (clean.includes("v=0") || clean.includes("a=ice-") || ice.some((secret) => clean.includes(secret)))
-        return "[redacted: SDP]";
-      return clean.length > 500 ? `${clean.slice(0, 500)}… [truncated]` : clean;
-    };
+  if (!response.ok)
     throw new VoiceProviderError(`OpenAI ${path} returned HTTP ${response.status}`, {
       ...detail,
-      ...providerError(
-        body instanceof FormData ? text.replaceAll(token, "[redacted]") : text,
-        body instanceof FormData ? mask : undefined,
-      ),
+      ...providerError(text),
       ...(body instanceof FormData
         ? {
+            body: "[redacted: Realtime can echo private SDP credentials]",
             contentType: response.headers.get("content-type"),
             bodyBytes: Buffer.byteLength(text),
             bodySha256: createHash("sha256").update(text).digest("hex"),
           }
         : { body: text.slice(0, 500) }),
     });
-  }
   return { text, detail };
 }
 
