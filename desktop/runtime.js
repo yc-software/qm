@@ -201,7 +201,7 @@
         let image;
         try {
           image = await jpeg(o.screenshot);
-          this.#point = screenshotPoint(o, image);
+          this.#point = screenshotPoint(o, { width: image.width });
         } catch (error) {
           observedWindows.delete(this.#appIdentity);
           throw error;

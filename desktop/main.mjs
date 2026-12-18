@@ -300,7 +300,7 @@ async function showInstance(url) {
       return true;
     return systemPreferences.askForMediaAccess("microphone");
   };
-  liveWindow.configure(instanceRequest, microphone, handleComputerReply);
+  liveWindow.configure(instanceRequest, microphone, handleComputerReply, voiceOn);
   session.setPermissionRequestHandler((_contents, permission, callback, details) => {
     const audioOnly = details.mediaTypes?.length > 0 && details.mediaTypes.every((type) => type === "audio");
     if (permission === "media" && audioOnly && trusted(details.requestingUrl))
@@ -645,8 +645,7 @@ async function start() {
             visible: process.platform === "darwin",
             click: () => {
               if (!mainWindow) return showSetup();
-              if (!liveWindow.active()) stopComputer();
-              void liveWindow.open().catch((error) => dialog.showErrorBox("Live Control", error.message));
+              void liveWindow.open(stopComputer).catch((error) => dialog.showErrorBox("Live Control", error.message));
             },
           },
           { label: "Change Instance…", accelerator: "CmdOrCtrl+,", click: showSetup },

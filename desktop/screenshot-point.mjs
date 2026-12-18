@@ -4,5 +4,7 @@ export function screenshotPoint({ frame, screenshot }, { width, height }) {
     throw new Error("Observation has no valid screenshot frame; screenshot coordinates cannot be verified.");
   const left = shot.x - frame.x;
   const top = shot.y - frame.y;
-  return (x, y) => ({ x: left + (x / width) * shot.w, y: top + (y / height) * shot.h });
+  const scaleX = width / shot.w;
+  const scaleY = height === undefined ? scaleX : height / shot.h;
+  return (x, y) => ({ x: left + x / scaleX, y: top + y / scaleY });
 }

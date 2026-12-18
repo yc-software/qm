@@ -6,14 +6,23 @@ import { actionFor, deskAction } from "./live-actions.mjs";
 const page = new URL("./live.html", import.meta.url);
 let panel;
 let services;
+let opening;
 
 function close() {
+  opening = undefined;
   panel?.destroy();
 }
 
-async function open() {
+async function open(stopComputer) {
   if (panel) return panel.show();
-  const { request, microphone, onReply } = services;
+  const current = services;
+  const check = (opening = current.voiceOn());
+  const allowed = await check;
+  if (opening !== check || services !== current || panel) return;
+  opening = undefined;
+  if (!allowed) throw new Error("Live Control needs voice access in this workspace.");
+  stopComputer();
+  const { request, microphone, onReply } = current;
   const isolated = session.fromPartition("qm-live-control");
   const window = (panel = new BrowserWindow({
     title: "Live Control",
@@ -159,8 +168,8 @@ function controlSession(window, signal, request, onReply) {
 }
 
 export const liveWindow = {
-  configure(request, microphone, onReply) {
-    services = { request, microphone, onReply };
+  configure(request, microphone, onReply, voiceOn) {
+    services = { request, microphone, onReply, voiceOn };
   },
   open,
   close,

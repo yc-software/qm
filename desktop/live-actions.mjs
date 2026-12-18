@@ -3,7 +3,7 @@ import { screenshotPoint } from "./screenshot-point.mjs";
 
 z.config({ jitless: true });
 
-const grid = 1000;
+export const grid = 1000;
 const coordinate = z
   .int()
   .min(0)

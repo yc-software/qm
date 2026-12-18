@@ -33,6 +33,7 @@ createInterface({input:process.stdin}).on('line',line=>{
       { mode: 0o700 },
     );
     const { liveWindow } = await import("../live-window.mjs");
+    let enabled = false;
     liveWindow.configure(
       async (path, method, _signal, _type, body) => {
         assert.equal(path, "/api/voice/control");
@@ -59,8 +60,11 @@ createInterface({input:process.stdin}).on('line',line=>{
       },
       async () => true,
       (r) => r,
+      async () => enabled,
     );
-    await liveWindow.open();
+    await assert.rejects(liveWindow.open(assert.fail), /voice access/);
+    enabled = true;
+    await liveWindow.open(() => {});
     const win = BrowserWindow.getAllWindows().find((w) => w !== peer);
     const ui = (code) => win.webContents.executeJavaScript(code);
     const wait = async (code) => {

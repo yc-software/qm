@@ -1,3 +1,4 @@
+import { grid } from "./live-actions.mjs";
 import { liveLoop } from "./live-loop.mjs";
 
 const byId = (id) => document.getElementById(id);
@@ -39,8 +40,8 @@ function preview(image, action) {
   }
   if (!action) return;
   if (!point.hidden) {
-    point.style.left = `${action.x / 10}%`;
-    point.style.top = `${action.y / 10}%`;
+    point.style.left = `${(action.x / grid) * 100}%`;
+    point.style.top = `${(action.y / grid) * 100}%`;
   }
   if (action.type === "click") status("Click the marked point");
   else if (action.type === "scroll") status(`Scroll ${action.direction} at the marked point`);
