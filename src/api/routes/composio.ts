@@ -406,18 +406,26 @@ async function connections(ctx: ApiCtx): Promise<void> {
     const accounts = data.items.filter((item) => usableAccount(item, userIds));
     const pending = await confirmLinks(ctx, accounts).catch(reportFailureAs("composio: confirm links", undefined));
     const active = new Map(accounts.map((account) => [account.id, account.toolkit.slug]));
-    const replacementFor = async (id: string, toolkit: string) => {
-      const link = pending?.get(id);
-      if (!link || link.toolkit !== toolkit || link.replaces === id) return;
-      const { replaces } = link;
-      if (active.has(replaces)) return active.get(replaces) === toolkit ? replaces : undefined;
-      if (!access.key || !(cursor || data.next_cursor)) return;
-      try {
-        const original = await activeOwnedAccount(ctx, { principal: access.principal, key: access.key }, replaces);
-        if (original?.toolkit === toolkit) return replaces;
-      } catch (error) {
-        reportFailure("composio: original account", maskedError(access.key, error), replaces);
+    if (pending?.size && access.key && (cursor || data.next_cursor)) {
+      const absent = new Set([...pending.values()].map((link) => link.replaces).filter((id) => !active.has(id)));
+      if (absent.size) {
+        query.delete("cursor");
+        query.set("connected_account_ids", [...absent].join(","));
+        try {
+          const originals = await request(ctx, access.key, `/connected_accounts?${query}`);
+          if (!Array.isArray(originals.items)) throw new Error("Invalid accounts");
+          for (const item of originals.items) {
+            if (usableAccount(item, userIds) && absent.has(item.id)) active.set(item.id, item.toolkit.slug);
+          }
+        } catch (error) {
+          reportFailure("composio: original accounts", maskedError(access.key, error));
+        }
       }
+    }
+    const replacementFor = (id: string) => {
+      const link = pending?.get(id);
+      if (link && link.replaces !== id && active.get(id) === link.toolkit && active.get(link.replaces) === link.toolkit)
+        return link.replaces;
     };
     const configIds = [
       ...new Set(
@@ -449,8 +457,8 @@ async function connections(ctx: ApiCtx): Promise<void> {
           id: item.id,
           toolkit: item.toolkit.slug,
           userId: item.user_id,
+          replaces: replacementFor(item.id),
           ...accountLabel(item),
-          replaces: await replacementFor(item.id, item.toolkit.slug),
           missingScopes: await missingScopes(ctx, access.key!, item, configs.get(item.auth_config?.id) ?? NO_SCOPES),
         })),
       )),

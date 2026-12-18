@@ -1722,6 +1722,7 @@ test("agent reconnects identify the active original even across connection pages
   const [replacement, original] = await list();
   assert.equal(replacement.replaces, "ca_old");
   assert.equal(original.replaces, undefined);
-  f.replies.push({ items: [current], next_cursor: "more" }, old);
+  f.replies.push({ items: [current], next_cursor: "more" }, { items: [old] });
   assert.equal((await list())[0].replaces, "ca_old");
+  assert.equal(new URL(f.calls.at(-1)!.url).searchParams.get("connected_account_ids"), "ca_old");
 });
