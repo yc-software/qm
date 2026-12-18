@@ -16,7 +16,6 @@ import {
   USER_STOP,
   USER_STOP_ALL,
   isSubagentThreadRef,
-  sessionTreeRuns,
   stopSessionRuns,
   stopSessionTree,
 } from "../sessions/session-syscalls.ts";
@@ -26,16 +25,9 @@ import { LINKED_CHAT_QUEUE_ONLY, linkedDirectChatRef } from "./linked-web-sessio
 import { conversationWriteAccess } from "./conversation-write-access.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
 import type { Tenant } from "../tenants/context.ts";
-import { ownerStopCandidate, usableTree } from "../slack/stop-owner.ts";
+import { liveRoutesFor, usableTree } from "../wake/live-turns.ts";
 import { unsharedAppRefusal } from "../personas/persona-service.ts";
-import {
-  liveTurnOf,
-  mayMeetLiveTurn,
-  routeIncoming,
-  stopsLiveWork,
-  type Incoming,
-  type LiveTurn,
-} from "../wake/route-incoming.ts";
+import { liveTurnOf, mayMeetLiveTurn, routeIncoming, stopsLiveWork, type Incoming } from "../wake/route-incoming.ts";
 import type { OrchestratorInput } from "../core/orchestrator.ts";
 import { replayableRequest } from "../core/orchestrator/turn-helpers.ts";
 import { rosterChanged } from "../core/orchestrator/admit.ts";
@@ -230,22 +222,7 @@ export function createTurnMethods(
     const after = await resolveSteeredTurn(ownerRunId, signalRef, false);
     return after && after !== "consumed" ? after : runResult;
   }
-  const treeDeps = { sessions: deps.sessions, runs: deps.runs, runsVisibleTo };
-  async function liveTurnsFor(threadRef: string, ambientRef: string | undefined, halting: boolean) {
-    const live: Array<{ run?: Run; turn: LiveTurn; rootRef?: string; viewer?: string }> = [];
-    const own = await deps.runs.activeForThread(threadRef);
-    if (own && !isTerminal(own.status)) live.push({ run: own, turn: liveTurnOf(own) });
-    if (ambientRef && (await deps.sessions.getByThread(ambientRef))) {
-      const worker = await deps.runs.activeForThread(ambientRef);
-      if (worker && !isTerminal(worker.status)) live.push({ run: worker, turn: liveTurnOf(worker, true) });
-    }
-    if (live.length || !halting) return live;
-    const root = await deps.sessions.getByThread(threadRef);
-    const descendants = root ? await sessionTreeRuns(deps.sessions, deps.runs, root) : [];
-    if (descendants.length)
-      live.push({ turn: { kind: "descendants", actorIds: descendants.map((run) => run.request.actor.id) } });
-    return live;
-  }
+  const treeDeps = { sessions: deps.sessions, runs: deps.runs, deliveries: deps.deliveries, runsVisibleTo };
   async function stopThread(
     threadRef: string,
     run: Run | undefined,
@@ -650,31 +627,22 @@ export function createTurnMethods(
           spineRouted && origin.kind === "human" && origin.messageTs
             ? `${req.surface}:${conversation.channelRef ?? conversation.threadRef}:ambient:${origin.messageTs}`
             : undefined;
-        const halting = stopsLiveWork(incoming, true);
-        const candidates = await liveTurnsFor(conversation.threadRef, ambientRef, halting);
-        if (halting && spineRouted && tenant && req.surface === "slack") {
-          const owner = await ownerStopCandidate(
-            { ...treeDeps, deliveries: deps.deliveries },
-            tenant,
-            conversation,
-            conversationScope(conversation, actor.id),
-            actor.id,
-            ambientRef,
-          );
-          if (owner === "hidden") {
-            if (!candidates.length) return { status: "silent" };
-          } else if (owner) candidates.push(owner);
-        }
-        if (redeliveryKey && candidates.some(({ run }) => run?.dedupKey === redeliveryKey)) return { status: "silent" };
         const prefs = req.midTurn ? { midTurn: req.midTurn } : {};
-        const routes = candidates
-          .map((candidate) => ({ ...candidate, route: routeIncoming(incoming, candidate.turn, prefs) }))
-          .filter(({ viewer, route }) => !viewer || route.kind === "abort");
+        const routes = await liveRoutesFor(
+          treeDeps,
+          conversation,
+          incoming,
+          prefs,
+          ambientRef,
+          spineRouted && req.surface === "slack" ? tenant : undefined,
+          redeliveryKey,
+        );
+        if (!routes) return { status: "silent" };
         const live = routes.find(({ route }) => route.kind !== "turn") ?? routes[0];
         const route = live?.route ?? routeIncoming(incoming, null, prefs);
         if (route.kind === "abort") {
           const stopped = await withCurrentRoster(async () => {
-            const own = candidates.find(({ run }) => run?.sessionId === conversation.threadRef)?.run;
+            const own = routes.find(({ run }) => run?.sessionId === conversation.threadRef)?.run;
             let any = await stopThread(conversation.threadRef, own, true, incoming.bot);
             for (const { run, rootRef = run?.sessionId, viewer } of routes.filter((r) => r.route.kind === "abort"))
               if (rootRef && rootRef !== conversation.threadRef)

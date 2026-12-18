@@ -16,6 +16,7 @@ import {
 } from "../src/sessions/session-syscalls.ts";
 import {
   deliverSubagentMail,
+  pendingWork,
   settleTreeWakes,
   sweepUnreadMailWakes,
   wakeForUnreadMail,
@@ -203,6 +204,7 @@ test("reading a tree's in-flight runs takes the same queries however deep the tr
     try {
       assert.equal((await sessionTreeRuns(r.sessions, r.runs, r.room)).length, depth);
       assert.equal(await sessionTreeWorking(r.sessions, r.runs, r.room), true);
+      assert.equal(await pendingWork(r, r.room), depth);
     } finally {
       pg.Client.prototype.query = query;
     }
@@ -700,7 +702,7 @@ test("a Stop keeps a parent run that is parked for retry, so its subagent keeps 
   assert.ok(await r.runs.releaseLease(p.run.id, p.leaseToken));
   assert.equal((await stopSessionRuns(r, r.room, { reason: USER_STOP, scope: "session" })).length, 1);
   assert.ok(await r.runs.get(p.run.id));
-  assert.equal(await runStopped(r.runs, r.signals, childRun.id), undefined);
+  assert.equal(await runStopped(r.runs, childRun.id), undefined);
 });
 
 test("an interrupt keeps a started lead run that is parked for retry, so its lane can still report back", async () => {

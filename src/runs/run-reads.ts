@@ -1,5 +1,5 @@
 import type { PgPool } from "../persistence/pg-pool.ts";
-import type { TurnRequest } from "../types.ts";
+import type { StopScope, TurnRequest } from "../types.ts";
 import type { ApprovalDecisionsInFlight, Run, RunStore } from "./run-store.ts";
 import { rowToRun, turnOrder } from "./run-rows.ts";
 
@@ -8,6 +8,8 @@ export function createRunReads(
 ): Pick<
   RunStore,
   | "getByDedupKey"
+  | "wakeStatuses"
+  | "stopLineage"
   | "requestSources"
   | "activeForThreads"
   | "approvalDecisionsInFlight"
@@ -23,6 +25,8 @@ export function createRunReads(
   const reads: Pick<
     RunStore,
     | "getByDedupKey"
+    | "wakeStatuses"
+    | "stopLineage"
     | "requestSources"
     | "activeForThreads"
     | "approvalDecisionsInFlight"
@@ -38,6 +42,42 @@ export function createRunReads(
       const sql = `SELECT * FROM runs WHERE idempotency_key = $1`;
       const { rows } = client ? await client.query(sql, [dedupKey]) : await q(sql, [dedupKey]);
       return rows[0] ? rowToRun(rows[0]) : null;
+    },
+
+    async wakeStatuses(keys) {
+      if (!keys.length) return new Map();
+      const { rows } = await q("SELECT idempotency_key, status FROM runs WHERE idempotency_key = ANY($1::text[])", [
+        keys,
+      ]);
+      return new Map(rows.map((r) => [r.idempotency_key as string, r.status as Run["status"]]));
+    },
+
+    async stopLineage(ids) {
+      if (!ids.length) return new Map();
+      const { rows } = await q(
+        `WITH RECURSIVE lineage(tenant_id, id, parent) AS (
+        SELECT tenant_id, id, request::jsonb->>'delegatingRunId' FROM runs WHERE id = ANY($1::text[])
+        UNION
+        SELECT r.tenant_id, r.id, r.request::jsonb->>'delegatingRunId' FROM lineage l
+        JOIN runs r ON r.tenant_id=l.tenant_id AND r.id=l.parent
+      )
+      SELECT l.id, l.parent, r.result::jsonb->'stopped' AS stopped, r.result::jsonb->>'stopScope' AS scope,
+             a.id AS abort, a.payload->>'scope' AS abort_scope
+      FROM lineage l JOIN runs r USING (tenant_id, id)
+      LEFT JOIN LATERAL (SELECT id, payload FROM run_signals WHERE tenant_id=l.tenant_id AND run_id=l.id
+        AND kind='abort' AND consumed_at IS NULL ORDER BY id LIMIT 1) a ON true`,
+        [ids],
+      );
+      return new Map(
+        rows.map((r) => [
+          r.id as string,
+          {
+            parent: r.parent as string | null,
+            stopped: r.stopped === true || r.abort != null,
+            scope: ((r.stopped ? r.scope : r.abort_scope) ?? undefined) as StopScope | undefined,
+          },
+        ]),
+      );
     },
 
     async requestSources(tenant, runIds) {

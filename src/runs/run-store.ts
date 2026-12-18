@@ -2,7 +2,7 @@ import type { Tenant } from "../tenants/context.ts";
 import type { PoolClient } from "../persistence/pg-pool.ts";
 import type { SubscribeOptions } from "../util/event-bus.ts";
 import type { RunSignal, RunSignalStore } from "./run-signal-store.ts";
-import type { TurnOrigin, TurnResult } from "../types.ts";
+import type { StopScope, TurnOrigin, TurnResult } from "../types.ts";
 import type { OrchestratorInput } from "../core/orchestrator.ts";
 import { isPersonAuthored, spokenByPerson } from "../core/turn-origin.ts";
 import { traceCarrier } from "../../plugins/chassis/src/error-reporting.ts";
@@ -133,6 +133,10 @@ export interface RunStore {
 
   enqueue(input: EnqueueInput, client?: PoolClient): Promise<EnqueueResult>;
   getByDedupKey(dedupKey: string, client?: PoolClient): Promise<Run | null>;
+  wakeStatuses(keys: readonly string[]): Promise<Map<string, RunStatus>>;
+  stopLineage(
+    ids: readonly string[],
+  ): Promise<Map<string, { parent: string | null; stopped: boolean; scope: StopScope | undefined }>>;
 
   claim(workerId: string, ttlMs: number, limit?: number): Promise<Run[]>;
 

@@ -589,30 +589,23 @@ type StopRequest = { reason?: string | undefined; scope?: StopScope; botRunsOnly
 
 export const sparesDescendants = (scope: StopScope | undefined): boolean => scope === "run" || scope === "session";
 
-async function stopOf(
-  signals: Pick<RunSignalStore, "pending">,
-  run: Run,
-): Promise<{ scope: StopScope | undefined } | undefined> {
-  if (run.result?.stopped) return { scope: run.result.stopScope };
-  const abort = (await signals.pending(run.id)).find(({ signal }) => signal.kind === "abort");
-  return abort && { scope: abort.signal.scope };
+export async function runStopped(runs: Pick<RunStore, "stopLineage">, runId: string | undefined) {
+  return runId ? stoppedIn(await runs.stopLineage([runId]), runId) : undefined;
 }
 
-export async function runStopped(
-  runs: Pick<RunStore, "get">,
-  signals: Pick<RunSignalStore, "pending">,
+export function stoppedIn(
+  lineage: Awaited<ReturnType<RunStore["stopLineage"]>>,
   runId: string | undefined,
-): Promise<"self" | "ancestor" | undefined> {
+): "self" | "ancestor" | undefined {
   const seen = new Set<string>();
   let self = false;
   for (let current = runId; current;) {
     if (seen.has(current)) return "ancestor";
     seen.add(current);
-    const run = await runs.get(current);
-    const stop = run && (await stopOf(signals, run));
-    if (current === runId) self = !run || stop !== undefined;
-    else if (!run || (stop && !sparesDescendants(stop.scope))) return "ancestor";
-    current = run?.request.delegatingRunId;
+    const run = lineage.get(current);
+    if (current === runId) self = !run || run.stopped;
+    else if (!run || (run.stopped && !sparesDescendants(run.scope))) return "ancestor";
+    current = run?.parent ?? undefined;
   }
   return self ? "self" : undefined;
 }
@@ -956,8 +949,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
 
       async function resolveCaller(): Promise<{ request: OrchestratorInput; current: Session }> {
         binding.request.cancel?.throwIfAborted();
-        if (await runStopped(deps.runs, deps.signals, binding.request.runId))
-          throw new Error("this delegated task was stopped");
+        if (await runStopped(deps.runs, binding.request.runId)) throw new Error("this delegated task was stopped");
         if (deps.enabled && !(await deps.enabled(binding.request.actor.id)))
           throw new Error("persistent subagents are not enabled for this user");
         const current = await deps.sessions.get(binding.session.id);
