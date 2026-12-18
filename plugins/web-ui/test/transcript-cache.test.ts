@@ -139,6 +139,7 @@ test("the latest rows paint before older cached history without losing the full 
   assert.match(mounted(), /message 0/);
   const earlier = () => document.querySelector<HTMLButtonElement>(".earlier-messages-btn")!.click();
   earlier();
+  await settle();
   assert.match(stack(), /message 2/);
   assert.doesNotMatch(stack(), /message 0/);
   earlier();
