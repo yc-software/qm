@@ -2378,6 +2378,7 @@ export function buildApp(
     config: configStore,
     defaultTurnWallClockMs: config.turnWallClockMs,
     userModelCredentials,
+    ownModelProviders,
     brandingDefault: config.brandingDefault,
     surfaces,
     sessions,

@@ -20,12 +20,19 @@ export async function moveGatewayDefaultsToProvider(
 ): Promise<MovedDefault[]> {
   const to = defaultModelForProvider(provider);
   if (!to) return [];
-  const [base, ...purposes] = await Promise.all([
+  const [base, scoped, ...purposes] = await Promise.all([
     config.getRuntimeSelectionDurable(org),
+    config.listScopeRuntimeSelectionsDurable(),
     ...PURPOSE_RUNTIME_RESOURCES.map(({ purpose }) => config.getPurposeRuntimeDurable(purpose)),
   ]);
   const baseId = base?.modelId ?? routes.baseModelId();
-  const uniqueIds = [...new Set([baseId, ...purposes.flatMap((selection) => (selection ? [selection.modelId] : []))])];
+  const uniqueIds = [
+    ...new Set([
+      baseId,
+      ...scoped.map((selection) => selection.modelId),
+      ...purposes.flatMap((selection) => (selection ? [selection.modelId] : [])),
+    ]),
+  ];
   const onGatewayFlags = await Promise.all(
     uniqueIds.map(async (id) => {
       const model = resolveModel(routes.servedId(id));
@@ -49,6 +56,14 @@ export async function moveGatewayDefaultsToProvider(
       ...(selection.effortLevel ? { effortLevel: selection.effortLevel } : {}),
     });
     moved.push({ setting: id, label: name, from: selection.modelId, to });
+  }
+  for (const selection of scoped) {
+    if (!gatewayIds.has(selection.modelId)) continue;
+    await config.setRuntimeSelection(selection.scopeId, {
+      modelId: to,
+      ...(selection.effortLevel ? { effortLevel: selection.effortLevel } : {}),
+    });
+    moved.push({ setting: selection.scopeId, label: `Model for ${selection.scopeId}`, from: selection.modelId, to });
   }
   return moved;
 }

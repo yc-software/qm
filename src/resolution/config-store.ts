@@ -162,6 +162,7 @@ export interface ScopedConfigStore {
   setRuntimeSelection(id: ScopeId, selection: RuntimeSelection | null): Promise<void>;
   acknowledgeRuntimeSelection(id: ScopeId): Promise<void>;
   getRuntimeSelectionDurable(id: ScopeId): Promise<ScopedRuntimeSelection | null>;
+  listScopeRuntimeSelectionsDurable(): Promise<Array<ScopedRuntimeSelection & { scopeId: ScopeId }>>;
   onRuntimeSelectionChanged(listener: (id: ScopeId) => void): void;
   getOrgAmbient(): boolean;
   setOrgAmbient(on: boolean): Promise<void>;
@@ -730,6 +731,11 @@ export function createConfigStore(
       runtimeSelectionListeners.add(listener);
     },
     getRuntimeSelectionDurable: async (id) => runtimeSelection(await baseModelStore.get(id)),
+    listScopeRuntimeSelectionsDurable: async () =>
+      (await baseModelStore.all()).flatMap((row) => {
+        const selection = row.scopeId === org ? null : runtimeSelection(row);
+        return selection ? [{ ...selection, scopeId: row.scopeId }] : [];
+      }),
     getOrgAmbient: () => settings.orgAmbient.get(org) ?? true,
     setOrgAmbient: (on) => settings.orgAmbient.set(org, on),
     getOrgAmbientDurable: async () => (await settings.orgAmbient.durable(org)) ?? true,

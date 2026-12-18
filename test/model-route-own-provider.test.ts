@@ -41,7 +41,8 @@ test("saving a key for another provider moves the defaults that ran on the gatew
   ]);
   const config = {
     getRuntimeSelectionDurable: async () => store.get("base") ?? null,
-    setRuntimeSelection: async (_: string, s: { modelId: string }) => void store.set("base", s),
+    listScopeRuntimeSelectionsDurable: async () => [{ scopeId: "personal:p", modelId: claude, orgRevision: 0 }],
+    setRuntimeSelection: async (id: string, s: { modelId: string }) => void store.set(id === "org:o" ? "base" : id, s),
     getPurposeRuntimeDurable: async (p: string) => store.get(p),
     setPurposeRuntime: async (p: string, s: { modelId: string }) => void store.set(p, s),
   } as unknown as ScopedConfigStore;
@@ -51,6 +52,7 @@ test("saving a key for another provider moves the defaults that ran on the gatew
   assert.deepEqual(moved, [
     { setting: "base-model", label: "Base model", from: claude, to: gpt },
     { setting: "fallback-runtime", label: "Fallback model", from: claude, to: gpt },
+    { setting: "personal:p", label: "Model for personal:p", from: claude, to: gpt },
   ]);
   assert.equal(store.get("cron")?.modelId, gpt);
 });

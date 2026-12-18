@@ -57,3 +57,12 @@ test("cap hit in DM tailors copy for admin vs member, notifies admins once per d
     assert.equal(extMsg, MODEL_BUDGET_TEXT);
     assert.doesNotMatch(extMsg, /qm\.example\.com/);
   }));
+
+test("cap hit in a workspace with its own key points at that key and leaves admins alone", () =>
+  withTenant(TEST_TENANT, async (tenant) => {
+    const deliveries = createDeliveryStore();
+    const deps = { admin: fakeAdmin, deliveries, chatWebUrl: URL, ownModelProviders: async () => new Set(["openai"]) };
+    const msg = await handleModelBudgetCap(deps, tenant, { kind: "dm" }, member, false, undefined);
+    assert.match(msg, /Switch to an OpenAI model/);
+    assert.deepEqual(await deliveries.claimPending("principal", 60_000), []);
+  }));

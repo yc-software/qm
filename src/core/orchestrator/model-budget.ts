@@ -10,7 +10,7 @@ import { modelBudgetMessage } from "../turn-error.ts";
 import type { OrchestratorDeps } from "./types.ts";
 
 export async function handleModelBudgetCap(
-  deps: Pick<OrchestratorDeps, "admin" | "deliveries" | "chatWebUrl" | "userModelCredentials">,
+  deps: Pick<OrchestratorDeps, "admin" | "deliveries" | "chatWebUrl" | "userModelCredentials" | "ownModelProviders">,
   tenant: Tenant,
   conversation: Pick<Conversation, "kind">,
   actor: Principal,
@@ -31,8 +31,9 @@ export async function handleModelBudgetCap(
     }
   }
   const isAdmin = internalMember && inDm && adminStatusFromGrants(grants, actor.id).isAdmin;
+  const ownProviders = [...((await deps.ownModelProviders?.()) ?? [])];
 
-  if (grants.length) {
+  if (grants.length && !ownProviders.length) {
     const adminNotice = modelBudgetMessage({ isAdmin: true, providersUrl });
     const dayBucket = Math.floor(Date.now() / 86_400_000);
     const seen = new Set<string>();
@@ -63,5 +64,6 @@ export async function handleModelBudgetCap(
     providersUrl: isAdmin ? providersUrl : undefined,
     settingsUrl: internalMember ? settingsUrl : undefined,
     personalModelAuth: internalMember && Boolean(deps.userModelCredentials),
+    ...(internalMember ? { ownProviders } : {}),
   });
 }

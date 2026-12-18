@@ -100,12 +100,27 @@ const GENERIC_TURN_FAILURE = "That turn failed and couldn't be completed. The de
 export const MODEL_BUDGET_TEXT =
   "This workspace has used up its included model budget. Ask an admin to add an organization API key.";
 
+const OWN_PROVIDER_NAMES: Record<string, string> = {
+  anthropic: "Anthropic",
+  openai: "OpenAI",
+  openrouter: "OpenRouter",
+};
+
 export function modelBudgetMessage(opts: {
   isAdmin?: boolean;
   providersUrl?: string;
   settingsUrl?: string;
   personalModelAuth?: boolean;
+  ownProviders?: readonly string[];
 }): string {
+  if (opts.ownProviders?.length) {
+    const names = opts.ownProviders.map((provider) => OWN_PROVIDER_NAMES[provider] ?? provider).join(" or ");
+    const where = opts.providersUrl ? `: ${opts.providersUrl}` : " in Settings → Onboarding";
+    const addKey = opts.isAdmin
+      ? `add a key for this model's provider${where}`
+      : "ask an admin to add a key for this model's provider";
+    return `This model runs on the workspace's included model budget, which is used up. Switch to an ${names} model to use the workspace's own key, or ${addKey}.`;
+  }
   if (opts.isAdmin) {
     return opts.providersUrl
       ? `This workspace has used up its included model budget. Add your own Anthropic, OpenAI, or OpenRouter API key to keep running: ${opts.providersUrl}`
