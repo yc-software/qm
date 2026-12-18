@@ -6,7 +6,7 @@ To run and test, see [`README.md`](./README.md).
 
 ## Working on the code
 
-Two habits that keep task-focused changes from scarring the rest of the repo:
+Habits that keep task-focused changes from scarring the rest of the repo:
 
 - **Know which deployments your change reaches.** QM has no single production: package,
   platform-hosted, source-built and multi-tenant deployments all take their code from
@@ -79,6 +79,8 @@ Two habits that keep task-focused changes from scarring the rest of the repo:
   - **Explaining-away UI:** copy that justifies the UI not doing what the person asked.
   - **Category gate without census:** gating on a category without listing everything
     that falls into it.
+  - **Unrelated changes:** a hunk the PR's stated purpose does not need, however good;
+    it goes in its own PR.
   - **Over-testing:** net test lines above the source lines added; CI counts it.
   - **Prod-like QA:** a behavior change not exercised on the real system and the
     production path before merge.
@@ -104,8 +106,8 @@ Two habits that keep task-focused changes from scarring the rest of the repo:
   Put each reviewer's actual verdict, score, and concise assessment in the **PR
   description**, labeled by lens and reviewer and tied to the reviewed commit. Update
   the description as reviews arrive; mark pending reviews honestly and never invent
-  results or substitute the author's self-review. After edits, have independent
-  reviewers reassess affected lenses and explicitly carry forward unaffected results.
+  results or substitute the author's self-review. Use the [report template](#wall-of-shame-report-template).
+  After edits, have independent reviewers reassess affected lenses and explicitly carry forward unaffected results.
   These reviews run alongside PR work; before merging, every relevant lens must have accepted
   and all requested changes must be resolved. Only a human maintainer can waive a lens, for
   one PR: keep the reviewer's actual score, set the verdict to `Waived`, and write the
@@ -115,7 +117,9 @@ Two habits that keep task-focused changes from scarring the rest of the repo:
   for the PR head: relevant lenses with an Accept or Waived verdict, and the rest as
   `Not relevant` with the triage model as reviewer and its one-line reason as the
   assessment. Lenses marked _checked by CI_ are computed by that check from the diff: skip
-  them in triage and review, and give them a row only to record a waiver.
+  them in triage and review, and give them a row only to record a waiver, or a reviewer's
+  Accept for Over-testing in the two cases the spec's lens allows: a `security` patch
+  testing untested code, or a PR changing no source file that repairs existing tests.
 - **Disclose configuration changes in the PR description.** Name added, removed,
   or changed settings, flags, modes, and providers, including defaults, precedence,
   and supported combinations. Explain why; keep this proportional to the change.
@@ -147,7 +151,8 @@ Two habits that keep task-focused changes from scarring the rest of the repo:
   end-to-end — new or changed agent behavior, or anything touching the Slack/web
   surfaces, orchestrator, directory, or cron flows — boot this worktree with the
   `/dev-instance` skill and exercise it through a browser against the configured Slack
-  development workspace before opening a PR; a run against the Slack twin does not count.
+  development workspace, or a simulated Slack environment such as the Arga twin, before
+  opening a PR.
   Do this Slack QA in **Firefox**, never the
   Slack Mac app, and don't ask permission first — do it on your own; don't wait to be
   asked. Skip it for trivial refactors, docs, config, or pure-logic changes already
@@ -173,6 +178,22 @@ Two habits that keep task-focused changes from scarring the rest of the repo:
   and then show the after state (before/after for changes to something that existed),
   rendered against realistic data. Attach or externally host these screenshots; never
   commit them to satisfy this requirement.
+
+## Wall of shame report template
+
+Replace the example rows. Use `✅ Accept` and `❌ Request changes` in the Verdict column.
+Leave `Waived`, `Not relevant`, and `Pending` unmarked.
+
+```md
+## Wall of shame review report
+
+Reviewed commit: `<full PR head SHA>`.
+
+| Lens   | Reviewer   | Verdict            | Score   | Assessment   |
+| ------ | ---------- | ------------------ | ------- | ------------ |
+| <lens> | <reviewer> | ✅ Accept          | <N>/100 | <assessment> |
+| <lens> | <reviewer> | ❌ Request changes | <N>/100 | <finding>    |
+```
 
 ## Deployment repositories and source forks
 

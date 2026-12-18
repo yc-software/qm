@@ -30,10 +30,15 @@
   --radius-lg: 16px;
   --chat-pad: 16px;
   --composer-inset: 13px;
+  --mention: #1264a3;
+  --mention-bg: rgb(29 155 209 / 0.1);
+  --mention-bg-hover: rgb(29 155 209 / 0.2);
+  --mention-active: #1164a3;
   --chat-surface-shadow: 0 2px 5px rgb(0 0 0 / 0.08), 0 8px 24px rgb(0 0 0 / 0.1);
   /* Height reserved at the bottom of every chat message for its own hover footer; it doubles
      as the rhythm between message blocks. */
   --meta-lane: 24px;
+  --meta-gap: 2px;
   --ultrafast-accent: #7540bd;
   --brand-accent: #4f46e5;
   --dev-accent: #8a5a00;
@@ -89,6 +94,10 @@
 }
 
 .dark {
+  --mention: oklch(0.8 0.07 250);
+  --mention-bg: color-mix(in srgb, oklch(0.8 0.07 250) 16%, transparent);
+  --mention-bg-hover: color-mix(in srgb, oklch(0.8 0.07 250) 28%, transparent);
+  --mention-active: #1d6fb8;
   --ultrafast-accent: #ceadff;
   --markdown-link: #4c8edb;
   --cta: oklch(0.42 0.085 250);
@@ -785,6 +794,47 @@ a.navrow {
   padding-left: 6px;
 }
 
+.skeleton-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.skeleton :is(.dense-row, tr) {
+  pointer-events: none;
+}
+.bone {
+  display: inline-block;
+  max-width: 100%;
+  height: 0.75em;
+  border-radius: 4px;
+  vertical-align: middle;
+  background:
+    linear-gradient(100deg, transparent 30%, color-mix(in srgb, var(--foreground) 7%, transparent) 50%, transparent 70%)
+      0 0 / 250% 100% no-repeat,
+    color-mix(in srgb, var(--foreground) 8%, transparent);
+  animation: bone-shimmer 1.6s ease-in-out infinite;
+}
+@keyframes bone-shimmer {
+  from {
+    background-position:
+      100% 0,
+      0 0;
+  }
+  to {
+    background-position:
+      -150% 0,
+      0 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bone {
+    animation: none;
+  }
+}
+
 .settings-layout {
   max-width: 1180px;
   margin: 12px auto 0;
@@ -886,12 +936,35 @@ a.navrow {
 .settings-row:last-child {
   border-bottom: 0;
 }
+.settings-connections {
+  display: grid;
+  gap: 12px;
+}
+.settings-connections:has(.settings-slack-account .connection-connected):has(
+    qm-onboarding-welcome .connection-connected
+  ) {
+  gap: 0;
+}
+.settings-connections .welcome-slack,
+.settings-connections .welcome-content {
+  max-width: none;
+}
+.settings-connections .welcome-content {
+  padding: 0;
+}
 .settings-slack-account qm-slack-account {
   width: 100%;
 }
-.settings-slack-account .slack-connected,
+.settings-slack-account .connection-connected,
 .settings-slack-account .welcome-slack {
   margin-bottom: 0;
+}
+.settings-connections:has(qm-onboarding-welcome .connection-connected) .settings-slack-account .connection-connected {
+  border-bottom: 0;
+  border-radius: 10px 10px 0 0;
+}
+.settings-connections:has(.settings-slack-account .connection-connected) qm-onboarding-welcome .connection-connected {
+  border-radius: 0 0 10px 10px;
 }
 .settings-row-copy {
   flex: 1 1 260px;
@@ -899,11 +972,16 @@ a.navrow {
 }
 .settings-row-title {
   font-size: var(--font-14);
+  overflow-wrap: anywhere;
 }
 .settings-row-note {
   margin-top: 2px;
   font-size: var(--font-12-5);
   color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+.settings-row-note a {
+  color: var(--foreground);
 }
 .settings-row-action {
   display: inline-flex;
@@ -941,6 +1019,12 @@ a.navrow {
 .settings-choice-option.selected {
   background: var(--background);
   color: var(--foreground);
+}
+.settings-choice-option:disabled {
+  cursor: default;
+}
+.settings-choice-option:disabled:not(.selected) {
+  color: var(--muted-foreground);
 }
 .settings-theme-controls {
   display: flex;
@@ -1160,10 +1244,6 @@ a.navrow {
 .session-fork-badge:disabled {
   cursor: default;
 }
-.session-tools {
-  gap: 2px;
-  flex: none;
-}
 .session-tool {
   display: inline-flex;
   align-items: center;
@@ -1179,58 +1259,126 @@ a.navrow {
   cursor: pointer;
   white-space: nowrap;
 }
-.session-tool:hover {
+.members-button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  margin-left: auto;
+  padding: 0 8px 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: var(--font-12-5);
+  font-weight: 600;
+  cursor: pointer;
+}
+.members-button:hover {
   background: color-mix(in srgb, var(--secondary) 70%, transparent);
   color: var(--foreground);
 }
-.session-tool.active {
-  background: color-mix(in srgb, var(--secondary) 85%, transparent);
-  color: var(--foreground);
+.members-button .group-avatar-stack > .inbox-avatar {
+  width: 22px;
+  height: 22px;
+  border-color: var(--background);
+  border-radius: 6px;
+  font-size: 9px;
 }
-.session-tool-count {
-  min-width: 15px;
-  padding: 0 4px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--secondary) 90%, transparent);
+.members-sub {
+  margin: 4px 0 0;
   color: var(--muted-foreground);
-  font-size: 10.5px;
-  font-weight: 600;
-  line-height: 15px;
-  text-align: center;
+  font-size: var(--font-13);
 }
-.session-tool.active .session-tool-count,
-.session-tool:hover .session-tool-count {
+.project-dialog.members-dialog {
+  margin-top: max(var(--dialog-pad-top), 12vh);
+  overflow: visible;
+}
+.members-field .members-chip {
+  height: 28px;
+  padding: 0 4px 0 2px;
+  border-radius: 6px;
+  background: var(--secondary);
+  border-color: transparent;
   color: var(--foreground);
 }
-.session-heading.as-link {
-  border: 0;
-  background: transparent;
-  padding: 0;
-  cursor: pointer;
-  text-align: left;
-  color: inherit;
-  font: inherit;
+.members-field .members-chip > .inbox-avatar {
+  border-radius: 4px;
 }
-.session-heading.as-link:hover .session-title {
-  text-decoration: underline;
+.members-picker {
+  position: relative;
+  margin-top: 16px;
+}
+.members-field {
+  height: auto;
+  min-height: 42px;
+  flex-wrap: wrap;
+  padding: 5px 8px 5px 12px;
+  row-gap: 4px;
+  cursor: text;
+}
+.members-field input {
+  flex: 1 0 120px;
+  height: 30px;
+  font-size: var(--font-14);
+}
+.slash-popover.members-suggest {
+  top: calc(100% + 4px);
+  bottom: auto;
+  width: 100%;
+  box-sizing: border-box;
+}
+.members-add-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 10px;
+}
+.members-add-foot .members-sub {
+  flex: 1;
+  margin: 0;
+}
+.members-list {
+  margin-top: 12px;
+}
+.members-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 4px 3px 3px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: var(--font-13);
+}
+.members-chip > .inbox-avatar {
+  width: 22px;
+  height: 22px;
+  font-size: 9px;
+}
+.mention-add-dialog .project-dialog-head h2 {
+  margin: 2px 0 0;
+}
+.mention-add-dialog .project-icon-button {
+  margin: -6px -6px 0 0;
+}
+.mention-add-dialog p {
+  margin: 10px 0 0;
+  font-size: var(--font-14);
+}
+.mention-add-dialog .project-dialog-actions {
+  justify-content: flex-end;
+  margin-top: 22px;
+}
+.session-tool:hover {
+  background: color-mix(in srgb, var(--secondary) 70%, transparent);
+  color: var(--foreground);
 }
 .pane .session-topbar {
   margin: -28px -28px 12px;
   position: sticky;
   top: -28px;
   z-index: 5;
-}
-.scoped-view .pane-title {
-  font-size: var(--font-14);
-  font-weight: 550;
-  color: var(--muted-foreground);
-}
-.scoped-view .pane-subtitle {
-  display: none;
-}
-.scoped-view .list-page-head,
-.scoped-view .pane-head {
-  margin-bottom: 8px;
 }
 .session-crumb.as-link {
   border: 0;
@@ -1539,7 +1687,7 @@ a.navrow {
      as the rhythm between blocks, so reserving it costs almost no height — and because the
      footer paints inside its own row, it can never overlay the block below (most visibly a
      collapsed 'Worked for Ns' header). Revealing the footer still changes no layout. */
-  padding-bottom: var(--meta-lane);
+  padding-bottom: calc(var(--meta-lane) + var(--meta-gap));
 }
 .message-row[tabindex="-1"]:focus {
   outline: none;
@@ -1590,6 +1738,9 @@ a.navrow {
   pointer-events: auto;
   transition: box-shadow 120ms ease;
 }
+.message-stack .user-row.latest-prompt > .send-failure {
+  pointer-events: auto;
+}
 
 .message-stack .user-row.stuck > .user-bubble {
   box-shadow: var(--chat-surface-shadow);
@@ -1597,7 +1748,8 @@ a.navrow {
 
 .message-stack .user-row.stuck > .message-meta {
   position: static;
-  margin-bottom: calc(-1 * var(--meta-lane));
+  margin-top: var(--meta-gap);
+  margin-bottom: calc(-1 * (var(--meta-lane) + var(--meta-gap)));
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1678,7 +1830,52 @@ a.navrow {
   left: 0;
   right: auto;
 }
+.group-chat {
+  --face-gutter: 34px;
+}
+.group-chat .others-row > :not(.inbox-avatar) {
+  margin-left: var(--face-gutter);
+}
+.group-chat .others-row > .inbox-avatar {
+  position: absolute;
+  left: 0;
+  bottom: calc(var(--meta-lane) + var(--meta-gap));
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  font-size: 10px;
+  pointer-events: auto;
+}
+.group-chat .others-row:is(.stuck, :has(+ .continued-row)) > .inbox-avatar {
+  display: none;
+}
+.group-chat .others-row.stuck > :not(.inbox-avatar) {
+  margin-left: 0;
+}
+.group-chat :is(.user-row, .assistant-row) > .speaker-label {
+  min-height: 0;
+  margin-bottom: 2px;
+  font-size: 11px;
+  color: var(--muted-foreground);
+  line-height: 1.3;
+}
+.group-chat .others-row > .speaker-label {
+  margin-left: calc(var(--face-gutter) + 12px);
+}
+.group-chat .others-row.stuck > .speaker-label {
+  margin-left: 0;
+  padding-left: 12px;
+}
+.group-chat .assistant-row > .speaker-label {
+  margin-top: 6px;
+}
 @media (min-width: 861px) and (hover: hover) {
+  .group-chat .others-row > .user-bubble {
+    max-width: calc(min(72%, 620px) - var(--face-gutter));
+  }
+  .group-chat .others-row:has(+ .continued-row) > .message-meta {
+    margin-left: 0;
+  }
   .user-row:has(+ .continued-row) {
     align-self: flex-end;
     width: fit-content;
@@ -1724,27 +1921,50 @@ a.navrow {
   flex: 0 0 20px;
   font-size: 9px;
 }
+.group-chat :is(.user-row, .assistant-row) > .speaker-label > :is(.inbox-avatar, .brand-mark) {
+  width: 14px;
+  height: 14px;
+  flex-basis: 14px;
+  border-radius: 4px;
+  font-size: 7px;
+}
 .named-user-row > .speaker-label > span[title] {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.named-user-row > .user-bubble {
+.named-user-row > .user-bubble,
+.group-chat .user-row > .user-bubble {
   padding: 8px 12px;
 }
-.named-user-row > .user-bubble > .pin-toggle {
+.named-user-row > .user-bubble > .pin-toggle,
+.group-chat .user-row > .user-bubble > .pin-toggle {
   right: 12px;
   bottom: 8px;
 }
 .named-assistant-row + .named-user-row:not(.latest-prompt) {
   margin-top: 0;
 }
-.message-stack .named-user-row.latest-prompt {
+.message-stack .named-user-row.latest-prompt,
+.group-chat .user-row.latest-prompt {
   margin-bottom: 0;
 }
 .message-stack .named-user-row.stuck > .speaker-label {
   background: var(--background);
+}
+.group-chat .named-user-row.stuck > .speaker-label {
+  padding-right: 6px;
+  border-radius: 6px;
+  box-shadow:
+    0 0 0 3px var(--background),
+    var(--chat-surface-shadow);
+}
+.assistant-row:has(> :where(.assistant-body) > :where(.message-meta.has-versions)) {
+  margin-bottom: 10px;
+}
+.assistant-row:has(> :where(.assistant-body) > :where(.message-meta.has-versions)) + .user-row:not(.latest-prompt) {
+  margin-top: 0;
 }
 
 .revision-badge {
@@ -1770,6 +1990,23 @@ a.navrow {
   text-align: center;
   padding: 2px 10px;
 }
+.system-note-row:has(> .members-note) {
+  padding-bottom: 10px;
+}
+.members-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  text-align: start;
+}
+.members-note > .group-avatar-stack > .inbox-avatar {
+  width: 16px;
+  height: 16px;
+  border-color: var(--background);
+  font-size: 7px;
+}
 .approval-record-row {
   display: block;
 }
@@ -1785,6 +2022,10 @@ a.navrow {
 }
 .approval-record-detail .ac-text {
   font-size: 1em;
+}
+.approval-record-detail .ac-tool {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .system-note-text {
   font-style: italic;
@@ -3002,7 +3243,7 @@ qm-markdown .tok-in {
   min-width: 0;
   anchor-scope: --qm-composer;
 }
-.chat-bottom-dock :is(.composer-wrap, .slack-reply-pill) {
+.chat-bottom-dock .composer-wrap {
   anchor-name: --qm-composer;
 }
 .scroll-bottom-btn {
@@ -3848,6 +4089,39 @@ qm-draft .draft-card-body {
 .composer-input::placeholder {
   color: var(--muted-foreground);
 }
+.composer-input.mentioning {
+  position: relative;
+  z-index: 1;
+  color: transparent;
+  caret-color: var(--foreground);
+}
+.composer-mention-layer {
+  position: absolute;
+  z-index: 0;
+  margin: 0;
+  overflow: hidden;
+  box-sizing: border-box;
+  border-style: solid;
+  border-color: transparent;
+  color: var(--foreground);
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  pointer-events: none;
+}
+.composer-mention {
+  border-radius: 3px;
+  color: var(--mention);
+  background: var(--mention-bg);
+  box-shadow:
+    -2px 0 0 var(--mention-bg),
+    2px 0 0 var(--mention-bg);
+}
+.composer-mention.hovered {
+  background: var(--mention-bg-hover);
+  box-shadow:
+    -2px 0 0 var(--mention-bg-hover),
+    2px 0 0 var(--mention-bg-hover);
+}
 .composer-approval-panel {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -3874,7 +4148,7 @@ qm-draft .draft-card-body {
 .composer-right {
   flex: none;
 }
-.composer-attach {
+:is(.composer-attach, .composer-voice-btn) {
   flex: none;
   transform: scale(0.81);
 }
@@ -3953,8 +4227,7 @@ qm-draft .draft-card-body {
   flex: 0 0 auto;
   color: var(--muted-foreground);
 }
-.emoji-completion,
-.mention-completion {
+.emoji-completion {
   width: min(300px, calc(100vw - 36px));
 }
 :is(.emoji-completion, .mention-completion) .slash-option {
@@ -3969,11 +4242,76 @@ qm-draft .draft-card-body {
   font-size: 18px;
   line-height: 1;
 }
+.mention-completion {
+  box-shadow: var(--chat-surface-shadow);
+}
+.mention-completion .slash-option {
+  min-height: 38px;
+  gap: 10px;
+  padding: 6px 10px;
+  font-size: var(--font-14);
+}
+.mention-completion .slash-icon,
 .mention-completion .slash-icon .inbox-avatar {
-  width: 22px;
-  height: 22px;
-  border-radius: 6px;
-  font-size: 10px;
+  width: 26px;
+  height: 26px;
+}
+.mention-completion .slash-icon .inbox-avatar {
+  border-radius: 7px;
+  font-size: 11px;
+}
+.completion-names {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 10px;
+  height: 1.45em;
+  line-height: 1.45;
+  overflow: hidden;
+}
+.completion-label {
+  flex: 0 1 auto;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mention-completion .completion-label {
+  font-weight: 700;
+}
+.completion-detail {
+  flex: 0 0 auto;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+.completion-end {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  margin-left: auto;
+  padding-left: 6px;
+  color: var(--muted-foreground);
+  font-size: var(--font-13);
+  white-space: nowrap;
+}
+.completion-end .chat-search-kbd {
+  font-family: inherit;
+}
+.mention-completion .slash-option:hover:not(.active) {
+  background: transparent;
+}
+.mention-completion .slash-option.active {
+  background: var(--mention-active);
+  color: #fff;
+}
+.mention-completion .slash-option.active :is(.completion-detail, .completion-end) {
+  color: rgb(255 255 255 / 0.8);
+}
+.mention-completion .slash-option.active .chat-search-kbd {
+  border-color: rgb(255 255 255 / 0.35);
+  background: rgb(255 255 255 / 0.15);
+  color: #fff;
 }
 .slash-name {
   flex: 0 0 auto;
@@ -4058,7 +4396,7 @@ qm-draft .draft-card-body {
 .composer-error {
   color: var(--destructive);
 }
-.composer-error.inline {
+:is(.composer-note, .composer-error).inline {
   margin: 4px 0 0;
 }
 .stopped-head {
@@ -4092,6 +4430,14 @@ summary.stopped-head:focus-visible {
 }
 .readonly-chat .chat-scroll {
   flex: 1;
+}
+.readonly-chat .custom-chat-shell > .composer-approval-panel {
+  flex: 0 1 auto;
+  min-height: 0;
+  box-sizing: content-box;
+  width: min(var(--content-w), calc(100% - 32px));
+  padding-inline: 6px;
+  margin: 10px auto 0;
 }
 
 .impersonation-banner {
@@ -4217,6 +4563,7 @@ summary.stopped-head:focus-visible {
 }
 .slack-thread-chat .message-stack > :is(.user-row, .assistant-row) {
   position: relative;
+  top: auto;
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -4225,11 +4572,10 @@ summary.stopped-head:focus-visible {
   width: auto;
   max-width: none;
   padding: 0 0 0 48px;
-  transition: opacity 0.2s ease;
 }
 @media (hover: none) {
   .slack-thread-chat .message-stack > :is(.user-row, .assistant-row) {
-    padding-bottom: var(--meta-lane);
+    padding-bottom: calc(var(--meta-lane) + var(--meta-gap));
   }
 }
 @media (max-width: 860px) {
@@ -4277,7 +4623,12 @@ summary.stopped-head:focus-visible {
   }
 }
 .slack-thread-chat .message-stack > .sending-row {
-  opacity: 0.5;
+  animation: ac-in 180ms ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .slack-thread-chat .message-stack > .sending-row {
+    animation: none;
+  }
 }
 .slack-thread-chat .message-stack > :is(.user-row, .assistant-row) > .speaker-label {
   align-items: baseline;
@@ -4313,6 +4664,9 @@ summary.stopped-head:focus-visible {
 }
 .slack-thread-chat .message-stack > .user-row > :is(.attachment-gallery, .slack-reactions, .send-failure) {
   order: 1;
+}
+.slack-thread-chat .message-stack > .user-row > .send-failure {
+  justify-content: flex-start;
 }
 .slack-thread-chat .message-stack > .user-row > .attachment-gallery {
   align-items: flex-start;
@@ -4844,6 +5198,12 @@ a.connector-widget:focus-visible {
   color: var(--muted-foreground);
   margin-bottom: 4px;
 }
+.field-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
 .field .value {
   font-size: var(--font-13);
 }
@@ -5035,8 +5395,6 @@ a.connector-widget:focus-visible {
   align-items: center;
   gap: 8px;
 }
-.project-create-button,
-.context-add-member,
 .project-dialog-actions .btn {
   display: inline-flex;
   align-items: center;
@@ -6015,11 +6373,6 @@ a.file-card:hover {
   cursor: default;
   opacity: 0.45;
 }
-.project-member-picker {
-  width: min(440px, 100%);
-  margin-top: 12px;
-}
-.project-member-picker > label,
 .project-name-field > span {
   display: block;
   margin-bottom: 6px;
@@ -6175,14 +6528,6 @@ a.file-card:hover {
   }
 }
 @media (max-width: 430px) {
-  .project-create-button span {
-    display: none;
-  }
-  .project-create-button {
-    width: 44px;
-    height: 44px;
-    padding: 0;
-  }
   .context-detail-actions {
     padding-left: 0;
   }
@@ -6194,6 +6539,33 @@ a.file-card:hover {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+.context-session-item {
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--background);
+  transition: background 0.12s ease;
+}
+.context-session-item:hover {
+  background: var(--secondary);
+}
+.context-session-item > .context-session-row {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding-right: 6px;
+}
+.context-session-item > .context-session-row:hover {
+  background: transparent;
+}
+@media (prefers-reduced-motion: reduce) {
+  .context-session-item {
+    transition: none;
+  }
 }
 .context-session-row {
   display: flex;
@@ -7102,24 +7474,6 @@ a.file-card:hover {
   flex-wrap: wrap;
   gap: 10px;
 }
-.project-slack-form {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.project-slack-actions {
-  display: flex;
-  gap: 8px;
-}
-.project-slack .project-slack-link {
-  align-self: flex-start;
-}
-.context-hint {
-  margin: 8px 0 0;
-  color: var(--muted-foreground);
-  font-size: 12px;
-  line-height: 1.45;
-}
 .context-model .loadout-control {
   align-self: flex-start;
   max-width: 100%;
@@ -7320,18 +7674,6 @@ h3.ambient-field-label {
 .split-canvas.single-pane > .split-dock .dv-tab .split-pane-title {
   font-size: var(--font-14);
   font-weight: 400;
-}
-
-.split-single-tools {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-@container pane-canvas (max-width: 700px) {
-  .split-single-tools {
-    display: none;
-  }
 }
 
 .split-dock > .dv-dockview {
@@ -7630,12 +7972,6 @@ h3.ambient-field-label {
 
 .split-tools-menu {
   z-index: 60;
-}
-
-.split-tools-menu-sep {
-  height: 1px;
-  margin: 5px 4px;
-  background: var(--border);
 }
 
 /* In the strip the shared hover wash needs to differ from the strip's own background. */
@@ -9240,10 +9576,67 @@ h3.ambient-field-label {
   background: color-mix(in srgb, var(--secondary) 76%, var(--background));
 }
 .slack-mention {
-  padding: 0 3px;
-  border-radius: 4px;
-  color: var(--cta);
-  background: color-mix(in srgb, var(--cta) 10%, transparent);
+  padding: 0 2px;
+  border-radius: 3px;
+  color: var(--mention);
+  background: var(--mention-bg);
+}
+.slack-mention.hovered {
+  background: var(--mention-bg-hover);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.mention-card {
+  position: fixed;
+  z-index: 1000;
+  width: max-content;
+  min-width: 240px;
+  max-width: 340px;
+  padding: 18px 22px 16px;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--background);
+  color: var(--foreground);
+  box-shadow: var(--chat-surface-shadow);
+  font-size: var(--font-15);
+  animation: mention-card-in 120ms ease-out;
+}
+@keyframes mention-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+}
+.mention-card-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.mention-card-head > .inbox-avatar {
+  width: 48px;
+  height: 48px;
+  flex: 0 0 48px;
+  border-radius: 8px;
+  font-size: var(--font-16);
+}
+.mention-card-head strong {
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--font-20);
+  font-weight: 800;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mention-card-handle {
+  margin-top: 12px;
+}
+.mention-card-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  color: var(--muted-foreground);
 }
 .inbox-text-link {
   color: var(--cta);
@@ -9261,11 +9654,6 @@ h3.ambient-field-label {
   color: var(--foreground);
   background: color-mix(in srgb, oklch(0.85 0.16 90) 45%, transparent);
   font-weight: 500;
-}
-:root.dark .slack-mention,
-.dark .slack-mention {
-  color: oklch(0.8 0.07 250);
-  background: color-mix(in srgb, oklch(0.8 0.07 250) 16%, transparent);
 }
 :root.dark .slack-mention.self,
 .dark .slack-mention.self {
@@ -9303,6 +9691,7 @@ h3.ambient-field-label {
 .inbox-chat-composer {
   flex: 0 0 auto;
   min-width: 0;
+  container: inbox-composer / inline-size;
 }
 .inbox-chat-composer .composer-wrap {
   width: 100%;
@@ -9829,9 +10218,6 @@ h3.ambient-field-label {
 .mobile-menu-btn {
   display: none;
 }
-.session-tools-more {
-  display: none;
-}
 @keyframes sheet-in {
   from {
     transform: translateY(24px);
@@ -9887,6 +10273,11 @@ h3.ambient-field-label {
     opacity: 0;
     pointer-events: none;
   }
+  :where(html:not(.desktop-embed)) .members-button {
+    height: 44px;
+    min-width: 44px;
+    justify-content: center;
+  }
   :where(html:not(.desktop-embed)) .sidebar-collapse-toggle {
     width: 44px;
     height: 44px;
@@ -9920,21 +10311,6 @@ h3.ambient-field-label {
     font-size: 15px;
     font-weight: 550;
   }
-  :where(html:not(.desktop-embed)) .session-tools {
-    display: none;
-  }
-  :where(html:not(.desktop-embed)) .session-tools-more {
-    display: flex;
-    flex: none;
-  }
-  :where(html:not(.desktop-embed)) .session-tools-more-btn {
-    width: 44px;
-    height: 44px;
-    max-width: none;
-    padding: 0;
-    justify-content: center;
-    color: var(--foreground);
-  }
   :where(html:not(.desktop-embed)) .chat-topbar .topbar-actions .icon-btn {
     width: 44px;
     height: 44px;
@@ -9951,11 +10327,13 @@ h3.ambient-field-label {
     grid-template-rows: minmax(44px, auto);
   }
   :where(html:not(.desktop-embed)) .pane > .list-page-head:first-child,
-  :where(html:not(.desktop-embed)) .project-grid-content > .list-page-head:first-child {
+  :where(html:not(.desktop-embed)) .project-grid-content > .list-page-head:first-child,
+  :where(html:not(.desktop-embed)) .pane > .kc-page-content > .list-page-head:first-child {
     margin-top: -44px;
   }
   :where(html:not(.desktop-embed)) .pane > .list-page-head:first-child > :first-child,
-  :where(html:not(.desktop-embed)) .project-grid-content > .list-page-head:first-child > :first-child {
+  :where(html:not(.desktop-embed)) .project-grid-content > .list-page-head:first-child > :first-child,
+  :where(html:not(.desktop-embed)) .pane > .kc-page-content > .list-page-head:first-child > :first-child {
     padding-left: 48px;
   }
   :where(html:not(.desktop-embed)) .pane-title {
@@ -10119,12 +10497,6 @@ h3.ambient-field-label {
   }
   :where(html:not(.desktop-embed)) .chat-topbar:has(.menu-popover:not([hidden])) {
     z-index: 60;
-  }
-  :where(html:not(.desktop-embed)) .session-tools-more .menu-option {
-    align-items: center;
-  }
-  :where(html:not(.desktop-embed)) .session-tools-more .menu-option-copy {
-    flex: 1;
   }
   :where(html:not(.desktop-embed)) .menu-title {
     padding: 10px 12px 6px;
@@ -10910,6 +11282,20 @@ body.app-edit-embed .main {
   gap: 10px;
   min-width: 0;
 }
+.permission-bot-links {
+  display: inline-flex;
+  gap: 2px;
+  opacity: 0;
+}
+.permission-row:hover .permission-bot-links,
+.permission-row:focus-within .permission-bot-links {
+  opacity: 1;
+}
+@media (hover: none) {
+  .permission-bot-links {
+    opacity: 1;
+  }
+}
 .permission-row {
   min-height: 48px;
 }
@@ -11169,10 +11555,10 @@ body.app-edit-embed .main {
 .split-canvas:not(.single-pane) .composer-wrap .composer-toolbar :is(.icon-btn, .send-btn, .stop-btn) {
   width: var(--composer-control-size);
 }
-.split-canvas:not(.single-pane) .composer-wrap .composer-attach {
+.split-canvas:not(.single-pane) .composer-wrap :is(.composer-attach, .composer-voice-btn) {
   transform: none;
 }
-.split-canvas:not(.single-pane) .composer-wrap .composer-attach svg {
+.split-canvas:not(.single-pane) .composer-wrap :is(.composer-attach, .composer-voice-btn) svg {
   width: 12px;
   height: 12px;
 }
@@ -11765,19 +12151,6 @@ body.app-edit-embed .main {
   height: 100%;
   object-fit: contain;
 }
-.context-glyph:has(.project-icon) {
-  background: transparent;
-}
-.project-icon-trigger {
-  border: 0;
-  padding: 0;
-  cursor: pointer;
-  transition: background 0.12s ease;
-}
-.project-icon-trigger:hover,
-.project-icon-trigger:focus-visible {
-  background: var(--secondary);
-}
 .project-icon-picker {
   position: fixed;
   z-index: 1000;
@@ -12294,8 +12667,12 @@ html.app-share-embed body {
   color: var(--muted-foreground);
   font-size: var(--font-12-5);
 }
-.settings-section-head > a {
+.settings-section-head > :is(a, .btn) {
   margin-left: auto;
+}
+.settings-section-head:has(> :is(a, .btn)) > span {
+  order: 1;
+  flex-basis: 100%;
 }
 .settings-card {
   border: 1px solid color-mix(in srgb, var(--foreground) 9%, var(--background));
@@ -12379,17 +12756,6 @@ button:disabled .qm-switch {
     letter-spacing: -0.01em;
     line-height: 1.2;
   }
-  .settings-connections {
-    display: grid;
-    gap: 12px;
-  }
-  .settings-connections .welcome-slack,
-  .settings-connections .welcome-content {
-    max-width: none;
-  }
-  .settings-connections .welcome-content {
-    padding: 0;
-  }
   .settings-connections .welcome-slack,
   .settings-connections .welcome-load,
   .settings-connections .connection-picker {
@@ -12416,12 +12782,8 @@ button:disabled .qm-switch {
   .settings-general .settings-card > .settings-row:last-child {
     border-bottom: 0;
   }
-  .settings-general .settings-section:not(:last-child) .settings-row:last-child,
-  .settings-connections > .settings-slack-account {
+  .settings-general .settings-section:not(:last-child) .settings-row:last-child {
     border-bottom: 1px solid var(--border);
-  }
-  .settings-connections > * {
-    padding: 16px 2px;
   }
 }
 
@@ -12570,6 +12932,24 @@ button:disabled .qm-switch {
   font-weight: 600;
   color: var(--foreground);
 }
+.ac-head:has(.ac-asker) {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.ac-eyebrow:has(.ac-asker),
+.ac-eyebrow:has(.ac-asker) ~ .ac-tool {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.ac-eyebrow:has(.ac-asker) ~ .ac-dismiss {
+  flex: none;
+  white-space: nowrap;
+}
+.ac-asker {
+  color: var(--foreground);
+}
 .ac-tool {
   min-width: 0;
   overflow: hidden;
@@ -12666,6 +13046,7 @@ button:disabled .qm-switch {
   margin-top: 8px;
   font-size: 0.93em;
   color: var(--muted-foreground);
+  overflow-wrap: anywhere;
 }
 .ac-note > code {
   font-family: var(--font-mono);
@@ -12703,13 +13084,45 @@ button:disabled .qm-switch {
   max-height: 200px;
   overflow-y: auto;
 }
-.ac-scopes {
+.ac-grant {
   display: flex;
-  gap: 6px;
-  margin: 10px 0 0 -6px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin-top: 14px;
+}
+.ac-grant:has(.settings-choice-option:disabled) {
+  opacity: 0.58;
+}
+.ac-grant .settings-choice {
+  flex: none;
+}
+.ac-grant .settings-choice-option {
+  padding: 4px 10px;
   font-size: 0.93em;
 }
-.ac-scopes button,
+.ac-grant .settings-choice-option.selected {
+  box-shadow: 0 0 0 1px var(--ac-rule);
+}
+.ac-grant-note {
+  flex: 1 1 16em;
+  min-width: 0;
+  font-size: 0.93em;
+  color: var(--muted-foreground);
+  text-wrap: pretty;
+}
+.ac-grant-note > b {
+  font-weight: 500;
+  color: var(--foreground);
+  overflow-wrap: anywhere;
+}
+.ac-caution {
+  display: inline-flex;
+  color: var(--warning);
+}
+.ac-grant-note > .ac-caution {
+  display: inline;
+}
 .ac-dismiss {
   padding: 4px 6px;
   border: 0;
@@ -12719,11 +13132,6 @@ button:disabled .qm-switch {
   font: inherit;
   cursor: pointer;
 }
-.ac-scopes button {
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-.ac-scopes button:hover:not(:disabled),
 .ac-dismiss:hover:not(:disabled) {
   color: var(--foreground);
 }
@@ -12816,8 +13224,31 @@ button:disabled .qm-switch {
 }
 .ac-summary-top .ac-tool {
   flex: none;
+  max-width: 50%;
   margin-left: auto;
   font-size: 0.81em;
+}
+.ac-summary-top .ac-asker {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow-wrap: anywhere;
+  font-size: 0.81em;
+  color: var(--muted-foreground);
+}
+.ac-summary-top .ac-asker ~ .ac-tool {
+  flex: 0 1 auto;
+  overflow-wrap: anywhere;
+}
+.ac-item details[open] .ac-summary-top:has(.ac-asker) {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+.ac-item details[open] .ac-summary-top .ac-tool {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .ac-item-title {
   flex: 0 1 auto;
@@ -12843,7 +13274,9 @@ button:disabled .qm-switch {
 .ac-item details[open] > summary > svg {
   transform: rotate(90deg);
 }
-.ac-item details[open] .ac-item-title {
+.ac-item details[open] .ac-item-title,
+.ac-item details[open] .ac-asker,
+.ac-item details[open] .ac-asker ~ .ac-tool {
   white-space: normal;
 }
 .ac-item-body .ac-text {
@@ -12889,6 +13322,35 @@ button:disabled .qm-switch {
   font-size: 0.92em;
   line-height: 1;
   opacity: 0.7;
+}
+.ac-confirm-short {
+  display: none;
+}
+@container chat (max-width: 600px) {
+  .ac-confirm-full {
+    display: none;
+  }
+  .ac-confirm-short {
+    display: inline;
+  }
+}
+@container inbox-composer (max-width: 600px) {
+  .ac-confirm-full {
+    display: none;
+  }
+  .ac-confirm-short {
+    display: inline;
+  }
+}
+@container chat (max-width: 470px) {
+  .send-btn.ac-confirm kbd {
+    display: none;
+  }
+}
+@container inbox-composer (max-width: 470px) {
+  .send-btn.ac-confirm kbd {
+    display: none;
+  }
 }
 .ac-receipt {
   display: flex;

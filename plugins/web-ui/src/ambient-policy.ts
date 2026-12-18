@@ -1,5 +1,6 @@
 import { html, nothing, type TemplateResult } from "lit";
-import { api, isSharedScopeId } from "./core-bridge";
+import { isSharedScopeId } from "./core-bridge";
+import { api } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
 import { fieldSelect } from "./ui";
 import { reportHandledError } from "./browser-errors";
@@ -177,7 +178,7 @@ export function ambientPolicySection(scopeId: string): TemplateResult | typeof n
       <div class="context-panel-heading">
         <div>
           <h2 class="context-panel-title" id="ambient-policy-title">Agent behavior</h2>
-          <p class="context-panel-copy">Choose what this project should notice and act on.</p>
+          <p class="context-panel-copy">Choose what this context should notice and act on.</p>
         </div>
       </div>
       <div class="ambient-group">

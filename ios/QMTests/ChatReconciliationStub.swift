@@ -1,12 +1,15 @@
 import Foundation
+import Observation
+import XCTest
 import os
+
+@testable import QM
 
 struct ChatStubLog: Sendable {
   var received: [String: Int] = [:]
   var loaded: [String: Int] = [:]
   var stopped: [String: Int] = [:]
   var parkedTicks: [String: Int] = [:]
-  var bodies: [String: [String]] = [:]
 }
 
 final class ChatReconciliationProtocol: URLProtocol, @unchecked Sendable {
@@ -129,10 +132,6 @@ final class ChatReconciliationProtocol: URLProtocol, @unchecked Sendable {
   private static let questionEntry =
     #"{"seq":1,"createdAt":1,"kind":"UserMessage","turnId":"run","text":"Question","body":{"speakerId":"alice"}}"#
 
-  private static let swarmRoot = #"{"id":"root","depth":0,"state":"ready"}"#
-  private static let swarmWorkers =
-    #"{"id":"worker-one","parentId":"root","depth":1,"state":"ready"},{"id":"worker-two","parentId":"root","depth":1,"state":"ready","control":"paused"},{"id":"worker-three","parentId":"worker-two","depth":2,"state":"reserved"}"#
-
   private static func session(host: String) -> String {
     let fork =
       host.hasPrefix("fork-history")
@@ -155,49 +154,9 @@ final class ChatReconciliationProtocol: URLProtocol, @unchecked Sendable {
     return reply
   }
 
-  private static func parityReply(host: String, path: String, method: String) -> Reply? {
-    if path.hasPrefix("/api/keychain/approvals/") {
-      return Reply(
-        body: host.hasPrefix("credential-pending")
-          ? #"{"ask":{"status":"pending"}}"# : #"{"ask":{"status":"approved"}}"#)
-    }
-    switch path {
-    case "/api/approvals/approval": return Reply(body: #"{"status":"ok","reply":"Done"}"#)
-    case "/api/sessions/chat/goal/cancel":
-      if host.hasPrefix("goal-busy") {
-        return Reply(status: 409, body: #"{"error":"busy","message":"Still finishing a reply."}"#)
-      }
-      if host.hasPrefix("goal-gone") {
-        return Reply(status: 409, body: #"{"error":"no_open_goal"}"#)
-      }
-      return Reply(body: #"{"cancelled":true}"#)
-    case "/api/sessions/chat/swarm":
-      if method == "POST" {
-        if host.hasPrefix("swarm-refused") {
-          return Reply(status: 400, body: #"{"error":"stopped workers cannot be resumed"}"#)
-        }
-        return Reply(
-          body: #"{"member":{"id":"worker-one","depth":1,"state":"ready","control":"paused"}}"#,
-          held: host.hasPrefix("swarm-held"))
-      }
-      if host.hasPrefix("swarm-missing") {
-        return Reply(status: 400, body: #"{"error":"swarm not found"}"#)
-      }
-      let peers = host.hasPrefix("swarm-empty") ? swarmRoot : swarmRoot + "," + swarmWorkers
-      return Reply(body: #"{"id":"root","self":"# + swarmRoot + #","peers":["# + peers + "]}")
-    case "/api/sessions/chat/detach": return Reply(body: #"{"detached":true}"#)
-    case "/api/sessions/row": return Reply(body: #"{"session":"# + session(host: host) + "}")
-    case "/api/suggested-activities/dismiss":
-      return Reply(
-        body: host.hasPrefix("dismiss-refused") ? #"{"dismissed":false}"# : #"{"dismissed":true}"#)
-    default: return nil
-    }
-  }
-
   private static func reply(
-    host: String, path: String, count: Int, url: URL, method: String, body: String?
+    host: String, path: String, count: Int, url: URL, body: String?
   ) -> Reply {
-    if let reply = parityReply(host: host, path: path, method: method) { return reply }
     if path == "/api/runs/run", host.hasPrefix("lifecycle-terminal-activity") {
       let activity =
         host.hasPrefix("lifecycle-terminal-activity-empty")
@@ -213,14 +172,7 @@ final class ChatReconciliationProtocol: URLProtocol, @unchecked Sendable {
       switch path {
       case "/api/runs/active": activeRunReply(host: host, count: count)
       case "/api/turn": turnReply(host: host, body: body)
-      case "/api/runs/run/signal":
-        if host.hasPrefix("stop-ended") {
-          Reply(status: 409, body: #"{"accepted":false,"reason":"terminal"}"#)
-        } else if host.hasPrefix("stop-ignored") {
-          Reply(status: 409, body: #"{"accepted":false,"reason":"signals_unavailable"}"#)
-        } else {
-          Reply(body: #"{"accepted":true}"#)
-        }
+      case "/api/runs/run/signal": Reply(body: #"{"accepted":true}"#)
       case "/api/runs/run/events": eventsReply(host: host, count: count)
       case "/api/runs/run":
         if host.hasPrefix("lifecycle-terminal-lookup-race")
@@ -520,12 +472,10 @@ final class ChatReconciliationProtocol: URLProtocol, @unchecked Sendable {
     let body = sent.isEmpty ? nil : String(decoding: sent, as: UTF8.self)
     let count = Self.record { registry in
       registry.log.received[key, default: 0] += 1
-      if let body { registry.log.bodies[key, default: []].append(body) }
       return registry.log.received[key]!
     }
     let reply = Self.reply(
-      host: host, path: path, count: count, url: url, method: request.httpMethod ?? "GET",
-      body: body)
+      host: host, path: path, count: count, url: url, body: body)
     let response = HTTPURLResponse(
       url: url, statusCode: reply.status, httpVersion: nil,
       headerFields: ["Content-Type": reply.contentType])!
@@ -547,5 +497,142 @@ final class ChatReconciliationProtocol: URLProtocol, @unchecked Sendable {
     isStopped.withLock { $0 = true }
     let key = request.url!.host! + request.url!.path(percentEncoded: true)
     Self.record { $0.log.stopped[key, default: 0] += 1 }
+  }
+}
+
+struct Arrival {
+  let arrive: @Sendable () -> Void
+  private let stream: AsyncStream<Bool>
+  private let finish: @Sendable () -> Void
+
+  init() {
+    let (stream, continuation) = AsyncStream<Bool>.makeStream()
+    let timer = Task {
+      try await Task.sleep(for: .seconds(5))
+      continuation.yield(false)
+    }
+    continuation.onTermination = { _ in timer.cancel() }
+    self.stream = stream
+    arrive = { continuation.yield(true) }
+    finish = { continuation.finish() }
+  }
+
+  func wait() async -> Bool {
+    defer { finish() }
+    for await arrived in stream { return arrived }
+    return false
+  }
+}
+
+@MainActor
+final class ModelWatch {
+  private var condition: (@MainActor () -> Bool)?
+  private let then: @Sendable () -> Void
+
+  init(_ condition: @escaping @MainActor () -> Bool, then: @escaping @Sendable () -> Void) {
+    self.condition = condition
+    self.then = then
+    check()
+  }
+
+  func stop() { condition = nil }
+
+  private func check() {
+    guard let condition else { return }
+    let met = withObservationTracking {
+      condition()
+    } onChange: {
+      Task { @MainActor in self.check() }
+    }
+    if met {
+      stop()
+      then()
+    }
+  }
+}
+
+@MainActor @Observable
+final class PublishProbe {
+  var chat: ChatModel?
+  var armed = false
+  var wroteAfterTick = false
+
+  func heldTickReturned() {
+    guard let chat else { return }
+    withObservationTracking {
+      _ = chat.partial
+    } onChange: {
+      MainActor.assumeIsolated {
+        if self.armed { self.wroteAfterTick = true }
+      }
+    }
+    armed = true
+    Task { @MainActor in armed = false }
+  }
+}
+
+@MainActor
+class ChatStubTestCase: XCTestCase {
+  func chat(
+    _ prefix: String, probe: PublishProbe? = nil, goal: Conversation.Goal? = nil
+  ) throws -> ChatModel {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [ChatReconciliationProtocol.self]
+    let client = APIClient(
+      baseURL: URL(string: "https://\(prefix)-\(UUID().uuidString).example.test")!,
+      configuration: configuration)
+    try client.saveSession("test")
+    let conversation = Conversation(
+      id: "chat", scopeId: "personal:test", threadRef: "web:test:chat", surface: "web",
+      canContinue: true, goal: goal)
+    guard let probe else {
+      return ChatModel(conversation: conversation, client: client, user: "test", knownSession: true)
+    }
+    let clock = client.baseURL.host!
+    let chat = ChatModel(
+      conversation: conversation, client: client, user: "test", knownSession: true,
+      publishTick: {
+        if try await ChatReconciliationProtocol.publishTick(clock) { probe.heldTickReturned() }
+      })
+    probe.chat = chat
+    return chat
+  }
+
+  func key(_ chat: ChatModel, _ path: String) -> String {
+    chat.client.baseURL.host! + path
+  }
+
+  func release(_ chat: ChatModel, _ path: String, _ count: Int) {
+    ChatReconciliationProtocol.release("\(key(chat, path))#\(count)")
+  }
+
+  func stub(
+    _ condition: @escaping @Sendable (ChatStubLog) -> Bool, file: StaticString = #filePath,
+    line: UInt = #line
+  ) async {
+    let arrival = Arrival()
+    let id = ChatReconciliationProtocol.wait(until: condition, then: arrival.arrive)
+    let arrived = await arrival.wait()
+    ChatReconciliationProtocol.stopWaiting(id)
+    XCTAssertTrue(arrived, "The stub never reached the expected state", file: file, line: line)
+  }
+
+  func until(
+    _ condition: @escaping @MainActor () -> Bool, file: StaticString = #filePath,
+    line: UInt = #line
+  ) async {
+    let arrival = Arrival()
+    let watch = ModelWatch(condition, then: arrival.arrive)
+    let arrived = await arrival.wait()
+    watch.stop()
+    XCTAssertTrue(arrived, "The chat never reached the expected state", file: file, line: line)
+  }
+
+  func watch(_ check: @escaping @MainActor () -> Void) -> ModelWatch {
+    ModelWatch(
+      {
+        check()
+        return false
+      }, then: {})
   }
 }

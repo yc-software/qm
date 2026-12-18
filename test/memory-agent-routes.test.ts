@@ -281,8 +281,6 @@ describe("agent memory self-API (/v1/memory/self|search|facts)", () => {
   });
 
   it("scope:persona:<id> writes for write/owner holders and 403s readers", async () => {
-    for (const who of ["U1", "U2", "U3"])
-      await built.featureFlags.setEnabled("personas", personalScope(who), true, "admin");
     const pid = ((await built.app.personas!.create("U1", { name: "Ada" })) as { value: { id: string } }).value.id;
     const access = [
       { scopeId: personalScope("U1"), role: "owner" },

@@ -5,7 +5,7 @@ import type { SecurityScreenClassification, SecurityScreenHook } from "../../sec
 import { UNSCREENED_REASON, type SecurityScreenVerdict } from "../../security/security-posture.ts";
 import { estimateCostUsd } from "../../ratelimit/budget.ts";
 import type { TurnLlmRequestRecord } from "../../agent/agent.ts";
-import { swallowAs } from "../../util/errors.ts";
+import { errMessage, swallow, swallowAs } from "../../util/errors.ts";
 import { sleep } from "../../util/async.ts";
 import { headSlice } from "../../util/text.ts";
 import { SECURITY_FLAGGED, type AuditEvent } from "../../audit/audit-log.ts";
@@ -34,7 +34,8 @@ import type { resolveTurnContext } from "../../resolution/turn-context.ts";
 import { securityScreenChunks } from "../../security/security-posture.ts";
 import type { SkillResolution } from "../../skills/skill-store.ts";
 import { hashId } from "../../util/crypto.ts";
-import { filterConnectorSkills, loadActiveBundles } from "./turn-helpers.ts";
+import { flaggedInputGrant } from "../approval-id.ts";
+import { filterAvailableSkills, loadActiveBundles } from "./turn-helpers.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
 import type { Session } from "../../types.ts";
 import { SECURITY_TOOL_RESULT_QUARANTINE } from "../../audit/audit-log.ts";
@@ -77,6 +78,7 @@ type Screened = Pick<SecurityScreenClassification, "verdict"> & Partial<Security
 
 export interface SecurityScreenContext {
   mode: "observe" | "enforce";
+  awaitObserve?: boolean;
   hook?: SecurityScreenHook;
   surface?: string;
   origin?: TurnOrigin["kind"];
@@ -115,7 +117,10 @@ export function createSecurityClassifier(deps: OrchestratorDeps): SecurityClassi
     const screener = deps.securityScreener;
     const model = deps.agent.screenSecurity;
     const observe = context.mode === "observe";
-    if (!screener && !model) return observe ? { decision: "auto" } : undefined;
+    if (!screener && !model) {
+      if (!observe) return undefined;
+      return context.awaitObserve ? unscreenedVerdict() : { decision: "auto" };
+    }
     const timeoutMs = deps.securityScreenTimeoutMs ?? DEFAULT_SECURITY_SCREEN_TIMEOUT_MS;
     const hook = context.hook ?? "user_input";
     let request: { origin: string; text: string; truncated: boolean } | undefined;
@@ -127,7 +132,7 @@ export function createSecurityClassifier(deps: OrchestratorDeps): SecurityClassi
       };
     }
 
-    const audit = (status: ScreenStatus, requestId: string, attempts: number, result?: Screened): void => {
+    const audit = (status: ScreenStatus, requestId: string, attempts: number, result?: Screened, error?: string) => {
       deps.auditLog.record(tenant, {
         at: Date.now(),
         principalId: actorId,
@@ -148,6 +153,7 @@ export function createSecurityClassifier(deps: OrchestratorDeps): SecurityClassi
           attempts,
           ...(result?.score !== undefined ? { score: result.score, threshold: result.threshold } : {}),
           ...(result?.outcome ? { outcome: result.outcome } : {}),
+          ...(error ? { error } : {}),
         }),
       });
     };
@@ -177,7 +183,7 @@ export function createSecurityClassifier(deps: OrchestratorDeps): SecurityClassi
       return verdict ? { verdict } : undefined;
     };
 
-    const attempt = async (): Promise<{ requestId: string; result: Screened | undefined }> => {
+    const attempt = async (): Promise<{ requestId: string; result: Screened | undefined; error?: string }> => {
       const requestId = context.requestId ?? randomUUID();
       const abort = new AbortController();
       const timer = setTimeout(() => abort.abort(), timeoutMs);
@@ -185,27 +191,35 @@ export function createSecurityClassifier(deps: OrchestratorDeps): SecurityClassi
       const timedOut = new Promise<undefined>((resolve) =>
         abort.signal.addEventListener("abort", () => resolve(undefined), { once: true }),
       );
+      let error: string | undefined;
       try {
-        const result = await Promise.race([screenOnce(requestId, abort.signal), timedOut]).catch(
-          swallowAs("orchestrator: security screen", undefined),
-        );
-        return { requestId, result };
+        const result = await Promise.race([screenOnce(requestId, abort.signal), timedOut]).catch((e: unknown) => {
+          swallow("orchestrator: security screen", e);
+          error = errMessage(e);
+          return undefined;
+        });
+        return {
+          requestId,
+          result,
+          error: error ?? (abort.signal.aborted ? `timed out after ${timeoutMs}ms` : undefined),
+        };
       } finally {
         clearTimeout(timer);
         abort.abort();
       }
     };
-    const settle = ({ requestId, result }: Awaited<ReturnType<typeof attempt>>, attempts: number) => {
+    const settle = ({ requestId, result, error }: Awaited<ReturnType<typeof attempt>>, attempts: number) => {
       let status: ScreenStatus = "error";
       if (result && !result.verdict.unscreened) {
         if (result.verdict.decision === "strict") status = observe ? "would_block" : "block";
         else status = "allow";
       }
-      audit(status, requestId, attempts, result);
+      audit(status, requestId, attempts, result, error);
       return result?.verdict;
     };
 
     if (observe) {
+      if (context.awaitObserve) return settle(await attempt(), 1) ?? unscreenedVerdict();
       void attempt()
         .then((result) => settle(result, 1))
         .catch(swallowAs("orchestrator: observed security screen", undefined));
@@ -251,8 +265,6 @@ export interface InboundScreenTurn {
   input: OrchestratorInput;
   actor: OrchestratorInput["actor"];
   conversation: OrchestratorInput["conversation"];
-  homeChannelName: string | undefined;
-  people: readonly string[];
   scopeId: ScopeId;
   resolution: Awaited<ReturnType<OrchestratorDeps["resolution"]["resolve"]>>;
   screenInbound: boolean;
@@ -264,7 +276,7 @@ export interface InboundScreenTurn {
   classifyAs: ClassifyAs;
   recordScreenRequest: (rec: TurnLlmRequestRecord) => Promise<void>;
   audit: (event: Omit<AuditEvent, "at" | "principalId" | "scopeLabel">) => void;
-  approvalGrantsFor: (actorId: string) => Promise<CommandApprovalGrant[]>;
+  approvalGrantsFor: (actorId: string, session: Session | null) => Promise<CommandApprovalGrant[]>;
 }
 
 export function screenedFields(
@@ -281,8 +293,6 @@ export function screenedFields(
     surface?: string;
     conversation: { kind: string };
   },
-  homeChannel: string | undefined,
-  people: readonly string[],
 ) {
   const dm = request.conversation.kind === "dm";
   const destinations = (request.deliveryCandidates ?? []).map((c) => c.label);
@@ -292,8 +302,6 @@ export function screenedFields(
     place: {
       ...shownPlace(request.surface, request.gatewayContext, dm),
       ...(destinations.length ? { destinations } : {}),
-      ...(homeChannel ? { homeChannel } : {}),
-      ...(people.length ? { people } : {}),
     },
     overheard: request.overheard ?? [],
     attachments: request.attachments ?? [],
@@ -305,12 +313,14 @@ const contentKey = (bytes: Buffer) => createHash("sha256").update(bytes).digest(
 
 async function buildInboundScreen(turn: InboundScreenTurn) {
   const { deps, input, actor, conversation, scopeId, screenInbound, ambientTurn, sessionTurn, swarmBinding } = turn;
-  const screened = screenedFields(input, turn.homeChannelName, turn.people);
+  const screened = screenedFields(input);
   const blobTransfer = deps.blobTransfer;
   let overheard: OverheardEntryPayload[] = [];
   if (screenInbound) {
     const existingSession = await deps.sessions.getByThread(conversation.threadRef);
-    const recorded = recordedMessageTimestamps(existingSession ? await deps.sessions.getItems(existingSession.id) : []);
+    const recorded = recordedMessageTimestamps(
+      existingSession ? await deps.sessions.getItems(existingSession.id, { messagesOnly: true }) : [],
+    );
     overheard = conversation.kind === "dm" ? [] : selectOverheardToImport(screened.overheard, recorded);
   }
   let hasUnscreenableAttachment = false;
@@ -385,43 +395,72 @@ async function buildInboundScreen(turn: InboundScreenTurn) {
   return { hasUnscreenableAttachment, screenedAttachments, externalPromptData, screenPayloads };
 }
 
-export async function screenInboundInput(turn: InboundScreenTurn) {
-  const {
-    deps,
-    input,
-    actor,
-    conversation,
-    resolution,
-    screenInbound,
-    replaysHeldInput,
-    enforceScreen,
-    classifyAs,
-    recordScreenRequest,
-    audit,
-    approvalGrantsFor,
-  } = turn;
+type ScreenBatchTurn = Pick<
+  InboundScreenTurn,
+  | "deps"
+  | "input"
+  | "actor"
+  | "conversation"
+  | "resolution"
+  | "enforceScreen"
+  | "classifyAs"
+  | "recordScreenRequest"
+  | "audit"
+  | "approvalGrantsFor"
+> & {
+  screen: boolean;
+  replaysHeldInput: boolean;
+};
+
+async function runSecurityScreen(
+  turn: ScreenBatchTurn,
+  load: () => Promise<{
+    hasUnscreenableAttachment: boolean;
+    screenedAttachments: string[];
+    sources: string[];
+    screenPayloads: string[] | null;
+  }>,
+  observeErrorLabel: string,
+) {
   let flaggedScreenedInput:
     { reason: string; sources: string[]; onceOnly: boolean; classifiedAttachments?: string[] } | undefined;
   let inputUnscreened = false;
+  let hasUnscreenableAttachment = false;
   let screenedClean = false;
-  if (replaysHeldInput && enforceScreen) {
-    const { screenPayloads, hasUnscreenableAttachment } = await buildInboundScreen({ ...turn, screenInbound: true });
-    inputUnscreened = !screenPayloads || hasUnscreenableAttachment;
-  } else if (screenInbound && !enforceScreen) {
-    void buildInboundScreen(turn)
-      .then(({ screenPayloads }) =>
-        screenPayloads?.length
-          ? screenChunks(screenPayloads, classifyAs({ hook: "user_input", surface: input.surface }))
-          : undefined,
-      )
-      .catch(swallowAs("orchestrator: observed inbound screen", undefined));
-  } else if (screenInbound) {
-    const { hasUnscreenableAttachment, screenedAttachments, externalPromptData, screenPayloads } =
-      await buildInboundScreen(turn);
+  let observedClean = false;
+  let observedAllowsCache = false;
+  if (turn.replaysHeldInput && turn.enforceScreen) {
+    const built = await load();
+    hasUnscreenableAttachment = built.hasUnscreenableAttachment;
+    inputUnscreened = !built.screenPayloads || built.hasUnscreenableAttachment;
+  } else if (turn.screen && !turn.enforceScreen) {
+    if (turn.deps.securityScreener || turn.deps.agent.screenSecurity)
+      void load()
+        .then(async ({ screenPayloads, hasUnscreenableAttachment: unscreenable }) => {
+          if (!screenPayloads?.length) {
+            if (screenPayloads && !unscreenable) observedAllowsCache = true;
+            return;
+          }
+          const verdict = await screenChunks(
+            screenPayloads,
+            turn.classifyAs({ hook: "user_input", surface: turn.input.surface, awaitObserve: true }),
+            { batch: 4 },
+          );
+          if (!unscreenable && cleanVerdict(verdict)) {
+            observedClean = true;
+            observedAllowsCache = true;
+          }
+        })
+        .catch(swallowAs(observeErrorLabel, undefined));
+  } else if (turn.screen) {
+    const built = await load();
+    hasUnscreenableAttachment = built.hasUnscreenableAttachment;
+    const { screenPayloads, screenedAttachments, sources } = built;
     if (!screenPayloads || screenPayloads.length || hasUnscreenableAttachment) {
-      const canScreenText = !!screenPayloads?.length && (!!deps.securityScreener || !!deps.agent.screenSecurity);
+      const canScreenText =
+        !!screenPayloads?.length && (!!turn.deps.securityScreener || !!turn.deps.agent.screenSecurity);
       let verdict = screenPayloads ? undefined : oversizeVerdict();
-      const classify = classifyAs({ hook: "user_input", surface: input.surface }, recordScreenRequest);
+      const classify = turn.classifyAs({ hook: "user_input", surface: turn.input.surface }, turn.recordScreenRequest);
       let classified = 0;
       if (canScreenText && screenPayloads)
         verdict = await screenChunks(
@@ -436,9 +475,8 @@ export async function screenInboundInput(turn: InboundScreenTurn) {
       screenedClean = cleanVerdict(verdict);
       let unscreenableCause: "unscreenable-attachment" | "no-screener" | undefined;
       if (hasUnscreenableAttachment) unscreenableCause = "unscreenable-attachment";
-      else if (!deps.securityScreener && !deps.agent.screenSecurity) unscreenableCause = "no-screener";
+      else if (!turn.deps.securityScreener && !turn.deps.agent.screenSecurity) unscreenableCause = "no-screener";
       if (verdict?.decision === "strict") {
-        const sources = externalPromptData.map((item) => item.source);
         flaggedScreenedInput = {
           reason: verdict.reason ?? "strict security screen verdict",
           sources,
@@ -447,12 +485,14 @@ export async function screenInboundInput(turn: InboundScreenTurn) {
             ? { classifiedAttachments: screenedAttachments }
             : {}),
         };
-        audit(flaggedAudit(input.surface ?? "unknown", "pending_approval", flaggedScreenedInput.reason, sources));
+        turn.audit(
+          flaggedAudit(turn.input.surface ?? "unknown", "pending_approval", flaggedScreenedInput.reason, sources),
+        );
       } else if (unscreenableCause || verdict?.unscreened) {
         inputUnscreened = true;
-        audit({
+        turn.audit({
           action: "security_posture.input_failed_open",
-          resource: input.surface ?? "unknown",
+          resource: turn.input.surface ?? "unknown",
           status: "allowed",
           detail: JSON.stringify({ cause: unscreenableCause ?? UNSCREENED_REASON }),
         });
@@ -460,15 +500,14 @@ export async function screenInboundInput(turn: InboundScreenTurn) {
     }
   }
   if (flaggedScreenedInput && !flaggedScreenedInput.onceOnly) {
-    const existing = await deps.sessions.getByThread(conversation.threadRef);
-    const flagGrantKey = `security-screen:${input.surface ?? "unknown"}`;
-    for (const grant of await approvalGrantsFor(actor.id)) {
-      if (!resolution.approvalGrantModes[grant.scope]) continue;
-      if (grant.scope === "session" && grant.sessionId !== existing?.id) continue;
-      if ((grant.approvalKey ?? grant.command) !== flagGrantKey && grant.command !== "security-screen") continue;
-      audit({
+    const existing = await turn.deps.sessions.getByThread(turn.conversation.threadRef);
+    const flagGrant = flaggedInputGrant(existing, turn.input.surface);
+    for (const grant of await turn.approvalGrantsFor(turn.actor.id, existing)) {
+      if (!turn.resolution.approvalGrantModes[grant.scope]) continue;
+      if (grant.approvalKey !== flagGrant.key) continue;
+      turn.audit({
         action: "security_posture.flag_allowed_by_grant",
-        resource: input.surface ?? "unknown",
+        resource: turn.input.surface ?? "unknown",
         status: "allowed",
         detail: JSON.stringify({ scope: grant.scope, reason: flaggedScreenedInput.reason }),
       });
@@ -476,7 +515,51 @@ export async function screenInboundInput(turn: InboundScreenTurn) {
       break;
     }
   }
-  return { flaggedScreenedInput, inputUnscreened, screenedClean };
+  return {
+    flaggedScreenedInput,
+    inputUnscreened,
+    hasUnscreenableAttachment,
+    screenedClean,
+    isObservedClean: () => observedClean,
+    allowsLabelCache: () => observedAllowsCache,
+  };
+}
+
+export function screenInboundInput(turn: InboundScreenTurn) {
+  return runSecurityScreen(
+    { ...turn, screen: turn.screenInbound },
+    async () => {
+      const built = await buildInboundScreen({ ...turn, screenInbound: true });
+      return { ...built, sources: built.externalPromptData.map((item) => item.source) };
+    },
+    "orchestrator: observed inbound screen",
+  );
+}
+
+export function screenConversationLabels(turn: ScreenBatchTurn & { people: readonly string[] }) {
+  if (!turn.people.length)
+    return Promise.resolve({
+      flaggedScreenedInput: undefined,
+      inputUnscreened: false,
+      hasUnscreenableAttachment: false,
+      screenedClean: false,
+      isObservedClean: () => false,
+      allowsLabelCache: () => false,
+    });
+  return runSecurityScreen(
+    turn,
+    async () => ({
+      hasUnscreenableAttachment: false,
+      screenedAttachments: [],
+      sources: ["conversation-metadata"],
+      screenPayloads: securityScreenPayloads({
+        text: "",
+        origin: { kind: "human" },
+        externalPromptData: [{ source: "conversation-metadata", content: JSON.stringify({ people: turn.people }) }],
+      }),
+    }),
+    "orchestrator: observed conversation labels screen",
+  );
 }
 
 export const countSkills = (listed: { skills: readonly unknown[] }) => ({ "qm.skills": listed.skills.length });
@@ -487,8 +570,9 @@ export interface SkillScreenTurn {
   actor: OrchestratorInput["actor"];
   scopeId: ScopeId;
   context: Awaited<ReturnType<typeof resolveTurnContext>>;
-  configuredProviders: Parameters<typeof filterConnectorSkills>[1];
+  configuredProviders: Parameters<typeof filterAvailableSkills>[1];
   appConnections: boolean;
+  reviewGate: boolean;
   securityPolicy: InboundScreenTurn["resolution"]["securityPolicy"];
   enforceScreen: boolean;
   classifyAs: ClassifyAs;
@@ -505,6 +589,7 @@ export function createSkillScreen(turn: SkillScreenTurn) {
     context,
     configuredProviders,
     appConnections,
+    reviewGate,
     securityPolicy,
     enforceScreen,
     classifyAs,
@@ -514,7 +599,7 @@ export function createSkillScreen(turn: SkillScreenTurn) {
   const carriedSkillScreens = new Map<string, Promise<boolean>>();
   const visibleSkillsForTurn = async (sources?: readonly string[]): Promise<SkillResolution[]> => {
     const current = await tracePhase("turn.skills", () => context.listSkills(sources), { attributes: countSkills });
-    const resolved = filterConnectorSkills(current.skills, configuredProviders, appConnections);
+    const resolved = filterAvailableSkills(current.skills, configuredProviders, appConnections, reviewGate);
     const allowed: SkillResolution[] = [];
     for (const entry of resolved) {
       const skill = entry.skill;
@@ -653,7 +738,7 @@ export function createToolResultScreen(turn: ToolResultScreenTurn) {
           reason: "screen_verdict",
           tool: toolLabel,
           ...(source ? { source } : {}),
-          ...(verdict.reason ? { verdict: verdict.reason } : {}),
+          ...(verdict.reason && !turnLocal ? { verdict: verdict.reason } : {}),
         }),
       });
       if (
@@ -690,7 +775,7 @@ export function createToolResultScreen(turn: ToolResultScreenTurn) {
       return {
         outcome: "quarantine",
         approvalRequested: true,
-        ...(verdict.reason ? { reason: verdict.reason } : {}),
+        ...(verdict.reason && !turnLocal ? { reason: verdict.reason } : {}),
       };
     }
     audit({
@@ -759,8 +844,9 @@ export function createDocumentScreen(turn: {
         let extracted: ExtractedDocumentText;
         try {
           extracted = await documentText(document, turnAbort.signal);
-        } catch {
+        } catch (error) {
           turnAbort.signal.throwIfAborted();
+          swallow("orchestrator: inbound document text", error);
           documentsUnscreened = true;
           continue;
         }

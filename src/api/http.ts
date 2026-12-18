@@ -124,7 +124,7 @@ export async function readRawBody(req: IncomingMessage, maxBytes = MAX_BODY_BYTE
 export async function verifyOrReject(
   req: IncomingMessage,
   res: ServerResponse,
-  secret: string | undefined,
+  secret: string | string[] | undefined,
   auth: SourceAuth | null,
   payload: string,
   dedup: boolean,

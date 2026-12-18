@@ -5,7 +5,7 @@ import { arch } from "node:os";
 import { join } from "node:path";
 import { readdir, readFile as fsReadFile } from "node:fs/promises";
 import { createKeyedQueue, sleep } from "../util/async.ts";
-import { swallowAs, errMessage } from "../util/errors.ts";
+import { errMessage } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
 import { commandScript } from "./sandbox-env.ts";
 import { createExecProcessSessions, type ExecProcessIo } from "./exec-process-session.ts";
@@ -207,6 +207,7 @@ export function createLocalSandbox(opts: LocalSandboxOptions = {}): Sandbox {
       : `http://127.0.0.1:${await resolvePort(name)}${path}`;
     const signals = [AbortSignal.timeout(timeoutMs ?? 30_000), ...(signal ? [signal] : [])];
     const res = await fetchImpl(base, {
+      redirect: "error",
       method: body === undefined ? "GET" : "POST",
       ...(body === undefined ? {} : { body: JSON.stringify(body), headers: { "content-type": "application/json" } }),
       signal: AbortSignal.any(signals),
@@ -280,11 +281,18 @@ export function createLocalSandbox(opts: LocalSandboxOptions = {}): Sandbox {
     }
   }
 
-  async function disconnectCore(net: string): Promise<void> {
-    if (!opts.coreContainer) return;
-    await dexec(["network", "disconnect", net, opts.coreContainer]).catch(
-      swallowAs("local-sandbox: network disconnect", undefined),
-    );
+  async function removeContainer(name: string, volume?: string): Promise<void> {
+    const network = localNetworkName(name);
+    await removeDockerResource(["rm", "-f", name]);
+    if (opts.coreContainer) {
+      const result = await dexec(["network", "disconnect", "-f", network, opts.coreContainer]);
+      if (result.code !== 0 && (await dockerContainerNetworks(dexec, opts.coreContainer))?.includes(network))
+        throw new Error(`docker network disconnect ${network}: ${result.stderr.trim()}`);
+    }
+    await removeDockerResource(["network", "rm", "-f", network]);
+    if (volume) await removeDockerResource(["volume", "rm", "-f", volume]);
+    scopeByContainer.delete(name);
+    portByName.delete(name);
   }
 
   async function runContainer(
@@ -505,18 +513,8 @@ export function createLocalSandbox(opts: LocalSandboxOptions = {}): Sandbox {
     async destroyScope(scopeId: string): Promise<void> {
       const name = localContainerName(scopeId);
       return provisionQueue(name, async () => {
-        const network = localNetworkName(name);
-        await removeDockerResource(["rm", "-f", name]);
-        if (opts.coreContainer) {
-          const result = await dexec(["network", "disconnect", "-f", network, opts.coreContainer]);
-          if (result.code !== 0 && (await dockerContainerNetworks(dexec, opts.coreContainer))?.includes(network))
-            throw new Error(`docker network disconnect ${network}: ${result.stderr.trim()}`);
-        }
-        await removeDockerResource(["network", "rm", "-f", network]);
-        await removeDockerResource(["volume", "rm", "-f", localVolumeName(scopeId)]);
+        await removeContainer(name, localVolumeName(scopeId));
         activeByContainer.delete(name);
-        scopeByContainer.delete(name);
-        portByName.delete(name);
       });
     },
 
@@ -529,32 +527,9 @@ export function createLocalSandbox(opts: LocalSandboxOptions = {}): Sandbox {
         }
         activeByContainer.delete(handle.id);
 
-        if (handle.scratch) {
-          if (tdOpts?.destroy) await dexec(["rm", "-f", handle.id]);
-          else await dexec(["rm", "-f", handle.id]).catch(swallowAs("local-sandbox: scratch rm", undefined));
-          await disconnectCore(localNetworkName(handle.id));
-          await dexec(["network", "rm", localNetworkName(handle.id)]).catch(
-            swallowAs("local-sandbox: scratch network rm", undefined),
-          );
-          portByName.delete(handle.id);
-          return;
-        }
-
+        if (handle.scratch) return removeContainer(handle.id);
         if (tdOpts?.keepWarm) return;
-
-        if (tdOpts?.destroy) {
-          await dexec(["rm", "-f", handle.id]).catch(swallowAs("local-sandbox: destroy rm", undefined));
-          await disconnectCore(localNetworkName(handle.id));
-          await dexec(["network", "rm", localNetworkName(handle.id)]).catch(
-            swallowAs("local-sandbox: destroy network rm", undefined),
-          );
-          await dexec(["volume", "rm", volumeForContainer(handle.id)]).catch(
-            swallowAs("local-sandbox: destroy volume rm", undefined),
-          );
-          scopeByContainer.delete(handle.id);
-          portByName.delete(handle.id);
-          return;
-        }
+        if (tdOpts?.destroy) return removeContainer(handle.id, volumeForContainer(handle.id));
 
         const r = await dexec(["stop", "-t", "2", handle.id], 60_000);
         if (r.code !== 0)

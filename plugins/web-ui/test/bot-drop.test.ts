@@ -66,14 +66,14 @@ test("dropping a chat on a bot's group moves it there, and dropping it on its ow
   drag("s-plan");
   assert.equal(fire(group("Ada bot"), "dragover"), true);
   assert.equal(group("Ada bot").classList.contains("session-drop-over"), true);
-  assert.equal(fire(group("Personal project"), "dragover"), false);
+  assert.equal(fire(group("Personal context"), "dragover"), false);
   fire(group("Ada bot"), "drop");
   assert.deepEqual(titles("Ada bot"), ["Plan launch", "Fix bug"]);
   assert.equal(document.querySelector(".session-drop-over"), null);
   await settle();
   drag("s-plan");
   assert.equal(fire(group("Ada bot"), "dragover"), false);
-  fire(group("Personal project"), "drop");
+  fire(group("Personal context"), "drop");
   await settle();
   assert.deepEqual(titles("Ada bot"), ["Fix bug"]);
   assert.deepEqual(puts, [
@@ -93,6 +93,6 @@ test("a chat the person cannot write in is not accepted, and a refused move goes
   assert.deepEqual(titles("Bo bot"), ["Stuck chat"]);
   await settle();
   assert.deepEqual(titles("Bo bot"), []);
-  assert.ok(titles("Personal project").includes("Stuck chat"));
+  assert.ok(titles("Personal context").includes("Stuck chat"));
   assert.equal(document.querySelector(".split-toast")?.textContent, "Couldn't move to Bo: bots are resting");
 });

@@ -2,6 +2,9 @@ import {
   connectorHandle,
   credentialHandle,
   KeychainError,
+  mayListUnshared,
+  turnScopeGrants,
+  unsharedCredentials,
   renderAskNotice,
   type CredentialFieldInput,
   type CredentialFile,
@@ -10,7 +13,7 @@ import {
 import { parseScopeId, wornOn } from "../../types.ts";
 import { personaWornBy } from "../../personas/persona-service.ts";
 import { actionApproved } from "../action-approval.ts";
-import { samePerson } from "../../directory/person.ts";
+import { personKey, samePerson } from "../../directory/person.ts";
 import { approvalCardDestination } from "../../credentials/keychain-approval.ts";
 import { sendJson } from "../http.ts";
 import { normalizeInboundExpiresAt } from "../expiry.ts";
@@ -258,6 +261,28 @@ const revokeGrant = keychainRoute(async (ctx, kc, { actorId, scopeId }) => {
 
 type KeychainStore = NonNullable<ApiCtx["deps"]["keychain"]>;
 
+const listUnshared = keychainRoute(async ({ res, app }, kc, capability) => {
+  const { actorId, scopeId, personaScope } = capability;
+  if (!mayListUnshared(capability))
+    throw new KeychainError(403, "credentials can't be listed in bot-started work or with outside guests present");
+  const here = new Set((await app.currentScopeMembers(scopeId))?.map((p) => personKey(p.id)));
+  const { kind } = parseScopeId(scopeId);
+  const member =
+    kind === "channel" || kind === "group" ? here.has(personKey(actorId)) : await app.belongsToScope(actorId, scopeId);
+  if (!member) throw new KeychainError(403, "listing needs current membership in this conversation");
+  const keychainMembers = (capability.keychainMembers ?? []).filter((p) => here.has(personKey(p.id)));
+  const ids = [actorId, ...keychainMembers.map((p) => p.id)];
+  const [entriesByOwner, connectorsByOwner, grants] = await Promise.all([
+    kc.listByOwners(ids),
+    kc.listConnectorsByOwners(ids),
+    turnScopeGrants(kc, scopeId, personaScope, false),
+  ]);
+  const shared = new Set(grants.map((row) => row.credential.id));
+  return sendJson(res, 200, {
+    credentials: unsharedCredentials({ ...capability, keychainMembers }, { entriesByOwner, connectorsByOwner }, shared),
+  });
+});
+
 async function askableCredentials(
   kc: KeychainStore,
   ownerId: string,
@@ -483,6 +508,7 @@ export const keychainRoutes: ReadonlyArray<Route<ApiCtx>> = [
     handle: releaseWriter,
   },
   { method: "GET", path: "/v1/keychain/credentials", auth: "either", handle: listCredentials },
+  { method: "GET", path: "/v1/keychain/unshared", auth: "either", handle: listUnshared },
   {
     method: "GET",
     path: "/v1/keychain/overview",

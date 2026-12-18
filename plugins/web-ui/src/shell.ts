@@ -1,7 +1,9 @@
 import { loadMessageTranscript, messageLinkSeq } from "./message-link.ts";
 import { initializeBrowserErrors, reportHandledError, stopBrowserErrors } from "./browser-errors";
+import { showAppShare } from "./embedder";
 import { initializeAnalytics, capturePageview, stopAnalytics } from "./product-analytics";
 import { captureSlackReturn } from "./slack-account";
+import { captureHostReturn } from "./host-return";
 import { clearTranscriptCache } from "./transcript-cache";
 import { captureConnectionReturn } from "./connection-return";
 import "./model-connect";
@@ -13,9 +15,7 @@ import {
   ChevronsUp,
   Clock,
   Files,
-  Folder,
   Ghost,
-  Inbox as InboxGlyph,
   KeyRound,
   LayoutGrid,
   LogOut,
@@ -33,19 +33,14 @@ import {
   type IconNode,
 } from "lucide";
 import {
-  api,
-  ApiError,
-  setSigninRequiredHandler,
-  type SigninRequired,
   fetchRuntimeConfig,
   fetchSessionApprovals,
   fetchTranscript,
   TAIL_TURNS,
-  webFetch,
-  withBase,
   loadChatPrefs,
   fetchSessionRow,
 } from "./core-bridge";
+import { api, ApiError, setSigninRequiredHandler, type SigninRequired, webFetch, withBase } from "./core-fetch";
 import { seedRuntimeConfig } from "./runtime-config-store";
 import { appEditThreadRef } from "../../chassis/src/app-edit";
 import { errMessage, swallow, swallowAs } from "../../chassis/src/errors";
@@ -59,7 +54,7 @@ import { clearSkillsCache, resyncModelSelection } from "./composer";
 import { allConversations, ensureDeliveryStream, mainConversation, onExitCanvas } from "./conversations";
 import { reloadIntoServedRelease } from "./stale-release";
 import { notificationPrompt, onNotificationStateChange, startNotifications } from "./notifications";
-import { clearAllDrafts, newChatDraftKey, saveDraft, storedDraft } from "./drafts";
+import { clearAllDrafts, newChatDraftKey, saveDraft } from "./drafts";
 import { canFire, FIRE_AND_FORGET } from "./fire-and-forget";
 import { closeQuickFire, openQuickFire, quickFireOpen, quickFireShown, trackQuickFireKey } from "./quick-fire";
 import {
@@ -73,9 +68,7 @@ import {
 } from "./deep-link";
 import {
   adoptRemoteSplit,
-  beginPaneKindDrag,
   drawCanvas,
-  endPaneDrag,
   exitSplitIfActive,
   focusedPaneConversation,
   fetchRemoteSplit,
@@ -111,6 +104,7 @@ import {
   openNewChat,
   openConversationIds,
 } from "./sessions";
+import { landOnMainChat } from "./bot-details";
 import { openCronById, renderCronsPage, resetActiveCron, routeCronsHistory } from "./crons";
 import { renderLoopsPage, resetActiveLoop } from "./loops";
 import { meetingsNavRow } from "./meeting-note";
@@ -123,9 +117,8 @@ import {
   renderPersonasPage,
   routePersonasHistory,
 } from "./personas";
-import { onCustomEmojiLoaded, projectIconTpl } from "./project-icon";
-import { linkedFileShown, openFileById, openFileLink, renderFiles } from "./files";
-import { setScopedSession } from "./session-scope";
+import { onCustomEmojiLoaded } from "./project-icon";
+import { filesOwnerShown, linkedFileShown, openFileLink, openFilesOwnedBy, renderFiles } from "./files";
 import { openChatSearch } from "./search";
 import { openSessionAtMessage, showLinkedSession } from "./open-message";
 import { closeBrowse, openBrowse, sidebarDestinations } from "./browse";
@@ -142,18 +135,12 @@ import { openAppById, renderApps } from "./apps-page";
 import { renderMemory, resetMemoryState } from "./memory";
 import { openPinnedApp, pinnedAppTarget, renderPinnedApp } from "./pinned-app";
 import { onPinsChange, pinDropHandlers, pinnedRows, pinsState, refreshPins } from "./app-pins";
-import {
-  inboxOpenCount,
-  refreshInbox,
-  renderInbox,
-  resetActiveInboxItem,
-  resetInboxState,
-  routeInboxHistory,
-} from "./inbox";
+import { renderInbox, resetActiveInboxItem, resetInboxState, routeInboxHistory } from "./inbox";
 import { openSkillById, renderSkills, resetActiveSkill, routeSkillsHistory } from "./skills";
 import { watchAppPage } from "./app-page";
 import { applyTheme, renderSettings, loadOpenNewChat, watchSystemTheme } from "./settings";
-import { contextsState, ensureContexts, renderContexts, resetContextsState, resolveProjectScope } from "./contexts";
+import { contextsState, ensureContexts, renderContexts, resetContextsState, resolveContextScope } from "./contexts";
+import { resetScopeLabels } from "./scope-labels";
 import { appState, can, canView, isView, personasState, type AuthMode, type Me, type View } from "./shell-state";
 import {
   getStartedKey,
@@ -164,7 +151,7 @@ import {
 } from "./welcome-session";
 import { trapDialogFocus } from "./dialog-focus";
 import { activeSessionForDocumentTitle, updateDocumentTitle } from "./document-title";
-export { appState, can, type Me, type View } from "./shell-state";
+export { appState, can, type View } from "./shell-state";
 
 let userMenuOpen = false;
 let footerEl: HTMLElement | null = null;
@@ -218,13 +205,6 @@ function startPersonaChatFromMenu(personaId: string): void {
   void chatWithPersonaId(personaId);
 }
 
-function startProjectChatFromMenu(scopeId: string, name: string): void {
-  closeFormMenus();
-  closeSidebarOnNarrowView();
-  hideTooltip();
-  startNewChat(scopeId, name);
-}
-
 let authMode: AuthMode = "portal";
 let shellMounted = false;
 let pendingCanvasRestore: Promise<void> | null = null;
@@ -237,7 +217,7 @@ setSigninRequiredHandler((detail) => {
 onExitCanvas(() => exitSplitIfActive());
 
 export const ADMIN_HOME_URL = `${UI_BASE}/settings/history`;
-export const adminHomeUrl = (): string => (can("admin") ? ADMIN_HOME_URL : `${UI_BASE}/settings/governance`);
+const adminHomeUrl = (): string => (can("admin") ? ADMIN_HOME_URL : `${UI_BASE}/settings/governance`);
 
 function viewUrlItem(): string | null {
   if (appState.currentView === "app") return pinnedAppTarget();
@@ -252,6 +232,8 @@ export function syncUrlFromState(sessionOverride?: string | null, historyMode: "
     sessionOverride !== undefined ? sessionOverride : (chatState.sessionId ?? chatState.rememberedSessionId);
   const sessionId = splitState.active ? singlePaneSessionId() : fromState;
   let next = deepLinkPath(UI_BASE, appState.currentView, sessionId, contextsState.selected, viewUrlItem());
+  const filesOwner = appState.currentView === "files" ? filesOwnerShown() : null;
+  if (filesOwner) next += `?owner=${encodeURIComponent(filesOwner)}`;
   const linked = parseDeepLink(UI_BASE, location.pathname, location.search);
   if (appState.currentView === "settings" && linked.view === "settings") return;
   const seq = messageLinkSeq(location.search);
@@ -268,6 +250,7 @@ function openViewAt(view: View, item: string | null, historyMode: "push" | "repl
   if (view === "webhooks" && item) openWebhookById(item);
   if (view === "skills" && item) openSkillById(item);
   if (view === "personas" && item) openPersonaById(item);
+  if (view === "files") openFilesOwnedBy(new URLSearchParams(location.search).get("owner"));
   if (view === "keychain") {
     const target = item ?? hashTarget(location.hash);
     if (target) openKeychainItemById(target);
@@ -341,9 +324,7 @@ function resetSidebarWidth(): void {
 
 const ICON = {
   newChat: Plus,
-  inbox: InboxGlyph,
   chats: MessageSquare,
-  contexts: Folder,
   files: Files,
   keychain: KeyRound,
   apps: Rocket,
@@ -360,11 +341,7 @@ export async function signOut(): Promise<void> {
   stopBrowserErrors();
   const portal = authMode === "portal";
   if (!portal) {
-    try {
-      await api("/signout", { method: "POST" });
-    } catch {
-      void 0;
-    }
+    await api("/signout", { method: "POST" }).catch((e: unknown) => reportHandledError("web-ui: sign out", e));
   }
   appState.me = null;
   closeBrowse();
@@ -378,6 +355,7 @@ export async function signOut(): Promise<void> {
   resetMemoryState();
   resetContextsState();
   resetKeychainState();
+  resetScopeLabels();
   mainConversation().composer.resetComposer();
   updateDocumentTitle();
   if (!portal) {
@@ -390,7 +368,8 @@ export async function signOut(): Promise<void> {
     const r = await fetch("/auth/logout", { method: "POST", headers: { accept: "application/json" } });
     endedSession = r.ok;
     if (r.ok) redirectTo = ((await r.json()) as { redirectTo?: string }).redirectTo ?? "/";
-  } catch {
+  } catch (e) {
+    reportHandledError("web-ui: portal logout", e);
     endedSession = false;
   }
   if (!endedSession) {
@@ -401,12 +380,10 @@ export async function signOut(): Promise<void> {
   location.href = redirectTo;
 }
 
-export async function exitImpersonation(): Promise<void> {
-  try {
-    await fetch("/auth/impersonate/stop", { method: "POST", headers: { accept: "application/json" } });
-  } catch {
-    void 0;
-  }
+async function exitImpersonation(): Promise<void> {
+  await fetch("/auth/impersonate/stop", { method: "POST", headers: { accept: "application/json" } }).catch(
+    (e: unknown) => reportHandledError("web-ui: exit impersonation", e),
+  );
   window.location.href = adminHomeUrl();
 }
 
@@ -555,7 +532,7 @@ function devGate(gate: { value?: string; error?: string; pending?: boolean }) {
   `);
 }
 
-export type AuthGate =
+type AuthGate =
   { kind: "portal" } | { kind: "unreachable" } | { kind: "dev"; value?: string; error?: string; pending?: boolean };
 
 export function renderAuthGate(gate: AuthGate): void {
@@ -595,11 +572,13 @@ export function mountShell(): void {
   render(
     html`
       ${banner}
-      <div class="layout ${sidebarOpen ? "" : "sidebar-closed"} ${banner !== nothing ? "bannered" : ""}">
+      <div
+        class="layout ${navExpanded() ? "" : "sidebar-closed"} ${botRailLayout() ? "bot-layout" : ""} ${botRailShown() ? "bot-rail-shown" : ""} ${banner !== nothing ? "bannered" : ""}"
+      >
         <aside
           class="sidebar"
           aria-label="Navigation"
-          data-tip-placement=${sidebarOpen ? "top" : "right"}
+          data-tip-placement=${navExpanded() ? "top" : "right"}
           @keydown=${onSidebarKeydown}
         >
           <div class="brand">
@@ -636,9 +615,11 @@ export function mountShell(): void {
         >
           ${icon(Menu, 20)}
         </button>
+        <aside class="bot-rail" id="bot-rail" aria-label="Bots"></aside>
         <section class="main" id="main" tabindex="-1">
           <div class="empty">Pick a conversation, or start a new chat.</div>
         </section>
+        <aside class="bot-details" id="bot-details" aria-label="Bot details" hidden></aside>
       </div>
     `,
     appEl as HTMLElement,
@@ -646,6 +627,8 @@ export function mountShell(): void {
   appState.topEl = (appEl as HTMLElement).querySelector("#sidebar-top");
   appState.listEl = (appEl as HTMLElement).querySelector("#sidebar-body");
   appState.mainEl = (appEl as HTMLElement).querySelector("#main");
+  appState.botRailEl = (appEl as HTMLElement).querySelector("#bot-rail");
+  appState.botDetailsEl = (appEl as HTMLElement).querySelector("#bot-details");
   footerEl = (appEl as HTMLElement).querySelector("#sidebar-footer");
   renderSidebarFooter();
   renderSidebarTop();
@@ -658,7 +641,7 @@ const actionRow = (glyph: IconNode | TemplateResult, label: string, run: (event:
     class="navrow ${active ? "active" : ""}"
     type="button"
     aria-label=${label}
-    ${tip(sidebarOpen ? "" : label)}
+    ${tip(navExpanded() ? "" : label)}
     @click=${(event: MouseEvent) => {
       closeSidebarOnNarrowView();
       run(event);
@@ -701,25 +684,7 @@ function getStartedRow(): TemplateResult | typeof nothing {
   </div>`;
 }
 
-function inboxNavRow(): TemplateResult {
-  const count = inboxOpenCount();
-  return html`<a
-    class="navrow ${appState.currentView === "inbox" ? "active" : ""}"
-    href=${deepLinkPath(UI_BASE, "inbox", null)}
-    data-view="inbox"
-    draggable="true"
-    @dragstart=${(e: DragEvent) => {
-      e.dataTransfer?.setData("application/x-webui-inbox", "all");
-      if (e.dataTransfer) e.dataTransfer.effectAllowed = "copy";
-      beginPaneKindDrag("inboxView", "all");
-    }}
-    @dragend=${() => endPaneDrag()}
-  >
-    ${icon(ICON.inbox, 17)}<span>Inbox</span>${count > 0 ? html`<span class="nav-badge" aria-label=${`${count} waiting on you`}>${count > 99 ? "99+" : count}</span>` : nothing}
-  </a>`;
-}
-
-export function renderSidebarFooter(): void {
+function renderSidebarFooter(): void {
   if (!footerEl) return;
   render(
     html`
@@ -768,13 +733,12 @@ export function renderSidebarTop(): void {
       href=${deepLinkPath(UI_BASE, v, null)}
       data-view=${v}
       aria-label=${label}
-      ${tip(sidebarOpen ? "" : label)}
+      ${tip(navExpanded() ? "" : label)}
     >
       ${icon(glyph, 17)}<span>${label}</span>
     </a>`;
   const newChatLabel = splitState.active ? "New session" : "Create New Chat";
-  const personas = personasState.enabled ? personasState.list : [];
-  const projects = contextsState.list.filter((c) => Boolean(c.project));
+  const personas = personasState.list;
   render(
     html`
       <nav
@@ -784,10 +748,10 @@ export function renderSidebarTop(): void {
         @dragleave=${pinDrop.dragleave}
         @drop=${pinDrop.drop}
       >
-        ${getStartedRow()} ${can("inbox") ? inboxNavRow() : nothing}
+        ${getStartedRow()}
         ${pinnedRows({
           activeId: appState.currentView === "app" ? pinnedAppTarget() : null,
-          collapsed: !sidebarOpen,
+          collapsed: !navExpanded(),
         })}
         ${actionRow(Search, "Search", () => {
           hideTooltip();
@@ -796,7 +760,7 @@ export function renderSidebarTop(): void {
         ${sidebarDestinations().map((d) => navRow(d.view, d.glyph, d.label))}
         ${meetingsNavRow({
           active: highlighted("meetings"),
-          collapsed: !sidebarOpen,
+          collapsed: !navExpanded(),
           open: (sessionId) => {
             closeSidebarOnNarrowView();
             openMeetingSession(sessionId);
@@ -833,7 +797,6 @@ export function renderSidebarTop(): void {
           @click=${(e: Event) => {
             hideTooltip();
             toggleFormMenu(e);
-            if (!contextsState.loaded) void ensureContexts();
           }}
         >
           ${icon(ChevronDown, 15)}
@@ -871,30 +834,6 @@ export function renderSidebarTop(): void {
                       </button>
                     `,
                   )}
-                `
-              : nothing
-          }
-          ${
-            projects.length
-              ? html`
-                  <div class="new-chat-menu-sep" role="separator"></div>
-                  <div class="new-chat-menu-head" role="presentation">Projects</div>
-                  ${projects.map((context) => {
-                    const label = context.project!.name.trim() || context.name || "Project";
-                    return html`
-                      <button
-                        class="menu-option"
-                        type="button"
-                        role="menuitem"
-                        @click=${() => startProjectChatFromMenu(context.scopeId, label)}
-                      >
-                        <span class="new-chat-menu-icon" aria-hidden="true"
-                          >${projectIconTpl(context.project!.icon, 15) ?? icon(Folder, 15)}</span
-                        >
-                        <span class="menu-option-copy"><span class="menu-option-label" dir="auto">${label}</span></span>
-                      </button>
-                    `;
-                  })}
                 `
               : nothing
           }
@@ -937,7 +876,6 @@ function onNavClick(e: Event): void {
   if (pinRow?.dataset.pin) {
     if (e instanceof MouseEvent && !isPlainLeftClick(e)) return;
     e.preventDefault();
-    setScopedSession(null);
     openPinnedApp(pinRow.dataset.pin);
     switchView("app");
     closeSidebarOnNarrowView();
@@ -948,7 +886,6 @@ function onNavClick(e: Event): void {
   if (!isView(view)) return;
   if (e instanceof MouseEvent && !isPlainLeftClick(e)) return;
   e.preventDefault();
-  setScopedSession(null);
   switchView(view);
   closeSidebarOnNarrowView();
 }
@@ -981,29 +918,36 @@ function showView(v: View): void {
   renderSidebarTop();
   syncUrlFromState();
   resetActiveDetail(v);
+  if (v !== "chats") {
+    renderView(v);
+    return;
+  }
+  const seq = appState.viewRenderSeq;
+  const showChats = () => {
+    if (appState.currentView !== "chats" || appState.viewRenderSeq !== seq) return;
+    if (mountRestoredCanvas()) drawCanvas();
+    else void renderChatsPage();
+    renderList();
+  };
+  if (pendingCanvasRestore) {
+    appState.mainEl?.replaceChildren(
+      Object.assign(document.createElement("div"), { className: "empty", textContent: "Loading conversations…" }),
+    );
+    void pendingCanvasRestore.then(showChats);
+  } else showChats();
+}
+
+function renderView(v: Exclude<View, "chats">): void {
   switch (v) {
-    case "chats": {
-      const seq = appState.viewRenderSeq;
-      const showChats = () => {
-        if (appState.currentView !== "chats" || appState.viewRenderSeq !== seq) return;
-        if (mountRestoredCanvas()) drawCanvas();
-        else void renderChatsPage();
-        renderList();
-      };
-      if (pendingCanvasRestore) {
-        appState.mainEl?.replaceChildren(
-          Object.assign(document.createElement("div"), { className: "empty", textContent: "Loading conversations…" }),
-        );
-        void pendingCanvasRestore.then(showChats);
-      } else showChats();
-      break;
-    }
     case "inbox":
       void renderInbox();
       break;
     case "app":
     case "calendar":
       renderPinnedApp();
+      break;
+    case "contexts":
+      void renderContexts();
       break;
     case "webhooks":
       void renderWebhooksPage();
@@ -1013,9 +957,6 @@ function showView(v: View): void {
       break;
     case "loops":
       void renderLoopsPage();
-      break;
-    case "contexts":
-      void renderContexts();
       break;
     case "files":
       void renderFiles();
@@ -1070,58 +1011,12 @@ function resetActiveDetail(v: View): void {
 function refreshActiveView(v: View): void {
   resetActiveDetail(v);
   syncUrlFromState();
-  switch (v) {
-    case "chats":
-      if (splitState.active) void refreshSessions({ silent: true, refreshContexts: true });
-      else void renderChatsPage();
-      break;
-    case "inbox":
-      void renderInbox();
-      break;
-    case "app":
-    case "calendar":
-      renderPinnedApp();
-      break;
-    case "contexts":
-      void renderContexts();
-      break;
-    case "webhooks":
-      void renderWebhooksPage();
-      break;
-    case "crons":
-      void renderCronsPage();
-      break;
-    case "loops":
-      void renderLoopsPage();
-      break;
-    case "files":
-      void renderFiles();
-      break;
-    case "keychain":
-      void renderKeychain();
-      break;
-    case "apps":
-      void renderApps();
-      break;
-    case "memory":
-      void renderMemory();
-      break;
-    case "skills":
-      void renderSkills();
-      break;
-    case "personas":
-      void renderPersonasPage();
-      break;
-    case "meetings":
-      void renderMeetingsPage();
-      break;
-    case "settings":
-      renderSettings();
-      break;
-  }
+  if (v !== "chats") renderView(v);
+  else if (splitState.active) void refreshSessions({ silent: true, refreshContexts: true });
+  else void renderChatsPage();
 }
 
-export function showMainEmpty(text: string): void {
+function showMainEmpty(text: string): void {
   exitSplitIfActive();
   mainConversation().state.host = null;
   if (appState.mainEl)
@@ -1154,6 +1049,27 @@ function showConversationError(unavailable: boolean): void {
   appState.mainEl.querySelector<HTMLElement>("h1")?.focus();
   renderList();
   document.title = `${unavailable ? "Couldn't load conversation" : "Conversation not found"} · ${brandName()}`;
+}
+
+export function botRailLayout(): boolean {
+  return can("bot-first") && !isPhone();
+}
+
+function navExpanded(): boolean {
+  return sidebarOpen && !botRailLayout();
+}
+
+function botRailShown(): boolean {
+  return sidebarOpen && botRailLayout();
+}
+
+function syncSidebarLayout(): void {
+  const root = appEl as HTMLElement;
+  const layout = root.querySelector(".layout");
+  layout?.classList.toggle("sidebar-closed", !navExpanded());
+  layout?.classList.toggle("bot-layout", botRailLayout());
+  layout?.classList.toggle("bot-rail-shown", botRailShown());
+  root.querySelector(".sidebar")?.setAttribute("data-tip-placement", navExpanded() ? "top" : "right");
 }
 
 function toggleSidebar(): void {
@@ -1202,17 +1118,22 @@ appEl.addEventListener("touchcancel", () => (swipe = null), { passive: true });
 
 onPhoneChange((phone) => {
   if (phone && sidebarOpen) setSidebarOpen(false, false);
-  else syncSidebarAccessibility(false);
+  else {
+    syncSidebarLayout();
+    renderSidebarTop();
+    renderList();
+    syncSidebarAccessibility(false);
+  }
 });
 
 function setSidebarOpen(open: boolean, moveFocus = true): void {
   if (open && isPhone()) document.dispatchEvent(new CustomEvent("qm:close-overlays"));
   if (!open) closeFormMenus();
   sidebarOpen = open;
-  (appEl as HTMLElement).querySelector(".layout")?.classList.toggle("sidebar-closed", !sidebarOpen);
-  (appEl as HTMLElement).querySelector(".sidebar")?.setAttribute("data-tip-placement", open ? "top" : "right");
+  syncSidebarLayout();
   updateSidebarToggleLabels();
   renderSidebarTop();
+  renderList();
   syncSidebarAccessibility(moveFocus);
 }
 
@@ -1248,6 +1169,7 @@ function onSidebarKeydown(event: KeyboardEvent): void {
 }
 
 function sidebarToggleLabel(): string {
+  if (botRailLayout()) return sidebarOpen ? "Hide bots" : "Show bots";
   return sidebarOpen ? "Hide sidebar" : "Show sidebar";
 }
 
@@ -1262,6 +1184,7 @@ function updateSidebarToggleLabels(): void {
 
 export function replacePanePreservingFocus(host: HTMLElement): void {
   if (!appState.mainEl) return;
+  hideTooltip();
   replaceChildrenPreservingFocus(appState.mainEl, host);
 }
 
@@ -1308,7 +1231,6 @@ function warmDeferredChunks(): void {
 async function openAppEditChat(slug: string): Promise<void> {
   const user = appState.me?.user ?? "anon";
   const threadRef = appEditThreadRef(user, slug);
-  if (storedDraft(threadRef) === `Update my deployed app "${slug}": `) saveDraft(threadRef, "");
   const existing =
     sessionsState.list.find((s) => s.threadRef === threadRef) ??
     (await fetchSessionRow({ threadRef }).catch(swallowAs("web-ui: find app edit chat", null)));
@@ -1349,14 +1271,14 @@ document.addEventListener("click", (e) => {
 
 export async function boot(): Promise<void> {
   if (new URLSearchParams(location.search).get("themeOnly") === "1") return;
+  captureHostReturn(location.href);
   captureConnectionReturn(location.href);
   captureSlackReturn(location.href);
   const params = new URLSearchParams(location.search);
   const {
     view: wanted,
-    session: wantedSession,
+    session: sessionFromUrl,
     item: wantedItem,
-    file: wantedFile,
   } = parseDeepLink(UI_BASE, location.pathname, location.search);
   if (wanted === "app-share") {
     await import("./app-share-embed")
@@ -1364,16 +1286,23 @@ export async function boot(): Promise<void> {
       .catch((e: unknown) => {
         reportHandledError("web-ui: app-share", e);
         renderAuthGate({ kind: "unreachable" });
+        showAppShare();
       });
     return;
   }
   const appEditEmbed = wanted === "app-edit" && params.get("embed") === "1";
   document.body.classList.toggle("app-edit-embed", appEditEmbed);
   markDesktopEmbed(appEditEmbed);
+  let wantedSession = sessionFromUrl;
+  const surfaceMessageId = params.get("surfaceMessageId") ?? undefined;
+  const linkedThread =
+    wanted === "chats" && !wantedSession
+      ? params.get(surfaceMessageId === undefined ? "threadRef" : "surfaceThreadRef")
+      : null;
   const prefillRoute = wanted === null || wanted === "new";
-  const prefill = prefillRoute && !wantedSession ? (params.get("q")?.slice(0, 20_000) ?? null) : null;
+  const prefill = prefillRoute && !wantedSession ? params.get("q") : null;
   const onboard = wanted === "onboard" && !wantedSession;
-  const explicitChat = Boolean(wantedSession) || wanted === "app-edit" || prefill !== null || onboard;
+  const explicitChat = Boolean(wantedSession || linkedThread) || wanted === "app-edit" || prefill !== null || onboard;
   const chatsLink = wanted === null || wanted === "chats";
   const linkedId = wantedSession && chatsLink ? wantedSession : null;
   let transcriptUnavailable = false;
@@ -1393,7 +1322,8 @@ export async function boot(): Promise<void> {
   let r: Response;
   try {
     r = await webFetch(withBase("/me"));
-  } catch {
+  } catch (e) {
+    reportHandledError("web-ui: load /me", e);
     renderAuthGate({ kind: "unreachable" });
     return;
   }
@@ -1408,6 +1338,7 @@ export async function boot(): Promise<void> {
     return;
   }
   resetKeychainState();
+  resetScopeLabels();
   appState.me = (await r.json()) as Me;
   void initializeBrowserErrors(appState.me);
   void initializeAnalytics(appState.me, isView(wanted) && canView(wanted) ? wanted : "chats");
@@ -1428,6 +1359,15 @@ export async function boot(): Promise<void> {
     return;
   }
   const sessions = refreshSessions({ showLoading: true });
+  const fallbackThread = params.get("fallbackThreadRef");
+  const linkedSession = linkedThread
+    ? fetchSessionRow({ threadRef: linkedThread, surfaceMessageId })
+        .then(
+          (session) =>
+            session ?? (fallbackThread ? fetchSessionRow({ threadRef: fallbackThread, surfaceMessageId }) : null),
+        )
+        .catch((error: unknown) => reportHandledError("web-ui: resolve linked thread", error))
+    : null;
   const personalScope = appState.me.personalScope;
   const prefetchedConfig = await runtimeConfigFetch;
   const runtimeConfig =
@@ -1441,11 +1381,10 @@ export async function boot(): Promise<void> {
   shellMounted = true;
   ensureDeliveryStream();
   startNotifications(
-    (sessionId) => void openSessionAtMessage(sessionId, null, undefined, "push"),
+    (sessionId, seq) => void openSessionAtMessage(sessionId, seq, undefined, "push"),
     (sessionId) => openConversationIds().includes(sessionId),
   );
   warmDeferredChunks();
-  void refreshInbox({ silent: true });
   const connectedProvider = params.get("status") === "connected" ? params.get("connector") : null;
   if (connectedProvider) markConnectorConnected(connectedProvider);
   const viewIntent = isView(wanted) && canView(wanted) && wanted !== "chats";
@@ -1465,6 +1404,11 @@ export async function boot(): Promise<void> {
   const bareEntry = !viewIntent && !explicitChat && !connectedProvider;
   if (restoreLast && bareEntry && !restoredCanvasNeedsSessionList()) mountRestoredCanvas(true);
 
+  if (linkedSession) {
+    const session = await linkedSession;
+    if (!session) return showConversationError(session === undefined);
+    wantedSession = session.id;
+  }
   if (wantedSession && !viewIntent && wanted !== "app-edit") {
     const transcript = transcriptPrefetch ?? loadLinkedTranscript(wantedSession);
     const linked = (await transcript)?.session;
@@ -1493,10 +1437,9 @@ export async function boot(): Promise<void> {
     }
     if (wanted === "contexts" || wanted === "files" || wanted === "apps") {
       const scope =
-        params.get("scope") ?? (wantedItem ? resolveProjectScope(await ensureContexts(), wantedItem) : null);
+        params.get("scope") ?? (wantedItem ? resolveContextScope(await ensureContexts(), wantedItem) : null);
       if (scope) contextsState.selected = scope;
     }
-    if (wantedFile) openFileById(wantedFile);
     openViewAt(wanted as View, wantedItem, "push");
     return;
   }
@@ -1539,8 +1482,9 @@ export async function boot(): Promise<void> {
     if (restoreLast) openNewChat(null, null, welcomeThreadRef(me.user));
     else mainConversation().newChat(undefined, welcomeThreadRef(me.user));
     renderSidebarTop();
-  } else if (!(restoreLast && mountRestoredCanvas()) && !mainConversation().state.threadRef) {
-    mainConversation().newChat();
+  } else {
+    if (!(restoreLast && mountRestoredCanvas()) && !mainConversation().state.threadRef) mainConversation().newChat();
+    if (bareEntry && restoreLast) void landOnMainChat();
   }
 }
 

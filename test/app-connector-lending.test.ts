@@ -26,7 +26,7 @@ import { testTenant } from "./support/test-tenant.ts";
 import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { liveRunClaims, liveRunStore } from "./support/live-run.ts";
-import { signOffs } from "./support/signed-off-action.ts";
+import { sendApproved, signOffs } from "./support/signed-off-action.ts";
 import type { PendingApprovalRecord } from "../src/types.ts";
 import { createControlService } from "../src/api/control-service.ts";
 import { testCore } from "./support/build-app.ts";
@@ -76,8 +76,10 @@ async function agent(t: { after: (fn: () => Promise<void>) => void }) {
   });
   const upstream: Array<{ url: string; method: string; headers: Record<string, string>; body?: string }> = [];
   const signOff = signOffs({ getItems: async () => [] });
+  const inProcessApi = {};
   const server = createServer(app, {
     ...testCore(),
+    inProcessApi,
     sessions: signOff.sessions as never,
     approvals: testMap<PendingApprovalRecord>(),
     replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
@@ -96,12 +98,17 @@ async function agent(t: { after: (fn: () => Promise<void>) => void }) {
   await new Promise<void>((resolve) => server.listen(0, resolve));
   const port = (server.address() as AddressInfo).port;
   t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
-  const call = async (path: string, token: string, body: unknown, headers: Record<string, string> = {}) => {
-    const res = await fetch(`http://localhost:${port}${path}`, {
-      method: "POST",
-      headers: { "x-agent-capability": token, "content-type": "application/json", ...headers },
-      body: JSON.stringify(body),
-    });
+  const call = async (path: string, token: string, body: unknown, approvedId?: string) => {
+    const res = approvedId
+      ? await sendApproved(inProcessApi, token, { method: "POST", path, body }, approvedId)
+      : await fetch(`http://localhost:${port}${path}`, {
+          method: body === undefined ? "GET" : "POST",
+          headers: {
+            "x-agent-capability": token,
+            ...(body === undefined ? {} : { "content-type": "application/json" }),
+          },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        });
     return { status: res.status, json: (await res.json()) as Record<string, unknown> };
   };
   const appToken = await mintCapabilityToken(
@@ -135,7 +142,7 @@ async function agent(t: { after: (fn: () => Promise<void>) => void }) {
       body,
       approved
         ? signOff.approve({ actorId, sessionId: "dm:live", runId: `live:${actorId}` }, { method: "POST", path, body })
-        : {},
+        : undefined,
     );
   const lend = (actorId: string, connectors: unknown, approved = true) =>
     control(`/v1/apps/${d.id}/connectors`, { connectors }, {}, actorId, approved);
@@ -240,7 +247,9 @@ test("public apps cannot borrow connectors", async (t) => {
   await h.app.setAppPublic(h.d.id, true, publisher);
   assert.match(String((await h.lend(PUBLISHER, ["slack.com"])).json.message), /public app cannot borrow/);
   await h.app.setAppPublic(h.d.id, false, publisher);
+  assert.equal(await h.app.canSetAppPublic(h.d.id, { createdBy: PUBLISHER }), true);
   await h.lend(PUBLISHER, ["slack.com"]);
+  assert.equal(await h.app.canSetAppPublic(h.d.id, { createdBy: PUBLISHER }), false);
   await assert.rejects(h.app.setAppPublic(h.d.id, true, publisher), /cannot be public/);
 });
 
@@ -261,6 +270,13 @@ test("a guest in the room blocks a public-link change before it is stored", asyn
   const refused = await h.control(path, { public: false }, { scopeId: room, audienceScopeId: room }, PUBLISHER, true);
   assert.deepEqual([refused.status, refused.json.error], [403, "internal_audience_required"]);
   assert.equal((await h.app.getApp(h.d.id))?.public, true);
+  const scopeRefused = await h.control(
+    `/v1/scope-labels?scope=${encodeURIComponent(scopeId("personal", PUBLISHER))}`,
+    undefined,
+    { scopeId: room, audienceScopeId: room },
+    PUBLISHER,
+  );
+  assert.deepEqual([scopeRefused.status, scopeRefused.json.error], [403, "internal_audience_required"]);
 });
 
 test("a new running version from anyone but the publisher withdraws the loan", async (t) => {

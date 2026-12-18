@@ -15,6 +15,7 @@ import { browserImpersonationCookie, browserSessionCookie, browserSessionDeps } 
 import { testCore } from "./support/build-app.ts";
 import type { PersistedUiState, UiStateStore } from "../src/surfaces/ui-state.ts";
 import { LIVE_VOICES } from "../src/voice/voice.ts";
+import { VOICE_PROMPTS } from "../plugins/chassis/src/voice-prompts.ts";
 
 const testTmp = await mkdtemp(join(tmpdir(), "dictation-route-test-"));
 process.env.TMPDIR = testTmp;
@@ -385,6 +386,7 @@ test("voice sessions authenticate and refuse foreign origins and impersonation b
     model: "gpt-live-1",
     voice: "marin",
     voices: LIVE_VOICES,
+    prompts: VOICE_PROMPTS,
   });
   assert.equal(capability.headers.get("cache-control"), "no-store");
 });
@@ -421,6 +423,28 @@ test("voice relays only a sanitized SDP result and never a provider key", async 
     session: { id: "live_route" },
     transport: { type: "webrtc", sdp: "v=0\r\no=answer" },
   });
+});
+
+test("without a key, a federated credential enables voice and signs its provider requests", async (t) => {
+  const federated = await serve({ openaiFederatedCredential: async () => "federated-token", uiState });
+  const actualFetch = globalThis.fetch;
+  let authorization: string | null = null;
+  t.mock.method(globalThis, "fetch", async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    if (String(input) !== "https://api.openai.com/v1/live/sessions") return actualFetch(input, init);
+    authorization = new Headers(init?.headers).get("authorization");
+    return Response.json({ session: { id: "live_federated" }, transport: { type: "webrtc", sdp: "v=0\r\no=answer" } });
+  });
+  assert.deepEqual(await (await fetch(`${federated}/api/dictation`, { headers: identity() })).json(), {
+    enabled: true,
+    provider: "OpenAI",
+  });
+  const response = await fetch(`${federated}/api/voice/sessions`, {
+    method: "POST",
+    headers: voiceHeaders,
+    body: offer,
+  });
+  assert.equal(response.status, 201);
+  assert.equal(authorization, "Bearer federated-token");
 });
 
 test("a signed caller's voice body is buffered and covered by its signature", async () => {

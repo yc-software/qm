@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { runnableServices } from "../src/services.ts";
 import { loadConfigAt } from "../src/config.ts";
 import { flyLogs } from "../src/backends/fly.ts";
+import { captureOutput } from "./console-capture.ts";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const configDir = join(repoRoot, "deploy", "stacks", "acme");
@@ -13,17 +14,12 @@ const { config } = loadConfigAt(join(configDir, "qm.config.jsonc"));
 function captureFlyLogs(service: string | undefined, opts: { follow?: boolean; tail?: number }): string {
   const prevBin = process.env.FLY_BIN;
   process.env.FLY_BIN = "flyctl-does-not-exist-xyz";
-  const lines: string[] = [];
-  const orig = console.log;
-  console.log = (...a: unknown[]): void => void lines.push(a.join(" "));
   try {
-    flyLogs(config, configDir, service, opts);
+    return captureOutput(() => flyLogs(config, configDir, service, opts));
   } finally {
-    console.log = orig;
     if (prevBin === undefined) delete process.env.FLY_BIN;
     else process.env.FLY_BIN = prevBin;
   }
-  return lines.join("\n");
 }
 
 test("no <service> prints a per-app tail for every service (the interleaved-all promise)", () => {

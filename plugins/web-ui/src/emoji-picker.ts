@@ -5,6 +5,7 @@ export interface EmojiRow {
   c: string;
   a: string[];
   g: string;
+  url?: string;
 }
 
 export const EMOJI_ROWS: readonly EmojiRow[] = EMOJI_TABLE.map(([unified, g, n, ...a]) => ({
@@ -43,10 +44,18 @@ export function filterEmoji(rows: readonly EmojiRow[], query: string): EmojiRow[
   return needle ? rows.filter((row) => matchesNeedle(row, needle)) : [...rows];
 }
 
-export function emojiMatches(query: string, limit: number): EmojiRow[] {
-  const exact = rowForName(needleOf(query));
-  const rest = filterEmoji(EMOJI_ROWS, query).filter((row) => row !== exact);
-  return (exact ? [exact, ...rest] : rest).slice(0, limit);
+export function emojiMatches(query: string, limit: number, custom: readonly EmojiRow[] = []): EmojiRow[] {
+  const needle = needleOf(query);
+  const exact: EmojiRow[] = [];
+  const prefix: EmojiRow[] = [];
+  const within: EmojiRow[] = [];
+  for (const row of filterEmoji([...EMOJI_ROWS, ...custom], query)) {
+    const names = [row.n, ...row.a].map(normalizeName);
+    if (names.includes(needle)) exact.push(row);
+    else if (names.some((name) => name.startsWith(needle))) prefix.push(row);
+    else within.push(row);
+  }
+  return [...exact, ...prefix, ...within].slice(0, limit);
 }
 
 export function charForName(name: string): string | null {

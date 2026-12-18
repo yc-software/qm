@@ -1,4 +1,4 @@
-import { disclosedMemory, MemoryRecallWithheld, type MemoryDisclosure } from "./disclosure.ts";
+import { boundSourceReadable, disclosedMemory, MemoryRecallWithheld, type MemoryDisclosure } from "./disclosure.ts";
 import { isSharedScope, isSystemActor, parseScopeId, type ScopeId, type ScopeKind } from "../types.ts";
 import { McpCallError, type McpEnvelope } from "../mcp/mcp-client.ts";
 import {
@@ -24,7 +24,7 @@ import {
 } from "./provider-outcome.ts";
 import { errMessage, reportFailure } from "../util/errors.ts";
 import { quotedData } from "../util/text.ts";
-import { OutsideAudience } from "../directory/person.ts";
+import { OutsideAudience, ownPrivateConversation } from "../directory/person.ts";
 
 export type MemoryCapturePolicy = "off" | "explicit" | "automatic";
 
@@ -93,19 +93,23 @@ export function createRoutedMemoryService(opts: {
         }));
   const recallRoutes = (scopeId: ScopeId): MemoryProviderRoute[] =>
     routesFor(scopeId).filter((route) => route.recall !== false);
+  const speaksInRoom = (reader?: { actorId?: string; audienceScopeId?: ScopeId }): boolean => {
+    const access = opts.disclosure;
+    return (
+      !!access?.sharedRead &&
+      reader?.actorId === access.actor.id &&
+      !isSystemActor(reader.actorId) &&
+      reader.audienceScopeId === access.targetScope &&
+      isSharedScope(access.targetScope)
+    );
+  };
   const readContext = (route: MemoryProviderRoute, scopeId: ScopeId, context?: MemoryRecallContext) => {
     if (!route.sourceId) return context;
-    const access = opts.disclosure;
-    if (
-      !access?.sharedRead ||
-      context?.actorId !== access.actor.id ||
-      isSystemActor(context.actorId) ||
-      context?.audienceScopeId !== access.targetScope ||
-      !isSharedScope(access.targetScope)
-    )
-      throw new MemoryRecallWithheld(scopeId);
+    if (!speaksInRoom(context)) throw new MemoryRecallWithheld(scopeId);
     return { ...context, sourceId: route.sourceId };
   };
+  const roomReads = async (scopeId: ScopeId, reader?: { actorId?: string; audienceScopeId?: ScopeId }) =>
+    speaksInRoom(reader) && boundSourceReadable(opts.disclosure!, scopeId);
   const brainRoutes = (scopeId: ScopeId): MemoryProviderRoute[] =>
     recallRoutes(scopeId)
       .filter((route) => opts.providers[route.provider]?.brain)
@@ -185,6 +189,16 @@ export function createRoutedMemoryService(opts: {
       return routes.flatMap((route, index) => tagged(route, batches[index]!));
     },
 
+    async allowsAutomaticNotebookCapture(scopes) {
+      return new Set(
+        scopes.filter((scopeId) =>
+          routesFor(scopeId).some(
+            (route) => captureAllowed(route.capture, "automatic") && Boolean(providerFor(route).facts),
+          ),
+        ),
+      );
+    },
+
     async capture(scopeId, facts, at, by, context) {
       const mode = context?.mode ?? "explicit";
       const routes = routesFor(scopeId).filter((route) => captureAllowed(route.capture, mode));
@@ -233,10 +247,23 @@ export function createRoutedMemoryService(opts: {
       return routes.flatMap((route, index) => tagged(route, batches[index]!));
     },
 
-    async brains(scopeId, reader) {
+    async brains(scopeIds, reader) {
+      const routes = await Promise.all(
+        scopeIds.map(async (scopeId) => {
+          const bound = brainRoutes(scopeId);
+          const shared = bound.some((route) => route.sourceId) && (await roomReads(scopeId, reader));
+          return bound
+            .filter((route) =>
+              route.sourceId ? shared : ownPrivateConversation(reader.actorId, scopeId, reader.audienceScopeId),
+            )
+            .map((route) => ({ ...route, scopeId }));
+        }),
+      );
       return Promise.all(
-        brainRoutes(scopeId).map(async ({ provider, label }) => ({
+        routes.flat().map(async ({ provider, label, sourceId, scopeId }) => ({
           id: provider,
+          scope: scopeId,
+          ...(sourceId ? { sourceId } : {}),
           label: label ?? provider,
           ...opts.providers[provider]!.brain!,
           tools: await opts.providers[provider]!.lookupTools!(scopeId, reader, { allowStale: true }).catch(
@@ -250,16 +277,28 @@ export function createRoutedMemoryService(opts: {
     },
 
     async lookup(scopeId, tool, args, by, context) {
-      if (!brainActsAsPerson(by, scopeId, context?.audienceScopeId))
-        throw brainRefused("Only the person, in their own DM with QM, can look things up in their brain.");
       const ref = parseProviderRef(tool);
-      const route = ref && brainRoutes(scopeId).find((candidate) => candidate.provider === ref.provider);
-      if (!ref || !route) throw brainRefused(`${tool} isn't a tool of a brain connected to this conversation.`);
-      const provider = opts.providers[route.provider]!;
+      const route =
+        ref &&
+        brainRoutes(scopeId).find(
+          (candidate) =>
+            candidate.provider === ref.provider &&
+            candidate.sourceId === context?.sourceId &&
+            (!context?.endpoint || opts.providers[candidate.provider]?.brain?.endpoint === context.endpoint),
+        );
       const reader = {
-        actorId: by!.actorId!,
+        actorId: by?.actorId ?? "",
         ...(context?.audienceScopeId ? { audienceScopeId: context.audienceScopeId } : {}),
       };
+      if (context?.sourceId) {
+        if (changesNotebookOnly(by) || by?.personAuthority !== true || !(await roomReads(scopeId, reader)))
+          throw brainRefused(
+            "A room's brain answers only a member speaking for themself in a room whose current members may all read it.",
+          );
+      } else if (!brainActsAsPerson(by, scopeId, context?.audienceScopeId))
+        throw brainRefused("Only the person, in their own DM with QM, can look things up in their brain.");
+      if (!ref || !route) throw brainRefused(`${tool} isn't a tool of a brain connected to this conversation.`);
+      const provider = opts.providers[route.provider]!;
       const started = Date.now();
       const failed = (error: unknown) => {
         opts.onError?.(error, route.provider, "lookup");
@@ -272,7 +311,9 @@ export function createRoutedMemoryService(opts: {
             refs: [ref.ref],
           },
           "lookup",
+          !route.sourceId,
         )!;
+        if (route.sourceId) return new Error(problemLine(problem));
         const warnings = error instanceof McpCallError ? error.warnings : [];
         return new Error([problemLine(problem), quotedData([errMessage(error), ...warnings].join("\n"))].join("\n"));
       };
@@ -282,7 +323,9 @@ export function createRoutedMemoryService(opts: {
         },
       );
       if (!listed.some((tool) => tool.name === ref.ref))
-        throw brainRefused(`${ref.ref} isn't a read-only tool ${route.provider} lists for this person.`);
+        throw brainRefused(
+          `${ref.ref} isn't a read-only tool ${route.provider} lists for this ${route.sourceId ? "room" : "person"}.`,
+        );
       return provider.lookup!(scopeId, ref.ref, args, by, context).catch((error: unknown) => {
         throw failed(error);
       });

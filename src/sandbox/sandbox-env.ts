@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { SandboxHandle } from "./sandbox.ts";
+import type { ProvisionOptions, SandboxHandle } from "./sandbox.ts";
 import { shq } from "../util/shell.ts";
 export const NONINTERACTIVE_ENV: ReadonlyArray<readonly [string, string]> = [
   ["PAGER", "cat"],
@@ -64,6 +64,23 @@ export function forceThroughProxyEnv(
     GIT_HTTP_PROXY_AUTHMETHOD: "basic",
     NODE_USE_ENV_PROXY: "1",
   };
+}
+
+export function forcesEgress(
+  egressProxyUrl: string | undefined,
+  provOpts: Pick<ProvisionOptions, "egressToken"> | undefined,
+): boolean {
+  return !!egressProxyUrl && !!provOpts?.egressToken;
+}
+
+export function turnEnv(
+  egressProxyUrl: string | undefined,
+  provOpts: Pick<ProvisionOptions, "env" | "egressToken"> | undefined,
+): Record<string, string> {
+  const env = Object.fromEntries(Object.entries(provOpts?.env ?? {}).filter(([k]) => !DROPPED_PROXY_ENV.has(k)));
+  return forcesEgress(egressProxyUrl, provOpts)
+    ? forceThroughProxyEnv(egressProxyUrl!, provOpts!.egressToken!, env)
+    : env;
 }
 
 export function proxyExportPrefix(handle: SandboxHandle): string {

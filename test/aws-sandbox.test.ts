@@ -1,13 +1,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createAwsSandbox } from "../src/sandbox/aws-sandbox.ts";
-import { supportsBlobStaging, supportsProcessSessions } from "../src/sandbox/sandbox.ts";
+import { withTenant } from "../src/tenants/context.ts";
+import { createAwsSandbox, type StoredMicrovm } from "../src/sandbox/aws-sandbox.ts";
+import { supportsBlobStaging, supportsProcessSessions, type ProvisionOptions } from "../src/sandbox/sandbox.ts";
 import { sleep } from "../src/util/async.ts";
 import { scopeId, personalScope } from "../src/types.ts";
 import { createMemoryBlobTransferStore } from "../src/persistence/blob-transfer.ts";
 import { installFakeMicrovm, type FakeMicrovm } from "./support/fake-microvm.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
 import { testMap } from "./support/test-database.ts";
+import { buildApp } from "../src/wiring.ts";
+import { testConfig } from "./support/test-config.ts";
+import { describeTwoTenants } from "./support/two-tenants.ts";
 
 function makeSandbox(fake: FakeMicrovm, opts: Record<string, unknown> = {}) {
   return createAwsSandbox({
@@ -42,6 +46,19 @@ test("first provision launches a body (cold) and run() execs over the daemon", a
   const r = await sb.run(h, "echo hello");
   assert.equal(r.code, 0);
   assert.equal(r.stdout.trim(), "hello");
+});
+
+test("with an egress proxy, provisioned commands route through it", async () => {
+  const sb = makeSandbox(installFakeMicrovm(), { egressProxyUrl: "https://proxy.example.com" });
+  assert.equal(sb.profile.egressEnforcement, "domain");
+  const h = await sb.provision(scopeId("personal", "U-egress"), { egressToken: "tok", env: { HTTPS_PROXY: "evil" } });
+  assert.equal(h.env?.HTTPS_PROXY, "https://x:tok@proxy.example.com");
+});
+
+test("an aws sandbox with an egress proxy but no egress connectors refuses to build", () => {
+  const config = testConfig({ sandboxBackend: "aws", databaseUrl: "postgres://unused/unused" });
+  config.awsSandbox = { ...config.awsSandbox, s3Bucket: "b", egressProxyUrl: "https://egress.test" };
+  assert.throws(() => buildApp(config), /AWS_SANDBOX_EGRESS_CONNECTORS is unset/);
 });
 
 test("an already-aborted command neither resumes the body nor executes", async () => {
@@ -203,7 +220,7 @@ test("a hydrate failure terminates the fresh body instead of cold-starting over 
 
 test("scope retirement terminates its body and removes only its snapshot, including after restart", async () => {
   const fake = installFakeMicrovm();
-  const store = testMap<import("../src/sandbox/aws-sandbox.ts").StoredMicrovm>();
+  const store = testMap<StoredMicrovm>();
   const sb = makeSandbox(fake, { store, snapshotIntervalMs: 0 });
   const first = await sb.provision(personalScope("retire-one"));
   const other = await sb.provision(personalScope("retire-other"));
@@ -223,7 +240,7 @@ test("scope retirement terminates its body and removes only its snapshot, includ
 for (const stage of ["terminate", "snapshot"] as const) {
   test(`scope retirement retains durable recovery metadata when ${stage} deletion fails`, async () => {
     const fake = installFakeMicrovm();
-    const store = testMap<import("../src/sandbox/aws-sandbox.ts").StoredMicrovm>();
+    const store = testMap<StoredMicrovm>();
     const sb = makeSandbox(fake, { store });
     const handle = await sb.provision(personalScope("retire-failure"));
     await sb.teardown(handle);
@@ -248,7 +265,7 @@ for (const stage of ["terminate", "snapshot"] as const) {
 
 test("failed AWS readiness remains discoverable for retirement when immediate termination fails", async () => {
   const fake = installFakeMicrovm();
-  const store = testMap<import("../src/sandbox/aws-sandbox.ts").StoredMicrovm>();
+  const store = testMap<StoredMicrovm>();
   const sb = makeSandbox(fake, { store });
   const wait = fake.api.waitForState;
   const terminate = fake.api.terminate;
@@ -287,7 +304,7 @@ test("destructive teardown of a stale AWS handle preserves a replacement scope",
 for (const writer of ["teardown", "reaper"] as const) {
   test(`retirement waits for an in-flight ${writer} snapshot and prevents restoration`, async () => {
     const fake = installFakeMicrovm();
-    const store = testMap<import("../src/sandbox/aws-sandbox.ts").StoredMicrovm>();
+    const store = testMap<StoredMicrovm>();
     const sb = makeSandbox(fake, { store, snapshotIntervalMs: 0 });
     const scope = `personal:retire-race-${writer}`;
     const handle = await sb.provision(scope);
@@ -367,4 +384,13 @@ test("a computer's chosen image is the microVM image, without the default image'
     [true, undefined],
     [false, "3"],
   ]);
+});
+
+describeTwoTenants("aws tenant separation", (db) => {
+  test("tenants with the same scope and scratch key get separate microVMs", async () => {
+    const sb = makeSandbox(installFakeMicrovm(), { store: db.maps.map("aws_sandbox_bodies") });
+    const open = (t: string, o?: ProvisionOptions) => withTenant(t, () => sb.provision(personalScope("U"), o));
+    const handles = await Promise.all(db.tenants.flatMap((t) => [open(t), open(t, { scratch: { key: "shared" } })]));
+    assert.equal(new Set(handles.map((h) => h.id)).size, 4);
+  });
 });

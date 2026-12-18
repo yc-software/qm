@@ -45,7 +45,7 @@ test("a new person sees their company's seeded activities, only apps they connec
       ].map((row) => row.textContent!.replace(/\s+/g, " ").trim());
     for (let i = 0; i < 100 && !rows()[0]?.includes("Gmail"); i++)
       await new Promise((resolve) => setTimeout(resolve, 10));
-    assert.match(h.mainText(), /Hi Maya!\s*Welcome to QM/);
+    assert.match(h.mainText(), /Hi Maya!\s*Meet QM, your AI coworker/);
     assert.deepEqual(
       rows().map((row) => row.replace(/^\S+ /, "")),
       [
@@ -132,7 +132,7 @@ test("/onboard shows the welcome to a person who already has conversations, with
     assert.ok(h.sessionsState.list.length > 0);
     for (let i = 0; i < 100 && !h.mainText().includes("from Slack"); i++)
       await new Promise((resolve) => setTimeout(resolve, 10));
-    assert.match(h.mainText(), /Welcome to QM!\s*What is this\?\s*Where to start/);
+    assert.match(h.mainText(), /Meet QM, your AI coworker\s*What is this\?\s*Where to start/);
     assert.match(h.mainText(), /Summarize the channels I missed\s*from Slack/);
     assert.equal(location.pathname, "/");
   } finally {

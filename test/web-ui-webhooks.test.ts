@@ -12,7 +12,9 @@ import { testConfig } from "./support/test-config.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
+import { sharedChatScope } from "../src/sessions/shared-chat.ts";
 import { personalScope } from "../src/types.ts";
+import { testTenant } from "./support/test-tenant.ts";
 
 const SECRET = "core-signing-secret".repeat(3);
 const PUBLIC = "https://core.public.example";
@@ -99,34 +101,46 @@ test("create scopes the webhook to the user; list, disable, and re-enable are ow
   assert.equal(afterEnable.webhooks[0]?.enabled, true);
 });
 
-test("removed Project members cannot list or disable their former Project webhook", async () => {
+test("removed shared-chat members cannot list or disable their former shared-chat webhook", async () => {
   await built.app.upsertDirectory([
-    { principalId: "project-owner", displayName: "Project Owner", type: "internal" },
+    { principalId: "chat-owner", displayName: "Chat Owner", type: "internal" },
     { principalId: "hook-owner", displayName: "Hook Owner", type: "internal" },
-    { principalId: "project-teammate", displayName: "Project Teammate", type: "internal" },
+    { principalId: "chat-teammate", displayName: "Chat Teammate", type: "internal" },
   ]);
-  const project = await built.app.createProject("project-owner", "Webhook access");
-  assert.ok(project);
-  assert.equal((await built.app.addProjectMember(project.id, "project-owner", "hook-owner")).status, "ok");
-  assert.equal((await built.app.addProjectMember(project.id, "project-owner", "project-teammate")).status, "ok");
+  const chat = (await built.app.spawnSession("chat-owner", { scopeId: personalScope("chat-owner") }))!.session;
+  assert.equal(
+    (
+      await built.app.addSessionParticipants(
+        testTenant,
+        chat.id,
+        "chat-owner",
+        ["hook-owner", "chat-teammate"],
+        ["hook-owner", "chat-teammate"],
+      )
+    ).status,
+    "ok",
+  );
   const webhook = await built.app.createWebhook({
-    ownerScopeId: project.scopeId,
+    ownerScopeId: sharedChatScope(chat.threadRef),
     owner: "hook-owner",
     createdBy: "hook-owner",
-    action: "project hook",
-    verification: { scheme: "github", secret: "project-secret" },
+    action: "shared-chat hook",
+    verification: { scheme: "github", secret: "shared-chat-secret" },
   });
 
   const before = (await (await fetch(`${coreBase}/api/webhooks`, asUser("hook-owner"))).json()) as {
     webhooks: Array<{ id: string }>;
   };
   assert.ok(before.webhooks.some((candidate) => candidate.id === webhook.id));
-  const teammateList = (await (await fetch(`${coreBase}/api/webhooks`, asUser("project-teammate"))).json()) as {
+  const teammateList = (await (await fetch(`${coreBase}/api/webhooks`, asUser("chat-teammate"))).json()) as {
     webhooks: Array<{ id: string }>;
   };
   assert.ok(teammateList.webhooks.some((candidate) => candidate.id === webhook.id));
 
-  assert.equal((await built.app.removeProjectMember(project.id, "project-owner", "hook-owner")).status, "ok");
+  assert.equal(
+    (await built.app.removeSessionParticipant(testTenant, chat.id, "chat-owner", "hook-owner")).status,
+    "ok",
+  );
   const after = (await (await fetch(`${coreBase}/api/webhooks`, asUser("hook-owner"))).json()) as {
     webhooks: Array<{ id: string }>;
   };
@@ -137,8 +151,7 @@ test("removed Project members cannot list or disable their former Project webhoo
   );
   assert.equal((await built.app.listWebhooks()).find((candidate) => candidate.id === webhook.id)?.enabled, true);
   assert.equal(
-    (await fetch(`${coreBase}/api/webhooks/${webhook.id}/disable`, asUser("project-teammate", { method: "POST" })))
-      .status,
+    (await fetch(`${coreBase}/api/webhooks/${webhook.id}/disable`, asUser("chat-teammate", { method: "POST" }))).status,
     200,
   );
   assert.equal((await built.app.listWebhooks()).find((candidate) => candidate.id === webhook.id)?.enabled, false);

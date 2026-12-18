@@ -13,6 +13,7 @@
     "typecheck": "tsrs -p tsconfig.json --noEmit && tsrs -p tsconfig.test.json --noEmit"
   },
   "dependencies": {
+    "@codemirror/commands": "6.11.2",
     "@codemirror/language": "6.12.4",
     "@codemirror/language-data": "6.5.2",
     "@codemirror/search": "6.7.2",

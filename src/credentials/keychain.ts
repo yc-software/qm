@@ -1,10 +1,10 @@
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { orgId as configOrgId } from "../config.ts";
-import { randomBytes } from "node:crypto";
+import { hkdfSync, randomBytes } from "node:crypto";
 import { actingScope, scopeId as toScopeId, parseScopeId, type Destination, type ScopeId } from "../types.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { SurfaceUser } from "../surfaces/contract.ts";
-import type { SecretKey } from "../connectors/connector-client-store.ts";
+import { deriveConnectorKey, type SecretKey } from "../connectors/connector-client-store.ts";
 import { createEncryptedSecretStore, deleteReplacedSecrets, type SecretStoreFactory } from "./secret-store.ts";
 import { errMessage } from "../util/errors.ts";
 import { canonicalPerson, personIds, personKey, samePerson } from "../directory/person.ts";
@@ -19,6 +19,7 @@ import { credentialInjectionError, type CredentialInjection } from "./credential
 import { claimThenBind } from "../tenants/claim.ts";
 import { personalGitRemote } from "./personal-git.ts";
 import { currentTenant } from "../tenants/context.ts";
+import { singleLine } from "../util/text.ts";
 
 export const COMPOSIO_ENV_KEY = "COMPOSIO_API_KEY";
 
@@ -409,6 +410,7 @@ export interface Keychain extends ServiceCredentialStore, ConnectorTokenStore {
   listByOwners(ownerIds: string[]): Promise<Map<string, KeychainCredentialMeta[]>>;
   listConnectorsByOwners(ownerIds: string[]): Promise<Map<string, ConnectorMeta[]>>;
   getCredential(id: string): Promise<KeychainCredentialMeta | null>;
+  getCredentials(ids: readonly string[]): Promise<Map<string, KeychainCredentialMeta>>;
   readOwnSecret(ownerId: string, credentialId: string): Promise<string | null>;
   remove(ownerId: string, id: string): Promise<boolean>;
 
@@ -453,10 +455,6 @@ export interface Keychain extends ServiceCredentialStore, ConnectorTokenStore {
   materializeStanding(scopeId: ScopeId): Promise<MaterializedEnvCred[]>;
 }
 
-function fingerprintOf(secret: string): string {
-  return hashId([secret]);
-}
-
 export function credentialHandle(credential: Pick<KeychainCredential, "id" | "service">): string {
   return `${encodeURIComponent(credential.service)}:${credential.id}`;
 }
@@ -480,7 +478,7 @@ function credentialFilesFingerprint(files: CredentialFile[]): string {
 }
 
 function fileCredentialFingerprint(files: CredentialFile[]): string {
-  return fingerprintOf(JSON.stringify(files.map((f) => ({ ...f, path: homeRelativePath(f.path) }))));
+  return hashId([JSON.stringify(files.map((f) => ({ ...f, path: homeRelativePath(f.path) })))]);
 }
 
 export function credentialFileHashes(files: CredentialFile[]): Record<string, string> {
@@ -503,6 +501,12 @@ function keychainService(service: string): string {
 
 function credId(ownerId: string, service: string, slot: string): string {
   return hashId([ownerId, service, slot]);
+}
+
+export function envCredentialId(ownerId: string, service: string, envKeys?: string[]): string {
+  const normalized = keychainService(service);
+  const keys = envKeys?.length ? [...envKeys].sort() : [defaultEnvKey(normalized)];
+  return credId(canonicalPerson(ownerId), normalized, `env:${keys.join(",")}`);
 }
 
 function defaultEnvKey(service: string): string {
@@ -595,6 +599,9 @@ export function createKeychain(deps: {
   const lock = deps.lock;
   const secrets = (deps.secrets ?? createEncryptedSecretStore)(deps.key);
   const secretName = (id: string, slot: "secret" | "refresh-token" | "id-token") => `keychain/${id}/${slot}`;
+  const fingerprintKey = deriveConnectorKey(deps.key.current, "keychain-credential-fingerprint").current;
+  const fingerprintOf = (secret: string) =>
+    Buffer.from(hkdfSync("sha256", secret, fingerprintKey, "", 8)).toString("hex");
 
   const secretRefs = (rec: KeychainCredential | null | undefined) =>
     rec ? [rec.secretEnc, rec.refresh?.refreshTokenEnc, rec.refresh?.idTokenEnc] : [];
@@ -668,6 +675,13 @@ export function createKeychain(deps: {
       );
       return null;
     }
+  }
+
+  async function getCredentials(ids: readonly string[]): Promise<Map<string, KeychainCredentialMeta>> {
+    const unique = [...new Set(ids)];
+    if (!unique.length) return new Map();
+    const recs = await deps.creds.getMany(unique);
+    return new Map(recs.map((rec) => [rec.id, toMeta(rec)]));
   }
 
   async function activeGrantsFor(scopeId: ScopeId): Promise<KeychainGrant[]> {
@@ -1014,15 +1028,11 @@ export function createKeychain(deps: {
     const fieldsMeta = fields?.map((f) => ({ envKey: f.envKey, secret: f.secret }));
     const targets = files?.map((f) => f.path);
     const t = now();
-    let slot = `env:${envKey}`;
-    if (kind === "file") slot = "file";
-    else if (fields)
-      slot = `env:${fields
-        .map((f) => f.envKey)
-        .sort()
-        .join(",")}`;
     const ownerId = canonicalPerson(input.ownerId);
-    const id = credId(ownerId, service, slot);
+    const id =
+      kind === "file"
+        ? credId(ownerId, service, "file")
+        : envCredentialId(ownerId, service, fields ? fields.map((f) => f.envKey) : [envKey!]);
     const secretEnc = await secrets.put(secretName(id, "secret"), secret);
     const buildRec = (prior?: KeychainCredential | null): KeychainCredential => {
       return {
@@ -1144,7 +1154,7 @@ export function createKeychain(deps: {
     if (
       !version ||
       (cred.managed === "connector" &&
-        (materialized.kind !== "env" || version.fingerprint !== fingerprintOf(materialized.env[0]!.value)))
+        (materialized.kind !== "env" || (await accessTokenOf(version)) !== materialized.env[0]!.value))
     )
       throw new KeychainError(409, "credential changed while preparing execution; request it again");
     return {
@@ -1336,6 +1346,8 @@ export function createKeychain(deps: {
       return rec ? toMeta(rec) : null;
     },
 
+    getCredentials,
+
     async readOwnSecret(ownerId, id) {
       const rec = await getOwned(ownerId, id);
       if (!rec || rec.kind !== "env") return null;
@@ -1394,11 +1406,14 @@ export function createKeychain(deps: {
 
     async grantsForScope(scopeId, opts) {
       const out: Array<{ grant: KeychainGrant; credential: KeychainCredentialMeta }> = [];
-      for (const grant of await activeGrantsFor(scopeId)) {
-        if (!opts?.includePersonGrants && grant.botActor !== true) continue;
-        const cred = await deps.creds.get(grant.credentialId);
-        if (cred && (cred.managed === "connector" || !credExpired(cred, now())))
-          out.push({ grant, credential: toMeta(cred) });
+      const grants = (await activeGrantsFor(scopeId)).filter(
+        (grant) => opts?.includePersonGrants || grant.botActor === true,
+      );
+      const credentials = await getCredentials(grants.map((grant) => grant.credentialId));
+      for (const grant of grants) {
+        const credential = credentials.get(grant.credentialId);
+        if (credential && (credential.managed === "connector" || !credExpired(credential, now())))
+          out.push({ grant, credential });
       }
       return out;
     },
@@ -1805,6 +1820,7 @@ export interface KeychainManifestInput {
   entriesByOwner: Map<string, KeychainCredentialMeta[]>;
   connectorsByOwner?: Map<string, ConnectorMeta[]>;
   scopeGrants: Array<{ grant: KeychainGrant; credential: KeychainCredentialMeta }>;
+  unshared?: number;
   execution?: Array<{
     handle: string;
     ownerId: string;
@@ -1844,6 +1860,14 @@ export function connectorLine(
   };
 }
 
+export function visibleCredentialLabel(c: KeychainCredentialMeta): string | undefined {
+  if (c.kind === "broker" || c.managed === "connector" || isBackendCredential(c)) return undefined;
+  const service = singleLine(c.service);
+  if (!service) return undefined;
+  const account = c.accountLabel ? singleLine(c.accountLabel) : "";
+  return account ? `${service} (${account})` : service;
+}
+
 function credentialLine(c: KeychainCredentialMeta, now: number): CredentialLine {
   if (c.managed === "connector") {
     const meta = connectorMeta(c, now);
@@ -1861,7 +1885,7 @@ function credentialLine(c: KeychainCredentialMeta, now: number): CredentialLine 
       : "files in $HOME";
   const git = personalGitRemote(c);
   return {
-    label: `${c.service}${c.accountLabel ? ` (${c.accountLabel})` : ""}`,
+    label: visibleCredentialLabel(c) ?? c.service,
     use: git ? `${use}; git proxy ${git.host} (github-gitlab skill), never a token in a remote URL` : use,
     expired: c.kind !== "file" && typeof c.expiresAt === "number" && c.expiresAt < now,
   };
@@ -1905,16 +1929,84 @@ function listed(c: Pick<KeychainCredential, "managed" | "kind">): boolean {
 
 const ORGANIZATION_OWNER_KEY = personKey("Organization");
 
-export function renderKeychainManifest(input: KeychainManifestInput, now: number = Date.now()): string {
-  const groups = new Map<string, Set<string>>();
+export const grantable = (c: KeychainCredentialMeta): boolean => c.kind !== "broker" && !isBackendCredential(c);
+
+export const liveConnector = (c: Pick<ConnectorMeta, "connected" | "needsReconnect"> | undefined): boolean =>
+  !!c?.connected && !c.needsReconnect;
+
+export async function turnScopeGrants(
+  keychain: Pick<Keychain, "grantsForScope">,
+  scopeId: ScopeId,
+  personaScope: ScopeId | undefined,
+  botActor: boolean,
+): Promise<Array<Awaited<ReturnType<Keychain["grantsForScope"]>>[number] & { grantScope: ScopeId }>> {
+  const rows = (
+    await Promise.all(
+      [scopeId, ...(personaScope ? [personaScope] : [])].map(async (grantScope) =>
+        (
+          await keychain.grantsForScope(grantScope, { includePersonGrants: !botActor || grantScope === personaScope })
+        ).map((row) => ({ ...row, grantScope })),
+      ),
+    )
+  ).flat();
+  return rows.filter((row, i) => rows.findIndex((r) => r.credential.id === row.credential.id) === i);
+}
+
+export const mayListUnshared = (turn: { botActor?: boolean; internalAudience?: boolean }): boolean =>
+  !turn.botActor && turn.internalAudience === true;
+
+export function unsharedCredentials(
+  turn: { actorId: string; ownerConnections?: boolean; keychainMembers?: KeychainManifestInput["members"] },
+  keychain: Pick<KeychainManifestInput, "entriesByOwner" | "connectorsByOwner">,
+  shared: ReadonlySet<string>,
+  now: number = Date.now(),
+): Array<{ owner: string; service: string }> {
+  const owners: KeychainManifestInput["members"] = [
+    ...(turn.ownerConnections ? [] : [{ id: turn.actorId }]),
+    ...(turn.keychainMembers ?? []).filter((p) => !samePerson(p.id, turn.actorId)),
+  ];
+  return owners.flatMap((owner) =>
+    [
+      ...(keychain.entriesByOwner.get(owner.id) ?? [])
+        .filter((c) => !shared.has(c.id) && grantable(c) && !credExpired(c, now))
+        .map((c) => c.service),
+      ...(keychain.connectorsByOwner?.get(owner.id) ?? [])
+        .filter((c) => !shared.has(c.credentialId) && liveConnector(c))
+        .map((c) => connectorHostLabel(c.host)),
+    ].map((service) => ({ owner: owner.displayName ?? owner.id, service })),
+  );
+}
+
+export interface KeychainManifestEntry {
+  ownerId: string;
+  ownerName: string;
+  text: string;
+  credential?: { id: string; ownerId: string; label: string };
+}
+
+export function renderKeychainManifest(
+  input: KeychainManifestInput,
+  now: number = Date.now(),
+): { text: string; entries: KeychainManifestEntry[] } {
+  const groups = new Map<string, Map<string, KeychainManifestEntry>>();
   const ownerNames = new Map<string, string>();
-  const add = (ownerId: string, text: string): void => {
+  const add = (ownerId: string, text: string, credential?: { id: string; ownerId: string; label: string }): void => {
     const owner = personKey(ownerId);
+    if (!ownerNames.has(owner)) {
+      const display = input.members.find((member) => samePerson(member.id, ownerId))?.displayName;
+      ownerNames.set(owner, (display ? singleLine(display) : "") || singleLine(ownerId));
+    }
+    const lineText = singleLine(text);
     let rows = groups.get(owner);
-    if (!rows) groups.set(owner, (rows = new Set()));
-    rows.add(text);
-    if (!ownerNames.has(owner))
-      ownerNames.set(owner, input.members.find((member) => samePerson(member.id, ownerId))?.displayName ?? ownerId);
+    if (!rows) groups.set(owner, (rows = new Map()));
+    const existing = rows.get(lineText);
+    if (!existing || (!existing.credential && credential))
+      rows.set(lineText, {
+        ownerId,
+        ownerName: ownerNames.get(owner)!,
+        text: lineText,
+        ...(credential ? { credential } : {}),
+      });
   };
   const execution = input.execution ?? [];
   const handleNames = new Set(execution.map((entry) => entry.handle));
@@ -1924,12 +2016,26 @@ export function renderKeychainManifest(input: KeychainManifestInput, now: number
       .map((entry) => `\`${entry.handle}\``)
       .sort()
       .join(", ");
-  const rows = new Map<string, { ownerId: string; line: CredentialLine; connector?: string }>();
+  const rows = new Map<
+    string,
+    {
+      ownerId: string;
+      line: CredentialLine;
+      connector?: string;
+      screened?: { id: string; ownerId: string; label: string };
+    }
+  >();
   const entries = new Map(input.scopeGrants.map(({ credential }) => [credential.id, credential]));
   for (const member of input.members)
     for (const credential of input.entriesByOwner.get(member.id) ?? []) entries.set(credential.id, credential);
-  for (const credential of entries.values())
-    rows.set(credential.id, { ownerId: credential.ownerId, line: credentialLine(credential, now) });
+  for (const credential of entries.values()) {
+    const label = visibleCredentialLabel(credential);
+    rows.set(credential.id, {
+      ownerId: credential.ownerId,
+      line: credentialLine(credential, now),
+      ...(label ? { screened: { id: credential.id, ownerId: credential.ownerId, label } } : {}),
+    });
+  }
   for (const member of input.members) {
     for (const connector of input.connectorsByOwner?.get(member.id) ?? [])
       rows.set(connector.credentialId, {
@@ -1942,41 +2048,70 @@ export function renderKeychainManifest(input: KeychainManifestInput, now: number
       if (!registered.has(service.toLowerCase()))
         add(member.id, `- ${service} — detected on their computer, NOT registered or grantable`);
   }
-  for (const [credentialId, { ownerId, line, connector }] of rows) {
+  for (const [credentialId, { ownerId, line, connector, screened }] of rows) {
     const shown = handles(credentialId);
-    if (shown) add(ownerId, `- ${shown} — ${credentialLineText(line)}`);
+    if (shown) add(ownerId, `- ${shown} — ${credentialLineText(line)}`, screened);
     else if (connector && line.expired && !handleNames.has(connector)) add(ownerId, `- ${credentialLineText(line)}`);
   }
   for (const entry of execution)
-    if (!entry.credentialId || !rows.has(entry.credentialId))
-      add(entry.ownerId, `- \`${entry.handle}\` — ${entry.description}`);
+    if (!entry.credentialId || !rows.has(entry.credentialId)) {
+      const desc = singleLine(entry.description);
+      add(
+        entry.ownerId,
+        `- \`${entry.handle}\` — ${entry.description}`,
+        entry.credentialId && desc && !samePerson(entry.ownerId, "Organization")
+          ? { id: entry.credentialId, ownerId: entry.ownerId, label: desc }
+          : undefined,
+      );
+    }
   const lines = [
     "## Credentials",
     "Select handles in execute.credentials. Send tokens yourself (connectors as `Authorization: Bearer`); proxy handles via the use-shared-credential skill.",
   ];
+  const manifestEntries: KeychainManifestEntry[] = [];
   const owners = [...groups.keys()].sort(
     (a, b) => Number(b === ORGANIZATION_OWNER_KEY) - Number(a === ORGANIZATION_OWNER_KEY) || a.localeCompare(b),
   );
-  for (const owner of owners) lines.push(`### ${ownerNames.get(owner)}`, ...[...(groups.get(owner) ?? [])].sort());
-  if (!owners.length) lines.push("No credentials available.");
-  return lines.join("\n");
+  for (const owner of owners) {
+    const sorted = [...(groups.get(owner)?.values() ?? [])].sort((a, b) => a.text.localeCompare(b.text));
+    lines.push(`### ${ownerNames.get(owner)}`, ...sorted.map((item) => item.text));
+    manifestEntries.push(...sorted);
+  }
+  if (!owners.length) lines.push("No credentials currently shared with this conversation.");
+  if (input.unshared)
+    lines.push(
+      `${input.unshared} ${input.unshared === 1 ? "credential is owned by someone" : "credentials are owned by people"} here but not shared. Before saying a service isn't connected or asking for a new key, check \`GET /v1/keychain/unshared\`. If someone has what you need, request access using the request-access skill.`,
+    );
+  return { text: lines.join("\n"), entries: manifestEntries };
 }
 
-export async function askResolutionEvents(
-  asks: readonly KeychainAsk[],
-  since: number,
-  ownerName: (ownerId: string) => string,
-  credential: (id: string) => Promise<KeychainCredentialMeta | null>,
-): Promise<string> {
-  const resolved = asks
+export interface AskResolutionNotice {
+  text: string;
+  owners: Array<{ id: string; name: string }>;
+  credentials: Array<{ id: string; ownerId: string; label: string }>;
+}
+
+export function resolvedAsksSince(asks: readonly KeychainAsk[], since: number): KeychainAsk[] {
+  return asks
     .filter((ask) => ask.status !== "pending" && ask.resolvedAt !== undefined && ask.resolvedAt > since)
     .toSorted((a, b) => a.resolvedAt! - b.resolvedAt!);
-  const lines = await Promise.all(
-    resolved.map(async (ask) => {
-      const service = (await credential(ask.credentialId))?.service;
-      const what = service ? `\`${service}\`` : `deleted credential \`${ask.credentialId}\``;
-      return `Access request to ${ownerName(ask.ownerId)} for ${what} was ${ask.status}.`;
-    }),
-  );
-  return lines.join("\n");
+}
+
+export function renderAskResolutions(
+  resolved: readonly KeychainAsk[],
+  ownerName: (ownerId: string) => string,
+  credential: (id: string) => KeychainCredentialMeta | undefined,
+): AskResolutionNotice {
+  const owners: Array<{ id: string; name: string }> = [];
+  const credentials: Array<{ id: string; ownerId: string; label: string }> = [];
+  const lines = resolved.map((ask) => {
+    const cred = credential(ask.credentialId);
+    const service = cred ? singleLine(cred.service) : "";
+    const owner = singleLine(ownerName(ask.ownerId));
+    owners.push({ id: ask.ownerId, name: owner });
+    if (cred && service) credentials.push({ id: cred.id, ownerId: cred.ownerId, label: service });
+    const what = service ? `\`${service}\`` : `deleted credential \`${ask.credentialId}\``;
+    return `Access request to ${owner} for ${what} was ${ask.status}.`;
+  });
+  return { text: lines.join("\n"), owners, credentials };
 }

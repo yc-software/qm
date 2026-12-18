@@ -6,6 +6,10 @@ qm-model-connect {
   overflow: hidden;
   border-radius: 13px;
 }
+.turn-setup-card {
+  max-width: 560px;
+  margin-top: 4px;
+}
 .signin:has(qm-model-connect) {
   align-items: flex-start;
   padding-top: max(24px, 16dvh);
@@ -216,7 +220,7 @@ qm-model-connect {
   font-size: var(--font-12-5);
   line-height: 1.45;
 }
-.mc-step a {
+:is(.mc-step, .mc-head) a {
   color: inherit;
   text-decoration: underline;
   text-underline-offset: 2px;
@@ -320,8 +324,6 @@ qm-model-connect {
   min-height: 62px;
   padding: 14px var(--mc-pad);
 }
-.mc-skeleton::before,
-.mc-skeleton > span,
 .mc-code.pending .mc-code-char {
   border-radius: 6px;
   background: linear-gradient(
@@ -336,17 +338,17 @@ qm-model-connect {
     auto;
   animation: mc-shimmer 1.4s ease-in-out infinite;
 }
-.mc-skeleton::before {
-  content: "";
-  grid-row: span 2;
-  height: 30px;
-  border-radius: 8px;
-}
 .mc-skeleton > span {
   width: 38%;
   height: 10px;
 }
-.mc-skeleton > span + span {
+.mc-skeleton > span:first-child {
+  grid-row: span 2;
+  width: auto;
+  height: 30px;
+  border-radius: 8px;
+}
+.mc-skeleton > span:last-child {
   width: 62%;
 }
 @keyframes mc-pop {
@@ -416,9 +418,7 @@ qm-model-connect {
   .mc-panel,
   .mc-code-char,
   .mc-code.copied .mc-code-char,
-  .mc-code.pending .mc-code-char,
-  .mc-skeleton::before,
-  .mc-skeleton > span {
+  .mc-code.pending .mc-code-char {
     animation: none;
   }
 }

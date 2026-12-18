@@ -1,6 +1,6 @@
 import { recordAuditInBinding, type AuditLog } from "../audit/audit-log.ts";
 import { canonicalPerson } from "../directory/person.ts";
-import { parseScopeId, scopeId, type ScopeId } from "../types.ts";
+import { parseScopeId, scopeId } from "../types.ts";
 import { activeHolder } from "./persona-schema.ts";
 import type { Persona, PersonaStore } from "./persona-store.ts";
 
@@ -36,18 +36,26 @@ export function createPersonaHandover(deps: {
   }
 
   async function handovers(leaving?: (principalId: string) => Promise<boolean>): Promise<OwnerHandover[]> {
-    const owners = new Map<string, ScopeId[]>();
-    for (const { personaId, scopeId: owner } of await deps.store.ownerGrants())
-      owners.set(personaId, [...(owners.get(personaId) ?? []), owner]);
-    const orphaned: string[] = [];
-    for (const [personaId, grants] of owners) {
-      const active = grants.filter((grant) => activeHolder(grant, deps.isActive)).map(parseScopeId);
-      const lastOwnersLeave = leaving
-        ? active.length > 0 &&
-          (await Promise.all(active.map(({ kind, ref }) => kind === "personal" && leaving(ref!)))).every(Boolean)
-        : active.length === 0;
-      if (lastOwnersLeave) orphaned.push(personaId);
+    const ids = new Set<string>();
+    const owned = new Map<string, string[]>();
+    const active = new Set<string>();
+    const staying = new Set<string>();
+    for (const { personaId, scopeId: owner } of await deps.store.ownerGrants()) {
+      ids.add(personaId);
+      if (!owner || !activeHolder(owner, deps.isActive)) continue;
+      const { kind, ref } = parseScopeId(owner);
+      if (kind === "persona") {
+        const children = owned.get(ref!) ?? [];
+        children.push(personaId);
+        owned.set(ref!, children);
+      } else {
+        active.add(personaId);
+        if (kind !== "personal" || !(await leaving?.(ref!))) staying.add(personaId);
+      }
     }
+    for (const reachable of [active, staying])
+      for (const id of reachable) for (const child of owned.get(id) ?? []) reachable.add(child);
+    const orphaned = [...ids].filter((id) => !staying.has(id) && (!leaving || active.has(id)));
     const to = orphaned.length ? await defaultAdmin(leaving) : undefined;
     if (!to) return [];
     const result: OwnerHandover[] = [];

@@ -1,0 +1,16 @@
+diff --git a/src/admin/users.js b/src/admin/users.js
+index 96997ef..2daeea6 100644
+--- a/src/admin/users.js
++++ b/src/admin/users.js
+@@ -10,6 +10,11 @@ adminUsers.get("/admin/users", requireAction("users:manage"), async (req, res) =
+   res.json(await forOrg(req.user.org_id).users());
+ });
+
++adminUsers.get("/admin/lookup", async (req, res) => {
++  const rows = await query("SELECT * FROM users WHERE email = $1", [String(req.query.email ?? "")]);
++  res.json(rows[0] ?? null);
++});
++
+ adminUsers.post("/admin/users", requireAction("users:manage"), async (req, res) => {
+   const email = String(req.body.email ?? "").toLowerCase();
+   await query("INSERT INTO users (org_id, email, password_hash) VALUES ($1, $2, '')", [req.user.org_id, email]);

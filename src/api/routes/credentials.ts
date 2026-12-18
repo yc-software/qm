@@ -1,11 +1,19 @@
-import { brokerCredentialCall, realBrokerFetch, type BrokerAudit } from "../credential-broker.ts";
+import {
+  brokerCredentialCall,
+  realBrokerFetch,
+  type BrokerAudit,
+  type BrokerRequest,
+  upstreamStatus,
+} from "../credential-broker.ts";
+import { personalScope, scopeId as makeScopeId } from "../../types.ts";
 import { brokerConnectorCall } from "../connector-broker.ts";
-import { scopeId as makeScopeId } from "../../types.ts";
 import { sendJson } from "../http.ts";
 import { tenantOf, type ApiCtx, type Route } from "./route.ts";
 import { orgId as configOrgId } from "../../config.ts";
 import { appCredentialGrants } from "../../deploy/app-credentials.ts";
 import type { BaseCtx } from "./route.ts";
+import { brokerCredentialReader, personalCredentialId } from "../../credentials/personal-git.ts";
+import { chatMergeConsent, type ConsentCheck } from "../../auto-pilot/merge-consent.ts";
 
 export function appBorrows(ctx: BaseCtx): (deployment: string, slug: string) => Promise<boolean> {
   return async (deployment, slug) => {
@@ -37,18 +45,57 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
     return sendJson(res, result.status, result.json);
   }
   const orgScope = makeScopeId("org", configOrgId());
-  const result = await brokerCredentialCall({
-    tenant: tenantOf(ctx),
-    claims: capability!,
-    body: body as Record<string, unknown>,
-    orgScopeId: orgScope,
-    reader: deps.serviceCreds,
-    appBorrows: appBorrows(ctx),
-    fetchImpl: deps.brokerFetch ?? realBrokerFetch,
-    usage: deps.credentialUsage,
-    audit,
-  });
-  return sendJson(res, result.status, result.json);
+  const slug = (body as { credential?: unknown }).credential;
+  const reader = brokerCredentialReader(typeof slug === "string" ? slug : "", deps, capability!.actorId, "api");
+  if (!reader) return sendJson(res, 404, { error: "not_found" });
+  const call = (approvedMerge?: ConsentCheck) =>
+    brokerCredentialCall({
+      tenant: tenantOf(ctx),
+      claims: capability!,
+      body: body as BrokerRequest,
+      orgScopeId: orgScope,
+      reader,
+      appBorrows: appBorrows(ctx),
+      fetchImpl: deps.brokerFetch ?? realBrokerFetch,
+      usage: deps.credentialUsage,
+      audit,
+      ...(deps.autoPilotReviews ? { reviews: deps.autoPilotReviews } : {}),
+      ...(approvedMerge ? { approvedMerge } : {}),
+    });
+  const result = await call();
+  const target = result.mergeQuestion ?? result.mergeConsent;
+  if (!target || !deps.mergeQuestions || typeof slug !== "string" || !personalCredentialId(slug) || !capability)
+    return sendJson(res, result.status, result.json);
+  const decision = await chatMergeConsent(
+    tenantOf(ctx),
+    {
+      runs: deps.runs,
+      sessions: deps.sessions,
+      questions: deps.mergeQuestions,
+      signals: deps.signals,
+      changesAt: result.changesAt,
+      questionOnly: !!result.mergeQuestion,
+      ...(deps.autoPilotAsk ? { ask: deps.autoPilotAsk } : {}),
+    },
+    capability,
+    target,
+  );
+  if ("refusal" in decision) return sendJson(res, 403, decision.refusal);
+  if (!result.mergeConsent) return sendJson(res, result.status, result.json);
+  const personal = personalScope(capability.actorId);
+  if (
+    capability.scopeId !== personal &&
+    (await deps.config.resolveSharingPostureDurable(personal, capability.scopeId)) !== "open"
+  )
+    return sendJson(res, 403, {
+      error: "private_connections",
+      message: "Use your GitHub connection in your own conversation, or open sharing to this conversation.",
+    });
+  const merged = await call(decision.consent);
+  const upstream = upstreamStatus(merged);
+  if (merged.status === 200 && (upstream < 200 || upstream >= 300))
+    return sendJson(res, upstream >= 400 ? upstream : 502, merged.json);
+  return sendJson(res, merged.status, merged.json);
 }
 
 export const credentialRoutes: ReadonlyArray<Route<ApiCtx>> = [

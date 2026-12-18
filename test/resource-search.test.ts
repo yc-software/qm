@@ -8,6 +8,7 @@ import test from "node:test";
 import { buildApp } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { personalScope } from "../src/types.ts";
+import { sharedChatScope } from "../src/sessions/shared-chat.ts";
 
 function fresh() {
   return buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "resource-search-")), seedSkills: false }));
@@ -62,26 +63,24 @@ test("resource search filters private data, includes owned drafts, and bounds sn
   });
 });
 
-test("revoked project membership removes both project and cron hits, even for the creator", async () => {
+test("revoked shared-chat membership removes cron hits, even for the creator", async () => {
   const { app } = fresh();
   await app.upsertDirectory([
     { principalId: "owner", displayName: "Owner", type: "internal" },
     { principalId: "member", displayName: "Member", type: "internal" },
   ]);
-  const project = await app.createProject("owner", "Zanzibar launch");
-  assert.ok(project);
-  await app.addProjectMember(project.id, "owner", "member");
+  const chat = (await app.spawnSession("owner", { scopeId: personalScope("owner") }))!.session;
+  assert.equal((await app.addSessionParticipants(testTenant, chat.id, "owner", ["member"], ["member"])).status, "ok");
   const cron = await app.createCron({
     owner: "member",
     createdBy: "member",
-    ownerScopeId: project.scopeId,
+    ownerScopeId: sharedChatScope(chat.threadRef),
     action: "zanzibar work",
     schedule: { everyMs: 60000 },
   });
   let result = await app.searchResources(testTenant, "member", "zanzibar");
   assert.ok(result.hits.some((h) => h.id === cron.id));
-  assert.ok(result.hits.some((h) => h.id === project.scopeId));
-  await app.removeProjectMember(project.id, "owner", "member");
+  assert.equal((await app.removeSessionParticipant(testTenant, chat.id, "owner", "member")).status, "ok");
   result = await app.searchResources(testTenant, "member", "zanzibar");
   assert.equal(result.hits.length, 0);
 });
@@ -156,7 +155,7 @@ test("published skill search resolves shadowing without calling the full visible
   assert.ok(result.hits[0]!.snippet.includes(personalScope("U1")));
 });
 
-test("webhook search uses the existing owner and project controls without exposing verification secrets", async () => {
+test("webhook search uses the existing owner and scope controls without exposing verification secrets", async () => {
   const { app } = fresh();
   const own = await app.createWebhook({
     owner: "U1",

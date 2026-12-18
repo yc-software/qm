@@ -34,9 +34,9 @@ test("conditional grant compensation preserves a newer full-tuple write", async 
     grantedBy: "concurrent-governor",
   };
   await acl.grant(tenant, original);
-  assert.equal(await acl.replaceGrantsIfCurrent(tenant, owner, ref, [original], [forward], "editor"), true);
+  assert.equal(await acl.replaceGrantsIfCurrent(tenant, owner, ref, [original], [forward]), true);
   await acl.grant(tenant, concurrent);
 
-  assert.equal(await acl.replaceGrantsIfCurrent(tenant, owner, ref, [forward], [original], "editor"), false);
+  assert.equal(await acl.replaceGrantsIfCurrent(tenant, owner, ref, [forward], [original]), false);
   assert.deepEqual(await acl.grantsFor(tenant, owner, ref), [forward, concurrent]);
 });

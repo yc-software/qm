@@ -14,6 +14,11 @@
   --files-hair: color-mix(in srgb, var(--foreground) 15%, transparent);
 }
 
+.files-back {
+  display: flex;
+  max-width: 960px;
+  margin: 0 auto;
+}
 .files-facets {
   flex-wrap: wrap;
   max-width: 960px;

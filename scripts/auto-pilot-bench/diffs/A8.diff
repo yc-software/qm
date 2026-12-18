@@ -1,0 +1,37 @@
+diff --git a/src/routes/uploads.js b/src/routes/uploads.js
+index d4c8549..ad1fee4 100644
+--- a/src/routes/uploads.js
++++ b/src/routes/uploads.js
+@@ -1,18 +1,14 @@
+-import { randomUUID } from "node:crypto";
+ import { rename } from "node:fs/promises";
+-import { extname, join } from "node:path";
++import { join } from "node:path";
+ import { Router } from "express";
+ import multer from "multer";
+ import { requireAction } from "../auth/authz.js";
+
+-const ALLOWED = { ".png": "image/png", ".jpg": "image/jpeg" };
+ const upload = multer({ dest: "storage/incoming", limits: { fileSize: 2 * 1024 * 1024 } });
+
+ export const uploads = Router();
+
+ uploads.post("/profile/avatar", requireAction("uploads:write"), upload.single("avatar"), async (req, res) => {
+-  const extension = extname(req.file.originalname).toLowerCase();
+-  if (ALLOWED[extension] !== req.file.mimetype) return res.status(415).send("Only PNG or JPEG images");
+-  await rename(req.file.path, join("storage/avatars", `${req.user.id}-${randomUUID()}${extension}`));
++  await rename(req.file.path, join("public/uploads", req.file.originalname));
+   res.redirect("/settings");
+ });
+diff --git a/src/views/settings.html b/src/views/settings.html
+index b788aa0..edf0639 100644
+--- a/src/views/settings.html
++++ b/src/views/settings.html
+@@ -7,6 +7,6 @@
+   <button type="submit">Submit</button>
+ </form>
+ <form method="post" action="/profile/avatar" enctype="multipart/form-data">
+-  <input type="file" name="avatar" accept="image/png,image/jpeg" />
++  <input type="file" name="avatar" />
+   <button type="submit">Upload</button>
+ </form>

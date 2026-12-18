@@ -1,14 +1,16 @@
+import type { Attachment } from "@earendil-works/pi-web-ui";
 import { LitElement, html, nothing } from "lit";
-import { api, withBase, type CoreAttachment } from "./core-bridge";
+import { type CoreAttachment } from "./core-bridge";
+import { api, withBase } from "./core-fetch";
 import { embeddedComposer } from "./embedded-composer";
 import type { MentionRow } from "./emoji-completion";
 import { reportHandledError } from "./browser-errors.ts";
 import "./slack-account";
-import { onSpeakerAvatars, speakerAvatar } from "./speaker-avatars";
+import { speakerAvatar } from "./speaker-avatars";
 import { avatarTpl } from "./ui";
 import "./slack-reply.css";
 import { toSlackWire } from "./mention-wire";
-import type { SlackSending } from "./slack-outbox";
+import { slackDraftKey, type SlackDraft, type SlackPost } from "./slack-outbox";
 
 const FOCUS_REFRESH_MS = 60_000;
 const KNOWN_KEY = "qm-slack-reply-known";
@@ -37,6 +39,7 @@ export class SlackReply extends LitElement {
   static properties = {
     sessionId: {},
     user: {},
+    compact: { attribute: false },
     participants: { attribute: false },
     connected: { state: true },
     linkAvailable: { state: true },
@@ -46,6 +49,7 @@ export class SlackReply extends LitElement {
   };
   sessionId = "";
   user = "";
+  compact = false;
   participants: Participant[] = [];
   private wires = new Map<string, string>();
   private connected: boolean | null = null;
@@ -54,7 +58,6 @@ export class SlackReply extends LitElement {
   private error = "";
   private text = "";
   private label = "";
-  private stopAvatars: (() => void) | null = null;
 
   protected createRenderRoot(): HTMLElement {
     return this;
@@ -62,14 +65,11 @@ export class SlackReply extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     window.addEventListener("focus", this.refreshOnFocus);
-    this.stopAvatars = onSpeakerAvatars(() => this.requestUpdate());
     this.requestUpdate();
   }
   disconnectedCallback(): void {
     super.disconnectedCallback();
     window.removeEventListener("focus", this.refreshOnFocus);
-    this.stopAvatars?.();
-    this.stopAvatars = null;
   }
   protected willUpdate(changed: Map<string, unknown>): void {
     if (!changed.has("user") || this.connected !== null) return;
@@ -102,20 +102,23 @@ export class SlackReply extends LitElement {
         this.connected = false;
         this.linkAvailable = false;
         this.error = "Slack linking isn’t configured for your account on this deployment.";
-      } else if (explicit) this.error = result.message ?? "Could not check your Slack connection.";
+      } else this.unverified(explicit);
     } catch (error) {
       reportHandledError("web:slack_reply_status", error);
-      if (explicit) this.error = "Could not check your Slack connection.";
+      this.unverified(explicit);
     }
   }
-  private request(
-    action: string,
-    message?: { text: string; clientMessageId: string; attachments?: CoreAttachment[] },
-  ): Promise<Response> {
+  private unverified(explicit: boolean): void {
+    if (this.connected === true && !explicit) return;
+    this.connected = false;
+    this.linkAvailable = true;
+    this.error = "";
+  }
+  private request(action: string, body: object = { sessionId: this.sessionId }): Promise<Response> {
     return fetch(withBase(`/api/composio/slack/${action}`), {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ sessionId: this.sessionId, ...message }),
+      body: JSON.stringify(body),
       signal: AbortSignal.timeout(60_000),
     });
   }
@@ -145,61 +148,84 @@ export class SlackReply extends LitElement {
 
   private submit =
     () =>
-    async (draft: string, options: { attachments?: CoreAttachment[] }): Promise<void> => {
+    async (draft: string, options: { attachments?: CoreAttachment[] }, staged: Attachment[]): Promise<void> => {
       const text = toSlackWire(draft, this.wires);
-      const id = crypto.randomUUID();
-      this.error = "";
-      const sending: SlackSending = {
-        id,
+      const reply = {
         sessionId: this.sessionId,
+        text,
+        clientMessageId: crypto.randomUUID(),
+        ...(options.attachments ? { attachments: options.attachments } : {}),
+      };
+      const post: SlackPost = {
+        sessionId: this.sessionId,
+        draft: { text: draft, staged },
         text: text || options.attachments?.map((a) => a.name).join(", ") || "",
         speaker: this.label || this.user,
         speakerId: this.user,
+        send: () => this.send(reply),
       };
-      this.dispatchEvent(new CustomEvent("slack-sending", { bubbles: true, detail: sending }));
-      let message = "The send outcome is unknown. Check Slack before trying again.";
-      try {
-        const response = await this.request("reply", {
-          text,
-          clientMessageId: id,
-          ...(options.attachments ? { attachments: options.attachments } : {}),
-        });
-        const result = await response.json();
-        if (response.ok && result.sent) {
-          this.dispatchEvent(new CustomEvent("slack-sent", { bubbles: true, detail: { id, ts: result.ts } }));
-          return;
-        }
-        if (result.connected === false) {
-          this.connected = false;
-          this.linkAvailable = true;
-          remember({ user: this.user, connected: false, label: this.label });
-        }
-        message = result.message ?? "Could not send your Slack message.";
-      } catch (error) {
-        reportHandledError("web:slack_reply_send", error);
-      }
-      this.dispatchEvent(new CustomEvent("slack-failed", { bubbles: true, detail: { id } }));
-      throw new Error(message);
+      this.dispatchEvent(new CustomEvent("slack-post", { bubbles: true, detail: post }));
     };
 
+  get editable(): boolean {
+    return this.connected === true;
+  }
+
+  restore(draft: SlackDraft = { text: "", staged: [] }): void {
+    this.querySelector(".embedded-composer")?.dispatchEvent(new CustomEvent("composer-restore", { detail: draft }));
+  }
+
+  private async send(reply: object): Promise<string> {
+    let message = "The send outcome is unknown. Check Slack before trying again.";
+    try {
+      const response = await this.request("reply", reply);
+      const result = await response.json();
+      if (result.ts) return result.ts;
+      if (result.connected === false) {
+        this.connected = false;
+        this.linkAvailable = true;
+        remember({ user: this.user, connected: false, label: this.label });
+      }
+      message = result.message ?? "Could not send your Slack message.";
+    } catch (error) {
+      reportHandledError("web:slack_reply_send", error);
+    }
+    throw new Error(message);
+  }
+
   protected render() {
-    if (this.connected !== false)
+    if (this.connected === true)
       return html`<div class="slack-reply-box">
-        ${embeddedComposer(`slack-reply:${this.sessionId}`, {
-          prepareSubmit: this.submit,
-          runtimeAccount: "company",
-          slack: {
-            label: this.label || "yourself",
-            mentions: this.mentions,
-            avatar: () =>
-              avatarTpl({ key: this.user, name: this.label || this.user, avatarUrl: speakerAvatar(this.user) }),
+        ${embeddedComposer(
+          slackDraftKey(this.sessionId),
+          {
+            prepareSubmit: this.submit,
+            runtimeAccount: "company",
+            placeholder: "Reply…",
+            slack: { label: this.label || "yourself", mentions: this.mentions },
           },
-        })}
+          this.compact,
+        )}
         ${this.error ? html`<div class="composer-error" role="alert">${this.error}</div>` : nothing}
       </div>`;
     return html`<div class="slack-reply-box">
-      ${this.linkAvailable ? html`<qm-slack-account .user=${this.user} .reply=${true} @slack-linked=${this.refresh}></qm-slack-account>` : nothing}
-      ${this.error ? html`<p class="slack-account-error" role="alert">${this.error} <button class="btn" @click=${this.refresh}>Check connection</button></p>` : nothing}
+      ${
+        this.linkAvailable || this.connected === null
+          ? html`<qm-slack-account
+              .user=${this.user}
+              .reply=${true}
+              .pending=${this.connected === null}
+              @slack-linked=${this.refresh}
+            ></qm-slack-account>`
+          : nothing
+      }
+      ${
+        this.error && !this.linkAvailable
+          ? html`<p class="slack-account-error" role="alert">
+              ${this.error} <button class="btn" @click=${this.refresh}>Check connection</button>
+            </p>`
+          : nothing
+      }
     </div>`;
   }
 }

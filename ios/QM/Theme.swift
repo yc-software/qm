@@ -66,6 +66,8 @@ enum QMTheme {
   @MainActor static var border: Color { ink.opacity(0.12) }
   static let navy = Color(red: 0.106, green: 0.188, blue: 0.263)
   static let unread = Color(red: 47 / 255, green: 129 / 255, blue: 247 / 255)
+  static let mention = Color(red: 231 / 255, green: 0, blue: 11 / 255)
+  static let onMention = Color.white
   /// An "on" switch track — the web's `--success`.
   static let switchOn = Color(
     uiColor: UIColor { traits in
@@ -191,13 +193,7 @@ struct WelcomeView: View {
             }
             if model.client != nil {
               Button {
-                Task {
-                  if model.client?.hasSession == true {
-                    await model.restore()
-                  } else {
-                    await model.authenticate()
-                  }
-                }
+                Task { await model.signInOrRestore() }
               } label: {
                 HStack(spacing: 14) {
                   Image(systemName: "person.crop.circle")
@@ -325,5 +321,11 @@ struct NativeWave: View {
     .frame(maxWidth: 25, maxHeight: 16)
     .clipped()
     .accessibilityLabel("Working")
+  }
+}
+
+struct NativeWorkingMark: View {
+  var body: some View {
+    NativeWave().frame(width: 19, height: 12).foregroundStyle(.blue).accessibilityHidden(true)
   }
 }

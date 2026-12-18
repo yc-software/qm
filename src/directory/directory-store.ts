@@ -1,3 +1,4 @@
+import type { TeamsBot } from "../surfaces/teams/ids.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { PrincipalType, ScopeId } from "../types.ts";
 
@@ -31,6 +32,29 @@ export interface ChannelMembershipFacts extends ScopeMembershipFacts {
   isPrivate: boolean | undefined;
 }
 
+export interface RosterCoverageRoom {
+  surface: string;
+  id: string;
+  kind?: "channel" | "group";
+}
+
+export interface RosterCoverageInfo {
+  kind: "channel" | "group";
+  covers: boolean;
+  isExternal: boolean;
+  observed: boolean;
+}
+
+export interface RosterCoverageResult {
+  rooms: Map<string, RosterCoverageInfo>;
+  channelsSyncedAt?: number;
+  groupsSyncedAt?: number;
+}
+
+export function rosterCoverageKey(surface: string, id: string): string {
+  return `${surface}\0${id}`;
+}
+
 export interface ChannelMembership {
   channelId: string;
   principalId: string;
@@ -42,10 +66,6 @@ export interface GroupMembership {
 }
 
 export type GroupResolution = { kind: "one"; groupId: string } | { kind: "none" };
-
-export function groupParticipantsKey(participants: readonly string[]): string {
-  return [...new Set(participants.filter((p) => p))].sort().join(",");
-}
 
 interface SignInTenant {
   id: string;
@@ -75,11 +95,13 @@ export interface DirectoryStore {
     partial?: boolean,
   ): Promise<boolean>;
   list(): Promise<DirectoryMember[]>;
+  people(tenant: Tenant, limit: number): Promise<DirectoryMember[]>;
   teammateName(tenant: Tenant, principalId: string): Promise<string | null>;
   listChannels(): Promise<DirectoryChannel[]>;
   getMany(principalIds: readonly string[]): Promise<Map<string, DirectoryMember>>;
   get(principalId: string): Promise<DirectoryMember | null>;
   getBySlackIds(slackIds: readonly string[]): Promise<Map<string, DirectoryMember>>;
+  membersForSlackUser(slackUserId: string): Promise<DirectoryMember[]>;
   resolve(query: string): Promise<RecipientResolution>;
   resolveChannel(query: string): Promise<ChannelResolution>;
   channelMember(channelId: string, principalId: string): Promise<boolean>;
@@ -89,7 +111,9 @@ export interface DirectoryStore {
   channelRosters?(tenant: Tenant, channelIds: readonly string[]): Promise<Map<string, string[]>>;
   rosterPrincipalIds(kind: "channel" | "group", id: string): Promise<string[]>;
   channelPrivacy(channelId: string): Promise<boolean | undefined>;
+  channelsByIds(tenant: Tenant, channelIds: readonly string[]): Promise<Map<string, DirectoryChannel>>;
   rosterCoversAudience(id: string, kind?: "channel" | "group"): Promise<boolean | undefined>;
+  rosterCoverage(tenant: Tenant, rooms: readonly RosterCoverageRoom[]): Promise<RosterCoverageResult>;
   replaceGroups(
     groupMembers: GroupMembership[],
     syncedAt?: number,
@@ -110,18 +134,20 @@ export interface DirectoryStore {
   listGroupsFor(principalId: string): Promise<string[]>;
   conversationMembers(kind: "channel" | "group", id: string): Promise<DirectoryMember[] | undefined>;
   groupRosters(groupIds: readonly string[]): Promise<Map<string, DirectoryMember[]>>;
-  listChannelsFor(principalId: string): Promise<DirectoryChannel[]>;
+  listChannelsFor(principalId: string, channelIds?: readonly string[]): Promise<DirectoryChannel[]>;
   memberRecallRooms?(
     tenant: Tenant,
     actorId: string,
     sessionId?: string,
     isActiveMember?: (principalId: string) => boolean,
+    readableBots?: readonly { id: string; name: string }[],
   ): Promise<Map<ScopeId, MemberRecallRoom>>;
   setWorkspace(meta: DirectoryMeta): Promise<void>;
   meta(): Promise<DirectoryMeta>;
   tenantsForEmail?(email: string): Promise<SignInTenant[]>;
   tenantsForPrincipal?(principal: string): Promise<SignInTenant[]>;
   setAppHandle?(handle: string): Promise<"ok" | "taken" | "app_taken">;
+  setTeamsBot?(tenant: Tenant, bot: TeamsBot | null): Promise<"ok" | "taken">;
   tenantForAppHost?(label: string): Promise<string | undefined>;
 }
 

@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createOrchestrator, type OrchestratorInput } from "../src/core/orchestrator.ts";
+import { createOrchestrator } from "../src/core/orchestrator.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { createAclStore } from "../src/acl/acl-store.ts";
 import { createResolutionService } from "../src/resolution/resolution-service.ts";
@@ -23,10 +23,11 @@ import { createPostgresMemoryService } from "../src/memory/postgres-memory-servi
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
 import { testConfigStore, testDatabaseUrl, testDeployBackings, testMap } from "./support/test-database.ts";
 import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
+import type { NonWebInput } from "./support/turn-extra.ts";
 
 const ORG = "default-org";
 const actor: Principal = { id: "U1", type: "internal" };
-const dm = (thread: string, text: string): Omit<OrchestratorInput, "background"> => ({
+const dm = (thread: string, text: string): NonWebInput => ({
   surface: "test",
   actor,
   conversation: { kind: "dm", threadRef: thread, audience: [actor] } as Conversation,

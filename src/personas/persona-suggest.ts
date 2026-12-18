@@ -1,4 +1,4 @@
-import { validProjectIcon } from "../projects/project-store.ts";
+import { validIcon } from "../util/icon.ts";
 import { reportFailure } from "../util/errors.ts";
 import { outermostJsonObject, snippet, untrustedText } from "../util/text.ts";
 
@@ -125,7 +125,7 @@ function parseSuggestion(raw: string | undefined): Partial<PersonaSuggestion> {
   return {
     ...(name ? { name } : {}),
     ...(description ? { description } : {}),
-    ...(icon.value !== "🤖" && validProjectIcon(icon) ? { icon } : {}),
+    ...(icon.value !== "🤖" && validIcon(icon) ? { icon } : {}),
   };
 }
 

@@ -21,6 +21,11 @@ const { vite, close } = await browserEnv({
     if (String(input) === "/api/apps")
       return Response.json({ apps: [{ id: "new", displayName: "Tracker", ownerScopeId: "personal:ada" }] });
     if (method === "DELETE") pins = pins.filter((p) => !String(input).endsWith(p.id));
+    if (method === "PUT" && String(input) === "/api/app-pins") {
+      const { order } = JSON.parse(String(init?.body)) as { order: string[] };
+      pins = order.map((id) => pins.find((p) => p.id === id)!);
+      return Response.json({ limit: 2, pins });
+    }
     if (method === "PUT") return Response.json({ error: "pin_limit", limit: 2, pins }, { status: 409 });
     return Response.json({ limit: 2, pins });
   },
@@ -59,6 +64,35 @@ test("pinned rows grey out lost apps, and the pin button unpins without opening 
   );
 });
 
+test("dragging a pinned row above another saves the new order", async () => {
+  pins = [pin("cal-1", "Calendar"), pin("todo-1", "To-dos")];
+  await refreshPins();
+  draw();
+  const [cal, todos] = [...nav.querySelectorAll<HTMLAnchorElement>(".pinned-app-row")];
+  const data = { types: [] as string[], setData: (type: string) => data.types.push(type) };
+  const drag = (row: Element, type: string) =>
+    row.dispatchEvent(
+      Object.assign(new window.Event(type, { bubbles: true, cancelable: true }), { dataTransfer: data }),
+    );
+  drag(todos!, "dragstart");
+  drag(cal!, "dragover");
+  draw();
+  assert.ok(nav.querySelector(".pinned-app-row.pin-drop-before"));
+  drag(cal!, "drop");
+  await new Promise((r) => setTimeout(r, 0));
+  draw();
+  assert.ok(calls.includes("PUT /api/app-pins"));
+  assert.deepEqual(
+    [...nav.querySelectorAll(".pinned-app-row")].map((r) => r.textContent?.trim()),
+    ["To-dos", "Calendar"],
+  );
+  await refreshPins();
+  assert.deepEqual(
+    pinsState.pins.map((p: { id: string }) => p.id),
+    ["todo-1", "cal-1"],
+  );
+});
+
 test("the Apps page pin button pins without opening the app, and at the limit asks which pin to replace", async () => {
   pins = [pin("cal-1", "Calendar"), pin("b", "Board")];
   appState.currentView = "apps";
@@ -75,4 +109,13 @@ test("the Apps page pin button pins without opening the app, and at the limit as
   assert.match(dialog?.textContent ?? "", /Replace a pin with Tracker\?/);
   assert.equal(dialog?.querySelectorAll("li").length, 2);
   assert.ok(!calls.some((c) => c.startsWith("DELETE /api/app-pins/b")));
+});
+
+test("loading pins with To-dos starts its list once, before it is opened", async () => {
+  await vite.ssrLoadModule("/src/todos-app.ts");
+  pins = [pin("seed:todos", "To-dos", "seed_pending", { seed: "todos" })];
+  await refreshPins();
+  await refreshPins();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(calls.filter((c) => c.startsWith("GET /api/todos")).length, 1);
 });

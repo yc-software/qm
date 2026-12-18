@@ -38,7 +38,7 @@ enum ResourceSearchKind: String, CaseIterable {
     case .crons: "Crons"
     case .apps: "Apps"
     case .webhooks: "Webhooks"
-    case .contexts: "Projects"
+    case .contexts: "Contexts"
     }
   }
 
@@ -48,7 +48,7 @@ enum ResourceSearchKind: String, CaseIterable {
     case .crons: "clock"
     case .apps: "square.stack.3d.up"
     case .webhooks: "bolt.horizontal"
-    case .contexts: "folder"
+    case .contexts: "rectangle.3.group"
     }
   }
 
@@ -214,7 +214,7 @@ struct SearchView: View {
       if !model.active {
         ContentUnavailableView(
           "Find past work", systemImage: "magnifyingglass",
-          description: Text("Search conversations, skills, crons, apps, webhooks and projects."))
+          description: Text("Search conversations, skills, crons, apps, webhooks and contexts."))
       }
     }
     .task(id: model.query) { await model.search() }
@@ -277,7 +277,7 @@ enum NativeResourceTarget {
   case cron(CronsModel, NativeCron)
   case app(NativeApp)
   case webhook(WebhooksModel, NativeWebhook)
-  case project(ProjectsModel, WorkspaceContext)
+  case context(ContextsModel, WorkspaceContext)
 
   @MainActor
   static func resolve(_ hit: ResourceSearchHit, client: APIClient, user: String) async throws
@@ -312,10 +312,10 @@ enum NativeResourceTarget {
       try loaded(model.error)
       return model.webhooks.first { $0.id == hit.id }.map { .webhook(model, $0) }
     case .contexts:
-      let model = ProjectsModel(client: client, user: user)
+      let model = ContextsModel(client: client, user: user)
       await model.load()
       try loaded(model.error)
-      return model.contexts.first { $0.scopeId == hit.id }.map { .project(model, $0) }
+      return model.contexts.first { $0.scopeId == hit.id }.map { .context(model, $0) }
     case nil:
       return nil
     }
@@ -340,8 +340,8 @@ struct NativeResourceDestination: View {
         case .app(let app): NativeAppDetail(client: client, user: user, original: app)
         case .webhook(let model, let webhook):
           NativeWebhookDetail(model: model, original: webhook, user: user)
-        case .project(let model, let context):
-          ProjectDetailView(
+        case .context(let model, let context):
+          ContextDetailView(
             model: model, original: context,
             identity: Identity(user: user, companyName: nil, displayName: nil))
         }

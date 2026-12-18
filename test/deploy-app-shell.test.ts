@@ -11,7 +11,7 @@ import { createDeployStore } from "../src/deploy/deploy-store.ts";
 import { createDeployService } from "../src/deploy/deploy-service.ts";
 import { createAclStore } from "../src/acl/acl-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
-import { createCanReadScope, createCanWriteScope } from "../src/resolution/scope-membership.ts";
+import { createCanReadScope, createCanWriteAnyScope } from "../src/resolution/scope-membership.ts";
 import { createHmac } from "node:crypto";
 import { scopeId, personalScope } from "../src/types.ts";
 
@@ -45,7 +45,7 @@ function appServingUpstream(upstreamPort: number) {
     auditLog,
     acl,
     canReadScope: createCanReadScope({ directory }),
-    canWriteScope: createCanWriteScope({ directory }),
+    canWriteAnyScope: createCanWriteAnyScope({ directory }),
     deployDir: mkdtempSync(join(tmpdir(), "app-shell-")),
   });
   const app = createApp({
@@ -367,7 +367,7 @@ test("app shell: manage grants are checked on every navigation and version reque
 test("app shell: a manager from the creation scope can load the app and its assets without a read grant", async () => {
   const f = await widgetFixture();
   try {
-    await f.acl.revoke(tenant, f.d.ownerScopeId, `deployment:${f.d.id}`, scopeId("channel", "CBUILT"), "U1");
+    await f.acl.revoke(tenant, f.d.ownerScopeId, `deployment:${f.d.id}`, scopeId("channel", "CBUILT"));
     await f.directory.replaceChannels(
       [{ channelId: "CBUILT", name: "builders", isPrivate: true }],
       [{ channelId: "CBUILT", principalId: "U2" }],
@@ -474,4 +474,11 @@ test("app shell: access summary wording", async () => {
   assert.equal(mixed.detail, "Shared with 1 channel and 1 person");
   const org = appAccess({ ...base, grantees: [{ scope: "org:acme" }], orgName: "Acme" });
   assert.deepEqual([org.label, org.detail], ["Acme", "Anyone signed in to Acme can open"]);
+  const orgOwned = appAccess({
+    ...base,
+    ownerScopeId: "org:acme",
+    grantees: [{ scope: personalScope("a") }],
+    orgName: "Acme",
+  });
+  assert.deepEqual([orgOwned.level, orgOwned.label], ["org", "Acme"]);
 });

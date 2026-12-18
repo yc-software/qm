@@ -1,10 +1,11 @@
 import { isSystemActor, personaSlackAccount } from "../types.ts";
 import { AUTOMATION_SESSION_SURFACES } from "../../plugins/chassis/src/session-surfaces.ts";
+import { surfaceClient } from "../../plugins/chassis/src/client-surface.ts";
 import { externalSlackRequestAllowed } from "../resolution/external-slack.ts";
 import { createPersonNames } from "../identity/person-names.ts";
 import { cleanDisplayName } from "../identity/user-store.ts";
 import { turnModelRefusal } from "./runtime-config.ts";
-import type { Run } from "../runs/run-store.ts";
+import type { Run, RunStore } from "../runs/run-store.ts";
 import {
   classifySteerResult,
   type SignalLookupRef,
@@ -21,6 +22,7 @@ import {
 } from "../sessions/session-syscalls.ts";
 import { isUserItem } from "../sessions/items.ts";
 import type { Conversation, Principal, TurnRequest, TurnResult } from "../types.ts";
+import { LINKED_CHAT_QUEUE_ONLY, linkedDirectChatRef } from "./linked-web-session.ts";
 import { conversationWriteAccess } from "./conversation-write-access.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
 import { unsharedAppRefusal } from "../personas/persona-service.ts";
@@ -37,18 +39,21 @@ import { replayableRequest } from "../core/orchestrator/turn-helpers.ts";
 import { rosterChanged } from "../core/orchestrator/admit.ts";
 import {
   desktopClientForTurn,
+  isOwnWork,
   isPersonAuthored,
   isSessionTurn,
+  personSpokeTurn,
   spokenByPerson,
   withMessageId,
 } from "../core/turn-origin.ts";
 import { isTerminal, leaseLapsed } from "../runs/run-store.ts";
 import type { SessionStateEvent } from "../runs/session-state-bus.ts";
-import { turnRuntimePurpose } from "../core/turn-options.ts";
+import { turnRuntimePurpose, usesModelPicker } from "../core/turn-options.ts";
 import { turnModelOptions } from "../agent/runtime-choice.ts";
 import { canonicalPerson, personIds, samePerson } from "../directory/person.ts";
 import { reportFailureAs, swallowAs } from "../util/errors.ts";
 import { APPROVAL_DECISION_SIGNAL_TEXT, executesOnApprove } from "../core/orchestrator/approvals.ts";
+import { visibleCall } from "../core/approval-requester.ts";
 import { sleep } from "../util/async.ts";
 import { APPROVAL_SURFACE } from "../triggers/approval-continuation.ts";
 
@@ -60,6 +65,17 @@ import type { AppHelpers } from "./app-helpers.ts";
 import type { AmbientHelpers } from "./app-ambient.ts";
 
 const freshSteerTs = () => `${Date.now()}.${crypto.randomUUID().slice(0, 8)}`;
+
+function personalQueueInput({ request }: Run) {
+  return (
+    isPersonAuthored(request.origin.kind) &&
+    !isSessionTurn(request) &&
+    !request.botActor &&
+    !request.approval &&
+    !request.envelopeWrapped &&
+    !request.proactiveOpener
+  );
+}
 
 export function createTurnMethods(
   deps: AppDeps,
@@ -92,8 +108,10 @@ export function createTurnMethods(
     approvalResumable,
     approvalVisibleToViewer,
     pendingApprovalForSession,
+    approvalsAwaitingDecision,
     pendingApprovalResultForThread,
     viewerMayUseRun,
+    runsVisibleTo,
     sessionForViewer,
     ownedSignalRun,
     resolveSteeredSignal,
@@ -249,7 +267,12 @@ export function createTurnMethods(
       if (session) return (await stopSessionRuns(stopDeps, session, { reason, scope, botRunsOnly })).length > 0;
       if (!run || run.status === "done" || run.status === "failed" || (botRunsOnly && !run.request.botActor))
         return false;
-      await stopDeps.signals.send(run.id, { kind: "abort", reason, ...(scope ? { scope } : {}) });
+      await stopDeps.signals.send(run.id, {
+        kind: "abort",
+        reason,
+        ...(scope ? { scope } : {}),
+        ...(botRunsOnly ? { botRunsOnly: true } : {}),
+      });
       if (run.status === "pending") await deps.runs.withdraw(run.id);
       return true;
     };
@@ -257,7 +280,11 @@ export function createTurnMethods(
   }
   const stopRun = (run: Run, tree: boolean, botRunsOnly = false) => stopThread(run.sessionId, run, tree, botRunsOnly);
   const methods: ReturnType<typeof createTurnMethods> = {
-    async turn(req: TurnRequest, replay?: { signalDedupKey: string }): Promise<TurnResult> {
+    async turn(
+      req: TurnRequest,
+      replay?: { signalDedupKey: string },
+      queue?: RunStore["enqueue"],
+    ): Promise<TurnResult> {
       const historicalSlack = Object.keys(deps.externalSlackPolicies ?? {}).length
         ? (await deps.sessions.getByThread(req.conversation.threadRef))?.surface === "slack"
         : false;
@@ -294,9 +321,9 @@ export function createTurnMethods(
       }
       const access = await conversationWriteAccess(deps, h, req, actor, Boolean(replay));
       if (!access.ok) return { status: "refused", reason: access.reason };
-      const project = access.project;
+      const roster = access.roster;
       const conversationRef = req.conversation.channelRef;
-      let sessionParticipantIds = project ? [...project.memberIds] : undefined;
+      let sessionParticipantIds = roster ? [...roster.memberIds] : undefined;
 
       if (
         req.surface &&
@@ -308,10 +335,10 @@ export function createTurnMethods(
         sessionParticipantIds = [actor.id];
       }
 
-      async function withCurrentProjectRoster<T>(fn: () => Promise<T>): Promise<T | null> {
-        if (!project || !deps.projects) return fn();
+      async function withCurrentRoster<T>(fn: () => Promise<T>): Promise<T | null> {
+        if (!roster) return fn();
         if (!conversationRef) return null;
-        return (await deps.projects.withVersion(conversationRef, project.version, fn)) ?? null;
+        return (await deps.managedGroups.withVersion(conversationRef, roster.version, fn)) ?? null;
       }
 
       async function routeApprovalIntoLiveRun(
@@ -330,6 +357,10 @@ export function createTurnMethods(
         if (record.sessionId !== session.id || (await approvalResumable(session, actorId, record)) !== "ok")
           return null;
         if (!live || live.status !== "running" || leaseLapsed(live, Date.now())) return null;
+        const linked = request.linkedWebContinuation;
+        const liveLinked = live.request.linkedWebContinuation;
+        const liveRoot = liveLinked && (liveLinked === true ? live.id : liveLinked.sourceRunId);
+        if (linked && (linked === true || linked.sourceRunId !== liveRoot)) return null;
         const liveOrigin = live.request.origin;
         if (
           !samePerson(live.request.actor.id, actorId) ||
@@ -343,7 +374,7 @@ export function createTurnMethods(
           return null;
         const dedupeKey = `approval:${decision.requestId}:${record.createdAt ?? 0}:${decision.approved}:${live.id}`;
         let signalId: string | undefined;
-        const routedRunId = await withCurrentProjectRoster(async () => {
+        const routedRunId = await withCurrentRoster(async () => {
           signalId = await deps.signals!.send(live.id, {
             kind: "steer",
             text: APPROVAL_DECISION_SIGNAL_TEXT,
@@ -390,11 +421,16 @@ export function createTurnMethods(
       const modelAccount =
         req.surfaceOrigin?.audience !== "external" &&
         deps.userModelCredentials &&
-        origin.kind === "human" &&
-        !sessionTurn
-          ? await deps.config.getModelAccountDurable(actor.id)
+        isOwnWork({
+          actorId: actor.id,
+          scopeId: conversationScope(req.conversation, actor.id),
+          typed: origin.kind === "human" && !sessionTurn,
+          botActor: req.botActor,
+          personaId: req.personaId,
+        })
+          ? (req.modelAccount ?? (await deps.config.getModelAccountDurable(actor.id)))
           : "company";
-      const individualAuth = modelAccount !== "company";
+      const individualAuth = origin.kind === "human" && !sessionTurn && modelAccount !== "company";
       const automated = req.origin?.kind === "automation";
       const runtimePurpose = turnRuntimePurpose(
         { surface: req.surface, automated, infrequentCron: req.infrequentCron },
@@ -405,7 +441,7 @@ export function createTurnMethods(
 
       const rawAudience = req.conversation.audience ?? [req.actor];
       const audience: Principal[] =
-        project?.audience ??
+        roster?.audience ??
         (await withStoredNames(
           rawAudience.map((a) => {
             const p = deps.identity.classify(a.externalId, a.isExternalGuest);
@@ -416,9 +452,10 @@ export function createTurnMethods(
       if (!audience.some((p) => p.id === actor.id)) audience.push(actor);
 
       const publishMembers =
-        project?.audience ??
+        roster?.audience ??
         req.conversation.publishMembers?.map((a) => deps.identity.classify(a.externalId, a.isExternalGuest));
 
+      const typedOn = req.approval ? sameApprovedMessage && approvedRequest?.typedOn : req.typedOn;
       const { desktopName: sentDesktopName, ...withoutDesktopName } = req;
       const desktopName = req.desktopClientId ? cleanDisplayName(sentDesktopName) : undefined;
       req = desktopName ? { ...withoutDesktopName, desktopName } : withoutDesktopName;
@@ -426,8 +463,8 @@ export function createTurnMethods(
         kind: req.conversation.kind,
         threadRef: req.conversation.threadRef,
         ...(req.conversation.channelRef ? { channelRef: req.conversation.channelRef } : {}),
-        ...(project?.name || req.conversation.channelName
-          ? { channelName: project?.name ?? req.conversation.channelName }
+        ...(roster?.name || req.conversation.channelName
+          ? { channelName: roster?.name ?? req.conversation.channelName }
           : {}),
         audience,
         ...(req.conversation.isPrivate !== undefined ? { isPrivate: req.conversation.isPrivate } : {}),
@@ -436,7 +473,8 @@ export function createTurnMethods(
       };
 
       const input = {
-        surface: req.surface,
+        ...surfaceClient(req.surface, req.clientSurface),
+        ...(req.linkedWebContinuation ? { linkedWebContinuation: req.linkedWebContinuation } : {}),
         ...(req.surfaceOrigin ? { surfaceOrigin: req.surfaceOrigin } : {}),
         ...(req.spawned && req.sessionSenderId ? { sessionSenderId: req.sessionSenderId } : {}),
         ...(req.spawned && req.delegatingRunId ? { delegatingRunId: req.delegatingRunId } : {}),
@@ -452,7 +490,7 @@ export function createTurnMethods(
         actor,
         conversation,
         origin,
-        modelAccount: origin.kind === "human" ? modelAccount : ("company" as const),
+        modelAccount,
         text: req.text,
         ...(req.gatewayContext ? { gatewayContext: req.gatewayContext } : {}),
         ...(req.proactiveOpener ? { proactiveOpener: true } : {}),
@@ -463,7 +501,7 @@ export function createTurnMethods(
         ...(req.detectOpener ? { detectOpener: req.detectOpener } : {}),
         ...(req.attachments?.length ? { attachments: req.attachments } : {}),
         ...(req.inboundNotes?.length ? { inboundNotes: req.inboundNotes } : {}),
-        ...((!individualAuth || req.surface === "web") && req.model ? { model: req.model } : {}),
+        ...((!individualAuth || usesModelPicker(req)) && req.model ? { model: req.model } : {}),
         ...turnModelOptions({ ...req, automated }),
         ...(req.readOnly ? { readOnly: true } : {}),
         ...(privateRequest
@@ -490,7 +528,7 @@ export function createTurnMethods(
         ...(req.surfaceTools ? { surfaceTools: true } : {}),
         ...(req.clientTools?.length ? { clientTools: req.clientTools } : {}),
         desktopClientId: desktopClientForTurn({ ...req, origin }),
-        ...(req.clientSurface ? { clientSurface: req.clientSurface } : {}),
+        ...(typedOn ? { typedOn } : {}),
         ...(req.desktopName ? { desktopName: req.desktopName } : {}),
         ...(req.envelopeWrapped ? { envelopeWrapped: true } : {}),
         ...(req.liveReplies ? { liveReplies: true } : {}),
@@ -503,16 +541,16 @@ export function createTurnMethods(
           ? { declinePendingApprovals: true }
           : {}),
         ...(sessionParticipantIds ? { sessionParticipantIds } : {}),
-        ...(project ? { scopeVersion: project.version } : {}),
+        ...(roster ? { scopeVersion: roster.version } : {}),
       };
 
-      if (project && req.approval) {
+      if (roster && req.approval) {
         const [approval, approvalSession] = await Promise.all([
           deps.approvals?.get(req.approval.requestId),
           deps.sessions.getByThread(conversation.threadRef),
         ]);
         if (!approvalSession || (await approvalResumable(approvalSession, actor.id, approval)) !== "ok") {
-          return { status: "refused", reason: "approval isn't visible to you in this project" };
+          return { status: "refused", reason: "approval isn't visible to you in this conversation" };
         }
       }
       const sealedByApproval = async (): Promise<TurnResult | undefined> => {
@@ -562,7 +600,7 @@ export function createTurnMethods(
       }
       let dedupKey: string | undefined = redeliveryKey;
       if (req.idempotencyKey) {
-        dedupKey = project ? `${req.idempotencyKey}:project-${project.version}` : req.idempotencyKey;
+        dedupKey = roster ? `${req.idempotencyKey}:project-${roster.version}` : req.idempotencyKey;
         if (req.approval) dedupKey = `${dedupKey}:approval:${req.approval.requestId}:${req.approval.approved}`;
       }
 
@@ -619,7 +657,7 @@ export function createTurnMethods(
         const live = routes.find(({ route }) => route.kind !== "turn") ?? routes[0];
         const route = live?.route ?? routeIncoming(incoming, null, prefs);
         if (route.kind === "abort") {
-          const stopped = await withCurrentProjectRoster(async () => {
+          const stopped = await withCurrentRoster(async () => {
             const own = candidates.find(({ run }) => run?.sessionId === conversation.threadRef)?.run;
             let any = await stopThread(conversation.threadRef, own, true, incoming.bot);
             for (const { run } of routes.filter((r) => r.route.kind === "abort"))
@@ -644,7 +682,7 @@ export function createTurnMethods(
             freshSteerTs();
           let signalId: string | undefined;
           const steerDedupeKey = redeliveryKey ?? dedupKey;
-          const routedRunId = await withCurrentProjectRoster(async () => {
+          const routedRunId = await withCurrentRoster(async () => {
             if (route.kind === "steer") {
               signalId = await deps.signals!.send(target.id, {
                 kind: "steer",
@@ -686,13 +724,14 @@ export function createTurnMethods(
           };
       }
 
-      const enqueued = await withCurrentProjectRoster(async () => {
-        const queued = await deps.runs.enqueue({
+      const enqueued = await withCurrentRoster(async () => {
+        const input = {
           sessionId: conversation.threadRef,
           request,
-          maxAttempts: deps.maxAttempts,
+          maxAttempts: request.cronScriptTrial ? 1 : deps.maxAttempts,
           ...(dedupKey ? { dedupKey } : {}),
-        });
+        };
+        const queued = await (queue ? queue(input) : deps.runs.enqueue(input));
         if (queued.deduped && queued.run.sessionId !== conversation.threadRef) return queued;
         if (botTurn)
           await stopRun(botTurn, false, true).catch(
@@ -749,18 +788,42 @@ export function createTurnMethods(
         const session = await deps.sessions.get(record.sessionId);
         if (!session || !(await approvalVisibleToViewer(session, viewer, record))) return null;
       }
+      const { cardBatch } = record;
+      let batch;
+      if (cardBatch && record.request) {
+        const leader = cardBatch.leader === requestId ? record : await deps.approvals?.get(cardBatch.leader);
+        const members = leader?.cardBatch?.members;
+        if (members?.includes(requestId)) {
+          const pending = await pendingApprovalForSession(record.sessionId, {
+            blockingOnly: false,
+            viewer: viewer ?? record.request.actor.externalId,
+          });
+          const byId = new Map(pending.filter((p) => p.executesOnApprove).map((p) => [p.requestId, p]));
+          if (!byId.has(requestId)) return null;
+          batch = members.flatMap((id) => byId.get(id) ?? []);
+        }
+      }
       const {
+        cardBatch: _cardBatch,
         call: _call,
         classifiedAttachments: _classifiedAttachments,
         allowedInputBy: _allowedInputBy,
         ...view
       } = record;
-      return { requestId, ...view, ...executesOnApprove(record) };
+      return {
+        requestId,
+        ...view,
+        ...(batch && batch.length > 1 ? { batch } : {}),
+        ...(record.grant ? { grantCovers: record.grant.covers } : {}),
+        ...(record.grant?.caution ? { grantCaution: record.grant.caution } : {}),
+        ...executesOnApprove(record),
+        ...visibleCall(record),
+      };
     },
 
-    async listSessionApprovals(sessionId, viewer) {
-      if (!(await sessionForViewer(sessionId, viewer))) return [];
-      return pendingApprovalForSession(sessionId, { blockingOnly: false, viewer });
+    async listSessionApprovals(tenant, sessionId, viewer) {
+      const session = await sessionForViewer(sessionId, viewer);
+      return session ? approvalsAwaitingDecision(tenant, session, viewer) : [];
     },
 
     pendingApprovalForThread(threadRef, viewer) {
@@ -813,6 +876,10 @@ export function createTurnMethods(
                 seq: run.turnUserSeq,
                 text: run.request.displayText ?? run.request.text ?? "",
                 createdAt: run.createdAt,
+                ...(personSpokeTurn(run.request, run.request.conversation.kind)
+                  ? { speakerId: run.request.actor.id }
+                  : {}),
+                ...(run.request.actor.displayName?.trim() ? { speaker: run.request.actor.displayName.trim() } : {}),
                 ...(run.request.attachments?.length
                   ? {
                       attachments: run.request.attachments.map(({ name, mimetype, sizeBytes }) => ({
@@ -860,13 +927,12 @@ export function createTurnMethods(
 
     async activeRunForThread(threadRef, viewer) {
       const inFlight = await deps.runs.inFlightForThread(threadRef);
-      const visible: typeof inFlight = [];
-      for (const run of inFlight) if (!viewer || (await viewerMayUseRun(run, viewer))) visible.push(run);
+      const visible = viewer ? await runsVisibleTo(inFlight, viewer) : inFlight;
       const live = visible[0];
       if (!live) return null;
       const queued = visible
         .slice(1)
-        .filter((run) => isPersonAuthored(run.request.origin.kind))
+        .filter((run) => personalQueueInput(run) && (!viewer || samePerson(run.request.actor.id, viewer)))
         .map((run) => ({
           runId: run.id,
           text: run.request.displayText ?? run.request.text ?? "",
@@ -879,8 +945,7 @@ export function createTurnMethods(
       const run = await deps.runs.get(runId);
       if (!run || (viewer && (!samePerson(run.request.actor.id, viewer) || !(await viewerMayUseRun(run, viewer)))))
         return { edited: false, reason: "not_found" };
-      if (run.request.surface !== "web" || run.request.envelopeWrapped || !isPersonAuthored(run.request.origin.kind))
-        return { edited: false, reason: "not_editable" };
+      if (run.request.surface !== "web" || !personalQueueInput(run)) return { edited: false, reason: "not_editable" };
       if (!text.trim() && !run.request.attachments?.length) return { edited: false, reason: "empty_text" };
       return (await deps.runs.editPendingText(runId, text, expectedText))
         ? { edited: true }
@@ -894,11 +959,18 @@ export function createTurnMethods(
       return (await deps.runs.withdraw(runId)) ? { withdrawn: true } : { withdrawn: false, reason: "started" };
     },
 
-    async signalRun(runId, { remark, ...signal }, viewer) {
+    async signalRun(tenant, runId, { remark, ...signal }, viewer) {
       if (!deps.signals) return { accepted: false, reason: "signals_unavailable" };
       const run = await deps.runs.get(runId);
       if (!run) return { accepted: false, reason: "not_found" };
       if (viewer && !(await viewerMayUseRun(run, viewer))) return { accepted: false, reason: "not_found" };
+      if (
+        signal.kind === "steer" &&
+        viewer &&
+        deps.linkedWebContinuation &&
+        linkedDirectChatRef(run.request.conversation.threadRef)
+      )
+        return { accepted: false, ...LINKED_CHAT_QUEUE_ONLY };
       if (
         signal.kind === "steer" &&
         run.request.surface === "web" &&
@@ -940,7 +1012,11 @@ export function createTurnMethods(
       }
       if (signal.queuedRunId) {
         const queued = await deps.runs.get(signal.queuedRunId);
-        if (!queued || (viewer && !(await viewerMayUseRun(queued, viewer))))
+        if (
+          !queued ||
+          !personalQueueInput(queued) ||
+          (viewer && (!samePerson(queued.request.actor.id, viewer) || !(await viewerMayUseRun(queued, viewer))))
+        )
           return { accepted: false, reason: "not_found" };
         if (
           signal.kind !== "steer" ||
@@ -1003,7 +1079,11 @@ export function createTurnMethods(
         ts: signal.ts ?? freshSteerTs(),
         ...(!signal.request && viewer ? { request: await viewerSteerRequest(run, viewer, signal.text ?? "") } : {}),
       };
-      const steered = await steerRun(run, outbound, signal.queuedRunId);
+      const steered = await steerRun(
+        run,
+        outbound,
+        signal.queuedRunId ? { tenant, id: signal.queuedRunId } : undefined,
+      );
       if (!steered.sent) {
         if (!signal.queuedRunId) return { accepted: false, reason: "duplicate" };
         const queued = await deps.runs.get(signal.queuedRunId);

@@ -168,12 +168,11 @@ function sessionClears(path: string, secure: boolean, domain?: string): string[]
 }
 
 export function readCookie(header: string | undefined, name: string): string | null {
-  if (!header) return null;
-  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const m = header.match(new RegExp(`(?:^|;\\s*)${escaped}=([^;]+)`));
-  if (!m) return null;
+  const key = `${name}=`;
+  const part = header?.split(";").find((p) => p.trimStart().startsWith(key) && p.trimStart().length > key.length);
+  if (!part) return null;
   try {
-    return decodeURIComponent(m[1] ?? "");
+    return decodeURIComponent(part.trimStart().slice(key.length));
   } catch {
     return null;
   }

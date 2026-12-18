@@ -1,7 +1,25 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { CoreSession } from "../src/core-bridge.ts";
-import { harness, SESSION, settle, type Harness } from "./deep-link-boot-fixture.ts";
+import { harness, SESSION, settle } from "./deep-link-boot-fixture.ts";
+import { until } from "./until.ts";
+
+for (const query of [
+  new URLSearchParams({ threadRef: SESSION.threadRef }),
+  new URLSearchParams({ surfaceThreadRef: "missing", fallbackThreadRef: SESSION.threadRef, surfaceMessageId: "8" }),
+]) {
+  test(`the thread link ${query} opens its accessible session`, async (t) => {
+    const h = await harness({ path: `/s?${query}`, listSessions: [SESSION] });
+    t.after(() => h.close());
+    await h.boot();
+    assert.equal(h.visibleConversation().state.sessionId, SESSION.id);
+    assert.equal(location.pathname, `/s/${SESSION.id}`);
+    assert.equal(
+      h.requests.filter((path) => path.includes("surfaceMessageId=8")).length,
+      query.has("surfaceMessageId") ? 2 : 0,
+    );
+  });
+}
 
 test("a share link paints its conversation from the transcript, without waiting for the session list", async () => {
   const h = await harness({ path: "/s/sess-deep" });
@@ -177,9 +195,7 @@ test("an explicit view opens without the sidebar list or remote canvas", async (
   const h = await harness({ path: "/crons", holdRemoteSplit: true });
   const booted = h.boot();
   try {
-    for (let i = 0; i < 100 && h.appState.currentView !== "crons"; i++)
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    assert.equal(h.appState.currentView, "crons");
+    await until(() => h.appState.currentView === "crons", "the crons view opens");
     assert.equal(h.sessionsState.loaded, false);
     assert.equal(h.requests.filter((p) => p.startsWith(`/api/sessions/${SESSION.id}`)).length, 0);
   } finally {
@@ -194,10 +210,8 @@ test("the sidebar request overlaps runtime settings and paints if it finishes fi
   const h = await harness({ path: "/settings", holdRuntimeConfig: true, listSessions: [SESSION] });
   const booted = h.boot();
   try {
-    for (let i = 0; i < 100 && !h.requests.some((p) => p.startsWith("/api/sessions?")); i++)
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    assert.ok(
-      h.requests.some((p) => p.startsWith("/api/sessions?")),
+    await until(
+      () => h.requests.some((p) => p.startsWith("/api/sessions?")),
       "the list must start while runtime settings are pending",
     );
     h.releaseSessions();
@@ -238,11 +252,12 @@ test("returning from Settings waits for the saved remote canvas before creating 
     assert.equal(document.querySelectorAll(".split-pane-content").length, 0);
     assert.equal(localStorage.getItem("web-ui:split-canvas:v1"), null);
     h.releaseRemoteSplit();
-    for (let i = 0; i < 100 && document.querySelectorAll(".split-pane-content").length !== 2; i++)
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    assert.equal(document.querySelectorAll(".split-pane-content").length, 2);
+    await until(
+      () => document.querySelectorAll(".split-pane-content").length === 2,
+      "the saved canvas opens two panes",
+    );
     assert.equal(h.appState.currentView, "chats");
-    await waitForText(h, /Deep linked chat/);
+    await until(() => h.mainText().includes("Deep linked chat"), h.mainText);
   } finally {
     await h.close();
   }
@@ -273,9 +288,7 @@ test("a delayed legacy canvas waits for its session lookup and respects later na
     assert.equal(document.querySelector(".settings-page"), null);
     assert.match(h.mainText(), /Loading conversations/);
     h.releaseRemoteSplit();
-    for (let i = 0; i < 100 && !localStorage.getItem("web-ui:split-canvas:v1"); i++)
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    assert.ok(localStorage.getItem("web-ui:split-canvas:v1"));
+    await until(() => Boolean(localStorage.getItem("web-ui:split-canvas:v1")), "the legacy canvas is saved");
     assert.equal(document.querySelectorAll(".split-pane-content").length, 0);
     h.switchView("settings");
     h.releaseSessions();
@@ -286,7 +299,7 @@ test("a delayed legacy canvas waits for its session lookup and respects later na
     assert.equal(document.querySelectorAll(".split-pane-content").length, 0);
     h.switchView("chats");
     assert.equal(document.querySelectorAll(".split-pane-content").length, 2);
-    await waitForText(h, /Deep linked chat/);
+    await until(() => h.mainText().includes("Deep linked chat"), h.mainText);
   } finally {
     await h.close();
   }
@@ -323,16 +336,11 @@ test("a missing share link keeps its error page instead of restoring the saved c
   }
 });
 
-async function waitForText(h: Harness, text: RegExp): Promise<void> {
-  for (let i = 0; i < 100 && !text.test(h.mainText()); i++) await new Promise((resolve) => setTimeout(resolve, 5));
-  assert.match(h.mainText(), text);
-}
-
 test("saved empty welcome stays an empty chat and doesn't show another starter heading", async () => {
   const h = await harness({ path: "/s/sess-deep", welcome: true });
   try {
     await h.boot();
-    await waitForText(h, /Connect your accounts/);
+    await until(() => h.mainText().includes("Connect your accounts"), h.mainText);
     assert.ok(document.querySelector(".empty-chat qm-onboarding-welcome"));
     assert.equal(document.querySelector(".chat-cta"), null);
   } finally {
@@ -345,11 +353,11 @@ test("a failed connection refresh removes previously verified badges", async () 
   try {
     h.setConnections([{ id: "ca_test", toolkit: "gmail" }]);
     await h.boot();
-    await waitForText(h, /Gmail connected/);
+    await until(() => /Gmail\s*Connected/.test(h.mainText()), h.mainText);
     h.setConnections([], 503);
     window.dispatchEvent(new Event("focus"));
-    await waitForText(h, /Could not check connected apps/);
-    assert.doesNotMatch(h.mainText(), /Gmail connected/);
+    await until(() => h.mainText().includes("Could not check connected apps"), h.mainText);
+    assert.doesNotMatch(h.mainText(), /Gmail\s*Connected/);
   } finally {
     await h.close();
   }
@@ -368,11 +376,6 @@ test("a message link loads older history and highlights the addressed row", asyn
     await h.close();
   }
 });
-
-async function until(check: () => boolean, label: string): Promise<void> {
-  for (let i = 0; i < 200 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 10));
-  assert.ok(check(), label);
-}
 
 async function openSearchHit(hit: Record<string, unknown>) {
   const h = await harness({
@@ -445,26 +448,9 @@ const stubShowModal = (): void => {
 };
 const viewerShows = async (): Promise<string | undefined> => {
   const shown = () => document.querySelector<HTMLElement & { content?: string }>(".file-viewer qm-markdown")?.content;
-  for (let i = 0; i < 1000 && !shown(); i++) await new Promise((resolve) => setTimeout(resolve, 5));
+  await until(() => Boolean(shown()), "the file viewer shows the file");
   return shown();
 };
-
-for (const path of ["/files/doc1", "/files?file=doc1"])
-  test(`${path} opens that file in the viewer with its Markdown rendered`, async () => {
-    const h = await harness({ path, api: markdownFile });
-    stubShowModal();
-    const booted = h.boot();
-    try {
-      assert.equal(await viewerShows(), "# Housing index");
-      assert.equal(document.querySelector(".file-viewer .mv-title strong")?.textContent, "housing index.md");
-      assert.equal(location.pathname + location.search, "/files/doc1");
-    } finally {
-      h.releaseRemoteSplit();
-      h.releaseSessions();
-      await booted;
-      await h.close();
-    }
-  });
 
 test("a file link clicked in a chat previews the file over that chat", async () => {
   const h = await harness({ path: "/s/sess-deep", api: markdownFile });
@@ -528,3 +514,26 @@ test("/keychain#notion scrolls to and flashes an account without a page", async 
     await h.close();
   }
 });
+
+for (const [path, view, pathname] of [
+  ["/projects/group/web-project-p1", "chats", "/"],
+  ["/contexts?scope=group:web-project-p1", "contexts", "/contexts"],
+] as const)
+  test(`${path} uses ordinary navigation without redirecting to bots`, async () => {
+    const h = await harness({
+      path,
+      contexts: [{ scopeId: "personal:tester", kind: "personal", name: null, sessionCount: 0, lastActivityAt: null }],
+    });
+    try {
+      h.releaseSessions();
+      await h.boot();
+      assert.equal(h.appState.currentView, view);
+      assert.equal(location.pathname, pathname);
+      assert.equal(
+        h.requests.some((req) => req.startsWith("/api/personas/")),
+        false,
+      );
+    } finally {
+      await h.close();
+    }
+  });

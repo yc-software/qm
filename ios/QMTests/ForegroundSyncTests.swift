@@ -88,34 +88,12 @@ final class ForegroundSyncTests: XCTestCase {
     return result
   }
 
-  private func eventually(
-    _ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line
-  ) async throws {
-    for _ in 0..<500 {
-      if condition() { return }
-      try await Task.sleep(for: .milliseconds(10))
-    }
-    XCTFail("The expected state was never reached", file: file, line: line)
-  }
-
   private func withRoot(
     _ model: AppModel,
     _ action: (UIHostingController<ForegroundRoot>) async throws -> Void
   ) async throws {
     let controller = UIHostingController(rootView: ForegroundRoot(model: model, phase: .active))
-    let scene = try XCTUnwrap(
-      UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-    let previousWindow = scene.keyWindow
-    let window = UIWindow(windowScene: scene)
-    window.rootViewController = controller
-    window.makeKeyAndVisible()
-    defer {
-      window.isHidden = true
-      window.rootViewController = nil
-      previousWindow?.makeKey()
-    }
-    controller.view.layoutIfNeeded()
-    try await action(controller)
+    try await hosting(controller) { _ in try await action(controller) }
   }
 
   private func capture(_ controller: UIViewController, named name: String) {
@@ -143,7 +121,7 @@ final class ForegroundSyncTests: XCTestCase {
     ForegroundSyncProtocol.statusCodes.withLock { $0[identityKey] = [1: 503] }
 
     try await withRoot(model) { controller in
-      try await self.eventually { model.error != nil && !model.loading }
+      try await eventually { model.error != nil && !model.loading }
       XCTAssertTrue(client.hasSession)
       XCTAssertNil(model.identity)
       XCTAssertEqual(ForegroundSyncProtocol.counts.withLock { $0[identityKey] }, 1)
@@ -153,7 +131,7 @@ final class ForegroundSyncTests: XCTestCase {
       try await Task.sleep(for: .milliseconds(100))
       controller.rootView.phase = .active
 
-      try await self.eventually { model.hasLoadedConversations }
+      try await eventually { model.hasLoadedConversations }
       XCTAssertEqual(model.identity?.user, "test")
       XCTAssertFalse(model.conversations.isEmpty)
       XCTAssertNil(model.error)
@@ -177,7 +155,7 @@ final class ForegroundSyncTests: XCTestCase {
     ForegroundSyncProtocol.statusCodes.withLock { $0[identityKey] = [1: 401] }
 
     try await withRoot(model) { controller in
-      try await self.eventually { !client.hasSession && !model.loading }
+      try await eventually { !client.hasSession && !model.loading }
       XCTAssertNil(model.identity)
       XCTAssertTrue(model.conversations.isEmpty)
 

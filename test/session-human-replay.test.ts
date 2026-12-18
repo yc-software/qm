@@ -1,13 +1,15 @@
 import "./support/auto-fake-sprites.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { projectGroupRef } from "../src/projects/project-store.ts";
+import { orgId } from "../src/config.ts";
+import { sharedChatScope } from "../src/sessions/shared-chat.ts";
 import type { Conversation, Principal } from "../src/types.ts";
 import { buildApp } from "../src/wiring.ts";
 import { testConfig } from "./support/test-config.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { personalScope } from "../src/types.ts";
 
-test("human child replay keeps one receipt across acknowledgement failure and a project roster change", async (t) => {
+test("human child replay keeps one receipt across acknowledgement failure and a shared-chat roster change", async (t) => {
   const built = buildApp(testConfig({ openaiApiKey: "test-openai-key" }));
   t.after(() => built.runtime.stop());
   await built.app.upsertDirectory(
@@ -17,17 +19,20 @@ test("human child replay keeps one receipt across acknowledgement failure and a 
       type: "internal" as const,
     })),
   );
-  const project = await built.app.createProject("owner", "Replay receipt");
-  assert.ok(project);
-  await built.config.setWebuiModels(`org:${project.orgId}`, ["gpt-5.5"]);
-  assert.equal((await built.app.addProjectMember(project.id, "owner", "sender")).status, "ok");
-  const channelRef = projectGroupRef(project.id);
-  const version = await built.projects.version(channelRef);
+  const chat = (await built.app.spawnSession("owner", { scopeId: personalScope("owner") }))!.session;
+  await built.config.setWebuiModels(`org:${orgId()}`, ["gpt-5.5"]);
+  assert.equal(
+    (await built.app.addSessionParticipants(testTenant, chat.id, "owner", ["sender"], ["sender"])).status,
+    "ok",
+  );
+  const channelRef = chat.threadRef;
+  const chatScope = sharedChatScope(channelRef);
+  const version = await built.sharedChats.directory.version(channelRef);
   assert.ok(version);
   const child = await built.sessions.getOrCreateByThread(
     "agent:main:subagent:human-replay-receipt",
     "group",
-    project.scopeId,
+    chatScope,
   );
   const actor: Principal = { id: "owner", type: "internal" };
   const conversation: Conversation = {
@@ -89,8 +94,11 @@ test("human child replay keeps one receipt across acknowledgement failure and a 
   for (const [key, value] of Object.entries(options))
     assert.equal(firstReplay.request[key as keyof typeof options], value, key);
   assert.equal((await built.signals.pending(run.id)).length, 1);
-  assert.equal((await built.app.addProjectMember(project.id, "owner", "new-member")).status, "ok");
-  assert.notEqual(await built.projects.version(channelRef), version);
+  assert.equal(
+    (await built.app.addSessionParticipants(testTenant, chat.id, "owner", ["new-member"], ["new-member"])).status,
+    "ok",
+  );
+  assert.notEqual(await built.sharedChats.directory.version(channelRef), version);
   built.signals.acknowledge = acknowledge;
   await built.app.replayOrphanedRunSignals(run.id);
   assert.deepEqual(

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { CoreSession } from "../src/core-bridge.ts";
 import { harness, SESSION } from "./deep-link-boot-fixture.ts";
+import { until } from "./until.ts";
 
 const items = [item("UserMessage", { seq: 1, createdAt: Date.now(), text: "please run the deploy" })];
 const approval = { requestId: "a1", command: "deploy --prod", reason: "requires approval" };
@@ -16,11 +17,6 @@ function promptly<T>(opening: Promise<T>): Promise<T> {
     setTimeout(() => reject(new Error("opening the chat waited for its approvals")), 3000),
   );
   return Promise.race([opening, stalled]);
-}
-
-async function until(check: () => boolean): Promise<void> {
-  for (let i = 0; i < 200 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 10));
-  assert.ok(check(), "condition did not settle");
 }
 
 test("a chat draws its transcript before its approvals arrive, then shows the card", async () => {

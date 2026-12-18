@@ -45,25 +45,6 @@ function egressToken(
   );
 }
 
-function check(port: number, authority: string, token?: string): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const req = request(
-      {
-        port,
-        host: "127.0.0.1",
-        path: "/",
-        headers: { "x-egress-authority": authority, ...(token ? { "proxy-authorization": `Bearer ${token}` } : {}) },
-      },
-      (res) => {
-        res.resume();
-        resolve(res.statusCode ?? 0);
-      },
-    );
-    req.on("error", reject);
-    req.end();
-  });
-}
-
 function checkWithHeaders(
   port: number,
   authority: string,
@@ -85,6 +66,10 @@ function checkWithHeaders(
     req.on("error", reject);
     req.end();
   });
+}
+
+async function check(port: number, authority: string, token?: string): Promise<number> {
+  return (await checkWithHeaders(port, authority, token)).status;
 }
 
 function boot(deps: Partial<EgressAuthzDeps> = {}) {

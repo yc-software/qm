@@ -8,6 +8,11 @@ const NOT_FOUND_CODES = new Set(["model_not_found"]);
 const REFUSAL_STOP_REASONS = new Set(["refusal", "content_filter"]);
 const POLICY_CODES = new Set(["cyber_policy"]);
 const ACCOUNT_CODES = new Set(["insufficient_credits", "insufficient_quota"]);
+const INVALID_REQUEST_ACCOUNT_MESSAGES = [
+  "credit balance is too low",
+  "you have reached your specified api usage limits",
+  "you have reached your specified workspace api usage limits",
+];
 const RETRYABLE_CODES = new Set<ProviderErrorCode>([...TRANSIENT_ERROR_CODES, "unknown"]);
 
 export interface ContextUsage {
@@ -24,11 +29,31 @@ function nearWindow(usage: ContextUsage | undefined): boolean {
 
 type ProviderFailure = Pick<AssistantMessage, "providerError" | "rawStopReason" | "errorMessage">;
 
-function providerErrorCode(failed: ProviderFailure, usage?: ContextUsage): ProviderErrorCode {
+function isInvalidRequestAccountError(
+  status: number | undefined,
+  type: string | undefined,
+  bodyMessage: string | undefined,
+): boolean {
+  if (type !== "invalid_request_error" || (status !== undefined && status !== 400) || !bodyMessage) return false;
+  const lower = bodyMessage.toLowerCase();
+  return INVALID_REQUEST_ACCOUNT_MESSAGES.some((phrase) => lower.includes(phrase));
+}
+
+function providerErrorCode(
+  failed: ProviderFailure,
+  bodyMessage: string | undefined,
+  usage?: ContextUsage,
+): ProviderErrorCode {
   const { status, type, code } = failed.providerError ?? {};
   if ((failed.rawStopReason && REFUSAL_STOP_REASONS.has(failed.rawStopReason)) || (code && POLICY_CODES.has(code)))
     return "refusal";
-  if (type === "billing_error" || status === 402 || (code && ACCOUNT_CODES.has(code))) return "account";
+  if (
+    type === "billing_error" ||
+    status === 402 ||
+    (code && ACCOUNT_CODES.has(code)) ||
+    isInvalidRequestAccountError(status, type, bodyMessage)
+  )
+    return "account";
   if (type === "model_unavailable") return "model_unavailable";
   if (type === "request_too_large" || status === 413) return "context_too_long";
   if (type === "invalid_request_error" && status === 400 && nearWindow(usage)) return "context_too_long";
@@ -64,10 +89,10 @@ export function providerTurnError(reported: ProviderFailure, usage?: ContextUsag
   const providerError = reported.providerError ?? streamErrorBody(reported.errorMessage);
   const failed = providerError ? { ...reported, providerError } : reported;
   const raw = failed.errorMessage?.trim() ?? "";
-  const code = providerErrorCode(failed, usage);
   const status = failed.providerError?.status;
   const type = failed.providerError?.type;
   const bodyMessage = providerBodyMessage(failed.providerError?.body);
+  const code = providerErrorCode(failed, bodyMessage, usage);
   const message = bodyMessage
     ? `Model provider API error${type ? ` (${type})` : ""}: ${bodyMessage}`
     : raw || "The agent stopped with an error";

@@ -108,6 +108,16 @@ test("background claims skip work owned by a tenant that is not serving", { skip
   assert.deepEqual(tenantsOf(await uploads.claimExpired(Date.now())), [serving]);
   assert.deepEqual(tenantsOf(await vectors.claimTenants()), [serving]);
   assert.deepEqual(tenantsOf(await signals.pendingRuns()), [serving]);
+  await owner.query(
+    `INSERT INTO file_edit_blobs(tenant_id, blob_key, reclaim_after)
+     SELECT id, 'files/edits/' || replace(id::text, '-', '') || '/' || repeat('a', 32), 0 ${both}`,
+    [serving, parked],
+  );
+  const editClaims = await owner.query("SELECT tenant_id::text AS tenant_id FROM claim_reclaimable_file_edit_blobs()");
+  assert.deepEqual(
+    editClaims.rows.map((row) => String(row.tenant_id)),
+    [serving],
+  );
 
   const discovered: string[] = [];
   const sessions = createPostgresSessionStore(url);

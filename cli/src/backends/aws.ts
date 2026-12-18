@@ -1,4 +1,5 @@
 import { awsCoreHostnames, awsPortalAppsDomain, validAlbHostname } from "../aws-routing.ts";
+import { sandboxProviderBuildContext } from "../sandbox-providers.ts";
 import https from "node:https";
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
@@ -66,6 +67,7 @@ import {
   envNum,
   isInvalidSecret,
   isMissingOrPlaceholder,
+  planOnlyFooter,
   promptHidden,
   readEnvFile,
   resolveBuildRepoRoot,
@@ -412,7 +414,7 @@ export function serviceEnvironment(config: QmConfig, service: ServiceName): Reco
         AWS_SANDBOX_IMAGE_VERSION: config.env.core?.AWS_DEPLOY_IMAGE_VERSION ?? "",
         AWS_SANDBOX_EXEC_ROLE_ARN:
           config.env.core?.AWS_DEPLOY_EXEC_ROLE_ARN ?? `arn:aws:iam::${aws.accountId}:role/${aws.cluster}-microvm-exec`,
-        AWS_SANDBOX_S3_BUCKET: awsObjectStoreBucket(config),
+        AWS_SANDBOX_S3_BUCKET: config.env.core?.AWS_SANDBOX_S3_BUCKET?.trim() || awsObjectStoreBucket(config),
         ...stores,
       });
     }
@@ -712,6 +714,7 @@ function buildCacheArgs(ref: string): string[] {
 
 async function publishWorkloadImage(
   config: QmConfig,
+  configDir: string,
   workload: string,
   plugin: ResolvedPlugin | undefined,
   label: string,
@@ -766,7 +769,7 @@ async function publishWorkloadImage(
     if (info.gitCommit) args.push("--build-arg", `GIT_SHA=${info.gitCommit}${info.dirty ? "-dirty" : ""}`);
     for (const [name, value] of Object.entries(workloadBuildArgs(config, workload)))
       args.push("--build-arg", `${name}=${value}`);
-    args.push(root);
+    args.push(...sandboxProviderBuildContext(configDir, workload), root);
     if (signal) await runInheritAsync("docker", args, { signal });
     else runInherit("docker", args);
   } else {
@@ -2311,6 +2314,7 @@ export async function awsUp(config: QmConfig, _configDir: string, opts: AwsUpOpt
           services.slice(offset, offset + buildConcurrency).map(async (service) => {
             images[service] = await publishWorkloadImage(
               config,
+              _configDir,
               service,
               plugins.get(service),
               opts.imageLabel!,
@@ -2411,9 +2415,7 @@ export async function awsUp(config: QmConfig, _configDir: string, opts: AwsUpOpt
     } else {
       step("deployment layer: preserved (no sandbox directory selected for core)");
     }
-    note(
-      `Plan only. Re-run \`qm up${opts.candidate ? ` --candidate ${opts.candidate}` : ""}${restart.size ? ` --restart ${[...restart].join(",")}` : ""} --yes\` to deploy.`,
-    );
+    note(planOnlyFooter("deploy", { requireYes: true }));
     return;
   }
   const lease = acquireLease(aws);
@@ -2509,7 +2511,14 @@ export async function awsUp(config: QmConfig, _configDir: string, opts: AwsUpOpt
       } else {
         staged.add(service);
         selectedImageProvenance[service] = workloadImageProvenance(config, service, plugins.get(service), opts);
-        images[service] = await publishWorkloadImage(config, service, plugins.get(service), stagingLabel, opts);
+        images[service] = await publishWorkloadImage(
+          config,
+          _configDir,
+          service,
+          plugins.get(service),
+          stagingLabel,
+          opts,
+        );
       }
     }
     let backgroundDeploymentId = current?.backgroundDeploymentId;
@@ -2620,7 +2629,7 @@ export async function awsUp(config: QmConfig, _configDir: string, opts: AwsUpOpt
         promotedServices.add(service);
       } catch (error) {
         warn(
-          `AWS deployment succeeded, but could not promote ${service}:${label}: ${errMessage(error)}; preserving staging tag ${stagingLabel} so the deployed digest remains pullable; rerun \`qm up --yes\` to retry promotion`,
+          `AWS deployment succeeded, but could not apply tag ${label} to ${images[service]!}: ${errMessage(error)}; preserving staging tag ${stagingLabel} so the deployed digest remains pullable. Have the release owner apply ${label} in the repository printed with the digest instead of running another deployment.`,
         );
       }
     }

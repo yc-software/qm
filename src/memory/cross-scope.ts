@@ -23,6 +23,7 @@ export interface BrainCard {
   endpoint: string;
   ref: string;
   text: string;
+  turnLocal?: true;
 }
 
 type ScopedRow = MemoryCandidate & {

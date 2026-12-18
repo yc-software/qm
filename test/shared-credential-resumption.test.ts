@@ -95,7 +95,7 @@ async function fixture(scope: ScopeId = "channel:C_SHARED") {
   return { k, clock, credential, crons, cron, state, requests, deliveries, deps, ...approved };
 }
 
-for (const scope of ["channel:C_SHARED", "group:G_SHARED", "group:web-project-shared"] as const) {
+for (const scope of ["channel:C_SHARED", "group:G_SHARED", "group:web:U_OWNER:shared"] as const) {
   test(`scope approval resumes another person's credential for a conversation-owned job in ${scope}`, async () => {
     const f = await fixture(scope);
 
@@ -132,7 +132,7 @@ for (const scope of ["channel:C_SHARED", "group:G_SHARED", "group:web-project-sh
   });
 }
 
-for (const scope of ["channel:C_SHARED", "group:G_SHARED", "group:web-project-shared"] as const) {
+for (const scope of ["channel:C_SHARED", "group:G_SHARED", "group:web:U_OWNER:shared"] as const) {
   test(`shared asks in ${scope} deduplicate by job across actors and stop asking for a job the owner turned down`, async () => {
     let now = 1_000_000;
     const k = keychain(() => now++);

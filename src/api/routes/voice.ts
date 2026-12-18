@@ -21,6 +21,8 @@ import {
   transcribe,
   VoiceProviderError,
 } from "../../voice/voice.ts";
+import { openaiApiKey, type OpenAICredential } from "../../voice/openai-credential.ts";
+import { VOICE_PROMPTS } from "../../../plugins/chassis/src/voice-prompts.ts";
 import { extendBodyDeadline, sendJson } from "../http.ts";
 import type { ApiCtx, Route } from "./route.ts";
 
@@ -68,9 +70,18 @@ function reportVoiceError(error: unknown, code: string, aborted = false): void {
   if (!aborted) reportBackendError(error, code, detail);
 }
 
-export function voiceKey(ctx: ApiCtx): string | undefined {
+function openaiCredential(deps: ApiCtx["deps"]): OpenAICredential | undefined {
+  const key = deps.openaiApiKey?.trim();
+  return key ? openaiApiKey(key) : deps.openaiFederatedCredential;
+}
+
+export function voiceUsable(ctx: Pick<ApiCtx, "actor" | "deps">): boolean {
+  return !ctx.actor?.imp && Boolean(openaiCredential(ctx.deps));
+}
+
+export function voiceCredential(ctx: ApiCtx): OpenAICredential | undefined {
   ctx.res.setHeader("cache-control", "no-store");
-  return ctx.actor?.imp ? undefined : ctx.deps.openaiApiKey?.trim() || undefined;
+  return voiceUsable(ctx) ? openaiCredential(ctx.deps) : undefined;
 }
 
 type UploadKind = "voice" | "dictation" | "meeting";
@@ -78,7 +89,7 @@ type UploadKind = "voice" | "dictation" | "meeting";
 interface Caller {
   user: string;
   org: string;
-  apiKey: string;
+  credential: OpenAICredential;
   signal: AbortSignal;
 }
 
@@ -136,7 +147,7 @@ function providerFailure(res: ServerResponse, error: unknown, kind: UploadKind):
 
 async function callProvider(
   ctx: ApiCtx,
-  apiKey: string,
+  credential: OpenAICredential,
   kind: UploadKind,
   work: (caller: (timeoutMs: number) => Caller, clientGone: AbortSignal) => Promise<void>,
 ): Promise<void> {
@@ -152,7 +163,7 @@ async function callProvider(
       (timeoutMs) => ({
         user: ctx.actor!.p,
         org: orgId(),
-        apiKey,
+        credential,
         signal: AbortSignal.any([controller.signal, finished.signal, AbortSignal.timeout(timeoutMs)]),
       }),
       controller.signal,
@@ -168,7 +179,7 @@ async function callProvider(
 
 export async function transcribeUpload(
   ctx: ApiCtx,
-  apiKey: string,
+  credential: OpenAICredential,
   prompt?: string,
   kind: UploadKind = "dictation",
 ): Promise<string | null | undefined> {
@@ -180,7 +191,7 @@ export async function transcribeUpload(
   }
   extendBodyDeadline(req, TRANSCRIBE_TIMEOUT_MS);
   let text: string | null | undefined;
-  await callProvider(ctx, apiKey, kind, async (caller, clientGone) => {
+  await callProvider(ctx, credential, kind, async (caller, clientGone) => {
     let audio: { file: string; size: number };
     try {
       audio = await spool(req, clientGone);
@@ -208,13 +219,13 @@ export async function transcribeUpload(
 }
 
 async function dictate(ctx: ApiCtx): Promise<void> {
-  const apiKey = voiceKey(ctx);
-  if (!apiKey)
+  const credential = voiceCredential(ctx);
+  if (!credential)
     return sendJson(ctx.res, 404, {
       error: "dictation_disabled",
       message: "Dictation is not enabled for this account.",
     });
-  const text = await transcribeUpload(ctx, apiKey);
+  const text = await transcribeUpload(ctx, credential);
   if (text === undefined) return;
   return text === null ? sendJson(ctx.res, 400, { error: "empty_audio" }) : sendJson(ctx.res, 200, { text });
 }
@@ -231,16 +242,18 @@ async function savedVoice(ctx: ApiCtx): Promise<string | undefined> {
 }
 
 async function voiceSettings(ctx: ApiCtx): Promise<void> {
-  const enabled = Boolean(voiceKey(ctx));
+  const enabled = Boolean(voiceCredential(ctx));
   return sendJson(ctx.res, 200, {
     enabled,
     model: LIVE_MODEL,
-    ...(enabled ? { voice: (await savedVoice(ctx)) ?? DEFAULT_LIVE_VOICE, voices: LIVE_VOICES } : {}),
+    ...(enabled
+      ? { voice: (await savedVoice(ctx)) ?? DEFAULT_LIVE_VOICE, voices: LIVE_VOICES, prompts: VOICE_PROMPTS }
+      : {}),
   });
 }
 
 async function chooseVoice(ctx: ApiCtx): Promise<void> {
-  if (!voiceKey(ctx)) return sendJson(ctx.res, 404, { error: "voice_disabled" });
+  if (!voiceCredential(ctx)) return sendJson(ctx.res, 404, { error: "voice_disabled" });
   const voice = liveVoiceName((ctx.body as { voice?: unknown } | null)?.voice);
   if (!voice) return sendJson(ctx.res, 400, { error: "invalid_voice" });
   await storeUiState(ctx.deps.uiState, uiStateId(ctx.actor!.p, VOICE_PREFERENCE_KEY), {
@@ -252,8 +265,8 @@ async function chooseVoice(ctx: ApiCtx): Promise<void> {
 
 async function liveVoice(ctx: ApiCtx): Promise<void> {
   const { req, res } = ctx;
-  const apiKey = voiceKey(ctx);
-  if (!apiKey) return sendJson(res, 404, { error: "voice_disabled" });
+  const credential = voiceCredential(ctx);
+  if (!credential) return sendJson(res, 404, { error: "voice_disabled" });
   let offer: { sdp?: unknown; briefing?: unknown } | null;
   try {
     offer = JSON.parse((await readBodyBytes(req, 65_536)).toString("utf8")) as {
@@ -270,7 +283,7 @@ async function liveVoice(ctx: ApiCtx): Promise<void> {
   const sdp = offer?.sdp;
   if (typeof sdp !== "string" || !sdp.startsWith("v=0") || sdp.length > 60_000)
     return sendJson(res, 400, { error: "invalid_offer" });
-  return callProvider(ctx, apiKey, "voice", async (caller) =>
+  return callProvider(ctx, credential, "voice", async (caller) =>
     sendJson(
       res,
       201,
@@ -292,7 +305,7 @@ export const voiceRoutes: ReadonlyArray<Route<ApiCtx>> = [
     actor: "person",
     auth: "source",
     handle: (ctx) => {
-      const enabled = Boolean(voiceKey(ctx));
+      const enabled = Boolean(voiceCredential(ctx));
       sendJson(ctx.res, 200, { enabled, provider: enabled ? "OpenAI" : null });
     },
   },

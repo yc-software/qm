@@ -8,6 +8,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   createSandboxResources,
+  createTurnSandboxAccess,
   type SandboxResource,
   type SandboxResources,
   type SandboxDefault,
@@ -29,6 +30,7 @@ import { startedBy } from "./support/live-run.ts";
 import { sleep } from "../src/util/async.ts";
 import { randomUUID } from "node:crypto";
 import { withTenant } from "../src/tenants/context.ts";
+import { personalScope } from "../src/types.ts";
 
 async function jobComputers(resources: SandboxResources): Promise<SandboxResource[]> {
   const found: SandboxResource[] = [];
@@ -1234,7 +1236,7 @@ test("every resource-bound command reports the computer's load without disturbin
 
 test("a computer without an io pressure gauge reports it unavailable rather than a number", async () => {
   const { router } = fixture((backend) =>
-    shellRun(backend, () => "out\n\n__QM_LOAD__ - 0.42 2048 8192 10485760 104857600 - -\n"),
+    shellRun(backend, () => "out\n\n__QM_LOAD__ - 0.42 2048 8192 10485760 104857600 - - - -\n"),
   );
   const r = await router.run(await router.provision("personal:alice"), "true");
   assert.equal(r.stdout, "out\n");
@@ -1268,7 +1270,7 @@ test("output a background job prints after the load line, and an unterminated he
 });
 
 test("load samples are written at most once per ten seconds per computer", async (t) => {
-  const { router, options } = fixture((backend) => shellRun(backend, () => "\n__QM_LOAD__ 1 1 1 2 1 2 - -\n"));
+  const { router, options } = fixture((backend) => shellRun(backend, () => "\n__QM_LOAD__ 1 1 1 2 1 2 - - - -\n"));
   const handle = await router.provision("personal:alice");
   const puts: number[] = [];
   const put = options.loads.put.bind(options.loads);
@@ -1288,7 +1290,7 @@ test("load samples are written at most once per ten seconds per computer", async
 test("sustained io pressure is reported once per episode, then re-arms after it clears", async () => {
   let io = "88";
   const events: string[] = [];
-  const f = fixture((backend) => shellRun(backend, () => `\n__QM_LOAD__ ${io} 25 1 2 1 2 - -\n`));
+  const f = fixture((backend) => shellRun(backend, () => `\n__QM_LOAD__ ${io} 25 1 2 1 2 - - - -\n`));
   const router = createSandboxRouter({
     backends: { local: f.backend },
     defaultBackend: "local",
@@ -1306,52 +1308,61 @@ test("sustained io pressure is reported once per episode, then re-arms after it 
   assert.deepEqual(events, ["io_pressure_high", "io_pressure_high"]);
 });
 
-test("the Sandboxes line counts the asking turn plus the runs holding the default and stays quiet when nothing is notable", async () => {
-  const { router, resources, options } = fixture((backend) =>
-    shellRun(backend, () => "\n__QM_LOAD__ 62.4 7.5 3072 8192 52428800 104857600 - -\n"),
+test("the Sandboxes line names pressure on the default and blames the other runs live there", async () => {
+  const { router, resources } = fixture((backend) =>
+    shellRun(backend, () => "\n__QM_LOAD__ 62.4 7.5 7680 8192 52428800 104857600 - - 4 +run-1,run-2,run-3\n"),
   );
   const handle = await router.provision("personal:alice");
-  const id = handle.resourceId!;
-  await resources.hold(id, "run-1");
-  await options.loads.put(id, {
-    sampledAt: Date.now(),
-    ioFull60: 10,
-    load1: 0.5,
-    memUsedMb: 1024,
-    memTotalMb: 8192,
-    diskUsedGb: 10,
-    diskTotalGb: 100,
-  });
-  assert.equal(await defaultSandboxLoadLine(resources, "personal:alice", "run-1"), "");
-  await resources.hold(id, "run-2");
   await router.run(handle, "true");
-  const name = (await resources.get(id)).name || id.slice(0, 8);
+  const name = (await resources.get(handle.resourceId!)).name || handle.resourceId!.slice(0, 8);
   assert.equal(
     await defaultSandboxLoadLine(resources, "personal:alice", "run-3"),
-    `Sandboxes: default "${name}" (local) — 3 sessions active, io 62% saturated, load 7.5, mem 3.0/8.0 GB, disk 50% full (sampled 0s ago). Scratch: available.`,
+    `Sandboxes: default computer "${name}": memory 94% used; disk is stalling, so disk-heavy work will crawl (2 other agents are running commands here now). Put big builds or long jobs on a sandbox of your own.`,
   );
 });
 
-test("a single session still sees the line when the disk is nearly full, without an io gauge, and with a stale sample", () => {
-  const resource = { id: "abcdef123456", name: "", backend: "modal" as const, holders: ["run-1"] };
-  const sample = {
+test("the Sandboxes line stays quiet for a busy but healthy computer and for a stale sample", () => {
+  const resource = { id: "abcdef123456", name: "" };
+  const sample: LoadSample = {
     sampledAt: 0,
     ioFull60: null,
-    load1: 1.2,
+    load1: 3.5,
     memUsedMb: 512,
     memTotalMb: 4096,
-    diskUsedGb: 90,
+    diskUsedGb: 20,
     diskTotalGb: 100,
+    cpus: 2,
+    liveRuns: ["run-1", "run-2", "run-3"],
   };
+  assert.equal(sandboxLoadLine(resource, sample, 60_000), "");
   assert.equal(
-    sandboxLoadLine(resource, sample, 5 * 60_000),
-    'Sandboxes: default "abcdef12" (modal) — 1 session active, load 1.2, mem 0.5/4.0 GB, disk 90% full (stale, sampled 5m ago). Scratch: available.',
+    sandboxLoadLine(resource, { ...sample, diskUsedGb: 93.2 }, 60_000, "run-3"),
+    'Sandboxes: default computer "abcdef12": disk 93% full, 6.8 GB free: clear build output or work elsewhere before big installs (2 other agents are running commands here now).',
   );
-  assert.equal(sandboxLoadLine(resource, { ...sample, diskUsedGb: 20 }, 5 * 60_000), "");
+  assert.equal(
+    sandboxLoadLine(resource, { ...sample, load1: 9.1, liveRuns: ["run-3"] }, 60_000, "run-3"),
+    'Sandboxes: default computer "abcdef12": load 9.1 on 2 CPUs. Put big builds or long jobs on a sandbox of your own.',
+  );
+  assert.equal(sandboxLoadLine(resource, { ...sample, diskUsedGb: 93.2 }, 11 * 60_000), "");
+});
+
+test("a run's commands and background jobs carry its tag, so another run on the computer counts them", async () => {
+  const { router } = fixture((backend) => shellRun(backend));
+  const mine = await router.provision("personal:alice");
+  const theirs = await router.provision("personal:alice");
+  mine.runId = `run-mine-${process.pid}`;
+  theirs.runId = `run-theirs-${process.pid}`;
+  await router.run(theirs, "sleep 3 >/dev/null 2>&1 &");
+  const r = await router.run(mine, "true");
+  assert.deepEqual(
+    r.load?.liveRuns?.filter((id) => id.endsWith(`-${process.pid}`)),
+    [theirs.runId],
+  );
+  assert.ok(r.load?.cpus && r.load.cpus >= 1);
 });
 
 test("the recorded load sample takes mem and disk totals from the created size, falling back to the kernel's", async () => {
-  const hostLine = "\n__QM_LOAD__ - 0.00 1540 463713 1048584 536870912 - -\n";
+  const hostLine = "\n__QM_LOAD__ - 0.00 1540 463713 1048584 536870912 - - - -\n";
   const kernel = fixture((backend) => shellRun(backend, () => hostLine));
   const bare = await kernel.router.provision("personal:alice");
   await kernel.router.run(bare, "true");
@@ -1374,4 +1385,58 @@ test("the recorded load sample takes mem and disk totals from the created size, 
   await sized.options.records.update(resized.resourceId!, (current) => ({ ...current, memoryGb: 8 }));
   await sized.router.run(resized, "true");
   assert.equal((await sized.resources.load(resized.resourceId!))?.memTotalMb, 8192);
+});
+
+test("a computer that acts as its creator is made and used only by them, privately, and is never a default", async () => {
+  let local!: Sandbox;
+  const { resources } = fixture((backend) => {
+    local = backend;
+  });
+  const shared = await resources.create("alice", "channel:team", "local");
+  await resources.create("admin", "personal:alice", "local", "theirs", "reserved-1");
+  local.profile.actsAsCreator = true;
+  const refused = /acts as the person who created it/;
+  assert.equal((await resources.access("admin", shared.id)).id, shared.id);
+  assert.equal(await resources.creatorOf(shared.backingScopeId), undefined);
+  await assert.rejects(
+    resources.create("alice", "personal:alice", "local", "mine", "reserved-1"),
+    /reservation ownership mismatch/,
+  );
+
+  await assert.rejects(resources.create("alice", "channel:team", "local"), refused);
+  await assert.rejects(resources.create("admin", "personal:alice", "local"), refused);
+  await assert.rejects(resources.create("alice", "personal:alice", "local", "job", undefined, true), refused);
+  const swarm = [undefined, undefined, undefined, "swarm-1"] as const;
+  await assert.rejects(resources.create("alice", "personal:alice", "local", "worker", ...swarm), refused);
+  const mine = await resources.create("alice", "personal:alice", "local");
+  assert.equal(mine.actsAsCreator, true);
+  assert.equal((await resources.access("alice", mine.id)).id, mine.id);
+  await assert.rejects(resources.access("admin", mine.id), refused);
+  await assert.rejects(resources.setDefault("alice", "personal:alice", mine.id), refused);
+  const actionsFor = async (actor: string) =>
+    (await resources.list(actor, "personal:alice")).sandboxes.find((box) => box.id === mine.id)?.availableActions;
+  assert.deepEqual(await actionsFor("alice"), ["status", "restart", "retire"]);
+  assert.deepEqual(await actionsFor("admin"), ["retire"]);
+  assert.equal(await resources.creatorOf(mine.backingScopeId), "alice");
+
+  const turn = (actor: string, scopeId: string, audienceScopeId?: string) =>
+    createTurnSandboxAccess({
+      deps: {
+        sandboxResources: resources,
+        config: { resolveSharingPostureDurable: async () => "open" } as never,
+        isCurrentSharedScopeMember: async () => true,
+      },
+      actor: { id: actor, type: "internal" },
+      resolution: { writableScopeId: scopeId, egress: undefined } as never,
+      scopeId,
+      ...(audienceScopeId ? { audienceScopeId } : {}),
+      openResourceAccess: true,
+    });
+  const theirs = await resources.create("admin", personalScope("admin"), "local");
+  await assert.rejects(turn("admin", "channel:team").accessResource(theirs.id), refused);
+  await assert.rejects(turn("alice", "personal:alice").accessResource(mine.id), refused);
+  assert.equal((await turn("alice", "personal:alice", "personal:alice").accessResource(mine.id)).resource.id, mine.id);
+
+  await resources.retire("admin", mine.id);
+  assert.equal((await resources.get(mine.id)).state, "retired");
 });

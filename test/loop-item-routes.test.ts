@@ -4,37 +4,15 @@ import { test } from "node:test";
 import { loopItemRoutes } from "../src/api/routes/loop-items.ts";
 import type { LoopServiceDeps } from "../src/api/routes/loops.ts";
 import { findRoute, run, type ApiCtx } from "../src/api/routes/route.ts";
-import { createLoopStore } from "../src/loops/loop-store.ts";
-import { createLoopItemLedger } from "../src/loops/item-ledger.ts";
-import { createLoopOutputStore } from "../src/loops/output-store.ts";
-import { createShipGrantStore } from "../src/loops/ship-grant-store.ts";
-import { createCronStore } from "../src/cron/cron-store.ts";
 import { ensureDefaultInboxLoops, inboxSyncCronAction } from "../src/loops/inbox-loop.ts";
 import type { Cron } from "../src/triggers/types.ts";
 import type { Loop, LoopItem } from "../src/loops/types.ts";
 import type { LedgerItemView } from "../src/loops/ledger-view.ts";
 import type { SlackUserClient } from "../src/loops/sources/adapter.ts";
 import { sleep } from "../src/util/async.ts";
-import { testConfigStore, testDatabaseUrl, testMap } from "./support/test-database.ts";
-import { createPostgresCronFireStore } from "../src/cron/fire-store.ts";
+import { fakeFire, loopServices } from "./support/loop-services.ts";
+import { fakeRes } from "./support/route-response.ts";
 import { personalScope } from "../src/types.ts";
-
-function fakeRes() {
-  const out = { status: 0, body: undefined as unknown };
-  return {
-    res: {
-      getHeader() {},
-      writeHead(status: number) {
-        out.status = status;
-        return this;
-      },
-      end(data?: string) {
-        out.body = data ? JSON.parse(data) : undefined;
-      },
-    } as unknown as ApiCtx["res"],
-    out,
-  };
-}
 
 interface World {
   loops: LoopServiceDeps;
@@ -50,19 +28,8 @@ let cronSeq = 0;
 
 function world(over: { tokens?: boolean } = {}): World {
   const w: World = {
-    loops: {
-      store: createLoopStore(testMap()),
-      items: createLoopItemLedger(testMap()),
-      outputs: createLoopOutputStore(testMap()),
-      grants: createShipGrantStore(testMap()),
-      crons: createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) }),
-      config: testConfigStore("org"),
-      fire: {
-        fire: async () => ({ status: "ok" as const }),
-        shipOutput: async () => null,
-        returnOutput: async () => null,
-        sweepStale: async () => {},
-        previewTriage: async () => [],
+    loops: loopServices(
+      fakeFire({
         followUp: async (loop: Loop, item: LoopItem, message: string, actorId: string) => {
           w.followUps.push({ itemId: item.id, message, actorId });
           await w.loops.items.appendThread(item.id, [{ role: "human", text: message, actorId }]);
@@ -74,8 +41,8 @@ function world(over: { tokens?: boolean } = {}): World {
           w.actions.push({ kind, args });
           return { ok: true, reply: `did ${kind}` };
         },
-      },
-    },
+      }),
+    ),
     crons: new Map(),
     sent: [],
     slackOk: true,
@@ -658,6 +625,12 @@ test("sync-cron is created once, refreshes stale task text, and disables on requ
   assert.equal(w.crons.size, 2);
   const disabled = await call(w, { method: "POST", path: "/v1/loops/inbox/sync-cron", body: { enabled: false } });
   assert.equal((disabled.body as { syncCron: { enabled: boolean } }).syncCron.enabled, false);
+  const tooFast = await call(w, { method: "POST", path: "/v1/loops/inbox/sync-cron", body: { everyMs: 30_000 } });
+  assert.equal(tooFast.status, 400);
+  w.loops.store.list = async () => {
+    throw new Error("loop store down");
+  };
+  await assert.rejects(call(w, { method: "POST", path: "/v1/loops/inbox/sync-cron", body: {} }), /loop store down/);
 });
 
 test("a send carrying the draft it saw is refused when the agent redrafted in between", async () => {

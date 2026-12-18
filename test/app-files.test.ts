@@ -88,7 +88,12 @@ function harness(opts: { liveEdits?: boolean } = {}) {
       throw new Error(`app_files reached for the computer: sandbox.${String(property)}`);
     },
   });
-  const chat = (editingApp: string | undefined, by = OWNER, inlineTokens = 4096) => {
+  const chat = (
+    editingApp: string | undefined,
+    by = OWNER,
+    inlineTokens = 4096,
+    autoPilot?: Parameters<typeof createToolContext>[0]["autoPilot"],
+  ) => {
     const results: Array<Record<string, unknown>> = [];
     const current = createToolContext({
       tenant: testTenant,
@@ -103,6 +108,7 @@ function harness(opts: { liveEdits?: boolean } = {}) {
       grantedHandles: [],
       deploy,
       ...(editingApp ? { editingApp } : {}),
+      ...(autoPilot ? { autoPilot } : {}),
       acl: {} as never,
       createdBy: by,
       toolOutput: { inlineTokens: async () => inlineTokens, save: async () => "blob", read: async () => null },
@@ -496,4 +502,10 @@ test("app source budgets file headings, fences and skipped paths along with cont
   const delta = await appSourceShown(files, [prior]);
   assert.ok(delta.text.length <= 80_000, String(delta.text.length));
   assert.ok(delta.text.includes("Deleted:") && delta.text.includes("Changed but not shown"));
+});
+
+test("an app chat with auto-pilot on keeps the review tool its publish gate needs", () => {
+  const store = { get: async () => null, put: async () => undefined, update: async () => null };
+  const offered = harness().chat("notes", OWNER, 4096, { store, ask: async () => undefined }).offered;
+  assert.ok(offered.includes("apps") && offered.includes("auto_pilot"));
 });

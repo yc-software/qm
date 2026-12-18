@@ -1,3 +1,4 @@
+import { getAdminCron, listAdminCrons } from "./admin/cron-reads.ts";
 import { modelRegistry, lookupRegistryModel, enableBuiltinModel } from "./admin/model-registry.ts";
 import { withAdmin, type ApiCtx, type Route } from "./route.ts";
 import {
@@ -12,6 +13,7 @@ import {
 import { egress, listAdminAudit, listAdminErrors } from "./admin/observability.ts";
 import {
   getAdminSession,
+  getAdminSessionItem,
   getAdminSessionLlm,
   listAdminSessions,
   listAdminShadowDeliveries,
@@ -55,15 +57,14 @@ import {
   getSlackConfigToken,
   putSlackConfigToken,
   deleteSlackConfigToken,
-  getSlackEmojiList,
   getSlackInstallation,
   putSlackInstallation,
   createSlackInstallation,
   slackOAuthCallback,
   startSlackInstallation,
-  managedSlackEvent,
-  managedSlackRequest,
 } from "./admin/slack-installation.ts";
+import { getSlackEmojiList } from "./admin/slack-emoji.ts";
+import { managedSlackEvent, managedSlackRequest } from "./admin/slack-relay.ts";
 import { deleteModelProvider, getModelProviders, putModelProvider } from "./admin/model-providers.ts";
 import { deleteCustomProvider, getCustomProviders, putCustomProvider } from "./admin/custom-providers.ts";
 import { deleteMcpServer, getMcpServers, putMcpServer } from "./admin/mcp-servers.ts";
@@ -81,6 +82,8 @@ import { listSecurityFlags } from "./admin/security.ts";
 import { spend } from "./admin/spend.ts";
 import { offboardUser, reactivateUser } from "./admin/offboard.ts";
 import { createPrincipalLink, deletePrincipalLink, listPrincipalLinks } from "./admin/principal-links.ts";
+import { deleteDiscordTenant, getDiscordTenant, putDiscordTenant } from "./admin/discord-tenant.ts";
+import { deleteTeams, getTeams, getTeamsAppPackage, putTeams } from "./admin/teams.ts";
 
 const timed =
   (handle: (ctx: ApiCtx) => void | Promise<void>) =>
@@ -104,7 +107,9 @@ const MCP_SERVERS =
   "registering or changing an MCP server is portal-only — the agent cannot change which tools it can call or which calls need approval";
 const CUSTOM_PROVIDERS =
   "registering or changing a custom model provider is portal-only — the agent cannot change where model credentials and prompts are sent";
-const LINKS = "identity links are portal-only — the agent cannot decide which sign-ins belong to one person";
+const IDENTITY_LINKS = {
+  agent: { portalOnly: "identity links are portal-only — the agent cannot decide which sign-ins belong to one person" },
+};
 const MEMORY_REGISTRY_DELETE =
   "deleting a memory brain or binding never goes through the agent — an org admin deletes it through the admin API outside chat";
 
@@ -148,6 +153,37 @@ const routes: Route<ApiCtx>[] = [
       handle: getSlackInstallation,
     },
     { method: "GET", path: "/v1/admin/slack-emoji", auth: "either", admin: { owner: true }, handle: getSlackEmojiList },
+    {
+      method: "GET",
+      path: "/v1/admin/discord-tenant",
+      auth: "either",
+      admin: IDENTITY_LINKS,
+      handle: getDiscordTenant,
+    },
+    {
+      method: "PUT",
+      path: "/v1/admin/discord-tenant",
+      auth: "either",
+      admin: IDENTITY_LINKS,
+      handle: putDiscordTenant,
+    },
+    {
+      method: "DELETE",
+      path: "/v1/admin/discord-tenant",
+      auth: "either",
+      admin: IDENTITY_LINKS,
+      handle: deleteDiscordTenant,
+    },
+    { method: "GET", path: "/v1/admin/teams", auth: "either", admin: { owner: true }, handle: getTeams },
+    { method: "PUT", path: "/v1/admin/teams", auth: "either", admin: { owner: true }, handle: putTeams },
+    { method: "DELETE", path: "/v1/admin/teams", auth: "either", admin: { owner: true }, handle: deleteTeams },
+    {
+      method: "GET",
+      path: "/v1/admin/teams/app-package",
+      auth: "either",
+      admin: { owner: true },
+      handle: getTeamsAppPackage,
+    },
     {
       method: "PUT",
       path: "/v1/admin/slack-installation",
@@ -334,6 +370,13 @@ const routes: Route<ApiCtx>[] = [
     },
     {
       method: "GET",
+      path: "/v1/admin/sessions/:id/items/:seq",
+      auth: "either",
+      admin: { privateRead: "always", unlock: true },
+      handle: getAdminSessionItem,
+    },
+    {
+      method: "GET",
       path: "/v1/admin/sessions/:id",
       auth: "either",
       admin: { privateRead: "always", unlock: true },
@@ -423,7 +466,7 @@ const routes: Route<ApiCtx>[] = [
       path: "/v1/admin/crons",
       auth: "either",
       admin: { privateRead: "always" },
-      handle: listAdminArtifacts,
+      handle: listAdminCrons,
     },
     {
       method: "GET",
@@ -438,6 +481,13 @@ const routes: Route<ApiCtx>[] = [
       auth: "either",
       admin: { privateRead: "always" },
       handle: listAdminArtifacts,
+    },
+    {
+      method: "GET",
+      path: "/v1/admin/crons/:id",
+      auth: "either",
+      admin: { privateRead: "always" },
+      handle: getAdminCron,
     },
     { method: "PUT", path: "/v1/admin/crons/:id/runtime", auth: "either", handle: putAdminCronRuntime },
     { method: "PUT", path: "/v1/admin/crons/:id/destination", auth: "either", handle: putAdminCronDestination },
@@ -553,21 +603,21 @@ const routes: Route<ApiCtx>[] = [
       method: "GET",
       path: "/v1/admin/principal-links",
       auth: "either",
-      admin: { agent: { portalOnly: LINKS } },
+      admin: IDENTITY_LINKS,
       handle: listPrincipalLinks,
     },
     {
       method: "POST",
       path: "/v1/admin/principal-links",
       auth: "either",
-      admin: { agent: { portalOnly: LINKS } },
+      admin: IDENTITY_LINKS,
       handle: createPrincipalLink,
     },
     {
       method: "DELETE",
       path: "/v1/admin/principal-links/:principalId",
       auth: "either",
-      admin: { agent: { portalOnly: LINKS } },
+      admin: IDENTITY_LINKS,
       handle: deletePrincipalLink,
     },
     {

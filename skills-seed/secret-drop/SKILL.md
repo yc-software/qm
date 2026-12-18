@@ -23,6 +23,11 @@ curl -fsS -X POST "$AGENT_API_URL/v1/keychain/drops" \
 - `fields` declares the form inputs (1–8). Keys are env var names; `secret:false` shows the
   input in clear text (usernames, emails). For a single token, omit `fields` and pass
   `"envKey":"ACME_API_KEY"` instead.
+- Whenever the person or the API's docs name the host the key is for, pass it as
+  `"host":"api.acme.com"`: the credential is then only sent to that host, and the form says so.
+- In a channel or group the credential is granted to the conversation. Pass `"grantMode":"once"`
+  when they want it used a single time; the default, `"standing"`, keeps it usable there until
+  they revoke it. The form tells them which before they submit.
 - The link belongs to the person this run acts for. If a different teammate in this
   conversation will fill it, add `"onBehalfOf":"<their id>"`.
 - Send the header exactly as shown. `Authorization: Bearer` is not accepted.

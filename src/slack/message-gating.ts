@@ -1,5 +1,6 @@
 import { isObj } from "../util/objects.ts";
 import { LRUCache } from "lru-cache";
+import { decodeSlackEntities } from "./mrkdwn.ts";
 
 export const SLACK_STATUS_TASK_PREFIX = "qm_status:";
 
@@ -63,16 +64,14 @@ export function mentionsAny(bots: readonly Bot[], text: string): boolean {
 }
 
 export function threadHasBotStake(
-  messages: readonly { user?: string; bot_id?: string; text?: string; mentionsSelf?: boolean }[],
+  messages: readonly { user?: string; bot_id?: string; text?: string }[],
   botUserId: string,
   ownBotId = "",
 ): boolean {
   if (!botUserId && !ownBotId) return false;
   return messages.some(
     (m) =>
-      m.mentionsSelf ||
-      isOwnSlackMessage(m, botUserId, ownBotId) ||
-      mentionsBot(m.text ? String(m.text) : "", botUserId),
+      isOwnSlackMessage(m, botUserId, ownBotId) || mentionsBot(decodeSlackEntities(String(m.text ?? "")), botUserId),
   );
 }
 

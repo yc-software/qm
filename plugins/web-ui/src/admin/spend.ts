@@ -1,7 +1,7 @@
 import { html, render } from "lit";
 import type { AdminPage } from "./sections.ts";
 import { spendChart } from "./spend-chart.ts";
-import { pageHeader, table, card } from "./shared.ts";
+import { pageHeader, table, card, skeletonCards } from "./shared.ts";
 import { userHref } from "./user-detail.ts";
 
 const DAY = 86400000;
@@ -85,14 +85,15 @@ const amounts = (row: any) => [
 export async function mount(page: AdminPage) {
   const w = spendWindow({ range: page.params.get("range"), from: page.params.get("from"), to: page.params.get("to") });
   const query = new URLSearchParams({ from: w.from, to: w.to, bucket: w.bucket }).toString();
-  const r = await page.api("GET", "/api/spend?" + query);
-  if (!page.current()) return;
   const header = pageHeader({
     tabs: spendWindowTabs(page, w),
     actions: html`<a class="btn" href=${page.apiBase + "/spend?format=csv&breakdown=entity&" + query} download
       >Export CSV</a
     >`,
   });
+  render(html`${header}${spendCustomRange(page, w)}${skeletonCards("Loading spend…", 3)}`, page.host);
+  const r = await page.api("GET", "/api/spend?" + query);
+  if (!page.current()) return;
   if (!r.ok)
     return render(
       html`${header}

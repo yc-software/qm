@@ -1,3 +1,5 @@
+import { assertReviewFits, type AutoPilotTurn } from "../src/auto-pilot/service.ts";
+import type { ReviewRecord } from "../src/auto-pilot/review.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readdirSync } from "node:fs";
@@ -51,6 +53,7 @@ interface CtxOpts {
   provision?: () => Promise<SandboxHandle>;
   runId?: string;
   splitEnv?: Record<string, string>;
+  autoPilot?: Pick<AutoPilotTurn, "store" | "ask">;
 }
 
 function fileSandbox(files: Array<{ path: string; data: Uint8Array }>): Sandbox {
@@ -83,6 +86,7 @@ function ctx(deploy: DeployService, opts: CtxOpts = {}) {
     deploy,
     acl: {} as never,
     createdBy: "U1",
+    ...(opts.autoPilot ? { autoPilot: opts.autoPilot } : {}),
     ...(opts.runId ? { runId: opts.runId } : {}),
     ...(opts.splitEnv
       ? { actingSlackUserId: "U1", layerAuth: { credentialPaths: [], splitEnvTemplates: [opts.splitEnv] } }
@@ -176,6 +180,7 @@ test("publish by name updates in place: bumps the version, keeps the id and the 
     name: "dash",
   });
   const second = await ctx(s.deploy, { files: [{ path: "app/server.js", data: bytes("v2") }] }).publish({
+    expected: { id: first.id, version: first.version },
     dir: "app",
     entrypoint: "node server.js",
     name: "dash",
@@ -188,12 +193,13 @@ test("publish by name updates in place: bumps the version, keeps the id and the 
 
 test("publish by name inherits the current entrypoint when redeploying without one", async () => {
   const s = svc();
-  await ctx(s.deploy, { files: [{ path: "app/server.js", data: bytes("v1") }] }).publish({
+  const first = await ctx(s.deploy, { files: [{ path: "app/server.js", data: bytes("v1") }] }).publish({
     dir: "app",
     entrypoint: "node server.js",
     name: "dash",
   });
   const second = await ctx(s.deploy, { files: [{ path: "app/server.js", data: bytes("v2") }] }).publish({
+    expected: { id: first.id, version: first.version },
     dir: "app",
     name: "dash",
   });
@@ -213,15 +219,17 @@ test("publish by name inherits the current entrypoint when redeploying without o
 test("publish by name keeps the previous version's env unless the call replaces it", async () => {
   const s = svc();
   const files = [{ path: "app/server.js", data: bytes("v1") }];
-  await ctx(s.deploy, { files }).publish({
+  const { id } = await ctx(s.deploy, { files }).publish({
     dir: "app",
     entrypoint: "node server.js",
     name: "dash",
     env: { DB: "one" },
   });
-  await ctx(s.deploy, { files }).publish({ dir: "app", name: "dash" });
-  await ctx(s.deploy, { files }).publish({ dir: "app", name: "dash", env: { OTHER: "x" } });
-  await ctx(s.deploy, { files }).publish({ dir: "app", name: "dash", env: {} });
+  const tc = ctx(s.deploy, { files });
+  await assert.rejects(tc.publish({ dir: "app", name: "dash" }), /requires expected/);
+  await tc.publish({ dir: "app", name: "dash", expected: { id, version: 1 } });
+  await tc.publish({ dir: "app", name: "dash", expected: { id, version: 2 }, env: { OTHER: "x" } });
+  await tc.publish({ dir: "app", name: "dash", expected: { id, version: 3 }, env: {} });
   const envs = (await s.deployStore.getByName("dash"))!.versions.map((v) => v.env);
   assert.deepEqual(envs, [{ DB: "one" }, { DB: "one" }, { OTHER: "x" }, {}]);
 });
@@ -230,14 +238,19 @@ test("publish from a layer with split env stamps it on top of the previous versi
   const s = svc();
   const files = [{ path: "app/server.js", data: bytes("v1") }];
   const splitEnv = { ACTING: "{actingSlackUserId}" };
-  await ctx(s.deploy, { files, splitEnv }).publish({
+  const { id } = await ctx(s.deploy, { files, splitEnv }).publish({
     dir: "app",
     entrypoint: "node server.js",
     name: "dash",
     env: { DB: "one" },
   });
-  await ctx(s.deploy, { files, splitEnv }).publish({ dir: "app", name: "dash", env: { DB: "two" } });
-  await ctx(s.deploy, { files, splitEnv }).publish({ dir: "app", name: "dash" });
+  await ctx(s.deploy, { files, splitEnv }).publish({
+    dir: "app",
+    name: "dash",
+    expected: { id, version: 1 },
+    env: { DB: "two" },
+  });
+  await ctx(s.deploy, { files, splitEnv }).publish({ dir: "app", name: "dash", expected: { id, version: 2 } });
   const envs = (await s.deployStore.getByName("dash"))!.versions.map((v) => v.env);
   assert.deepEqual(envs, [
     { DB: "one", ACTING: "U1" },
@@ -310,7 +323,11 @@ test("publish: renameFrom moves the link but keeps the id (and shares ride the i
     name: "old-name",
   });
   await s.deploy.shareApp(created.id, scopeId("personal", "U2"), "read", { createdBy: "U1" });
-  const renamed = await ctx(s.deploy).publish({ renameFrom: "old-name", name: "new-name" });
+  const renamed = await ctx(s.deploy).publish({
+    renameFrom: "old-name",
+    name: "new-name",
+    expected: { id: created.id, version: created.version },
+  });
 
   assert.equal(renamed.id, created.id);
   assert.equal(renamed.url, "/d/new-name/");
@@ -500,19 +517,20 @@ test("publish rejects parent traversal before listing outside the workspace", as
 
 test("publish: rollbackTo flips the named app's pointer", async () => {
   const s = svc();
-  await ctx(s.deploy, { files: [{ path: "a/s.js", data: bytes("v1") }] }).publish({
+  const { id } = await ctx(s.deploy, { files: [{ path: "a/s.js", data: bytes("v1") }] }).publish({
     dir: "a",
     entrypoint: "x",
     name: "roll",
   });
   await ctx(s.deploy, { files: [{ path: "a/s.js", data: bytes("v2") }] }).publish({
+    expected: { id, version: 1 },
     dir: "a",
     entrypoint: "x",
     name: "roll",
   });
   assert.equal((await s.deployStore.getByName("roll"))!.currentVersion, 2);
 
-  await ctx(s.deploy).publish({ name: "roll", rollbackTo: 1 });
+  await ctx(s.deploy).publish({ name: "roll", rollbackTo: 1, expected: { id, version: 2 } });
   assert.equal((await s.deployStore.getByName("roll"))!.currentVersion, 1);
 });
 
@@ -696,4 +714,57 @@ test("publish drops git metadata on the per-file fallback path too", async () =>
     (await s.deployStore.treeOf(d.id, 1))?.map((f) => f.path),
     ["server.js"],
   );
+});
+
+test("publish reviews mixed-density app assets together before clearing the exact bundle", async () => {
+  const { deploy, captured } = spyDeploy();
+  const records = new Map<string, ReviewRecord>();
+  const store = {
+    get: async (id: string) => records.get(id) ?? null,
+    put: async (id: string, value: ReviewRecord) => void records.set(id, value),
+    update: async () => null,
+  };
+  const files = [
+    ...appFile(),
+    ...appFile("public/generated.txt", "!@#$%^&*()_+{}\n".repeat(5_000)),
+    ...appFile(
+      "public/help.txt",
+      "The application connects the user to their workspace.\n".repeat(6_000) + "End of help",
+    ),
+  ];
+  const prompts: string[] = [];
+  const ask = async (system: string, prompt: string) => {
+    assertReviewFits(system, prompt, 200_000);
+    prompts.push(prompt);
+    return { answer: '{"verdict": "accept", "findings": []}', model: "m" };
+  };
+  const tc = ctx(deploy, { files, autoPilot: { store, ask } });
+  const publish = () => tc.publish({ entrypoint: "node server.js", name: "gated-app" });
+
+  await assert.rejects(publish(), (error: Error) => error.message.includes("has no review recorded by QM"));
+  assert.equal(captured(), undefined);
+  const outcome = await tc.autoPilot!.review({ publishDir: "." });
+  assert.equal(outcome.record.verdict, "accept");
+  assert.equal(prompts.length, 1);
+  assert.ok(prompts[0]!.includes("!@#$%^&*()_+{}") && prompts[0]!.includes("End of help"));
+  assert.equal((await publish()).version, 1);
+  assert.deepEqual(captured()?.files, files);
+  assert.equal(captured()?.expected, undefined);
+  const { deploy: service } = svc();
+  const gated = ctx(service, { files, autoPilot: { store, ask } });
+  const input = { name: "gated-app", entrypoint: "node server.js" };
+  const { id, version } = await gated.publish(input);
+  await assert.rejects(gated.publish(input), /requires expected/);
+  const expected = { id, version };
+  await assert.rejects(gated.publish({ ...input, name: "new-name", expected }), /no app named/);
+  await assert.rejects(gated.publish({ ...input, expected: { id: "different", version } }), /changed/);
+  assert.equal((await gated.publish({ ...input, expected })).version, 2);
+  await assert.rejects(gated.publish({ ...input, expected, thumbnail: "stale" }), /changed/);
+  await assert.rejects(gated.publish({ name: input.name, rollbackTo: 1, expected }), /changed/);
+  await assert.rejects(gated.publish({ name: "renamed", renameFrom: input.name, expected }), /changed/);
+  assert.equal((await service.getApp(id))?.name, input.name);
+  assert.equal((await service.getApp(id))?.currentVersion, 2);
+  assert.equal(await service.appThumbnail(id), null);
+  files[2]!.data = bytes("Changed since review");
+  await assert.rejects(publish(), /has no review recorded by QM/);
 });

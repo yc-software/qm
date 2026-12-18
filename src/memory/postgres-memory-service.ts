@@ -13,6 +13,7 @@ export function createPostgresMemoryService(connectionString: string): MemorySer
 
   function tx(client: PoolClient, scopeId: ScopeId): FactStoreTx {
     return {
+      client,
       list: async () => (await client.query(LIVE, [scopeId])).rows.map(factFromRow),
       async insert(f) {
         await client.query(
