@@ -84,8 +84,9 @@ export async function rig(opts?: {
   liveReplies?: true;
 }): Promise<Rig> {
   const sessions = createPostgresSessionStore(testDatabaseUrl());
-  const { runs } = createPostgresRunStore(testDatabaseUrl());
-  const signals = createPostgresRunSignalStore(testDatabaseUrl());
+  const runDatabase = testDatabaseUrl();
+  const { runs } = createPostgresRunStore(runDatabase);
+  const signals = createPostgresRunSignalStore(runDatabase);
   const mailbox = createSessionMailbox(testMap<SessionMessage>(["recipientId", "wake"]));
   const advisoryLock = testAdvisoryLock();
   const steerRun: SessionSyscallDeps["steerRun"] = async (run, signal) => ({
