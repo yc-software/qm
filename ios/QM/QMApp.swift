@@ -414,13 +414,13 @@ struct RootView: View {
           await model.update(conversation, patch: ["pinned": conversation.pinned != true])
         }
       }
-      .tint(QMTheme.ink)
+      .tint(Color(white: 0.55))
       .disabled(model.updatingConversationIDs.contains(conversation.id))
       Button("Rename", systemImage: "pencil") {
         renamedTitle = conversation.label
         rename = conversation
       }
-      .tint(QMTheme.ink.opacity(0.55))
+      .tint(Color(white: 0.42))
       .disabled(model.updatingConversationIDs.contains(conversation.id))
       Button(
         conversation.archived == true ? "Restore" : "Archive", systemImage: "archivebox"
