@@ -1,5 +1,3 @@
-import type { ResolutionService } from "./resolution-service.ts";
-import { rosterAdmits, type CurrentScopeMembers, type ManagedGroupDirectory } from "./scope-membership.ts";
 import { orgId } from "../config.ts";
 import type { OrchestratorInput } from "../core/orchestrator/types.ts";
 import { stoppableRoot } from "../sessions/session-syscalls.ts";
@@ -38,53 +36,4 @@ export async function ambientWakeReaches(
   };
   const [a, b] = await Promise.all([root(target), root(from)]);
   return a.id === b.id;
-}
-
-export function sessionRequestBatch({
-  canWriteScope,
-  policies,
-  resolution,
-  managedGroups,
-  currentScopeMembers,
-}: {
-  canWriteScope: Parameters<typeof withAmbientWakes>[0];
-  policies: ExternalSlackPolicies | undefined;
-  resolution: Pick<ResolutionService, "scopeFor">;
-  managedGroups: Pick<ManagedGroupDirectory, "version" | "recognizes">;
-  currentScopeMembers: CurrentScopeMembers;
-}) {
-  const checks = new Map<string, Promise<boolean>>();
-  const audiences = new Map<ScopeId, ReturnType<typeof currentScopeMembers>>();
-  const versions = new Map<string, ReturnType<typeof managedGroups.version>>();
-  const allowed = withAmbientWakes((actor, scope) => {
-    const key = JSON.stringify([actor, scope]);
-    if (!checks.has(key)) checks.set(key, canWriteScope(actor, scope));
-    return checks.get(key)!;
-  }, policies);
-  return async (request: OrchestratorInput) => {
-    const scope = resolution.scopeFor(request.conversation, request.actor);
-    if (!(await allowed(request, scope))) throw new Error("session actor no longer has scope access");
-    const ref = request.conversation.channelRef;
-    if (request.conversation.kind !== "group" || !ref || !managedGroups.recognizes(ref)) return request;
-    if (!versions.has(ref)) versions.set(ref, managedGroups.version(ref));
-    const version = await versions.get(ref);
-    if (!audiences.has(scope)) audiences.set(scope, currentScopeMembers(scope));
-    const audience = await audiences.get(scope);
-    if (
-      !version ||
-      !audience ||
-      !rosterAdmits(
-        audience.map((p) => p.id),
-        request.actor.id,
-        scope,
-      )
-    )
-      throw new Error("session owner is no longer a member of this shared chat");
-    return {
-      ...request,
-      scopeVersion: version,
-      sessionParticipantIds: audience.map((p) => p.id),
-      conversation: { ...request.conversation, audience, publishMembers: audience },
-    };
-  };
 }

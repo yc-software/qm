@@ -8,16 +8,15 @@ import { test } from "node:test";
 import { createAgentTools } from "../src/agent/agent-tools.ts";
 import { call, fakeToolContext } from "./support/agent-tools-fixtures.ts";
 import assert from "node:assert/strict";
-import { sessionTreeRuns } from "../src/sessions/session-tree.ts";
 import {
   requiresDelegation,
+  sessionTreeRuns,
   delegatedAuthorization,
   isPersonFire,
   stopSessionTree,
   ANCESTOR_STOP,
   type SessionSyscallDeps,
 } from "../src/sessions/session-syscalls.ts";
-
 import { deliverSubagentMail } from "../src/sessions/subagent-mail.ts";
 import { scopeId, type Conversation, type Principal, type ScopeId, type Session, personalScope } from "../src/types.ts";
 import type { Run, RunStore } from "../src/runs/run-store.ts";
@@ -26,15 +25,7 @@ import { createPostgresSessionStore } from "../src/sessions/postgres-session-sto
 import { testAdvisoryLock, testDatabaseUrl, testMap } from "./support/test-database.ts";
 import { createPostgresRunStore } from "../src/runs/postgres-run-store.ts";
 import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
-import {
-  actor,
-  scope,
-  conversation,
-  rig,
-  freshSession,
-  stopRoomTree,
-  testSessionSyscalls,
-} from "./support/session-syscalls.ts";
+import { actor, scope, conversation, rig, freshSession, testSessionSyscalls } from "./support/session-syscalls.ts";
 import type { InputExtra } from "./support/turn-extra.ts";
 
 const unexpectedSteer: SessionSyscallDeps["steerRun"] = async () => {
@@ -842,7 +833,7 @@ test("stopping an idle coordinator cancels running and queued descendants and bl
   const childApi = factory.forTurn({ session: child, scopeId: scope, request: { ...run.request, runId: run.id } });
   const grandchild = await childApi.open({ task: "more work" });
   assert.ok(grandchild.ok);
-  assert.equal(await stopRoomTree(r), true);
+  assert.equal(await stopSessionTree(r, r.room), true);
   assert.equal(
     (await r.runs.inFlightForThread((await freshSession(r.sessions, grandchild.sessionId)).threadRef)).length,
     0,
@@ -871,7 +862,7 @@ test("stop still signals a queued child claimed during withdrawal", async () => 
       return false;
     },
   };
-  await stopRoomTree(r, undefined, runs);
+  await stopSessionTree({ ...r, runs }, r.room);
   assert.equal((await r.runs.get(run.id))!.status, "running");
   assert.equal((await r.signals.pending(run.id))[0]!.signal.kind, "abort");
 });
@@ -1133,15 +1124,20 @@ test("sessions list shows only sidebar sessions the whole audience can see, and 
 test("stopping a session tree tells its root who stopped it and its descendants that their parent was stopped", async () => {
   const sent: Array<{ runId: string; signal: unknown }> = [];
   const root = { id: "root", scopeId: personalScope("a"), threadRef: "web:root" } as unknown as Session;
-  const tree = [root.threadRef, "agent:main:subagent:child"].map((sessionId) => ({
-    id: `run-${sessionId}`,
-    sessionId,
-    status: "running",
-    request: {},
-  })) as unknown as Run[];
+  const child = {
+    id: "child",
+    scopeId: personalScope("a"),
+    threadRef: "agent:main:subagent:child",
+  } as unknown as Session;
   const stopped = await stopSessionTree(
     {
-      runs: { withdraw: async () => true },
+      sessions: { childrenOf: async (id: string) => (id === "root" ? [child] : []) },
+      runs: {
+        inFlightForThread: async (threadRef: string) =>
+          [{ id: `run-${threadRef}`, status: "running" }] as unknown as Run[],
+        withdraw: async () => true,
+        get: async () => null,
+      },
       signals: {
         send: async (runId: string, signal: unknown) => {
           sent.push({ runId, signal });
@@ -1150,7 +1146,6 @@ test("stopping a session tree tells its root who stopped it and its descendants 
       },
     },
     root,
-    tree,
     "by the parent agent",
   );
   assert.equal(stopped, true);

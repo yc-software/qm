@@ -10,6 +10,7 @@ test("bot-first lists work alongside existing sessions, not their helpers, then 
     scopeId: "personal:tester",
     threadRef: id === "main" ? "web:tester:main:editor" : `web:tester:${id}`,
     createdAt: Date.now(),
+    canContinue: true,
     title: id,
     personaId: "editor",
     surface: "web",
@@ -19,6 +20,8 @@ test("bot-first lists work alongside existing sessions, not their helpers, then 
   const env = await browserEnv({
     fetch: async (input) => {
       const path = String(input);
+      if (path === "/api/sessions/draft" || path === "/api/sessions/review")
+        return Response.json({ session: { ...chat(path.split("/").at(-1)!), archived: true } });
       if (path.startsWith("/api/sessions?") && new URL(path, "http://localhost").searchParams.get("bot") === "overview")
         return Response.json({
           sessions: [
@@ -31,7 +34,8 @@ test("bot-first lists work alongside existing sessions, not their helpers, then 
         return Response.json({ sessions: [chat("draft")], nextCursor: "more" });
       if (path === "/api/sessions/main/children") return Response.json({ sessions: crew });
       if (path.startsWith("/api/sessions/main?")) return Response.json({ items: [] });
-      return Response.json({ contexts: [], sessions: [], meetings: [] });
+      if (path.startsWith("/api/runtime-config")) return Response.json(null);
+      return Response.json({ contexts: [], sessions: [], meetings: [], approvals: [] });
     },
   });
   try {
@@ -79,6 +83,14 @@ test("bot-first lists work alongside existing sessions, not their helpers, then 
       document.querySelector("#bot-rail .active .bot-contact-preview")?.textContent?.trim(),
       "Latest result",
     );
+    sidebar.sessionsState.openingKey = "draft";
+    sidebar.renderList();
+    panel.querySelector<HTMLButtonElement>('[aria-label="Archive review"]')!.click();
+    assert.equal(panel.querySelector(".bot-main-chat.current"), null);
+    panel.querySelector<HTMLButtonElement>('[aria-label="Archive draft"]')!.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(panel.hasAttribute("hidden"), false);
+    assert.ok(panel.querySelector(".bot-main-chat.current"));
   } finally {
     await env.close();
   }

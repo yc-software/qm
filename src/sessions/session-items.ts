@@ -63,8 +63,6 @@ function rowToItem(r: Record<string, unknown>): Item {
 
 const ITEM_FIELDS = `i.session_id, i.seq, ${ITEM_COLUMNS.map(([column, key]) => `${column === "blob_sha" ? "encode(i.blob_sha, 'hex')" : `i.${column}`} AS "${key}"`).join(",")}, ${msOf("i.created_at")} AS created_at`;
 const ITEM_FROM = "items i";
-const participant = (session: string, aliases: string) =>
-  `EXISTS (SELECT 1 FROM participants p WHERE p.session_id = ${session} AND p.principal_id = ANY(${aliases}))`;
 const RETAINED_FROM = `coalesce((SELECT c.through_seq + 1 FROM items c
   WHERE c.tenant_id = ${TENANT} AND c.session_id = $1 AND c.kind = 'ContextCompaction'
     AND c.through_seq IS NOT NULL AND c.text IS NOT NULL ORDER BY c.seq DESC LIMIT 1), 0)`;
@@ -117,7 +115,6 @@ export function createSessionItems(deps: {
   | "getItem"
   | "visibleItems"
   | "visibleItemsMany"
-  | "visibleTurnMessages"
   | "latestVisiblePromptAt"
   | "recentPrompts"
 > {
@@ -133,7 +130,7 @@ export function createSessionItems(deps: {
     let sql = `SELECT ${ITEM_FIELDS} FROM ${ITEM_FROM} WHERE i.tenant_id = ${TENANT} AND i.session_id = $1 AND i.seq >= $2`;
     if (principalId !== undefined) {
       params.push(rosterIds(principalId));
-      sql += ` AND ${participant("i.session_id", `$${params.length}::text[]`)}`;
+      sql += ` AND EXISTS (SELECT 1 FROM participants p WHERE p.session_id = i.session_id AND p.principal_id = ANY($${params.length}::text[]))`;
     }
     if (opts?.seqs) {
       if (!opts.seqs.length) return [];
@@ -320,7 +317,8 @@ export function createSessionItems(deps: {
       let sql = `SELECT count(*)::int AS n FROM items i WHERE i.tenant_id = ${TENANT} AND i.session_id = $1 AND i.seq < $2 AND ${transcriptItemPredicate("i")}`;
       if (principalId !== undefined) {
         params.push(rosterIds(principalId));
-        sql += ` AND ${participant("i.session_id", "$3::text[]")}`;
+        sql +=
+          " AND EXISTS (SELECT 1 FROM participants p WHERE p.session_id = i.session_id AND p.principal_id = ANY($3::text[]))";
       }
       const rows = await q(sql, params);
       return Number(rows[0]?.n ?? 0);
@@ -589,7 +587,7 @@ export function createSessionItems(deps: {
       const rows = await q(
         `SELECT ${msOf("i.created_at")} AS at FROM items i
          WHERE i.tenant_id = ${TENANT} AND i.session_id = $1
-           AND ${participant("i.session_id", "$2::text[]")}
+           AND EXISTS (SELECT 1 FROM participants p WHERE p.session_id = i.session_id AND p.principal_id = ANY($2::text[]))
            AND i.kind IN ('UserMessage', 'SteeringMessage') AND i.hidden IS DISTINCT FROM true
            AND NOT (i.body @> '{"overheard":true}')
            AND (i.body->>'speakerId' IS NOT NULL OR i.body @> '{"slackReplyReceipt":true}'
@@ -603,29 +601,6 @@ export function createSessionItems(deps: {
 
     visibleItems: (sessionId, principalId, opts) => readItems(sessionId, opts, principalId),
 
-    async visibleTurnMessages(turns) {
-      const messages = new Map<string, Item[]>();
-      if (!turns.length) return messages;
-      const rows = await q(
-        `SELECT ${ITEM_FIELDS}, t."turnId" AS requested
-        FROM jsonb_to_recordset($1::jsonb) t("sessionId" text, "turnId" text, "sinceSeq" bigint, readers jsonb)
-        JOIN items i ON i.tenant_id = ${TENANT} AND i.session_id = t."sessionId"
-          AND i.turn_id = t."turnId"::uuid AND i.seq >= t."sinceSeq" AND i.kind = 'AgentMessage'
-        WHERE jsonb_array_length(t.readers) > 0 AND NOT EXISTS (
-          SELECT FROM jsonb_array_elements(t.readers) reader(ids)
-          WHERE NOT ${participant('t."sessionId"', "SELECT jsonb_array_elements_text(reader.ids)")})
-        ORDER BY i.seq`,
-        [jsonbStringify(turns.map((t) => ({ ...t, readers: t.readers.map(rosterIds) })))],
-      );
-      for (const row of rows) {
-        const id = row.requested as string;
-        const items = messages.get(id) ?? [];
-        items.push(rowToItem(row));
-        messages.set(id, items);
-      }
-      return messages;
-    },
-
     async visibleItemsMany(sessionIds, principalId, limit) {
       const bySession = new Map<string, Item[]>();
       const uniqueIds = [...new Set(sessionIds)];
@@ -634,7 +609,10 @@ export function createSessionItems(deps: {
         `SELECT ${ITEM_FIELDS}
            FROM (
              SELECT s.id FROM unnest($1::text[]) AS s(id)
-              WHERE ${participant("s.id", "$2::text[]")}
+              WHERE EXISTS (
+                SELECT 1 FROM participants p
+                 WHERE p.session_id = s.id AND p.principal_id = ANY($2::text[])
+              )
            ) allowed
            CROSS JOIN LATERAL (
              SELECT * FROM items item

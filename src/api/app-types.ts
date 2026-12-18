@@ -969,7 +969,7 @@ export interface AppDeps {
   runStreamEvents?: EventBus<RunStreamEvent>;
   runActivity?: RunActivityStore;
   signals: RunSignalStore;
-  settleTreeWakes?: (tree: readonly Pick<Session, "id" | "threadRef">[], botRunsOnly?: boolean) => Promise<void>;
+  settleTreeWakes?: (root: Session, botRunsOnly?: boolean) => Promise<void>;
   modelCredentials: ModelCredentialStore;
   userModelCredentials: UserModelCredentialStore;
   mcpServers: McpServerStore;

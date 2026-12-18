@@ -1,5 +1,5 @@
-import type { PgPool, PoolClient } from "../persistence/pg-pool.ts";
-import type { StopScope, TurnRequest } from "../types.ts";
+import type { PgPool } from "../persistence/pg-pool.ts";
+import type { TurnRequest } from "../types.ts";
 import type { ApprovalDecisionsInFlight, Run, RunStore } from "./run-store.ts";
 import { rowToRun, turnOrder } from "./run-rows.ts";
 
@@ -8,90 +8,34 @@ export function createRunReads(
 ): Pick<
   RunStore,
   | "getByDedupKey"
-  | "wakeStatuses"
-  | "stopLineage"
   | "requestSources"
   | "activeForThreads"
   | "approvalDecisionsInFlight"
   | "hasRunningForThreads"
   | "activeForThread"
   | "inFlightForThread"
-  | "inFlightForThreads"
   | "inFlight"
   | "activeSessionIds"
   | "list"
 > {
   const { query: q } = pg;
-  async function byKeys(keys: readonly string[], fields: "*" | "idempotency_key, status", client?: PoolClient) {
-    if (!keys.length) return [];
-    const sql = `SELECT ${fields} FROM runs WHERE tenant_id = qm_bound_tenant() AND idempotency_key = ANY($1::text[])`;
-    return (client ? await client.query(sql, [keys]) : await q(sql, [keys])).rows;
-  }
-  async function liveRuns(threadRefs: readonly string[], selection: "first" | "all") {
-    if (!threadRefs.length) return [];
-    const order = `status = 'running' DESC, ${turnOrder("runs")}`;
-    const { rows } = await q(
-      `SELECT runs.* FROM unnest($1::text[]) WITH ORDINALITY AS threads(id, ord)
-       CROSS JOIN LATERAL (
-         SELECT * FROM runs WHERE tenant_id = qm_bound_tenant() AND session_id = threads.id AND status IN ('pending', 'running')
-         ${selection === "first" ? `ORDER BY ${order} LIMIT 1` : ""}
-       ) runs ${selection === "all" ? `ORDER BY threads.ord, ${order}` : ""}`,
-      [[...new Set(threadRefs)]],
-    );
-    return rows.map(rowToRun);
-  }
   const reads: Pick<
     RunStore,
     | "getByDedupKey"
-    | "wakeStatuses"
-    | "stopLineage"
     | "requestSources"
     | "activeForThreads"
     | "approvalDecisionsInFlight"
     | "hasRunningForThreads"
     | "activeForThread"
     | "inFlightForThread"
-    | "inFlightForThreads"
     | "inFlight"
     | "activeSessionIds"
     | "list"
   > = {
     async getByDedupKey(dedupKey, client) {
-      const rows = await byKeys([dedupKey], "*", client);
+      const sql = `SELECT * FROM runs WHERE idempotency_key = $1`;
+      const { rows } = client ? await client.query(sql, [dedupKey]) : await q(sql, [dedupKey]);
       return rows[0] ? rowToRun(rows[0]) : null;
-    },
-
-    async wakeStatuses(keys) {
-      const rows = await byKeys(keys, "idempotency_key, status");
-      return new Map(rows.map((r) => [r.idempotency_key as string, r.status as Run["status"]]));
-    },
-
-    async stopLineage(ids) {
-      if (!ids.length) return new Map();
-      const { rows } = await q(
-        `WITH RECURSIVE lineage(tenant_id, id, parent) AS (
-        SELECT tenant_id, id, request::jsonb->>'delegatingRunId' FROM runs WHERE tenant_id = qm_bound_tenant() AND id = ANY($1::text[])
-        UNION
-        SELECT r.tenant_id, r.id, r.request::jsonb->>'delegatingRunId' FROM lineage l
-        JOIN runs r ON r.tenant_id=l.tenant_id AND r.id=l.parent
-      )
-      SELECT l.id, l.parent, r.result::jsonb->'stopped' AS stopped, r.result::jsonb->>'stopScope' AS scope,
-             a.id AS abort, a.payload->>'scope' AS abort_scope
-      FROM lineage l JOIN runs r USING (tenant_id, id)
-      LEFT JOIN LATERAL (SELECT id, payload FROM run_signals WHERE tenant_id=l.tenant_id AND run_id=l.id
-        AND kind='abort' AND consumed_at IS NULL ORDER BY id LIMIT 1) a ON true`,
-        [ids],
-      );
-      return new Map(
-        rows.map((r) => [
-          r.id as string,
-          {
-            parent: r.parent as string | null,
-            stopped: r.stopped === true || r.abort != null,
-            scope: ((r.stopped ? r.scope : r.abort_scope) ?? undefined) as StopScope | undefined,
-          },
-        ]),
-      );
     },
 
     async requestSources(tenant, runIds) {
@@ -116,7 +60,21 @@ export function createRunReads(
     },
 
     async activeForThreads(threadRefs) {
-      return new Map((await liveRuns(threadRefs, "first")).map((run) => [run.sessionId, run]));
+      if (!threadRefs.length) return new Map();
+      const { rows } = await q(
+        `SELECT current.* FROM unnest($1::text[]) AS threads(id)
+         CROSS JOIN LATERAL (
+           SELECT * FROM runs WHERE session_id = threads.id AND status IN ('pending', 'running')
+           ORDER BY status = 'running' DESC, ${turnOrder("runs")} LIMIT 1
+         ) current`,
+        [[...new Set(threadRefs)]],
+      );
+      return new Map(
+        rows.map((row) => {
+          const run = rowToRun(row);
+          return [run.sessionId, run];
+        }),
+      );
     },
     async approvalDecisionsInFlight(tenant, threadRefs) {
       const inFlight: ApprovalDecisionsInFlight = { decided: new Map(), replies: [] };
@@ -157,11 +115,11 @@ export function createRunReads(
     },
 
     async inFlightForThread(sessionId: string): Promise<Run[]> {
-      return reads.inFlightForThreads([sessionId]);
-    },
-
-    async inFlightForThreads(threadRefs) {
-      return liveRuns(threadRefs, "all");
+      const { rows } = await q(
+        `SELECT * FROM runs WHERE session_id = $1 AND status IN ('pending','running') ORDER BY (status = 'running') DESC, ${turnOrder("runs")}`,
+        [sessionId],
+      );
+      return rows.map(rowToRun);
     },
 
     async inFlight(tenant, actorIds) {

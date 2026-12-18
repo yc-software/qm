@@ -180,6 +180,49 @@ test("an out-of-budget summary moves to the configured fallback on another accou
   );
 });
 
+test("with the gateway out of budget, the turn fallback and built-in title and suggestion models run on the org's own key", async () => {
+  const routes = createModelRoutes({
+    defaultModelId: "gpt-6-astra",
+    modelGateway: {
+      ...GATEWAY,
+      models: {
+        ...GATEWAY.models,
+        "claude-sonnet-5-5": "anthropic/claude-sonnet-5-5",
+        "claude-opus-5-5": "anthropic/claude-opus-5-5",
+      },
+    },
+    resolveProviderKeys: async () => ({ openai: "sk-own" }),
+    ownProviders: async () => new Set(["openai"]),
+    resolveFallbackRuntime: () => ({ modelId: "claude-opus-5-5" }),
+  });
+  const agent = createAgent({ routes });
+  const pinned = createAgent({ routes, titleModelId: "claude-sonnet-5-5" });
+  let ownKey = errorReply(400, "invalid_request_error", "stop");
+  await withFetch(
+    (url) => (url.includes("gateway.example") ? budgetRejection() : ownKey.clone()),
+    async (calls) => {
+      await turn(agent, "claude-sonnet-5-5").catch(() => undefined);
+      await agent.generateTitle!("a transcript").catch(() => undefined);
+      await agent.suggestNextPrompt!("system", "input").catch(() => undefined);
+      await pinned.generateTitle!("a transcript").catch(() => undefined);
+      ownKey = errorReply(401, "authentication_error", "revoked");
+      await turn(agent, "gpt-6-astra").catch(() => undefined);
+      assert.deepEqual(
+        calls.map((call) => call.host),
+        [
+          "gateway.example",
+          "api.openai.com",
+          "api.openai.com",
+          "api.openai.com",
+          "gateway.example",
+          "api.openai.com",
+          "gateway.example",
+        ],
+      );
+    },
+  );
+});
+
 const CHATGPT_LOGIN = `x.${btoa(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acct" } }))}.y`;
 const PERSONAL_KEYS = { "openai-codex": CHATGPT_LOGIN, anthropic: "sk-personal" };
 
@@ -253,7 +296,8 @@ test("a summary that fails everywhere names each route it tried and why", async 
         (e: unknown) => e,
       );
       assert.ok(error instanceof ProviderTurnError);
-      assert.equal(error.code, "auth");
+      assert.equal(error.code, "model_budget");
+      assert.equal(error.ownKeyFailure?.code, "auth");
       assert.match(error.message, /shared model gateway.*Budget has been exceeded/s);
       assert.match(error.message, /fallback .*organization's own provider key or subscription\).*key revoked/s);
     },

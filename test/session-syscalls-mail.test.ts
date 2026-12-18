@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { PARENT_INTERRUPT, ANCESTOR_STOP } from "../src/sessions/session-syscalls.ts";
+import { stopSessionTree, PARENT_INTERRUPT, ANCESTOR_STOP } from "../src/sessions/session-syscalls.ts";
 import {
   deliverSubagentMail,
   renderSubagentMail,
@@ -23,7 +23,6 @@ import {
   recordContext,
   freshSession,
   parentRun,
-  stopRoomTree,
   testSessionSyscalls,
 } from "./support/session-syscalls.ts";
 
@@ -390,7 +389,7 @@ test("a child stopped with its parent, or by its parent agent, leaves stopped ma
     const claim = await r.runs.claimById(live.id, "w1", 60_000);
     if (stop === "tree") {
       await r.runs.complete(parent.run.id, parent.leaseToken, { status: "ok", reply: "delegated" });
-      assert.ok(await stopRoomTree(r, "by user"));
+      assert.ok(await stopSessionTree(r, r.room, "by user"));
       assert.equal((await r.signals.pending(live.id))[0]!.signal.scope, "ancestor");
     } else if (stop === "ancestor") {
       await r.signals.send(parent.run.id, { kind: "abort", reason: "by user" });
@@ -482,18 +481,12 @@ test("stopped mail quotes only its own run's text that the whole parent audience
     attachments: [{ name: "chart.png", blobId: "chart", mimetype: "image/png", sizeBytes: 1 }],
   });
   await r.sessions.append({ sessionId: child.id, turnId: randomUUID() }, { kind: "AgentMessage", text: "next turn" });
-  const probe = { sessionId: child.id, turnId: queued.id, sinceSeq: asked.seq };
-  assert.equal((await r.sessions.visibleTurnMessages([{ ...probe, readers: [actor.id, "nonparticipant"] }])).size, 0);
   const sessions = {
     ...r.sessions,
-    visibleTurnMessages: async (turns: Parameters<SessionStore["visibleTurnMessages"]>[0]) => {
-      assert.ok(turns[0]?.readers.includes(other.id));
-      const messages = await r.sessions.visibleTurnMessages(turns);
-      return messages.set(
-        queued.id,
-        messages.get(queued.id)!.filter((item) => item.text !== "hidden from Blair"),
-      );
-    },
+    visibleItems: async (...args: Parameters<SessionStore["visibleItems"]>) =>
+      (await r.sessions.visibleItems(...args)).filter(
+        (item) => args[1] !== other.id || item.text !== "hidden from Blair",
+      ),
   };
   const deliveries = createDeliveryStore();
   await deliverSubagentMail({ ...r, sessions, deliveries, maxAttempts: 3 }, (await r.runs.get(queued.id))!);

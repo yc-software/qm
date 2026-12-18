@@ -14,7 +14,6 @@ import { xmlAttrEscape, xmlEscape } from "../util/message-tag.ts";
 import { swallowAs } from "../util/errors.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { type Item, proseText } from "./items.ts";
-import { runStopped, stoppedIn, sparesDescendants, sameScopeDescendants } from "./session-tree.ts";
 import {
   ANCESTOR_STOP,
   doesBotWork,
@@ -22,9 +21,11 @@ import {
   isSubagentThreadRef,
   PARENT_INTERRUPT,
   requiresDelegation,
+  runStopped,
+  sparesDescendants,
   storedContext,
+  treeSessions,
 } from "./session-syscalls.ts";
-
 import { snippet } from "../util/text.ts";
 
 const MAIL_ERROR_CAP = 1_000;
@@ -74,21 +75,11 @@ export function renderSubagentMail(input: {
 }
 
 export interface SubagentMailDeps {
-  signals?: Pick<RunSignalStore, "steeredRuns">;
+  signals?: Pick<RunSignalStore, "pending">;
   deliveries?: Pick<DeliveryStore, "enqueue">;
   mailbox: SessionMailbox;
-  sessions: Pick<SessionStore, "get" | "getByThread" | "visibleTurnMessages" | "descendantsOf" | "setSpawnMeta">;
-  runs: Pick<
-    RunStore,
-    | "enqueue"
-    | "inFlightForThread"
-    | "inFlightForThreads"
-    | "getByDedupKey"
-    | "withdraw"
-    | "stopLineage"
-    | "wakeStatuses"
-  > &
-    Partial<Pick<RunStore, "get">>;
+  sessions: Pick<SessionStore, "get" | "getByThread" | "visibleItems" | "childrenOf" | "setSpawnMeta">;
+  runs: Pick<RunStore, "enqueue" | "inFlightForThread" | "getByDedupKey" | "withdraw"> & Partial<Pick<RunStore, "get">>;
   monitors?: Pick<MonitorStore, "ownedBy">;
   maxAttempts: number;
   prepareRequest?: (request: OrchestratorInput) => Promise<OrchestratorInput>;
@@ -143,60 +134,34 @@ async function delegatingRun(
 }
 
 export async function pendingWork(
-  deps: Pick<SubagentMailDeps, "sessions" | "runs" | "mailbox" | "monitors">,
+  deps: Pick<SubagentMailDeps, "sessions" | "runs" | "signals" | "mailbox" | "monitors">,
   session: Session,
   endedWatchId?: string,
 ): Promise<number> {
-  return (await pendingState(deps, [session])).count(session, endedWatchId);
-}
-
-async function pendingState(
-  deps: Pick<SubagentMailDeps, "sessions" | "runs" | "mailbox" | "monitors">,
-  roots: Session[],
-  arriving: Run[] = [],
-) {
-  const below = await sameScopeDescendants(deps.sessions, roots);
-  const refs = new Set(roots.map((r) => r.threadRef));
-  const [live, mail, watches] = await Promise.all([
-    deps.runs.inFlightForThreads([...refs, ...below.map((s) => s.threadRef)]),
-    roots.length ? deps.mailbox.pending(...roots.map((s) => s.id)) : [],
-    roots[0] && deps.monitors ? armedWatches(deps.monitors, roots[0].scopeId, refs, Date.now()) : [],
-  ]);
-  const children = new Map(below.filter((s) => s.parentId === s.rootId).map((s) => [s.id, s]));
-  const wakes = mail.flatMap((message) => {
-    const sender = children.get(message.senderId);
-    const key = message.wake ? messageWake(message.id).dedupKey : message.resultOf && returnWakeKey(message.resultOf);
-    const id = message.resultOf ?? message.senderRunId ?? message.delegatingRunId;
-    return sender?.rootId === message.recipientId && key
-      ? [{ root: sender.rootId, thread: sender.threadRef, key, id }]
-      : [];
-  });
-  const [statuses, lineage] = await Promise.all([
-    deps.runs.wakeStatuses([...wakes.map((w) => w.key), ...arriving.map((r) => returnWakeKey(r.id))]),
-    deps.runs.stopLineage([
-      ...live.map((r) => r.id),
-      ...wakes.flatMap((w) => w.id ?? []),
-      ...arriving.map((r) => r.id),
-    ]),
-  ]);
-  const active = new Set(
-    live.filter((r) => !r.request.privateSessionMessage && !stoppedIn(lineage, r.id)).map((r) => r.sessionId),
-  );
-  const waiting = new Map(roots.map((r) => [r.id, new Set<string>()]));
-  for (const s of below) if (active.has(s.threadRef)) waiting.get(s.rootId)?.add(s.threadRef);
-  function note(root: string, thread: string, key: string, id: string | undefined) {
-    const status = statuses.get(key);
-    if (status ? status === "pending" || status === "running" : !stoppedIn(lineage, id)) waiting.get(root)?.add(thread);
+  const stopped = async (runId: string | undefined) =>
+    !!deps.signals && !!deps.runs.get && !!(await runStopped({ get: deps.runs.get }, deps.signals, runId));
+  const waiting = new Set<string>();
+  for (const descendant of (await treeSessions(deps.sessions, session)).slice(1)) {
+    if (descendant.scopeId !== session.scopeId) continue;
+    for (const run of await deps.runs.inFlightForThread(descendant.threadRef))
+      if (!run.request.privateSessionMessage && !(await stopped(run.id))) waiting.add(descendant.threadRef);
   }
-  for (const w of wakes) note(w.root, w.thread, w.key, w.id);
-  return {
-    busy: new Set(live.map((r) => r.sessionId)),
-    recipients: new Set(mail.map((m) => m.recipientId)),
-    note,
-    count: (session: Session, ended?: string) =>
-      (waiting.get(session.id)?.size ?? 0) +
-      watches.filter((w) => w.threadRef === session.threadRef && w.id !== ended).length,
-  };
+  for (const message of await deps.mailbox.pending(session.id)) {
+    const sender = await deps.sessions.get(message.senderId);
+    if (!sender || sender.parentSessionId !== session.id || waiting.has(sender.threadRef)) continue;
+    const resultRunId = message.resultOf;
+    const key = message.wake ? messageWake(message.id).dedupKey : resultRunId && returnWakeKey(resultRunId);
+    if (!key) continue;
+    const existing = await deps.runs.getByDedupKey(key);
+    const coming = existing
+      ? existing.status === "pending" || existing.status === "running"
+      : !(await stopped(resultRunId ?? message.senderRunId ?? message.delegatingRunId));
+    if (coming) waiting.add(sender.threadRef);
+  }
+  const watches = deps.monitors
+    ? await armedWatches(deps.monitors, session.scopeId, new Set([session.threadRef]), Date.now())
+    : [];
+  return waiting.size + watches.filter((watch) => watch.id !== endedWatchId).length;
 }
 
 async function parentTurn(
@@ -399,6 +364,8 @@ async function wakeParentForMail(
   deps: UnreadMailDeps,
   parent: Session,
 ): Promise<"woken" | "busy" | "settled" | undefined> {
+  if (!deps.runs.get) return undefined;
+  const runs = { get: deps.runs.get };
   for (const message of await deps.mailbox.wakesFor(parent.id)) {
     const child = await deps.sessions.get(message.senderId);
     const peer = !!child && isPeerMessage(child, parent);
@@ -411,7 +378,7 @@ async function wakeParentForMail(
       (!peer && (child.parentSessionId !== parent.id || !isSubagentThreadRef(child.threadRef)))
         ? "settled"
         : await deps.advisoryLock.withLock("session-tree-admission", async () => {
-            if (await runStopped(deps.runs, message.senderRunId ?? message.delegatingRunId)) return "settled";
+            if (await runStopped(runs, deps.signals, message.senderRunId ?? message.delegatingRunId)) return "settled";
             const source = {
               actor: message.actor,
               ...(message.botActor ? { botActor: true } : {}),
@@ -424,42 +391,21 @@ async function wakeParentForMail(
             return turn ? wakeParent(deps, parent, turn, message.id, wake) : "settled";
           });
     if (outcome !== "settled") return outcome;
-    await deps.mailbox.settle([message]);
+    await deps.mailbox.settle(parent.id, message.id);
   }
   return undefined;
 }
 
-type ReturnDeps = SubagentMailDeps & { sessions: Pick<SessionStore, "getMany">; runs: Pick<RunStore, "getMany"> };
-
-async function returnSessions({ sessions, runs, mailbox }: ReturnDeps, pending: Run[]) {
-  const [children, sources, unread] = await Promise.all([
-    sessions.getMany({ ids: [], threadRefs: pending.map((run) => run.sessionId) }),
-    runs.getMany([...new Set(pending.flatMap((r) => r.request.delegatingRunId ?? []))]),
-    mailbox.unreadRecipients(pending.map((r) => `${RESULT_MAIL}${r.id}`)),
-  ]);
-  const byId = new Map(sources.map((r) => [r.id, r]));
-  const ids = [...new Set(children.flatMap((s) => s.parentSessionId ?? []))];
-  const parents = await sessions.getMany({ ids, threadRefs: [] });
-  return {
-    unread,
-    runs: { ...runs, get: async (id: string) => byId.get(id) ?? runs.get?.(id) ?? null },
-    children: new Map(children.map((s) => [s.threadRef, s])),
-    parents: new Map(parents.map((s) => [s.id, s])),
-  };
-}
-
-async function prepareReturn(
-  deps: ReturnDeps,
-  run: Run,
-  context: Awaited<ReturnType<typeof returnSessions>>,
-  quiet: boolean,
-) {
-  if (!isSubagentThreadRef(run.sessionId) || run.request.privateSessionMessage) return;
-  const stopped = !quiet && (await runStopped(deps.runs, run.id));
-  const child = context.children.get(run.sessionId);
-  if (!child?.parentSessionId || !child.spawnMeta) return;
-  const parent = context.parents.get(child.parentSessionId);
-  if (!parent) return;
+export async function deliverSubagentMail(deps: SubagentMailDeps, run: Run, quiet = false): Promise<boolean> {
+  if (!isSubagentThreadRef(run.sessionId) || run.request.privateSessionMessage) return true;
+  const stopped =
+    deps.signals && deps.runs.get
+      ? await runStopped({ get: deps.runs.get }, deps.signals, run.id)
+      : run.result?.stopped && "self";
+  const child = await deps.sessions.getByThread(run.sessionId);
+  if (!child?.parentSessionId || !child.spawnMeta) return true;
+  const parent = await deps.sessions.get(child.parentSessionId);
+  if (!parent) return true;
   const title = child.title?.trim() || child.id;
   const result = run.result;
   const failed = run.status === "failed" || result?.status === "failed";
@@ -469,84 +415,36 @@ async function prepareReturn(
     text: COMPLETION_WAKE,
     displayText: `Delegated task ${result?.stopped ? "stopped" : ending}`,
   };
-  const turn = await parentTurn(
-    { ...deps, runs: context.runs },
-    child,
-    parent,
-    run.request,
-    wake.text,
-    wake.displayText,
-  );
-  const { prepared } = turn;
-  const sinceSeq = run.turnUserSeq ?? result?.sourceUserSeq;
-  const quote =
-    (result?.stopped || failed) && sinceSeq != null
-      ? {
-          sessionId: child.id,
-          turnId: run.id,
-          sinceSeq,
-          readers: [...new Set([prepared.actor.id, ...prepared.conversation.audience.map((p) => p.id)])],
-        }
-      : undefined;
-  return { child, parent, turn, quote, failed, wake, title, stopped, spawn: child.spawnMeta };
-}
-
-async function prepareReturns(deps: ReturnDeps, runs: Run[], quiet: boolean) {
-  const context = await returnSessions(deps, runs);
-  const returns = new Map<string, Awaited<ReturnType<typeof prepareReturn>> | { error: unknown }>();
-  for (const run of runs) {
-    try {
-      returns.set(run.id, await prepareReturn(deps, run, context, quiet));
-    } catch (error) {
-      returns.set(run.id, { error });
+  const turn = await parentTurn(deps, child, parent, run.request, wake.text, wake.displayText);
+  const { meta, prepared } = turn;
+  const outputSeq = result?.sourceAssistantEntrySeq ?? run.turnUserSeq ?? result?.sourceUserSeq;
+  const quotes = result?.stopped === true || failed;
+  const readers = [...new Set([prepared.actor.id, ...prepared.conversation.audience.map((person) => person.id)])];
+  const turnStart = run.turnUserSeq ?? result?.sourceUserSeq;
+  const firstSeq = Math.min(outputSeq ?? Infinity, (quotes ? turnStart : undefined) ?? Infinity);
+  const views: Item[][] = [];
+  const seen: Set<number>[] = [];
+  if (Number.isFinite(firstSeq))
+    for (const id of readers) {
+      const items = await deps.sessions.visibleItems(child.id, id, { sinceSeq: firstSeq });
+      const seqs = new Set(items.map((item) => item.seq));
+      views.push(items);
+      seen.push(seqs);
     }
-  }
-  const quotes = [...returns.values()].flatMap((entry) =>
-    entry && "quote" in entry && entry.quote ? [entry.quote] : [],
-  );
-  const candidates = runs.flatMap((run) => {
-    const entry = returns.get(run.id);
-    if (!entry || "error" in entry || entry.failed || run.result?.stopped) return [];
-    return [{ id: run.id, child: entry.child }];
-  });
-  const [messages, steered, state] = await Promise.all([
-    deps.sessions.visibleTurnMessages(quotes),
-    deps.signals?.steeredRuns(candidates.map((c) => c.id)),
-    pendingState(
-      deps,
-      candidates.map((c) => c.child),
-      quiet && candidates.length ? runs : [],
-    ),
-  ]);
-  return { returns, messages, quiet, steered, unread: context.unread, ...state };
-}
-
-export async function deliverSubagentMail(
-  deps: ReturnDeps,
-  run: Run,
-  batch?: Awaited<ReturnType<typeof prepareReturns>>,
-): Promise<boolean> {
-  const { returns, messages, quiet, steered, busy, recipients, count, note, unread } =
-    batch ?? (await prepareReturns(deps, [run], false));
-  const entry = returns.get(run.id);
-  if (!entry) return true;
-  if ("error" in entry) throw entry.error;
-  const { child, parent, turn, failed, wake, title, stopped, spawn } = entry;
-  const { meta } = turn;
-  const result = run.result;
-  const said = turnText(messages.get(run.id) ?? []);
+  const shared = (seq: number): boolean => seen.every((seqs) => seqs.has(seq));
   const resultId = `${RESULT_MAIL}${run.id}`;
+  const resent = await deps.mailbox.unread(parent.id, resultId);
   const waiting =
-    result?.stopped || failed || unread.get(resultId) === parent.id
+    result?.stopped || failed || resent
       ? 0
-      : count(child, finalWakeMonitorId(run.request.idempotencyKey));
-  const { kind, body } = mailOf(run, failed, said, waiting);
+      : await pendingWork(deps, child, finalWakeMonitorId(run.request.idempotencyKey));
+  const { kind, body } = mailOf(run, failed, quotes ? turnText(views[0] ?? [], shared, run) : undefined, waiting);
   const retired =
     (kind === "final_answer" || kind === "no_reply") &&
-    !spawn.persistent &&
-    !steered?.has(run.id) &&
-    !busy.has(child.threadRef) &&
-    !recipients.has(child.id);
+    !child.spawnMeta.persistent &&
+    !(await deps.signals?.pending(run.id))?.some(({ signal }) => signal.kind === "steer") &&
+    !(await deps.runs.inFlightForThread(child.threadRef)).length &&
+    !(await deps.mailbox.pending(child.id)).length;
   const text = renderSubagentMail({
     title,
     sessionId: child.id,
@@ -589,19 +487,17 @@ export async function deliverSubagentMail(
     (!stopped ||
       (stopped === "self" && result?.stopped === true && ["tree", "session"].includes(result.stopScope ?? "tree")));
   const outcome = await mailParent(deps, child, parent, turn, mail, wakes ? wake : undefined);
-  recipients.add(parent.id);
-  if (mail.resultOf) note(parent.id, child.threadRef, wake.dedupKey, run.id);
-  if (retired) await deps.sessions.setSpawnMeta(child.id, { ...spawn, retired: true });
+  if (retired) await deps.sessions.setSpawnMeta(child.id, { ...child.spawnMeta, retired: true });
   return outcome === "settled";
 }
 
 export async function returnSubagentRun(
-  deps: ReturnDeps & { runs: Pick<RunStore, "markReturned" | "deferReturn"> },
+  deps: SubagentMailDeps & { runs: Pick<RunStore, "markReturned" | "deferReturn"> },
   run: Run,
-  batch?: ReturnType<typeof prepareReturns>,
+  quiet = false,
 ): Promise<void> {
   try {
-    if (await deliverSubagentMail(deps, run, await batch)) await deps.runs.markReturned(run.id);
+    if (await deliverSubagentMail(deps, run, quiet)) await deps.runs.markReturned(run.id);
   } catch (error) {
     await deps.runs.deferReturn(run.id, 60_000);
     throw error;
@@ -609,26 +505,29 @@ export async function returnSubagentRun(
 }
 
 export async function settleTreeWakes(
-  deps: ReturnDeps & {
+  deps: SubagentMailDeps & {
+    sessions: Pick<SessionStore, "childrenOf">;
     runs: Pick<RunStore, "pendingReturns" | "markReturned" | "deferReturn">;
   },
-  tree: readonly Pick<Session, "id" | "threadRef">[],
+  root: Session,
   botRunsOnly = false,
 ): Promise<void> {
-  const wakes = await deps.mailbox.wakesFor(...tree.map((session) => session.id));
-  await deps.mailbox.settle(wakes.filter((message) => !botRunsOnly || message.botActor));
+  const tree = (await treeSessions(deps.sessions, root)).filter((session) => session.scopeId === root.scopeId);
+  for (const message of await deps.mailbox.wakesFor(...tree.map((session) => session.id)))
+    if (!botRunsOnly || message.botActor) await deps.mailbox.settle(message.recipientId, message.id);
   const threadRefs = tree.map((session) => session.threadRef);
-  const pending = (await deps.runs.pendingReturns(Number.MAX_SAFE_INTEGER, "", threadRefs)).filter(
-    (run) => !botRunsOnly || run.request.botActor,
-  );
-  if (!pending.length) return;
-  const batch = prepareReturns(deps, pending, true);
-  for (const run of pending)
-    await returnSubagentRun(deps, run, batch).catch(swallowAs("sessions: settle tree return", undefined));
+  for (const run of await deps.runs.pendingReturns(Number.MAX_SAFE_INTEGER, "", threadRefs))
+    if (!botRunsOnly || run.request.botActor)
+      await returnSubagentRun(deps, run, true).catch(swallowAs("sessions: settle tree return", undefined));
 }
 
-function turnText(items: readonly Item[]): string | undefined {
+function turnText(items: readonly Item[], shared: (seq: number) => boolean, run: Run): string | undefined {
+  const since = run.turnUserSeq ?? run.result?.sourceUserSeq;
+  if (since === undefined || since === null) return undefined;
+  const turnId = run.id.toLowerCase();
   for (const item of items.toReversed()) {
+    if (item.seq < since) return undefined;
+    if (!shared(item.seq) || item.turnId !== turnId) continue;
     if (item.kind !== "AgentMessage" || item.variant === "files_delivered") continue;
     const text = proseText(item)?.trim();
     if (text) return text;

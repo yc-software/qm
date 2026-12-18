@@ -29,10 +29,6 @@ export function createSessionMailbox(backing: DurableMap<SessionMessage>) {
       const rows = await backing.select({ where: { field: "recipientId", anyOfFold: recipientIds } });
       return rows.filter((row) => !row.consumed).sort((a, b) => a.createdAt - b.createdAt);
     },
-    async unreadRecipients(ids: readonly string[]) {
-      const rows = await backing.getMany(ids);
-      return new Map(rows.filter((row) => !row.consumed).map((row) => [row.id, row.recipientId]));
-    },
     async unread(recipientId: string, id: string): Promise<boolean> {
       const row = await backing.get(id);
       return row?.recipientId === recipientId && !row.consumed;
@@ -50,17 +46,9 @@ export function createSessionMailbox(backing: DurableMap<SessionMessage>) {
     async awaitingWake(afterId?: string): Promise<SessionMessage[]> {
       return backing.select({ where: { field: "wake", anyOfFold: ["true"] }, limit: 100, afterId });
     },
-    async settle(messages: readonly Pick<SessionMessage, "recipientId" | "id">[]): Promise<void> {
-      await backing.mutateMany(
-        messages.map(({ id, recipientId }) => ({
-          id,
-          apply: (row) => {
-            if (!row?.wake || row.recipientId !== recipientId) return null;
-            delete row.wake;
-            return row;
-          },
-        })),
-      );
+    async settle(recipientId: string, id: string): Promise<void> {
+      const row = await backing.get(id);
+      if (row?.recipientId === recipientId) await backing.merge(id, { wake: undefined });
     },
     async acknowledge(recipientId: string, ids: string[]): Promise<void> {
       for (const id of ids) {

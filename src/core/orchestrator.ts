@@ -3405,7 +3405,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           err,
         );
         const failureText = budget
-          ? await handleModelBudgetCap(deps, tenant, conversation, actor, external, wornPersona)
+          ? await handleModelBudgetCap(deps, tenant, conversation, actor, external, wornPersona, {
+              ownKeyFailure: err.ownKeyFailure,
+              supportUrl: branding.supportSlackUrl,
+            })
           : turnFailureMessage(err);
         const setupCard = budget && ownWorkTurn && modelAccount === "company" ? "model_connect" : undefined;
         if ((isNonRetryable(err) || input.finalAttempt) && !input.cancel?.aborted) {

@@ -152,7 +152,7 @@ body {
 
 .sidebar {
   anchor-name: --qm-sidebar;
-  width: var(--sidebar-w);
+  width: clamp(200px, var(--sidebar-w), 520px);
   flex-shrink: 0;
   box-sizing: border-box;
   border-right: 1px solid var(--border);
@@ -229,12 +229,9 @@ body.resizing-sidebar .sidebar {
 }
 
 .sidebar-resize-handle {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: var(--sidebar-w);
-  width: 10px;
-  transform: translateX(-50%);
+  position: relative;
+  flex: 0 0 10px;
+  margin-inline: -5px;
   z-index: 11;
   cursor: col-resize;
   touch-action: none;
@@ -258,7 +255,7 @@ body.resizing-sidebar {
   cursor: col-resize;
   user-select: none;
 }
-.layout.sidebar-closed .sidebar-resize-handle {
+.layout.sidebar-closed:not(.bot-rail-shown) .sidebar-resize-handle {
   display: none;
 }
 

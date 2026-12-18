@@ -1,15 +1,12 @@
 import { createSessionMailbox, type SessionMailbox, type SessionMessage } from "../../src/sessions/session-mailbox.ts";
 import assert from "node:assert/strict";
 import type { CapabilityClaims } from "../../src/auth/capability-token.ts";
-import { sessionTreeRuns } from "../../src/sessions/session-tree.ts";
 import {
   createSessionSyscalls,
   sessionContextOf,
-  stopSessionTree,
   type SessionSyscallBinding,
   type SessionSyscallDeps,
 } from "../../src/sessions/session-syscalls.ts";
-
 import { scopeId, type Conversation, type Principal, type ScopeId, type Session } from "../../src/types.ts";
 import type { SessionStore } from "../../src/sessions/session-store.ts";
 import type { RunStore } from "../../src/runs/run-store.ts";
@@ -85,9 +82,8 @@ export async function rig(opts?: {
   liveReplies?: true;
 }): Promise<Rig> {
   const sessions = createPostgresSessionStore(testDatabaseUrl());
-  const runDatabase = testDatabaseUrl();
-  const { runs } = createPostgresRunStore(runDatabase);
-  const signals = createPostgresRunSignalStore(runDatabase);
+  const { runs } = createPostgresRunStore(testDatabaseUrl());
+  const signals = createPostgresRunSignalStore(testDatabaseUrl());
   const mailbox = createSessionMailbox(testMap<SessionMessage>(["recipientId", "wake"]));
   const advisoryLock = testAdvisoryLock();
   const steerRun: SessionSyscallDeps["steerRun"] = async (run, signal) => ({
@@ -166,10 +162,6 @@ export async function freshSession(sessions: SessionStore, id: string): Promise<
   const s = await sessions.get(id);
   assert.ok(s);
   return s;
-}
-
-export async function stopRoomTree(r: Rig, reason?: string, runs: Pick<RunStore, "withdraw"> = r.runs) {
-  return stopSessionTree({ ...r, runs }, r.room, await sessionTreeRuns(r.sessions, r.runs, r.room), reason);
 }
 
 export async function parentRun(r: Rig, botActor = false) {

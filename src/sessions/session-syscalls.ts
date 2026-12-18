@@ -1,4 +1,3 @@
-import { runStopped, sparesDescendants } from "./session-tree.ts";
 import { isAgentReply, type Item, proseText } from "./items.ts";
 import { answersPersonInChat, isPersonAuthored, isSessionTurn, sessionTurnOrigin } from "../core/turn-origin.ts";
 import type { ScopePinResult } from "../api/app-types.ts";
@@ -560,6 +559,17 @@ export async function stoppableRoot(
   return (await sessions.sameScopeAncestors([session.threadRef])).find((ancestor) => !ancestor.parentSessionId);
 }
 
+export async function sessionTreeWorking(
+  sessions: Pick<SessionStore, "childrenOf">,
+  runs: Pick<RunStore, "activeForThread">,
+  root: Session,
+): Promise<boolean> {
+  for (const session of await treeSessions(sessions, root)) {
+    if (session.scopeId === root.scopeId && (await runs.activeForThread(session.threadRef))) return true;
+  }
+  return false;
+}
+
 export async function workingSessionThreadRefs(
   sessions: Pick<SessionStore, "sameScopeAncestors">,
   runs: Pick<RunStore, "activeSessionIds">,
@@ -572,6 +582,23 @@ export async function workingSessionThreadRefs(
   return working;
 }
 
+export async function treeSessions(sessions: Pick<SessionStore, "childrenOf">, root: Session): Promise<Session[]> {
+  const all: Session[] = [root];
+  const queue = [root];
+  const seen = new Set([root.id]);
+  while (queue.length) {
+    const next = queue.shift()!;
+    const children = await sessions.childrenOf(next.id);
+    for (const child of children) {
+      if (seen.has(child.id)) throw new Error("session parent cycle");
+      seen.add(child.id);
+      all.push(child);
+      queue.push(child);
+    }
+  }
+  return all;
+}
+
 export const PARENT_INTERRUPT = "by the parent agent";
 export const ANCESTOR_STOP = "because the parent session was stopped";
 export const USER_STOP = "by user";
@@ -579,20 +606,34 @@ export const USER_STOP_ALL = "by user (subagents too)";
 
 type StopRequest = { reason?: string | undefined; scope?: StopScope; botRunsOnly?: boolean };
 
-async function abortRun(
-  deps: { runs: Pick<RunStore, "withdraw">; signals: Pick<RunSignalStore, "send"> },
+export const sparesDescendants = (scope: StopScope | undefined): boolean => scope === "run" || scope === "session";
+
+async function stopOf(
+  signals: Pick<RunSignalStore, "pending">,
   run: Run,
-  stop: StopRequest,
-): Promise<boolean> {
-  await deps.signals.send(run.id, {
-    kind: "abort",
-    ...(stop.reason ? { reason: stop.reason } : {}),
-    ...(stop.scope ? { scope: stop.scope } : {}),
-    ...(stop.botRunsOnly ? { botRunsOnly: true } : {}),
-  });
-  return (
-    run.status === "pending" && (await deps.runs.withdraw(run.id, { unstartedOnly: sparesDescendants(stop.scope) }))
-  );
+): Promise<{ scope: StopScope | undefined } | undefined> {
+  if (run.result?.stopped) return { scope: run.result.stopScope };
+  const abort = (await signals.pending(run.id)).find(({ signal }) => signal.kind === "abort");
+  return abort && { scope: abort.signal.scope };
+}
+
+export async function runStopped(
+  runs: Pick<RunStore, "get">,
+  signals: Pick<RunSignalStore, "pending">,
+  runId: string | undefined,
+): Promise<"self" | "ancestor" | undefined> {
+  const seen = new Set<string>();
+  let self = false;
+  for (let current = runId; current;) {
+    if (seen.has(current)) return "ancestor";
+    seen.add(current);
+    const run = await runs.get(current);
+    const stop = run && (await stopOf(signals, run));
+    if (current === runId) self = !run || stop !== undefined;
+    else if (!run || (stop && !sparesDescendants(stop.scope))) return "ancestor";
+    current = run?.request.delegatingRunId;
+  }
+  return self ? "self" : undefined;
 }
 
 const unstarted = (run: Run): boolean => run.status === "pending" && run.attempts === 0 && run.turnUserSeq === null;
@@ -619,7 +660,14 @@ export async function stopSessionRuns(
         text: run.request.text,
         createdAt: run.createdAt,
       });
-    const withdrawn = await abortRun(deps, run, stop);
+    await deps.signals.send(run.id, {
+      kind: "abort",
+      ...(stop.reason ? { reason: stop.reason } : {}),
+      ...(stop.scope ? { scope: stop.scope } : {}),
+      ...(stop.botRunsOnly ? { botRunsOnly: true } : {}),
+    });
+    const withdrawn =
+      run.status === "pending" && (await deps.runs.withdraw(run.id, { unstartedOnly: sparesDescendants(stop.scope) }));
     stopped.push({ id: run.id, withdrawn: withdrawn && !foreign });
   }
   return stopped;
@@ -672,25 +720,34 @@ async function steerRunningTurn(
 }
 
 export async function stopSessionTree(
-  deps: { runs: Pick<RunStore, "withdraw">; signals: Pick<RunSignalStore, "send"> },
+  deps: {
+    sessions: Pick<SessionStore, "childrenOf">;
+    runs: Pick<RunStore, "inFlightForThread" | "withdraw" | "get">;
+    signals: Pick<RunSignalStore, "send">;
+  },
   root: Session,
-  tree: Run[],
   reason?: string,
   botRunsOnly?: boolean,
 ): Promise<boolean> {
   let stopped = false;
-  for (const run of tree) {
-    if (botRunsOnly && !run.request.botActor) continue;
-    await abortRun(
-      deps,
-      run,
-      run.sessionId === root.threadRef
-        ? { reason, botRunsOnly }
-        : { reason: ANCESTOR_STOP, scope: "ancestor", botRunsOnly },
-    );
-    stopped = true;
+  for (const session of await treeSessions(deps.sessions, root)) {
+    const stop: StopRequest =
+      session.id === root.id ? { reason, botRunsOnly } : { reason: ANCESTOR_STOP, scope: "ancestor", botRunsOnly };
+    if (session.scopeId === root.scopeId && (await stopSessionRuns(deps, session, stop)).length) stopped = true;
   }
   return stopped;
+}
+
+export async function sessionTreeRuns(
+  sessions: Pick<SessionStore, "childrenOf">,
+  runs: Pick<RunStore, "inFlightForThread">,
+  root: Session,
+): Promise<Run[]> {
+  const live: Run[] = [];
+  for (const session of await treeSessions(sessions, root)) {
+    live.push(...(await runs.inFlightForThread(session.threadRef)));
+  }
+  return live;
 }
 
 export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscallsFactory {
@@ -896,7 +953,8 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
 
       async function resolveCaller(): Promise<{ request: OrchestratorInput; current: Session }> {
         binding.request.cancel?.throwIfAborted();
-        if (await runStopped(deps.runs, binding.request.runId)) throw new Error("this delegated task was stopped");
+        if (await runStopped(deps.runs, deps.signals, binding.request.runId))
+          throw new Error("this delegated task was stopped");
         if (deps.enabled && !(await deps.enabled(binding.request.actor.id)))
           throw new Error("persistent subagents are not enabled for this user");
         const current = await deps.sessions.get(binding.session.id);

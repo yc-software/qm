@@ -358,6 +358,8 @@ export function createAgent(opts?: AgentOptions): Agent {
   const servable = routes.servable;
   const sessionRoute = routes.session;
   const utilityRoute = (modelId?: string) => routes.utility(modelId, currentModelRequestContext().personalKeys);
+  const builtInUtilityRoute = (modelId: string) =>
+    routes.builtInUtility(modelId, currentModelRequestContext().personalKeys);
   const fallbackRoute = routes.fallback;
   const tempDirPrefix = opts?.tempDirPrefix ?? "pi";
   const captureRequests = opts?.captureRequests ?? true;
@@ -778,7 +780,7 @@ export function createAgent(opts?: AgentOptions): Agent {
           const fromId = (entry.agentSession.model as { id?: string } | undefined)?.id;
           if (!fromId) return false;
           refusedModelIds.add(fromId);
-          const fallback = await fallbackRoute(refusedModelIds, turn.providerKeys);
+          const fallback = await fallbackRoute(refusedModelIds, turn.providerKeys, failure.code);
           if (!fallback || !roomToReprompt()) return false;
           console.error(
             `[pi] provider ${failure.code} — retrying on fallback model ${fromId} -> ${fallback.modelId} session=${turn.session.id}: ${failure.message}`,
@@ -809,7 +811,7 @@ export function createAgent(opts?: AgentOptions): Agent {
               if (isCancelAbortError(e)) wallClock = "aborted";
               return false;
             }
-            fallbackFailure = fallbackFailed(failure, fallback, e);
+            fallbackFailure = fallbackFailed(failure, route, fallback, e);
             throw fallbackFailure;
           }
         };
@@ -1156,7 +1158,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         if (!(error instanceof ProviderTurnError)) throw error;
         const failure = routeFailed(error, primary);
         const fallback = FALLBACK_CODES.has(error.code)
-          ? await fallbackRoute(new Set([primary.modelId, primary.model.id]), input.providerKeys)
+          ? await fallbackRoute(new Set([primary.modelId, primary.model.id]), input.providerKeys, error.code)
           : undefined;
         if (!fallback) throw failure;
         console.error(
@@ -1165,7 +1167,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         try {
           return await summarize(fallback);
         } catch (fallbackError) {
-          throw fallbackFailed(failure, fallback, fallbackError);
+          throw fallbackFailed(failure, primary, fallback, fallbackError);
         }
       }
     },
@@ -1255,7 +1257,9 @@ export function createAgent(opts?: AgentOptions): Agent {
 
     async generateTitle(transcript: string): Promise<string | undefined> {
       if (!transcript.trim()) return undefined;
-      const route = (await utilityRoute(opts?.titleModelId ?? TITLE_MODEL_ID)) ?? (await utilityRoute());
+      const route =
+        (await (opts?.titleModelId ? utilityRoute(opts.titleModelId) : builtInUtilityRoute(TITLE_MODEL_ID))) ??
+        (await utilityRoute());
       if (!route) return undefined;
       const out = await oneShot(
         "pi-title",
@@ -1269,7 +1273,7 @@ export function createAgent(opts?: AgentOptions): Agent {
     },
 
     async suggestNextPrompt(systemPrompt: string, input: string): Promise<string | undefined> {
-      const route = await utilityRoute(NEXT_PROMPT_MODEL_ID);
+      const route = await builtInUtilityRoute(NEXT_PROMPT_MODEL_ID);
       if (!route) return undefined;
       const runtime = await buildModelRuntime(route.keys, route.gateway, "next_prompt");
       const reply = await runtime.completeSimple(

@@ -227,10 +227,9 @@ export interface ToolStep {
 
 export interface SessionDescendant {
   id: string;
-  parentId: string;
   rootId: string;
   threadRef: string;
-  scopeId: ScopeId;
+  parentId: string;
 }
 
 export interface ParticipantScope {
@@ -578,9 +577,6 @@ export interface SessionStore {
 
   latestVisiblePromptAt(sessionId: string, principalId: string): Promise<number | undefined>;
   visibleItems(sessionId: string, principalId: string, opts?: GetItemsOptions): Promise<Item[]>;
-  visibleTurnMessages(
-    turns: readonly { sessionId: string; turnId: string; sinceSeq: number; readers: string[] }[],
-  ): Promise<Map<string, Item[]>>;
   visibleItemsMany(sessionIds: readonly string[], principalId: string, limit: number): Promise<Map<string, Item[]>>;
 
   recentPrompts(

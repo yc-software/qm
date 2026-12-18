@@ -2,19 +2,18 @@ import { takeSignals } from "./support/build-app.ts";
 import { piGoalWork } from "../src/agent/pi-messages.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import pg from "pg";
-import { sameScopeTree, sessionTreeRuns, sessionTreeWorking, runStopped } from "../src/sessions/session-tree.ts";
 import {
   isSubagentThreadRef,
+  sessionTreeRuns,
+  stopSessionTree,
   stopSessionRuns,
   PARENT_INTERRUPT,
   USER_STOP,
   USER_STOP_ALL,
+  runStopped,
 } from "../src/sessions/session-syscalls.ts";
-
 import {
   deliverSubagentMail,
-  pendingWork,
   settleTreeWakes,
   sweepUnreadMailWakes,
   wakeForUnreadMail,
@@ -33,7 +32,6 @@ import {
   recordContext,
   freshSession,
   parentRun,
-  stopRoomTree,
   testSessionSyscalls,
 } from "./support/session-syscalls.ts";
 
@@ -183,33 +181,6 @@ test("a tree opens subagents past fifty runs in flight", async () => {
   const r = await rig();
   for (let i = 0; i < 51; i++) assert.ok((await r.syscallsFor(r.room).open({ task: `work ${i}` })).ok);
   assert.equal((await sessionTreeRuns(r.sessions, r.runs, r.room)).length, 51);
-});
-
-test("reading a tree's in-flight runs takes the same queries however deep the tree grows", async () => {
-  const r = await rig();
-  assert.equal(await pendingWork(r, r.room), 0);
-  const query = pg.Client.prototype.query;
-  const counts: number[] = [];
-  let tip = r.room;
-  for (let depth = 1; depth <= 4; depth++) {
-    const opened = await r.syscallsFor(tip).open({ task: `level ${depth}` });
-    assert.ok(opened.ok);
-    tip = await freshSession(r.sessions, opened.sessionId);
-    let count = 0;
-    pg.Client.prototype.query = function (this: pg.Client, ...args: Parameters<typeof query>) {
-      count++;
-      return query.apply(this, args);
-    } as typeof query;
-    try {
-      assert.equal((await sessionTreeRuns(r.sessions, r.runs, r.room)).length, depth);
-      assert.equal(await sessionTreeWorking(r.sessions, r.runs, r.room), true);
-      assert.equal(await pendingWork(r, r.room), depth);
-    } finally {
-      pg.Client.prototype.query = query;
-    }
-    counts.push(count);
-  }
-  assert.equal(new Set(counts).size, 1, `queries per depth: ${counts}`);
 });
 
 test("a subagent's message to a busy sibling steers the sibling's running turn", async () => {
@@ -611,7 +582,7 @@ test("a return deferred while the parent was busy wakes the parent once a Stop o
   );
 });
 
-test("stopping everything leaves the tree's waiting results and questions as mail and starts no parent turn", async (t) => {
+test("stopping everything leaves the tree's waiting results and questions as mail and starts no parent turn", async () => {
   const r = await rig();
   const deps = { ...r, maxAttempts: 3 };
   const [early, asker, late] = await delegatedLanes(r, ["early", "asker", "late"]);
@@ -627,11 +598,8 @@ test("stopping everything leaves the tree's waiting results and questions as mai
     assert.equal(await deliverSubagentMail(deps, (await r.runs.get(lane.run.id))!), false);
     await r.runs.deferReturn(lane.run.id, 60_000);
   }
-  const tree = await sameScopeTree(r.sessions, r.room);
-  const reads = (["get", "getByThread", "getMany"] as const).map((key) => t.mock.method(r.sessions, key));
-  await settleTreeWakes(deps, tree);
-  assert.ok(reads.reduce((n, read) => n + read.mock.callCount(), 0) <= 2);
-  await stopRoomTree(r, USER_STOP_ALL);
+  await settleTreeWakes(deps, r.room);
+  await stopSessionTree(r, r.room, USER_STOP_ALL);
   assert.deepEqual(await r.runs.inFlightForThread(r.room.threadRef), []);
   assert.deepEqual(
     await r.runs.pendingReturns(
@@ -661,7 +629,7 @@ test("a Slack bot's stop settles only the bot's own waiting results and question
     assert.equal(await deliverSubagentMail(deps, (await r.runs.get(lane.run.id))!), false);
     await r.runs.deferReturn(lane.run.id, 60_000);
   }
-  await settleTreeWakes(deps, await sameScopeTree(r.sessions, r.room), true);
+  await settleTreeWakes(deps, r.room, true);
   assert.deepEqual(
     {
       returns: (await r.runs.pendingReturns(100, "", [person!.session.threadRef, bot!.session.threadRef])).map(
@@ -684,7 +652,7 @@ test("settling a stopped tree skips a result it cannot deliver and only returns 
       throw new Error("no runtime context");
     },
   };
-  await settleTreeWakes(failing, await sameScopeTree(r.sessions, r.room));
+  await settleTreeWakes(failing, r.room);
   assert.deepEqual(
     (await r.runs.pendingReturns(100, "", [r.room.threadRef, lane!.session.threadRef])).map((run) => run.id),
     [lane!.run.id],
@@ -701,7 +669,7 @@ test("a Stop keeps a parent run that is parked for retry, so its subagent keeps 
   assert.ok(await r.runs.releaseLease(p.run.id, p.leaseToken));
   assert.equal((await stopSessionRuns(r, r.room, { reason: USER_STOP, scope: "session" })).length, 1);
   assert.ok(await r.runs.get(p.run.id));
-  assert.equal(await runStopped(r.runs, childRun.id), undefined);
+  assert.equal(await runStopped(r.runs, r.signals, childRun.id), undefined);
 });
 
 test("an interrupt keeps a started lead run that is parked for retry, so its lane can still report back", async () => {
@@ -923,7 +891,7 @@ test("a user stop suppresses a lane's pending wake even when the stopped run is 
     const second = parentBusy ? await parentRun(r) : undefined;
     const asked = await laneApi.write({ target: "parent", wake: true, text: "which region?", requestId: "q1" });
     assert.equal(asked.ok && asked.delivered, parentBusy ? "queued_message" : "queued_turn");
-    await stopRoomTree(r, USER_STOP_ALL);
+    await stopSessionTree(r, r.room, USER_STOP_ALL);
     if (second)
       await r.runs.complete(second.run.id, second.leaseToken, {
         status: "silent",

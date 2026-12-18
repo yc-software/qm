@@ -58,14 +58,13 @@ import { createSuggestedActivityService, type SuggestedActivityProfile } from ".
 import { createTodoService, type TodoProfile } from "./suggestions/todos.ts";
 import { createMemoryTidyService, withMemoryTidy, type MemoryTidyProfile } from "./memory/tidy.ts";
 import { createRuntimeService } from "./agent/runtime-control.ts";
-import { sessionTreeWorking } from "./sessions/session-tree.ts";
 import {
   createSessionSyscalls,
   type SessionSyscallsFactory,
   isSubagentThreadRef,
+  sessionTreeWorking,
   stoppableRoot,
 } from "./sessions/session-syscalls.ts";
-
 import {
   returnSubagentRun,
   settleTreeWakes,
@@ -206,11 +205,12 @@ import {
   createManagesArtifactHome,
   currentSharedScopesOf,
   currentTeamMemberships,
+  rosterAdmits,
   type CanReadScope,
   type CanManageScope,
   type ManagesArtifactHome,
 } from "./resolution/scope-membership.ts";
-import { ambientWakeReaches, withAmbientWakes, sessionRequestBatch } from "./resolution/ambient-wake.ts";
+import { ambientWakeReaches, withAmbientWakes } from "./resolution/ambient-wake.ts";
 import type { DeployGitArchive } from "./deploy/deploy-git-store.ts";
 import type { MemoryService } from "./memory/memory-service.ts";
 import { createRegistryMemoryService } from "./memory/registry-memory.ts";
@@ -1492,7 +1492,7 @@ export function buildApp(
     const model = resolveEmbeddingModel(id);
     if (!model) throw new Error(`Embedding model unavailable: ${id}`);
     const key = model.provider === "openai" ? await modelCredentials.resolve("openai") : null;
-    return createMemoryEmbedder(model, key, await modelRoutes.companyGateway(model), overrides.modelCredentialFetch);
+    return createMemoryEmbedder(model, key, await modelRoutes.companyGateway(), overrides.modelCredentialFetch);
   };
   const resolveModelProviderKeys = async () => {
     await refreshModels();
@@ -2204,15 +2204,30 @@ export function buildApp(
     return broker;
   };
   const canActInScope = withAmbientWakes(canWriteScope, config.externalSlackPolicies);
-  const newRequestBatch = () =>
-    sessionRequestBatch({
-      canWriteScope,
-      policies: config.externalSlackPolicies,
-      resolution,
-      managedGroups,
-      currentScopeMembers,
-    });
-  const prepareSessionRequest: ReturnType<typeof sessionRequestBatch> = (request) => newRequestBatch()(request);
+  const prepareSessionRequest = async (request: Parameters<RunStore["enqueue"]>[0]["request"]) => {
+    const scope = resolution.scopeFor(request.conversation, request.actor);
+    if (!(await canActInScope(request, scope))) throw new Error("session actor no longer has scope access");
+    const ref = request.conversation.channelRef;
+    if (request.conversation.kind !== "group" || !ref || !managedGroups.recognizes(ref)) return request;
+    const version = await managedGroups.version(ref);
+    const audience = await currentScopeMembers(scope);
+    if (
+      !version ||
+      !audience ||
+      !rosterAdmits(
+        audience.map((p) => p.id),
+        request.actor.id,
+        scope,
+      )
+    )
+      throw new Error("session owner is no longer a member of this shared chat");
+    return {
+      ...request,
+      scopeVersion: version,
+      sessionParticipantIds: audience.map((p) => p.id),
+      conversation: { ...request.conversation, audience, publishMembers: audience },
+    };
+  };
   const runtimeDeps: RuntimeDeps = {
     config: configStore,
     get baseModelDefault() {
@@ -2363,6 +2378,7 @@ export function buildApp(
     config: configStore,
     defaultTurnWallClockMs: config.turnWallClockMs,
     userModelCredentials,
+    ownModelProviders,
     brandingDefault: config.brandingDefault,
     surfaces,
     sessions,
@@ -2564,8 +2580,7 @@ export function buildApp(
     ...(config.genericChat?.webContinuation ? { linkedWebContinuation: { issuer: config.genericChat.issuer } } : {}),
     inviteMailer,
     errors,
-    settleTreeWakes: (tree, botRunsOnly) =>
-      settleTreeWakes({ ...subagentMail, prepareRequest: newRequestBatch() }, tree, botRunsOnly),
+    settleTreeWakes: (root, botRunsOnly) => settleTreeWakes(subagentMail, root, botRunsOnly),
     teams,
     externalSlackPolicies: config.externalSlackPolicies,
     admittedWork,
