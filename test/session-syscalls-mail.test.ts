@@ -482,12 +482,13 @@ test("stopped mail quotes only its own run's text that the whole parent audience
     attachments: [{ name: "chart.png", blobId: "chart", mimetype: "image/png", sizeBytes: 1 }],
   });
   await r.sessions.append({ sessionId: child.id, turnId: randomUUID() }, { kind: "AgentMessage", text: "next turn" });
+  assert.deepEqual(await r.sessions.visibleItems(child.id, [actor.id, "nonparticipant"]), []);
   const sessions = {
     ...r.sessions,
-    visibleItems: async (...args: Parameters<SessionStore["visibleItems"]>) =>
-      (await r.sessions.visibleItems(...args)).filter(
-        (item) => args[1] !== other.id || item.text !== "hidden from Blair",
-      ),
+    visibleItems: async (...args: Parameters<SessionStore["visibleItems"]>) => {
+      assert.ok(Array.isArray(args[1]) && args[1].includes(other.id));
+      return (await r.sessions.visibleItems(...args)).filter((item) => item.text !== "hidden from Blair");
+    },
   };
   const deliveries = createDeliveryStore();
   await deliverSubagentMail({ ...r, sessions, deliveries, maxAttempts: 3 }, (await r.runs.get(queued.id))!);

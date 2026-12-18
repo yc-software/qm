@@ -124,13 +124,20 @@ export function createSessionItems(deps: {
   const readItems = async (
     sessionId: string,
     opts?: GetItemsOptions & { receiptsFor?: readonly string[] },
-    principalId?: string,
+    principalId?: string | readonly string[],
   ): Promise<TranscriptItem[]> => {
     const params: unknown[] = [sessionId, opts?.sinceSeq ?? 0];
     let sql = `SELECT ${ITEM_FIELDS} FROM ${ITEM_FROM} WHERE i.tenant_id = ${TENANT} AND i.session_id = $1 AND i.seq >= $2`;
-    if (principalId !== undefined) {
+    if (typeof principalId === "string") {
       params.push(rosterIds(principalId));
       sql += ` AND EXISTS (SELECT 1 FROM participants p WHERE p.session_id = i.session_id AND p.principal_id = ANY($${params.length}::text[]))`;
+    } else if (principalId !== undefined) {
+      if (!principalId.length) return [];
+      params.push(JSON.stringify(principalId.map(rosterIds)));
+      sql += ` AND NOT EXISTS (
+        SELECT FROM jsonb_array_elements($${params.length}::jsonb) AS reader(ids)
+        WHERE NOT EXISTS (SELECT FROM participants p WHERE p.tenant_id = ${TENANT} AND p.session_id = $1
+          AND p.principal_id IN (SELECT jsonb_array_elements_text(reader.ids))))`;
     }
     if (opts?.seqs) {
       if (!opts.seqs.length) return [];

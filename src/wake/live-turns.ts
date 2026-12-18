@@ -94,6 +94,7 @@ export async function liveRoutesFor(
         ambientRef,
       );
       if (owner === "hidden") {
+        console.info("[stop] skipped post owner: not all runs visible to requester");
         if (!live.length) return;
       } else if (owner) live.push(owner);
     }

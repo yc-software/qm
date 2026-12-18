@@ -437,28 +437,19 @@ export async function deliverSubagentMail(
   };
   const turn = await parentTurn(deps, child, parent, run.request, wake.text, wake.displayText);
   const { meta, prepared } = turn;
-  const outputSeq = result?.sourceAssistantEntrySeq ?? run.turnUserSeq ?? result?.sourceUserSeq;
-  const quotes = result?.stopped === true || failed;
-  const readers = [...new Set([prepared.actor.id, ...prepared.conversation.audience.map((person) => person.id)])];
-  const turnStart = run.turnUserSeq ?? result?.sourceUserSeq;
-  const firstSeq = Math.min(outputSeq ?? Infinity, (quotes ? turnStart : undefined) ?? Infinity);
-  const views: Item[][] = [];
-  const seen: Set<number>[] = [];
-  if (Number.isFinite(firstSeq))
-    for (const id of readers) {
-      const items = await deps.sessions.visibleItems(child.id, id, { sinceSeq: firstSeq });
-      const seqs = new Set(items.map((item) => item.seq));
-      views.push(items);
-      seen.push(seqs);
-    }
-  const shared = (seq: number): boolean => seen.every((seqs) => seqs.has(seq));
+  const sinceSeq = run.turnUserSeq ?? result?.sourceUserSeq;
+  let said: string | undefined;
+  if ((result?.stopped || failed) && sinceSeq != null) {
+    const readers = [...new Set([prepared.actor.id, ...prepared.conversation.audience.map((person) => person.id)])];
+    said = turnText(await deps.sessions.visibleItems(child.id, readers, { sinceSeq, turnId: run.id }));
+  }
   const resultId = `${RESULT_MAIL}${run.id}`;
   const resent = await deps.mailbox.unread(parent.id, resultId);
   const waiting =
     result?.stopped || failed || resent
       ? 0
       : await pendingWork(deps, child, finalWakeMonitorId(run.request.idempotencyKey));
-  const { kind, body } = mailOf(run, failed, quotes ? turnText(views[0] ?? [], shared, run) : undefined, waiting);
+  const { kind, body } = mailOf(run, failed, said, waiting);
   const retired =
     (kind === "final_answer" || kind === "no_reply") &&
     !child.spawnMeta.persistent &&
@@ -544,13 +535,8 @@ export async function settleTreeWakes(
     await returnSubagentRun(deps, run, quiet).catch(swallowAs("sessions: settle tree return", undefined));
 }
 
-function turnText(items: readonly Item[], shared: (seq: number) => boolean, run: Run): string | undefined {
-  const since = run.turnUserSeq ?? run.result?.sourceUserSeq;
-  if (since === undefined || since === null) return undefined;
-  const turnId = run.id.toLowerCase();
+function turnText(items: readonly Item[]): string | undefined {
   for (const item of items.toReversed()) {
-    if (item.seq < since) return undefined;
-    if (!shared(item.seq) || item.turnId !== turnId) continue;
     if (item.kind !== "AgentMessage" || item.variant === "files_delivered") continue;
     const text = proseText(item)?.trim();
     if (text) return text;
