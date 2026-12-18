@@ -1057,7 +1057,6 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
               }
               if (!ok) continue;
               visible.push(message);
-              if (visible.length >= 4) break;
             }
             if (visible.length || Date.now() >= deadline || signal?.aborted) return visible;
             await sleep(Math.min(250, deadline - Date.now()));
