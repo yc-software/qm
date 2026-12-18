@@ -5,6 +5,8 @@ import { personIds, samePerson } from "../../directory/person.ts";
 import {
   ComposioHttpError,
   composioUserIds,
+  hasAccountOwner,
+  proxyAccount,
   credential,
   nullIfNotFound,
   request as composioRequest,
@@ -39,7 +41,7 @@ export async function composioSlackConnection(ctx: ApiCtx) {
     if (
       !account ||
       account.id !== record.accountId ||
-      !composioUserIds(access.principal).includes(String(account.user_id)) ||
+      !hasAccountOwner(account, composioUserIds(access.principal)) ||
       (account.toolkit as { slug?: string } | undefined)?.slug !== "slack" ||
       account.status !== "ACTIVE" ||
       account.is_disabled === true
@@ -47,7 +49,7 @@ export async function composioSlackConnection(ctx: ApiCtx) {
       continue;
     const proxy = async (method: string, payload?: Record<string, unknown>) => {
       const result = await request(ctx, access.key, "/tools/execute/proxy", {
-        connected_account_id: record.accountId,
+        ...proxyAccount(account),
         endpoint: `https://slack.com/api/${method}`,
         method: method === "chat.postMessage" ? "POST" : "GET",
         ...(method === "chat.postMessage"
