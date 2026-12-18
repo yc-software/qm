@@ -189,6 +189,7 @@ test("a tree opens subagents past fifty runs in flight", async () => {
 
 test("reading a tree's in-flight runs takes the same queries however deep the tree grows", async () => {
   const r = await rig();
+  assert.equal(await pendingWork(r, r.room), 0);
   const query = pg.Client.prototype.query;
   const counts: number[] = [];
   let tip = r.room;
