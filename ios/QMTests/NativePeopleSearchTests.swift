@@ -44,7 +44,9 @@ final class NativePeopleSearchTests: XCTestCase {
 
     respond(
       to: "First",
-      body: #"{"matches":[{"principalId":"first","displayName":"First","type":"internal"}]}"#)
+      body:
+        #"{"matches":[{"principalId":"first","scopeId":"personal:first","displayName":"First","type":"internal"}]}"#
+    )
     await oldSearch.value
     XCTAssertTrue(model.searching)
     XCTAssertFalse(model.completed)
@@ -52,7 +54,9 @@ final class NativePeopleSearchTests: XCTestCase {
 
     respond(
       to: "Second",
-      body: #"{"matches":[{"principalId":"second","displayName":"Second","type":"internal"}]}"#)
+      body:
+        #"{"matches":[{"principalId":"second","scopeId":"personal:second","displayName":"Second","type":"internal"}]}"#
+    )
     await newSearch.value
     XCTAssertFalse(model.searching)
     XCTAssertTrue(model.completed)

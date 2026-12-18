@@ -1,3 +1,4 @@
+import CryptoKit
 import QuickLook
 import UIKit
 import UniformTypeIdentifiers
@@ -83,7 +84,7 @@ final class FilePreviewTests: XCTestCase {
       FilePreviewResource.attachment(
         client.url("api/files/server-report/content"), baseURL: client.baseURL, files: []))
 
-    let preview = try await FilePreviewResource.file(file).load(client: client)
+    let preview = try await FilePreviewResource.file(file).load(client: client).file
 
     XCTAssertEqual(server.calls.count, 1)
     XCTAssertEqual(server.calls.first?.headers["Cookie"], "portal_session=preview-test")
@@ -112,7 +113,7 @@ final class FilePreviewTests: XCTestCase {
 
     var preview: TemporaryPreviewFile? = try await FilePreviewResource.draft(
       attachment, account: account
-    ).load(client: client)
+    ).load(client: client).file
     let previewURL = try XCTUnwrap(preview?.url)
     XCTAssertEqual(previewURL.lastPathComponent, "Draft Report.pdf")
     XCTAssertEqual(try Data(contentsOf: previewURL), data)
@@ -177,5 +178,35 @@ final class FilePreviewTests: XCTestCase {
     XCTAssertFalse(
       FileManager.default.fileExists(atPath: firstURL.deletingLastPathComponent().path))
     XCTAssertEqual(try Data(contentsOf: second.url), Data("second".utf8))
+  }
+
+  @MainActor
+  func testEditedTextSavesAgainstItsVersionAndStopsOnceTheFileChangedElsewhere() async throws {
+    let server = NativeRouteProtocol.Server()
+    let client = server.client([
+      "PUT /api/files/f1/content": [
+        .init(body: #"{"file":{}}"#, headers: ["ETag": #""v2""#]),
+        .init(status: 412, body: #"{"error":"stale","message":"this file changed"}"#),
+      ]
+    ])
+    let opened = try XCTUnwrap(FileTextEditModel.text(Data([0xEF, 0xBB, 0xBF]) + Data("hi".utf8)))
+    XCTAssertEqual(opened, "hi")
+    let model = FileTextEditModel(
+      client: client, id: "f1", etag: #""v1""#, text: opened)
+    model.draft = "hello"
+
+    let saved = await model.save()
+
+    XCTAssertTrue(saved)
+    let call = try XCTUnwrap(server.calls.first)
+    XCTAssertEqual(call.headers["If-Match"], #""v1""#)
+    XCTAssertEqual(call.parameters["sha"], SHA256.hash(data: Data("hello".utf8)).hex)
+    XCTAssertEqual(model.etag, #""v2""#)
+    model.draft = "again"
+    let rejected = await model.save()
+    XCTAssertFalse(rejected)
+    XCTAssertTrue(model.stale)
+    XCTAssertEqual(model.error, "Couldn’t save: this file changed")
+    XCTAssertEqual(model.saved, "hello")
   }
 }

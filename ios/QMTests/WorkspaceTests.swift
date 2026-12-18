@@ -691,9 +691,9 @@ struct WorkspaceTests {
     let basicIDs = Set(WorkspaceDestination.available(to: restricted).map(\.id))
     let fullIDs = Set(WorkspaceDestination.available(to: full).map(\.id))
     #expect(!basicIDs.contains("inbox"))
-    #expect(!basicIDs.contains("calendar"))
     #expect(!basicIDs.contains("admin"))
-    #expect(fullIDs.isSuperset(of: ["inbox", "calendar", "loops"]))
+    #expect(fullIDs.isSuperset(of: ["inbox", "loops"]))
+    #expect(!fullIDs.contains("calendar"))
     #expect(!fullIDs.contains("admin"))
   }
 }
