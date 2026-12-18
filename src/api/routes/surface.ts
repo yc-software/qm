@@ -27,13 +27,7 @@ import { SHARE_ERROR_STATUS } from "./sharing.ts";
 import type { ScopeId, Session } from "../../types.ts";
 import { parseScopeId, personalScope, scopeId as makeScopeId } from "../../types.ts";
 import { botFirstEnabled } from "../../sessions/main-chat.ts";
-import {
-  BOT_OVERVIEW,
-  mainChatBot,
-  mainChatThreadRef,
-  PERSONAL_BOT,
-  RECENT_BOT_SESSIONS,
-} from "../../../plugins/chassis/src/main-chat.ts";
+import { BOT_OVERVIEW, mainChatBot, mainChatThreadRef, PERSONAL_BOT } from "../../../plugins/chassis/src/main-chat.ts";
 import type { Skill, SkillResolution } from "../../skills/skill-store.ts";
 import type { ItemKind } from "../../sessions/items-schema.ts";
 import { compactItem } from "../../sessions/items.ts";
@@ -606,8 +600,13 @@ async function deleteAgentConversation(ctx: ApiCtx): Promise<void> {
 
 async function sessionTails(ctx: ApiCtx): Promise<void> {
   const viewer = ctx.url.searchParams.get("viewer");
-  const ids = ctx.url.searchParams.getAll("id").slice(0, RECENT_BOT_SESSIONS);
+  const ids = ctx.url.searchParams.getAll("id");
   if (!viewer) return sendJson(ctx.res, 400, { error: "viewer required" });
+  if (ids.length > DEFAULT_SESSION_PAGE)
+    return sendJson(ctx.res, 400, {
+      error: "bad_request",
+      message: `Send at most one page (${DEFAULT_SESSION_PAGE} sessions)`,
+    });
   return sendJson(ctx.res, 200, await ctx.app.sessionTails(viewer, ids));
 }
 

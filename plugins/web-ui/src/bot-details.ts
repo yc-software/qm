@@ -33,11 +33,12 @@ import { tip } from "./tooltip";
 import { warmTranscripts } from "./transcript-cache";
 import { brandMark, brandName } from "./ui";
 
-import { mainChatThreadRef, mainChatBot, PERSONAL_BOT, RECENT_BOT_SESSIONS } from "../../chassis/src/main-chat";
+import { mainChatThreadRef, mainChatBot, PERSONAL_BOT } from "../../chassis/src/main-chat";
 import { startPrivateChat } from "./new-chat";
 export { PERSONAL_BOT };
 const PRIMARY_THREAD_TITLE = "Main chat";
 const PANEL_AVATAR = 36;
+const RECENT_BOT_SESSIONS = 10;
 let personalRoutines: CronView[] | null = null;
 
 export interface RailBot {

@@ -1144,7 +1144,7 @@ export function createChatSurface(
 
   function commitTranscriptPage(agent: Agent, page: TranscriptPage, messages: AgentMessage[]): void {
     const fork = chatState.forkSession ?? {};
-    setTranscriptMetadata(page);
+    setTranscriptMetadata(page, chatState.turnRuntime);
     const refreshedInherited = inheritedRefreshItems(fork, page.items, chatState.inheritedLoaded);
     if (refreshedInherited) chatState.inheritedMessages = itemsToMessages(refreshedInherited, transcriptModel());
     agent.state.messages = messages;
@@ -1591,8 +1591,8 @@ export function createChatSurface(
     `;
   }
 
-  function setTranscriptMetadata(page: TranscriptPage): void {
-    chatState.turnRuntime = page.runtime ?? null;
+  function setTranscriptMetadata(page: TranscriptPage, currentRuntime: TurnRuntime | null = null): void {
+    chatState.turnRuntime = page.runtime ?? currentRuntime;
     chatState.goal = page.goal ?? null;
     chatState.pins = page.pins ?? [];
   }
