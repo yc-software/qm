@@ -76,7 +76,7 @@ test("cap hit after the workspace's own key also failed names the provider and w
     );
     assert.equal(
       msg,
-      "This workspace's included model budget is used up, and its OpenAI API key is out of quota or credits. Pick another model, or ask an admin to check the OpenAI key.",
+      "This workspace's included model budget is used up, and its OpenAI API key is out of quota or credits. Pick another model, or check the OpenAI key.",
     );
     const dms = await deliveries.claimPending("principal", 60_000);
     assert.equal(dms.length, 3);

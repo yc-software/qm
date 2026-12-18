@@ -19,7 +19,7 @@ const OWN_KEY_REASONS: Partial<Record<ProviderErrorCode, string>> = {
 function ownKeyFailureMessage(failure: OwnKeyFailure, admin?: { providersUrl?: string; supportUrl?: string }): string {
   const provider = isModelProvider(failure.provider) ? MODEL_PROVIDER_NAMES[failure.provider] : failure.provider;
   const what = `This workspace's included model budget is used up, and its ${provider} API key ${OWN_KEY_REASONS[failure.code] ?? "returned an error"}.`;
-  if (!admin) return `${what} Pick another model, or ask an admin to check the ${provider} key.`;
+  if (!admin) return `${what} Pick another model, or check the ${provider} key.`;
   const where = admin.providersUrl ? `: ${admin.providersUrl}` : " in Settings → Onboarding.";
   const help = admin.supportUrl ? ` Questions: ${admin.supportUrl}` : "";
   return `${what} ${provider} said: ${failure.message}\nFix or replace the key${where}${help}`;
