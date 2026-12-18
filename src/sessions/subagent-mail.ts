@@ -145,7 +145,7 @@ async function delegatingRun(
 }
 
 export async function pendingWork(
-  deps: Pick<SubagentMailDeps, "sessions" | "runs" | "signals" | "mailbox" | "monitors">,
+  deps: Pick<SubagentMailDeps, "sessions" | "runs" | "mailbox" | "monitors">,
   session: Session,
   endedWatchId?: string,
 ): Promise<number> {
@@ -162,15 +162,12 @@ export async function pendingWork(
   });
   const [statuses, lineage] = await Promise.all([
     deps.runs.wakeStatuses(wakes.map((w) => w.key)),
-    deps.signals && deps.runs.get
-      ? deps.runs.stopLineage([...active.map((r) => r.id), ...wakes.flatMap((w) => w.id ?? [])])
-      : undefined,
+    deps.runs.stopLineage([...active.map((r) => r.id), ...wakes.flatMap((w) => w.id ?? [])]),
   ]);
-  const waiting = new Set(active.filter((r) => !lineage || !stoppedIn(lineage, r.id)).map((r) => r.sessionId));
+  const waiting = new Set(active.filter((r) => !stoppedIn(lineage, r.id)).map((r) => r.sessionId));
   for (const { thread, key, id } of wakes) {
     const status = statuses.get(key);
-    if (status ? status === "pending" || status === "running" : !lineage || !stoppedIn(lineage, id))
-      waiting.add(thread);
+    if (status ? status === "pending" || status === "running" : !stoppedIn(lineage, id)) waiting.add(thread);
   }
   const watches = deps.monitors
     ? await armedWatches(deps.monitors, session.scopeId, new Set([session.threadRef]), Date.now())
@@ -378,7 +375,6 @@ async function wakeParentForMail(
   deps: UnreadMailDeps,
   parent: Session,
 ): Promise<"woken" | "busy" | "settled" | undefined> {
-  if (!deps.runs.get) return undefined;
   for (const message of await deps.mailbox.wakesFor(parent.id)) {
     const child = await deps.sessions.get(message.senderId);
     const peer = !!child && isPeerMessage(child, parent);
@@ -425,8 +421,7 @@ export async function deliverSubagentMail(
   quiet?: Awaited<ReturnType<typeof returnSessions>>,
 ): Promise<boolean> {
   if (!isSubagentThreadRef(run.sessionId) || run.request.privateSessionMessage) return true;
-  const stopped =
-    !quiet && deps.signals && deps.runs.get ? await runStopped(deps.runs, run.id) : run.result?.stopped && "self";
+  const stopped = !quiet && (await runStopped(deps.runs, run.id));
   const child = quiet ? quiet.children.get(run.sessionId) : await deps.sessions.getByThread(run.sessionId);
   if (!child?.parentSessionId || !child.spawnMeta) return true;
   const parent = quiet ? quiet.parents.get(child.parentSessionId) : await deps.sessions.get(child.parentSessionId);
