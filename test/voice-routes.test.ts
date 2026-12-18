@@ -387,6 +387,20 @@ test("desktop control requires web_voice and negotiates Realtime without chat co
   const result = await connect();
   assert.equal(result.status, 201);
   assert.deepEqual(await result.json(), { sdp: "v=0\r\no=answer" });
+  const logged: string[] = [];
+  t.mock.method(console, "error", (line: unknown) => void logged.push(String(line)));
+  openai = reply(
+    400,
+    {
+      error: { type: "invalid_request_error", code: "invalid_sdp", param: "sdp", message: "a=ice-pwd:private-example" },
+    },
+    { "x-request-id": "req_offer" },
+  );
+  assert.equal((await connect()).status, 503);
+  const log = logged.join("\n");
+  for (const detail of ["req_offer", "invalid_request_error", "invalid_sdp", "bodySha256", "redacted"])
+    assert.ok(log.includes(detail));
+  assert.ok(!log.includes("private-example"));
   openai = reply(200, {});
   assert.equal((await connect()).status, 503);
 });

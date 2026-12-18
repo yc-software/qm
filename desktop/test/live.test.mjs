@@ -153,6 +153,7 @@ test("live tools cannot supply an app, arbitrary key chords, line breaks or off-
   assert.deepEqual(deskAction(actionFor("scroll", { x: 500, y: 500, direction: "down" }), observation), {
     type: "scroll",
     direction: "down",
+    amount: { pixels: 127 },
     target: { point: { x: 100, y: 75 } },
   });
 });

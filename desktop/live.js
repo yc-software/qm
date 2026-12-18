@@ -46,13 +46,20 @@ function preview(image, action) {
   else status(`Type “${action.text}”`);
 }
 
+let lastCapture;
 async function step(action) {
   const png = await window.live.step(action);
+  if (lastCapture?.png === png) return lastCapture.image;
+  const image = encode(png, pc.sctp.maxMessageSize);
+  lastCapture = { png, image };
+  return image;
+}
+
+async function encode(png, budget) {
   const source = new Image();
   source.src = `data:image/png;base64,${png}`;
   await source.decode();
   const canvas = document.createElement("canvas");
-  const budget = pc.sctp.maxMessageSize;
   let width = source.width;
   while (width > 0) {
     canvas.width = width;

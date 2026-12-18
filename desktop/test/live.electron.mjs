@@ -75,8 +75,9 @@ createInterface({input:process.stdin}).on('line',line=>{
       }
       throw Error(`${code}: ${await ui("document.body.innerText")}`);
     };
+    app.focus({ steal: true });
     win.focus();
-    await wait("apps.options.length===2");
+    await wait("document.hasFocus() && apps.options.length===2");
     await ui(`apps.selectedIndex=1;apps.dispatchEvent(new Event('change'))`);
     await wait("!start.disabled");
     await ui(`mic.checked=true;start.click()`);
@@ -85,6 +86,7 @@ createInterface({input:process.stdin}).on('line',line=>{
     await wait("!once.disabled");
     assert.equal(await remote('messages.filter(m=>m.item?.content?.[0].type==="input_image").length'), 1);
     await assert.rejects(readFile(join(dir, "actions")), { code: "ENOENT" });
+    await wait("document.hasFocus() && document.getElementById('target').hasAttribute('data-mic')");
     peer.show();
     peer.focus();
     await wait(`once.textContent==='Resume' && !document.getElementById('target').hasAttribute('data-mic')`);

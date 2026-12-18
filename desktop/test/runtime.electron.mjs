@@ -42,7 +42,9 @@ createInterface({input: process.stdin}).on('line', line => {
     result = await call("answer + 2");
     assert.match(result.content, /=> 43/);
     assert.doesNotMatch(result.content, /computer API/);
-    await assert.rejects(call("1", "second"), /Another desktop turn/);
+    result = await call("typeof answer", "second");
+    assert.match(result.content, /=> undefined/);
+    assert.match(result.content, /computer API/);
     result = await call(
       "var fixture = await computer.getApp('Fixture'); await fixture.click(1); await fixture.getAXState()",
     );
@@ -99,7 +101,7 @@ createInterface({input: process.stdin}).on('line', line => {
     result = await call("6 * 7", "fourth");
     assert.match(result.content, /=> 42/);
     console.log(
-      "PASS: persistent JavaScript, native bridge, typing and paste requests, screenshots, reset, exclusive turns, cancellation, timeout recovery",
+      "PASS: persistent JavaScript, native bridge, typing and paste requests, screenshots, reset, isolated turns, cancellation, timeout recovery",
     );
   } finally {
     stopComputer();

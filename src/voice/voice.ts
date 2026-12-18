@@ -119,6 +119,7 @@ async function openaiResponse(
       ...providerError(text),
       ...(body instanceof FormData
         ? {
+            body: "[redacted: Realtime can echo private SDP credentials]",
             contentType: response.headers.get("content-type"),
             bodyBytes: Buffer.byteLength(text),
             bodySha256: createHash("sha256").update(text).digest("hex"),
