@@ -59,8 +59,8 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       orgScopeId: orgScope,
       reader,
       appBorrows: appBorrows(ctx),
-      scheduledSubmission: async (id, target) =>
-        watchSubmissionHold(await app.getCron(id), deps.sessions, capability!, target),
+      scheduledSubmission: async (id, target, intent) =>
+        watchSubmissionHold(await app.getCron(id), deps.sessions, capability!, target, intent),
       fetchImpl: deps.brokerFetch ?? realBrokerFetch,
       usage: deps.credentialUsage,
       audit,
@@ -91,6 +91,7 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       signals: deps.signals,
       changesAt: result.changesAt,
       questionOnly: !!result.mergeQuestion,
+      ...(result.watchOrigin ? { watchOrigin: result.watchOrigin } : {}),
       ...(deps.autoPilotAsk ? { ask: deps.autoPilotAsk } : {}),
     },
     capability,

@@ -222,6 +222,8 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   let replaceDuringJudgment = false;
   let deliverDuringJudgment = false;
   let revision = "";
+  const fire = "cron:check:fire:1";
+  let latestSeq = 10;
   const upstream: BrokerFetch = async (url, init) => {
     assert.equal(init.headers.Authorization, "Bearer ghp-owner-token");
     if (url.endsWith("/graphql") && JSON.parse(init.body!).query.startsWith("query")) {
@@ -320,12 +322,14 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
         id,
         sessionId: id.startsWith("delegated") ? "child" : "dm:U1:git",
         turnUserSeq: 10,
-        status: "running",
+        status: id === "watch-reply" ? "done" : "running",
+        ...(id === "scheduled" ? { sessionId: fire } : {}),
         leaseToken: superseded ? "reclaimed" : "lease",
         leaseExpiresAt: Date.now() + 10_000,
         createdAt: replyTime,
         request: {
           ...request,
+          ...(id === "scheduled" ? { surface: "cron", origin: { kind: "automation", fire: true } } : {}),
           ...(id.endsWith("continuation") ? { text: "yes", approval: { requestId: "log-card", approved: true } } : {}),
           actor: { ...request.actor, id: id === "other-reply" ? "other" : actorId, type: "internal" },
           ...(id === "handback" ? { sessionSenderId: "worker", delegatingRunId: "root-question" } : {}),
@@ -335,6 +339,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
     config: { resolveSharingPostureDurable: async () => "closed" },
     sessions: {
       get: async () => ({ threadRef: "agent:main:subagent:worker", parentSessionId: "s1", scopeId: claims.scopeId }),
+      getForParticipant: async () => true,
       getByThread: async () => ({ id: "s1", threadRef: claims.threadRef, scopeId: claims.scopeId }),
       getItems: async (
         _: string,
@@ -347,6 +352,8 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
           text: edited ? "wait" : request.text,
           body: { speakerId: speaker },
         };
+        if (!opts.turnId && !opts.beforeSeq && !opts.sinceSeq && !opts.resultsFor)
+          return [{ ...original, seq: latestSeq, createdAt: latestSeq }];
         if (opts.turnId) {
           assert.deepEqual(opts.seqs, [10]);
           return [original];
@@ -425,6 +432,19 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
       method: "POST",
       url: new URL("https://core.test/v1/credentials/broker"),
       body,
+      app: {
+        getCron: async () => ({
+          owner: actorId,
+          ownerScopeId: claims.scopeId,
+          sessionRef: claims.threadRef,
+          watchKey: "github.com/acme/repo#1",
+          watchSubmitSha: sha,
+          enabled: true,
+          schedule: { firstFireAt: 15 },
+          createdAt: 11,
+          nextFireAt: 15,
+        }),
+      },
       capability: {
         ...capability,
         runId: capability.runId ?? `r${turn}`,
@@ -499,6 +519,18 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   assert.equal((await run()).status, 403);
   assert.equal(writes.length, 0);
   currentBase = reviewedBase;
+  const scheduled = () => run(input, { ...unspoken, runId: "scheduled", threadRef: fire }, "watch-reply");
+  request.text = "yes, merge when green";
+  latestSeq = 11;
+  assert.equal((await scheduled()).status, 403);
+  latestSeq = 10;
+  queued = request.text;
+  assert.equal((await scheduled()).status, 403);
+  queued = "";
+  assert.equal((await scheduled()).status, 200);
+  assert.deepEqual(writes.pop(), { url: input.url, body: input.body });
+  assert.equal((await scheduled()).status, 409);
+  request.text = "ship it";
   const continuation = { ...claims, runId: "continuation" };
   later = [
     { kind: "UserMessage", seq: 10, text: "A delegated task finished.", hidden: true, body: {} },
