@@ -1948,7 +1948,9 @@ export async function turnScopeGrants(
         ).map((row) => ({ ...row, grantScope })),
       ),
     )
-  ).flat();
+  )
+    .flat()
+    .toSorted((a, b) => Number(b.grant.mode === "standing") - Number(a.grant.mode === "standing"));
   return rows.filter((row, i) => rows.findIndex((r) => r.credential.id === row.credential.id) === i);
 }
 
