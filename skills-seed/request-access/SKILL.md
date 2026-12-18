@@ -31,15 +31,9 @@ curl -sS -X POST "$AGENT_API_URL/v1/keychain/asks" \
 - The server finds the credential from `owner` and `service`. If it can't tell which one you mean,
   it answers 404 or 409 with `candidates`; pick one and send `{"credential":"<its credential id>", ...}` instead.
 - `service` also accepts a `handle` from `/unshared`, which tells apart connections listed under one provider.
-- `requestedMode` picks the card's main button. Use `once` for a single command, `standing` for ongoing work.
+- `requestedMode` picks the card's main button: `once` for a single command, `standing` when work on the owner's account will keep coming back (an assistant running someone's inbox or calendar). The requester's own logins act as the requester, not the owner, and one-time grants mean a new card for every step.
 - `purpose` is one plain sentence about the command or the ongoing work, not the whole task.
 - If a request for that credential is already pending, the same one comes back. Don't ask twice.
-
-## Ongoing work on someone else's account
-
-When someone works on another member's account again and again (an assistant running a principal's
-inbox or calendar), ask that owner once with `"requestedMode":"standing"`. The requester's own logins
-act as the requester, not the owner, and one-time grants mean a new card for every step.
 
 ## Where the card shows up
 
