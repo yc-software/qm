@@ -1,0 +1,412 @@
+kind	route	auth	actor	admin	helpers	handler
+raw	GET /healthz	public			<<NONE>>	handle
+raw	GET /readyz	public			<<NONE>>	handle
+raw	POST /slack/events	public			<<NONE>>	proxySlackEvents
+raw	POST /slack/events/app/:target	public			<<NONE>>	handleSlackAppEvents
+raw	POST /v1/surfaces/generic-chat/events	public			<<NONE>>	genericChatEvents
+raw	GET /v1/spend/export	public			<<NONE>>	spendExport
+raw	MATCH	aud:credential-broker			authorized	brokerGitHttp
+raw	MATCH	public			accessToken,access	oauthCallback
+raw	GET /v1/apps/export	public			permissions,permission	visibleAppsExport
+raw	MATCH	public			access,permission,authorizesAppGitAccess	serveAppGit
+raw	MATCH	source			authorizeAdmin	proxyAdminApp
+raw	MATCH	source			actor.p	proxyApp
+raw	POST /v1/blobs	either	system		authorizeBlob	putBlob
+raw	GET /v1/blobs/:id	either			authorizeBlob	getBlob
+raw	POST /v1/webhooks/incoming/:id	public			authorized	incomingWebhook
+raw	POST /v1/loop-ingress/gmail	public			<<NONE>>	receive
+raw	POST /v1/loop-ingress/:id	public			<<NONE>>	receive
+api	POST /v1/browser-model/chat/completions	aud:browser-model			capability.scopeId,capability.actorId,access	browserModel
+api	POST /v1/web/blobs	source	person		<<NONE>>	putBrowserBlob
+api	POST /v1/files/upload	source	person		ForViewer	uploadFile
+api	MATCH	aud:sandbox-model			gateway,gatewayTarget,gatewayActorId,gatewayRoot,gatewayKey	proxy
+api	GET /v1/swarm	either			ForViewer,actor.p,access	swarmRequest
+api	POST /v1/swarm	either			ForViewer,actor.p,access	swarmRequest
+api	GET /v1/sessions/:id/swarm	source	person		ForViewer,actor.p,access	swarmRequest
+api	POST /v1/sessions/:id/swarm	source	person		ForViewer,actor.p,access	swarmRequest
+api	GET /v1/personas	either	query.principalId		<<NONE>>	listPersonas
+api	GET /v1/personas/:id	either	query.principalId		access	getPersona
+api	GET /v1/personas/:id/versions	either	query.principalId		<<NONE>>	listPersonaVersions
+api	GET /v1/personas/:id/slack	either	query.principalId		authorizePersonaSlack	getPersonaSlack
+api	POST /v1/personas	either	body.principalId		<<NONE>>	createPersona
+api	PATCH /v1/personas/:id	either	body.principalId		<<NONE>>	updatePersona
+api	DELETE /v1/personas/:id	either	body.principalId		<<NONE>>	deletePersona
+api	POST /v1/personas/:id/versions/:version/restore	either	body.principalId		<<NONE>>	restorePersonaVersion
+api	PUT /v1/personas/:id/access	either	body.principalId		access	setPersonaAccess
+api	POST /v1/personas/:id/credentials	either	body.principalId		<<NONE>>	attachCredential
+api	DELETE /v1/personas/:id/credentials/:grantId	either	body.principalId		<<NONE>>	detachCredential
+api	POST /v1/personas/:id/slack/create	either	body.principalId		authorizePersonaSlack	createPersonaSlack
+api	PUT /v1/personas/:id/slack	either	body.principalId		authorizePersonaSlack	putPersonaSlack
+api	DELETE /v1/personas/:id/slack	either	body.principalId		authorizePersonaSlack	deletePersonaSlack
+api	PUT /v1/sessions/:id/persona	either	body.principalId		ForViewer,accessible	setSessionPersona
+api	POST /v1/search	either			capability.actorId,capability.scopeId	search
+api	GET /v1/deployment-layer	source			<<NONE>>	getDeploymentLayer
+api	PUT /v1/deployment-layer	source	system		<<NONE>>	putDeploymentLayer
+api	POST /v1/deployment/live-session	source	system		<<NONE>>	deploymentLiveSmoke
+api	POST /v1/turns	source	system		<<NONE>>	postTurn
+api	GET /v1/approvals/pending	source	person		actor?.p	getPendingApproval
+api	GET /v1/approvals/:id	source	person		actor?.p	getApproval
+api	POST /v1/runs/:id/delivery-state	source	system		<<NONE>>	postRunDeliveryState
+api	POST /v1/runs/:id/signal	source			actor?.p,samePerson,actor.p	postRunSignal
+api	PATCH /v1/runs/:id/input	source	person		actor?.p	patchQueuedRun
+api	POST /v1/runs/:id/withdraw	source	person		actor?.p	postRunWithdraw
+api	GET /v1/runs/:id	source	person		actor?.p	getRun
+api	GET /v1/runs	source	person		actor?.p	getActiveRunForThread
+api	GET /v1/deliveries	source			<<NONE>>	listDeliveries
+api	POST /v1/deliveries/:id/ack	source	system		<<NONE>>	ackDelivery
+api	POST /v1/deliveries/ack-by-key	source	system		<<NONE>>	ackDeliveryByKey
+api	POST /v1/web/turn	source	person		actor?.p,authorized,ownsWebThread	webTurn
+api	DELETE /v1/web/ephemeral	source	person		actor?.p,authorized,ownsWebThread	webDeleteEphemeral
+api	POST /v1/web/approvals/:requestId	source	person		actor?.p,authorized,samePerson	webApproval
+api	POST /v1/web/runs/:id/signal	source	person		actor?.p,authorized	webRunSignal
+api	GET /v1/web/events	source	person		actor.p	streamWebEvents
+api	GET /v1/web/me	source	person		actor.p,permissions,permissionsOf	me
+api	GET /v1/web/dictation	source	person		<<NONE>>	handle
+api	POST /v1/web/dictation	source	person		<<NONE>>	dictate
+api	GET /v1/web/voice	source	person		<<NONE>>	handle
+api	POST /v1/web/voice/sessions	source	person		<<NONE>>	liveVoice
+api	GET /v1/runs/:id/events	source	person		actor?.p	streamRun
+api	POST /v1/credentials/broker	aud:credential-broker			<<NONE>>	brokerCredential
+api	POST /v1/keychain/credentials	either	system		authorized	
+api	POST /v1/keychain/credentials/:id/writer	either	system		authorized	
+api	DELETE /v1/keychain/credentials/:id/writer	either	system		authorized	
+api	GET /v1/keychain/credentials	either			authorized	
+api	GET /v1/keychain/overview	either	person		authorized	
+api	DELETE /v1/keychain/credentials/:id	either	person		authorized	
+api	GET /v1/keychain/grants	either			authorized	
+api	POST /v1/keychain/grants/:id/revoke	either	person		authorized	
+api	POST /v1/keychain/asks	either	system		authorized	
+api	GET /v1/keychain/asks	either			authorized	
+api	POST /v1/keychain/approvals/:id	source	body.principalId		<<NONE>>	handleApproval
+api	POST /v1/keychain/drops	either	person		authorized,capability.actorId,samePerson,capability.scopeId	mintDrop
+api	GET /v1/keychain/drops/:id/form	source			samePerson	dropForm
+api	POST /v1/keychain/drops/:id	source	system		samePerson,mayShare	redeemDrop
+api	GET /v1/memory/brain	either			<<NONE>>	getOwnBrain
+api	PUT /v1/memory/brain	either			<<NONE>>	handle
+api	DELETE /v1/memory/brain	either			<<NONE>>	handle
+api	GET /v1/connectors/gmail/sent/:messageId	source	person		actor.p	handle
+api	GET /v1/connectors/gmail/sent	source	person		actor.p	handle
+api	POST /v1/connectors/oauth/consent/mint	aud:oauth-consent			authorized,samePerson,capability.actorId	consentMint
+api	GET /v1/connectors/oauth/consent/redeem/:linkId	source			authorized,samePerson,authorizeUrl,authorize	consentRedeem
+api	POST /v1/connectors/oauth/:provider/start	source	person		authorized,actor.p	browserOAuthStart
+api	GET /v1/app-return	public			<<NONE>>	appReturn
+api	MATCH	source	query.principalId		<<NONE>>	oauthStart
+api	GET /v1/connectors/oauth/status	either	query.principalId		access,resolveSelfRead	oauthStatus
+api	POST /v1/connectors/oauth/revoke	either	body.principalId		capability.actorId,samePerson	oauthRevoke
+api	POST /v1/connectors/token	source	body.principalId		accessToken	setToken
+api	GET /v1/connectors/catalog	either	person		<<NONE>>	catalog
+api	GET /v1/composio/tools	either			access	tools
+api	POST /v1/composio/execute	either			access,authorized,capability.scopeId	execute
+api	POST /v1/composio/slack/reply-status	source	person		<<NONE>>	handle
+api	POST /v1/composio/slack/reply	source	person		<<NONE>>	handle
+api	GET /v1/composio/slack	source	person		actor.p,access,samePerson	slackStatus
+api	POST /v1/composio/slack/complete	source	person		access,authorization,authorized,samePerson	completeSlack
+api	GET /v1/composio/connections	either	person		access	connections
+api	GET /v1/composio/toolkits	either	person		access	catalog
+api	POST /v1/composio/disconnect	either	person		access,authorized	disconnect
+api	GET /v1/composio/identity	either			actor?.p	identity
+api	POST /v1/composio/authorize	either	person		authorizeToolkit,authorize	authorizeToolkit
+api	POST /v1/composio/slack/authorize	source	person		authorizeSlack,authorize	authorizeSlack
+api	GET /v1/composio/callback	source	person		access	completeAuth
+api	POST /v1/composio/twitter/media	either			access,authorized,capability.scopeId,permission	uploadMedia
+api	POST /v1/composio/proxy	either			access,capability.scopeId	proxy
+api	POST /v1/slack/managed/installation	public			<<NONE>>	
+api	DELETE /v1/slack/managed/installation	public			<<NONE>>	
+api	POST /v1/slack/managed/events	public			<<NONE>>	
+api	GET /v1/slack/oauth/callback	public			<<NONE>>	
+api	POST /v1/admin/slack-installation/start	either	person	admin	<<NONE>>	
+api	POST /v1/admin/slack-installation/create	either	person	admin	<<NONE>>	
+api	GET /v1/admin/slack-installation	either	person	admin	<<NONE>>	
+api	GET /v1/admin/slack-emoji	either	person	admin	<<NONE>>	
+api	PUT /v1/admin/slack-installation	either	person	admin	<<NONE>>	
+api	DELETE /v1/admin/slack-installation	either	person	admin	<<NONE>>	
+api	GET /v1/admin/slack-config-token	either	person	admin	<<NONE>>	
+api	PUT /v1/admin/slack-config-token	either	person	admin	<<NONE>>	
+api	DELETE /v1/admin/slack-config-token	either	person	admin	<<NONE>>	
+api	GET /v1/admin/model-providers	either	person	admin	<<NONE>>	
+api	PUT /v1/admin/model-providers/:provider	either	person	admin	<<NONE>>	
+api	GET /v1/admin/mcp-servers	either	person	admin	<<NONE>>	
+api	PUT /v1/admin/mcp-servers/:id	either	person	admin	<<NONE>>	
+api	DELETE /v1/admin/mcp-servers/:id	either	person	admin	<<NONE>>	
+api	DELETE /v1/admin/model-providers/:provider	either	person	admin	<<NONE>>	
+api	POST /v1/admin/model-registry/lookup	either	person	admin	<<NONE>>	
+api	POST /v1/admin/model-registry/:model/enable	either	person	admin	<<NONE>>	
+api	GET /v1/admin/model-registry	either	person	admin	<<NONE>>	
+api	PUT /v1/admin/model-registry/:model	either	person	admin	<<NONE>>	
+api	DELETE /v1/admin/model-registry/:model	either	person	admin	<<NONE>>	
+api	GET /v1/admin/custom-providers	either	person	admin	<<NONE>>	
+api	PUT /v1/admin/custom-providers/:provider	either	person	admin	<<NONE>>	
+api	DELETE /v1/admin/custom-providers/:provider	either	person	admin	<<NONE>>	
+api	PUT /v1/admin/scopes/:scope/:resource	either	person	admin	<<NONE>>	
+api	GET /v1/admin/whoami	either	person	admin	<<NONE>>	
+api	GET /v1/admin/scopes	either	person	admin	<<NONE>>	
+api	GET /v1/admin/scopes/:scope	either	person	admin	<<NONE>>	
+api	GET /v1/admin/scopes/:scope/credential-usage	either	person	admin	<<NONE>>	
+api	GET /v1/admin/resources	either	person	admin	<<NONE>>	
+api	GET /v1/admin/retention	either	person	admin	<<NONE>>	
+api	GET /v1/admin/spend	either	person	admin	<<NONE>>	
+api	GET /v1/admin/egress	either	person	admin	<<NONE>>	
+api	GET /v1/admin/sessions	either	person	admin	<<NONE>>	
+api	GET /v1/admin/sessions/:id/llm	either	person	admin	<<NONE>>	
+api	GET /v1/admin/sessions/:id	either	person	admin	<<NONE>>	
+api	PUT /v1/admin/sessions/:id/persona	either	person	admin	<<NONE>>	
+api	GET /v1/admin/slack-mirror/messages	either	person	admin	<<NONE>>	
+api	GET /v1/admin/slack-mirror	either	person	admin	<<NONE>>	
+api	GET /v1/admin/ambient-judgments	either	person	admin	<<NONE>>	
+api	GET /v1/admin/ack-emoji-picks	either	person	admin	<<NONE>>	
+api	GET /v1/admin/files/read	either	person	admin	<<NONE>>	
+api	GET /v1/admin/files/download	either	person	admin	<<NONE>>	
+api	GET /v1/admin/files	either	person	admin	<<NONE>>	
+api	POST /v1/admin/files/upload	either	person	admin	<<NONE>>	
+api	GET /v1/admin/errors	either	person	admin	<<NONE>>	
+api	GET /v1/admin/audit	either	person	admin	<<NONE>>	
+api	GET /v1/admin/crons	either	person	admin	<<NONE>>	
+api	GET /v1/admin/apps	either	person	admin	<<NONE>>	
+api	GET /v1/admin/skills	either	person	admin	<<NONE>>	
+api	PUT /v1/admin/crons/:id/runtime	either	person	admin	<<NONE>>	
+api	PUT /v1/admin/crons/:id/destination	either	person	admin	<<NONE>>	
+api	GET /v1/admin/skills/:id	either	person	admin	<<NONE>>	
+api	DELETE /v1/admin/skills/:id	either	person	admin	<<NONE>>	
+api	GET /v1/admin/memory/scopes	either	person	admin	<<NONE>>	
+api	GET /v1/admin/memory	either	person	admin	<<NONE>>	
+api	GET /v1/admin/memory-registry	either	person	admin	<<NONE>>	
+api	GET /v1/admin/memory-registry/brains/:id	either	person	admin	<<NONE>>	
+api	PUT /v1/admin/memory-registry/brains/:id	either	person	admin	<<NONE>>	
+api	DELETE /v1/admin/memory-registry/brains/:id	either	person	admin	<<NONE>>	
+api	GET /v1/admin/memory-registry/bindings/:id	either	person	admin	<<NONE>>	
+api	PUT /v1/admin/memory-registry/bindings/:id	either	person	admin	<<NONE>>	
+api	DELETE /v1/admin/memory-registry/bindings/:id	either	person	admin	<<NONE>>	
+api	PUT /v1/admin/memory-registry/member-brains	either	person	admin	<<NONE>>	
+api	POST /v1/admin/memory	either	person	admin	<<NONE>>	
+api	PATCH /v1/admin/memory	either	person	admin	<<NONE>>	
+api	DELETE /v1/admin/memory	either	person	admin	<<NONE>>	
+api	GET /v1/admin/users	either	person	admin	<<NONE>>	
+api	GET /v1/admin/directory	either	person	admin	<<NONE>>	
+api	GET /v1/admin/keychain	either	person	admin	<<NONE>>	
+api	POST /v1/admin/keychain/grants	either	person	admin	<<NONE>>	
+api	GET /v1/admin/users/:principalId	either	person	admin	<<NONE>>	
+api	PUT /v1/admin/users/:principalId/onboarding	either	person	admin	<<NONE>>	
+api	POST /v1/admin/users/:principalId/reset	either	person	admin	<<NONE>>	
+api	POST /v1/admin/users/:principalId/offboard	either	person	admin	<<NONE>>	
+api	POST /v1/admin/users/:principalId/reactivate	either	person	admin	<<NONE>>	
+api	GET /v1/admin/principal-links	either	person	admin	<<NONE>>	
+api	POST /v1/admin/principal-links	either	person	admin	<<NONE>>	
+api	DELETE /v1/admin/principal-links/:principalId	either	person	admin	<<NONE>>	
+api	POST /v1/admin/grants	either	person	admin	<<NONE>>	
+api	DELETE /v1/admin/grants/:principalId	either	person	admin	<<NONE>>	
+api	POST /v1/admin/users/invite	either	person	admin	<<NONE>>	
+api	POST /v1/admin/external-users	either	person	admin	<<NONE>>	
+api	DELETE /v1/admin/external-users/:email	either	person	admin	<<NONE>>	
+api	GET /v1/admin/deliveries/shadow	either	person	admin	<<NONE>>	
+api	GET /v1/admin/security/flags	either	person	admin	<<NONE>>	
+api	GET /v1/admin/sandboxes/:scopeId	either	person	admin	<<NONE>>	
+api	POST /v1/admin/sandboxes/:scopeId	either	person	admin	<<NONE>>	
+api	POST /v1/admin/impersonate/stop	either	person	admin	<<NONE>>	
+api	POST /v1/admin/impersonate	either	person	admin	<<NONE>>	
+api	POST /v1/admin/skill-packs	either	person	admin	authorizeAdmin	registerPack
+api	GET /v1/admin/skill-packs	either	person	admin	authorizeAdmin	listPacks
+api	GET /v1/admin/skill-packs/:id/catalog	either	person	admin	authorizeAdmin	packCatalog
+api	POST /v1/admin/skill-packs/:id/import	either	person	admin	authorizeAdmin	importPack
+api	POST /v1/admin/skill-packs/:id/sync	either	person	admin	authorizeAdmin	syncPack
+api	PATCH /v1/admin/skill-packs/:id	either	person	admin	authorizeAdmin	patchPack
+api	DELETE /v1/admin/skill-packs/:id	either	person	admin	authorizeAdmin	removePack
+api	GET /v1/files/upload-client	either	query.viewer		actor?.p	
+api	GET /v1/files/uploads	either	query.viewer		actor?.p	
+api	GET /v1/files/uploads/:id	either	query.viewer		actor?.p	
+api	POST /v1/files/uploads	either	body.principalId		actor?.p	
+api	POST /v1/files/uploads/:id/parts/:part	either	body.principalId		actor?.p	
+api	POST /v1/files/uploads/:id/complete	either	body.principalId		actor?.p	
+api	DELETE /v1/files/uploads/:id	either	body.principalId		actor?.p	
+api	GET /v1/files/by-name/content	source	query.viewer		ForViewer	getFileByName
+api	GET /v1/files/:id	either	query.viewer		ForViewer	getFile
+api	GET /v1/files/:id/content	either	query.viewer		ForViewer	getFileContent
+api	GET /v1/playgrounds/:id	source	query.viewer		ForViewer	getPlayground
+api	POST /v1/sessions/:id/share	source	body.principalId		actor?.p,ForViewer	createShare
+api	GET /v1/shared-sessions/:token	source	query.viewer		<<NONE>>	readShare
+api	GET /v1/shared-sessions/:token/files/:fileId	source	query.viewer		<<NONE>>	readShare
+api	GET /v1/public-shares/:token	source			<<NONE>>	readShare
+api	GET /v1/public-shares/:token/files/:fileId	public			<<NONE>>	readShare
+api	GET /v1/web/shares/internal/:token	source	person		<<NONE>>	handle
+api	GET /v1/web/shares/external/:token	public			<<NONE>>	handle
+api	GET /v1/suggested-activities	source	person		<<NONE>>	handle
+api	POST /v1/suggested-activities	source	body.principalId		samePerson,actor.p	handle
+api	POST /v1/suggested-activities/dismiss	source	body.principalId		samePerson,actor.p	handle
+api	GET /v1/conversations	either			<<NONE>>	listAgentConversations
+api	GET /v1/conversations/:id	either			selfReadAudience,capability.actorId,accessible,ForViewer	getAgentConversation
+api	POST /v1/conversations/:id	either			capability.actorId	patchAgentConversation
+api	GET /v1/apis	either			authorized,capability.actorId,capability.scopeId,authorizes	listAgentApis
+api	GET /v1/memory/self	either			authorized	
+api	POST /v1/memory/facts	either			authorized	
+api	PATCH /v1/memory/facts	either			authorized	
+api	DELETE /v1/memory/facts	either			authorized	
+api	POST /v1/memory/search	either			authorized	
+api	POST /v1/grants	source	system		<<NONE>>	createGrant
+api	POST /v1/grants/revoke	source	system		<<NONE>>	revokeGrant
+api	POST /v1/share	either			permission,deps.control.shareArtifact	shareArtifact
+api	GET /v1/surface-config	source			<<NONE>>	getSurfaceConfig
+api	GET /v1/custom-emoji	source	person		<<NONE>>	getCustomEmoji
+api	GET /v1/soul	either	query.principalId		capability.scopeId,capability.actorId	getSoul
+api	POST /v1/soul	either	body.actorId		capability.actorId,capability.scopeId,managesScope	postSoul
+api	PUT /v1/ui-state	source	body.principalId		<<NONE>>	putUiState
+api	PUT /v1/runtime-config	either	body.principalId		<<NONE>>	putRuntimeConfig
+api	PUT /v1/channel-header-pin	either	body.principalId		<<NONE>>	putChannelHeaderPin
+api	POST /v1/sessions/:id/title	source	body.principalId		<<NONE>>	regenerateSessionTitle
+api	POST /v1/sessions/:id/next-prompt	source	body.principalId		<<NONE>>	suggestNextPrompt
+api	POST /v1/sessions/:id/expand	source	body.principalId		<<NONE>>	expandSideChat
+api	POST /v1/sessions	source	body.principalId		<<NONE>>	spawnWebSession
+api	POST /v1/sessions/:id/fork	source	body.principalId		<<NONE>>	forkSession
+api	POST /v1/sessions/:id/detach	source	body.principalId		<<NONE>>	detachSession
+api	POST /v1/sessions/:id/goal/cancel	source	body.principalId		<<NONE>>	cancelSessionGoal
+api	POST /v1/sessions/:id/goal/resume	source	body.principalId		<<NONE>>	resumeSessionGoal
+api	POST /v1/sessions/:id	source	body.principalId		<<NONE>>	patchSession
+api	PATCH /v1/memory	source	body.principalId		<<NONE>>	selfMemory
+api	DELETE /v1/memory	source	body.principalId		<<NONE>>	selfMemory
+api	POST /v1/skills	either	body.principalId		capability.actorId,capability.scopeId,managesScope	createSkill
+api	PUT /v1/skills/:id	either	body.principalId		capability.actorId	updateSkill
+api	DELETE /v1/skills/:id	either	body.principalId		capability.actorId	deleteSkill
+api	POST /v1/skills/:id/restore	either	body.principalId		actor?.p	restoreSkill
+api	GET /v1/ui-state	source	query.principalId		<<NONE>>	getUiState
+api	GET /v1/runtime-config	either	query.principalId		<<NONE>>	getRuntimeConfig
+api	GET /v1/channel-header-pin	either	query.principalId		<<NONE>>	getChannelHeaderPin
+api	GET /v1/sessions/:id/side-chats	source	query.principalId		<<NONE>>	listSideChats
+api	GET /v1/resources/search	source	query.principalId		actor?.p	searchResources
+api	GET /v1/sessions/search	source	query.principalId		<<NONE>>	searchSessions
+api	GET /v1/sessions	source	query.principalId		<<NONE>>	listSessions
+api	GET /v1/sessions/row	source	query.principalId		<<NONE>>	getSessionRow
+api	GET /v1/sessions/:id/children	source	query.principalId		<<NONE>>	listSessionChildren
+api	GET /v1/contexts	either	query.principalId		access,resolveSelfRead	listContexts
+api	GET /v1/scope-resources	source	query.principalId		<<NONE>>	listScopeResources
+api	GET /v1/memory	source	query.principalId		<<NONE>>	selfMemory
+api	GET /v1/spend	either	query.principalId		access,resolveSelfRead,ForViewer	selfSpend
+api	GET /v1/skills	either	query.principalId		access,resolveSelfRead	listSkills
+api	GET /v1/skills/:id	either	query.principalId		actor?.p,selfReadAudience,canManageSkill	getSkillDetail
+api	GET /v1/sessions/:id/approvals	source	query.viewer		<<NONE>>	listSessionApprovals
+api	GET /v1/sessions/:id/background	source	query.viewer		<<NONE>>	getSessionBackground
+api	GET /v1/sessions/:id/background/:pid/output	source	query.viewer		<<NONE>>	getSessionBackgroundOutput
+api	GET /v1/sessions/:id/items/:seq	source	query.viewer		ForViewer	getSessionItem
+api	GET /v1/sessions/:id	source	query.viewer		ForViewer	getSession
+api	GET /v1/files	either	query.viewer		actor?.p,ForViewer	listFiles
+api	GET /v1/projects	either	query.principalId		<<NONE>>	listProjects
+api	PATCH /v1/projects/:id	either	body.principalId		<<NONE>>	renameProject
+api	PUT /v1/projects/:id/slack-channel	either	body.principalId		<<NONE>>	setProjectSlackChannel
+api	DELETE /v1/projects/:id/slack-channel	either	body.principalId		<<NONE>>	clearProjectSlackChannel
+api	POST /v1/projects	either	body.principalId		<<NONE>>	createProject
+api	POST /v1/projects/:id/members	either	body.principalId		<<NONE>>	addProjectMember
+api	DELETE /v1/projects/:id/members/:memberId	either	body.principalId		<<NONE>>	removeProjectMember
+api	GET /v1/contexts/:scope/ambient-policy	source	query.principalId		<<NONE>>	getContextPolicy
+api	PUT /v1/contexts/:scope/ambient-policy	source	body.principalId		<<NONE>>	setContextPolicy
+api	POST /v1/reach	either			capability.actorId,capability.scopeId,accessConversationSandbox,ForViewer	reachNow
+api	POST /v1/crons	either	body.createdBy		<<NONE>>	handle
+api	GET /v1/crons	either	query.viewer		<<NONE>>	handle
+api	POST /v1/crons/:id/note	either			<<NONE>>	handle
+api	POST /v1/crons/:id/disable	either	query.principalId		<<NONE>>	handle
+api	POST /v1/crons/:id/enable	either	query.principalId		<<NONE>>	handle
+api	POST /v1/crons/:id/destination	either	query.principalId		<<NONE>>	handle
+api	POST /v1/crons/:id/run	either	query.principalId		<<NONE>>	handle
+api	GET /v1/crons/:id/runs	either	query.principalId		<<NONE>>	handle
+api	MATCH	either	query.principalId		<<NONE>>	handle
+api	POST /v1/loops/inbox/sent-chat	source	person		<<NONE>>	handle
+api	GET /v1/loops/inbox	either	query.principalId		<<NONE>>	handle
+api	POST /v1/loops/:id/items	either	query.principalId		<<NONE>>	handle
+api	GET /v1/loops/:id/items/:itemId/image	source	query.principalId		<<NONE>>	handle
+api	POST /v1/loops/inbox/sync-cron	source	query.principalId		<<NONE>>	handle
+api	GET /v1/loops/:id/items	either	query.principalId		<<NONE>>	handle
+api	GET /v1/loops/:id/items/:itemId	either	query.principalId		<<NONE>>	handle
+api	POST /v1/loops/:id/items/:itemId/action	either	query.principalId		<<NONE>>	handle
+api	POST /v1/loops/:id/items/:itemId/followup	either	query.principalId		<<NONE>>	handle
+api	POST /v1/loops/:id/triage/preview	source	query.principalId		<<NONE>>	handle
+api	POST /v1/loops	either	query.principalId		<<NONE>>	handle
+api	GET /v1/loops	either	query.principalId		<<NONE>>	handle
+api	GET /v1/loops/:id	either	query.principalId		<<NONE>>	handle
+api	PATCH /v1/loops/:id	either	query.principalId		<<NONE>>	handle
+api	DELETE /v1/loops/:id	either	query.principalId		<<NONE>>	handle
+api	POST /v1/loops/:id/fire	either	query.principalId		<<NONE>>	handle
+api	POST /v1/loops/:id/outputs/:outputId/decide	either	query.principalId		<<NONE>>	handle
+api	POST /v1/loops/:id/grants	either	query.principalId		<<NONE>>	handle
+api	POST /v1/loops/:id/autopilot	either	query.principalId		<<NONE>>	handle
+api	DELETE /v1/loops/:id/grants/:grantId	either	query.principalId		<<NONE>>	handle
+api	POST /v1/webhooks	either	person		<<NONE>>	handle
+api	GET /v1/webhooks	either	query.viewer		<<NONE>>	handle
+api	GET /v1/webhooks/:id/events	either	query.viewer		<<NONE>>	handle
+api	POST /v1/webhooks/:id/update	either	query.principalId		<<NONE>>	handle
+api	POST /v1/webhooks/:id/disable	either	query.principalId		<<NONE>>	handle
+api	POST /v1/webhooks/:id/enable	either	query.principalId		<<NONE>>	handle
+api	GET /v1/loops/:id/ingestion	source	query.principalId		<<NONE>>	handle
+api	POST /v1/loops/:id/ingestion	source	query.principalId		<<NONE>>	handle
+api	PATCH /v1/loops/:id/ingestion/:sourceId	source	query.principalId		<<NONE>>	handle
+api	GET /v1/principals/:id/canonical	source			<<NONE>>	canonicalPrincipal
+api	POST /v1/principals/profile	source	body.principalId		<<NONE>>	recordProfile
+api	GET /v1/directory/meta	source			<<NONE>>	directoryMeta
+api	GET /v1/directory/channels	either	query.principalId		access,resolveSelfRead	channelsFor
+api	GET /v1/directory/channels/:channelId/members/:principalId	source	system		<<NONE>>	channelMembership
+api	GET /v1/directory/resolve	either	person		<<NONE>>	resolveDirectory
+api	GET /v1/scope-labels	either	person		<<NONE>>	scopeLabels
+api	POST /v1/principals/:id/deactivate	source	system		<<NONE>>	deactivatePrincipal
+api	POST /v1/principals/:id/reactivate	source	system		<<NONE>>	reactivatePrincipal
+api	POST /v1/directory	source	system		<<NONE>>	pushDirectory
+api	POST /v1/surface-context	either	system		capability.actorId	createSurfaceContextRequest
+api	POST /v1/surface-file	either	system		<<NONE>>	createSurfaceFileRequest
+api	GET /v1/surface-context/pending	source			<<NONE>>	listPendingContextRequests
+api	POST /v1/surface-context/:id/result	source	system		<<NONE>>	fulfillContextRequest
+api	POST /v1/pins	either			<<NONE>>	addPin
+api	GET /v1/pins	either			<<NONE>>	listPins
+api	DELETE /v1/pins/:id	either			<<NONE>>	removePin
+api	GET /v1/ui/canvas	either			<<NONE>>	getCanvas
+api	POST /v1/ui/canvas	either			<<NONE>>	postCanvas
+api	DELETE /v1/ui/canvas	either			<<NONE>>	deleteCanvas
+api	POST /v1/ui/observe	either			<<NONE>>	observe
+api	POST /v1/ui/observe/:callId/result	source	body.principalId		samePerson	observeResult
+api	GET /v1/ui/canvases/:sessionId	source	query.principalId		<<NONE>>	userCanvasContent
+api	GET /v1/ui/canvases/:sessionId/script.js	source	query.principalId		<<NONE>>	userCanvasScript
+api	POST /v1/ui/canvases/:sessionId	source	body.principalId		<<NONE>>	userCanvas
+api	POST /v1/web/desktop/calls/:callId/claim	source	person		actor?.p,authorized	claim
+api	POST /v1/web/desktop/calls/:callId/result	source	person		actor?.p,authorized	result
+api	GET /v1/web/desktop/download	public			<<NONE>>	download
+api	POST /v1/surface-cache/ingest	source	system		<<NONE>>	ingestSurfaceEvents
+api	GET /v1/surface-cache/policy	source			<<NONE>>	getChannelPolicy
+api	POST /v1/surface-cache/policy	source	system		<<NONE>>	setChannelPolicy
+api	GET /v1/environments	either			<<NONE>>	listEnvironments
+api	POST /v1/environments	either			capability.scopeId,capability.actorId	createEnvironment
+api	POST /v1/environments/attach	either			samePerson,capability.actorId,capability.scopeId	attachEnvironment
+api	POST /v1/emoji	either			authorized,capability.actorId	addEmoji
+api	PUT /v1/emoji/session	either			authorized,capability.actorId	putSlackSession
+api	GET /v1/inbox	source	query.principalId		actor.p	handle
+api	POST /v1/inbox/selection	source	query.principalId		actor.p	handle
+api	POST /v1/apps	source	body.createdBy		actor?.p	createPublishedApp
+api	GET /v1/apps	either	query.principalId		actor?.p,ForViewer,canManageArtifactHome	listApps
+api	GET /v1/apps/:id	either	query.principalId		actor?.p,permission	getApp
+api	GET /v1/apps/:id/fetch	either			actor?.p	fetchApp
+api	GET /v1/apps/:id/logs	either			actor?.p	appLogs
+api	GET /v1/apps/:id/git-url	either			access	appGitUrl
+api	POST /v1/apps/:id/rollback	source			actor?.p	rollbackApp
+api	POST /v1/apps/:id/redeploy	source			actor?.p	redeployApp
+api	POST /v1/apps/:id/archive	either	person		manages	archiveApp
+api	POST /v1/apps/:id/restore	either	person		manages,actor?.p,permission	restoreApp
+api	POST /v1/apps/:id/name	either	person		manages	renameApp
+api	POST /v1/apps/:id/display-name	either	person		manages	setAppDisplayName
+api	POST /v1/apps/:id/always-on	either			manages	setAppAlwaysOn
+api	POST /v1/apps/:id/embed-ancestors	either	person		manages	setAppEmbedAncestors
+api	POST /v1/apps/:id/connectors	either			capability.actorId,actor?.p	setAppConnectors
+api	GET /v1/shares/:type/:id	either	person		<<NONE>>	readShares
+api	POST /v1/shares/:type/:id	either	person		access,deps.control.shareArtifact,permission	changeShares
+api	POST /v1/egress-audit	source	system		<<NONE>>	ingestEgressAudit
+api	POST /v1/auth/invitations/redeem	source	system		<<NONE>>	redeemInvitation
+api	POST /v1/auth/trusted/admin	source	system		<<NONE>>	trustedAdmin
+api	POST /v1/auth/broker/self-serve	source	system		<<NONE>>	selfServeWorkspace
+api	POST /v1/auth/broker/offboard-trusted-subject	source	system		samePerson	offboardTrustedSubject
+api	POST /v1/auth/broker/sessions	source	system		actor?.p,authorizeAdmin	brokerSession
+api	POST /v1/auth/broker/sessions/use	source	system		actor?.p,authorizeAdmin	brokerSession
+api	POST /v1/auth/broker/sessions/revoke	source	person		actor?.p,authorizeAdmin	brokerSession
+api	POST /v1/auth/broker/claim	source	system		<<NONE>>	claimBrokerNonce
+api	GET /v1/auth/broker/email-allowed	source			<<NONE>>	emailAllowed
+api	GET /v1/auth/broker/email-tenants	source			<<NONE>>	emailTenants
+api	GET /v1/auth/broker/principal-tenants	source			<<NONE>>	principalTenants
+api	GET /v1/auth/broker/host-tenant	source			<<NONE>>	hostTenant
+api	GET /v1/user-model-auth/status	source	query.principalId		authorized	getStatus
+api	POST /v1/user-model-auth/account	source	body.principalId		authorized	setAccount
+api	POST /v1/user-model-auth/api-key	source	body.principalId		authorized	putApiKey
+api	POST /v1/user-model-auth/disconnect	source	body.principalId		authorized	disconnect
+api	POST /v1/user-model-auth/chatgpt/start	source	body.principalId		authorized	chatgptStart
+api	POST /v1/user-model-auth/chatgpt/poll	source	body.principalId		authorized	chatgptPoll
+api	POST /v1/user-model-auth/claude/start	source	body.principalId		authorized	claudeStart
+api	POST /v1/user-model-auth/claude/complete	source	body.principalId		authorized	claudeComplete
