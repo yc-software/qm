@@ -64,7 +64,7 @@ function rowToItem(r: Record<string, unknown>): Item {
 const ITEM_FIELDS = `i.session_id, i.seq, ${ITEM_COLUMNS.map(([column, key]) => `${column === "blob_sha" ? "encode(i.blob_sha, 'hex')" : `i.${column}`} AS "${key}"`).join(",")}, ${msOf("i.created_at")} AS created_at`;
 const ITEM_FROM = "items i";
 const participant = (session: string, aliases: string) =>
-  `EXISTS (SELECT 1 FROM participants p WHERE p.tenant_id = ${TENANT} AND p.session_id = ${session} AND p.principal_id = ANY(${aliases}))`;
+  `EXISTS (SELECT 1 FROM participants p WHERE p.session_id = ${session} AND p.principal_id = ANY(${aliases}))`;
 const RETAINED_FROM = `coalesce((SELECT c.through_seq + 1 FROM items c
   WHERE c.tenant_id = ${TENANT} AND c.session_id = $1 AND c.kind = 'ContextCompaction'
     AND c.through_seq IS NOT NULL AND c.text IS NOT NULL ORDER BY c.seq DESC LIMIT 1), 0)`;

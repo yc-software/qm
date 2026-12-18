@@ -206,12 +206,11 @@ import {
   createManagesArtifactHome,
   currentSharedScopesOf,
   currentTeamMemberships,
-  rosterAdmits,
   type CanReadScope,
   type CanManageScope,
   type ManagesArtifactHome,
 } from "./resolution/scope-membership.ts";
-import { ambientWakeReaches, withAmbientWakes } from "./resolution/ambient-wake.ts";
+import { ambientWakeReaches, withAmbientWakes, sessionRequestBatch } from "./resolution/ambient-wake.ts";
 import type { DeployGitArchive } from "./deploy/deploy-git-store.ts";
 import type { MemoryService } from "./memory/memory-service.ts";
 import { createRegistryMemoryService } from "./memory/registry-memory.ts";
@@ -2205,30 +2204,15 @@ export function buildApp(
     return broker;
   };
   const canActInScope = withAmbientWakes(canWriteScope, config.externalSlackPolicies);
-  const prepareSessionRequest = async (request: Parameters<RunStore["enqueue"]>[0]["request"]) => {
-    const scope = resolution.scopeFor(request.conversation, request.actor);
-    if (!(await canActInScope(request, scope))) throw new Error("session actor no longer has scope access");
-    const ref = request.conversation.channelRef;
-    if (request.conversation.kind !== "group" || !ref || !managedGroups.recognizes(ref)) return request;
-    const version = await managedGroups.version(ref);
-    const audience = await currentScopeMembers(scope);
-    if (
-      !version ||
-      !audience ||
-      !rosterAdmits(
-        audience.map((p) => p.id),
-        request.actor.id,
-        scope,
-      )
-    )
-      throw new Error("session owner is no longer a member of this shared chat");
-    return {
-      ...request,
-      scopeVersion: version,
-      sessionParticipantIds: audience.map((p) => p.id),
-      conversation: { ...request.conversation, audience, publishMembers: audience },
-    };
-  };
+  const newRequestBatch = () =>
+    sessionRequestBatch({
+      canWriteScope,
+      policies: config.externalSlackPolicies,
+      resolution,
+      managedGroups,
+      currentScopeMembers,
+    });
+  const prepareSessionRequest: ReturnType<typeof sessionRequestBatch> = (request) => newRequestBatch()(request);
   const runtimeDeps: RuntimeDeps = {
     config: configStore,
     get baseModelDefault() {
@@ -2580,7 +2564,8 @@ export function buildApp(
     ...(config.genericChat?.webContinuation ? { linkedWebContinuation: { issuer: config.genericChat.issuer } } : {}),
     inviteMailer,
     errors,
-    settleTreeWakes: (tree, botRunsOnly) => settleTreeWakes(subagentMail, tree, botRunsOnly),
+    settleTreeWakes: (tree, botRunsOnly) =>
+      settleTreeWakes({ ...subagentMail, prepareRequest: newRequestBatch() }, tree, botRunsOnly),
     teams,
     externalSlackPolicies: config.externalSlackPolicies,
     admittedWork,
