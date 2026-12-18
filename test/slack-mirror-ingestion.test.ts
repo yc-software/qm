@@ -42,11 +42,7 @@ function fixture(
       refreshes.push(args);
     },
     getChannelInfo: async () => ({ id: "C1" }),
-    allInternalRosters: async () =>
-      new Map([
-        ["C1", []],
-        ["D1", []],
-      ]),
+    isAllInternalRoom: async () => true,
     classifyUserCached: async (_client: unknown, id: string) => ({
       ok: true,
       actor: { externalId: id, displayName: "Teammate" },
@@ -321,7 +317,10 @@ test("unavailable room authorization retries; genuine room denial never ingests"
     const f = fixture({
       directory: {
         getChannelInfo: async () => (unavailable ? undefined : {}),
-        allInternalRosters: async () => new Map(),
+        isAllInternalRoom: async () => {
+          if (unavailable) throw new Error("Slack mirror room lookup unavailable");
+          return false;
+        },
       },
     });
     const gate = createDeferredEnvelopeAck(async () => {}, {
@@ -612,7 +611,7 @@ test("synthetic reaction turns preserve the canonical message snapshot", async (
   const cache = createPostgresSurfaceCache(testDatabaseUrl());
   const directory = {
     getChannelInfo: async () => ({ id: "D1" }),
-    allInternalRosters: async () => new Map([["D1", []]]),
+    isAllInternalRoom: async () => true,
     classifyUserCached: async (_client: unknown, id: string) => ({
       ok: true,
       actor: { externalId: id, displayName: id },
@@ -728,7 +727,7 @@ test("untyped attachment-only updates and deletions resolve room kind without di
     const f = fixture({
       directory: {
         getChannelInfo: async () => info,
-        allInternalRosters: async () => new Map([["C1", []]]),
+        isAllInternalRoom: async () => true,
         classifyUserCached: async () => ({ ok: true, actor: { externalId: "UBOT", displayName: "QM" } }),
         forceDirectorySync: async () => {},
       },

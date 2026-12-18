@@ -4,7 +4,7 @@ import { slackMessageToIngestEvent } from "./mirror.ts";
 import { SHARED_SLACK_HISTORY_LIMIT, slackHistoryRateLimitMessage } from "./history-rate-limit.ts";
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
 import type { CachedMessage } from "../surface-cache/types.ts";
-import { isAllInternalRoom, type BotIdentity, type Directory } from "./directory.ts";
+import type { BotIdentity, Directory } from "./directory.ts";
 import type { SlackHistoryMessage } from "./payloads.ts";
 import { parseMessageList } from "./payloads.ts";
 import { swallow } from "../util/errors.ts";
@@ -33,7 +33,7 @@ export function createSlackHistoryReader(deps: {
   core: SlackCoreClient;
   ids: BotIdentity;
   siblings?(): BotIdentity[];
-  directory: Pick<Directory, "getChannelInfo" | "allInternalRosters" | "isAllInternalRoom">;
+  directory: Pick<Directory, "isAllInternalRoom">;
   externalParticipantsEnabled(): Promise<boolean>;
   externalAccess?: boolean;
   managed?: boolean;
@@ -118,7 +118,7 @@ export function createSlackHistoryReader(deps: {
   async function canPersistChannel(client: any, channel: string): Promise<boolean> {
     if (await deps.externalParticipantsEnabled()) return true;
     try {
-      return await isAllInternalRoom(deps.directory, client, channel, { authz: "history-mirror" });
+      return await deps.directory.isAllInternalRoom(client, channel, { authz: "history-mirror" });
     } catch (error) {
       swallow("slack: history room gate", error);
       return false;
