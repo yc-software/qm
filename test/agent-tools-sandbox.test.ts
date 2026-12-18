@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { Check } from "typebox/value";
 import { createAgentTools, type ToolContextRef } from "../src/agent/agent-tools.ts";
 import { NeedsApproval, type ToolContext } from "../src/tools/primitives.ts";
+import { approvalDecisionMessage, approvalMessage } from "../src/slack/approval-cards.ts";
 import { personalScope } from "../src/types.ts";
 import { type Emitted, call, fakeToolContext, sink, textOut } from "./support/agent-tools-fixtures.ts";
 
@@ -546,12 +547,52 @@ test("strict approval records carry the gated call's redacted arguments", async 
   await call(tool, { command: "ls /tmp", purpose: "Run test command" });
   await call(tool, { command: "curl --token s3cr3t-value https://example.com", purpose: "Run test command" });
   await call(tool, { command: "env", api_key: "k3y-value", purpose: "Run test command" });
-  const [a, b, c] = ref.pendingApprovals!;
+  const code = createAgentTools(ref).find((t) => t.name === "code")!;
+  await call(code, { action: "write", path: "sample.txt", content: "sample\u0000end" });
+  const [a, b, c, d] = ref.pendingApprovals!;
   assert.equal(a?.command, b?.command);
+  assert.equal(d?.incompleteInput, "serialization");
+  for (const [pending, name] of [
+    [b, "execute"],
+    [c, "execute"],
+    [d, "code"],
+  ] as const) {
+    assert.ok(pending);
+    assert.deepEqual(pending.strictToolGrant, { tool: name });
+    const receipt = approvalDecisionMessage([pending], { decision: "deny", state: "done" });
+    assert.equal(receipt.text, `Declined · ${name}`);
+    assert.equal((receipt.blocks[0] as any).elements[0].text, receipt.text);
+  }
+  assert.equal(b?.incompleteInput, "secret_pattern");
+  assert.equal(c?.incompleteInput, "sensitive_key");
   assert.match(a?.summary ?? "", /ls \/tmp/);
   assert.match(b?.summary ?? "", /curl --token <redacted>/);
   assert.doesNotMatch(b?.summary ?? "", /s3cr3t-value/);
   assert.doesNotMatch(c?.summary ?? "", /k3y-value/);
+});
+
+test("strict grants show the full proposal without turning it into an executable call", async () => {
+  const ref: ToolContextRef = { current: fakeToolContext(), pendingApprovals: [], toolApprovalGate: () => false };
+  const tools = createAgentTools(ref);
+  for (const [name, input] of [
+    ["execute", { command: "ls /tmp", purpose: "List files" }],
+    ["code", { action: "read", path: "notes.md" }],
+    ["code", { action: "write", path: "notes.md", content: "a".repeat(17_000) + "end" }],
+  ] as const) {
+    await call(
+      tools.find((tool) => tool.name === name)!,
+      input,
+    );
+    const pending = ref.pendingApprovals!.pop()!;
+    assert.equal(pending.call, undefined);
+    assert.equal(pending.completeText, undefined);
+    assert.deepEqual(pending.strictToolGrant, { tool: name, proposedInput: input });
+    assert.equal(pending.summary, JSON.stringify(input).slice(0, 500));
+    const msg = approvalMessage([{ requestId: "held", ...pending, grantCovers: pending.grant!.covers }]);
+    assert.ok(msg.text.includes(`one ${name} call with any arguments`));
+    for (const value of Object.values(input)) assert.ok(msg.text.includes(value));
+    assert.match(JSON.stringify(msg.blocks), /hilo_allow_once/);
+  }
 });
 
 test("unscreened background output retains the called action in the durable transcript", async () => {

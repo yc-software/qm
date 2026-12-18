@@ -1343,14 +1343,81 @@ test("a card names no allowed clicker when the owner's chat identity is unknown 
     assert.ok((await card(owner))!.actions.every((a) => !a.userIds));
 });
 
-test("a tool call's card lists every argument from the stored call when the command text is cut", async () => {
-  const input = { body: "long ".repeat(200).trim(), to: "team@example.com" };
+test("flagged inputs and incidental matches keep summaries; masked sign-offs show them once", async () => {
+  const summary = "Review this request";
+  const destination = { type: "partner-chat", target: "room", commandApprovalId: "r1" };
+  for (const [kind, command, count] of [
+    ["input", summary, 1],
+    ["approval", summary, 1],
+    ["approval", `echo ${summary}`, 2],
+  ] as const) {
+    const record = { kind, command, summary, incompleteInput: "secret_pattern", createdAt: 1 };
+    const card = await genericChatCard(
+      destination.type,
+      { app: { getApproval: async () => record as never } },
+      { destination, idempotencyKey: "command-approval:r1:1" },
+    );
+    assert.equal(card?.body.split(summary).length, count + 1);
+    assert.deepEqual(
+      card?.actions.map((a) => a.id),
+      ["hilo_deny:r1"],
+    );
+  }
+});
+
+test("a sign-off shows its action once and leaves just the summary after a decision", async (t) => {
+  const chat = await fakeGenericChat();
+  t.after(() => chat.close());
+  const client = createGenericChatClient({ url: chat.url, secret: SECRET });
+  const actor = { externalId: "ada@example.com" };
+  const target = `${CONTAINER}:1002`;
+  const summary = "Register webhook";
+  const command = `${summary}\n{"action":"triage"}`;
   const record = {
-    command: `send_email ${JSON.stringify(input).slice(0, 500)}`,
-    summary: "send_email",
+    summary,
+    command,
+    completeText: "signoff",
+    createdAt: 1,
+    request: { actor, deliveryTarget: target },
+  };
+  const app = {
+    getApproval: async () => record as never,
+    turn: async () => ({ status: "queued" as const }),
+    readSurfaceMessages: async () => [],
+    ingestSurfaceEvents: async () => ({ upserted: 1 }),
+  };
+  const card = await genericChatCard(
+    client.surface,
+    { app },
+    {
+      destination: { type: client.surface, target, commandApprovalId: "r1" },
+      idempotencyKey: "command-approval:r1:1",
+    },
+  );
+  assert.ok(card && card.body.includes(command));
+  assert.equal(card.body.split(summary).length, 2);
+  const posted = await client.post("7001", { client_message_id: card.key, chat_id: "88", body: card.body });
+  await createGenericChatApprovals({ client, app }).invoke({
+    eventId: "e1",
+    account: "7001",
+    kind: "group",
+    chat: "88",
+    messageId: String(posted.message_id),
+    actionId: card.actions[0]!.id,
+    userId: "5",
+    actor,
+  });
+  assert.equal(chat.shown()[0]?.body, "✅ Allowed once · `Register webhook`");
+});
+
+test("a tool call's card lists every argument from the stored call when the command text is cut", async () => {
+  const input = { body: "long ".repeat(200).trim(), to: "team@example.com", note: "```literal```" };
+  const record = {
+    command: JSON.stringify(input).slice(0, 500),
+    summary: "Send email",
     reason: "asks each time",
     createdAt: 1,
-    call: { tool: "send_email", input },
+    call: { tool: "send_email", input, complete: true },
   };
   const card = await genericChatCard(
     "partner-chat",
@@ -1364,7 +1431,8 @@ test("a tool call's card lists every argument from the stored call when the comm
     card!.body,
     [
       "🔒 **Approval needed:** `send_email`",
-      `body: \`${input.body}\`\nto: \`team@example.com\``,
+      "Send email",
+      `body: \`${input.body}\`\nto: \`team@example.com\`\nnote:\n` + "````\n```literal```\n````",
       "**Flagged as:** asks each time",
     ].join("\n\n"),
   );

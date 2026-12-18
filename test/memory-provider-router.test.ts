@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { signOffForget } from "../src/tools/sign-off.ts";
 import { createRoutedMemoryService } from "../src/memory/provider-router.ts";
 import type {
   MemoryAuthority,
@@ -234,6 +235,29 @@ test("only a conversation's capture reaches a provider that isn't a notebook", a
     "notebook:capture:personal:alice:explicit:Prefers tea",
     "brain:capture:personal:alice:explicit:Prefers tea",
   ]);
+});
+
+test("a mixed forget asks for approval of brain refs only before any deletion", async () => {
+  const brain = provider("brain", []);
+  brain.delete = async () => assert.fail("unexpected deletion");
+  const memory = createRoutedMemoryService({
+    providers: { brain },
+    routes: [{ provider: "brain", scopes: ["personal"], capture: "explicit", manage: false }],
+  });
+  const scope = "personal:alice";
+  const by = { actorId: "alice", context: "conversation", personAuthority: true } as const;
+  const approve = async (refs: string[]) => {
+    assert.deepEqual(refs, ["brain:42"]);
+    return signOffForget(refs, async ({ summary, decision }) => {
+      assert.equal(summary, "Forget brain facts brain:42");
+      assert.equal(decision, summary);
+      return false;
+    });
+  };
+  await assert.rejects(
+    memory.delete!(scope, ["17", "brain:42"], by, { audienceScopeId: scope, approve }),
+    /approval card/,
+  );
 });
 
 test("fact edits route to the managing provider and fail loudly when it can't edit", async () => {

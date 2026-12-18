@@ -1,6 +1,7 @@
+import { canonicalJson } from "../../cli/src/canonical-json.ts";
 import { hashId } from "../util/crypto.ts";
 import { isObj } from "../util/objects.ts";
-import { parseScopeId, type PendingApprovalRecord } from "../types.ts";
+import { parseScopeId, type PendingApproval, type PendingApprovalRecord } from "../types.ts";
 import type { KeychainApprovalView } from "../credentials/keychain-approval.ts";
 
 export const APPROVAL_ACTION_IDS = ["hilo_allow_once", "hilo_allow_session", "hilo_allow_always", "hilo_deny"] as const;
@@ -14,17 +15,24 @@ export type KeychainActionId = (typeof KEYCHAIN_ACTION_IDS)[number];
 export const APPROVAL_REQUESTER_ONLY = "Only the person who requested this command can approve or deny it.";
 export const AWAITING_APPROVAL = "This conversation is waiting on a pending approval.";
 
-export interface PendingApproval {
-  requestId: string;
-  command: string;
-  reason: string;
-  purpose?: string;
-  summary?: string;
-  kind?: "approval" | "input";
-  grantModes?: { session: boolean; always: boolean };
-  grantCovers?: string;
-  grantCaution?: string;
-  call?: { tool: string; input: Record<string, unknown> };
+export type { PendingApproval } from "../types.ts";
+
+export function approvalFields(p: Partial<PendingApproval> & { command: string }): Omit<PendingApproval, "requestId"> {
+  return {
+    command: p.command,
+    reason: p.reason ?? "requires approval",
+    ...(p.completeText ? { completeText: p.completeText } : {}),
+    ...(p.incompleteInput ? { incompleteInput: p.incompleteInput } : {}),
+    ...(p.strictToolGrant ? { strictToolGrant: p.strictToolGrant } : {}),
+    ...(p.matched ? { matched: p.matched } : {}),
+    ...(p.purpose ? { purpose: p.purpose } : {}),
+    ...(p.summary ? { summary: p.summary } : {}),
+    ...(p.kind ? { kind: p.kind } : {}),
+    ...(p.grantModes ? { grantModes: p.grantModes } : {}),
+    ...(p.grantCovers ? { grantCovers: p.grantCovers } : {}),
+    ...(p.grantCaution ? { grantCaution: p.grantCaution } : {}),
+    ...(p.call ? { call: p.call } : {}),
+  };
 }
 
 export interface CardButton {
@@ -50,12 +58,25 @@ export function approvalButtons(p: Pick<PendingApproval, "requestId" | "grantMod
   ];
 }
 
-export function approvalsShown(requestIds: readonly string[]): string {
-  return hashId(requestIds, 12);
+export function fileApprovalBatch(
+  records: ReadonlyMap<string, Pick<PendingApprovalRecord, "cardBatch">>,
+  members: string[],
+) {
+  const leader = members.at(-1)!;
+  for (const id of members) {
+    const record = records.get(id)!;
+    if (members.length === 1) delete record.cardBatch;
+    else record.cardBatch = id === leader ? { leader, members } : { leader };
+  }
 }
 
-export function approvalCardValue(cardId: string, requestIds: readonly string[]): string {
-  return `${cardId}:${approvalsShown(requestIds)}`;
+export function approvalsShown(calls: readonly PendingApproval[]): string {
+  const details = calls.map((p) => canonicalJson({ requestId: p.requestId, ...approvalFields(p) }));
+  return hashId(details, 32);
+}
+
+export function approvalCardValue(cardId: string, calls: readonly PendingApproval[]): string {
+  return `${cardId}:${approvalsShown(calls)}`;
 }
 
 export function parseApprovalCardValue(value: string): { cardId: string; shown?: string } {
@@ -111,24 +132,81 @@ export interface ToolCallView {
   label: string;
   tool?: string;
   args: Record<string, unknown>;
+  options?: Record<string, unknown>;
 }
 
 export function toolCallView(p: {
-  command: string;
   summary?: string;
   kind?: string;
   call?: PendingApproval["call"];
 }): ToolCallView | null {
-  if (p.kind === "input" || !p.call || !p.summary || !p.command.startsWith(`${p.summary} {`)) return null;
-  const params = p.call.input;
+  const { call } = p;
+  if (
+    p.kind === "input" ||
+    typeof call?.tool !== "string" ||
+    !call.tool.trim() ||
+    !isObj(call.input) ||
+    Array.isArray(call.input)
+  )
+    return null;
+  const params = call.input;
+  const label =
+    typeof params.action === "string" && p.summary === `${call.tool} ${params.action}` ? p.summary : call.tool;
   if (
     params.operation === "invoke" &&
     typeof params.tool === "string" &&
-    isObj(params.arguments ?? {}) &&
+    params.tool.trim() &&
+    (params.arguments === undefined || isObj(params.arguments)) &&
     !Array.isArray(params.arguments)
-  )
-    return { label: p.summary, tool: params.tool, args: (params.arguments ?? {}) as Record<string, unknown> };
-  return { label: p.summary, args: params };
+  ) {
+    const { tool, operation: _operation, arguments: args, ...options } = params;
+    return {
+      label,
+      tool,
+      args: (args ?? {}) as Record<string, unknown>,
+      ...(Object.keys(options).length ? { options } : {}),
+    };
+  }
+  return { label, args: params };
+}
+
+type Disclosure = Pick<
+  PendingApproval,
+  "command" | "kind" | "completeText" | "incompleteInput" | "call" | "strictToolGrant"
+>;
+const masked = "Some arguments were masked as possible secrets. This can include commit IDs.";
+const disclosureProblems = {
+  sensitive_key: masked,
+  secret_pattern: masked,
+  rescreen: masked,
+  repeated_secret: masked,
+  destination: "The full destination is unavailable.",
+  verification: "Webhook verification details are missing.",
+  omitted: "Some action details are missing.",
+  serialization: "The arguments changed during serialization.",
+  flagged: "The full flagged message is unavailable.",
+  missing_command: "The command is missing.",
+  incomplete_call: "The full tool name or arguments are unavailable.",
+  incomplete_grant: "The tool grant or proposed arguments are unavailable.",
+  missing_text: "The full command or sign-off is unavailable.",
+};
+
+export function disclosureProblem(p: Disclosure, view = toolCallView(p)): keyof typeof disclosureProblems | undefined {
+  if (p.kind === "input") return "flagged";
+  if (!p.command?.trim()) return "missing_command";
+  if (p.incompleteInput) return Object.hasOwn(disclosureProblems, p.incompleteInput) ? p.incompleteInput : "omitted";
+  if (p.call && (!view || p.call.complete !== true)) return "incomplete_call";
+  if (p.strictToolGrant) {
+    const { tool, proposedInput } = p.strictToolGrant;
+    if (p.call || typeof tool !== "string" || !tool.trim() || !isObj(proposedInput) || Array.isArray(proposedInput))
+      return "incomplete_grant";
+  } else if (!p.call && p.completeText !== "command" && p.completeText !== "signoff") return "missing_text";
+  return undefined;
+}
+
+export function incompleteApprovalInput(p: Disclosure, view: ToolCallView | null): string | undefined {
+  const code = disclosureProblem(p, view);
+  return code && disclosureProblems[code];
 }
 
 export function argText(value: unknown): string {

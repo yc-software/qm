@@ -1,6 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
 import { canReconfigureCron } from "../../plugins/chassis/src/cron.ts";
 import type { Destination } from "../types.ts";
+import type { SignOffStep } from "../tools/sign-off.ts";
+import { webhookSignOff } from "../webhooks/sign-off.ts";
 import type { Cron, CronFireLogEntry, CronSchedule, CronScript, Webhook } from "../triggers/types.ts";
 import { cronScriptFrom, scriptTrialRefusal } from "../cron/script.ts";
 import { selfReadAudience } from "../auth/self-read-audience.ts";
@@ -37,7 +39,7 @@ import { notifyOwnerOfCronEdit, type CronEditDetail } from "../triggers/edit-not
 import { errMessage, swallowAs } from "../util/errors.ts";
 import { SoulUpdateDeniedError, SoulVersionConflictError, type SessionViewer } from "./app-types.ts";
 import { AdminError } from "../admin/admin-service.ts";
-import { DeployAccessError } from "../deploy/deploy-service.ts";
+import { appTransferPolicy, DeployAccessError } from "../deploy/deploy-service.ts";
 import {
   type ArtifactHome,
   type ArtifactType,
@@ -51,7 +53,7 @@ import {
   shareOffers,
   ARTIFACT_NOUN,
 } from "./artifact-share.ts";
-import { actsAsScope, parseScopeId, scopeId, type Permission, type ScopeId } from "../types.ts";
+import { actsAsScope, parseScopeId, scopeId, scopeLabel, type Permission, type ScopeId } from "../types.ts";
 import { administersCron, canAdministerCron, ownsCron, retiresCron } from "./cron-administration.ts";
 import { deliversToOwner, withSharing } from "./app-cron-share.ts";
 import type { App, VisibleCron } from "./app.ts";
@@ -120,7 +122,7 @@ export type WebhookCreateResult =
       message: string;
     };
 
-type SignOff = (step: { summary: string; key: string; shown?: unknown }) => Promise<boolean>;
+type SignOff = (step: SignOffStep) => Promise<boolean>;
 
 const SIGN_OFF_PENDING = "this step waits on the approval card sent to the person";
 const unsigned: SignOff = async () => false;
@@ -888,10 +890,6 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       }
       const home = await personaOwner(app, capability, req.persona ?? null, false, "webhook");
       if (typeof home === "object") return home;
-      const shown = { ...req, verification: { ...req.verification, secret: "***" } };
-      const summary = `Register webhook "${req.title}"${home ? ` for ${home}` : ""}`;
-      if (!(await signOff({ summary, key: `webhook:${JSON.stringify(req)}`, shown })))
-        return { ok: false, code: "approval_required", message: SIGN_OFF_PENDING };
       const input: CreateWebhookInput = {
         ...(req.title !== undefined ? { title: req.title } : {}),
         action: req.action,
@@ -902,6 +900,9 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
         ...(req.filters?.length ? { filters: req.filters } : {}),
         ...(resolved.destination ? { destination: resolved.destination } : {}),
       };
+      const key = `webhook:${JSON.stringify([req, input])}`;
+      if (!(await signOff(webhookSignOff(input, home, key))))
+        return { ok: false, code: "approval_required", message: SIGN_OFF_PENDING };
       try {
         const webhook = await app.createWebhook(input);
         const incomingPath = `/v1/webhooks/incoming/${webhook.id}`;
@@ -1111,14 +1112,40 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
         };
       }
       const needsCard = (req.type === "deploy" && !remove) || orgSkillCede;
-      if (
-        needsCard &&
-        !(await signOff({
-          summary: await shareSummary(app, req, home, toScope, target.label),
-          key: `share:${JSON.stringify(req)}`,
-        }))
-      )
-        return { ok: false, code: "approval_required", message: SIGN_OFF_PENDING };
+      if (needsCard) {
+        const artifact = {
+          artifact: `${noun} ${home.name || home.id}`,
+          from: scopeLabel(home.ownerScopeId),
+          to: scopeLabel(toScope),
+        };
+        let decision: typeof artifact &
+          (
+            | { operation: "promote"; rights: "publish or replace org-owned copy" }
+            | ({ operation: "move" } & ReturnType<typeof appTransferPolicy>["disclosure"])
+            | { operation: "share"; rights: Permission; notify: boolean; invite?: string }
+          );
+        if (orgSkillCede) decision = { ...artifact, operation: "promote", rights: "publish or replace org-owned copy" };
+        else if (req.move)
+          decision = {
+            ...artifact,
+            operation: "move",
+            ...appTransferPolicy(home, toScope).disclosure,
+          };
+        else
+          decision = {
+            ...artifact,
+            operation: "share",
+            rights: permission,
+            notify: req.notify !== false,
+            ...(req.email && permission === "read" ? { invite: req.email } : {}),
+          };
+        const summary = orgSkillCede
+          ? `Promote ${decision.artifact} org-wide`
+          : await shareSummary(app, req, home, toScope, target.label);
+        const key = `share:${JSON.stringify([req, home.id, home.ownerScopeId, toScope, decision])}`;
+        if (!(await signOff({ summary, key, decision })))
+          return { ok: false, code: "approval_required", message: SIGN_OFF_PENDING };
+      }
 
       const shared = { type: req.type, id: home.id, target: { scope: toScope, label: target.label }, permission };
       try {
