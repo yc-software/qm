@@ -13,6 +13,8 @@ import { orgId as configOrgId } from "../../config.ts";
 import { appCredentialGrants } from "../../deploy/app-credentials.ts";
 import type { BaseCtx } from "./route.ts";
 import { brokerCredentialReader, personalCredentialId } from "../../credentials/personal-git.ts";
+import { readApprovalPolicy } from "../../auto-pilot/approval-policy.ts";
+import { memoryForRequest } from "./memory-access.ts";
 import { chatMergeConsent, type ConsentCheck } from "../../auto-pilot/merge-consent.ts";
 
 export function appBorrows(ctx: BaseCtx): (deployment: string, slug: string) => Promise<boolean> {
@@ -59,6 +61,17 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       fetchImpl: deps.brokerFetch ?? realBrokerFetch,
       usage: deps.credentialUsage,
       audit,
+      approvalRevision: async (repo) =>
+        (
+          await readApprovalPolicy(
+            tenantOf(ctx),
+            repo,
+            capability!,
+            await memoryForRequest(ctx, "read"),
+            deps.config,
+            capability?.memory,
+          )
+        ).revision,
       ...(deps.autoPilotReviews ? { reviews: deps.autoPilotReviews } : {}),
       ...(approvedMerge ? { approvedMerge } : {}),
     });

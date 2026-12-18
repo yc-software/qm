@@ -1,3 +1,4 @@
+import { approvalMemory } from "../auto-pilot/approval-policy.ts";
 import { messageSource } from "../../plugins/chassis/src/client-surface.ts";
 import { personaPrompt, routedPersonaTurn, threadPersona } from "../personas/persona-service.ts";
 import { personLabel } from "../identity/person-names.ts";
@@ -1547,6 +1548,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         grantedServiceCredSlugs,
         orgWideAudience,
         reviewGate,
+        approvalMemory: approvalMemory(memoryAccess, notebookScopeId),
         chatReplyRunId: input.approval ? continuedChatReplyRunId : (ownChatReplyRunId ?? delegated?.chatReplyRunId),
       });
       const {

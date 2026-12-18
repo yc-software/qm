@@ -1,3 +1,4 @@
+import { swallow } from "../util/errors.ts";
 import { compareBase, readPull, type GitHubRequest } from "./github-merge.ts";
 import { mergeable, type ReviewStore } from "./review.ts";
 
@@ -209,6 +210,7 @@ export async function autoPilotMergeCheck(
   reviews: Pick<ReviewStore, "get"> | undefined,
   github: GitHubRequest,
   requireConsent?: true,
+  approvalRevision?: (repo: string) => Promise<string>,
 ): Promise<MergeCheck | null> {
   const merge = mergeRequest(method, url, body);
   if (merge && "refused" in merge) return `auto-pilot holds this merge: ${merge.refused}.`;
@@ -245,9 +247,19 @@ export async function autoPilotMergeCheck(
   }
   const target = { ...merge.pull, sha: head, from: subject.from! };
   if (merge.ready) return { target, needsConsent: false, readyPullId: pr.id };
+  const needsConsent = requireConsent === true || !mergeable(record);
+  if (!needsConsent) {
+    try {
+      if (!record.approvalRevision || record.approvalRevision !== (await approvalRevision?.(subject.repo)))
+        return "Auto-pilot approval policy changed or is missing. Review the current head again before merging.";
+    } catch (error) {
+      swallow("auto-pilot approval policy refresh", error);
+      return "Auto-pilot could not verify current approval policy. Check policy access and review again before merging.";
+    }
+  }
   return {
     target,
-    needsConsent: requireConsent === true || !mergeable(record),
+    needsConsent,
     async changesAt({ sha, from }) {
       if (!isCommit(sha) || !isCommit(from)) return { why: "invalid revision for comparison" };
       const diff =
