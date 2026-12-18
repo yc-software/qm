@@ -27,7 +27,13 @@ import { SHARE_ERROR_STATUS } from "./sharing.ts";
 import type { ScopeId, Session } from "../../types.ts";
 import { parseScopeId, personalScope, scopeId as makeScopeId } from "../../types.ts";
 import { botFirstEnabled } from "../../sessions/main-chat.ts";
-import { BOT_OVERVIEW, mainChatBot, mainChatThreadRef, PERSONAL_BOT } from "../../../plugins/chassis/src/main-chat.ts";
+import {
+  BOT_OVERVIEW,
+  mainChatBot,
+  mainChatThreadRef,
+  PERSONAL_BOT,
+  RECENT_BOT_SESSIONS,
+} from "../../../plugins/chassis/src/main-chat.ts";
 import type { Skill, SkillResolution } from "../../skills/skill-store.ts";
 import type { ItemKind } from "../../sessions/items-schema.ts";
 import { compactItem } from "../../sessions/items.ts";
@@ -602,6 +608,8 @@ async function sessionTails(ctx: ApiCtx): Promise<void> {
   const viewer = ctx.url.searchParams.get("viewer");
   const ids = [...new Set(ctx.url.searchParams.getAll("id"))];
   if (!viewer) return sendJson(ctx.res, 400, { error: "viewer required" });
+  if (ids.length > RECENT_BOT_SESSIONS)
+    return sendJson(ctx.res, 400, { error: "batch_too_large", maxSessions: RECENT_BOT_SESSIONS });
   return sendJson(ctx.res, 200, await ctx.app.sessionTails(viewer, ids));
 }
 
