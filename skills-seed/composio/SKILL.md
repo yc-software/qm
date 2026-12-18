@@ -57,7 +57,8 @@ A person can connect more than one account of an app, such as work and personal 
 
 `missingScopes` lists configured permissions absent from a reported Gmail grant. When `grantReported` is false or absent, it only detects permissions added since consent. An empty list cannot prove access. Providers like X can't upgrade a token in place, so only a fresh consent fixes it.
 
-- If the provider reports insufficient scopes (Google `error.details[].reason` of `ACCESS_TOKEN_SCOPE_INSUFFICIENT`), offer to reconnect even with an empty list. For a generic 403, check for a matching missing permission first.
+- When a tool fails with 403 or an insufficient-scope error and that account's `missingScopes` is non-empty, say so in one sentence and offer to reconnect instead of retrying.
+- For Gmail, also offer to reconnect when Google returns `ACCESS_TOKEN_SCOPE_INSUFFICIENT` in `error.details[].reason`, even if `missingScopes` is empty.
 - Verify Gmail access after reconnecting. If the scope error persists, stop and ask the operator to check the configured permissions.
 - For Slack or an app with a `connector`, use its dedicated connection flow above. Skip the generic reconnect steps below.
 - For other apps in web chat, call `card` with kind `apps` and the affected account's `toolkit` (e.g. `gmail`). The card removes the old account after a verified replacement.
