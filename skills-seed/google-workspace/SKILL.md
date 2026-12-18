@@ -169,3 +169,19 @@ curl -sS -X POST 'https://www.googleapis.com/calendar/v3/calendars/primary/event
 
 Always show what changed and keep the IDs needed to undo or inspect later in your
 reply or in memory, not on the computer.
+
+Unattended invites (a cron or loop sending with no one watching) must not duplicate:
+
+- Derive the key the same way every run: the full lowercase unpadded base32hex of the
+  SHA-256 of `<sorted attendee emails, comma-joined>|<start in UTC as YYYY-MM-DDTHH:MM:SSZ>`
+  (52 chars). Create the event with it as the event `id` plus
+  `"extendedProperties":{"private":{"qmKey":"<key>"}}`. A rerun's insert then gets Google's
+  409 with reason `duplicate` (already sent; not the app connection's own 409s) instead
+  of inviting twice, and later runs find their own events with
+  `privateExtendedProperty=qmKey=<key>` on the list call.
+- Before sending, list the whole time window with no `q` title filter (titles get edited
+  and search misses them), following `nextPageToken`, and treat an event with the same
+  attendee and start instant (Google returns the calendar's own UTC offset, so compare
+  parsed times, not strings), or your tag, as already sent.
+- Check in one command, then create in a separate step only if nothing matched. Never
+  loop check-and-send in one script: a failed or partial run reruns the sends.
