@@ -1459,7 +1459,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           }
           const refusal = input.peer ? peerRefusal(target) : null;
           if (refusal) return { ok: false, message: refusal };
-          const items = await deps.sessions.visibleItems(target.id, binding.request.actor.id, { limit });
+          const items = await deps.sessions.visibleItems(target.id, [binding.request.actor.id], { limit });
           const lines: string[] = [];
           for (const item of items) {
             const text = itemText(item);

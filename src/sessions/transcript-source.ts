@@ -24,7 +24,7 @@ export function createTranscriptSource(sessions: TranscriptStore): TranscriptSou
     const load = (o: GetItemsOptions) =>
       principalId === undefined
         ? sessions.getItems(sessionId, { ...o, transcript: true })
-        : sessions.visibleItems(sessionId, principalId, { ...o, transcript: true });
+        : sessions.visibleItems(sessionId, [principalId], { ...o, transcript: true });
     const page = await load(opts ?? {});
     const laterEdits =
       opts?.beforeSeq === undefined

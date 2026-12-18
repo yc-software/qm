@@ -124,12 +124,11 @@ export function createSessionItems(deps: {
   const readItems = async (
     sessionId: string,
     opts?: GetItemsOptions & { receiptsFor?: readonly string[] },
-    principalId?: string | readonly string[],
+    readers?: readonly string[],
   ): Promise<TranscriptItem[]> => {
     const params: unknown[] = [sessionId, opts?.sinceSeq ?? 0];
     let sql = `SELECT ${ITEM_FIELDS} FROM ${ITEM_FROM} WHERE i.tenant_id = ${TENANT} AND i.session_id = $1 AND i.seq >= $2`;
-    if (principalId !== undefined) {
-      const readers = typeof principalId === "string" ? [principalId] : principalId;
+    if (readers !== undefined) {
       if (!readers.length) return [];
       params.push(JSON.stringify(readers.map(rosterIds)));
       sql += ` AND NOT EXISTS (
@@ -604,7 +603,7 @@ export function createSessionItems(deps: {
       return rows[0] ? Number(rows[0].at) : undefined;
     },
 
-    visibleItems: (sessionId, principalId, opts) => readItems(sessionId, opts, principalId),
+    visibleItems: (sessionId, readers, opts) => readItems(sessionId, opts, readers),
 
     async visibleItemsMany(sessionIds, principalId, limit) {
       const bySession = new Map<string, Item[]>();
