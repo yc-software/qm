@@ -14,7 +14,7 @@ On a deployment with a trusted sign-in provider that lists the person's organiza
 
 **QM → Live Control…** on Mac requires the workspace’s OpenAI credential and `web_voice` access, including for text-only use. Choose a single window. OpenAI receives snapshots of that window and its pop-ups, your requests, and audio only if you opt in. Review each proposal before clicking **Run once**. **Hold to scroll** repeats only scrolling. Losing focus pauses work and mutes the microphone. **End** or Escape disconnects. Stopping cannot undo an action already sent.
 
-Ship the core endpoint before the desktop client. `POST /api/voice/control` accepts a JSON `{sdp}` offer and returns a `201` JSON `{sdp}` answer. Both voice routes keep the same in-memory negotiation budget: a 64 KiB request envelope, including at most 60,000 characters of SDP plus JSON escaping and framing. Only signaling passes through core. Audio, images and action proposals travel over the WebRTC connection.
+Ship the core endpoint before the desktop client. `POST /api/voice/control` accepts a JSON `{sdp}` offer and returns a `201` JSON `{sdp}` answer. The control endpoint uses core’s standard JSON request size limit. Only signaling passes through core. Audio, images and action proposals travel over the WebRTC connection.
 
 On first launch outside Applications, for example from a zip opened in Downloads, QM offers to move itself to Applications so macOS keeps its computer-access grants and updates can replace it.
 

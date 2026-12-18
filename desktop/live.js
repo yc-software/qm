@@ -46,7 +46,6 @@ function preview(image, action) {
   else status(`Type “${action.text}”`);
 }
 
-let scale = 1;
 async function step(action) {
   const png = await window.live.step(action);
   const source = new Image();
@@ -54,7 +53,7 @@ async function step(action) {
   await source.decode();
   const canvas = document.createElement("canvas");
   const budget = pc.sctp.maxMessageSize;
-  let width = Math.round(source.width * scale);
+  let width = source.width;
   while (width > 0) {
     canvas.width = width;
     canvas.height = Math.max(1, Math.round((width * source.height) / source.width));
@@ -62,7 +61,6 @@ async function step(action) {
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.82));
     if (!blob) throw new Error("Window image could not be encoded.");
     if (4 * Math.ceil(blob.size / 3) + 256 <= budget) {
-      scale = width / source.width;
       return new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(reader.result);
