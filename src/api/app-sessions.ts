@@ -1069,6 +1069,7 @@ export function createSessionMethods(
         allowed.map((row) => row.id),
         principalId,
         LAST_SAID_SCAN,
+        { transcript: true },
       );
       return allowed.map(({ id }) => ({
         id,

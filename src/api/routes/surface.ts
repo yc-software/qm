@@ -606,9 +606,8 @@ async function deleteAgentConversation(ctx: ApiCtx): Promise<void> {
 
 async function sessionTails(ctx: ApiCtx): Promise<void> {
   const viewer = ctx.url.searchParams.get("viewer");
-  const ids = ctx.url.searchParams.getAll("id");
-  if (!viewer || !ids.length || ids.length > RECENT_BOT_SESSIONS)
-    return sendJson(ctx.res, 400, { error: "bad_request" });
+  const ids = ctx.url.searchParams.getAll("id").slice(0, RECENT_BOT_SESSIONS);
+  if (!viewer) return sendJson(ctx.res, 400, { error: "viewer required" });
   return sendJson(ctx.res, 200, await ctx.app.sessionTails(viewer, ids));
 }
 
