@@ -32,6 +32,7 @@ test("a verified reconnect removes the replaced connection, and lists both when 
     assert.equal(status(), "Gmail is reconnected, but the old connection is still there. Disconnect it below.");
     assert.match(rows()[0]!.textContent ?? "", /Gmail\s*Needs new permissions/);
     assert.equal(widget.querySelector(".connection-card > .connection-card-actions .kc-text-action"), null);
+    assert.ok(rows()[1]!.querySelector('button[aria-label="Reconnect Gmail"]'));
     window.confirm = () => true;
     rows()[0]!.querySelector<HTMLButtonElement>(".kc-text-action.danger")!.click();
     await settle(() => status() === "Connected");

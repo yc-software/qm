@@ -48,6 +48,10 @@ import {
   type PickerState,
 } from "./connection-preview";
 
+function canReconnect(service: ConnectionService, needsReconnect: boolean): boolean {
+  return !service.connectUrl && (service.id === "gmail" || needsReconnect);
+}
+
 const HARNESS = "QM, your agent harness.";
 
 export class OnboardingWelcome extends LitElement {
@@ -338,7 +342,7 @@ export class OnboardingWelcome extends LitElement {
                   >${connectionActions(
                     service.name,
                     Boolean(this.authorizing || this.disconnecting),
-                    stale ? () => void this.authorize(service, account.id) : undefined,
+                    canReconnect(service, stale) ? () => void this.authorize(service, account.id) : undefined,
                     () => this.confirmDisconnect(account, service.name),
                   )}</span
                 >`
@@ -372,7 +376,7 @@ export class OnboardingWelcome extends LitElement {
       working,
       problem,
       connect,
-      reconnect: sole && connect,
+      reconnect: sole && canReconnect(service, stale || this.connectionOutcome === "failed") ? connect : undefined,
       disconnect: sole && (() => this.confirmDisconnect(sole, service.name)),
       add: removable.length ? () => void this.authorize(service) : undefined,
       recheck:

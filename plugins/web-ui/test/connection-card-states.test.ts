@@ -29,6 +29,7 @@ test("a card says in one line why an app isn't connected and what to do next", a
     h.setConnections([{ id: "ca_test", toolkit: "gmail", missingScopes: [] }]);
     retry.click();
     await settle(() => status() === "Connected");
+    assert.ok(widget.querySelector('.connection-card button[aria-label="Reconnect Gmail"]'));
     assert.equal(primary(), undefined);
   } finally {
     await h.close();
