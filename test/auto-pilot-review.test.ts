@@ -1,3 +1,4 @@
+import { testTenant } from "./support/test-tenant.ts";
 import { approvalMemory, HOLD_REVIEW, readApprovalPolicy } from "../src/auto-pilot/approval-policy.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -51,7 +52,13 @@ function pilot(dir: string, answer: string, facts: string[] = [], approval: { te
     },
     ask: async (system, prompt) => {
       prompts.push(prompt);
-      if (system === HOLD_REVIEW) return { answer: JSON.stringify({ held: limits.held }), model: "reviewer-model" };
+      if (system === HOLD_REVIEW) {
+        const input = JSON.parse(prompt);
+        let held: boolean | "diff" = limits.held;
+        if (input.additionalHolds.some((rule: string) => rule.includes("exported constants")))
+          held = input.change ? input.change.body.includes("+export const") : "diff";
+        return { answer: JSON.stringify({ held }), model: "reviewer-model" };
+      }
       const tiering = system === TIER_REVIEWER_PROMPT;
       return { answer: tiering ? '{"label": "low-risk", "reason": "copy"}' : answer, model: "reviewer-model" };
     },
@@ -67,6 +74,7 @@ function pilot(dir: string, answer: string, facts: string[] = [], approval: { te
     ownNotebook: async () => "",
     approvalPolicy: (repo) =>
       readApprovalPolicy(
+        testTenant,
         repo,
         { scopeId: "personal:U1", actorId: "U1", exp: 1 },
         {
@@ -86,6 +94,16 @@ function pilot(dir: string, answer: string, facts: string[] = [], approval: { te
   };
   return { autoPilot: createAutoPilot(turn), turn, records, prompts, limits };
 }
+
+test("external and own-scope bot turns cannot inspect conversation guidance or auto-approve", async () => {
+  const access = approvalMemory({ read: ["personal:U1", "org:demo"] }, "personal:U1");
+  const person = { actorId: "U1", scopeId: "personal:U1", exp: 1 };
+  for (const [claims, why] of [
+    [{ ...person, externalSlack: true }, /External/],
+    [{ ...person, botActor: true }, /bot turn/],
+  ] as const)
+    await assert.rejects(readApprovalPolicy(testTenant, "demo/app", claims, undefined, undefined, access), why);
+});
 
 const finding = { file: "src/a.ts", line: 1, guardrail: "SC-1", severity: "high", why: "w", fix: "f" };
 const findingAsShown = "src/a.ts:1 SC-1 (high): w";
@@ -127,7 +145,7 @@ test("a clean app change goes to the tier reviewer with the org's approval polic
     { text: policy, org: true },
     { text: policy, org: false },
     { text: `Directive (user's words): "${policy}"`, org: false },
-    { text: "Auto-pilot approval [acme/app] Hold changes to exported constants.", org: false },
+    { text: "Auto-pilot approval [acme/app] Hold changes to stylesheets.", org: false },
     { text: "Auto-pilot approval [acme/web] X", org: false },
   ];
   const { autoPilot, records, prompts, turn, limits } = pilot(dir, ACCEPT, [], approval);
@@ -156,6 +174,11 @@ test("a clean app change goes to the tier reviewer with the org's approval polic
   approval.push({ org: true, text: "Auto-pilot approval [acme/app] Hold exports" });
   const changed = await inspect();
   assert.notEqual(changed.revision, initial.revision);
+  approval.push({ org: false, text: "Auto-pilot approval [*] Hold changes to exported constants." });
+  assert.equal(mergeable((await autoPilot.review({ dir, base: "main" })).record), false);
+  assert.equal(JSON.parse(prompts.at(-2)!).change, undefined);
+  assert.match(JSON.parse(prompts.at(-1)!).change.body, /export const a = 3/);
+  approval.pop();
   limits.guidance = "Only UI fixes can merge automatically.";
   limits.held = true;
   await autoPilot.review({ dir, base: "main" });
@@ -170,6 +193,13 @@ test("a clean app change goes to the tier reviewer with the org's approval polic
     assert.equal(record.verdict, "accept");
     assert.equal(record.tier?.decision, "needs-human");
   }
+  approval.length = 0;
+  limits.held = false;
+  limits.guidance = "Use plain English.";
+  assert.equal(mergeable((await autoPilot.review({ dir, base: "main" })).record), true);
+  const evidence = JSON.parse(prompts.at(-1)!);
+  assert.equal(evidence.change, undefined);
+  assert.match(evidence.files[0], /src\/a.ts/);
   const unread = createAutoPilot({
     ...turn,
     approvalPolicy: async () => {

@@ -87,15 +87,17 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
     const prompt = tierPrompt(rules.repo, change, rules.policy);
     const { label, reason } = endingJson((await ask(TIER_REVIEWER_PROMPT, prompt)).answer, "label");
     if (label === "low-risk" && (rules.guidance || rules.holds.length)) {
-      const limits = JSON.stringify({
+      const limits = {
         repo: rules.repo,
         conversationGuidance: rules.guidance,
         additionalHolds: rules.holds,
-        change,
-      });
+        files: tier.reasons,
+      };
       try {
-        const answer = await ask(HOLD_REVIEW, limits);
-        if (JSON.parse(answer.answer).held !== false)
+        const check = async (input: object): Promise<unknown> =>
+          JSON.parse((await ask(HOLD_REVIEW, JSON.stringify(input))).answer).held;
+        const first = await check(limits);
+        if ((first === "diff" ? await check({ ...limits, change }) : first) !== false)
           return {
             ...tier,
             decision: "needs-human",

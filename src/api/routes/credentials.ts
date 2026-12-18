@@ -64,6 +64,7 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       approvalRevision: async (repo) =>
         (
           await readApprovalPolicy(
+            tenantOf(ctx),
             repo,
             capability!,
             await memoryForRequest(ctx, "read"),

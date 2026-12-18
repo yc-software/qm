@@ -1584,6 +1584,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       ownNotebook: async () => (await context.memoryRead()) ?? "",
       approvalPolicy: (repo) =>
         readApprovalPolicy(
+          deps.tenant,
           repo,
           deps.controlClaims,
           memory,
