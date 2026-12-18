@@ -327,12 +327,9 @@ export function keychainCredentialLabels(
 export async function addConversationBlocks(turn: {
   deps: OrchestratorDeps;
   actor: OrchestratorInput["actor"];
-  conversation: OrchestratorInput["conversation"];
-  scopeId: ScopeId;
   external: boolean;
   turnContextBlocks: SystemContextBlocks;
   credentialDescriptions: CredentialCatalog["credentialDescriptions"];
-  openOwnerKeychain: CredentialCatalog["openOwnerKeychain"];
   scopeKeychainGrants: () => Promise<Parameters<typeof renderKeychainManifest>[0]["scopeGrants"]>;
   rosterMembers: DirectoryMember[] | undefined;
   keychain: ConversationKeychain | undefined;
@@ -346,12 +343,9 @@ export async function addConversationBlocks(turn: {
   const {
     deps,
     actor,
-    conversation,
-    scopeId,
     external,
     turnContextBlocks,
     credentialDescriptions,
-    openOwnerKeychain,
     scopeKeychainGrants,
     rosterMembers,
     keychain,
@@ -410,10 +404,6 @@ export async function addConversationBlocks(turn: {
           allowedIds.has(entry.credentialId))),
   );
   const manifest = renderKeychainManifest({
-    scopeId,
-    conversationKind: conversation.kind,
-    openOwnerKeychain,
-    actorId: actor.id,
     members: keychain.members.map((m) => (named.has(personKey(m.id)) ? m : { id: m.id })),
     entriesByOwner,
     connectorsByOwner: keychain.connectorsByOwner,
