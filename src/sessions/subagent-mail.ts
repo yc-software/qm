@@ -25,7 +25,7 @@ import {
   stoppedIn,
   sparesDescendants,
   storedContext,
-  readSessionTree,
+  sameScopeDescendants,
 } from "./session-syscalls.ts";
 import { snippet } from "../util/text.ts";
 
@@ -149,30 +149,56 @@ export async function pendingWork(
   session: Session,
   endedWatchId?: string,
 ): Promise<number> {
-  const tree = await readSessionTree(deps, session);
-  const active = tree.runs.filter((run) => run.sessionId !== session.threadRef && !run.request.privateSessionMessage);
-  const children = new Map(
-    tree.sessions.filter((s) => "parentId" in s && s.parentId === session.id).map((s) => [s.id, s]),
-  );
-  const wakes = (await deps.mailbox.pending(session.id)).flatMap((message) => {
+  return (await pendingState(deps, [session])).count(session, endedWatchId);
+}
+
+async function pendingState(
+  deps: Pick<SubagentMailDeps, "sessions" | "runs" | "mailbox" | "monitors">,
+  roots: Session[],
+  arriving: Run[] = [],
+) {
+  const below = await sameScopeDescendants(deps.sessions, roots);
+  const refs = new Set(roots.map((r) => r.threadRef));
+  const [live, mail, watches] = await Promise.all([
+    deps.runs.inFlightForThreads([...refs, ...below.map((s) => s.threadRef)]),
+    roots.length ? deps.mailbox.pending(...roots.map((s) => s.id)) : [],
+    roots[0] && deps.monitors ? armedWatches(deps.monitors, roots[0].scopeId, refs, Date.now()) : [],
+  ]);
+  const children = new Map(below.filter((s) => s.parentId === s.rootId).map((s) => [s.id, s]));
+  const wakes = mail.flatMap((message) => {
     const sender = children.get(message.senderId);
     const key = message.wake ? messageWake(message.id).dedupKey : message.resultOf && returnWakeKey(message.resultOf);
     const id = message.resultOf ?? message.senderRunId ?? message.delegatingRunId;
-    return sender && key ? [{ thread: sender.threadRef, key, id }] : [];
+    return sender?.rootId === message.recipientId && key
+      ? [{ root: sender.rootId, thread: sender.threadRef, key, id }]
+      : [];
   });
   const [statuses, lineage] = await Promise.all([
-    deps.runs.wakeStatuses(wakes.map((w) => w.key)),
-    deps.runs.stopLineage([...active.map((r) => r.id), ...wakes.flatMap((w) => w.id ?? [])]),
+    deps.runs.wakeStatuses([...wakes.map((w) => w.key), ...arriving.map((r) => returnWakeKey(r.id))]),
+    deps.runs.stopLineage([
+      ...live.map((r) => r.id),
+      ...wakes.flatMap((w) => w.id ?? []),
+      ...arriving.map((r) => r.id),
+    ]),
   ]);
-  const waiting = new Set(active.filter((r) => !stoppedIn(lineage, r.id)).map((r) => r.sessionId));
-  for (const { thread, key, id } of wakes) {
+  const active = new Set(
+    live.filter((r) => !r.request.privateSessionMessage && !stoppedIn(lineage, r.id)).map((r) => r.sessionId),
+  );
+  const waiting = new Map(roots.map((r) => [r.id, new Set<string>()]));
+  for (const s of below) if (active.has(s.threadRef)) waiting.get(s.rootId)?.add(s.threadRef);
+  function note(root: string, thread: string, key: string, id: string | undefined) {
     const status = statuses.get(key);
-    if (status ? status === "pending" || status === "running" : !stoppedIn(lineage, id)) waiting.add(thread);
+    if (status ? status === "pending" || status === "running" : !stoppedIn(lineage, id)) waiting.get(root)?.add(thread);
   }
-  const watches = deps.monitors
-    ? await armedWatches(deps.monitors, session.scopeId, new Set([session.threadRef]), Date.now())
-    : [];
-  return waiting.size + watches.filter((watch) => watch.id !== endedWatchId).length;
+  for (const w of wakes) note(w.root, w.thread, w.key, w.id);
+  return {
+    busy: new Set(live.map((r) => r.sessionId)),
+    recipients: new Set(mail.map((m) => m.recipientId)),
+    note,
+    count: (session: Session, ended?: string) =>
+      (waiting.get(session.id)?.size ?? 0) +
+      watches.filter((w) => w.threadRef === session.threadRef && w.id !== ended).length,
+  };
 }
 
 async function parentTurn(
@@ -476,18 +502,19 @@ async function prepareReturns(deps: SubagentMailDeps, runs: Run[], quiet?: Await
   );
   const candidates = runs.flatMap((run) => {
     const entry = returns.get(run.id);
-    if (!entry || "error" in entry || entry.spawn.persistent || entry.failed || run.result?.stopped) return [];
+    if (!entry || "error" in entry || entry.failed || run.result?.stopped) return [];
     return [{ id: run.id, child: entry.child }];
   });
-  const [messages, steered, live, mail] = await Promise.all([
+  const [messages, steered, state] = await Promise.all([
     deps.sessions.visibleTurnMessages(quotes),
     deps.signals?.steeredRuns(candidates.map((c) => c.id)),
-    deps.runs.inFlightForThreads(candidates.map((c) => c.child.threadRef)),
-    candidates.length ? deps.mailbox.pending(...candidates.map((c) => c.child.id)) : [],
+    pendingState(
+      deps,
+      candidates.map((c) => c.child),
+      quiet && candidates.length ? runs : [],
+    ),
   ]);
-  const busy = new Set(live.map((r) => r.sessionId));
-  const recipients = new Set(mail.map((m) => m.recipientId));
-  return { returns, messages, quiet, steered, busy, recipients };
+  return { returns, messages, quiet, steered, ...state };
 }
 
 export async function deliverSubagentMail(
@@ -495,7 +522,8 @@ export async function deliverSubagentMail(
   run: Run,
   batch?: Awaited<ReturnType<typeof prepareReturns>>,
 ): Promise<boolean> {
-  const { returns, messages, quiet, steered, busy, recipients } = batch ?? (await prepareReturns(deps, [run]));
+  const { returns, messages, quiet, steered, busy, recipients, count, note } =
+    batch ?? (await prepareReturns(deps, [run]));
   const entry = returns.get(run.id);
   if (!entry) return true;
   if ("error" in entry) throw entry.error;
@@ -509,7 +537,7 @@ export async function deliverSubagentMail(
     failed ||
     (quiet ? quiet.unread.get(resultId) === parent.id : await deps.mailbox.unread(parent.id, resultId))
       ? 0
-      : await pendingWork(deps, child, finalWakeMonitorId(run.request.idempotencyKey));
+      : count(child, finalWakeMonitorId(run.request.idempotencyKey));
   const { kind, body } = mailOf(run, failed, said, waiting);
   const retired =
     (kind === "final_answer" || kind === "no_reply") &&
@@ -560,6 +588,7 @@ export async function deliverSubagentMail(
       (stopped === "self" && result?.stopped === true && ["tree", "session"].includes(result.stopScope ?? "tree")));
   const outcome = await mailParent(deps, child, parent, turn, mail, wakes ? wake : undefined);
   recipients.add(parent.id);
+  if (mail.resultOf) note(parent.id, child.threadRef, wake.dedupKey, run.id);
   if (retired) await deps.sessions.setSpawnMeta(child.id, { ...spawn, retired: true });
   return outcome === "settled";
 }

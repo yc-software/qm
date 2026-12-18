@@ -741,9 +741,14 @@ export async function readSessionTree(
 }
 
 export async function sameScopeTree(sessions: Pick<SessionStore, "descendantsOf">, root: Session) {
-  const below = await sessions.descendantsOf([root.id]);
-  if (below.some((session) => session.id === root.id)) throw new Error("session parent cycle");
-  return [root, ...below.filter((session) => session.scopeId === root.scopeId)];
+  return [root, ...(await sameScopeDescendants(sessions, [root]))];
+}
+
+export async function sameScopeDescendants(sessions: Pick<SessionStore, "descendantsOf">, roots: Session[]) {
+  const scopes = new Map(roots.map((r) => [r.id, r.scopeId]));
+  const below = await sessions.descendantsOf([...scopes.keys()]);
+  if (below.some((s) => s.id === s.rootId)) throw new Error("session parent cycle");
+  return below.filter((s) => s.scopeId === scopes.get(s.rootId));
 }
 
 export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscallsFactory {
