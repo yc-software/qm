@@ -20,7 +20,7 @@ export function gatedSse(events: StreamEvent[], gate: Promise<void>): Response {
   return new Response(stream, { status: 200, headers: SSE_HEADERS });
 }
 
-export function textReplyEvents(text: string): StreamEvent[] {
+export function replyEvents(blocks: StreamEvent[], stop: string): StreamEvent[] {
   return [
     {
       type: "message_start",
@@ -34,24 +34,39 @@ export function textReplyEvents(text: string): StreamEvent[] {
         usage: { input_tokens: 5, output_tokens: 0 },
       },
     },
-    { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
-    { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } },
-    { type: "content_block_stop", index: 0 },
-    { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 3 } },
+    ...blocks.flatMap((block, index) => [
+      { type: "content_block_start", index, content_block: emptyBlock(block) },
+      ...blockDeltas(block).map((delta) => ({ type: "content_block_delta", index, delta })),
+      { type: "content_block_stop", index },
+    ]),
+    { type: "message_delta", delta: { stop_reason: stop }, usage: { output_tokens: 3 } },
     { type: "message_stop" },
   ];
 }
 
+function emptyBlock(block: StreamEvent): StreamEvent {
+  if (block.type === "thinking") return { type: "thinking", thinking: "" };
+  if (block.type === "text") return { type: "text", text: "" };
+  return { type: "tool_use", id: block.id, name: block.name, input: {} };
+}
+
+function blockDeltas(block: StreamEvent): StreamEvent[] {
+  if (block.type === "thinking") {
+    return [
+      { type: "thinking_delta", thinking: block.thinking },
+      { type: "signature_delta", signature: block.signature },
+    ];
+  }
+  if (block.type === "text") return [{ type: "text_delta", text: block.text }];
+  return [{ type: "input_json_delta", partial_json: JSON.stringify(block.input) }];
+}
+
+export function textReplyEvents(text: string): StreamEvent[] {
+  return replyEvents([{ type: "text", text }], "end_turn");
+}
+
 export function toolUseEvents(id: string, name: string, input: unknown): StreamEvent[] {
-  const events = textReplyEvents("");
-  events[1] = { type: "content_block_start", index: 0, content_block: { type: "tool_use", id, name, input: {} } };
-  events[2] = {
-    type: "content_block_delta",
-    index: 0,
-    delta: { type: "input_json_delta", partial_json: JSON.stringify(input) },
-  };
-  events[4] = { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 3 } };
-  return events;
+  return replyEvents([{ type: "tool_use", id, name, input }], "tool_use");
 }
 
 export function withoutCacheControl(value: unknown): unknown {
