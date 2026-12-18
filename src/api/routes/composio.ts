@@ -404,29 +404,8 @@ async function connections(ctx: ApiCtx): Promise<void> {
     ]);
     if (!Array.isArray(data.items)) throw new Error("Invalid accounts");
     const accounts = data.items.filter((item) => usableAccount(item, userIds));
-    const pending = await confirmLinks(ctx, accounts).catch(reportFailureAs("composio: confirm links", undefined));
-    const active = new Map(accounts.map((account) => [account.id, account.toolkit.slug]));
-    if (pending?.size && access.key && (cursor || data.next_cursor)) {
-      const absent = new Set([...pending.values()].map((link) => link.replaces).filter((id) => !active.has(id)));
-      if (absent.size) {
-        query.delete("cursor");
-        query.set("connected_account_ids", [...absent].join(","));
-        try {
-          const originals = await request(ctx, access.key, `/connected_accounts?${query}`);
-          if (!Array.isArray(originals.items)) throw new Error("Invalid accounts");
-          for (const item of originals.items) {
-            if (usableAccount(item, userIds) && absent.has(item.id)) active.set(item.id, item.toolkit.slug);
-          }
-        } catch (error) {
-          reportFailure("composio: original accounts", maskedError(access.key, error));
-        }
-      }
-    }
-    const replacementFor = (id: string) => {
-      const link = pending?.get(id);
-      if (link && link.replaces !== id && active.get(id) === link.toolkit && active.get(link.replaces) === link.toolkit)
-        return link.replaces;
-    };
+    const pending = await wakeConfirmedLinks(ctx, accounts).catch(reportFailureAs("composio: connection wake", []));
+    const replacements = await pendingReplacements(ctx, accounts, pending, access, Boolean(cursor || data.next_cursor));
     const configIds = [
       ...new Set(
         accounts
@@ -457,7 +436,7 @@ async function connections(ctx: ApiCtx): Promise<void> {
           id: item.id,
           toolkit: item.toolkit.slug,
           userId: item.user_id,
-          replaces: replacementFor(item.id),
+          replaces: replacements.get(item.id),
           ...accountLabel(item),
           missingScopes: await missingScopes(ctx, access.key!, item, configs.get(item.auth_config?.id) ?? NO_SCOPES),
         })),
@@ -653,20 +632,59 @@ export function wakeComposioLink(ctx: ApiCtx, saved: ComposioReturn | null): voi
     });
 }
 
-async function confirmLinks(
+async function wakeConfirmedLinks(
   ctx: ApiCtx,
   accounts: ReadonlyArray<{ id: string; user_id?: unknown }>,
-): Promise<Map<string, { toolkit: string; replaces: string }>> {
-  const replacements = new Map<string, { toolkit: string; replaces: string }>();
-  if (!accounts.length) return replacements;
+): Promise<ComposioReturn[]> {
   const returns = ctx.deps.composioReturns;
+  if (!accounts.length) return [];
   const keys = new Map(accounts.map((account) => [account.id, `${String(account.user_id)}:${account.id}`]));
-  for (const pending of await returns.getMany([...keys.values()])) {
+  const links = await returns.getMany([...keys.values()]);
+  for (const pending of links) {
     const key = pending.wake && keys.get(pending.wake.accountId);
     if (key) wakeComposioLink(ctx, await returns.take(key));
-    const { replacement, toolkit, expiresAt } = pending;
-    if (ctx.capability && replacement && expiresAt > Date.now())
-      replacements.set(replacement.accountId, { toolkit, replaces: replacement.replaces });
+  }
+  return links;
+}
+
+async function pendingReplacements(
+  ctx: ApiCtx,
+  accounts: ReadonlyArray<{ id: string; toolkit: { slug: string } }>,
+  links: ComposioReturn[],
+  access: { key: string | null; principal: string },
+  paginated: boolean,
+): Promise<Map<string, string>> {
+  const replacements = new Map<string, string>();
+  if (!ctx.capability || !access.key || !links.length) return replacements;
+  const active = new Map(accounts.map((account) => [account.id, account.toolkit.slug]));
+  const absent = new Set<string>();
+  for (const { replacement, toolkit, expiresAt } of links) {
+    if (!replacement || expiresAt <= Date.now()) continue;
+    const { accountId, replaces } = replacement;
+    if (accountId === replaces || active.get(accountId) !== toolkit) continue;
+    replacements.set(accountId, replaces);
+    if (!active.has(replaces)) absent.add(replaces);
+  }
+  if (paginated && absent.size) {
+    const userIds = composioUserIds(access.principal);
+    const query = new URLSearchParams({
+      user_ids: userIds.join(","),
+      statuses: "ACTIVE",
+      connected_account_ids: [...absent].join(","),
+      limit: String(absent.size),
+    });
+    try {
+      const originals = await request(ctx, access.key, `/connected_accounts?${query}`);
+      if (!Array.isArray(originals.items)) throw new Error("Invalid accounts");
+      for (const item of originals.items) {
+        if (usableAccount(item, userIds) && absent.has(item.id)) active.set(item.id, item.toolkit.slug);
+      }
+    } catch (error) {
+      reportFailure("composio: original accounts", maskedError(access.key, error));
+    }
+  }
+  for (const [id, replaces] of replacements) {
+    if (active.get(id) !== active.get(replaces)) replacements.delete(id);
   }
   return replacements;
 }
