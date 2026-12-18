@@ -1440,12 +1440,12 @@ export function createKeychain(deps: {
         if (askTask(a) !== task) continue;
         if (a.status === "pending") return { ask: a, existing: true };
         if (a.status === "approved") break;
-        if (a.status === "declined" || a.status === "expired") {
-          throw new KeychainError(
-            409,
-            "the owner declined or did not answer this task's earlier request, so it isn't asked again; the owner can still share it from their own conversation",
-          );
-        }
+        if (samePerson(input.requesterId, cred.ownerId) && !input.botActor && !cronIdOf(input.requesterThreadRef))
+          break;
+        throw new KeychainError(
+          409,
+          `the owner ${a.status === "declined" ? "declined" : "did not answer"} this task's earlier request, so it isn't asked again; if the owner asks you here to share it, file the ask from their turn and they approve their own card`,
+        );
       }
       const ask: KeychainAsk = {
         id: randomBytes(6).toString("hex"),
@@ -1960,7 +1960,7 @@ export function unsharedCredentials(
   keychain: Pick<KeychainManifestInput, "entriesByOwner" | "connectorsByOwner">,
   shared: ReadonlySet<string>,
   now: number = Date.now(),
-): Array<{ owner: string; service: string }> {
+): Array<{ owner: string; service: string; handle: string }> {
   const owners: KeychainManifestInput["members"] = [
     ...(turn.ownerConnections ? [] : [{ id: turn.actorId }]),
     ...(turn.keychainMembers ?? []).filter((p) => !samePerson(p.id, turn.actorId)),
@@ -1969,11 +1969,11 @@ export function unsharedCredentials(
     [
       ...(keychain.entriesByOwner.get(owner.id) ?? [])
         .filter((c) => !shared.has(c.id) && grantable(c) && !credExpired(c, now))
-        .map((c) => c.service),
+        .map((c) => ({ service: c.service, handle: credentialHandle(c) })),
       ...(keychain.connectorsByOwner?.get(owner.id) ?? [])
         .filter((c) => !shared.has(c.credentialId) && liveConnector(c))
-        .map((c) => connectorHostLabel(c.host)),
-    ].map((service) => ({ owner: owner.displayName ?? owner.id, service })),
+        .map((c) => ({ service: connectorHostLabel(c.host), handle: connectorHandle(c.host, c.accountType) })),
+    ].map((row) => ({ owner: owner.displayName ?? owner.id, ...row })),
   );
 }
 
@@ -2080,7 +2080,7 @@ export function renderKeychainManifest(
   if (!owners.length) lines.push("No credentials currently shared with this conversation.");
   if (input.unshared)
     lines.push(
-      `${input.unshared} ${input.unshared === 1 ? "credential is owned by someone" : "credentials are owned by people"} here but not shared. Before saying a service isn't connected or asking for a new key, check \`GET /v1/keychain/unshared\`. If someone has what you need, request access using the request-access skill.`,
+      `${input.unshared} ${input.unshared === 1 ? "credential is owned by someone" : "credentials are owned by people"} here but not shared. Before saying a service isn't connected or asking for a new key, check \`GET /v1/keychain/unshared\`. If someone has what you need, or the work is on their account, ask them with the request-access skill (standing access for ongoing work).`,
     );
   return { text: lines.join("\n"), entries: manifestEntries };
 }

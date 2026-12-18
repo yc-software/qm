@@ -228,6 +228,10 @@ for (const outcome of ["declined", "expired"] as const) {
     const other = await k.createAsk({ ...input, requesterThreadRef: "cron:other:fire:first" });
     assert.equal(other.existing, false);
     assert.equal(other.ask.status, "pending");
+    const fromOwner = await k.createAsk({ ...input, requesterThreadRef: "owner-thread" });
+    if (outcome === "declined") await k.declineAsk({ askId: fromOwner.ask.id, ownerId: "U_ALICE" });
+    else now += ASK_TTL_MS + 1;
+    assert.equal((await k.createAsk({ ...input, requesterThreadRef: "owner-thread" })).existing, false);
   });
 }
 

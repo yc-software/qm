@@ -657,7 +657,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "GET",
         path: "/v1/keychain/unshared",
         summary:
-          "list credentials owned by people in this conversation that aren't shared here (owner and service only), to pick what to ask for",
+          "list credentials owned by people in this conversation that aren't shared here (owner, service and handle), to pick what to ask for",
       },
       {
         method: "POST|DELETE",

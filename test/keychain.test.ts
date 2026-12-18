@@ -504,7 +504,9 @@ describe("connectors are grantable like any keychain record", () => {
     const turn = { actorId: "carol@x", keychainMembers: [{ id: "alex@x", displayName: "Alex" }] };
     const view = { entriesByOwner: new Map(), connectorsByOwner };
     const gmail = connectorsByOwner.get("alex@x")![0]!;
-    assert.deepEqual(unsharedCredentials(turn, view, new Set()), [{ owner: "Alex", service: "Google" }]);
+    assert.deepEqual(unsharedCredentials(turn, view, new Set()), [
+      { owner: "Alex", service: "Google", handle: "connector:gmail.googleapis.com:default" },
+    ]);
     assert.deepEqual(unsharedCredentials(turn, view, new Set([gmail.credentialId])), [], "shared here");
     gmail.needsReconnect = true;
     assert.deepEqual(unsharedCredentials(turn, view, new Set()), [], "a connector needing reconnect is not askable");
@@ -1232,7 +1234,7 @@ describe("/v1/keychain routes (capability-authed)", () => {
       assert.doesNotMatch(text, /asc-private-key|npm_out|Acme Apps/);
       return res.status === 200 ? (JSON.parse(text) as { credentials: unknown[] }).credentials : res.status;
     };
-    const listed = [{ owner: "Alice", service: "app-store-connect" }];
+    const listed = [{ owner: "Alice", service: "app-store-connect", handle: credentialHandle(asc) }];
     assert.deepEqual(
       await unshared("B_UNSHARED", GROUP, { keychainMembers }),
       listed,
