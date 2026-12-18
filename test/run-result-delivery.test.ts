@@ -99,7 +99,10 @@ test("runResultDelivery retains the Slack policy used for private admission", ()
   assert.equal(runResultDelivery(refused)?.destination.outboxOnly, true);
   assert.equal(runResultDelivery(refused)?.destination.target, "DPRIVATE");
   const failure = run({ request: refused.request, result: { status: "failed", sessionId: "s1" } });
-  assert.ok(runResultDelivery(failure, () => "https://example.org/error")?.text.includes("https://example.org/error"));
+  assert.equal(
+    runResultDelivery(failure, () => "https://example.org/error")?.text,
+    "⚠️ I couldn't finish that turn: something went wrong on my end — full error: https://example.org/error",
+  );
   assert.deepEqual(runResultDelivery(run({ request }))?.destination, {
     type: "slack",
     target: "DPRIVATE",
