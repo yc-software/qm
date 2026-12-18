@@ -771,6 +771,7 @@ async function completeSlack(ctx: ApiCtx): Promise<void> {
         message: "Slack authorization has not completed. Try again after approving access.",
       });
     const result = await request(ctx, access.key, "/tools/execute/proxy", {
+      user_id: String(account.user_id),
       connected_account_id: proof.accountId,
       endpoint: "https://slack.com/api/auth.test",
       method: "GET",
