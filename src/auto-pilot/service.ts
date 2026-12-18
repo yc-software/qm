@@ -91,12 +91,11 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
         repo: rules.repo,
         conversationGuidance: rules.guidance,
         additionalHolds: rules.holds,
-        files: tier.reasons,
       };
       try {
         const check = async (input: object): Promise<unknown> =>
           JSON.parse((await ask(HOLD_REVIEW, JSON.stringify(input))).answer).held;
-        const first = await check(limits);
+        const first = await check({ ...limits, files: tier.reasons });
         if ((first === "diff" ? await check({ ...limits, change }) : first) !== false)
           return {
             ...tier,

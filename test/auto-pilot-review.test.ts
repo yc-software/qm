@@ -152,7 +152,7 @@ test("a clean app change goes to the tier reviewer with the org's approval polic
   await autoPilot.review({ dir, base: "main" });
   assert.deepEqual(records.get(head)?.tier, {
     label: "review",
-    reasons: ["src/a.ts: for the tier reviewer to judge"],
+    reasons: ["src/a.ts"],
     decision: "low-risk",
     reason: "copy",
   });
@@ -177,6 +177,7 @@ test("a clean app change goes to the tier reviewer with the org's approval polic
   approval.push({ org: false, text: "Auto-pilot approval [*] Hold changes to exported constants." });
   assert.equal(mergeable((await autoPilot.review({ dir, base: "main" })).record), false);
   assert.equal(JSON.parse(prompts.at(-2)!).change, undefined);
+  assert.equal(JSON.parse(prompts.at(-1)!).files, undefined);
   assert.match(JSON.parse(prompts.at(-1)!).change.body, /export const a = 3/);
   approval.pop();
   limits.guidance = "Only UI fixes can merge automatically.";
