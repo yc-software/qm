@@ -37,6 +37,8 @@ function dedupMemberships(rows: ChannelMembership[]): ChannelMembership[] {
   );
 }
 
+const ROSTER_KEY = { members: "principal_id", channels: "channel_id", groups: "group_id" } as const;
+
 export function createDirectorySync(deps: {
   q: PgPool["q"];
   pool: PgPool["pool"];
@@ -45,14 +47,15 @@ export function createDirectorySync(deps: {
   const { q, pool, orgId } = deps;
 
   async function swapIfChanged(
-    hashCol: string,
+    roster: keyof typeof ROSTER_KEY,
     hash: string,
     syncedAt: number | undefined,
     write: (client: PoolClient, storedSyncedAt: number) => Promise<boolean | void>,
     partial = false,
     observedIds?: readonly string[],
   ): Promise<boolean> {
-    const syncedAtCol = hashCol.replace(/_hash$/, "_synced_at");
+    const hashCol = `${roster}_hash`;
+    const syncedAtCol = `${roster}_synced_at`;
     return withPgTransaction(await pool(), async (client) => {
       await client.query("SELECT pg_advisory_xact_lock(hashtext('directory'), hashtext($1))", [orgId]);
       const sync = await client.query(`SELECT ${hashCol}, ${syncedAtCol} FROM directory_sync WHERE org_id = $1`, [
@@ -61,17 +64,15 @@ export function createDirectorySync(deps: {
       const row = sync.rows[0];
       if (!partial && syncedAt !== undefined && row?.[syncedAtCol] != null && Number(row[syncedAtCol]) > syncedAt) {
         console.warn(
-          `[directory] refused stale ${hashCol.replace(/_hash$/, "")} swap for ${orgId}: stamped ${Number(row[syncedAtCol]) - syncedAt}ms behind`,
+          `[directory] refused stale ${roster} swap for ${orgId}: stamped ${Number(row[syncedAtCol]) - syncedAt}ms behind`,
         );
         return false;
       }
       if (!partial && row?.[hashCol] === hash) {
         if (syncedAt !== undefined) {
           if (observedIds?.length) {
-            const [table, key] =
-              hashCol === "channels_hash" ? ["directory_channels", "channel_id"] : ["directory_groups", "group_id"];
             await client.query(
-              `UPDATE ${table} SET observed_at = $2 WHERE org_id = $1 AND ${key} = ANY($3::text[]) AND (observed_at IS NULL OR observed_at < $2)`,
+              `UPDATE directory_${roster} SET observed_at = $2 WHERE org_id = $1 AND ${ROSTER_KEY[roster]} = ANY($3::text[]) AND (observed_at IS NULL OR observed_at < $2)`,
               [orgId, syncedAt, observedIds],
             );
           }
@@ -84,7 +85,7 @@ export function createDirectorySync(deps: {
       }
       const complete = await write(client, Number(row?.[syncedAtCol] ?? 0));
       if (partial && complete !== true) return complete === undefined;
-      const invalidHash = hashCol === "groups_hash" ? "" : null;
+      const invalidHash = roster === "groups" ? "" : null;
       await client.query(
         `INSERT INTO directory_sync (org_id, ${hashCol}, ${syncedAtCol}, updated_at) VALUES ($1, $2, $3, $4)
          ON CONFLICT (tenant_id, org_id) DO UPDATE SET ${hashCol} = EXCLUDED.${hashCol},
@@ -108,7 +109,7 @@ export function createDirectorySync(deps: {
         ),
       );
 
-      return swapIfChanged("members_hash", hash, syncedAt, async (client) => {
+      return swapIfChanged("members", hash, syncedAt, async (client) => {
         await client.query("DELETE FROM directory_members WHERE org_id = $1", [orgId]);
         if (internal.length) {
           await client.query(
@@ -159,7 +160,7 @@ export function createDirectorySync(deps: {
       const hash = hashRoster([...channelsPart, ...membersPart]);
 
       return swapIfChanged(
-        "channels_hash",
+        "channels",
         hash,
         syncedAt,
         async (client, storedSyncedAt) => {
@@ -278,7 +279,7 @@ export function createDirectorySync(deps: {
       ]);
 
       return swapIfChanged(
-        "groups_hash",
+        "groups",
         hash,
         syncedAt,
         async (client) => {
