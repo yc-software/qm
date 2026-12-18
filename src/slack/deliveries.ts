@@ -42,6 +42,7 @@ import {
 } from "./lib.ts";
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
 import type { Delivery } from "../types.ts";
+import type { DeliveryHead } from "../delivery/delivery-store.ts";
 import { liveRunHoldsDelivery, runDeliveryId, type TurnFlow } from "../surfaces/turn-flow.ts";
 import { cleanAgentReplyForSlack, stripSlackDirectives } from "./messaging.ts";
 import { cronIdOf } from "../sessions/session-store.ts";
@@ -120,7 +121,7 @@ export function createSlackDeliverer(deps: {
   threads: ReturnType<typeof createThreadTracker>;
   clientForIdentity(identity: string): any;
   card?: (channel: string, threadTs: string) => SlackStatusCard | undefined;
-}): { deliver(client: any, d: Delivery): Promise<void> } {
+}): { deliver(client: any, d: DeliveryHead): Promise<void> } {
   const { core, flow, clientForIdentity } = deps;
   const recoveredRow = (d: Delivery): boolean =>
     typeof d.createdAt === "number" && Date.now() - d.createdAt > SLACK_DELIVERY_CLAIM_MS;
@@ -189,7 +190,7 @@ export function createSlackDeliverer(deps: {
     return account ? undefined : defaultClient;
   }
 
-  async function deliverToConversation(defaultClient: any, d: Delivery): Promise<void> {
+  async function deliverToConversation(defaultClient: any, d: DeliveryHead): Promise<void> {
     const destinationClient = deliveryClient(defaultClient, d.destination);
     if (!destinationClient) return;
     const client = destinationClient;
@@ -290,7 +291,7 @@ export function createSlackDeliverer(deps: {
               });
             return { messageTs: d.destination.edit.messageTs };
           }
-          let editRef = d.destination.editRef;
+          let editRef = d.destination.outboxOnly ? undefined : d.destination.editRef;
           if (!editRef && runId && !d.destination.outboxOnly) {
             const placeholder = await findPostedByKey(
               client,
@@ -379,7 +380,9 @@ export function createSlackDeliverer(deps: {
               ...(footerBlocks ? { blocks: footerBlocks } : {}),
             },
             d.idempotencyKey ?? d.id,
-            runId || recoveredRow(d) ? { verifyFirst: true, ...(verifyOldest ? { verifyOldest } : {}) } : undefined,
+            (runId && !(d.destination.outboxOnly && d.firstClaim)) || recoveredRow(d)
+              ? { verifyFirst: true, ...(verifyOldest ? { verifyOldest } : {}) }
+              : undefined,
           );
           const root = threadTs ?? (res?.ts ? String(res.ts) : undefined);
           if (root) threads.mark(channel, root, true);
