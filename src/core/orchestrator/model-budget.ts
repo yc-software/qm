@@ -6,6 +6,8 @@ import type { Tenant } from "../../tenants/context.ts";
 import { appAccount, viaApp, type Conversation, type Principal, type WornPersona } from "../../types.ts";
 import { adminProvidersUrl, personalSettingsUrl } from "../../util/admin-links.ts";
 import { swallow } from "../../util/errors.ts";
+import { defaultModelForProvider, modelDisplayName } from "../../model/pi-models.ts";
+import { isModelProvider } from "../../model/provider-endpoints.ts";
 import { modelBudgetMessage } from "../turn-error.ts";
 import type { OrchestratorDeps } from "./types.ts";
 
@@ -31,9 +33,12 @@ export async function handleModelBudgetCap(
     }
   }
   const isAdmin = internalMember && inDm && adminStatusFromGrants(grants, actor.id).isAdmin;
-  const ownProviders = [...((await deps.ownModelProviders?.()) ?? [])];
+  const ownKeyModels = [...((await deps.ownModelProviders?.()) ?? [])].flatMap((provider) => {
+    const id = isModelProvider(provider) ? defaultModelForProvider(provider) : undefined;
+    return id ? [modelDisplayName(id)] : [];
+  });
 
-  if (grants.length && !ownProviders.length) {
+  if (grants.length && !ownKeyModels.length) {
     const adminNotice = modelBudgetMessage({ isAdmin: true, providersUrl });
     const dayBucket = Math.floor(Date.now() / 86_400_000);
     const seen = new Set<string>();
@@ -64,6 +69,6 @@ export async function handleModelBudgetCap(
     providersUrl: isAdmin ? providersUrl : undefined,
     settingsUrl: internalMember ? settingsUrl : undefined,
     personalModelAuth: internalMember && Boolean(deps.userModelCredentials),
-    ...(internalMember ? { ownProviders } : {}),
+    ...(internalMember ? { ownKeyModels } : {}),
   });
 }
