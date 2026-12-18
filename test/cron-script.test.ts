@@ -1,4 +1,4 @@
-import "./support/auto-fake-sprites.ts";
+import { fakeSprites } from "./support/auto-fake-sprites.ts";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -70,6 +70,19 @@ test("a script that exits non-zero escalates to the agent with its output", asyn
   assert.match(prompt, /exit 1/);
   assert.match(prompt, /row 7 has no owner/);
   assert.ok(llmCalls > 0);
+});
+
+test("a script runs under its own timeout, held to execute's ceiling", async () => {
+  const lastTimeout = () =>
+    fakeSprites
+      .execScripts()
+      .findLast((s) => s.includes("timeout "))
+      ?.split("timeout ")[1]
+      ?.split(" ")[0];
+  await fireOnce({ command: "echo slow", timeoutSeconds: 200 });
+  assert.equal(lastTimeout(), "200");
+  await fireOnce({ command: "echo slow", timeoutSeconds: 9999 });
+  assert.equal(lastTimeout(), "300");
 });
 
 test("a script that cannot run escalates instead of hiding the fire", async () => {
