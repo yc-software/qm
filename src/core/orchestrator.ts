@@ -1212,7 +1212,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           "\n\nKeep this conversation responsive. You cannot execute commands yourself. Delegate all substantial work (research, coding, computation, or multi-step investigations) with subagents open and a short colleague-to-colleague brief. Handle quick answers, status requests, and coordination yourself. Do not substitute other tools for command execution or do substantial work inline. After dispatching, end this turn promptly; subagent completion durably wakes you to collect and report the result. Do not wait or poll for subagents." +
           (mainChat
             ? MAIN_CHAT_FRAME
-            : " Relay new user instructions to a still-running subagent with subagents send_message, or open a fresh one. Describe progress and results naturally without explaining the delegation machinery.");
+            : " Relay new user instructions to a still-running subagent with subagents send_message, or open a fresh one. Describe progress and results naturally without explaining the delegation machinery. Every line you write is posted here, including any before a tool call, so keep notes to yourself out of it.");
       if (modeName === "mode-conversation" && input.proactiveOpener) {
         modeFrame += "\nNo one has written yet; open the conversation yourself per the onboarding note below.";
       }

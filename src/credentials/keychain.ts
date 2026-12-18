@@ -1443,7 +1443,7 @@ export function createKeychain(deps: {
         if (a.status === "approved" || input.ownerSpoke) break;
         throw new KeychainError(
           409,
-          `the owner ${a.status === "declined" ? "declined" : "did not answer"} this task's earlier request, so it isn't asked again; if the owner asks you here to share it, file the ask from their turn and they approve their own card`,
+          `the owner ${a.status === "declined" ? "declined" : "did not answer"} this task's earlier request, so it isn't asked again; if the owner asks here to share it, file a new ask while handling their message and their card is the consent`,
         );
       }
       const ask: KeychainAsk = {
@@ -2079,7 +2079,7 @@ export function renderKeychainManifest(
   if (!owners.length) lines.push("No credentials currently shared with this conversation.");
   if (input.unshared)
     lines.push(
-      `${input.unshared} ${input.unshared === 1 ? "credential is owned by someone" : "credentials are owned by people"} here but not shared. Before saying a service isn't connected or asking for a new key, check \`GET /v1/keychain/unshared\`. If someone has what you need, or the work is on their account, ask them with the request-access skill (standing access for ongoing work).`,
+      `${input.unshared} ${input.unshared === 1 ? "credential is owned by someone" : "credentials are owned by people"} here but not shared. Before saying a service isn't connected or asking for a new key, check \`GET /v1/keychain/unshared\`. If someone has what you need, or the work is on their account, file an ask with the request-access skill (from a subagent if you can't run commands here; standing for ongoing work) instead of asking them in chat to share it. The approval card the ask puts in front of the owner is their only way to consent; nothing typed in chat counts, whoever types it.`,
     );
   return { text: lines.join("\n"), entries: manifestEntries };
 }
