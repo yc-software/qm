@@ -291,7 +291,7 @@ const appHandoff = createAppHandoff({
   claim: (jti) => claimTrusted(`handoff:${jti}`, Date.now() + 120_000),
   session: (req) => currentSession(req),
   signOut: (res) => setSession(res, signedOutCookies(SECURE_COOKIES, COOKIE_DOMAIN, STALE_COOKIE_DOMAIN)),
-  signInApp: (res, who) => setAuthenticatedSession(res, who.sub, who.name, false, who.t, false),
+  signInApp: (res, who) => setAuthenticatedSession(res, who.sub, who.name, false, who.t, who.host),
   page: (res, status, html) => sendHtml(res, status, html),
   errorHtml: (detail) => signInErrorHtml(detail),
 });
@@ -1609,7 +1609,7 @@ function setAuthenticatedSession(
   name = "",
   appOnly = false,
   tenant?: string,
-  domainWide = true,
+  host?: string,
 ): void {
   const now = Math.floor(Date.now() / 1000);
   const session: SessionClaims = {
@@ -1622,9 +1622,10 @@ function setAuthenticatedSession(
     ...(name ? { name } : {}),
     ...(appOnly ? { appOnly: true } : {}),
     ...(tenant ? { t: tenant } : {}),
+    ...(host ? { host } : {}),
   };
   setSession(res, [
-    ...sessionCookieSet(seal(session, sessionKey), session.sub, domainWide),
+    ...sessionCookieSet(seal(session, sessionKey), session.sub, !host),
     clearCookie("portal_trusted_tmp", "/auth/trusted", SECURE_COOKIES),
     clearCookie("portal_oidc_tmp", "/auth", SECURE_COOKIES),
     clearCookie("portal_tenant_choice", "/auth", SECURE_COOKIES),

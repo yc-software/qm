@@ -40,6 +40,7 @@ export interface SessionClaims {
   auth?: number;
   appOnly?: boolean;
   t?: string;
+  host?: string;
   iat: number;
   exp: number;
 }
@@ -69,9 +70,10 @@ export function openSession(
   now: number,
   expectedOrg?: string,
   maxAgeSeconds?: number,
+  host?: string,
 ): SessionClaims | null {
   const p = open(token, key);
-  if (!p || p.k !== "session") return null;
+  if (!p || p.k !== "session" || (p.host !== undefined && p.host !== host)) return null;
   if (
     typeof p.sub !== "string" ||
     !p.sub ||

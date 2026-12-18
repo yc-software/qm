@@ -36,7 +36,7 @@ export interface AppHandoffDeps {
   claim(jti: string): Promise<boolean>;
   session(req: IncomingMessage): HandoffSession | null;
   signOut(res: ServerResponse): void;
-  signInApp(res: ServerResponse, who: { sub: string; name?: string; t: string }): void;
+  signInApp(res: ServerResponse, who: { sub: string; name?: string; t: string; host: string }): void;
   page(res: ServerResponse, status: number, html: string): void;
   errorHtml(detail: string): string;
 }

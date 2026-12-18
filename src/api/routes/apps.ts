@@ -872,7 +872,7 @@ export async function proxyAppSubdomain(ctx: BaseCtx): Promise<boolean> {
   const maxAgeSeconds = deps.portalSession?.maxAgeSeconds;
   const matchesTenant = (s: { t?: string }) => (s.t ?? ctx.bootTenant) === ctx.tenant?.id;
   let session = sessionSecret
-    ? portalSession(req.headers.cookie, sessionSecret, Date.now(), maxAgeSeconds, matchesTenant)
+    ? portalSession(req.headers.cookie, sessionSecret, Date.now(), maxAgeSeconds, matchesTenant, rawHost)
     : null;
   const dest = req.headers["sec-fetch-dest"];
   const site = req.headers["sec-fetch-site"];
@@ -886,6 +886,7 @@ export async function proxyAppSubdomain(ctx: BaseCtx): Promise<boolean> {
       Date.now(),
       maxAgeSeconds,
       matchesTenant,
+      rawHost,
     );
     if (frameSession && (!session || matchesTenant(frameSession))) session = frameSession;
   }
