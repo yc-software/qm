@@ -1567,13 +1567,11 @@ export function createChatSurface(
     mountReadOnly(
       s,
       itemsToMessages(split.current, transcriptModel()),
-      currentEarlierCount(s, page.earlierItems ?? 0),
-      page.items?.[0]?.seq ?? null,
+      0,
+      null,
       itemsToMessages(split.inherited, transcriptModel()),
     );
-    if (chatState.sessionId === s.id) chatState.loadedPage = { sessionId: s.id, page };
-    setTranscriptMetadata(page);
-    drawActiveChat();
+    if (chatState.sessionId === s.id) setTranscriptWindow(page);
   }
 
   function welcomeGreeting(animate = true): TemplateResult {
