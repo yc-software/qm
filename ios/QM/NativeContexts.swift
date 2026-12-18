@@ -324,10 +324,14 @@ struct ContextDetailView: View {
   @ViewBuilder
   private func resourceDestination(_ resource: Resource) -> some View {
     switch resource {
-    case .apps: NativeAppsView(client: model.client, user: identity.user, scope: context.scopeId)
+    case .apps:
+      NativeAppsView(
+        client: model.client, user: identity.user, personalScope: identity.personalScope,
+        scope: context.scopeId)
     case .files: NativeFilesView(client: model.client, scope: context.scopeId)
     case .skills:
-      NativeSkillsView(client: model.client, user: identity.user, scope: context.scopeId)
+      NativeSkillsView(
+        client: model.client, personalScope: identity.personalScope, scope: context.scopeId)
     case .model: RuntimeControlsView(client: model.client, scopeID: context.scopeId)
     }
   }

@@ -27,7 +27,7 @@ final class LateResponseProtocol: URLProtocol, @unchecked Sendable {
       url: request.url!, statusCode: 200, httpVersion: nil,
       headerFields: ["Set-Cookie": "portal_session=late-renewal; Path=/; HttpOnly"])!
     client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-    client?.urlProtocol(self, didLoad: Data(#"{"user":"alice"}"#.utf8))
+    client?.urlProtocol(self, didLoad: Data(#"{"user":"alice","personalScope":"personal:a"}"#.utf8))
     client?.urlProtocolDidFinishLoading(self)
   }
 }

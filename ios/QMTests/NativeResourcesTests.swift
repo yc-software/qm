@@ -147,7 +147,7 @@ final class NativeResourcesTests: XCTestCase {
     XCTAssertEqual(model.files.map(\.id), ["first", "second"])
   }
 
-  func testContextRefreshIncludesAccountDraftsAndRemovesEmptyDrafts() async throws {
+  func testContextRefreshIncludesPendingSendsAndDropsSettledOnes() async throws {
     let client = client()
     let user = UUID().uuidString
     let account = client.baseURL.absoluteString + user
@@ -156,12 +156,13 @@ final class NativeResourcesTests: XCTestCase {
       id: "draft", scopeId: "group:launch", threadRef: "web:draft", surface: "web",
       localOnly: true)
     let drafts = DraftStore(account: account, thread: conversation.threadRef)
-    try drafts.write(.init(text: "Unsent draft", conversation: conversation))
+    try drafts.write(
+      .init(pending: .init(text: "Unsent draft", idempotencyKey: "k"), conversation: conversation))
     let model = ContextsModel(client: client, user: user)
     await model.loadConversations(conversation.scopeId)
     XCTAssertEqual(model.conversations[conversation.scopeId]?.first?.label, "Unsent draft")
     XCTAssertEqual(model.conversations[conversation.scopeId]?.first?.localOnly, true)
-    try drafts.write(.init())
+    try drafts.write(.init(text: "Unsent draft", conversation: conversation))
     await model.loadConversations(conversation.scopeId)
     XCTAssertEqual(model.conversations[conversation.scopeId], [])
   }

@@ -101,7 +101,7 @@ struct RootView: View {
       .navigationDestination(for: Page.self) { page in
         if let client = model.client, let identity = model.identity {
           switch page {
-          case .search: SearchView(client: client, user: identity.user)
+          case .search: SearchView(client: client, identity: identity)
           case .archived:
             archivedConversations
               .task { await model.select(.archived) }

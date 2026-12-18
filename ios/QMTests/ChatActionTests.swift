@@ -403,7 +403,7 @@ final class ChatActionTests: XCTestCase {
 
   func testDismissingASuggestedActivityRemovesItOnceTheServerConfirms() async throws {
     let identity = Identity(
-      user: "test", companyName: nil, displayName: nil,
+      user: "test", personalScope: "personal:test", companyName: nil, displayName: nil,
       suggestedActivities: ["a", "b", "c", "d"].map {
         SuggestedActivity(id: $0, title: "Activity \($0)", prompt: "Do \($0)", icon: nil)
       })
@@ -424,7 +424,7 @@ final class ChatActionTests: XCTestCase {
 
   func testSuggestedActivitiesAreDismissibleOnlyWhenGenerated() throws {
     var identity = Identity(
-      user: "test", companyName: nil, displayName: nil,
+      user: "test", personalScope: "personal:test", companyName: nil, displayName: nil,
       suggestedActivities: ["a", "b", "c", "d"].map {
         SuggestedActivity(id: $0, title: "Activity \($0)", prompt: "Do \($0)", icon: nil)
       })
