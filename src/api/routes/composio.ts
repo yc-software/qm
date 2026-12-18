@@ -388,7 +388,7 @@ async function scopeReport(
   if (!config.scopes.length) return empty;
   let scopes: string[];
   if (reported) {
-    scopes = reported.split(/\s+/);
+    scopes = reported.split(" ").filter(Boolean);
   } else {
     if (config.updatedAt <= Date.parse(String(account.created_at))) return empty;
     const asked = await scopesOf(ctx, key, "connected_accounts", account.id, (body) => body.requested_scopes);
