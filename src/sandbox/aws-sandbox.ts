@@ -35,6 +35,7 @@ import {
   createS3SnapshotStore,
   HOME_SNAPSHOT_PRUNE,
   homeSnapshotKeys,
+  retryIntervalMs,
   snapshotDue,
   type SnapshotBookkeeping,
 } from "./home-snapshot.ts";
@@ -221,10 +222,8 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
     );
   const parked = (rec: StoredMicrovm): boolean =>
     !(rec.orgId && rec.orgId !== configOrgId()) && !rec.provisioning && !activeByMicrovm.has(rec.microvmId);
-  const failingFor = (rec: StoredMicrovm): number =>
-    (rec.lastSnapshotAttemptMs ?? 0) - (rec.lastSnapshotMs ?? rec.createdAtMs);
   const unsaved = (rec: StoredMicrovm): boolean =>
-    parked(rec) && snapshotDue(rec, { homeUnchanged: true }, Math.max(snapshotIntervalMs, failingFor(rec)));
+    parked(rec) && snapshotDue(rec, { homeUnchanged: true }, retryIntervalMs(rec, snapshotIntervalMs));
   const idleSince = (rec: StoredMicrovm, cutoff: number): boolean =>
     parked(rec) && !!rec.lastActivityMs && rec.lastActivityMs <= cutoff;
 
@@ -586,7 +585,17 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
     const rec = await store.get(scope);
     if (!rec || !unsaved(rec)) return;
     const desc = await api.tryGetMicrovm(rec.microvmId);
-    if (desc?.state !== "SUSPENDED") return;
+    if (!desc || desc.state === "TERMINATED" || desc.state === "TERMINATING") {
+      reportError(
+        "sandbox_snapshot",
+        "unsaved_home_lost",
+        `microVM is ${desc?.state ?? "gone"} with unsaved home changes`,
+        scope,
+      );
+      await store.delete(scope);
+      return;
+    }
+    if (desc.state !== "SUSPENDED") return;
     endpointById.set(rec.microvmId, rec.endpoint);
     await saveHome(scope, rec, "sweep_snapshot_failed", desc);
     await api
@@ -602,7 +611,10 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
       await store.delete(scope).catch(swallowAs("aws-sandbox: forget terminated microVM", undefined));
       return false;
     }
-    if (rec.homeDirty !== false) return false;
+    if (rec.homeDirty !== false) {
+      reportError("sandbox_reap", "deep_idle_reap_deferred", "home has unsaved changes; waiting for a save", scope);
+      return false;
+    }
     try {
       await api.terminate(rec.microvmId);
       await store.delete(scope);
