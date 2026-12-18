@@ -270,6 +270,7 @@ test("an app uses a connection standing-granted to its home, while the grant las
   assert.ok(h.audits.some((e) => e.action === "connector.broker.use" && e.detail?.endsWith(`grant:${grant!.id}`)));
   await kc.createGrant({ ...grant!, mode: "once" });
   assert.equal((await h.broker(get("gmail.googleapis.com"))).status, 200);
+  assert.ok(h.audits.at(-1)!.detail!.endsWith(`grant:${grant!.id}`));
   kc.prepareMaterialize = async (id, ...rest) =>
     prepareMaterialize(id, ...rest).finally(() => kc.revokeGrant(CO_MANAGER, id));
   assert.equal((await h.broker(get("gmail.googleapis.com"))).json.error, "connector_unavailable");

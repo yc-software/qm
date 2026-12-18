@@ -63,10 +63,16 @@ export async function brokerConnectorCall(opts: {
   const granted =
     lent || publishedApp.public
       ? undefined
-      : (await turnScopeGrants(opts.tokens, publishedApp.ownerScopeId, undefined, false)).find(
-          ({ grant, credential }) =>
-            grant.mode === "standing" && credential.managed === "connector" && credential.host === host,
-        );
+      : (
+          await turnScopeGrants(
+            opts.tokens,
+            publishedApp.ownerScopeId,
+            undefined,
+            false,
+            ({ grant, credential }) =>
+              grant.mode === "standing" && credential.managed === "connector" && credential.host === host,
+          )
+        )[0];
   if (!lent && !granted)
     return deny(
       403,
