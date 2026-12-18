@@ -694,7 +694,8 @@ a.chat-row-open {
   flex: none;
   flex-direction: column;
   box-sizing: border-box;
-  width: 304px;
+  width: var(--bot-rail-w, 304px);
+  max-width: 40vw;
   min-height: 0;
   padding: 6px 8px 12px;
   overflow-y: auto;

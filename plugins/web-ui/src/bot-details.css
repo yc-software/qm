@@ -125,6 +125,6 @@
     flex-basis: 24vw;
   }
   .layout.bot-rail-shown .bot-rail {
-    width: 24vw;
+    width: var(--bot-rail-w, 24vw);
   }
 }

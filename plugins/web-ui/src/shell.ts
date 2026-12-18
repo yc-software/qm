@@ -282,12 +282,17 @@ trackVisualViewport();
 
 const SIDEBAR_MIN_W = 200;
 const SIDEBAR_MAX_W = 520;
-const SIDEBAR_W_KEY = "webui:sidebar-w";
+
+function sidebarPane(): string {
+  return botRailShown() ? "bot-rail" : "sidebar";
+}
 
 function applySavedSidebarWidth(): void {
-  const saved = Number(localStorage.getItem(SIDEBAR_W_KEY));
-  if (Number.isFinite(saved) && saved >= SIDEBAR_MIN_W && saved <= SIDEBAR_MAX_W) {
-    document.documentElement.style.setProperty("--sidebar-w", `${saved}px`);
+  for (const pane of ["sidebar", "bot-rail"]) {
+    const saved = Number(localStorage.getItem(`webui:${pane}-w`));
+    if (Number.isFinite(saved) && saved >= SIDEBAR_MIN_W && saved <= SIDEBAR_MAX_W) {
+      document.documentElement.style.setProperty(`--${pane}-w`, `${saved}px`);
+    }
   }
 }
 
@@ -295,7 +300,8 @@ function startSidebarResize(e: PointerEvent): void {
   e.preventDefault();
   const handle = e.currentTarget as HTMLElement;
   const startX = e.clientX;
-  const sidebar = (appEl as HTMLElement).querySelector<HTMLElement>(".sidebar");
+  const pane = sidebarPane();
+  const sidebar = (appEl as HTMLElement).querySelector<HTMLElement>(`.${pane}`);
   if (!sidebar) return;
   const startW = sidebar.getBoundingClientRect().width;
   handle.setPointerCapture(e.pointerId);
@@ -303,14 +309,14 @@ function startSidebarResize(e: PointerEvent): void {
   let w = startW;
   const onMove = (ev: PointerEvent) => {
     w = Math.min(SIDEBAR_MAX_W, Math.max(SIDEBAR_MIN_W, startW + (ev.clientX - startX)));
-    document.documentElement.style.setProperty("--sidebar-w", `${w}px`);
+    document.documentElement.style.setProperty(`--${pane}-w`, `${w}px`);
   };
   const onUp = () => {
     handle.removeEventListener("pointermove", onMove);
     handle.removeEventListener("pointerup", onUp);
     handle.removeEventListener("lostpointercapture", onUp);
     document.body.classList.remove("resizing-sidebar");
-    localStorage.setItem(SIDEBAR_W_KEY, String(Math.round(w)));
+    localStorage.setItem(`webui:${pane}-w`, String(Math.round(w)));
   };
   handle.addEventListener("pointermove", onMove);
   handle.addEventListener("pointerup", onUp);
@@ -318,8 +324,9 @@ function startSidebarResize(e: PointerEvent): void {
 }
 
 function resetSidebarWidth(): void {
-  document.documentElement.style.removeProperty("--sidebar-w");
-  localStorage.removeItem(SIDEBAR_W_KEY);
+  const pane = sidebarPane();
+  document.documentElement.style.removeProperty(`--${pane}-w`);
+  localStorage.removeItem(`webui:${pane}-w`);
 }
 
 const ICON = {
@@ -599,6 +606,7 @@ export function mountShell(): void {
           <div class="sidebar-footer" id="sidebar-footer"></div>
         </aside>
         <button class="sidebar-scrim" type="button" aria-label="Close sidebar" @click=${toggleSidebar}></button>
+        <aside class="bot-rail" id="bot-rail" aria-label="Bots"></aside>
         <div
           class="sidebar-resize-handle"
           role="separator"
@@ -615,7 +623,6 @@ export function mountShell(): void {
         >
           ${icon(Menu, 20)}
         </button>
-        <aside class="bot-rail" id="bot-rail" aria-label="Bots"></aside>
         <section class="main" id="main" tabindex="-1">
           <div class="empty">Pick a conversation, or start a new chat.</div>
         </section>
