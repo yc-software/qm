@@ -280,9 +280,6 @@ if (!appEl) throw new Error("missing #app");
 let sidebarOpen = !isPhone();
 trackVisualViewport();
 
-const SIDEBAR_MIN_W = 200;
-const SIDEBAR_MAX_W = 520;
-
 function sidebarPane(): string {
   return botRailShown() ? "bot-rail" : "sidebar";
 }
@@ -290,7 +287,7 @@ function sidebarPane(): string {
 function applySavedSidebarWidth(): void {
   for (const pane of ["sidebar", "bot-rail"]) {
     const saved = Number(localStorage.getItem(`webui:${pane}-w`));
-    if (Number.isFinite(saved) && saved >= SIDEBAR_MIN_W && saved <= SIDEBAR_MAX_W) {
+    if (Number.isFinite(saved) && saved > 0) {
       document.documentElement.style.setProperty(`--${pane}-w`, `${saved}px`);
     }
   }
@@ -306,9 +303,8 @@ function startSidebarResize(e: PointerEvent): void {
   const startW = sidebar.getBoundingClientRect().width;
   handle.setPointerCapture(e.pointerId);
   document.body.classList.add("resizing-sidebar");
-  let w = startW;
   const onMove = (ev: PointerEvent) => {
-    w = Math.min(SIDEBAR_MAX_W, Math.max(SIDEBAR_MIN_W, startW + (ev.clientX - startX)));
+    const w = Math.max(0, startW + ev.clientX - startX);
     document.documentElement.style.setProperty(`--${pane}-w`, `${w}px`);
   };
   const onUp = () => {
@@ -316,7 +312,9 @@ function startSidebarResize(e: PointerEvent): void {
     handle.removeEventListener("pointerup", onUp);
     handle.removeEventListener("lostpointercapture", onUp);
     document.body.classList.remove("resizing-sidebar");
-    localStorage.setItem(`webui:${pane}-w`, String(Math.round(w)));
+    const width = sidebar.offsetWidth;
+    document.documentElement.style.setProperty(`--${pane}-w`, `${width}px`);
+    localStorage.setItem(`webui:${pane}-w`, String(width));
   };
   handle.addEventListener("pointermove", onMove);
   handle.addEventListener("pointerup", onUp);

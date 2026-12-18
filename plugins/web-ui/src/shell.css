@@ -152,7 +152,7 @@ body {
 
 .sidebar {
   anchor-name: --qm-sidebar;
-  width: var(--sidebar-w);
+  width: clamp(200px, var(--sidebar-w), 520px);
   flex-shrink: 0;
   box-sizing: border-box;
   border-right: 1px solid var(--border);
