@@ -21,7 +21,7 @@ Connect them here, then do the work with their skill, which runs over the same c
 
 ### Raw requests
 
-Those skills call `POST /v1/composio/proxy`, which forwards one raw request to the app's own API through the caller's connection, and only reaches those apps' API hosts. Use `execute` below for every other app.
+Those skills call `POST /v1/composio/proxy`, which forwards one raw request to the app's own API through the caller's connection, and only reaches those apps' API hosts and GitHub's REST API (`https://api.github.com`, for calls GitHub's tools don't cover). Use `execute` below for every other app. Git itself (`git clone`/`push` to github.com) does not go through a connection.
 
 - Body: `{"method","url","query"?,"headers"?,"body"?|"bodyBase64"?,"accountId"?}` — the same method, URL, query, headers and JSON body as a direct call, without Authorization.
 - The reply is the provider's own status and body; read it exactly as the direct call's.
