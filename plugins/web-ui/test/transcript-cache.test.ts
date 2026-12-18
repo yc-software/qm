@@ -22,9 +22,11 @@ const env = await browserEnv({
     requests.push(path);
     if (failing.has(path)) return Response.json({ error: "boom" }, { status: 500 });
     if (url.pathname === "/api/sessions/tails")
-      return Response.json(
-        url.searchParams.getAll("id").map((id) => ({ id, preview: transcripts.get(id)?.slice(-2) })),
-      );
+      return Response.json({
+        previews: url.searchParams
+          .getAll("id")
+          .map((id) => ({ id, preview: transcripts.get(id)?.slice(-2), hasEarlier: true })),
+      });
     if (url.pathname === "/api/runtime-config")
       return Response.json({
         scopeId: "personal:tester",

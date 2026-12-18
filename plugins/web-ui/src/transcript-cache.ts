@@ -20,12 +20,11 @@ export async function warmTranscripts(ids: string[]): Promise<void> {
   for (const id of missing) pending.add(id);
   try {
     const qs = new URLSearchParams(missing.map((id) => ["id", id]));
-    const tails = await api<Array<{ id: string; preview: TranscriptPage["items"]; hasEarlier: boolean }>>(
+    const { previews } = await api<{ previews: Array<{ id: string; preview: TranscriptPage["items"] }> }>(
       `/api/sessions/tails?${qs}`,
     );
     if (pending !== warming) return;
-    for (const { id, preview, hasEarlier } of tails)
-      if (!cache.has(id)) storeTranscript(id, { items: preview, earlierItems: hasEarlier ? 1 : 0 });
+    for (const { id, preview } of previews) if (!cache.has(id)) storeTranscript(id, { items: preview });
   } catch (error) {
     swallow("web-ui: preload recent transcripts", error);
   } finally {

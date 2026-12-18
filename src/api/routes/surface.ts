@@ -608,9 +608,8 @@ async function sessionTails(ctx: ApiCtx): Promise<void> {
   const viewer = ctx.url.searchParams.get("viewer");
   const ids = [...new Set(ctx.url.searchParams.getAll("id"))];
   if (!viewer) return sendJson(ctx.res, 400, { error: "viewer required" });
-  if (ids.length > RECENT_BOT_SESSIONS)
-    return sendJson(ctx.res, 400, { error: "batch_too_large", maxSessions: RECENT_BOT_SESSIONS });
-  return sendJson(ctx.res, 200, await ctx.app.sessionTails(viewer, ids));
+  const previews = await ctx.app.sessionTails(viewer, ids.slice(0, RECENT_BOT_SESSIONS));
+  return sendJson(ctx.res, 200, { previews, remainingIds: ids.slice(RECENT_BOT_SESSIONS) });
 }
 
 const DEFAULT_SESSION_PAGE = 50;
