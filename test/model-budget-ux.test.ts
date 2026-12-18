@@ -63,6 +63,6 @@ test("cap hit in a workspace with its own key points at that key and leaves admi
     const deliveries = createDeliveryStore();
     const deps = { admin: fakeAdmin, deliveries, chatWebUrl: URL, ownModelProviders: async () => new Set(["openai"]) };
     const msg = await handleModelBudgetCap(deps, tenant, { kind: "dm" }, member, false, undefined);
-    assert.ok(msg.includes("which runs on the workspace's own key"), msg);
+    assert.ok(msg.includes("its own model provider key couldn't answer"), msg);
     assert.deepEqual(await deliveries.claimPending("principal", 60_000), []);
   }));
