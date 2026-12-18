@@ -282,11 +282,6 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
       }
     }
     const asked = batch.messages.some((m) => m.ts === decision.askedBy && canAsk(m));
-    const activeIds =
-      solicited || !deps.signals
-        ? []
-        : await deps.runs.activeSessionIds().catch(swallowAs("ambient: active session ids", [] as string[]));
-    const context = { solicited, audience, activeIds };
     const part = (bot: boolean): AmbientBatch => {
       const other = new Set(batch.messages.filter((m) => Boolean(m.bot) !== bot).map((m) => m.ts));
       return {
@@ -295,13 +290,23 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
         recent: batch.recent.filter((m) => !other.has(m.ts)),
       };
     };
-    const outcomes = await Promise.allSettled(
-      !solicited && asked && batch.messages.some((m) => m.bot)
-        ? [
-            startAmbientWorker(part(true), { act: true }, false, context),
-            startAmbientWorker(part(false), decision, true, context),
-          ]
-        : [startAmbientWorker(batch, decision, asked, context)],
+    const outcomes = await deps.advisoryLock.withLock(
+      `ambient-start:${orgIdOf()}:${batch.surface}:${batch.container}`,
+      async () => {
+        const activeIds =
+          solicited || !deps.signals
+            ? []
+            : await deps.runs.activeSessionIds().catch(swallowAs("ambient: active session ids", [] as string[]));
+        const context = { solicited, audience, activeIds };
+        return Promise.allSettled(
+          !solicited && asked && batch.messages.some((m) => m.bot)
+            ? [
+                startAmbientWorker(part(true), { act: true }, false, context),
+                startAmbientWorker(part(false), decision, true, context),
+              ]
+            : [startAmbientWorker(batch, decision, asked, context)],
+        );
+      },
     );
     return (
       outcomes
