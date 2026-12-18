@@ -32,14 +32,27 @@ export type ProviderErrorCode =
   | "transient"
   | "unknown";
 
+export interface OwnKeyFailure {
+  provider: string;
+  code: ProviderErrorCode;
+  message: string;
+}
+
 export class ProviderTurnError extends Error {
   readonly code: ProviderErrorCode;
   readonly retryable: boolean;
   readonly status?: number;
   readonly raw: string;
+  readonly ownKeyFailure?: OwnKeyFailure;
   constructor(
     message: string,
-    info: { code: ProviderErrorCode; retryable: boolean; status?: number | undefined; raw: string },
+    info: {
+      code: ProviderErrorCode;
+      retryable: boolean;
+      status?: number | undefined;
+      raw: string;
+      ownKeyFailure?: OwnKeyFailure | undefined;
+    },
   ) {
     super(message);
     this.name = "ProviderTurnError";
@@ -47,6 +60,7 @@ export class ProviderTurnError extends Error {
     this.retryable = info.retryable;
     if (info.status !== undefined) this.status = info.status;
     this.raw = info.raw;
+    if (info.ownKeyFailure) this.ownKeyFailure = info.ownKeyFailure;
   }
 }
 
@@ -100,18 +114,34 @@ const GENERIC_TURN_FAILURE = "That turn failed and couldn't be completed. The de
 export const MODEL_BUDGET_TEXT =
   "This workspace has used up its included model budget. Ask an admin to add an organization API key.";
 
+const PROVIDER_NAMES: Record<string, string> = { anthropic: "Anthropic", openai: "OpenAI", openrouter: "OpenRouter" };
+const OWN_KEY_REASONS: Partial<Record<ProviderErrorCode, string>> = {
+  account: "is out of quota or credits",
+  auth: "was rejected as invalid or revoked",
+  rate_limit: "is being rate limited",
+};
+
+function ownKeyFailureMessage(
+  failure: OwnKeyFailure,
+  opts: { isAdmin?: boolean | undefined; providersUrl?: string | undefined; supportUrl?: string | undefined },
+): string {
+  const provider = PROVIDER_NAMES[failure.provider] ?? failure.provider;
+  const what = `This workspace's included model budget is used up, and its ${provider} API key ${OWN_KEY_REASONS[failure.code] ?? "returned an error"}.`;
+  if (!opts.isAdmin) return `${what} Pick another model, or ask an admin to check the ${provider} key.`;
+  const where = opts.providersUrl ? `: ${opts.providersUrl}` : " in Settings → Onboarding.";
+  const help = opts.supportUrl ? ` Questions: ${opts.supportUrl}` : "";
+  return `${what} ${provider} said: ${failure.message}\nFix or replace the key${where}${help}`;
+}
+
 export function modelBudgetMessage(opts: {
   isAdmin?: boolean;
   providersUrl?: string;
   settingsUrl?: string;
   personalModelAuth?: boolean;
-  ownKey?: boolean;
+  ownKeyFailure?: OwnKeyFailure | undefined;
+  supportUrl?: string | undefined;
 }): string {
-  if (opts.ownKey) {
-    const where = opts.providersUrl ? `: ${opts.providersUrl}` : " in Settings → Onboarding";
-    const next = opts.isAdmin ? `Check that key${where}` : "Ask an admin to check it";
-    return `This workspace's included model budget is used up, and this turn couldn't continue on the workspace's own model provider key. ${next}.`;
-  }
+  if (opts.ownKeyFailure) return ownKeyFailureMessage(opts.ownKeyFailure, opts);
   if (opts.isAdmin) {
     return opts.providersUrl
       ? `This workspace has used up its included model budget. Add your own Anthropic, OpenAI, or OpenRouter API key to keep running: ${opts.providersUrl}`

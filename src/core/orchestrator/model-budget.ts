@@ -5,17 +5,18 @@ import { principalDestination } from "../../reach/reach.ts";
 import type { Tenant } from "../../tenants/context.ts";
 import { appAccount, viaApp, type Conversation, type Principal, type WornPersona } from "../../types.ts";
 import { adminProvidersUrl, personalSettingsUrl } from "../../util/admin-links.ts";
-import { swallow, swallowAs } from "../../util/errors.ts";
-import { modelBudgetMessage } from "../turn-error.ts";
+import { swallow } from "../../util/errors.ts";
+import { modelBudgetMessage, type OwnKeyFailure } from "../turn-error.ts";
 import type { OrchestratorDeps } from "./types.ts";
 
 export async function handleModelBudgetCap(
-  deps: Pick<OrchestratorDeps, "admin" | "deliveries" | "chatWebUrl" | "userModelCredentials" | "ownModelProviders">,
+  deps: Pick<OrchestratorDeps, "admin" | "deliveries" | "chatWebUrl" | "userModelCredentials">,
   tenant: Tenant,
   conversation: Pick<Conversation, "kind">,
   actor: Principal,
   external: boolean,
   persona: WornPersona | undefined,
+  cause: { ownKeyFailure?: OwnKeyFailure | undefined; supportUrl?: string | undefined } = {},
 ): Promise<string> {
   const providersUrl = deps.chatWebUrl ? adminProvidersUrl(deps.chatWebUrl) : undefined;
   const settingsUrl = deps.chatWebUrl ? personalSettingsUrl(deps.chatWebUrl) : undefined;
@@ -31,13 +32,9 @@ export async function handleModelBudgetCap(
     }
   }
   const isAdmin = internalMember && inDm && adminStatusFromGrants(grants, actor.id).isAdmin;
-  const ownProviders = await deps
-    .ownModelProviders?.()
-    .catch(swallowAs("orchestrator: own model providers for model budget cap", undefined));
-  const ownKey = Boolean(ownProviders?.size);
 
-  if (grants.length && !ownKey) {
-    const adminNotice = modelBudgetMessage({ isAdmin: true, providersUrl });
+  if (grants.length) {
+    const adminNotice = modelBudgetMessage({ ...cause, isAdmin: true, providersUrl });
     const dayBucket = Math.floor(Date.now() / 86_400_000);
     const seen = new Set<string>();
     const targets: Array<{ id: string; key: string }> = [];
@@ -63,10 +60,10 @@ export async function handleModelBudgetCap(
   }
 
   return modelBudgetMessage({
+    ...(internalMember ? cause : {}),
     isAdmin,
     providersUrl: isAdmin ? providersUrl : undefined,
     settingsUrl: internalMember ? settingsUrl : undefined,
     personalModelAuth: internalMember && Boolean(deps.userModelCredentials),
-    ownKey: internalMember && ownKey,
   });
 }

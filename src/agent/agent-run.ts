@@ -811,7 +811,7 @@ export function createAgent(opts?: AgentOptions): Agent {
               if (isCancelAbortError(e)) wallClock = "aborted";
               return false;
             }
-            fallbackFailure = fallbackFailed(failure, fallback, e);
+            fallbackFailure = fallbackFailed(failure, route, fallback, e);
             throw fallbackFailure;
           }
         };
@@ -1167,7 +1167,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         try {
           return await summarize(fallback);
         } catch (fallbackError) {
-          throw fallbackFailed(failure, fallback, fallbackError);
+          throw fallbackFailed(failure, primary, fallback, fallbackError);
         }
       }
     },
