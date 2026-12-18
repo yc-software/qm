@@ -79,6 +79,7 @@ function fixture(t: TestContext) {
                 body.channelRosterIds,
                 body.channelRevocations,
                 body.partialChannels,
+                body.channelObservedIds,
               )
             : true;
           const groups = body.groupMembers
@@ -245,6 +246,18 @@ test("channel and group membership reflect the latest local roster", async (t) =
   }
 });
 
+test("failed member fetches keep the last rosters through a full crawl", async (t) => {
+  const { core, advance, store } = fixture(t);
+  const a = core([channel("C_ONE", true)]);
+  a.state.groups.push(channel("G_ONE"));
+  await a.refresh();
+  advance(1_800_000);
+  a.state.failMembers = true;
+  await a.refresh();
+  assert.equal(await store.channelMembership("C_ONE", "U_ONE"), true);
+  assert.equal(await store.groupMembership("G_ONE", "U_ONE"), true);
+});
+
 test("a targeted group refresh leaves unrelated rosters alone", async (t) => {
   const { core, store, advance } = fixture(t);
   const a = core();
@@ -256,28 +269,22 @@ test("a targeted group refresh leaves unrelated rosters alone", async (t) => {
   await a.directory.forceDirectorySync(a.client, "G_ONE");
   await a.directory.forceDirectorySync(a.client, "C_UNLISTED");
   assert.equal(a.state.memberCalls, calls + 1);
-  assert.deepEqual(await store.rosterPrincipalIds("group", "G_ONE"), []);
+  assert.equal(await store.groupMember("G_ONE", "U_ONE"), true);
   assert.equal(await store.groupMember("G_TWO", "U_ONE"), true);
   assert.equal(await store.channelMember("C_ONE", "U_ONE"), true);
 });
 
-for (const change of ["absent", "unavailable"] as const) {
-  test(`a targeted refresh clears a group whose roster is ${change}`, async (t) => {
-    const { core, store, advance } = fixture(t);
-    const a = core();
-    a.state.groups.push(channel("G_ONE"), channel("G_TWO"));
-    await a.refresh();
-    if (change === "absent") a.state.groups.shift();
-    else {
-      await store.replace([], Date.now() + 1);
-      a.state.failMembers = true;
-    }
-    advance(2);
-    await a.directory.forceDirectorySync(a.client, "G_ONE");
-    assert.deepEqual(await store.rosterPrincipalIds("group", "G_ONE"), []);
-    assert.equal(await store.groupMember("G_TWO", "U_ONE"), true);
-  });
-}
+test("a targeted refresh clears a group that is no longer listed", async (t) => {
+  const { core, store, advance } = fixture(t);
+  const a = core();
+  a.state.groups.push(channel("G_ONE"), channel("G_TWO"));
+  await a.refresh();
+  a.state.groups.shift();
+  advance(2);
+  await a.directory.forceDirectorySync(a.client, "G_ONE");
+  assert.deepEqual(await store.rosterPrincipalIds("group", "G_ONE"), []);
+  assert.equal(await store.groupMember("G_TWO", "U_ONE"), true);
+});
 
 test("a rejected full crawl is retried instead of throttling unpublished rosters", async (t) => {
   const { core, advance, store } = fixture(t);

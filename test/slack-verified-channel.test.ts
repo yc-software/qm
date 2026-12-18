@@ -107,15 +107,24 @@ test("failed persistence propagates to envelope recovery instead of declaring an
 });
 
 test("removed speakers and failed member classification do not publish", async () => {
-  for (const failure of ["removed", "members", "user"]) {
+  for (const failure of ["removed", "user"]) {
     const { state, store, observe } = fixture();
     await store.replaceChannels([{ channelId: "C_ONE", name: "room" }], [{ channelId: "C_ONE", principalId: "U_ONE" }]);
     if (failure === "removed") state.memberIds = [];
-    if (failure === "members") state.failMembers = true;
     if (failure === "user") state.failUser = true;
     assert.equal((await observe()).publishMembers, undefined);
     assert.deepEqual(await store.channelMemberIds("C_ONE"), []);
     assert.deepEqual(await store.rosterPrincipalIds("channel", "C_ONE"), []);
+  }
+});
+
+test("a failed member fetch keeps the stored channel and group rosters", async () => {
+  for (const is_mpim of [false, true]) {
+    const { state, store, observe } = fixture();
+    await observe({ name: "room", is_private: true, is_mpim });
+    state.failMembers = true;
+    assert.equal((await observe({ name: "room", is_private: true, is_mpim })).publishMembers, undefined);
+    assert.equal(await store[is_mpim ? "groupMembership" : "channelMembership"]("C_ONE", "U_ONE"), true);
   }
 });
 

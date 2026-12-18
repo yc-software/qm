@@ -129,18 +129,28 @@ export function createDirectorySync(deps: {
       });
     },
 
-    async replaceChannels(channels, channelMembers, syncedAt, channelRosterIds, revocations = [], partial = false) {
+    async replaceChannels(
+      channels,
+      channelMembers,
+      syncedAt,
+      channelRosterIds,
+      revocations = [],
+      partial = false,
+      channelObservedIds,
+    ) {
       if (partial && (syncedAt === undefined || !Number.isFinite(syncedAt) || channelMembers === undefined))
         return false;
       const byId = new Map<string, DirectoryChannel>();
       for (const c of channels) if (c.channelId && c.name) byId.set(c.channelId, c);
       let list = [...byId.values()];
       const listedIds = new Set(list.map((channel) => channel.channelId));
-
+      const observed = new Set(
+        channelMembers === undefined ? [] : (channelObservedIds ?? [...listedIds]).filter((id) => listedIds.has(id)),
+      );
       let rosterIds =
         channelMembers === undefined
           ? undefined
-          : new Set((channelRosterIds ?? [...listedIds]).filter((channelId) => listedIds.has(channelId)));
+          : new Set((channelRosterIds ?? [...listedIds]).filter((channelId) => observed.has(channelId)));
       let membershipRows =
         channelMembers === undefined
           ? undefined
@@ -152,6 +162,7 @@ export function createDirectorySync(deps: {
           ? []
           : [
               "rosters",
+              ...[...observed].map((channelId) => `o:${channelId}`),
               ...[...rosterIds!].map((channelId) => `r:${channelId}`),
               ...membershipRows.map((m) => `m:${m.channelId}|${m.principalId}`),
               ...revokedRows.map((m) => `x:${m.channelId}|${m.principalId}`),
@@ -201,18 +212,18 @@ export function createDirectorySync(deps: {
             await client.query(
               `WITH updated AS (
              INSERT INTO directory_channels (org_id, channel_id, name, name_lc, is_private, is_external, roster_known, observed_at)
-             SELECT $1, rows.*, CASE WHEN $8::boolean THEN $9::bigint END FROM unnest($2::text[], $3::text[], $4::text[], $5::boolean[], $6::boolean[], $7::boolean[]) AS rows
+             SELECT $1, rows.*, CASE WHEN rows.channel_id = ANY($8::text[]) THEN $9::bigint END FROM unnest($2::text[], $3::text[], $4::text[], $5::boolean[], $6::boolean[], $7::boolean[]) AS rows(channel_id)
              ON CONFLICT (tenant_id, org_id, channel_id) DO UPDATE SET
                name = EXCLUDED.name,
                name_lc = EXCLUDED.name_lc,
                is_private = EXCLUDED.is_private,
                is_external = EXCLUDED.is_external,
-               roster_known = EXCLUDED.roster_known OR (NOT $8 AND directory_channels.roster_known AND (directory_channels.is_external, directory_channels.is_private) = (EXCLUDED.is_external, EXCLUDED.is_private)),
+               roster_known = EXCLUDED.roster_known OR (EXCLUDED.observed_at IS NULL AND directory_channels.roster_known AND (directory_channels.is_external, directory_channels.is_private) = (EXCLUDED.is_external, EXCLUDED.is_private)),
                observed_at = COALESCE(EXCLUDED.observed_at, CASE WHEN (directory_channels.is_external, directory_channels.is_private) <> (EXCLUDED.is_external, EXCLUDED.is_private) THEN $9 END, directory_channels.observed_at)
              RETURNING channel_id, roster_known)
              DELETE FROM directory_channel_members m USING updated
              WHERE m.org_id = $1 AND m.channel_id = updated.channel_id
-               AND ($8 OR NOT updated.roster_known)`,
+               AND (updated.channel_id = ANY($8::text[]) OR NOT updated.roster_known)`,
               [
                 orgId,
                 channelIds,
@@ -221,7 +232,7 @@ export function createDirectorySync(deps: {
                 list.map((c) => !!c.isPrivate),
                 list.map((c) => !!c.isExternal),
                 list.map((c) => rosterIds?.has(c.channelId) ?? false),
-                membershipRows !== undefined,
+                [...observed],
                 syncedAt ?? Date.now(),
               ],
             );
@@ -245,7 +256,7 @@ export function createDirectorySync(deps: {
           return partial || protectedIds.size === 0;
         },
         partial,
-        channelMembers === undefined ? undefined : [...listedIds],
+        [...observed],
       );
     },
 
