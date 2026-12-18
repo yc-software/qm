@@ -1561,10 +1561,10 @@ export function createChatSurface(
       afterRefresh: () => void readOnly.refreshApprovals(),
     });
     void readOnly.refreshApprovals();
-    drawActiveChat(agent);
+    const forceScroll = !restoreScroll || readOnly.consumeFollowSend();
+    drawActiveChat(agent, { forceScroll });
     if (!priorHost) container.replaceChildren(host);
-    if (!restoreScroll || readOnly.consumeFollowSend()) scrollToBottom();
-    else restoreScroll();
+    if (!forceScroll) restoreScroll();
     ctx.ensureDeliveryStream();
     const runningSince = s.working ? s.workingSince : undefined;
     void resumeTrackedRun(agent, s.threadRef, normalStreamFn, onWork, runningSince, s.workingRun);
