@@ -2,7 +2,7 @@ import type { ClientSurface, ClientSurfaceSnapshot } from "../../../plugins/chas
 import cronstrue from "cronstrue";
 import { CronPattern } from "croner";
 import { retainedSnapshot } from "../../agent/context-snapshot.ts";
-import { DEFAULT_CRON_TIMEZONE } from "../../cron/schedule.ts";
+import { DEFAULT_CRON_TIMEZONE, intervalEnd } from "../../cron/schedule.ts";
 import {
   isSystemActor,
   type CandidateDestination,
@@ -548,7 +548,7 @@ function scheduleLabel(c: Cron): { label: string; timezone?: string } {
   const schedule = c.schedule;
   const timezone = schedule.timezone ?? DEFAULT_CRON_TIMEZONE;
   if (schedule.cron) return { label: shortCron(schedule.cron), timezone };
-  if (schedule.everyMs != null) return { label: shortInterval(schedule.everyMs) };
+  if (schedule.everyMs != null) return { label: shortInterval(schedule.everyMs) + intervalEnd(schedule) };
   const at = zonedParts(timezone, schedule.firstFireAt ?? c.createdAt);
   return {
     label: `once at ${at.year}-${at.month}-${at.day} ${clockTime(Number(at.hour), Number(at.minute))}`,

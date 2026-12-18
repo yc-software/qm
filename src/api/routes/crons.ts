@@ -34,6 +34,7 @@ function isCreateCron(b: unknown): b is CreateCronInput {
 }
 
 type CapabilityCronBody = {
+  watchKey?: unknown;
   runtime?: unknown;
   schedule?: unknown;
   title?: unknown;
@@ -174,9 +175,12 @@ async function createCron(ctx: ApiCtx): Promise<void> {
       });
     }
     if (!isCronRuntime(b.runtime)) return sendJson(res, 400, { error: "bad_request", message: "invalid cron runtime" });
+    if (b.watchKey !== undefined && typeof b.watchKey !== "string")
+      return sendJson(res, 400, { error: "bad_request", message: "watchKey must be a string" });
     const result = await ctx.deps.control.createCron(
       {
         schedule,
+        ...(b.watchKey !== undefined ? { watchKey: b.watchKey } : {}),
         ...(b.runtime !== undefined ? { runtime: b.runtime } : {}),
         ...(task !== undefined ? { action: task } : {}),
         ...(text !== undefined ? { text } : {}),

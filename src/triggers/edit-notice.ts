@@ -1,4 +1,5 @@
 import { actsAsScope, type Destination } from "../types.ts";
+import { intervalEnd } from "../cron/schedule.ts";
 import type { Cron, CronSchedule } from "./types.ts";
 import { principalDestination } from "../reach/reach.ts";
 import { personKeys } from "../directory/person.ts";
@@ -61,7 +62,8 @@ export function composeCronEditNotice(args: {
     else if (key === "title") verbs.push("renamed");
     else if (key === "note") verbs.push("left a shift-change note on");
     else if (key === "task" && !change) toClauses.push("to do something different");
-    else if (key === "schedule") toClauses.push(scheduleClause(args.detail?.schedule));
+    else if (key === "schedule")
+      toClauses.push(scheduleClause(args.detail?.schedule) + intervalEnd(args.detail?.schedule ?? {}));
     else if (key === "destination")
       toClauses.push(
         args.detail?.destinationLabel ? `to post to ${args.detail.destinationLabel}` : "to post somewhere new",

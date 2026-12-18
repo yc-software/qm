@@ -72,6 +72,29 @@ function agent(
   return { crons, deliveries, calls, scheduler, identity };
 }
 
+test("an interval wakes through its last slot, then retires even after scheduler recovery", async () => {
+  let now = Date.now();
+  const { crons, calls, scheduler } = agent(undefined, undefined, undefined, () => now);
+  const cron = await crons.create({
+    schedule: { firstFireAt: now, everyMs: 60_000, until: now + 120_000 },
+    action: "check status",
+    owner: "U1",
+    createdBy: "U1",
+    ownerScopeId: personalScope("U1"),
+  });
+  for (let i = 0; i < 3; i++) {
+    await scheduler.tick();
+    assert.equal(calls.length, i + 1);
+    now += 60_000;
+  }
+  const retired = await crons.get(cron.id);
+  assert.equal(retired?.enabled, false);
+  assert.equal(retired?.nextFireAt, undefined);
+  await crons.setEnabled(cron.id, true);
+  await schedulerWith({ crons, now: () => now, run: async () => assert.fail("expired interval fired") }).tick();
+  assert.equal((await crons.listFires(cron.id)).total, 3);
+});
+
 test("a fire's TurnRequest runs as the cron owner: the owner's authority is the fire's", async () => {
   const { crons, calls, scheduler } = agent();
   const cron = await crons.create({

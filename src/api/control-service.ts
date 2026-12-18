@@ -58,6 +58,7 @@ import { ambientTenant, type Tenant } from "../tenants/context.ts";
 import { isOwnScopeBotWork, loadsScopeContext } from "../resolution/context-filter.ts";
 
 export interface CronCreateRequest {
+  watchKey?: string;
   runtime?: Cron["runtime"];
   schedule: CronSchedule;
   title?: string;
@@ -639,6 +640,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       }
 
       const input: CreateCronInput = {
+        ...(req.watchKey !== undefined ? { watchKey: req.watchKey } : {}),
         schedule: withDefaultTimezone(req.schedule, capability),
         ...(req.runtime !== undefined ? { runtime: req.runtime } : {}),
         ...(req.action !== undefined ? { action: req.action } : {}),

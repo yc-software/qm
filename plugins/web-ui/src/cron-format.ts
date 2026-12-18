@@ -3,7 +3,7 @@ import { TZDate } from "@date-fns/tz";
 import { relTime } from "./ui.ts";
 
 export interface CronTimingView {
-  schedule: { everyMs?: number; firstFireAt?: number; cron?: string; timezone?: string };
+  schedule: { everyMs?: number; until?: number; firstFireAt?: number; cron?: string; timezone?: string };
   enabled: boolean;
   archived?: boolean;
   createdAt: number;
@@ -25,9 +25,15 @@ function humanizeCronInterval(ms: number): string {
   return `${Math.round(ms / 1000)}s`;
 }
 
+function intervalEnd({ until }: CronTimingView["schedule"]): string {
+  return until == null ? "" : ` until ${formatCronDateTime(until)}`;
+}
+
 export function cronScheduleSummary(c: Pick<CronTimingView, "schedule">): string {
   if (c.schedule.cron) return `cron ${c.schedule.cron.trim().replace(/\s+/g, " ")}`;
-  return c.schedule.everyMs != null ? `every ${humanizeCronInterval(c.schedule.everyMs)}` : "one-time";
+  return c.schedule.everyMs != null
+    ? `every ${humanizeCronInterval(c.schedule.everyMs)}${intervalEnd(c.schedule)}`
+    : "one-time";
 }
 
 export function cronScheduleDetail(c: CronTimingView): string {
@@ -46,7 +52,7 @@ export function cronScheduleDetail(c: CronTimingView): string {
 export function cronNextFire(c: CronTimingView): number | null {
   if (c.archived || !c.enabled) return null;
   if (c.nextFireAt != null && Number.isFinite(c.nextFireAt)) return c.nextFireAt;
-  if (c.schedule.cron) return null;
+  if (c.schedule.cron || c.schedule.until != null) return null;
   if (c.lastFiredAt == null) return c.schedule.firstFireAt ?? c.createdAt;
   if (c.schedule.everyMs == null) return null;
   return c.lastFiredAt + c.schedule.everyMs;
@@ -223,7 +229,7 @@ export function describeSchedule(schedule: CronTimingView["schedule"]): string {
     if (preset.kind === "weekdays") return `Weekdays at ${time}`;
     return `Every ${WEEKDAYS[preset.day]} at ${time}`;
   }
-  if (schedule.everyMs != null) return everyPhrase(schedule.everyMs);
+  if (schedule.everyMs != null) return everyPhrase(schedule.everyMs) + intervalEnd(schedule);
   return schedule.firstFireAt != null
     ? `Once, ${formatCronDateTime(schedule.firstFireAt, Date.now(), schedule.timezone)}`
     : "Once";

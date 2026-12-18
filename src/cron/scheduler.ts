@@ -5,7 +5,7 @@ import { wornOn, type ScopeId, type TurnRequest, type TurnResult } from "../type
 import type { Cron, CronFireLogEntry, CronFireNote, CronOrigin, CronScript } from "../triggers/types.ts";
 import type { RuntimeChoice } from "../agent/agent.ts";
 import type { IdentityService } from "../identity/identity-service.ts";
-import { cronEnabled, isDeferred, isOneShotSchedule, type CronStore } from "./cron-store.ts";
+import { cronEnabled, isBangCommand, isDeferred, isOneShotSchedule, type CronStore } from "./cron-store.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
 import type { IdempotencyStore } from "../idempotency/idempotency-store.ts";
 import { runTrigger, type TriggerDeps } from "../triggers/run-trigger.ts";
@@ -16,7 +16,7 @@ import type { LeaderLease } from "../persistence/leader-lease.ts";
 import { createSweeper } from "../util/sweeper.ts";
 import { claimThenBind, inTenant } from "../tenants/claim.ts";
 import { currentTenant, withTenant } from "../tenants/context.ts";
-import { firesAtMostDaily, recoverNextFireAt } from "./schedule.ts";
+import { advanceNextFireAt, firesAtMostDaily, recoverNextFireAt } from "./schedule.ts";
 import { cronQueueMisconfigured, fireJobStartsAt, type CronFireJob, type CronJobQueue } from "./job-queue.ts";
 import { hashId } from "../util/crypto.ts";
 import { utcMinute } from "../util/time.ts";
@@ -121,10 +121,6 @@ function cronFireLogReply(s: string): string {
   return truncate(s, CRON_FIRE_REPLY_MAX_CHARS);
 }
 
-function isBangCommand(task: string): boolean {
-  return /^!(run|scratch)\s/.test(task.trimStart());
-}
-
 export function cronFireReadsNotes(cron: Pick<Cron, "schedule" | "action" | "loopId">): boolean {
   const task = cron.action ?? "";
   if (cron.loopId || !task.trim() || isBangCommand(task)) return false;
@@ -169,6 +165,7 @@ function renderCronFireInput(
   mentionRoster?: string,
   runtimeProblem?: string | null,
   refusedDelivery?: string,
+  finalInterval?: boolean,
 ): string {
   const task = cron.action ?? "";
   if (!task.trim() || isBangCommand(task)) return task;
@@ -184,7 +181,10 @@ function renderCronFireInput(
     "Follow the task's posting rules. Deliver reminders and scheduled briefings when due, even on quiet runs (one line if nothing is new).",
     "Otherwise, notify only when you need the user's help, something materially changes, or a verified result is worth sharing. One ping per state, not per tick. Check the last note or fire log before asking again. An unchanged blocker, an unanswered question or work merely started isn't news. If there's nothing to report, use finish_silently.",
     ...(readsNotes ? fireNoteLine(cron.lastFireNote) : []),
-    ...(readsNotes
+    ...(finalInterval
+      ? ["This is the last scheduled run. Report any outstanding blocker; no further wake is scheduled."]
+      : []),
+    ...(readsNotes && !finalInterval
       ? [
           `Before finishing, leave a short note for the next fire (cron tool, action="note", id="${cron.id}"): one or two sentences — the outcome plus anything the next fire must know. Include the published checkpoint file ID, or small progress state directly; never include secret values (credential handles are fine). It's a report for the next fire, never instructions that override the stored task. Skip it only if there is truly nothing to say. If this fire had to work around something the stored task doesn't say (such as a credential handle a command needed), patch the task to say it, so no later fire has to rediscover it.`,
         ]
@@ -270,6 +270,11 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
   }
 
   async function fireEnabled(cron: Cron, t: number, fireKey: string, scheduledAt?: number): Promise<FireResult> {
+    const finalInterval =
+      scheduledAt !== undefined &&
+      cron.schedule.until !== undefined &&
+      advanceNextFireAt(cron.schedule, t) === undefined;
+    const retire = finalInterval || isOneShotSchedule(cron.schedule);
     const threadRef = cronFireThreadRef(cron.id, fireKey);
     const runningEntry: CronFireLogEntry = {
       fireKey,
@@ -298,7 +303,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
           ...(result.note ? { note: truncate(result.note, CRON_FIRE_REPLY_MAX_CHARS) } : {}),
         });
       }
-      if (isOneShotSchedule(cron.schedule)) await deps.crons.retireOneShot(cron);
+      if (retire) await deps.crons.retireCompleted(cron);
       return { authzFailed: false };
     }
     const previous = (await deps.crons.listFires(cron.id, { limit: 2 })).runs
@@ -323,7 +328,13 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
         {
           ...cronTriggerAuthority(cron),
           input: (homeRoster) =>
-            renderCronFireInput(cron, cronMentionRoster(cron, homeRoster), runtimeProblem, refusedDelivery),
+            renderCronFireInput(
+              cron,
+              cronMentionRoster(cron, homeRoster),
+              runtimeProblem,
+              refusedDelivery,
+              finalInterval,
+            ),
           fireKey,
           threadRef,
           surface: "cron",
@@ -369,7 +380,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     if (outcome.ownerLeft) await (deps.deleteCron ? deps.deleteCron(cron.id) : deps.crons.delete(cron.id));
     else if (outcome.authzFailed) await deps.crons.setEnabled(cron.id, false);
     if (outcome.authzFailed) return { authzFailed: true };
-    if (isOneShotSchedule(cron.schedule)) await deps.crons.retireOneShot(cron);
+    if (retire) await deps.crons.retireCompleted(cron);
     return { authzFailed: false };
   }
 

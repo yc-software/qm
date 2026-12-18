@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { canReconfigureCron } from "../../plugins/chassis/src/cron.ts";
 import type { Destination } from "../types.ts";
 import type { Cron, CronFireLogEntry, CronFireNote, CronSchedule, CronScript } from "../triggers/types.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
@@ -24,6 +25,7 @@ import { claimThenBind, type ClaimedRow } from "../tenants/claim.ts";
 import { currentTenant } from "../tenants/context.ts";
 
 export interface CreateCronInput extends CreateTriggerInput {
+  watchKey?: string;
   runtime?: Cron["runtime"];
   enabled?: boolean;
   schedule: Cron["schedule"];
@@ -80,7 +82,7 @@ export interface CronStore {
   latestFireForThread(id: string, threadRef: string): Promise<CronFireLogEntry | undefined>;
   setFireNote(id: string, note: CronFireNote): Promise<"applied" | "superseded" | "missing">;
   markFired(fired: Pick<Cron, "id" | "schedule">, at: number, scheduledAt?: number): Promise<void>;
-  retireOneShot(fired: Pick<Cron, "id" | "schedule">): Promise<void>;
+  retireCompleted(fired: Pick<Cron, "id" | "schedule">): Promise<void>;
   markAttempted(id: string, at: number): Promise<void>;
   defer(id: string, until: number): Promise<void>;
   claimSlot(id: string, scheduledAt: number, at: number): Promise<boolean>;
@@ -91,6 +93,43 @@ export interface CronStore {
     priorLastFiredAt: number | undefined,
   ): Promise<void>;
   due(now: number): Promise<Array<Cron & { scheduledAt: number; tenantId: string }>>;
+}
+
+export function isBangCommand(task: string): boolean {
+  return /^!(run|scratch)\s/.test(task.trimStart());
+}
+
+export function assertWatch(input: CreateCronInput) {
+  if (canReconfigureCron(input)) return;
+  if (
+    typeof input.watchKey !== "string" ||
+    !input.watchKey.trim() ||
+    !input.sessionRef ||
+    !input.action?.trim() ||
+    isBangCommand(input.action) ||
+    input.message !== undefined ||
+    input.script ||
+    input.loopId ||
+    input.sharedFrom ||
+    (input.schedule.until === undefined && !isOneShotSchedule(input.schedule))
+  )
+    throw new Error("watchKey requires a one-shot or bounded agent task in the originating session without a script");
+}
+
+function validateEdit(before: Cron, fields: Partial<Cron>) {
+  const next = { ...before, ...fields };
+  assertCronRuntime(next);
+  if (!canReconfigureCron(before)) {
+    if (
+      fields.schedule ||
+      next.sessionRef !== before.sessionRef ||
+      next.owner !== before.owner ||
+      !isDeepStrictEqual(next.destination, before.destination)
+    )
+      throw new Error("a watch keeps its original schedule, owner, session and destination");
+    assertWatch(next);
+  }
+  return next;
 }
 
 export function isOneShotSchedule(schedule: CronSchedule): boolean {
@@ -151,21 +190,27 @@ export function createCronStore(
       const now = Date.now();
       const title = normalizeTitle(input.title);
       const { schedule, nextFireAt } = normalizeSchedule(input.schedule, now);
-      const contentId = hashId([
-        contentPart(input.owner),
-        contentPart(input.ownerScopeId),
-        contentPart(input.schedule),
-        contentPart(input.action),
-        contentPart(input.message),
-        contentPart(input.destination),
-        contentPart(title),
-        ...(input.loopId !== undefined ? [contentPart(input.loopId)] : []),
-        ...(input.runtime ? [contentPart(input.runtime)] : []),
-        ...(input.script ? [contentPart(input.script)] : []),
-        ...(input.sharedFrom ? [contentPart(input.sharedFrom)] : []),
-      ]);
-      return createDeduped(backing, contentId, (id) => ({
+      assertWatch(input);
+      const key = input.watchKey?.trim().toLowerCase();
+      const contentId =
+        key !== undefined
+          ? hashId(["watch", contentPart([input.owner, input.ownerScopeId, input.sessionRef, key])])
+          : hashId([
+              contentPart(input.owner),
+              contentPart(input.ownerScopeId),
+              contentPart(input.schedule),
+              contentPart(input.action),
+              contentPart(input.message),
+              contentPart(input.destination),
+              contentPart(title),
+              ...(input.loopId !== undefined ? [contentPart(input.loopId)] : []),
+              ...(input.runtime ? [contentPart(input.runtime)] : []),
+              ...(input.script ? [contentPart(input.script)] : []),
+              ...(input.sharedFrom ? [contentPart(input.sharedFrom)] : []),
+            ]);
+      const cron = await createDeduped<Cron>(backing, contentId, (id) => ({
         ...buildTriggerBase(input, id, now),
+        ...(key !== undefined ? { watchKey: key } : {}),
         enabled: input.sharedFrom ? false : input.enabled !== false,
         schedule,
         ...(nextFireAt !== undefined ? { nextFireAt } : {}),
@@ -178,6 +223,21 @@ export function createCronStore(
         ...(input.script ? { script: input.script } : {}),
         ...(input.sharedFrom ? { sharedFrom: input.sharedFrom } : {}),
       }));
+      if (key !== undefined) {
+        if (
+          cron.watchKey !== key ||
+          cron.owner !== input.owner ||
+          cron.ownerScopeId !== input.ownerScopeId ||
+          cron.sessionRef !== input.sessionRef ||
+          !!cron.botActor !== !!input.botActor ||
+          contentPart(cron.destination) !== contentPart(input.destination)
+        )
+          throw new Error("watch ownership or destination changed");
+        assertWatch(cron);
+        if (!cronIsActive(cron) || cron.nextFireAt === undefined)
+          throw new Error(`watch ${cron.id} is stopped or has no next run`);
+      }
+      return cron;
     },
     get: (id) => backing.get(id),
     list: async (ids) => {
@@ -190,17 +250,14 @@ export function createCronStore(
     ownedBy: (scopeId) => ownedBy(backing, scopeId),
     copiesOf,
     async update(id, patch) {
-      const before = await backing.get(id);
-      if (!before) return null;
       const own = cronFields(patch);
-      assertCronRuntime({ ...before, ...own });
-      return backing.merge(id, own);
+      return backing.update(id, (before) => validateEdit(before, own));
     },
     async updateLinked(id, patch, linked) {
       const before = await backing.get(id);
       if (!before) return [];
       const own = cronFields(patch);
-      assertCronRuntime({ ...before, ...own });
+      validateEdit(before, own);
       const shared = cronFields(linked);
       const hasShared = Object.keys(shared).length > 0;
       const copies = hasShared ? (await copiesOf(id)).filter((c) => !c.forkedAt).map((c) => c.id) : [];
@@ -210,8 +267,7 @@ export function createCronStore(
           id,
           apply: (c) => {
             if (!c) return null;
-            const next = { ...c, ...own };
-            assertCronRuntime(next);
+            const next = validateEdit(c, own);
             sourceNext = next;
             return next;
           },
@@ -246,7 +302,7 @@ export function createCronStore(
       await backing.merge(id, { enabled, ...(enabled ? { archived: false } : {}) });
     },
     async setDestination(id, destination) {
-      await backing.merge(id, { destination });
+      await backing.update(id, (before) => validateEdit(before, { destination }));
     },
     async beginFire(id, entry, opts) {
       if ((await backing.get(id)) === null) return { begun: false };
@@ -284,7 +340,7 @@ export function createCronStore(
         return { ...rest, lastFiredAt: at, nextFireAt: advanceNextFireAt(cron.schedule, advanceFrom) };
       });
     },
-    async retireOneShot(fired) {
+    async retireCompleted(fired) {
       await backing.update(fired.id, (cron) =>
         isDeepStrictEqual(cron.schedule, fired.schedule) ? { ...cron, enabled: false } : cron,
       );

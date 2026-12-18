@@ -1,7 +1,9 @@
+import { canReconfigureCron } from "../../plugins/chassis/src/cron.ts";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { App, AppDeps, CronCopy, VisibleCron } from "./app-types.ts";
 import type { CronPatch } from "../cron/cron-store.ts";
+import { intervalEnd } from "../cron/schedule.ts";
 import type { Cron, CronOrigin, CronSchedule } from "../triggers/types.ts";
 import { isSharedScope, parseScopeId, scopeId, type Destination, type ScopeId } from "../types.ts";
 import { personaWornBy } from "../personas/persona-service.ts";
@@ -63,7 +65,7 @@ export function deliversToOwner(cron: Pick<Cron, "destination" | "ownerScopeId" 
 
 function scheduleText(s: CronSchedule): string {
   if (s.cron) return `\`${s.cron}\`${s.timezone ? ` (${s.timezone})` : ""}`;
-  if (s.everyMs) return `every ${Math.max(1, Math.round(s.everyMs / 60_000))} min`;
+  if (s.everyMs) return `every ${Math.max(1, Math.round(s.everyMs / 60_000))} min${intervalEnd(s)}`;
   return "once";
 }
 
@@ -195,6 +197,8 @@ export function createCronShareMethods(
     async shareCron(id, recipient, by) {
       const source = await deps.crons.get(id);
       if (!source) throw new Error(`no cron ${id}`);
+      if (!canReconfigureCron(source))
+        throw new Error("a watch belongs to its originating session and can't be shared");
       if (source.script)
         throw new Error("a cron with a script can't be shared with a person: its script runs with the owner's access");
       const linkedTo = source.sharedFrom && !source.forkedAt ? source.sharedFrom : id;
