@@ -1065,16 +1065,18 @@ export function createSessionMethods(
         principalId,
         rows.filter((row) => row !== null),
       );
-      const tails = await deps.sessions.visibleItemsMany(
-        allowed.map((row) => row.id),
-        principalId,
-        LAST_SAID_SCAN,
-        { transcript: true },
-      );
-      return allowed.map(({ id }) => ({
-        id,
-        preview: windowedTranscript(tails.get(id) ?? [], { tailTurns: 1 }).items,
-      }));
+      const previews: Awaited<ReturnType<App["sessionTails"]>> = [];
+      let pending = allowed.map((row) => row.id);
+      for (let limit = ENTRIES_PER_TURN_ESTIMATE; pending.length; limit *= 2) {
+        const tails = await deps.sessions.visibleItemsMany(pending, principalId, limit, { transcript: true });
+        pending = pending.filter((id) => {
+          const items = tails.get(id) ?? [];
+          if (items.length === limit && !items.some(isUserItem)) return true;
+          previews.push({ id, preview: windowedTranscript(items, { tailTurns: 1 }).items });
+          return false;
+        });
+      }
+      return previews;
     },
 
     async botOverview(tenant, principalId, query) {
