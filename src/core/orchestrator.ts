@@ -145,6 +145,7 @@ import type {
 import { compactedSinceLastTurn, forModelContext, forSearchView } from "../agent/context-compaction.ts";
 import { sharingSourcesForTurn } from "../resolution/sharing-access.ts";
 import { securityScreenPayloads, UNSCREENED_REASON, unscreenedNotice } from "../security/security-posture.ts";
+import { disclosureProblem } from "../surfaces/approval-cards.ts";
 import { commandApprovalId, flaggedInputGrant, inputApprovalId } from "./approval-id.ts";
 import {
   applyTurnApprovals,
@@ -723,8 +724,18 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             ),
           );
         await supersedeEarlierApprovals(pending, records);
-        await pending.putTurn(records);
-        return [...records].map(([id, record]) => approvalView(id, record));
+        const views = new Map(Array.from(records, ([id, record]) => [id, approvalView(id, record)] as const));
+        await pending.putTurn(records, views);
+        const approvals = [...views.values()];
+        const reasons = new Set(approvals.map((p) => disclosureProblem(p)).filter(Boolean));
+        if (reasons.size)
+          deps.errors.record(tenant, {
+            category: "command_policy",
+            code: "incomplete_disclosure",
+            message: `Incomplete approval input: ${[...reasons].join(", ")}`,
+            scopeLabel: scopeId,
+          });
+        return approvals;
       };
       const issueApproval = async (id: string, fields: ApprovalFields) =>
         (await issueApprovals(new Map([[id, fields]])))[0]!;
@@ -3359,7 +3370,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         if (err instanceof NeedsApproval) {
           if (noApprover)
             return unavailableApprovalRefusal(audit, session.id, err.command, err.approvalReason, botRequester);
-          const summary = await approvalSummary(tenant, scopeId, err.command, err.approvalReason);
+          const summary = err.summary ?? (await approvalSummary(tenant, scopeId, err.command, err.approvalReason));
           let approval: PendingApproval;
           try {
             approval = await withManagedRosterVersion(() =>
@@ -3368,6 +3379,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                 command: err.command,
                 reason: err.approvalReason,
                 grantModes: err.grantModes,
+                completeText: err.completeText,
+                incompleteInput: err.incompleteInput,
                 matched: err.matched,
                 summary,
                 approvalKey: err.approvalKey,

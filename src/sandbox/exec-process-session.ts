@@ -93,8 +93,12 @@ export function redactCommandSecrets(command: string, env?: Record<string, strin
   );
 }
 
+export function clipCommandSummary(screened: string): string {
+  return screened.slice(0, 500);
+}
+
 export function redactCommand(command: string, env?: Record<string, string>): string {
-  return redactCommandSecrets(command, env).slice(0, 500);
+  return clipCommandSummary(redactCommandSecrets(command, env));
 }
 
 export function createExecProcessSessions(io: ExecProcessIo): ExecProcessSessions {

@@ -19,7 +19,7 @@ import { stoppableRoot } from "../../sessions/session-syscalls.ts";
 import { principalEntitledToScope } from "../../resolution/context-filter.ts";
 import { errMessage, reportFailure, swallowAs } from "../../util/errors.ts";
 import { deleteApprovalCards } from "../../surfaces/approval-store.ts";
-import { headSlice } from "../../util/text.ts";
+import { headSlice, jsonbStringify, pgTextSafe } from "../../util/text.ts";
 import { approvalGrantId, replayableRequest } from "./turn-helpers.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
 import { approvalCardId, approvedCallId, isToolGrantKey } from "../approval-id.ts";
@@ -46,6 +46,10 @@ export function newApprovalRecord(
   const { grantModes, ...rest } = standing
     ? fields
     : { ...fields, grant: undefined, grantModes: { session: false, always: false } };
+  const proposal = fields.call ?? fields.strictToolGrant;
+  const changed = proposal
+    ? jsonbStringify(proposal) !== JSON.stringify(proposal)
+    : fields.completeText && pgTextSafe(fields.command) !== fields.command;
   const linkedWebContinuation =
     input.linkedWebContinuation === true && fields.kind !== "input" && input.runId
       ? { sourceRunId: input.runId }
@@ -54,6 +58,7 @@ export function newApprovalRecord(
     ...(Object.fromEntries(
       Object.entries(rest).filter(([, value]) => value !== undefined && value !== ""),
     ) as typeof rest),
+    ...(changed && !fields.incompleteInput ? { incompleteInput: "serialization" as const } : {}),
     createdAt: Date.now(),
     request: {
       ...replayableRequest(input),
@@ -71,16 +76,25 @@ export function approvalView(requestId: string, record: PendingApprovalRecord): 
   return {
     requestId,
     sessionId: record.sessionId,
+    ...(record.approvalKey ? { approvalKey: record.approvalKey } : {}),
+    ...(record.kind ? { kind: record.kind } : {}),
+    ...approvalDetails(record),
+  };
+}
+
+export function approvalDetails(record: PendingApprovalRecord) {
+  return {
     command: record.command,
     reason: record.reason ?? "requires approval",
     blocksInput: record.blocksInput !== false,
     ...(record.grantModes ? { grantModes: record.grantModes } : {}),
+    ...(record.completeText ? { completeText: record.completeText } : {}),
+    ...(record.incompleteInput ? { incompleteInput: record.incompleteInput } : {}),
+    ...(record.strictToolGrant ? { strictToolGrant: record.strictToolGrant } : {}),
     ...(record.matched ? { matched: record.matched } : {}),
     ...(record.purpose ? { purpose: record.purpose } : {}),
     ...(record.summary ? { summary: record.summary } : {}),
     ...(record.summaryDetail ? { summaryDetail: record.summaryDetail } : {}),
-    ...(record.approvalKey ? { approvalKey: record.approvalKey } : {}),
-    ...(record.kind ? { kind: record.kind } : {}),
     ...(record.grant ? { grantCovers: record.grant.covers } : {}),
     ...(record.grant?.caution ? { grantCaution: record.grant.caution } : {}),
     ...executesOnApprove(record),
@@ -529,13 +543,44 @@ export async function applyTurnApprovals(
   const asked = input.approval ? [input.approval.requestId, ...(input.approval.also ?? [])] : [];
   const undecided = asked.filter((requestId) => !earlier?.decided.has(requestId));
   let proceeds = undecided.length < asked.length;
-  let refusal: TurnResult | undefined;
+  let refusal: TurnResult | DisabledGrant | undefined;
+  const disabled: DisabledGrant[] = [];
   for (const requestId of undecided) {
     const outcome = await decideApproval(turn, decisions, { ...input.approval!, requestId });
-    if (outcome) refusal ??= outcome;
-    else proceeds = true;
+    if (outcome) {
+      refusal ??= outcome;
+      if ("createdAt" in outcome) disabled.push(outcome);
+    } else proceeds = true;
   }
-  if (refusal && !proceeds) return refusal;
+  const retained = new Map<string, PendingApprovalRecord>();
+  if (disabled.length)
+    await deps.approvals.mutateMany(
+      disabled.map(({ id, createdAt }) => ({
+        id,
+        apply(current) {
+          if (!current || current.createdAt !== createdAt || approvalRefusal(current, session.id, actor.id))
+            return null;
+          const next = { ...current, ...grantModesWithin(turn.resolution.approvalGrantModes, current.grantModes) };
+          retained.set(id, next);
+          if (
+            next.grantModes?.always === current.grantModes?.always &&
+            next.grantModes?.session === current.grantModes?.session
+          )
+            return null;
+          return next;
+        },
+      })),
+    );
+  if (refusal && !proceeds) {
+    if (!("createdAt" in refusal)) return refusal;
+    if (!retained.has(refusal.id)) return decisions.alreadyDecided(refusal.id);
+    return {
+      status: "pending_approval",
+      sessionId: session.id,
+      reason: refusal.reason,
+      pendingApprovals: Array.from(retained, ([id, record]) => approvalView(id, record)),
+    };
+  }
   if (approvedCalls.length || undecided.length < asked.length)
     turnEvents.push(approvedCallsRanNote(approvedCalls.length));
   if (input.declinePendingApprovals && !input.approval) await declinePendingOnReply(turn, decisions);
@@ -551,11 +596,13 @@ async function declinePendingOnReply(turn: ApprovalDecisionTurn, decisions: Appr
   }
 }
 
+type DisabledGrant = { id: string; createdAt: PendingApprovalRecord["createdAt"]; reason: string };
+
 async function decideApproval(
   turn: ApprovalDecisionTurn,
   decisions: ApprovalDecisions,
   approval: NonNullable<OrchestratorInput["approval"]>,
-): Promise<TurnResult | undefined> {
+): Promise<TurnResult | DisabledGrant | undefined> {
   const { deps, actor, session, writer, audit, withManagedRosterVersion } = turn;
   const { recordApprovalDecision, alreadyDecided } = decisions;
   const pending = deps.approvals;
@@ -625,7 +672,7 @@ async function approveDecision(
   decisions: ApprovalDecisions,
   approval: NonNullable<OrchestratorInput["approval"]>,
   p: PendingApprovalRecord,
-): Promise<TurnResult | undefined> {
+): Promise<TurnResult | DisabledGrant | undefined> {
   const { deps, input, actor, conversation, session, scopeId, resolution, writer, audit, withManagedRosterVersion } =
     turn;
   const { commandUses, standingUnits, approvedCalls, turnEvents, setReleasedToolOutput } = turn;
@@ -648,18 +695,7 @@ async function approveDecision(
       status: "refused",
       detail: JSON.stringify({ approvalOutcome: "grant_mode_disabled" }),
     });
-    return {
-      status: "pending_approval",
-      sessionId: session.id,
-      reason,
-      pendingApprovals: [
-        approvalView(approval.requestId, {
-          ...p,
-          grantModes: undefined,
-          ...grantModesWithin(resolution.approvalGrantModes, p.grantModes),
-        }),
-      ],
-    };
+    return { id: approval.requestId, createdAt: p.createdAt, reason };
   }
   if (p.screenedOutput && quarantineRelease) {
     const label = p.screenedOutput.sourceScopeId ?? scopeId;

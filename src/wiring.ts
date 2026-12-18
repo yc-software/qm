@@ -21,7 +21,7 @@ import {
   type RuntimeDeps,
 } from "./api/runtime-config.ts";
 import { currentModelRequestContext } from "./model/request-context.ts";
-import { slackApprovalCard, slackApprovalCardRoute } from "./slack/approval-cards.ts";
+import { planSlackApprovalCards, slackApprovalCard, slackApprovalCardRoute } from "./slack/approval-cards.ts";
 import { createApprovalStore } from "./surfaces/approval-store.ts";
 import { createApprovalContinuation, createExpiredApprovalWake } from "./triggers/approval-continuation.ts";
 import { createRenderDeployProvider, type StoredRenderDeploy } from "./deploy/render-deploy-provider.ts";
@@ -2185,6 +2185,7 @@ export function buildApp(
     deliveries,
     { slack: slackApprovalCardRoute, ...chatCardRoutes },
     sessions,
+    planSlackApprovalCards,
     async (request, sessionId) => {
       const destination = automationDestination(request);
       const generic = destination && chatCardRoutes[destination.type]?.(request);

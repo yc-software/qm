@@ -5,6 +5,7 @@ import type { CommandApprovalGrant, PendingApprovalRecord } from "../../src/type
 import type { PromptSnapshot } from "../../src/core/orchestrator/prompt-snapshot.ts";
 import { testMap, testUsers } from "./test-database.ts";
 import { createDeliveryStore } from "../../src/delivery/delivery-store.ts";
+import { planSlackApprovalCards } from "../../src/slack/approval-cards.ts";
 import { createApprovalStore } from "../../src/surfaces/approval-store.ts";
 import { createSurfaceRegistry } from "../../src/surfaces/registry.ts";
 import { createSlackSurface } from "../../src/surfaces/slack/adapter.ts";
@@ -27,6 +28,7 @@ export const singleProcessDeps = () => ({
       get: async () => null,
       updateParticipantView: async () => {},
     },
+    planSlackApprovalCards,
   ),
   approvalGrants: testMap<CommandApprovalGrant>(),
   promptSnapshots: testMap<PromptSnapshot>(),

@@ -21,6 +21,7 @@ import { buffer } from "node:stream/consumers";
 import type { App } from "./app.ts";
 import type { ErrorLog } from "../admin/error-log.ts";
 import type { LeaderLease } from "../persistence/leader-lease.ts";
+import { approvalFields } from "../surfaces/approval-cards.ts";
 import type { PendingApproval, ScopeId, TurnRequest, TurnResult } from "../types.ts";
 import type { CoreTurnBody } from "../surfaces/turn-flow.ts";
 import type { SurfaceContextRequest, SurfaceContextResult } from "../reach/reach.ts";
@@ -328,17 +329,9 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
         ...(record.batch ? { batch: record.batch } : {}),
         requestId: record.requestId,
         ...(record.createdAt !== undefined ? { createdAt: record.createdAt } : {}),
-        command: record.command,
+        ...approvalFields(record),
         sessionId: record.sessionId,
-        ...(record.reason !== undefined ? { reason: record.reason } : {}),
-        ...(record.purpose !== undefined ? { purpose: record.purpose } : {}),
-        ...(record.summary !== undefined ? { summary: record.summary } : {}),
         ...(record.summaryDetail !== undefined ? { summaryDetail: record.summaryDetail } : {}),
-        ...(record.grantModes !== undefined ? { grantModes: record.grantModes } : {}),
-        ...(record.grantCovers ? { grantCovers: record.grantCovers } : {}),
-        ...(record.grantCaution ? { grantCaution: record.grantCaution } : {}),
-        ...(record.call ? { call: record.call } : {}),
-        ...(record.kind !== undefined ? { kind: record.kind } : {}),
         ...(record.request !== undefined ? { request: record.request as unknown as Record<string, unknown> } : {}),
       };
     },

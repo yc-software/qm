@@ -22,6 +22,8 @@ import { liveRunBinding, liveRunStore } from "./support/live-run.ts";
 import { sendApproved, signOffs } from "./support/signed-off-action.ts";
 import { testMap } from "./support/test-database.ts";
 import type { PendingApprovalRecord } from "../src/types.ts";
+import { approvalView } from "../src/core/orchestrator/approvals.ts";
+import { approvalMessage } from "../src/slack/approval-cards.ts";
 
 const SECRET = "route-test-secret".repeat(3);
 
@@ -31,6 +33,7 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
   let built: Core;
   let signOff: ReturnType<typeof signOffs<Core["sessions"]>>;
   const SESSION = "cap-routes-session";
+  let approvals: ReturnType<typeof testMap<PendingApprovalRecord>>;
 
   const capFor = async (actorId: string, scope = scopeId("personal", actorId), extra: Partial<CapabilityClaims> = {}) =>
     await mintCapabilityToken(
@@ -88,6 +91,7 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
       }),
     );
     signOff = signOffs(built.sessions);
+    approvals = testMap<PendingApprovalRecord>();
     await built.directory.replace(
       ["admin-alice", "U1", "U2", "U5", "U8", "release-bot"].map((principalId) => ({
         principalId,
@@ -105,7 +109,7 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
       signingSecret: SECRET,
       runs: liveRunStore(),
       sessions: signOff.sessions as never,
-      approvals: testMap<PendingApprovalRecord>(),
+      approvals,
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -868,7 +872,7 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
     }
   });
 
-  it("an agent's webhook registration raises a sign-off card and registers nothing until approved", async () => {
+  it("HTTP webhook sign-off retains the exact request for replay but is masked and decline-only in Slack", async () => {
     const before = await built.app.listWebhooks();
     const res = await post(
       "/v1/webhooks",
@@ -878,6 +882,18 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
     assert.equal(res.status, 202);
     assert.equal(((await res.json()) as { error: string }).error, "approval_required");
     assert.deepEqual(await built.app.listWebhooks(), before);
+    const entry = (await approvals.entries()).find(([, record]) => record.call?.input.path === "/v1/webhooks");
+    assert.ok(entry);
+    const [id, record] = entry;
+    assert.deepEqual(record.call?.input.body, {
+      action: "await the card",
+      verification: { scheme: "hmac-sha256", secret: "card-secret" },
+    });
+    const pending = approvalView(id, record);
+    assert.equal(pending.incompleteInput, "sensitive_key");
+    const card = approvalMessage([pending]);
+    assert.match(JSON.stringify(card), /hilo_deny/);
+    assert.doesNotMatch(JSON.stringify([pending, card]), /card-secret|hilo_allow/);
   });
 
   it("registers a webhook as the TOKEN's actor, ignoring a forged owner in the body", async () => {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createApprovalStore as createRoutedApprovalStore } from "../src/surfaces/approval-store.ts";
-import { slackApprovalCardRoute } from "../src/slack/approval-cards.ts";
+import { planSlackApprovalCards, slackApprovalCardRoute } from "../src/slack/approval-cards.ts";
 import { genericChatApprovalCardRoute } from "../src/surfaces/generic-chat/approvals.ts";
 import { GENERIC_CHAT } from "../src/surfaces/generic-chat/protocol.ts";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
@@ -16,7 +16,7 @@ import { ambientTenant } from "../src/tenants/context.ts";
 type StoreArgs = Parameters<typeof createRoutedApprovalStore>;
 const noSessions: StoreArgs[3] = { get: async () => null, updateParticipantView: async () => {} };
 const createApprovalStore = (backing: StoreArgs[0], deliveries: StoreArgs[1]) =>
-  createRoutedApprovalStore(backing, deliveries, { slack: slackApprovalCardRoute }, noSessions);
+  createRoutedApprovalStore(backing, deliveries, { slack: slackApprovalCardRoute }, noSessions, planSlackApprovalCards);
 
 function record(threadRef: string, createdAt = 1): PendingApprovalRecord {
   return {
@@ -57,7 +57,7 @@ for (const threadRef of ["dm:D1", "agent:main:subagent:child"]) {
 test("persisted approvals recover after enqueue failure and restart without failing the turn", async () => {
   const backing = testMap<PendingApprovalRecord>();
   const failed = createApprovalStore(backing, {
-    enqueue: async () => {
+    enqueueMany: async () => {
       throw new Error("delivery unavailable");
     },
   });
@@ -157,6 +157,7 @@ test("automation approvals route through the fallback route and generic-chat des
     deliveries,
     { slack: slackApprovalCardRoute },
     noSessions,
+    planSlackApprovalCards,
     (req) => genericChatApprovalCardRoute({ surface: GENERIC_CHAT }, req) ?? slackApprovalCardRoute(req),
   );
   const auto = {
@@ -193,6 +194,7 @@ test("calls filed under one card share its delivery wherever the card goes to a 
       deliveries,
       { slack: slackApprovalCardRoute },
       noSessions,
+      planSlackApprovalCards,
       (req) => genericChatApprovalCardRoute({ surface: GENERIC_CHAT }, req) ?? slackApprovalCardRoute(req),
     );
     const held = { ...record("dm:D1"), kind: "approval" as const, request };

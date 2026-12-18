@@ -15,6 +15,7 @@ import {
 import { deleteApprovalCards } from "../surfaces/approval-store.ts";
 import type { ExpiredApprovalWake } from "../triggers/approval-continuation.ts";
 import { reportFailure, swallowAs } from "../util/errors.ts";
+import { pgTextSafe } from "../util/text.ts";
 import { redactCommandSecrets } from "../sandbox/exec-process-session.ts";
 import { isSensitiveKey, redactSecrets } from "../../plugins/chassis/src/redact-secrets.ts";
 
@@ -60,26 +61,76 @@ export const expiredApprovalNote = (): string =>
 const stepOf = (record: PendingApprovalRecord): string =>
   record.screenedOutput ? record.command : (record.summary ?? record.command);
 
-function redactedValue(value: unknown): unknown {
-  if (typeof value === "string") return redactCommandSecrets(redactSecrets(value));
-  if (Array.isArray(value)) return value.map(redactedValue);
-  if (value && typeof value === "object")
-    return Object.fromEntries(
-      Object.entries(value).map(([k, v]) => [k, isSensitiveKey(k) ? "[redacted]" : redactedValue(v)]),
-    );
-  return value;
+export function screenApprovalText(text: string): string {
+  return redactCommandSecrets(redactSecrets(text));
 }
 
-export function visibleCall(record: Pick<PendingApprovalRecord, "call">): Pick<PendingApproval, "call"> {
+function projectInput(input: Record<string, unknown>) {
+  let masked: "sensitive_key" | "secret_pattern" | undefined;
+  let changed = false;
+  function checkText(text: string) {
+    if (pgTextSafe(text) !== text) changed = true;
+  }
+  function project(value: unknown, sensitive = false): unknown {
+    if (sensitive) {
+      masked ??= "sensitive_key";
+      return "[redacted]";
+    }
+    if (typeof value === "string") {
+      checkText(value);
+      const safe = screenApprovalText(value);
+      if (safe !== value) masked ??= "secret_pattern";
+      return safe;
+    }
+    if (Array.isArray(value)) return value.map((item) => project(item));
+    if (value && typeof value === "object")
+      return Object.fromEntries(
+        Object.entries(value).map(([k, v]) => {
+          checkText(k);
+          return [k, project(v, isSensitiveKey(k))];
+        }),
+      );
+    return value;
+  }
+  return { visible: project(input) as Record<string, unknown>, masked, changed };
+}
+
+export function screenApprovalInput(
+  input: Record<string, unknown>,
+  incompleteInput?: PendingApproval["incompleteInput"],
+) {
+  const { visible, masked, changed } = projectInput(input);
+  if (masked) return { visible, incompleteInput: masked };
+  const json = JSON.stringify(input);
+  if (screenApprovalText(json) !== json) return { visible, incompleteInput: "rescreen" as const };
+  if (incompleteInput) return { visible, incompleteInput };
+  if (changed || JSON.stringify(visible) !== json) return { visible, incompleteInput: "serialization" as const };
+  return { visible, json };
+}
+
+export function visibleCall(
+  record: Pick<PendingApprovalRecord, "call" | "incompleteInput">,
+): Pick<PendingApproval, "call" | "incompleteInput"> {
   if (!record.call) return {};
-  return { call: { tool: record.call.tool, input: redactedValue(record.call.input) as Record<string, unknown> } };
+  const { tool, input } = record.call;
+  const { visible, incompleteInput } = screenApprovalInput(input, record.incompleteInput);
+  const call = { tool, input: visible };
+  return incompleteInput ? { call, incompleteInput } : { call: { ...call, complete: true } };
 }
 
-export const approvalStepBody = (record: PendingApprovalRecord): Record<string, unknown> => ({
-  command: record.command,
-  ...(record.purpose ? { purpose: record.purpose } : {}),
-  ...(record.call ? { ...visibleCall(record), ...(record.summary ? { summary: record.summary } : {}) } : {}),
-});
+export function approvalStepBody(record: PendingApprovalRecord): Record<string, unknown> {
+  const { call } = record;
+  return {
+    command: record.command,
+    ...(record.purpose ? { purpose: record.purpose } : {}),
+    ...(call
+      ? {
+          call: { tool: call.tool, input: projectInput(call.input).visible },
+          ...(record.summary ? { summary: record.summary } : {}),
+        }
+      : {}),
+  };
+}
 
 async function appendDeclinedResponse(
   sessions: Pick<SessionStore, "append">,
