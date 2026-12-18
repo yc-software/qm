@@ -3,7 +3,9 @@ import { swallow } from "../../chassis/src/errors";
 import { api } from "./core-fetch";
 import { fetchTranscript, TAIL_TURNS, type TranscriptPage } from "./core-bridge";
 
-const cache = new LRUCache<string, TranscriptPage>({
+export type CachedTranscript = TranscriptPage & { hasEarlier?: boolean };
+
+const cache = new LRUCache<string, CachedTranscript>({
   max: 40,
   maxSize: 16_000_000,
   sizeCalculation: (page) => JSON.stringify(page).length,
@@ -12,11 +14,6 @@ const pendingRefreshes = new Map<string, ReturnType<typeof setTimeout>>();
 
 const CACHE_REFRESH_DEBOUNCE_MS = 1_000;
 let warming = new Set<string>();
-const partial = new WeakSet<TranscriptPage>();
-
-export function isTranscriptPreview(page?: TranscriptPage): boolean {
-  return !!page && partial.has(page);
-}
 
 export async function warmTranscripts(ids: string[]): Promise<void> {
   const pending = warming;
@@ -29,12 +26,8 @@ export async function warmTranscripts(ids: string[]): Promise<void> {
       previews: Array<{ id: string; preview: TranscriptPage["items"]; hasEarlier: boolean }>;
     }>(`/api/sessions/tails?${qs}`);
     if (pending !== warming) return;
-    for (const { id, preview, hasEarlier } of previews) {
-      if (cache.has(id)) continue;
-      const page = { items: preview, earlierItems: hasEarlier ? 1 : 0 };
-      if (hasEarlier) partial.add(page);
-      storeTranscript(id, page);
-    }
+    for (const { id, preview, hasEarlier } of previews)
+      if (!cache.has(id)) cache.set(id, { items: preview, hasEarlier });
   } catch (error) {
     swallow("web-ui: preload recent transcripts", error);
   } finally {
@@ -42,7 +35,7 @@ export async function warmTranscripts(ids: string[]): Promise<void> {
   }
 }
 
-export function cachedTranscript(id: string): TranscriptPage | undefined {
+export function cachedTranscript(id: string): CachedTranscript | undefined {
   return cache.get(id);
 }
 
@@ -110,8 +103,8 @@ export function withEarlierItems(loaded: TranscriptPage, earlier: TranscriptPage
   };
 }
 
-export function transcriptChanged(cached: TranscriptPage, fresh: TranscriptPage): boolean {
-  if (isTranscriptPreview(cached)) return true;
+export function transcriptChanged(cached: CachedTranscript, fresh: TranscriptPage): boolean {
+  if (cached.hasEarlier) return true;
   const seen = new Set(cached.items.map((item) => item.seq));
   if (fresh.items.some((item) => !seen.has(item.seq))) return true;
   const extras = (page: TranscriptPage) => JSON.stringify([page.pins ?? [], page.goal ?? null, page.runtime ?? null]);

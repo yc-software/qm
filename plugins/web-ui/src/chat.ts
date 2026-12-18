@@ -249,7 +249,7 @@ import { personaById, sessionPersonaChip } from "./personas";
 import { projectIconUrl } from "./project-icon";
 import { base64ToBytes } from "./paste-text";
 import {
-  isTranscriptPreview,
+  type CachedTranscript,
   latestSeq,
   pageAnchor,
   storeTranscript,
@@ -368,7 +368,7 @@ export function createChatSurface(
     resolvingApprovals: new Set<string>(),
     declineApprovalsOnSend: false,
     transcriptAnchorSeq: null as number | null,
-    loadedPage: null as { sessionId: string; page: TranscriptPage } | null,
+    loadedPage: null as { sessionId: string; page: CachedTranscript } | null,
     earlierCount: 0,
     loadingEarlier: false,
     forkSession: null as CoreSession | null,
@@ -1225,7 +1225,7 @@ export function createChatSurface(
       }
       const anchor = chatState.transcriptAnchorSeq;
       const loaded = chatState.loadedPage?.sessionId === sessionId ? chatState.loadedPage.page : null;
-      const latest = loaded ? latestSeq(loaded) : null;
+      const latest = loaded && !loaded.hasEarlier ? latestSeq(loaded) : null;
       const page =
         loaded && latest !== null
           ? withNewerItems(loaded, await transcriptFetcher(sessionId, { sinceSeq: latest + 1 }))
@@ -1663,11 +1663,12 @@ export function createChatSurface(
     drawActiveChat();
   }
 
-  function earlierNotice(): TemplateResult {
+  function earlierNotice(): TemplateResult | typeof nothing {
+    if (chatState.loadedPage?.page.hasEarlier) return html`<div class="earlier-messages">Latest messages</div>`;
+    if (!chatState.earlierCount) return nothing;
     return html`<div class="earlier-messages">
       <button
         class="earlier-messages-btn"
-        ?data-preview=${isTranscriptPreview(chatState.loadedPage?.page)}
         ?disabled=${chatState.loadingEarlier}
         @click=${() => void loadEarlierMessages()}
       >
@@ -1906,7 +1907,7 @@ export function createChatSurface(
           <section class="chat-scroll readonly-scroll" tabindex="0" aria-label="Conversation">
             ${pinnedStrip()}
             <div class="message-stack">
-              ${inheritedHeader()} ${chatState.earlierCount > 0 ? earlierNotice() : nothing} ${messageContent}
+              ${inheritedHeader()} ${earlierNotice()} ${messageContent}
               ${
                 !messages.length && !agent.state.isStreaming
                   ? html`<div class="empty compact">No readable messages in this conversation.</div>`
@@ -1924,8 +1925,8 @@ export function createChatSurface(
     } else if (ctx.inbox) {
       content = assistantSidebar({
         context: ctx.inbox.context(),
-        messages: html`${pinnedStrip()} ${inheritedHeader()} ${chatState.earlierCount > 0 ? earlierNotice() : nothing}
-        ${messageContent} ${waitingSteerRows(agent)}
+        messages: html`${pinnedStrip()} ${inheritedHeader()} ${earlierNotice()} ${messageContent}
+        ${waitingSteerRows(agent)}
         ${showStateError(messages, agent.state.errorMessage) ? html`<div class="composer-error inline">${agent.state.errorMessage}</div>` : nothing}`,
         status: liveWorkStatus(agent),
         busy: agent.state.isStreaming,
@@ -1965,9 +1966,8 @@ export function createChatSurface(
               <div
                 class="message-stack ${emptyChat ? "empty-stack" : ""} ${sideChats.hasChats() ? "with-side-chats" : ""} ${chatState.groupLayout ? "group-chat" : ""}"
               >
-                ${showWelcome ? welcomeGreeting(!messages.length) : nothing} ${inheritedHeader()}
-                ${chatState.earlierCount > 0 ? earlierNotice() : nothing} ${messageContent} ${waitingSteerRows(agent)}
-                ${glanceTier ? nothing : liveWorkStatus(agent)}
+                ${showWelcome ? welcomeGreeting(!messages.length) : nothing} ${inheritedHeader()} ${earlierNotice()}
+                ${messageContent} ${waitingSteerRows(agent)} ${glanceTier ? nothing : liveWorkStatus(agent)}
                 ${emptyChat && chatState.ephemeral ? ephemeralEmptyTpl() : nothing}
                 ${emptyChat && !chatState.ephemeral && !editingApp && !showWelcome ? emptyHeading() : nothing}
                 ${ctx.pane ? suggestions : nothing}
