@@ -196,14 +196,14 @@
       if (emit && tree) say(stateText(o));
       if (emit && o.screenshot_error) say(`[screenshot unavailable: ${o.screenshot_error}]`);
       if (o.screenshot) {
-        this.#point = null;
         const { screenshotPoint } = await import("./screenshot-point.mjs");
-        let image;
+        const image = await jpeg(o.screenshot);
         try {
-          image = await jpeg(o.screenshot);
           this.#point = screenshotPoint(o, { width: image.width });
         } catch (error) {
           observedWindows.delete(this.#appIdentity);
+          this.#point = null;
+          this.#screenshotWindow = null;
           throw error;
         }
         this.#screenshotWindow = identity;

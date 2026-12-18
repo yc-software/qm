@@ -57,12 +57,14 @@ export function liveLoop({ send, step, interrupt, preview, status, ready }) {
     }
     if (current !== epoch) return;
     executing = undefined;
-    if (action) result(action.id, "sent");
-    frame = image;
+    if (action) result(action.id, frame === image ? "unchanged" : "sent");
+    if (image !== frame) {
+      if (frameId) remove(frameId);
+      frameId = `frame_${current}`;
+      message({ type: "input_image", image_url: image }, frameId);
+      frame = image;
+    }
     preview(frame);
-    if (frameId) remove(frameId);
-    frameId = `frame_${current}`;
-    message({ type: "input_image", image_url: image }, frameId);
     waiting = String(current);
     send({ type: "response.create", response: { metadata: { step: waiting } } });
     status("Planning the next step…");

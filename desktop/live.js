@@ -20,11 +20,8 @@ function end(error) {
   ended = true;
   track?.stop();
   pc?.close();
-  void window.live.interrupt();
-  if (!error) return window.close();
-  byId("setup").hidden = byId("control").hidden = true;
-  byId("error").hidden = false;
-  byId("error").textContent = `${error.message} Live Control ended. Check the app before retrying.`;
+  if (error) void window.live.failed(`${error.message} Check the app before retrying.`);
+  else window.close();
 }
 
 function preview(image, action) {
@@ -49,6 +46,7 @@ function preview(image, action) {
   else status(`Type “${action.text}”`);
 }
 
+let scale = 1;
 async function step(action) {
   const png = await window.live.step(action);
   const source = new Image();
@@ -56,13 +54,22 @@ async function step(action) {
   await source.decode();
   const canvas = document.createElement("canvas");
   const budget = pc.sctp.maxMessageSize;
-  let width = source.width;
+  let width = Math.round(source.width * scale);
   while (width > 0) {
     canvas.width = width;
     canvas.height = Math.max(1, Math.round((width * source.height) / source.width));
     canvas.getContext("2d").drawImage(source, 0, 0, width, canvas.height);
-    const image = canvas.toDataURL("image/jpeg", 0.82);
-    if (image.length + 256 <= budget && image.startsWith("data:image/jpeg;")) return image;
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.82));
+    if (!blob) throw new Error("Window image could not be encoded.");
+    if (4 * Math.ceil(blob.size / 3) + 256 <= budget) {
+      scale = width / source.width;
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(blob);
+      });
+    }
     width = Math.floor(width * 0.75);
   }
   throw new Error("Window image exceeds the connection's message size.");

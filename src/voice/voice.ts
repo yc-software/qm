@@ -50,10 +50,11 @@ export class VoiceProviderError extends Error {
   }
 }
 
-function providerError(body: string): { code?: string; param?: string } {
+function providerError(body: string): { code?: string; param?: string; type?: string } {
   try {
-    const error = (JSON.parse(body) as { error?: { code?: unknown; param?: unknown } } | null)?.error;
+    const error = (JSON.parse(body) as { error?: { code?: unknown; param?: unknown; type?: unknown } } | null)?.error;
     return {
+      ...(typeof error?.type === "string" ? { type: error.type } : {}),
       ...(typeof error?.code === "string" ? { code: error.code } : {}),
       ...(typeof error?.param === "string" ? { param: error.param } : {}),
     };

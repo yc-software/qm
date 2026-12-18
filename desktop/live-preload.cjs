@@ -5,4 +5,5 @@ contextBridge.exposeInMainWorld("live", {
   connect: (index, sdp) => ipcRenderer.invoke("qm:live", "connect", { index, sdp }),
   step: (action) => ipcRenderer.invoke("qm:live", "step", action),
   interrupt: () => ipcRenderer.invoke("qm:live", "interrupt"),
+  failed: (message) => ipcRenderer.invoke("qm:live", "failed", message),
 });

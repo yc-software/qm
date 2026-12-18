@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, powerMonitor, session } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, powerMonitor, session } from "electron";
 import { fileURLToPath } from "node:url";
 import { desk } from "./desk.mjs";
 import { actionFor, deskAction } from "./live-actions.mjs";
@@ -51,7 +51,10 @@ async function open(stopComputer) {
     if (!trusted(sender) || permission !== "media" || details.mediaTypes?.join() !== "audio") return callback(false);
     void microphone().then(
       (allowed) => callback(allowed && trusted(sender)),
-      () => callback(false),
+      (error) => {
+        console.error("Live Control microphone access failed", error);
+        callback(false);
+      },
     );
   });
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -78,6 +81,10 @@ async function open(stopComputer) {
   ipcMain.handle("qm:live", (event, op, data) => {
     if (!trusted(event.sender) || event.senderFrame !== window.webContents.mainFrame)
       throw new Error("Untrusted Live Control request");
+    if (op === "failed" && typeof data === "string") {
+      close();
+      return dialog.showErrorBox("Live Control ended", data);
+    }
     return dispatch(op, data);
   });
   try {
@@ -96,9 +103,9 @@ function controlSession(window, signal, request, onReply) {
     const expected = generation;
     busy = true;
     try {
-      const result = await desk.request(cmd, window);
+      const result = await desk.request(cmd, window).then(onReply);
       if (signal.aborted || expected !== generation) throw new Error("Live action interrupted");
-      if (result.type === "error") throw new Error((await onReply(result)).message);
+      if (result.type === "error") throw new Error(result.message);
       return result;
     } finally {
       if (generation === expected) busy = false;
@@ -151,7 +158,8 @@ function controlSession(window, signal, request, onReply) {
       if (!previous || !window.isFocused()) throw new Error("Focus Live Control and try again");
       const action = deskAction(actionFor(data.name, data.args), previous);
       const reply = await run({ type: "act", ...target, actions: [action], observe: false });
-      if (reply.failure || reply.completed !== 1) throw new Error(reply.failure?.message ?? "Action failed");
+      if (reply.failure || reply.completed !== 1)
+        throw new Error(reply.message ?? reply.failure?.message ?? "Action failed");
     }
     if (expected !== generation || signal.aborted) throw new Error("Live action interrupted");
     const next = await run({ type: "observe", ...target, screenshot: true, tree: false });
@@ -161,7 +169,7 @@ function controlSession(window, signal, request, onReply) {
       next.window_id !== target.window ||
       !next.screenshot
     )
-      throw new Error("Selected window changed. Start Live Control again.");
+      throw new Error(next.screenshot_error ?? "Selected window changed. Start Live Control again.");
     observation = next;
     return next.screenshot.png_base64;
   };

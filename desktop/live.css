@@ -1,6 +1,5 @@
 #setup,
-main,
-#error {
+main {
   padding: 18px;
   display: grid;
   gap: 9px;
@@ -30,8 +29,7 @@ select {
   margin-top: 4px;
 }
 #end,
-#stop,
-#error {
+#stop {
   color: #aa311e;
 }
 header,
@@ -97,7 +95,4 @@ output {
 #target[data-mic]::before {
   content: "Mic on · ";
   color: #b34110;
-}
-#error {
-  overflow-wrap: anywhere;
 }

@@ -69,6 +69,15 @@ test("hold advances one step per new image; release pauses, and speech interrupt
   assert.equal(sent.filter((x) => x.item?.type === "function_call_output").length, 3);
 });
 
+test("an unchanged window is captured again without resending the same image", async () => {
+  const { loop, sent, response } = fixture({ step: async () => "same" });
+  await loop.ask("Scroll down");
+  await loop.event(response());
+  await loop.run();
+  assert.equal(sent.filter((x) => x.item?.content?.[0].type === "input_image").length, 1);
+  assert.equal(sent.find((x) => x.item?.type === "function_call_output").item.output, "unchanged");
+});
+
 test("stop discards late responses and does not start again on a stale microphone commit", async () => {
   const { loop, steps, previews, response, sent } = fixture();
   await loop.ask("Click");

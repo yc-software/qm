@@ -391,6 +391,12 @@ async function showInstance(url) {
     page.webContents.on("did-finish-load", () => {
       if (loadFailed) return;
       loaded = true;
+      if (page === window && process.platform === "darwin") {
+        const item = Menu.getApplicationMenu().getMenuItemById("live-control");
+        void voiceOn().then((enabled) => {
+          if (window === mainWindow) item.enabled = enabled;
+        });
+      }
       retryUrl = undefined;
       retryDelay = 1000;
     });
@@ -641,7 +647,9 @@ async function start() {
             },
           },
           {
+            id: "live-control",
             label: "Live Control…",
+            enabled: false,
             visible: process.platform === "darwin",
             click: () => {
               if (!mainWindow) return showSetup();
