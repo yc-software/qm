@@ -42,7 +42,7 @@ test("toSlackMrkdwn: links [text](url) → <url|text>, images too", () => {
   assert.equal(toSlackMrkdwn("![alt](https://x.io/a.png)"), "<https://x.io/a.png|alt>");
   assert.equal(toSlackMrkdwn("[`git restore`](https://x.io/r)"), "<https://x.io/r|`git restore`>");
   assert.equal(toSlackMrkdwn("[Foo](https://x.io/Foo_(bar))"), "<https://x.io/Foo_(bar)|Foo>");
-  assert.equal(toSlackMrkdwn("\\[not a link](https://x.io)"), "\\[not a link](<https://x.io>)");
+  assert.equal(toSlackMrkdwn("\\[not a link](https://x.io)"), "[not a link](<https://x.io>)");
   assert.equal(toSlackMrkdwn("[\\[qm\\] fix](https://x.io/1)"), "<https://x.io/1|[qm] fix>");
   assert.equal(toSlackMrkdwn("[[qm] fix](https://x.io/2)"), "<https://x.io/2|[qm] fix>");
 });
@@ -92,7 +92,7 @@ test("toSlackMrkdwn: code spans and fenced blocks pass through untouched", () =>
 
 test("toSlackMrkdwn: leaves plain text, stray asterisks, and word_underscores alone", () => {
   assert.equal(toSlackMrkdwn("hello world"), "hello world");
-  assert.equal(toSlackMrkdwn("2 * 3 * 4"), "2 * 3 * 4");
+  assert.equal(toSlackMrkdwn("2 * 3 \\* 4 costs \\$5 in C:\\Users"), "2 * 3 * 4 costs $5 in C:\\Users");
   assert.equal(toSlackMrkdwn("file_name_here"), "file_name_here");
   assert.equal(toSlackMrkdwn(""), "");
 });
@@ -138,8 +138,8 @@ test("slackSectionBlocks splits long replies below Slack's section limit", () =>
 
 test("toSlackMrkdwn disarms encoded mass mentions outside code, leaves real mentions alone", () => {
   assert.equal(
-    toSlackMrkdwn("ping <!here> and <!channel|channel> and <!EVERYONE>"),
-    "ping @\u200bhere and @\u200bchannel and @\u200beveryone",
+    toSlackMrkdwn("ping <!here> and <!channel|channel> and <!EVERYONE> <\\!here> <!here\\|x> <@U1\\>"),
+    "ping @\u200bhere and @\u200bchannel and @\u200beveryone <\\!here> <!here\\|x> <@U1\\>",
   );
   assert.equal(
     toSlackMrkdwn("hey <@U123>, <!subteam^S0B123> and @team — typed @here is inert"),
@@ -273,7 +273,7 @@ test("pathological inline markdown and mention floods stay linear-time", () => {
   const untouched = [...brackets, "**a ".repeat(25_000), "~~~~" + "\t\t~~x".repeat(12_000)];
   const heading = "#\tx" + "\t".repeat(60_000) + "\tx\n";
   const started = performance.now();
-  for (const text of untouched) assert.equal(toSlackMrkdwn(text), text);
+  for (const text of untouched) assert.equal(toSlackMrkdwn(text), text.replaceAll("\\", ""));
   const forged = Array.from({ length: 40 }, (_, i) => "`" + `\u0000${i}\u0000`.repeat(2) + "`").join(" ");
   assert.equal(toSlackMrkdwn(forged), forged.replaceAll("\u0000", ""));
   assert.equal(toSlackMrkdwn(heading), `*${heading.slice(2, -1)}*\n`);

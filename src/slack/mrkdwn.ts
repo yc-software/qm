@@ -9,6 +9,7 @@ export function decodeSlackEntities(text: string): string {
   return text.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 }
 
+const UNESCAPED_OUTSIDE_SLACK_TOKENS = "\"#$%'()*+,-./:;=?[\\]_`{}~";
 const RESERVED_MENTION_NAMES = new Set(["here", "channel", "everyone"]);
 const WIRE_MENTION = new RegExp(
   String.raw`(?<!<)<+(@\w+|!(?:${[...RESERVED_MENTION_NAMES].join("|")}|subteam\^\w+))(?:\|([^<>]*))?(?:>|(?=<))`,
@@ -153,7 +154,8 @@ export function toSlackMrkdwn(md: string): string {
   text = text.replace(
     /\\.|!?\[((?:[^[\]\n\\]|\\.|\[(?:[^[\]\n\\]|\\.)*\](?!\())*)\]\(\s*<?((?:[^()\s>]|\([^()\s>]*\))+)>?(?:\s+"[^"]*")?\s*\)/g,
     (escaped, written: string | undefined, url) => {
-      if (written === undefined) return escaped;
+      if (written === undefined)
+        return UNESCAPED_OUTSIDE_SLACK_TOKENS.includes(escaped[1]!) ? keep(escaped[1]!) : escaped;
       const label = written.replaceAll("\\[", "[").replaceAll("\\]", "]");
       return keep(label ? `<${url}|${label}>` : `<${url}>`);
     },
