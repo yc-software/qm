@@ -2068,7 +2068,7 @@ export function renderKeychainManifest(
     }
   const lines = [
     "## Credentials",
-    "Select handles in execute.credentials. Send tokens yourself (connectors as `Authorization: Bearer`); proxy handles via the use-shared-credential skill.",
+    "Select handles in execute.credentials. Send env tokens yourself (connectors as `Authorization: Bearer`). A proxy handle puts no key on the computer, so a direct call to its host goes out unauthenticated: read the use-shared-credential skill before its first request and call through its broker.",
   ];
   const manifestEntries: KeychainManifestEntry[] = [];
   const owners = [...groups.keys()].sort(
