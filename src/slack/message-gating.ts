@@ -172,6 +172,12 @@ export function dmThreadRef(channel: string, threadTs?: string): string {
   return threadTs ? `dm:${channel}:${threadTs}` : `dm:${channel}`;
 }
 
+export function dmThreadOpener(threadRef: string): { recipientThreadRef: string; messageTs: string } | undefined {
+  const [kind, channel, threadTs, ...rest] = threadRef.split(":");
+  if (kind !== "dm" || !channel || !threadTs || rest.length) return undefined;
+  return { recipientThreadRef: dmThreadRef(channel), messageTs: threadTs };
+}
+
 export function channelThreadRef(conversationKind: SlackConversationKind, channel: string, root: string): string {
   return `${conversationKind === "group" ? "grp" : "ch"}:${channel}:${root}`;
 }

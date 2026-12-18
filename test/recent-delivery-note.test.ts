@@ -54,6 +54,19 @@ test("the note lists at most five deliveries", async () => {
   assert.doesNotMatch(note, /delivery number 2\b/);
 });
 
+test("a reply in the DM thread under a delivery sees that delivery", async () => {
+  const store = createDeliveryStore();
+  const d = await store.enqueue({
+    destination: { type: "principal", target: "U-a" },
+    text: "your link",
+    idempotencyKey: "k",
+  });
+  await store.ack(d.id, 1, undefined, "7.1");
+  await store.recordRecipientThread(d.id, "dm:D-alice", 1);
+  assert.match(await recentPrincipalDeliveryNote(store, "dm:D-alice:7.1"), /your link/);
+  assert.equal(await recentPrincipalDeliveryNote(store, "dm:D-alice:7.2"), "");
+});
+
 test("only deliveries after the user's previous message are listed", async () => {
   const note = await deliveredNote(["before reply", "after reply"], 1_700_000_000_000);
   assert.match(note, /after reply/);

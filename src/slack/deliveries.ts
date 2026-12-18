@@ -454,7 +454,7 @@ export function createSlackDeliverer(deps: {
           const blocks = card?.blocks ?? (footer.length ? blocksWithContext(text, footer) : undefined);
           let uploadError: unknown;
           let reused = false;
-          let cardTs: string | undefined;
+          let postedTs: string | undefined;
           if (text.trim() || blocks) {
             const posted = await postWithVerify(
               client,
@@ -470,7 +470,7 @@ export function createSlackDeliverer(deps: {
               recoveredRow(d) ? { verifyFirst: true, verifyOldest: String((d.createdAt! - 5_000) / 1000) } : undefined,
             );
             reused = Boolean(posted.reused);
-            if (commandApproval) cardTs = posted.ts;
+            postedTs = posted.ts;
           }
           if (d.attachments?.length && !reused) {
             try {
@@ -492,7 +492,7 @@ export function createSlackDeliverer(deps: {
               )
               .catch(swallowAs("slack: post principal upload-failure note", undefined));
           }
-          return { recipientThreadRef: dmThreadRef(channel, threadTs), ...(cardTs ? { messageTs: cardTs } : {}) };
+          return { recipientThreadRef: dmThreadRef(channel, threadTs), ...(postedTs ? { messageTs: postedTs } : {}) };
         } finally {
           slackApiMs = Math.round(performance.now() - tPost);
         }
