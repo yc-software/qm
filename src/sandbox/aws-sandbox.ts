@@ -554,7 +554,7 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
           await store
             .merge(scope, { lastActivityMs: Date.now() })
             .catch(swallowAs("aws-sandbox: record teardown activity", undefined));
-          if (snapshotDue(stored, tdOpts, pastRotation(stored) ? 0 : snapshotIntervalMs))
+          if (snapshotDue(stored, tdOpts, pastRotation(stored) ? 0 : retryIntervalMs(stored, snapshotIntervalMs)))
             await saveHome(scope, stored, "teardown_snapshot_failed");
           await api.suspend(handle.id).catch(swallowAs("aws-sandbox: suspend on teardown", undefined));
         });
@@ -573,9 +573,17 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
           });
         for (const [scope, listed] of entries) if (unsaved(listed)) await sweep(scope, () => saveParkedHome(scope));
         if (idleMs > 0)
-          for (const [scope, listed] of entries)
-            if (idleSince(listed, cutoff) && (await sweep(scope, () => reapIdleScope(scope, cutoff))) === true)
-              reaped++;
+          for (const [scope, listed] of entries) {
+            if (!idleSince(listed, cutoff)) continue;
+            if ((await store.get(scope))?.homeDirty !== false)
+              reportError(
+                "sandbox_reap",
+                "deep_idle_reap_deferred",
+                "home has unsaved changes; waiting for a save",
+                scope,
+              );
+            else if ((await sweep(scope, () => reapIdleScope(scope, cutoff))) === true) reaped++;
+          }
       });
       return { reaped };
     },
@@ -611,10 +619,7 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
       await store.delete(scope).catch(swallowAs("aws-sandbox: forget terminated microVM", undefined));
       return false;
     }
-    if (rec.homeDirty !== false) {
-      reportError("sandbox_reap", "deep_idle_reap_deferred", "home has unsaved changes; waiting for a save", scope);
-      return false;
-    }
+    if (rec.homeDirty !== false) return false;
     try {
       await api.terminate(rec.microvmId);
       await store.delete(scope);
