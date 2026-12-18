@@ -17,9 +17,14 @@ test("bot-first lists work alongside existing sessions, not their helpers, then 
   });
   const crew = [chat("review", "main"), chat("helper", "review")];
   let running = true;
+  const batches: string[][] = [];
   const env = await browserEnv({
     fetch: async (input) => {
       const path = String(input);
+      if (path.startsWith("/api/sessions/tails?")) {
+        batches.push(new URL(path, "http://localhost").searchParams.getAll("id").sort());
+        return Response.json({ previews: batches.at(-1)!.map((id) => ({ id, preview: [] })) });
+      }
       if (path === "/api/sessions/draft" || path === "/api/sessions/review")
         return Response.json({ session: { ...chat(path.split("/").at(-1)!), archived: true } });
       if (path.startsWith("/api/sessions?") && new URL(path, "http://localhost").searchParams.get("bot") === "overview")
@@ -73,6 +78,7 @@ test("bot-first lists work alongside existing sessions, not their helpers, then 
       "review",
     ]);
     assert.ok(panel.querySelector(".bot-main-chat.current"));
+    assert.deepEqual(batches, [["draft", "review"]]);
     await sidebar.refreshSessions();
     assert.ok(document.querySelector('#bot-rail .unread [aria-label="Open Editor, Working"]'));
     running = false;

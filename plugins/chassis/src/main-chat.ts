@@ -1,6 +1,7 @@
 export const PERSONAL_BOT = "personal";
 export const SHARED_BOT = "shared";
 export const BOT_OVERVIEW = "overview";
+export const RECENT_BOT_SESSIONS = 10;
 
 export function mainChatThreadRef(user: string, bot: string): string {
   return `web:${user}:main:${bot}`;

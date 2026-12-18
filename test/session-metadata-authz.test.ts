@@ -36,6 +36,10 @@ test("getSessionForViewer withholds metadata from a non-participant (no session-
 
   const asCarol = await app.getSessionForViewer(sessionId, { actorId: "carol" });
   assert.equal(asCarol, null, "a non-participant cannot read the session row");
+  assert.deepEqual(await app.sessionTails("carol", [sessionId]), []);
+  assert.deepEqual(await app.sessionTails("alice", [sessionId]), [
+    { id: sessionId, preview: asAlice.items, hasEarlier: false },
+  ]);
 });
 
 test("the single-session read applies the shared-chat membership check the session list applies", async () => {

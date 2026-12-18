@@ -443,6 +443,10 @@ export interface App {
   unpinConversationItem(threadRef: string, pinId: string): Promise<boolean | null>;
   listSessions(viewer: SessionViewer): Promise<Session[]>;
   listSessionPage(principalId: string, query: SessionPageQuery): Promise<SessionPageResult>;
+  sessionTails(
+    principalId: string,
+    ids: string[],
+  ): Promise<Array<{ id: string; preview: TranscriptItem[]; hasEarlier: boolean }>>;
   botOverview(tenant: Tenant, principalId: string, query: { surface?: string }): Promise<Session[]>;
   sideChats(principalId: string, sessionId: string): Promise<Session[] | null>;
   expandSideChat(principalId: string, sessionId: string): Promise<Session | null>;

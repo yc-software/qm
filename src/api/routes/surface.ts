@@ -27,7 +27,13 @@ import { SHARE_ERROR_STATUS } from "./sharing.ts";
 import type { ScopeId, Session } from "../../types.ts";
 import { parseScopeId, personalScope, scopeId as makeScopeId } from "../../types.ts";
 import { botFirstEnabled } from "../../sessions/main-chat.ts";
-import { BOT_OVERVIEW, mainChatBot, mainChatThreadRef, PERSONAL_BOT } from "../../../plugins/chassis/src/main-chat.ts";
+import {
+  BOT_OVERVIEW,
+  mainChatBot,
+  mainChatThreadRef,
+  PERSONAL_BOT,
+  RECENT_BOT_SESSIONS,
+} from "../../../plugins/chassis/src/main-chat.ts";
 import type { Skill, SkillResolution } from "../../skills/skill-store.ts";
 import type { ItemKind } from "../../sessions/items-schema.ts";
 import { compactItem } from "../../sessions/items.ts";
@@ -596,6 +602,14 @@ async function deleteAgentConversation(ctx: ApiCtx): Promise<void> {
         "A turn is running or queued in that conversation, one of its subagents or a side chat, so nothing was deleted. Retry once it has finished or been stopped; a turn cannot delete the conversation it is running in.",
     });
   return sendJson(res, 200, { deleted: true });
+}
+
+async function sessionTails(ctx: ApiCtx): Promise<void> {
+  const viewer = ctx.url.searchParams.get("viewer");
+  const ids = [...new Set(ctx.url.searchParams.getAll("id"))];
+  if (!viewer) return sendJson(ctx.res, 400, { error: "viewer required" });
+  const previews = await ctx.app.sessionTails(viewer, ids.slice(0, RECENT_BOT_SESSIONS));
+  return sendJson(ctx.res, 200, { previews, remainingIds: ids.slice(RECENT_BOT_SESSIONS) });
 }
 
 const DEFAULT_SESSION_PAGE = 50;
@@ -1689,6 +1703,7 @@ export const surfaceRoutes: ReadonlyArray<Route<ApiCtx>> = [
     { method: "GET", path: "/v1/skills/:id", browser: true, auth: "either", handle: getSkillDetail },
   ]),
   ...withActor("query.viewer", [
+    { method: "GET", path: "/v1/sessions/tails", browser: true, auth: "source", handle: sessionTails },
     { method: "GET", path: "/v1/sessions/:id/approvals", browser: true, auth: "source", handle: listSessionApprovals },
     { method: "GET", path: "/v1/sessions/:id/background", browser: true, auth: "source", handle: getSessionBackground },
     {

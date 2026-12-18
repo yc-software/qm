@@ -112,9 +112,6 @@ export interface ChatSurface {
   revealEntry(seq: number): boolean;
   drawActiveChat(agent?: Agent | null, opts?: { forceScroll?: boolean }): void;
   setTranscriptWindow(page: import("./core-bridge").TranscriptPage): void;
-  setPins(pins: import("./core-bridge").SessionPin[]): void;
-  setGoal(goal: import("./goal-strip").GoalStripState | null): void;
-  setTurnRuntime(runtime: TurnRuntime | null): void;
   requestBackgroundPanel(sessionId: string | null, threadRef: string | null): void;
   activePendingApprovals(): PendingApproval[];
   decidedTogether(approval: PendingApproval): boolean;
