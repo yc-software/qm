@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { oneShot } from "../src/agent/agent-run.ts";
 import { loadConfig } from "../src/config.ts";
-import { configRouteOptions, createModelRoutes, type ModelRoute } from "../src/model/model-route.ts";
+import { configModelRoutes, type ModelRoute } from "../src/model/model-route.ts";
 import { withTenant } from "../src/tenants/context.ts";
 import { errMessage } from "../src/util/errors.ts";
 import { floorFailures, judge } from "../src/util/judge-bench.ts";
@@ -46,7 +46,7 @@ interface Result {
 
 const document = (name: string, body: string) => `<document name="${name}">\n${body.trimEnd()}\n</document>`;
 
-const routes = createModelRoutes(configRouteOptions(loadConfig()));
+const routes = configModelRoutes(loadConfig());
 const reviewerRoute = await routes.route(routes.baseModelId());
 const judgeRoute = await routes.utility();
 if (!judgeRoute) throw new Error("no model is configured to judge with");

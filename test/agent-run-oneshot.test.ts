@@ -11,9 +11,9 @@ import {
   seedRawMessagesIntoSession,
   toPiMessage,
 } from "../src/agent/agent-run.ts";
-import { configRouteOptions, createModelRoutes } from "../src/model/model-route.ts";
+import { configModelRoutes, configRouteOptions, createModelRoutes } from "../src/model/model-route.ts";
 import { auxiliaryModelFor, getRequiredModel } from "../src/model/pi-models.ts";
-import { modelGatewayRequest } from "../src/model/provider-endpoints.ts";
+import { modelGatewayRequest, setProviderBaseUrls } from "../src/model/provider-endpoints.ts";
 import { reconstructMessagesFromHistory } from "../src/agent/replay.ts";
 import { storedItem } from "../src/sessions/items.ts";
 import type { DetectInput, TurnLlmRequestRecord } from "../src/agent/agent.ts";
@@ -159,6 +159,21 @@ test("Pi title generation rejects a reply-shaped answer with the rule that fired
 test("Pi title generation accepts the prompted NONE sentinel without reporting a failure", async (t) => {
   const url = await fakeAnthropic(t, (_body, _request, response) => streamSse(response, anthropicStream(" NONE\n")));
   assert.equal(await gatewayAgent(url, "title-model").generateTitle!("User:\nHello"), undefined);
+});
+
+test("configModelRoutes sends provider requests to the configured provider base URL", async (t) => {
+  const keys: Array<string | string[] | undefined> = [];
+  const url = await fakeAnthropic(t, (_body, request, response) => {
+    keys.push(request.headers["x-api-key"]);
+    streamSse(response, anthropicStream("Deploy investigation"));
+  });
+  setProviderBaseUrls({});
+  t.after(() => setProviderBaseUrls({}));
+  const routes = configModelRoutes(
+    testConfig({ modelProvider: "anthropic", anthropicApiKey: "sk-config", providerBaseUrls: { anthropic: url } }),
+  );
+  assert.equal(await createAgent({ routes }).generateTitle!("User:\nInvestigate the deploy"), "Deploy investigation");
+  assert.deepEqual(keys, ["sk-config"]);
 });
 
 type DetectAttempt = { reply: string; stopReason: string } | "overloaded";
