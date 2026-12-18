@@ -261,6 +261,8 @@ export interface SessionSummary {
   scopeId: ScopeId;
   threadRef: string;
   source?: MessageSource;
+  forkedFrom?: Session["forkedFrom"];
+  sideChat?: Session["sideChat"];
   turns: number;
   messages: number;
   lastActivity: number;
