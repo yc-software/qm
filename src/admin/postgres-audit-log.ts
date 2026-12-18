@@ -112,13 +112,10 @@ export function createPostgresAuditLog(connectionString: string): AuditLog {
           ...(principalId === undefined ? [] : [`principal_id = ${bind(principalId)}`]),
         ].join(" AND ");
       };
-      const select = async (
-        extra: (params: unknown[]) => string = () => "TRUE",
-        query: (sql: string, params: unknown[]) => Promise<Record<string, unknown>[]> = db.q,
-      ) => {
+      const select = async (extra: (params: unknown[]) => string = () => "TRUE") => {
         const params: unknown[] = [];
         const where = `${filter(params)} AND ${extra(params)}`;
-        return query(`SELECT ${COLS} FROM audit_log WHERE ${where} ${order} LIMIT $${params.push(limit)}`, params);
+        return db.q(`SELECT ${COLS} FROM audit_log WHERE ${where} ${order} LIMIT $${params.push(limit)}`, params);
       };
       const like = (params: unknown[]) => `resource LIKE $${params.push(likeContains(resourceContains!))} ESCAPE '\\'`;
       if (resourceContains === undefined) return (await select()).map(rowToEvent);
@@ -126,6 +123,9 @@ export function createPostgresAuditLog(connectionString: string): AuditLog {
       return db.transaction(
         async (client) => {
           const run = async (sql: string, params: unknown[]) => (await client.query(sql, params)).rows;
+          await client.query(
+            "SELECT set_config('effective_io_concurrency', greatest(current_setting('effective_io_concurrency')::int, 16)::text, true) WHERE current_setting('effective_io_concurrency')::int > 0",
+          );
           const lookup: unknown[] = [tenant.id, only];
           const found = (
             await run(
@@ -133,36 +133,24 @@ export function createPostgresAuditLog(connectionString: string): AuditLog {
               lookup,
             )
           ).map((r) => r.resource as string);
-          if (found.length > PROBED_KEYS) return (await select(like, run)).map(rowToEvent);
-          if (!found.length) return [];
-          const short: string[] = [];
-          const long: string[] = [];
-          for (const key of found)
-            (Buffer.byteLength(only) + Buffer.byteLength(key) <= COMPACT_KEY_BYTES ? short : long).push(key);
-          if (!long.length && scopeLabel === undefined && principalId === undefined) {
+          const windowed = async (
+            keys: (params: unknown[]) => string,
+            top: (params: unknown[], page: string) => string,
+          ) => {
             const newest = async (n: number) => {
               const params: unknown[] = [];
-              const where = `${filter(params)} AND resource = k.key AND ${COMPACT}`;
-              const page = `$${params.push(n)}`;
               const [row] = await run(
-                `SELECT count(*) AS n, max(at) AS hi, min(at) AS lo FROM (
-                   SELECT top.* FROM unnest($${params.push(short)}::text[]) k(key) CROSS JOIN LATERAL (
-                     SELECT at, id FROM audit_log WHERE ${where} ${order} LIMIT ${page}
-                   ) top ${order} LIMIT ${page}
-                 ) top`,
+                `SELECT count(*) AS n, max(at) AS hi, min(at) AS lo FROM (${top(params, `$${params.push(n)}`)}) top`,
                 params,
               );
               return { n: Number(row!.n), hi: Number(row!.hi), lo: Number(row!.lo) };
             };
-            const from = async (at: number) => {
-              await client.query(
-                "SAVEPOINT audit_scan; SET LOCAL enable_indexscan = off; SELECT set_config('effective_io_concurrency', greatest(current_setting('effective_io_concurrency')::int, 16)::text, true)",
-              );
+            const from = async (at: number, below?: number, n = limit) => {
+              await client.query("SAVEPOINT audit_scan; SET LOCAL enable_indexscan = off");
               const params: unknown[] = [];
-              const where = `${filter(params)} AND resource = ANY($${params.push(short)}::text[]) AND ${COMPACT}
-                AND at >= $${params.push(at)}`;
+              const where = `${filter(params)} AND ${keys(params)} AND at >= $${params.push(at)}${below === undefined ? "" : ` AND at < $${params.push(below)}`}`;
               const rows = await run(
-                `SELECT ${COLS} FROM audit_log WHERE ${where} ${order} LIMIT $${params.push(limit)}`,
+                `SELECT ${COLS} FROM audit_log WHERE ${where} ${order} LIMIT $${params.push(n)}`,
                 params,
               );
               await client.query("ROLLBACK TO SAVEPOINT audit_scan; RELEASE SAVEPOINT audit_scan");
@@ -172,10 +160,36 @@ export function createPostgresAuditLog(connectionString: string): AuditLog {
             const sample = await newest(probe);
             if (!sample.n) return [];
             if (sample.n < probe || probe === limit) return from(sample.lo);
-            const guess = await from(sample.hi - (sample.hi - sample.lo) * 2 * Math.ceil(limit / probe));
-            if (guess.length >= limit) return guess;
+            const page: AuditEvent[] = [];
+            for (let reach = 4, below: number | undefined; ; reach *= 8) {
+              const at = sample.hi - (sample.hi - sample.lo) * reach;
+              page.push(...(await from(at, below, limit - page.length)));
+              if (page.length >= limit) return page;
+              if (reach * probe > limit) break;
+              below = at;
+            }
             return from((await newest(limit)).lo);
-          }
+          };
+          if (found.length > PROBED_KEYS)
+            return windowed(like, (params, page) => {
+              const where = `${filter(params)} AND ${like(params)}`;
+              return `SELECT at, id FROM audit_log WHERE ${where} ${order} LIMIT ${page}`;
+            });
+          if (!found.length) return [];
+          const short: string[] = [];
+          const long: string[] = [];
+          for (const key of found)
+            (Buffer.byteLength(only) + Buffer.byteLength(key) <= COMPACT_KEY_BYTES ? short : long).push(key);
+          if (!long.length && scopeLabel === undefined && principalId === undefined)
+            return windowed(
+              (params) => `resource = ANY($${params.push(short)}::text[]) AND ${COMPACT}`,
+              (params, page) => {
+                const where = `${filter(params)} AND resource = k.key AND ${COMPACT}`;
+                return `SELECT top.* FROM unnest($${params.push(short)}::text[]) k(key) CROSS JOIN LATERAL (
+                  SELECT at, id FROM audit_log WHERE ${where} ${order} LIMIT ${page}
+                ) top ${order} LIMIT ${page}`;
+              },
+            );
           const params: unknown[] = [];
           const where = filter(params);
           const page = `$${params.push(limit)}`;

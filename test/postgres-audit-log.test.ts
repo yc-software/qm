@@ -140,22 +140,32 @@ test("pg audit log: broad and sparse filters preserve ties, repeated keys and ot
 });
 
 test("pg audit log: busy keys page exactly whether the recent rate predicts the page or not", { skip }, async () => {
-  await reset();
-  const log = createPostgresAuditLog(URL!);
-  const ats = [
-    ...Array.from({ length: 200 }, (_, i) => 1 + i * 5),
-    ...Array.from({ length: 150 }, (_, i) => 5000 + (i >> 1)),
-  ];
-  const events = ats.map((at, i) => ({ ...ev(at, "use"), resource: i % 3 ? "key-a" : "key-b", detail: String(i) }));
-  log.recordMany!(testTenant, events);
-  log.record(testTenant, { ...ev(6000, "other"), resource: "key-a" });
-  const expected = events.map((e, i) => ({ e, i })).sort((a, b) => b.e.at - a.e.at || b.i - a.i);
-  for (const limit of [120, 250, 400]) {
-    const page = await log.tail(testTenant, { action: "use", resourceContains: "key-", limit });
-    assert.deepEqual(
-      page.map((e) => e.detail),
-      expected.slice(0, limit).map(({ e }) => e.detail),
-    );
+  for (const keys of [2, 30]) {
+    await reset();
+    const log = createPostgresAuditLog(URL!);
+    const ats = [
+      ...Array.from({ length: 200 }, (_, i) => 1 + i * 5),
+      ...Array.from({ length: 150 }, (_, i) => 5000 + (i >> 1)),
+    ];
+    const events = ats.map((at, i) => ({
+      ...ev(at, "use"),
+      principalId: i % 4 ? "U1" : "U2",
+      resource: `key-${i % keys}`,
+      detail: String(i),
+    }));
+    log.recordMany!(testTenant, events);
+    log.record(testTenant, { ...ev(6000, "other"), resource: "key-1" });
+    const expected = events.map((e, i) => ({ e, i })).sort((a, b) => b.e.at - a.e.at || b.i - a.i);
+    for (const [limit, principalId] of [[120], [250], [400], [500], [120, "U2"]] as const) {
+      const page = await log.tail(testTenant, { action: "use", resourceContains: "key-", limit, principalId });
+      assert.deepEqual(
+        page.map((e) => e.detail),
+        expected
+          .filter(({ e }) => principalId === undefined || e.principalId === principalId)
+          .slice(0, limit)
+          .map(({ e }) => e.detail),
+      );
+    }
   }
 });
 
