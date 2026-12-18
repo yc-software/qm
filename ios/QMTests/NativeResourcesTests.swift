@@ -113,8 +113,8 @@ final class NativeResourcesTests: XCTestCase {
     await model.load(reset: true)
     await model.loadAll()
     XCTAssertEqual(model.files.map(\.id), ["first", "second"])
-    XCTAssertEqual(model.files.map(\.kind), ["Created", "Shared"])
-    XCTAssertEqual(model.files.map(\.category), ["Documents", "Images"])
+    XCTAssertEqual(model.files.map(\.source), ["Made by QM", "Shared with you"])
+    XCTAssertEqual(model.files.map(\.facet), ["Documents", "Images"])
     XCTAssertNil(model.nextCursor)
     XCTAssertNil(model.error)
     let requests = NativeResourcesProtocol.state.withLock { $0.requests }
@@ -172,18 +172,36 @@ final class NativeResourcesTests: XCTestCase {
       from: Data(
         #"{"id":"c1","ownerScopeId":"personal:a","owner":"a","title":"Old","message":"Literal text","schedule":{"everyMs":60000,"firstFireAt":1000},"enabled":true}"#
           .utf8))
-    let patch = literal.editPatch(
-      title: "New", task: "Changed instructions", schedule: literal.schedule)
+    let patch = literal.editPatch(title: "New", task: "Changed instructions", calendar: nil)
     XCTAssertEqual(patch["title"] as? String, "New")
     XCTAssertNil(patch["schedule"])
     XCTAssertNil(patch["task"])
     XCTAssertFalse(literal.canEditTask)
-    let reschedule = literal.editPatch(
-      title: "Old", task: literal.task,
-      schedule: .init(everyMs: 120000, firstFireAt: 1000, cron: nil, timezone: nil))
-    let timing = try XCTUnwrap(reschedule["schedule"] as? [String: Any])
-    XCTAssertEqual(timing["everyMs"] as? Double, 120000)
-    XCTAssertNil(timing["firstFireAt"])
+    XCTAssertEqual(literal.schedule.label(), "Every minute")
+  }
+
+  func testCalendarCronEditsOnlyPatchAChangedSchedule() throws {
+    let cron = try JSONDecoder().decode(
+      NativeCron.self,
+      from: Data(
+        #"{"id":"c1","ownerScopeId":"personal:a","owner":"a","action":"Brief","loopId":"l1","schedule":{"cron":"15 * * * *","timezone":"America/Los_Angeles"},"enabled":true}"#
+          .utf8))
+    XCTAssertTrue(cron.canEditTask)
+    XCTAssertEqual(cron.schedule.label(), "Every hour at :15")
+    XCTAssertTrue(
+      cron.editPatch(title: "", task: "Brief", calendar: ("15 * * * *", "America/Los_Angeles"))
+        .isEmpty)
+    let moved = cron.editPatch(
+      title: "", task: "Brief", calendar: ("0 9 * * 1-5", "America/Los_Angeles"))
+    XCTAssertEqual(
+      moved["schedule"] as? [String: String],
+      ["cron": "0 9 * * 1-5", "timezone": "America/Los_Angeles"])
+    XCTAssertEqual(
+      NativeCron.Schedule(everyMs: nil, firstFireAt: nil, cron: "0 9 1 * *", timezone: nil).label(),
+      "Custom: 0 9 1 * *")
+    XCTAssertEqual(
+      NativeCron.Schedule(everyMs: 10_800_000, firstFireAt: nil, cron: nil, timezone: nil).label(),
+      "Every 3 hours")
   }
 
   func testWebhookFilterValidationPreservesValuesAndRejectsIncompleteRules() throws {
@@ -193,6 +211,8 @@ final class NativeResourcesTests: XCTestCase {
     XCTAssertThrowsError(try WebhooksModel.parseFilters("action"))
     XCTAssertThrowsError(try WebhooksModel.parseFilters("action: ,"))
     XCTAssertThrowsError(try WebhooksModel.parseFilters(": value"))
+    let json = try WebhooksModel.parseFilters(#"{"path":"a: b","in":["x, y"]}"#)
+    XCTAssertEqual(json[0]["in"] as? [String], ["x, y"])
   }
 
   func testRepeatedFileCursorStopsInsteadOfLooping() async {
@@ -298,13 +318,48 @@ final class NativeResourcesTests: XCTestCase {
       NativeApp.parseEmbedAncestors("http://example.com/app"), ["http://example.com/app"])
   }
 
-  func testWebhookCreationOffersAndSendsTheLinearScheme() async throws {
-    XCTAssertTrue(WebhooksModel.verificationSchemes.contains { $0.id == "linear" })
+  func testWebhookCreationOffersAndSendsTheTokenSchemeWithATitle() async throws {
+    XCTAssertTrue(WebhooksModel.verificationSchemes.contains { $0.id == "token" })
     let model = WebhooksModel(client: client())
-    let result = await model.create(action: "Triage", scheme: "linear", secret: "", filters: "")
-    let created = try XCTUnwrap(result)
-    XCTAssertEqual(created.webhook.verification.scheme, "linear")
+    let result = await model.create(
+      title: "Triage", action: "Triage", scheme: "token", secret: "", filters: "")
+    XCTAssertNotNil(result)
     let body = try XCTUnwrap(bodies().last)
-    XCTAssertEqual((body["verification"] as? [String: String])?["scheme"], "linear")
+    XCTAssertEqual((body["verification"] as? [String: String])?["scheme"], "token")
+    XCTAssertEqual(body["title"] as? String, "Triage")
+  }
+
+  func testFilesSortIntoTheWebsFacetsAndRecencyShelves() throws {
+    let now = Date().timeIntervalSince1970 * 1000
+    let files = try [
+      ("data.csv", "text/csv", 0), ("app.ts", "video/mp2t", 1), ("song.mp3", "audio/mpeg", 2),
+      ("notes.md", "", 9), ("deck.pptx", "application/octet-stream", 9),
+      ("a.zip", "application/zip", 9),
+    ].map { name, mime, days in
+      try JSONDecoder().decode(
+        WorkspaceFile.self,
+        from: Data(
+          #"{"id":"\#(name)","name":"\#(name)","mimetype":"\#(mime)","sizeBytes":1,"direction":"in","createdAt":\#(now - Double(days) * 86_400_000),"openable":true}"#
+            .utf8))
+    }
+    XCTAssertEqual(
+      files.map(\.facet), ["Data", "Code", "Audio & video", "Documents", "Documents", "Other"])
+    XCTAssertEqual(
+      WorkspaceFile.shelves(files).map { "\($0.0) \($0.1.count)" },
+      ["Today 1", "Yesterday 1", "Previous 7 days 1", "Previous 30 days 3"])
+  }
+
+  func testAppsListNewestFirstWithTheWebsStatusAndOwnerLabels() throws {
+    let apps = try JSONDecoder().decode(
+      NativeAppList.self,
+      from: Data(
+        #"{"apps":[{"id":"old","name":"Alpha","status":"stopped","ownerScopeId":"org:o","versions":[{"version":1,"createdAt":1}]},{"id":"new","name":"Beta","status":"running","currentVersion":3,"appliedVersion":2,"ownerScopeId":"personal:ada","ownerName":"Ada","createdBy":"ada","ownedByCreator":true,"versions":[{"version":2,"createdAt":5},{"version":3,"createdAt":9}]}]}"#
+          .utf8)
+    ).apps.sorted(by: NativeApp.newestFirst)
+    XCTAssertEqual(apps.map(\.id), ["new", "old"])
+    XCTAssertEqual(apps.map(\.statusLabel), ["Deploying", "Stopped"])
+    XCTAssertEqual(apps.map { $0.ownerLabel(user: "ada") }, ["Owned by you", "Organization"])
+    XCTAssertEqual(apps[0].ownerLabel(user: "bo"), "Owned by Ada")
+    XCTAssertEqual(apps.map { $0.matches("ada") }, [true, false])
   }
 }

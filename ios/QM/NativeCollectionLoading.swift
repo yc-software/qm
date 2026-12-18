@@ -112,3 +112,27 @@ struct NativeCollectionRefresh: ViewModifier {
     }
   }
 }
+
+struct NativeHiddenToggle: View {
+  let noun: String
+  let count: Int
+  @Binding var isOn: Bool
+  var body: some View {
+    Button("\(isOn ? "Hide" : "Show") \(noun) \(count)") {
+      withAnimation { isOn.toggle() }
+    }.font(.subheadline)
+  }
+}
+
+struct NativeCountedTabs: View {
+  let counts: [(name: String, count: Int)]
+  @Binding var selection: String
+  var body: some View {
+    Picker("Show", selection: $selection) {
+      ForEach(
+        counts.filter { $0.name == counts.first?.name || $0.name == selection || $0.count > 0 },
+        id: \.name
+      ) { Text("\($0.name) \($0.count)").tag($0.name) }
+    }.pickerStyle(.segmented)
+  }
+}
