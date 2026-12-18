@@ -174,7 +174,7 @@ const { built, stop } = await startQm(
 try {
   await waitFor(`${webBase}/healthz`, 10_000);
   const issuedAt = Math.floor(Date.now() / 1000);
-  const session = { k: "session", sub: actor, org: orgId, iat: issuedAt, exp: issuedAt + 600 };
+  const session = { k: "session", sid: "s1", sub: actor, org: orgId, iat: issuedAt, exp: issuedAt + 600 };
   const identity = {
     cookie: `portal_session=${encodeURIComponent(seal(session, deriveKey(sessionSecret, "portal.session.v1")))}`,
     origin: webBase,

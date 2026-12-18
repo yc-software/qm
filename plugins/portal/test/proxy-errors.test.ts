@@ -58,7 +58,7 @@ const { base, port, close } = await startWithFakeCore();
 const sessionKey = deriveKey("proxy-errors-test-portal-secret", "portal.session.v1");
 function sessionCookie(sub: string): string {
   const now = Math.floor(Date.now() / 1000);
-  return `portal_session=${encodeURIComponent(seal({ k: "session", sub, org: "acme", iat: now, exp: now + 3600 }, sessionKey))}`;
+  return `portal_session=${encodeURIComponent(seal({ k: "session", sid: "s1", sub, org: "acme", iat: now, exp: now + 3600 }, sessionKey))}`;
 }
 
 test.after(() => {

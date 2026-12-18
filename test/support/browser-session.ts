@@ -11,13 +11,13 @@ export const browserSessionDeps = {
 
 export function browserSessionCookie(sub: string, extra: Record<string, unknown> = {}): string {
   const iat = Math.floor(Date.now() / 1000);
-  const claims = { k: "session", sub, org: "default-org", iat, exp: iat + 3600, ...extra };
+  const claims = { k: "session", sid: "s1", sub, org: "default-org", iat, exp: iat + 3600, ...extra };
   return `portal_session=${encodeURIComponent(seal(claims, deriveKey(SECRET, "portal.session.v1")))}`;
 }
 
 export function browserImpersonationCookie(actor: string, target: string): string {
   const iat = Math.floor(Date.now() / 1000);
-  const claims = { k: "impersonate", actor, target, org: "default-org", iat, exp: iat + 600 };
+  const claims = { k: "impersonate", actor, sid: "s1", target, org: "default-org", iat, exp: iat + 600 };
   return `portal_impersonate=${encodeURIComponent(seal(claims, deriveKey(SECRET, "portal.impersonate.v1")))}`;
 }
 
