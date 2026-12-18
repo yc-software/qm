@@ -1674,7 +1674,7 @@ export function createChatSurface(
         ?data-preview=${preview && !hidden}
         ?disabled=${chatState.loadingEarlier}
         @click=${() => {
-          transcriptViewport.expand();
+          transcriptViewport.showEarlier(chatState.agent?.state.messages ?? []);
           if (hidden) drawActiveChat();
           else if (preview && chatState.agent) void replaceTranscriptFromItems(chatState.agent);
           else void loadEarlierMessages();
