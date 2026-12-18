@@ -1,3 +1,13 @@
+import {
+  channelPair,
+  groupPair,
+  privateRoom,
+  seedChannels,
+  seedGroups,
+  seedMembers,
+  testChannel,
+  testMember,
+} from "./support/directory-fixtures.ts";
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
@@ -49,29 +59,27 @@ describe("agent → teammate DM: the cron recipient route (§10)", () => {
         signingSecret: SECRET,
       }),
     );
-    await built.app.upsertDirectory([
-      { principalId: "U-alice", displayName: "Alice", type: "internal" },
-      { principalId: "U-carol", displayName: "Carol", type: "internal" },
-      { principalId: "U-sam1", displayName: "Sam Lee", type: "internal" },
-      { principalId: "U-sam2", displayName: "Sam Park", type: "internal" },
+    await seedMembers(built.app, [
+      testMember("U-alice", "Alice"),
+      testMember("U-carol", "Carol"),
+      testMember("U-sam1", "Sam Lee"),
+      testMember("U-sam2", "Sam Park"),
     ]);
-    await built.app.upsertChannels(
+    await seedChannels(
+      built.app,
       [
-        { channelId: "C", name: "current" },
-        { channelId: "C-eng", name: "eng" },
-        { channelId: "C-d1", name: "design-frontend" },
-        { channelId: "C-d2", name: "design-backend" },
-        { channelId: "C-secret", name: "secret", isPrivate: true },
+        testChannel("C", "current"),
+        testChannel("C-eng", "eng"),
+        testChannel("C-d1", "design-frontend"),
+        testChannel("C-d2", "design-backend"),
+        privateRoom("C-secret", "secret"),
       ],
-      [
-        { channelId: "C", principalId: "U-carol" },
-        { channelId: "C-secret", principalId: "U-carol" },
-      ],
+      [channelPair("C", "U-carol"), channelPair("C-secret", "U-carol")],
     );
-    await built.app.upsertGroups([
-      { groupId: "G-jrs", principalId: "U-carol" },
-      { groupId: "G-jrs", principalId: "U-alice" },
-      { groupId: "G-jrs", principalId: "U-sam1" },
+    await seedGroups(built.app, [
+      groupPair("G-jrs", "U-carol"),
+      groupPair("G-jrs", "U-alice"),
+      groupPair("G-jrs", "U-sam1"),
     ]);
     server = createServer(built.app, {
       ...testCore(built),

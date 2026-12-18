@@ -1,3 +1,4 @@
+import { seedMembers, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { test } from "node:test";
@@ -408,11 +409,11 @@ test("owner manages org memory registry config while member-owned brains stay or
 test("owner offboards and reactivates members access-only while keeping org_admin, last-owner, and private content protected", async () => {
   const s = await start({ adminGrants: "admin-alice:org_admin,owner-pat:owner,owner-sam:owner" });
   try {
-    await s.built.app.upsertDirectory([
-      { principalId: "admin-alice", displayName: "Alice", type: "internal" },
-      { principalId: "owner-pat", displayName: "Pat", type: "internal" },
-      { principalId: "owner-sam", displayName: "Sam", type: "internal" },
-      { principalId: "bob@example.com", displayName: "Bob", type: "internal" },
+    await seedMembers(s.built.app, [
+      testMember("admin-alice", "Alice"),
+      testMember("owner-pat", "Pat"),
+      testMember("owner-sam", "Sam"),
+      testMember("bob@example.com", "Bob"),
     ]);
     const bobCron = await s.built.app.createCron({
       ownerScopeId: personalScope("bob@example.com"),

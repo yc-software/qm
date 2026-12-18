@@ -1,3 +1,4 @@
+import { seedMembers } from "./support/directory-fixtures.ts";
 import { execFile } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -414,7 +415,7 @@ test("a garbage push body that git rejects early fails the request without crash
 test("room/shared-chat Git URLs enforce live roomAudience, shared-chat scopeVersion, private-channel app parity, and O(1) listApps", async () => {
   const f = fixture();
   try {
-    await f.app.upsertDirectory([
+    await seedMembers(f.app, [
       ...["U1", "U2", "U3"].map((principalId) => ({
         principalId,
         displayName: principalId,

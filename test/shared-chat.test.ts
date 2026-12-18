@@ -1,3 +1,4 @@
+import { seedMembers } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import assert from "node:assert/strict";
@@ -19,7 +20,8 @@ const shared = { kind: "group" as const, channelRef: threadRef, threadRef, audie
 
 async function chatWith(name: string) {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), name)) }));
-  await built.app.upsertDirectory(
+  await seedMembers(
+    built.app,
     ["owner", "member", "outsider"].map((principalId) => ({
       principalId,
       displayName: principalId,
@@ -268,7 +270,7 @@ test("people suggested for a mention are those the person shares the most chats 
   const { built, say, session } = await chatWith("shared-chat-suggest-");
   const suggested = async (who: string, limit = 8) =>
     (await built.app.suggestedPeople(tenant, who, limit)).map((person) => person.principalId);
-  await built.app.upsertDirectory([
+  await seedMembers(built.app, [
     ...["owner", "member", "outsider"].map((principalId) => ({
       principalId,
       displayName: principalId,

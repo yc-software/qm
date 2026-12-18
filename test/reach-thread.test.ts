@@ -1,3 +1,4 @@
+import { seedChannels, seedMembers, testChannel, testMember } from "./support/directory-fixtures.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -35,11 +36,8 @@ describe("POST /v1/reach with threadTs", () => {
 
   before(async () => {
     built = buildApp(testConfig({ signingSecret: SECRET }));
-    await built.app.upsertDirectory([
-      { principalId: "U-carol", displayName: "Carol", type: "internal" },
-      { principalId: "U-alice", displayName: "Alice", type: "internal" },
-    ]);
-    await built.app.upsertChannels([{ channelId: "C-eng", name: "eng" }]);
+    await seedMembers(built.app, [testMember("U-carol", "Carol"), testMember("U-alice", "Alice")]);
+    await seedChannels(built.app, [testChannel("C-eng", "eng")]);
     await built.app.registerGroupRoster(testTenant, "G-duo", ["U-carol", "U-alice"], Date.now());
     server = createServer(built.app, {
       ...testCore(built),

@@ -1,3 +1,4 @@
+import { channelPair, seedChannels, seedMembers, testChannel, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { test } from "node:test";
@@ -105,8 +106,8 @@ test("a script needs a task cron and is removed by patch null or a switch to tex
 test("a script's trial runs in the cron's scope from any room and keeps it only on exit 0 or 1", async () => {
   const { built, control } = await setup();
   const c9 = scopeId("channel", "C9");
-  await built.app.upsertDirectory([{ principalId: OWNER, displayName: "Owner", type: "internal" }]);
-  await built.app.upsertChannels([{ channelId: "C9", name: "eng" }], [{ channelId: "C9", principalId: OWNER }]);
+  await seedMembers(built.app, [testMember(OWNER, "Owner")]);
+  await seedChannels(built.app, [testChannel("C9", "eng")], [channelPair("C9", OWNER)]);
   const elsewhere = { ...claims(), scopeId: c9, audienceScopeId: c9, destination: undefined, destinations: [] };
   const create = (command: string, from = claims()) =>
     control.createCron(
