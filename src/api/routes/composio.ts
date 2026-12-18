@@ -154,7 +154,7 @@ export interface ComposioAccountRecord {
   status?: unknown;
   is_disabled?: unknown;
   toolkit?: { slug?: unknown };
-  state?: { val?: { displayName?: unknown } };
+  state?: { val?: { displayName?: unknown; scope?: unknown } };
 }
 
 export function accountLabel(item: ComposioAccountRecord): { displayName?: string } {
@@ -377,13 +377,21 @@ function scopeName(scope: string): string {
 async function missingScopes(
   ctx: ApiCtx,
   key: string,
-  account: { id: string; created_at?: unknown },
+  account: ComposioAccountRecord & { id: string; created_at?: unknown },
   config: Scopes,
 ): Promise<string[]> {
-  if (!config.scopes.length || config.updatedAt <= Date.parse(String(account.created_at))) return [];
-  const asked = await scopesOf(ctx, key, "connected_accounts", account.id, (body) => body.requested_scopes);
-  if (!asked.scopes.length) return [];
-  const names = new Set(asked.scopes.map(scopeName));
+  if (!config.scopes.length) return [];
+  const grant = account.state?.val?.scope;
+  let scopes: string[];
+  if (account.toolkit?.slug === "gmail" && typeof grant === "string" && grant.trim()) {
+    scopes = grant.trim().split(" ");
+  } else {
+    if (config.updatedAt <= Date.parse(String(account.created_at))) return [];
+    const asked = await scopesOf(ctx, key, "connected_accounts", account.id, (body) => body.requested_scopes);
+    scopes = asked.scopes;
+  }
+  if (!scopes.length) return [];
+  const names = new Set(scopes.map(scopeName));
   return config.scopes.filter((scope) => !names.has(scopeName(scope)));
 }
 

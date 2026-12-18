@@ -387,7 +387,7 @@ test("connections return only this actor's active accounts and strip credentials
   assert.doesNotMatch(r.text, /secret-token|private-key|user_id/);
 });
 
-test("connections report the scopes an app's configuration asks for that the connection was never asked for", async () => {
+test("connections compare configured scopes with Gmail grants or the scopes requested at consent", async () => {
   const f = fixture();
   await f.own();
   const account = (id: string, created: string, config = "ac_x") => ({
@@ -402,11 +402,20 @@ test("connections report the scopes an app's configuration asks for that the con
   const bodies: Record<string, unknown> = {
     connected_accounts: {
       items: [
+        {
+          ...account("ca_partial", "2026-03-01T00:00:00Z", "ac_gmail"),
+          toolkit: { slug: "gmail" },
+          state: { val: { scope: "openid https://www.googleapis.com/auth/gmail.send" } },
+        },
         account("ca_old", "2026-01-01T00:00:00Z"),
         account("ca_new", "2026-03-01T00:00:00Z"),
         account("ca_unrecorded", "2026-01-01T00:00:00Z"),
         account("ca_unreadable", "2026-01-01T00:00:00Z", "ac_gone"),
       ],
+    },
+    ac_gmail: {
+      last_updated_at: "2026-02-01T00:00:00Z",
+      credentials: { scopes: ["openid", "gmail.send", "https://www.googleapis.com/auth/gmail.readonly"] },
     },
     ac_x: {
       last_updated_at: "2026-02-01T00:00:00Z",
@@ -429,6 +438,7 @@ test("connections report the scopes an app's configuration asks for that the con
   assert.deepEqual(
     r.data.items.map((item: { id: string; missingScopes: string[] }) => [item.id, item.missingScopes]),
     [
+      ["ca_partial", ["https://www.googleapis.com/auth/gmail.readonly"]],
       ["ca_old", ["dm.read"]],
       ["ca_new", []],
       ["ca_unrecorded", []],
