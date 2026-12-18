@@ -408,6 +408,11 @@ test("connections compare configured scopes with Gmail grants or the scopes requ
           toolkit: { slug: "gmail" },
           state: { val: { scope: "openid https://www.googleapis.com/auth/gmail.send" } },
         },
+        {
+          ...account("ca_array", "2026-03-01T00:00:00Z", "ac_gmail"),
+          toolkit: { slug: "gmail" },
+          state: { val: { scope: ["openid", "https://www.googleapis.com/auth/gmail.send"] } },
+        },
         account("ca_old", "2026-01-01T00:00:00Z"),
         account("ca_new", "2026-03-01T00:00:00Z"),
         account("ca_unrecorded", "2026-01-01T00:00:00Z"),
@@ -440,6 +445,7 @@ test("connections compare configured scopes with Gmail grants or the scopes requ
     r.data.items.map((item: { id: string; missingScopes: string[] }) => [item.id, item.missingScopes]),
     [
       ["ca_partial", ["https://www.googleapis.com/auth/gmail.readonly"]],
+      ["ca_array", ["https://www.googleapis.com/auth/gmail.readonly"]],
       ["ca_old", ["dm.read"]],
       ["ca_new", []],
       ["ca_unrecorded", []],
@@ -447,6 +453,7 @@ test("connections compare configured scopes with Gmail grants or the scopes requ
     ],
   );
   assert.equal(r.data.items[0].grantReported, true);
+  assert.equal(r.data.items[1].grantReported, true);
   assert.deepEqual(same.data, r.data);
   assert.doesNotMatch(r.text, /secret-token|s3|private-key/);
   const failed = reads("ac_gone");

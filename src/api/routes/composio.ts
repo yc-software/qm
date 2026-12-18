@@ -381,8 +381,9 @@ async function scopeReport(
   config: Scopes,
 ): Promise<{ missingScopes: string[]; grantReported?: boolean }> {
   const gmail = account.toolkit?.slug === "gmail";
-  const grant = account.state?.val?.scope;
-  const reported = gmail && typeof grant === "string" ? grant.trim() : "";
+  const grant = gmail ? account.state?.val?.scope : undefined;
+  const parts = Array.isArray(grant) ? grant : [grant];
+  const reported = parts.every((part) => typeof part === "string") ? parts.join(" ").trim() : "";
   const grantReported = gmail ? Boolean(reported) : undefined;
   const empty = { missingScopes: [], grantReported };
   if (!config.scopes.length) return empty;
