@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <title>Live Control</title>
+    <link rel="stylesheet" href="permissions.css" />
+    <link rel="stylesheet" href="live.css" />
+    <script type="module" src="live.js"></script>
+  </head>
+  <body>
+    <form id="setup">
+      <h1>Control a window</h1>
+      <label
+        >App<select id="apps" required>
+          <option value="">Choose an app</option>
+        </select></label
+      >
+      <label>Window<select id="windows" required disabled></select></label>
+      <label><input id="mic" type="checkbox" /> Use microphone</label>
+      <p>
+        OpenAI receives your requests, snapshots of this window and its pop-ups, and audio if enabled. Confirm clicks
+        and typing. Hold to keep scrolling.
+      </p>
+      <button class="primary" id="start" disabled>Start Live Control</button>
+    </form>
+    <main id="control" hidden>
+      <header><strong id="target"></strong><button id="end">End</button></header>
+      <div id="display">
+        <div id="shot" hidden><img alt="Selected window" /><span id="point" hidden></span></div>
+      </div>
+      <output id="status" aria-live="polite"></output>
+      <div class="controls">
+        <button class="primary" id="once" disabled>Run once</button><button id="hold" hidden>Hold to scroll</button
+        ><button id="stop">Stop</button>
+      </div>
+      <form id="ask">
+        <input aria-label="Instruction" placeholder="Type a request…" id="text" required /><button class="primary">
+          Send
+        </button>
+      </form>
+    </main>
+  </body>
+</html>
