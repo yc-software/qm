@@ -54,7 +54,7 @@ test("Slack onboarding launches directly and verifies connection on return", asy
     });
     element.querySelector<HTMLButtonElement>("button")!.click();
     await settle();
-    assert.deepEqual(browserUrls, ["/settings/slack-settings?slack=install"]);
+    assert.deepEqual(browserUrls, ["/settings/slack-settings?slack=install&return=%2F"]);
     assert.equal(launches.length, 0);
     Reflect.deleteProperty(window, "qmDesktop");
     let submitted: HTMLFormElement | undefined;
@@ -82,7 +82,7 @@ test("Slack onboarding launches directly and verifies connection on return", asy
     await settle();
     assert.equal(launches.length, 1);
     assert.equal(launches[0].method, "POST");
-    assert.deepEqual(JSON.parse(launches[0].body as string), { step: "install" });
+    assert.deepEqual(JSON.parse(launches[0].body as string), { step: "install", returnTo: "/" });
     assert.equal(submitted?.method, "post");
     assert.equal(submitted?.action, "https://slack-service.example/install/launch?ticket=test");
     assert.equal(popup.opener, null);
