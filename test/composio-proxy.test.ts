@@ -200,11 +200,14 @@ test("an explicit account of another app cannot reach this app's API", async () 
   const result = await f.send({ url: "https://gmail.googleapis.com/gmail/v1/users/me/profile", accountId: "ca_cal" });
   assert.equal(result.status, 403);
   assert.equal(result.data.error, "url_not_allowed");
-  const g = await fixture();
-  g.replies.push(gmail, proxied({}));
-  await g.send({ url: "https://gmail.googleapis.com/gmail/v1/users/me/profile", accountId: "ca_gmail" });
-  assert.equal(g.calls[1]!.body!.user_id, alice);
   assert.equal(f.calls.length, 1);
+});
+
+test("an explicit account is proxied as its verified owner", async () => {
+  const f = await fixture();
+  f.replies.push(gmail, proxied({}));
+  await f.send({ url: "https://gmail.googleapis.com/gmail/v1/users/me/profile", accountId: "ca_gmail" });
+  assert.equal(f.calls[1]!.body!.user_id, alice);
 });
 
 test("lookup ignores other owners' or inactive accounts and asks the agent to connect or choose", async () => {
