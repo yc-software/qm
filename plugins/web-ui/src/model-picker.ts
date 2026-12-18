@@ -436,6 +436,7 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
     const selected = choice ?? catalog.options()[0];
     if (!selected) return html`<span class="context-model-status">No models available</span>`;
     const open = composerState.openMenu === "loadout";
+    if (open) placeLoadout();
     const entries = seededLoadout(selected);
     const ultrafastOn = isUltrafastModel(selected.model.id);
     const ultrafastTarget = ultrafastChoice(catalog.options(), selected);
@@ -699,7 +700,7 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
     const host = bindings.host();
     const menu = host?.querySelector<HTMLElement>(".loadout-popover");
     const trigger = host?.querySelector<HTMLElement>(".loadout-button");
-    if (!menu || !trigger) return;
+    if (!menu?.isConnected || !trigger) return;
     if (typeof menu.showPopover === "function" && !menu.matches(":popover-open")) menu.showPopover();
     const viewport = window.visualViewport;
     const top = (viewport?.offsetTop ?? 0) + 12;
