@@ -33,7 +33,13 @@ async function fixture(t: TestContext) {
     assert.equal(result.status, "ok", JSON.stringify(result));
     return result.reply ?? "";
   };
-  const publish = async (scopeId: string, body: string, packId?: string, name = "source-helper") => {
+  const publish = async (
+    scopeId: string,
+    body: string,
+    packId?: string,
+    files = [{ path: "references/example.txt", content: "PUBLISHED_ASSET" }],
+  ) => {
+    const name = "source-helper";
     const skill = await built.skills.create({
       scopeId,
       createdBy: "U1",
@@ -43,7 +49,7 @@ async function fixture(t: TestContext) {
         description: "source test",
         body,
         requiredCapabilities: [],
-        files: [{ path: "references/example.txt", content: "PUBLISHED_ASSET" }],
+        files,
       },
     });
     await built.skills.review(skill.id, "reviewer", []);
@@ -184,6 +190,10 @@ test("a body read avoids sandbox work and a file request materializes that skill
     content: "BODY",
     sourceScopeId: personalScope("U1"),
   });
+  bodyOnly.skill!.pack = unrelated.skill!.pack!;
+  assert.equal((await turn.useSkill("body-only", "SKILL.md")).content, "BODY");
+  bodyOnly.screenedBundles = [{ packId: "other-pack", commit: "c", hash: "h", files: [] }];
+  assert.equal((await turn.useSkill("body-only", "SKILL.md")).content, "BODY");
   await assert.rejects(turn.useSkill("source-helper", "SKILL.md", ""), /non-empty/);
   await assert.rejects(turn.useSkill("source-helper", "SKILL.md", "missing"), /sandbox not found/);
   assert.equal(provisions, 0);
@@ -225,7 +235,9 @@ test("a body read avoids sandbox work and a file request materializes that skill
 test("pack assets run from the skills root and stay across turns", async (t) => {
   const { computeBundleHash } = await import("../src/skills/skill-bundle-store.ts");
   const b = await fixture(t);
-  const skill = await b.publish(personalScope("U1"), "PACK_BODY", "source-pack");
+  const skill = await b.publish(personalScope("U1"), "PACK_BODY", "source-pack", []);
+  assert.equal(await b.turn("!skill source-helper"), "PACK_BODY");
+  assert.equal(b.provisions(), 0);
   const files = [{ path: "example.sh", content: "printf PACK_ASSET" }];
   await b.skillBundles.put({ packId: "source-pack", commit: "c", files, hash: computeBundleHash(files) });
   assert.match(await b.turn("!skill source-helper"), /\.agent-skills\/\w+\/[a-f0-9]{16}\/\.packs\/source-pack/);

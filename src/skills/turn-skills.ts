@@ -4,7 +4,7 @@ import type { ScopeId } from "../types.ts";
 import type { SandboxHandle } from "../sandbox/sandbox.ts";
 import type { SandboxAccessPlan } from "../sandbox/sandbox-resources.ts";
 import {
-  materializeSkillTree as laySkillTree,
+  materializeSkillTree,
   packRoot,
   rehomeSkillPaths,
   renderSkillBody,
@@ -31,41 +31,15 @@ export interface TurnSkillsContext {
 }
 
 export function createTurnSkills(ctx: TurnSkillsContext) {
-  const {
-    tenant,
-    deps,
-    scopeId,
-    sessionId,
-    turnSessionKey,
-    visibleSkillsForTurn,
-    accessResource,
-    provisionResource,
-    provision,
-  } = ctx;
-  const skillsRoot = (r: SkillResolution) =>
-    `${SKILLS_ROOT}/${turnSessionKey}/${hashId([r.skill!.id, String(r.skill!.version)], 16)}`;
+  const { tenant, deps, scopeId, sessionId, turnSessionKey, visibleSkillsForTurn } = ctx;
   const laidTrees = new Set<string>();
-  const materializeSkillTree = async (handle: SandboxHandle, r: SkillResolution): Promise<void> => {
-    const treeKey = `${handle.resourceId ?? handle.id}:${skillDir(skillsRoot(r), r)}`;
-    if (laidTrees.has(treeKey)) return;
-    try {
-      const bundles = r.screenedBundles ?? (deps.skillBundles ? await loadActiveBundles(deps.skillBundles, [r]) : []);
-      await laySkillTree(deps.sandbox, handle, skillsRoot(r), r, bundles);
-      laidTrees.add(treeKey);
-    } catch (err) {
-      deps.errors?.record(
-        tenant,
-        {
-          category: "skills",
-          code: "tree_materialize_failed",
-          message: errMessage(err),
-          scopeLabel: scopeId,
-          sessionId: sessionId,
-        },
-        err,
-      );
-      throw err;
-    }
+  const materializationFailed = (err: unknown): never => {
+    deps.errors?.record(
+      tenant,
+      { category: "skills", code: "tree_materialize_failed", message: errMessage(err), scopeLabel: scopeId, sessionId },
+      err,
+    );
+    throw err;
   };
   const useSkill = async (name: string, file: string, sandboxId?: string, source?: string): Promise<SkillResult> => {
     const missing = { content: null, sourceScopeId: null };
@@ -79,8 +53,8 @@ export function createTurnSkills(ctx: TurnSkillsContext) {
       (r) => r.skill?.manifest.name === name,
     );
     if (!resolution?.skill) return missing;
-    const shipsFiles = (resolution.skill.manifest.files?.length ?? 0) > 0 || resolution.skill.pack !== undefined;
-    const asset = resolution.skill.manifest.files?.find((f) => {
+    const { id, version, manifest, scopeId: sourceScopeId } = resolution.skill;
+    const asset = manifest.files?.find((f) => {
       try {
         return safeSkillFilePath(f.path) === file;
       } catch {
@@ -88,22 +62,32 @@ export function createTurnSkills(ctx: TurnSkillsContext) {
       }
     })?.content;
     if (file !== "SKILL.md" && asset === undefined) return missing;
-    if (deps.skills)
-      void deps.skills.recordUse(resolution.skill.id).catch((e) => swallow("orchestrator: skill recordUse", e));
-    const render = (root?: string) =>
-      file === "SKILL.md"
-        ? renderSkillBody(resolution, root)
-        : rehomeSkillPaths(resolution, asset!, root ?? skillsRoot(resolution));
-    if (!shipsFiles) return { content: render(), sourceScopeId: resolution.skill.scopeId };
-    const access = sandboxId !== undefined ? await accessResource(sandboxId) : undefined;
-    if (access?.crossScope) return { content: render(skillsRoot(resolution)), sourceScopeId: resolution.skill.scopeId };
-    const handle = access ? await provisionResource(access) : await provision();
-    await materializeSkillTree(handle, resolution);
-    const root = `${handle.rootDir}/${skillsRoot(resolution)}`;
+    void deps.skills?.recordUse(id).catch((e) => swallow("orchestrator: skill recordUse", e));
+    const loadBundles = () =>
+      deps.skillBundles ? loadActiveBundles(deps.skillBundles, [resolution]).catch(materializationFailed) : [];
+    let bundles = resolution.screenedBundles;
+    if (!manifest.files?.length) {
+      if (resolution.skill.pack) bundles ??= await loadBundles();
+      if (!bundles?.some((b) => b.files.length)) return { content: manifest.body, sourceScopeId };
+    }
+    const relative = `${SKILLS_ROOT}/${turnSessionKey}/${hashId([id, String(version)], 16)}`;
+    const render = (root: string) =>
+      file === "SKILL.md" ? renderSkillBody(resolution, root) : rehomeSkillPaths(resolution, asset!, root);
+    const access = sandboxId !== undefined ? await ctx.accessResource(sandboxId) : undefined;
+    if (access?.crossScope) return { content: render(relative), sourceScopeId };
+    const handle = access ? await ctx.provisionResource(access) : await ctx.provision();
+    const treeKey = `${handle.resourceId ?? handle.id}:${skillDir(relative, resolution)}`;
+    if (!laidTrees.has(treeKey)) {
+      await materializeSkillTree(deps.sandbox, handle, relative, resolution, bundles ?? (await loadBundles())).catch(
+        materializationFailed,
+      );
+      laidTrees.add(treeKey);
+    }
+    const root = `${handle.rootDir}/${relative}`;
     const pack = packRoot(root, resolution);
     return {
       content: render(root),
-      sourceScopeId: resolution.skill.scopeId,
+      sourceScopeId,
       dir: skillDir(root, resolution),
       ...(pack ? { packDir: pack } : {}),
     };
