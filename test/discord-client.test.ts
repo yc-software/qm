@@ -231,7 +231,7 @@ test("posts Discord channel messages with native files, buttons, nonce, and ment
   const split = await client.post(guild.id, {
     client_message_id: "deliver2",
     chat_id: channel.id,
-    body: `${"x".repeat(1_990)} ${"y".repeat(20)}`,
+    body: `\`\`\`\n${"x".repeat(1_900)}\n${"y".repeat(80)} ${"z".repeat(20)}\n\`\`\``,
     files: many,
     actions: [{ id: "approve:2", label: "Approve", style: "primary" }],
   });
@@ -239,8 +239,8 @@ test("posts Discord channel messages with native files, buttons, nonce, and ment
   assert.deepEqual(
     parts.map((p) => [p.content, p.files?.length, p.components?.length]),
     [
-      ["x".repeat(1_990), undefined, undefined],
-      ["y".repeat(20), 10, undefined],
+      [`\`\`\`\n${"x".repeat(1_900)}\n\`\`\``, undefined, undefined],
+      [`\`\`\`\n${"y".repeat(80)} ${"z".repeat(20)}\n\`\`\``, 10, undefined],
       [undefined, 1, 1],
     ],
   );
