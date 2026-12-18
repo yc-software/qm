@@ -458,13 +458,16 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
         const pending = (await initializationStore.get(name))?.pending;
         if (ensured.has(name) && !pending) return { coldStart: false };
         const exists = await spriteExists(name);
-        if (exists && !pending) {
+        if (exists && (!pending || !homeSnapshots)) {
           await applyResources(name);
+          if (pending) await initializationStore.delete(name);
           ensured.add(name);
-          return { coldStart: false };
+          return { coldStart: !!pending };
         }
-        forget(name);
-        if (exists) await deleteInstance(name);
+        if (exists) {
+          forget(name);
+          await deleteInstance(name);
+        }
         if (!pending) await initializationStore.put(name, { pending: true });
         onStatus?.("Preparing the sandbox…");
         const scope = base.scopeFor(name);
