@@ -6,6 +6,8 @@ import { stopSessionTree, PARENT_INTERRUPT, ANCESTOR_STOP } from "../src/session
 import {
   deliverSubagentMail,
   renderSubagentMail,
+  returnPeerRun,
+  sweepPeerReports,
   sweepUnreadMailWakes,
   wakeForUnreadMail,
 } from "../src/sessions/subagent-mail.ts";
@@ -928,6 +930,44 @@ test("peer wakes stop after a chain of eight, and read-only or private turns onl
   assert.ok(last.ok);
   assert.equal(last.delivered, "queued_turn");
   assert.equal((await r.runs.inFlightForThread(target.threadRef))[0]!.request.sessionMessageDepth, 8);
+});
+
+test("the turn that takes up a handed-over task reports back to the sender once, recovered by the sweep, and the report never bounces", async () => {
+  const r = await rig();
+  const deps = { ...r, maxAttempts: 3 };
+  const sender = await webPeer(r, "planner");
+  const target = await webPeer(r, "builder");
+  const sent = await peerApi(r, sender).write({
+    peer: true,
+    wake: true,
+    target: target.id,
+    text: "fix the audit page",
+  });
+  assert.ok(sent.ok && sent.reportsBack);
+  const [work] = await r.runs.inFlightForThread(target.threadRef);
+  const claimed = await r.runs.claimById(work!.id, "worker", 60_000);
+  const worker = peerApi(r, target, { runId: work!.id });
+  const read = await worker.receive!(0);
+  await worker.acknowledge!(read.map((mail) => mail.id));
+  await r.runs.complete(work!.id, claimed!.leaseToken!, { status: "ok", reply: "stalled: needs a prod clone" });
+  await sweepPeerReports(deps, (run) => returnPeerRun(deps, run));
+  await returnPeerRun(deps, (await r.runs.get(work!.id))!);
+
+  const wakes = await r.runs.inFlightForThread(sender.threadRef);
+  assert.equal(wakes.length, 1);
+  assert.equal(wakes[0]!.request.displayText, "Handed-off task reported back");
+  assert.equal(wakes[0]!.request.sessionMessageDepth, 2);
+  const [report] = await r.mailbox.pending(sender.id);
+  assert.deepEqual([report!.peerReturn, report!.wake, report!.senderId], [true, true, target.id]);
+  assert.match(report!.text, /kind="final_answer"[\s\S]*stalled: needs a prod clone/);
+
+  const reclaimed = await r.runs.claimById(wakes[0]!.id, "worker", 60_000);
+  const reader = peerApi(r, sender, { runId: wakes[0]!.id });
+  await reader.acknowledge!((await reader.receive!(0)).map((mail) => mail.id));
+  await r.runs.complete(wakes[0]!.id, reclaimed!.leaseToken!, { status: "ok", reply: "relayed" });
+  await returnPeerRun(deps, (await r.runs.get(wakes[0]!.id))!);
+  assert.deepEqual(await r.runs.inFlightForThread(target.threadRef), []);
+  assert.deepEqual(await r.mailbox.pending(target.id), []);
 });
 
 test("read-only callers cannot steer writable children and preserve the floor when queuing", async () => {

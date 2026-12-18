@@ -66,8 +66,10 @@ import {
   stoppableRoot,
 } from "./sessions/session-syscalls.ts";
 import {
+  returnPeerRun,
   returnSubagentRun,
   settleTreeWakes,
+  sweepPeerReports,
   sweepUnreadMailWakes,
   wakeForUnreadMail,
 } from "./sessions/subagent-mail.ts";
@@ -2245,7 +2247,9 @@ export function buildApp(
       ? (await personalRuntimeAccess({ deps: runtimeDeps }, actorId))?.authorize
       : undefined;
   };
-  const sessionMailbox = createSessionMailbox(artifactMap<SessionMessage>("session_mailbox", ["recipientId", "wake"]));
+  const sessionMailbox = createSessionMailbox(
+    artifactMap<SessionMessage>("session_mailbox", ["recipientId", "wake", "reportDue"]),
+  );
   const sessionSyscalls = createSessionSyscalls({
     personas,
     mailbox: sessionMailbox,
@@ -2747,15 +2751,21 @@ export function buildApp(
   let lastSignalPrune = 0;
   const returnSessionRun = (run: Run) =>
     advisoryLock.withLock("session-tree-admission", () => returnSubagentRun(subagentMail, run));
+  const returnPeerReport = (run: Run) =>
+    advisoryLock.withLock("session-tree-admission", () => returnPeerRun(subagentMail, run));
   runs.onTerminal((run) => {
     if (isSubagentThreadRef(run.sessionId)) void returnSessionRun(run).catch(swallowAs("sessions: return", undefined));
+    else void returnPeerReport(run).catch(swallowAs("sessions: peer report", undefined));
     void wakeForUnreadMail(subagentMail, run).catch(swallowAs("sessions: unread mail wake", undefined));
   });
   const sweepSessionReturns = async () => {
     let afterId: string | undefined;
     for (;;) {
       const batch = await runs.pendingReturns(100, afterId);
-      if (!batch.length) return sweepUnreadMailWakes(subagentMail);
+      if (!batch.length) {
+        await sweepPeerReports({ ...subagentMail, runs }, returnPeerReport);
+        return sweepUnreadMailWakes(subagentMail);
+      }
       const recover = swallowAs("sessions: recover return", undefined);
       for (const run of batch) await withTenant(run.tenantId, () => returnSessionRun(run)).catch(recover);
       afterId = batch.at(-1)!.id;
