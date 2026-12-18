@@ -283,3 +283,27 @@ test("the list/grid toggle keeps accessible names without hover tooltips", async
   }
   assert.equal(document.querySelector(".qm-tooltip.visible"), null);
 });
+
+test("the Apps page offers suggested apps, and choosing one drafts that request in a new chat", async () => {
+  const rendering = renderApps();
+  await settle();
+  assert.equal(main.querySelector(".starter"), null);
+  request("/api/apps").resolve({ apps: [] });
+  await rendering;
+  const { APP_IDEAS } = await vite.ssrLoadModule("/src/tab-starters.ts");
+  const offered = [...main.querySelectorAll<HTMLButtonElement>(".starter")];
+  assert.equal(offered.length, APP_IDEAS.length);
+  assert.doesNotMatch(main.textContent ?? "", /No apps of your own yet/);
+
+  const search = main.querySelector<HTMLInputElement>(".list-search input")!;
+  search.value = "payroll";
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+  assert.equal(main.querySelector(".starter"), null);
+  search.value = "";
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+
+  main.querySelectorAll<HTMLButtonElement>(".starter")[1]!.click();
+  const { storedDraft, newChatDraftKey } = await vite.ssrLoadModule("/src/drafts.ts");
+  assert.equal(storedDraft(newChatDraftKey("tester")), APP_IDEAS[1].prompt);
+  assert.equal(appState.currentView, "chats");
+});

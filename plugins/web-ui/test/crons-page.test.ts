@@ -257,3 +257,23 @@ test("linked copy owned by an OIDC recipient renders their resolved display name
   assert.equal(await inflight, false);
   assert.equal(sl.scopeName("channel:C_RESET"), null);
 });
+
+test("the Crons page suggests things to schedule, under the list and when there is none, but not while searching", async () => {
+  const main = await openCronsPage();
+  assert.ok(main.querySelector(".cron-title-line"));
+  assert.ok(main.querySelector(".starter"));
+  const search = main.querySelector<HTMLInputElement>(".list-search input")!;
+  search.value = "gmail";
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+  assert.equal(main.querySelector(".starter"), null);
+  search.value = "";
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+  const kept = crons.splice(0);
+  try {
+    const empty = await openCronsPage();
+    assert.ok(empty.querySelector(".starter"));
+    assert.doesNotMatch(empty.textContent ?? "", /No crons yet/);
+  } finally {
+    crons.push(...kept);
+  }
+});

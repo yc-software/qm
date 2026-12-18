@@ -1,10 +1,13 @@
-import { html, nothing, render } from "lit";
+import { html, nothing, render, type TemplateResult } from "lit";
 import { Pencil, Search, Trash2 } from "lucide";
 import { api } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
 import { icon } from "./icons";
 import { appState, replacePanePreservingFocus } from "./shell";
+import { startersTpl } from "./list-page";
+import { ideaStarters, MEMORY_IDEAS, tabSubtitle } from "./tab-starters";
 import { tip } from "./tooltip";
+import { brandName } from "./ui";
 
 interface Fact {
   id: string;
@@ -109,11 +112,22 @@ function drawMemory(loading = false): void {
   const visible = facts.filter((fact) => !search || fact.text.toLowerCase().includes(search.toLowerCase()));
   const host = document.createElement("div");
   host.className = "pane";
+  const box = (rows: unknown): TemplateResult =>
+    html`<div class="memory-editor"><div class="memory-facts">${rows}</div></div>`;
+  let body: TemplateResult | typeof nothing = nothing;
+  if (visible.length) body = box(visible.map(factRow));
+  else if (search) body = box(html`<div class="empty-state">No remembered facts match this search.</div>`);
+  else if (!notice && !loading)
+    body = startersTpl({
+      heading: `Nothing remembered yet. ${brandName()} notes things as you work, or start here.`,
+      items: ideaStarters(MEMORY_IDEAS),
+    });
   render(
     html`
       <div class="list-page-head">
         <div>
           <h1 class="pane-title">Memory</h1>
+          <div class="pane-subtitle">${tabSubtitle("memory")}</div>
         </div>
         <label class="list-search"
           >${icon(Search, 16)}<input
@@ -128,18 +142,7 @@ function drawMemory(loading = false): void {
             }}
         /></label>
       </div>
-      ${notice || loading ? html`<div class="status">${notice || "Loading…"}</div>` : nothing}
-      <div class="memory-editor">
-        <div class="memory-facts">
-          ${
-            visible.length
-              ? visible.map(factRow)
-              : html`<div class="empty-state">
-                  ${search ? "No remembered facts match this search." : "The agent hasn’t noted any facts yet."}
-                </div>`
-          }
-        </div>
-      </div>
+      ${notice || loading ? html`<div class="status">${notice || "Loading…"}</div>` : nothing} ${body}
     `,
     host,
   );

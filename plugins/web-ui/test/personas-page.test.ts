@@ -74,6 +74,8 @@ const { vite, dom, close } = await browserEnv({
     const method = init?.method ?? "GET";
     if (path.startsWith("/api/ui-state")) return json({});
     calls.push({ method, path, body: typeof init?.body === "string" ? JSON.parse(init.body) : null });
+    if (path === "/api/personas/suggest")
+      return json({ name: "Night Watch", description: "Watches CI", icon: { kind: "emoji", value: "🚨" } });
     if (path === "/api/personas" && method === "GET")
       return json({ personas: personas.map((p) => ({ ...p, pinnedSessions: personaPins[p.id] ?? [] })) });
     if (path.startsWith("/api/scope-pins")) {
@@ -1125,6 +1127,34 @@ test("New bot allows blank instructions, defaults to Only you, and hides Slack w
   await settle();
   const post = calls.find((c) => c.method === "POST" && c.path === "/api/personas");
   assert.deepEqual(post?.body, { name: "Ops Space", description: "", instructions: "" });
+});
+
+test("a suggested bot opens the New bot form with its job written, and creates nothing until submitted", async () => {
+  const { main } = await mountPage();
+  const { BOT_IDEAS } = await vite.ssrLoadModule("/src/tab-starters.ts");
+  const search = main.querySelector<HTMLInputElement>(".list-search input")!;
+  search.value = "Ada";
+  search.dispatchEvent(new window.Event("input", { bubbles: true }));
+  assert.equal(main.querySelector(".starter"), null);
+  search.value = "";
+  search.dispatchEvent(new window.Event("input", { bubbles: true }));
+  calls = [];
+  main.querySelectorAll<HTMLButtonElement>(".starter")[2]!.click();
+  await settle();
+  assert.equal(main.querySelector<HTMLTextAreaElement>('textarea[name="instructions"]')!.value, BOT_IDEAS[2].prompt);
+  assert.equal(main.querySelector<HTMLInputElement>('input[name="name"]')!.value, "Night Watch");
+  assert.deepEqual(
+    calls.filter((c) => c.method === "POST").map((c) => c.path),
+    ["/api/personas/suggest"],
+  );
+  button(main, "Create bot").click();
+  await settle();
+  assert.deepEqual(calls.find((c) => c.method === "POST" && c.path === "/api/personas")?.body, {
+    name: "Night Watch",
+    description: BOT_IDEAS[2].detail,
+    instructions: BOT_IDEAS[2].prompt,
+    icon: { kind: "emoji", value: BOT_IDEAS[2].icon },
+  });
 });
 
 test("New bot with Slack lets users add a Team with role and creates a private Slack channel in one request", async () => {

@@ -10,6 +10,8 @@ import { errMessage } from "../../chassis/src/errors";
 import { copyText, relTime } from "./ui";
 import { icon } from "./icons";
 import { listBackLink, listDivider, listPageTpl } from "./list-page";
+import { startChatWithDraft } from "./sessions";
+import { APP_IDEAS, ideaStarters, tabSubtitle } from "./tab-starters";
 import { contextsState, ensureContexts, scopeChip } from "./contexts";
 import { appState } from "./shell";
 import { focusDialogCancel, restoreDialogFocus, trapDialogFocus } from "./dialog-focus";
@@ -334,6 +336,8 @@ function drawAppsPage(): void {
     html`
       ${listPageTpl({
         title: "Apps",
+        subtitle: tabSubtitle("apps"),
+        action: { label: "New app", onClick: () => startChatWithDraft("Build me an app that ") },
         controls: appList.length ? listLayoutToggle(appsLayout, setAppsLayout) : undefined,
         search: {
           value: appQuery,
@@ -345,6 +349,10 @@ function drawAppsPage(): void {
         },
         rows: content,
         empty,
+        starters:
+          selectedAppTab !== "yours" || appQuery || appNotices.list || (appLoading && !appList.length)
+            ? undefined
+            : { heading: "Suggested apps", items: ideaStarters(APP_IDEAS) },
       })}
       ${archiveCandidate ? archiveDialog(archiveCandidate) : nothing} ${appToast ? undoToast(appToast) : nothing}
     `,

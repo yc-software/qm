@@ -208,17 +208,6 @@
   gap: 4px;
   padding: 32px 0 8px;
 }
-.skills-empty-mark {
-  font-size: 56px;
-  line-height: 1;
-  animation: skill-swing 0.7s var(--skill-spring) both;
-}
-.skills-empty h2 {
-  margin: 10px 0 0;
-  color: var(--foreground);
-  font-size: var(--font-18);
-  font-weight: 600;
-}
 .skills-empty p {
   margin: 0;
   line-height: 1.5;
@@ -324,12 +313,6 @@
   font-weight: 650;
   line-height: 1.15;
   letter-spacing: -0.025em;
-}
-@keyframes skill-swing {
-  from {
-    opacity: 0;
-    transform: rotate(-40deg);
-  }
 }
 .skill-doc-name {
   display: inline-block;
