@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { createAgent, agentConfigOptions } from "../src/agent/agent-run.ts";
-import { configRouteOptions, createModelRoutes } from "../src/model/model-route.ts";
+import { configModelRoutes } from "../src/model/model-route.ts";
 import { loadConfig } from "../src/config.ts";
 import { withTenant } from "../src/tenants/context.ts";
 import {
@@ -21,7 +21,7 @@ import {
 } from "../src/util/judge-bench.ts";
 
 const config = loadConfig();
-const routes = createModelRoutes(configRouteOptions(config));
+const routes = configModelRoutes(config);
 const agent = createAgent({ ...agentConfigOptions(config), routes, tempDirPrefix: "compactbench" });
 const compact = agent.compactHistory?.bind(agent);
 const ask = agent.oneShot?.bind(agent);
