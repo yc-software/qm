@@ -21,6 +21,8 @@ const env = await browserEnv({
     const path = `${url.pathname}${url.search}`;
     requests.push(path);
     if (failing.has(path)) return Response.json({ error: "boom" }, { status: 500 });
+    if (url.pathname === "/api/sessions/tails")
+      return Response.json(url.searchParams.getAll("id").map((id) => ({ id, items: transcripts.get(id)?.slice(-2) })));
     if (url.pathname === "/api/runtime-config")
       return Response.json({
         scopeId: "personal:tester",
@@ -200,11 +202,27 @@ test("a failed refresh keeps the cached view and drops the cache entry", async (
   assert.equal(cache.cachedTranscript("a"), undefined, "retry opens cold");
 });
 
+test("the first click paints the warmed turn synchronously then loads history and newer replies", async () => {
+  transcripts.set("a", [entry(0, "start"), entry(1, "one"), entry(2, "next"), entry(3, "two")]);
+  await cache.warmTranscripts(["a"]);
+  transcripts.get("a")!.push(entry(4, "new question"), entry(5, "three"));
+  const opening = sessions.openSession(session("a"));
+  assert.match(mounted(), /two/);
+  assert.doesNotMatch(mounted(), /new question/);
+  await opening;
+  await settle();
+  assert.match(mounted(), /start.*three/);
+});
+
 test("signing out clears the cache", async () => {
   transcripts.set("a", [entry(0, "first question"), entry(1, "first answer")]);
   await visitThenLeave("a");
   assert.ok(cache.cachedTranscript("a"));
+  transcripts.set("late", [entry(0, "prior account")]);
+  const warm = cache.warmTranscripts(["late"]);
   shell.renderAuthGate({ kind: "portal" });
+  await warm;
+  assert.equal(cache.cachedTranscript("late"), undefined);
   assert.equal(cache.cachedTranscript("a"), undefined);
 });
 

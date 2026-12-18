@@ -1,5 +1,6 @@
 import { LRUCache } from "lru-cache";
 import { swallow } from "../../chassis/src/errors";
+import { api } from "./core-fetch";
 import { fetchTranscript, TAIL_TURNS, type TranscriptPage } from "./core-bridge";
 
 const cache = new LRUCache<string, TranscriptPage>({
@@ -10,6 +11,22 @@ const cache = new LRUCache<string, TranscriptPage>({
 const pendingRefreshes = new Map<string, ReturnType<typeof setTimeout>>();
 
 const CACHE_REFRESH_DEBOUNCE_MS = 1_000;
+let recentIds: string[] = [];
+
+export async function warmTranscripts(ids: string[]): Promise<void> {
+  if (ids.length === recentIds.length && ids.every((id, i) => recentIds[i] === id)) return;
+  recentIds = ids;
+  const missing = ids.filter((id) => !cache.has(id));
+  if (!missing.length) return;
+  try {
+    const qs = new URLSearchParams(missing.map((id) => ["id", id]));
+    const tails = await api<Array<{ id: string; items: TranscriptPage["items"] }>>(`/api/sessions/tails?${qs}`);
+    if (recentIds !== ids) return;
+    for (const { id, items } of tails) if (!cache.has(id)) storeTranscript(id, { items });
+  } catch (error) {
+    swallow("web-ui: preload recent transcripts", error);
+  }
+}
 
 export function cachedTranscript(id: string): TranscriptPage | undefined {
   return cache.get(id);
@@ -26,6 +43,7 @@ export function dropTranscript(id: string): void {
 export function clearTranscriptCache(): void {
   for (const timer of pendingRefreshes.values()) clearTimeout(timer);
   pendingRefreshes.clear();
+  recentIds = [];
   cache.clear();
 }
 

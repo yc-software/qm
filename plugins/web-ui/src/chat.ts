@@ -1574,7 +1574,7 @@ export function createChatSurface(
       itemsToMessages(split.inherited, transcriptModel()),
     );
     if (chatState.sessionId === s.id) chatState.loadedPage = { sessionId: s.id, page };
-    setPins(page.pins ?? []);
+    setTranscriptMetadata(page);
   }
 
   function welcomeGreeting(animate = true): TemplateResult {
@@ -1592,18 +1592,10 @@ export function createChatSurface(
     `;
   }
 
-  function setTurnRuntime(runtime: TurnRuntime | null): void {
-    chatState.turnRuntime = runtime;
-    if (chatState.agent) drawActiveChat(chatState.agent);
-  }
-
-  function setGoal(goal: GoalStripState | null): void {
-    chatState.goal = goal;
-    if (chatState.agent) drawActiveChat(chatState.agent);
-  }
-
-  function setPins(pins: SessionPin[]): void {
-    chatState.pins = pins;
+  function setTranscriptMetadata(page: TranscriptPage): void {
+    chatState.turnRuntime = page.runtime ?? null;
+    chatState.goal = page.goal ?? null;
+    chatState.pins = page.pins ?? [];
     drawActiveChat();
   }
 
@@ -1664,7 +1656,7 @@ export function createChatSurface(
     chatState.transcriptAnchorSeq = pageAnchor(page);
     chatState.earlierCount = currentEarlierCount(chatState.forkSession ?? {}, page.earlierItems ?? 0);
     chatState.loadedPage = chatState.sessionId ? { sessionId: chatState.sessionId, page } : null;
-    if (chatState.agent) drawActiveChat(chatState.agent);
+    setTranscriptMetadata(page);
   }
 
   function earlierNotice(): TemplateResult {
@@ -4155,9 +4147,6 @@ export function createChatSurface(
     },
     drawActiveChat,
     setTranscriptWindow,
-    setPins,
-    setGoal,
-    setTurnRuntime,
     requestBackgroundPanel,
     activePendingApprovals,
     decidedTogether,

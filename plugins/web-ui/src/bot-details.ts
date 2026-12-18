@@ -30,9 +30,10 @@ import { descendantsOf } from "./subagent-activity";
 import { appState, personasState } from "./shell-state";
 import { focusedPaneConversation, splitState } from "./split";
 import { tip } from "./tooltip";
+import { warmTranscripts } from "./transcript-cache";
 import { brandMark, brandName } from "./ui";
 
-import { mainChatThreadRef, mainChatBot, PERSONAL_BOT } from "../../chassis/src/main-chat";
+import { mainChatThreadRef, mainChatBot, PERSONAL_BOT, RECENT_BOT_SESSIONS } from "../../chassis/src/main-chat";
 import { startPrivateChat } from "./new-chat";
 export { PERSONAL_BOT };
 const PRIMARY_THREAD_TITLE = "Main chat";
@@ -199,8 +200,8 @@ export function waitingSessions(sessions: readonly CoreSession[], live: Readonly
 
 function sessionRows(sessions: readonly CoreSession[], live: ReadonlySet<string>): TemplateResult[] {
   const waiting = new Set(waitingSessions(sessions, live));
-  return [...sessions]
-    .sort((a, b) => Number(waiting.has(b)) - Number(waiting.has(a)) || activityOf(b) - activityOf(a))
+  return sessions
+    .toSorted((a, b) => Number(waiting.has(b)) - Number(waiting.has(a)))
     .map((session) => sessionRow(session));
 }
 
@@ -271,6 +272,13 @@ function detailsTpl(bot: RailBot, sessions: readonly CoreSession[], live: Readon
       session !== main &&
       !session.archived &&
       (!session.parentSessionId || session.parentSessionId === main?.id),
+  );
+  work.sort((a, b) => activityOf(b) - activityOf(a));
+  void warmTranscripts(
+    work
+      .slice(0, RECENT_BOT_SESSIONS)
+      .filter((s) => !s.meetingId)
+      .map((s) => s.id),
   );
   const presence = railPresence(bot, sessions, live);
   return html`

@@ -616,7 +616,7 @@ export function createSessionItems(deps: {
            ) allowed
            CROSS JOIN LATERAL (
              SELECT * FROM items item
-              WHERE item.tenant_id = ${TENANT} AND item.session_id = allowed.id
+              WHERE item.tenant_id = ${TENANT} AND item.session_id = allowed.id AND ${transcriptItemPredicate("item")}
               ORDER BY item.seq DESC
               LIMIT $3
            ) i

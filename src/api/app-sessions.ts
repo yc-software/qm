@@ -137,6 +137,7 @@ export function createSessionMethods(
   | "fileOpenerForViewer"
   | "listSessions"
   | "listSessionPage"
+  | "sessionTails"
   | "botOverview"
   | "sessionChildren"
   | "sideChats"
@@ -1056,6 +1057,20 @@ export function createSessionMethods(
         ...(archived ? { hasArchived: archived.sessions.length > 0 } : {}),
         next: page.next,
       };
+    },
+
+    async sessionTails(principalId, ids) {
+      const rows = await deps.sessions.getForParticipants(ids.map((sessionId) => ({ sessionId, principalId })));
+      const allowed = await viewable(
+        principalId,
+        rows.filter((row) => row !== null),
+      );
+      const tails = await deps.sessions.visibleItemsMany(
+        allowed.map((row) => row.id),
+        principalId,
+        ENTRIES_PER_TURN_ESTIMATE,
+      );
+      return Array.from(tails, ([id, items]) => ({ id, items: windowedTranscript(items, { tailTurns: 1 }).items }));
     },
 
     async botOverview(tenant, principalId, query) {
