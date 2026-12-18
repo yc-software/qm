@@ -83,12 +83,13 @@ export async function brokerConnectorCall(opts: {
   try {
     if (!granted) token = await tokenFor(opts.tokens, host, publishedApp.createdBy);
     else {
-      const { materialized } = await opts.tokens.prepareMaterialize(
+      const prepared = await opts.tokens.prepareMaterialize(
         granted.grant.id,
         granted.grantScope,
         publishedApp.createdBy,
       );
-      token = materialized.kind === "env" ? materialized.env[0]?.value : undefined;
+      await prepared.commit();
+      token = prepared.materialized.kind === "env" ? prepared.materialized.env[0]?.value : undefined;
     }
   } catch (err) {
     if (!(err instanceof KeychainError)) throw err;

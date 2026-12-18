@@ -254,7 +254,19 @@ test("an app uses a connection standing-granted to its home, while the grant las
     key: deriveConnectorKey("k"),
   });
   await kc.setConnectorToken("gmail.googleapis.com", CO_MANAGER, { accessToken: "granted" });
-  const h = await agent(t, kc, home);
+  let revokeWhilePreparing = false;
+  const h = await agent(
+    t,
+    {
+      ...kc,
+      prepareMaterialize: async (...a: Parameters<typeof kc.prepareMaterialize>) => {
+        const prepared = await kc.prepareMaterialize(...a);
+        if (revokeWhilePreparing) await kc.revokeGrant(CO_MANAGER, a[0]);
+        return prepared;
+      },
+    },
+    home,
+  );
   assert.equal((await h.broker(get("gmail.googleapis.com"))).json.error, "connector_not_lent");
   const purpose = "the room's app";
   const grant = await kc.grantConnectorToScope({
@@ -266,7 +278,10 @@ test("an app uses a connection standing-granted to its home, while the grant las
   assert.equal((await h.broker(get("gmail.googleapis.com"))).status, 200);
   assert.equal(h.upstream.at(-1)!.headers.authorization, "Bearer granted");
   assert.ok(h.audits.some((e) => e.action === "connector.broker.use" && e.detail?.endsWith(`grant:${grant!.id}`)));
-  await kc.revokeGrant(CO_MANAGER, grant!.id);
+  revokeWhilePreparing = true;
+  const calls = h.upstream.length;
+  assert.equal((await h.broker(get("gmail.googleapis.com"))).json.error, "connector_unavailable");
+  assert.equal(h.upstream.length, calls);
   assert.equal((await h.broker(get("gmail.googleapis.com"))).json.error, "connector_not_lent");
 });
 
