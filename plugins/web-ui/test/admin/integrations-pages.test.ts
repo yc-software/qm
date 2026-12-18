@@ -92,7 +92,7 @@ test("Slack not connected shows only Connect Slack and connects once both tokens
 });
 
 test("Slack status that fails to load shows the error, not the Connect Slack card", async () => {
-  const routes = slackRoutes([], { status: 500, body: { message: "Slack status is down" } });
+  const routes = slackRoutes([], Response.json({ message: "Slack status is down" }, { status: 500 }));
   const admin = await mountPage("/settings/slack-settings", routes);
   await admin.settle();
   assert.match(admin.document.getElementById("view-governance")!.textContent!, /Slack status is down/);

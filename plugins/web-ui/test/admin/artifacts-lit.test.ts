@@ -72,7 +72,7 @@ test("files filter by search and upload with the hash and name in the query", as
 test("a cron link to a deleted cron says it is gone", async () => {
   const f = await mountPage("/settings/crons?scope=personal:alice&cron=gone", {
     ...scopes,
-    "/crons/gone": { status: 404, body: { error: "not_found", message: "Cron gone not found." } },
+    "/crons/gone": Response.json({ error: "not_found", message: "Cron gone not found." }, { status: 404 }),
   });
   await f.settle();
   assert.equal(f.host.querySelector(".pane-title")?.textContent, "Cron");
@@ -144,7 +144,7 @@ test("skills remove, show detail, register packs and import selected pack skills
   const f = await mountPage("/settings/skills", {
     ...scopes,
     "GET /skills": { skills: [skill] },
-    "GET /skills/k1": { body: { ...skill, version: 2, body: "Do it", requiredCapabilities: ["net"] } },
+    "GET /skills/k1": { ...skill, version: 2, body: "Do it", requiredCapabilities: ["net"] },
     "DELETE /skills/k1": {},
     "GET /skill-packs": { packs: [{ id: "p", url: "https://github.com/o/r.git", trustTier: "internal" }] },
     "POST /skill-packs": {},

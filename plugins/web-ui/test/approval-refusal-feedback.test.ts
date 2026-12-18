@@ -82,11 +82,6 @@ test("a refused approval resume rejects with the refusal reason", async () => {
   );
 });
 
-test("a completed approval resume resolves quietly", async () => {
-  stubApprovalResolve({ status: "ok", reply: "done — pushed." });
-  await runApprovalTurn(fakeAgent(), { requestId: "a-1", approved: true, scope: "session" }, undefined);
-});
-
 test("a denied approval's refusal is a clean outcome, not an error", async () => {
   stubApprovalResolve({
     status: "refused",

@@ -1,33 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { JSDOM } from "jsdom";
-import { testViteServer } from "./vite-server.ts";
+import { browserEnv } from "./browser-env.ts";
 
 test("chat preference rows persist to per-user ui-state", async (t) => {
-  const dom = new JSDOM('<!doctype html><div id="app"></div>', { url: "http://localhost/settings" });
-  Object.defineProperty(dom.window, "matchMedia", {
-    value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
-  });
   const saved: Array<{ key: string; value: unknown }> = [];
   const stored = new Map<string, unknown>();
   let holdReads: Promise<void> = Promise.resolve();
-  const globals = {
-    window: dom.window,
-    document: dom.window.document,
-    location: dom.window.location,
-    history: dom.window.history,
-    navigator: dom.window.navigator,
-    localStorage: dom.window.localStorage,
-    HTMLElement: dom.window.HTMLElement,
-    Element: dom.window.Element,
-    Node: dom.window.Node,
-    customElements: dom.window.customElements,
-    Event: dom.window.Event,
-    CustomEvent: dom.window.CustomEvent,
-    requestAnimationFrame: (cb: FrameRequestCallback) => setTimeout(() => cb(Date.now()), 0),
-    cancelAnimationFrame: clearTimeout,
-    getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+  const { vite, close } = await browserEnv({
+    dom: { url: "http://localhost/settings" },
+    html: '<!doctype html><div id="app"></div>',
     fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input), "http://localhost");
       if (url.pathname.endsWith("/api/ui-state")) {
@@ -43,14 +24,6 @@ test("chat preference rows persist to per-user ui-state", async (t) => {
       }
       return Response.json(url.pathname.endsWith("/api/approval-grants") ? { grants: [], sessions: [] } : {});
     },
-  };
-  const descriptors = new Map<string, PropertyDescriptor | undefined>();
-  for (const [key, value] of Object.entries(globals)) {
-    descriptors.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-  }
-  const vite = await testViteServer({
-    root: fileURLToPath(new URL("..", import.meta.url)),
     plugins: [
       {
         name: "settings-shell-boundary",
@@ -169,11 +142,6 @@ test("chat preference rows persist to per-user ui-state", async (t) => {
     appState.currentView = "chats";
     appState.mainEl = null;
   } finally {
-    await vite.close();
-    dom.window.close();
-    for (const [key, descriptor] of descriptors) {
-      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-      else delete (globalThis as Record<string, unknown>)[key];
-    }
+    await close();
   }
 });
