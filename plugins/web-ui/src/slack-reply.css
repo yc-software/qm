@@ -15,16 +15,20 @@ qm-slack-reply {
 }
 .slack-reply-box:has(> .embedded-composer) {
   width: auto;
-  padding: 0;
+  padding: 22px 0 0;
 }
 .slack-reply-box .welcome-slack {
   max-width: none;
   margin-bottom: 0;
 }
 .composer-slack-hint {
+  position: absolute;
+  bottom: calc(100% + 6px);
   display: flex;
   align-items: center;
   gap: 6px;
+  box-sizing: border-box;
+  max-width: 100%;
   padding: 0 8px;
   color: var(--muted-foreground);
   font-size: 12px;
