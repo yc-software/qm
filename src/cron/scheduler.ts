@@ -261,17 +261,23 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     if (scheduledAt !== undefined && finalWatchSlot(current, t) && nextSlot(current) !== scheduledAt)
       return { authzFailed: false, advanced: true };
     const skipped =
-      scheduledAt !== undefined && !current.watchKey
+      scheduledAt !== undefined
         ? await deps.skipFire?.(current).catch(reportFailureAs(`scheduler: skip check for cron ${cron.id}`, undefined))
         : undefined;
-    if (skipped) {
+    if (skipped && !finalWatchSlot(current, t)) {
       await recordEnded(cron.id, fireKey, t, scheduledAt, { status: "silent", note: skipped });
       return { authzFailed: false };
     }
-    return fireEnabled(current, t, fireKey, scheduledAt);
+    return fireEnabled(current, t, fireKey, scheduledAt, skipped);
   }
 
-  async function fireEnabled(cron: Cron, t: number, fireKey: string, scheduledAt?: number): Promise<FireResult> {
+  async function fireEnabled(
+    cron: Cron,
+    t: number,
+    fireKey: string,
+    scheduledAt?: number,
+    skipped?: string,
+  ): Promise<FireResult> {
     const retire = isOneShotSchedule(cron.schedule) || (scheduledAt !== undefined && finalWatchSlot(cron, t));
     const threadRef = cronFireThreadRef(cron.id, fireKey);
     const runningEntry: CronFireLogEntry = {
@@ -321,11 +327,11 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
               .filter((d) => d.failedReason && d.destination.target === cron.destination!.target)
               .at(-1)?.failedReason
           : undefined;
-      const notebookOnly = !cron.watchKey && (await deps.notebookOnlyMemory?.(cron));
-      const managedByQm = !cron.watchKey && (await deps.managedByQm?.(cron));
+      const notebookOnly = await deps.notebookOnlyMemory?.(cron);
+      const managedByQm = await deps.managedByQm?.(cron);
       const originSession = await watchSession(cron, deps.sessions);
       outcome = await runTrigger(
-        { ...triggerDeps, run: deps.run },
+        { ...triggerDeps, run: skipped ? async () => ({ status: "refused", reason: skipped }) : deps.run },
         {
           ...cronTriggerAuthority(cron),
           input: (homeRoster) =>

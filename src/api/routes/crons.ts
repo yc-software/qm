@@ -25,8 +25,8 @@ function isCreateCron(b: unknown): b is CreateCronInput {
   return (
     isObj(b) &&
     isCronRuntime(b.runtime) &&
-    (b.watchKey === undefined || validWatchKey(b.watchKey)) &&
-    (b.watchSubmitSha === undefined || isCommit(b.watchSubmitSha)) &&
+    b.watchKey === undefined &&
+    b.watchSubmitSha === undefined &&
     userScheduleFromBody(b.schedule) !== null &&
     (typeof b.action === "string" || typeof (b as { message?: unknown }).message === "string") &&
     typeof b.ownerScopeId === "string" &&
