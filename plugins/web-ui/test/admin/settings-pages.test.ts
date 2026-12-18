@@ -419,7 +419,7 @@ test("credentials save from the dialog and delete after review", async () => {
       delivery: "broker",
       host: "api.example.com",
       secret: "s3cret",
-      injection: {},
+      injection: { scheme: "Bearer" },
       allowedMethods: [],
       allowedPathPrefixes: [],
       enabled: true,

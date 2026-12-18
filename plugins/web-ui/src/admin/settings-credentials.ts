@@ -48,7 +48,7 @@ export class CredentialState extends SettingState {
       host: "",
       secret: "",
       header: "",
-      scheme: "",
+      scheme: "Bearer",
       methods: "",
       paths: "",
       enabled: true,
@@ -75,7 +75,7 @@ export class CredentialState extends SettingState {
         host: c.host || "",
         secret: "",
         header: c.injection?.header || "",
-        scheme: c.injection?.scheme || "",
+        scheme: c.injection?.scheme ?? "Bearer",
         methods: (c.allowedMethods || []).join(", "),
         paths: (c.allowedPathPrefixes || []).join("\n"),
         enabled: c.enabled !== false,
@@ -148,7 +148,7 @@ export class CredentialState extends SettingState {
         ...(typeof actor === "boolean" ? { actor } : {}),
         ...(fixedHeaders ? { headers: fixedHeaders } : {}),
         ...(d.header.trim() ? { header: d.header.trim() } : {}),
-        ...(d.scheme ? { scheme: d.scheme } : {}),
+        ...(env ? {} : { scheme: d.scheme }),
       },
       allowedMethods: d.methods
         .split(",")
@@ -198,7 +198,7 @@ export class CredentialState extends SettingState {
       host: env ? envHost : brokerHost,
       auth: env
         ? "Injected into all-internal conversations; rooms with externals get nothing"
-        : (d.header.trim() || "Authorization") + " header · prefix “" + (d.scheme || "Bearer") + "”",
+        : (d.header.trim() || "Authorization") + " header · " + (d.scheme ? "prefix “" + d.scheme + "”" : "no prefix"),
       methods: env
         ? "None"
         : (b.allowedMethods.length ? b.allowedMethods.map((m: string) => m.toUpperCase()) : ["GET"]).join(", "),
@@ -623,7 +623,7 @@ export function credentialsCard() {
           ${cdField("secret", "Secret", secretHint(), { placeholder: s.original?.hasSecret ? "••••••••  (unchanged)" : "Paste the key", type: "password", auto: "new-password", helpId: "sc-secret-hint" })}
           <div class=${classMap({ "cd-row": true, hidden: env })}>
             ${cdField("header", "Header", "Blank uses Authorization.", { placeholder: "Authorization" })}
-            ${cdField("scheme", "Prefix", "Blank uses Bearer.", { placeholder: "Bearer" })}
+            ${cdField("scheme", "Prefix", "Blank sends the key alone.")}
           </div>
         </section>
         <section class=${classMap({ "cd-section": true, hidden: env })}>
