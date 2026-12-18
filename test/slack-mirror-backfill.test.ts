@@ -1,41 +1,43 @@
+import { TEST_TENANT } from "./support/test-tenant-id.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createSlackHistoryReader } from "../src/slack/history.ts";
-import { createSlackCoreClient, type SlackCoreClient } from "../src/api/slack-core-client.ts";
-import { createTurnStream } from "../src/runs/turn-stream.ts";
+import type { SlackCoreClient } from "../src/api/slack-core-client.ts";
 import type { BotIdentity } from "../src/slack/directory.ts";
 import { registerSlackEvents } from "../src/slack/events.ts";
 import { createDeduper } from "../src/slack/lib.ts";
 import { createPostgresSurfaceCache } from "../src/surface-cache/surface-cache.ts";
+import { ambientTenant } from "../src/tenants/context.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 
 const ids = { botUserId: "UBOT", ownBotId: "BBOT" } as BotIdentity;
 
 function fixture(fail?: Error, opts: { externalAccess?: boolean; externalOn?: boolean; allow?: string[] } = {}) {
   const cache = createPostgresSurfaceCache(testDatabaseUrl());
-  const notes: string[] = [];
+  const state = { fail };
   const reads: string[] = [];
   const core = {
-    noteSurfaceHistoryGap: async (c: string, n: string) => void notes.push(`${c}:${n}`),
     readSurfaceMessages: (c: string, o?: any) => (reads.push(c), cache.readMessages(c, o)),
-    rememberSurfaceHistory: async (events) => void (await cache.ingest(events)),
+    surfaceHistoryFill: (_tenant: string, c: string, t?: string) => cache.historyFill(ambientTenant(), c, t),
+    rememberSurfaceHistory: async (events, fill) => void (await cache.ingest(events, fill ? { fill } : {})),
   } as SlackCoreClient;
   const calls: string[] = [];
   const historyClient = {
     conversations: {
       history: async (args: any) => {
         calls.push(`history:${args.latest ?? ""}:${args.limit}`);
-        if (fail) throw fail;
+        if (state.fail) throw state.fail;
         return {
           messages: [
             { ts: "20.000000", text: "root", user: "U1", thread_ts: "20.000000", reply_count: 1 },
             { ts: "10.000000", text: "earlier plan", user: "U2" },
           ],
+          has_more: !args.latest,
         };
       },
       replies: async (args: any) => {
         calls.push(`replies:${args.ts}:${args.limit}`);
-        if (fail) throw fail;
+        if (state.fail) throw state.fail;
         return {
           messages: [
             { ts: "20.000000", text: "root", user: "U1", thread_ts: "20.000000" },
@@ -54,15 +56,17 @@ function fixture(fail?: Error, opts: { externalAccess?: boolean; externalOn?: bo
   };
   const { externalAccess } = opts;
   const externalParticipantsEnabled = async () => opts.externalOn ?? true;
-  const readHistory = createSlackHistoryReader({
-    core,
-    ids,
-    directory,
-    externalParticipantsEnabled,
-    externalAccess,
-    historyClient,
-  });
-  return { cache, calls, notes, reads, readHistory };
+  const reader = () =>
+    createSlackHistoryReader({
+      tenant: TEST_TENANT,
+      core,
+      ids,
+      directory,
+      externalParticipantsEnabled,
+      externalAccess,
+      historyClient,
+    });
+  return { cache, calls, reads, state, reader, readHistory: reader() };
 }
 
 async function joinedLate(cache: ReturnType<typeof createPostgresSurfaceCache>) {
@@ -72,95 +76,66 @@ async function joinedLate(cache: ReturnType<typeof createPostgresSurfaceCache>) 
   ]);
 }
 
-test("a late-joined thread backfills its last 15 replies once", async () => {
-  const { cache, calls, readHistory } = fixture();
+test("a first read fills from Slack once; later reads and restarted readers stay local", async () => {
+  const { cache, calls, readHistory, reader } = fixture();
   await joinedLate(cache);
-  const thread = await readHistory({}, "C1", "20.000000", undefined, true);
+  const [thread, concurrent] = await Promise.all([
+    readHistory({}, "C1", "20.000000", undefined, true),
+    readHistory({}, "C1", "20.000000", undefined, true),
+  ]);
   assert.deepEqual(thread.raw.map((m) => m.ts).sort(), ["20.000000", "21.000000"]);
-  assert.deepEqual(calls, ["replies:20.000000:15"]);
-  await readHistory({}, "C1", "20.000000", undefined, true);
-  assert.equal(calls.length, 1);
+  assert.deepEqual(concurrent.raw.map((m) => m.ts).sort(), ["20.000000", "21.000000"]);
   const channel = await readHistory({}, "C1");
   assert.ok(channel.raw.some((m) => m.text === "earlier plan"));
-  await readHistory({}, "C1");
-  assert.deepEqual(calls, ["replies:20.000000:15", "history::15"]);
+  const restarted = reader();
+  await restarted({}, "C1", "20.000000");
+  assert.ok((await restarted({}, "C1")).raw.some((m) => m.text === "earlier plan"));
+  assert.deepEqual(calls, ["replies:20.000000:200", "history::200"]);
 });
 
-test("a failed backfill is not retried and falls back to the mirror", async () => {
+test("a rate-limited fill waits out Retry-After, falls back to the mirror, and is retried later", async () => {
   const limited = Object.assign(new Error("rate limited"), {
     code: "slack_webapi_rate_limited_error",
     retryAfter: 30,
   });
-  const { cache, calls, readHistory } = fixture(limited);
+  const { cache, calls, readHistory, state, reader } = fixture(limited);
   await joinedLate(cache);
-  const first = await readHistory({}, "C1", "20.000000", undefined, true);
-  assert.deepEqual(first.raw.map((m) => m.ts).sort(), ["20.000000", "21.000000"]);
-  assert.deepEqual(calls, ["replies:20.000000:15"]);
-  const again = await readHistory({}, "C1", "20.000000", undefined, true);
-  assert.deepEqual(again.raw.map((m) => m.ts).sort(), ["20.000000", "21.000000"]);
-  assert.equal(calls.length, 1);
-});
-
-test("a thread read before its root is mirrored still fetches only once", async () => {
-  const { cache, calls, readHistory } = fixture(new Error("unavailable"));
-  await cache.ingest([
-    { container: "C1", ts: "21.000000", sub: "20.000000", text: "what did we decide above?", authorId: "U1" },
+  const pages = await Promise.all([
+    readHistory({}, "C1", "20.000000", undefined, true),
+    readHistory({}, "C1", "20.000000", undefined, true),
   ]);
-  await readHistory({}, "C1", "20.000000");
-  const again = await readHistory({}, "C1", "20.000000");
-  assert.deepEqual(
-    again.raw.map((m) => m.ts),
-    ["21.000000"],
-  );
-  assert.deepEqual(calls, ["replies:20.000000:200"]);
+  pages.push(await readHistory({}, "C1"));
+  for (const page of pages) assert.match(page.note!, /Try again in 30 seconds/);
+  assert.deepEqual(pages[0]!.raw.map((m) => m.ts).sort(), ["20.000000", "21.000000"]);
+  state.fail = undefined;
+  const later = reader();
+  await later({}, "C1", "20.000000", undefined, true);
+  await later({}, "C1", "20.000000", undefined, true);
+  assert.deepEqual(calls, ["replies:20.000000:200", "replies:20.000000:200"]);
 });
 
-test("an older-page read does not use up the latest-page backfill", async () => {
+test("older pages fill from Slack only beyond the stored range, and a rejoin refills", async () => {
   const { cache, calls, readHistory } = fixture();
   await joinedLate(cache);
   await readHistory({}, "C1", undefined, "15.000000");
   await readHistory({}, "C1");
-  assert.deepEqual(calls, ["history:15.000000:200", "history::15"]);
-});
-
-test("a rate-limited backfill notes the gap in the channel's memory once", async () => {
-  const limited = Object.assign(new Error("rate limited"), { code: "slack_webapi_rate_limited_error" });
-  const { cache, notes, readHistory } = fixture(limited);
-  await joinedLate(cache);
-  await readHistory({}, "C1", "20.000000", undefined, true);
-  await readHistory({}, "C1", "20.000000", undefined, true);
-  assert.equal(notes.length, 1);
-  assert.match(notes[0]!, /^C1:Slack rate-limited the initial history pull/);
-});
-
-test("a non-rate-limit backfill failure writes no memory note", async () => {
-  const { cache, notes, readHistory } = fixture(new Error("boom"));
-  await joinedLate(cache);
-  await readHistory({}, "C1", "20.000000", undefined, true);
-  assert.deepEqual(notes, []);
-});
-
-test("the history gap note lands in the conversation's own scope memory", async () => {
-  const cache = createPostgresSurfaceCache(testDatabaseUrl());
-  await cache.ingest([
-    { container: "C1", ts: "1.000000", text: "hi", authorId: "U1", kind: "channel" },
-    { container: "G1", ts: "1.000000", text: "hi", authorId: "U1", kind: "group" },
+  await cache.ingest([{ container: "C1", ts: "8.000000", text: "stored before the fill" }]);
+  const edge = await readHistory({}, "C1", undefined, "10.500000");
+  assert.deepEqual([edge.raw.map((m) => m.ts), edge.hasMore], [["10.000000"], true]);
+  await readHistory({}, "C1", undefined, "10.000000");
+  await readHistory({}, "C1", undefined, "5.000000");
+  await readHistory({}, "C1", "20.000000");
+  await readHistory.refill({}, "C1");
+  await readHistory({}, "C1");
+  await readHistory({}, "C1", "20.000000");
+  assert.deepEqual(calls, [
+    "history:15.000000:200",
+    "history::200",
+    "history:10.000000:200",
+    "replies:20.000000:200",
+    "history::200",
+    "replies:20.000000:200",
   ]);
-  const captured: string[] = [];
-  const client = createSlackCoreClient({
-    surfaceCache: cache,
-    memory: {
-      capture: async (scope: string, facts: string[]) => {
-        captured.push(`${scope}=${facts.join()}`);
-        return facts.length;
-      },
-    },
-    turnStream: createTurnStream(),
-    runs: {},
-  } as any);
-  await client.noteSurfaceHistoryGap!("C1", "gap");
-  await client.noteSurfaceHistoryGap!("G1", "gap");
-  assert.deepEqual(captured, ["channel:C1=gap", "group:G1=gap"]);
 });
 
 test("the bot joining a channel backfills it once, and a failed pull never blocks the join", async () => {
@@ -197,7 +172,7 @@ test("the bot joining a channel backfills it once, and a failed pull never block
   assert.equal(synced, 3);
 });
 
-test("readHistory skips Postgres cache and gap notes for externalAccess and gated rooms", async () => {
+test("readHistory skips the Postgres cache for externalAccess and gated rooms", async () => {
   const ext = fixture(undefined, { externalAccess: true, externalOn: true });
   assert.equal((await ext.readHistory({}, "C1")).raw.length + (await ext.readHistory({}, "C1")).raw.length, 4);
   assert.deepEqual([ext.reads, await ext.cache.readMessages("C1")], [[], []]);
@@ -205,8 +180,12 @@ test("readHistory skips Postgres cache and gap notes for externalAccess and gate
   const chs = ["C_EXT", "C_GUEST", "C_ERR", "C_INT"];
   for (const ch of chs) await g.readHistory({}, ch);
   assert.deepEqual(await Promise.all(chs.map((c) => g.cache.readMessages(c).then((r) => r.length))), [0, 0, 0, 2]);
+  assert.deepEqual(await Promise.all(chs.map((c) => g.cache.historyFill(ambientTenant(), c).then((f) => f !== null))), [
+    false,
+    false,
+    false,
+    true,
+  ]);
   const rl = Object.assign(new Error("rl"), { code: "slack_webapi_rate_limited_error" });
-  const lim = fixture(rl, { externalOn: false, allow: [] });
-  await assert.rejects(lim.readHistory({}, "C_GUEST"));
-  assert.deepEqual(lim.notes, []);
+  await assert.rejects(fixture(rl, { externalOn: false, allow: [] }).readHistory({}, "C_GUEST"));
 });

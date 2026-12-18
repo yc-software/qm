@@ -1,3 +1,4 @@
+import { TEST_TENANT } from "./support/test-tenant-id.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createPostgresSurfaceCache } from "../src/surface-cache/surface-cache.ts";
@@ -112,7 +113,7 @@ test("mirror and live render the same allowed message subtypes", async () => {
       ids,
       directory,
       externalParticipantsEnabled: async () => false,
-      readHistory: createSlackHistoryReader({ core: reader, ids, ...allow }),
+      readHistory: createSlackHistoryReader({ tenant: TEST_TENANT, core: reader, ids, ...allow }),
     });
     const result = await serializer.serializeSlackConversation(
       client,
@@ -134,7 +135,7 @@ test("fallback prefers fresh live duplicates and replaces removed files", async 
       await cache.ingest(events.map((e) => toEvent(e)!));
     },
   } as SlackCoreClient;
-  const read = createSlackHistoryReader({ core, ids, ...allow });
+  const read = createSlackHistoryReader({ tenant: TEST_TENANT, core, ids, ...allow });
   const page = await read(
     {
       conversations: {
@@ -190,7 +191,7 @@ test("event mirroring preserves mention IDs for current-context rendering", asyn
     readSurfaceMessages: createPostgresSurfaceCache(testDatabaseUrl()).readMessages,
   } as SlackCoreClient;
   for (const reader of [emptyCore, core]) {
-    const readHistory = createSlackHistoryReader({ core: reader, ids, ...allow });
+    const readHistory = createSlackHistoryReader({ tenant: TEST_TENANT, core: reader, ids, ...allow });
     const serializer = createConversationSerializer({
       ids,
       directory: mentionDirectory,
@@ -264,7 +265,7 @@ for (const postgres of [false, true]) {
             ids,
             directory,
             externalParticipantsEnabled: async () => true,
-            readHistory: createSlackHistoryReader({ core: reader, ids, ...allow }),
+            readHistory: createSlackHistoryReader({ tenant: TEST_TENANT, core: reader, ids, ...allow }),
           });
           const result = await serializer.serializeSlackConversation(
             client,

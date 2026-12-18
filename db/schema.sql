@@ -2356,6 +2356,18 @@ CREATE TABLE public.channel_header_pin_flag (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
 
+CREATE TABLE public.channel_history_fills (
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    org_id text NOT NULL,
+    surface text NOT NULL,
+    account text NOT NULL,
+    container text NOT NULL,
+    thread text NOT NULL,
+    boundary_ts text,
+    complete boolean NOT NULL,
+    filled_at bigint NOT NULL
+);
+
 CREATE TABLE public.channel_messages (
     org_id text NOT NULL,
     container text NOT NULL,
@@ -3817,6 +3829,9 @@ ALTER TABLE ONLY public.channel_files
 ALTER TABLE ONLY public.channel_header_pin_flag
     ADD CONSTRAINT channel_header_pin_flag_pkey PRIMARY KEY (tenant_id, id);
 
+ALTER TABLE ONLY public.channel_history_fills
+    ADD CONSTRAINT channel_history_fills_pkey PRIMARY KEY (tenant_id, org_id, surface, account, container, thread);
+
 ALTER TABLE ONLY public.channel_messages
     ADD CONSTRAINT channel_messages_pkey PRIMARY KEY (tenant_id, org_id, surface, account, container, ts);
 
@@ -4763,6 +4778,9 @@ ALTER TABLE ONLY public.channel_files
 ALTER TABLE ONLY public.channel_header_pin_flag
     ADD CONSTRAINT channel_header_pin_flag_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
+ALTER TABLE ONLY public.channel_history_fills
+    ADD CONSTRAINT channel_history_fills_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
 ALTER TABLE ONLY public.channel_messages
     ADD CONSTRAINT channel_messages_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
@@ -5283,6 +5301,8 @@ ALTER TABLE public.channel_files ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.channel_header_pin_flag ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.channel_history_fills ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.channel_messages ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.channel_policy ENABLE ROW LEVEL SECURITY;
@@ -5590,6 +5610,8 @@ CREATE POLICY tenant_isolation ON public.budget_spend USING ((tenant_id = public
 CREATE POLICY tenant_isolation ON public.channel_files USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.channel_header_pin_flag USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
+CREATE POLICY tenant_isolation ON public.channel_history_fills USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.channel_messages USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
@@ -5952,3 +5974,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0057-d
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0058-user-link-origin', '934c41147c8ecd4bdf1b2140e562d2b3d7909efcb6fe75cee4b1ade830385caf');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0059-ando-workspace', 'd7c6fdfa2c6ff3adb7ba11b8d4e91b80926a801b0a05b8dd69585e7869955be9');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0060-teams-tenant', 'c7d5347780196c2e8e2d87d04d42c11fa9e128cf93caf4a2b0e2f524c9e58dc4');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0061-channel-history-fills', '32c4d5b0ed936848513b27dc066e7d59fe5df0bdff3e3526502aa2bf758fe430');

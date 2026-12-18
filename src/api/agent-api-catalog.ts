@@ -259,7 +259,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/search",
         summary:
-          "search configured knowledge backends with {query, limit?}; results are visible to every person in this conversation",
+          "search configured knowledge backends with {query, limit?}, including stored Slack messages from rooms everyone here can see; results are visible to every person in this conversation",
       },
     ],
   },
@@ -693,7 +693,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/surface-context",
         summary:
-          "fetch recent messages from this conversation, or another channel/DM YOU can see in an all-internal conversation (count/before/match) — a private channel only if you're a member; live:true reads Slack directly for current reaction counts (reactions:[] means none), with no mirror fallback on failure; omitted uses configured history; directory-resolved, never a raw address",
+          "fetch recent messages from this conversation, or another channel/DM YOU can see in an all-internal conversation (count/before/match) — a private channel only if you're a member; the normal way to read Slack: by default it reads QM's stored copy, filling it from Slack once for history not yet stored, and its note says when context may be incomplete; live:true reads Slack directly for current reaction counts (reactions:[] means none), with no stored fallback on failure; directory-resolved, never a raw address",
       },
       {
         method: "POST",

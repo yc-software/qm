@@ -24,10 +24,10 @@ import type { LeaderLease } from "../persistence/leader-lease.ts";
 import type { PendingApproval, ScopeId, TurnRequest, TurnResult } from "../types.ts";
 import type { CoreTurnBody } from "../surfaces/turn-flow.ts";
 import type { SurfaceContextRequest, SurfaceContextResult } from "../reach/reach.ts";
-import { scopeActor, scopeId } from "../types.ts";
-import type { MemoryService } from "../memory/memory-service.ts";
+import { scopeId } from "../types.ts";
 import type {
   CachedMessage,
+  HistoryFill,
   ReadMessagesOpts,
   SurfaceCache,
   IngestEvent,
@@ -49,6 +49,7 @@ import { modelDisplayName } from "../model/pi-models.ts";
 import type { ConversationEvent } from "../loops/sources/adapter.ts";
 import { slackConversationRef } from "../loops/sources/slack.ts";
 import { ambientTenant } from "../tenants/context.ts";
+import { inTenant } from "../tenants/claim.ts";
 import type { DeliveryLane, SlackDeliveryJobs } from "../slack/delivery-jobs.ts";
 
 interface StoredApprovalView extends Omit<PendingApproval, "reason"> {
@@ -101,8 +102,8 @@ export interface SlackCoreClient {
   stageBlob(bytes: Uint8Array): Promise<{ blobId: string; sizeBytes: number }>;
   readBlob(blobId: string): Promise<Buffer>;
   readFileArtifact(artifactId: string, viewerId: string): Promise<Buffer>;
-  rememberSurfaceHistory?(events: IngestEvent[]): Promise<void>;
-  noteSurfaceHistoryGap?(container: string, note: string): Promise<void>;
+  rememberSurfaceHistory?(events: IngestEvent[], fill?: HistoryFill): Promise<void>;
+  surfaceHistoryFill?(tenant: string, container: string, thread?: string): Promise<HistoryFill | null>;
   readSurfaceMessages?(container: string, opts?: ReadMessagesOpts): Promise<CachedMessage[]>;
   ingestSurfaceEvents(events: IngestEvent[], self?: { name?: string; mentionId?: string }): Promise<void>;
   holdRoom?(container: string, source: SurfaceSource, left?: string): Promise<void>;
@@ -178,7 +179,6 @@ export interface SlackCoreClientDeps {
   leaderLease: LeaderLease;
   stagedEnvelopes?: DurableMap<StagedEnvelope>;
   surfaceCache?: SurfaceCache;
-  memory?: MemoryService;
   inboxEvent?(event: ConversationEvent): Promise<void>;
 }
 
@@ -265,15 +265,13 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
       return buffer(opened.stream);
     },
 
-    async rememberSurfaceHistory(events) {
-      await deps.surfaceCache?.ingest(events, { backfill: true });
+    async rememberSurfaceHistory(events, fill) {
+      await deps.surfaceCache?.ingest(events, { backfill: true, ...(fill ? { fill } : {}) });
     },
 
-    async noteSurfaceHistoryGap(container, note) {
-      if (!deps.memory) return;
-      const kind = (await deps.surfaceCache?.containerState(container))?.kind;
-      const scope = scopeId(kind === "group" ? "group" : "channel", container);
-      await deps.memory.capture(scope, [note], Date.now(), { actorId: scopeActor(scope), context: "maintenance" });
+    async surfaceHistoryFill(tenant, container, thread) {
+      const cache = deps.surfaceCache;
+      return cache ? inTenant(tenant, (t) => cache.historyFill(t, container, thread)) : null;
     },
 
     async readSurfaceMessages(container, opts) {

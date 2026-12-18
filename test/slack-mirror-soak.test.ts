@@ -1,3 +1,4 @@
+import { TEST_TENANT } from "./support/test-tenant-id.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createSlackHistoryReader } from "../src/slack/history.ts";
@@ -16,6 +17,7 @@ test("mirror selects newest channel roots and the first thread page", async () =
     Array.from({ length: 250 }, (_, i) => ({ container: "C1", ts: ts(300 + i), sub: ts(204), text: "reply" })),
   );
   const read = createSlackHistoryReader({
+    tenant: TEST_TENANT,
     ids,
     directory: {} as any,
     externalParticipantsEnabled: async () => true,

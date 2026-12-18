@@ -1,3 +1,4 @@
+import { TEST_TENANT } from "./support/test-tenant-id.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import bolt from "@slack/bolt";
@@ -506,6 +507,7 @@ test("real message handler checks prior stake in the mirror before ingesting the
     },
   };
   const reader = createSlackHistoryReader({
+    tenant: TEST_TENANT,
     ids,
     directory: {} as any,
     externalParticipantsEnabled: async () => true,

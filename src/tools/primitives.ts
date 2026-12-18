@@ -455,6 +455,7 @@ interface SurfaceReadResult {
   ok: boolean;
   messages?: unknown[];
   message?: string;
+  nextBefore?: string;
 }
 
 interface SurfaceWhatsNewResult {
@@ -506,7 +507,7 @@ export interface SurfaceToolDeps {
   react(input: SurfaceReactInput): Promise<SurfacePostResult>;
   edit(input: SurfaceEditInput): Promise<SurfacePostResult>;
   delete(input: SurfaceDeleteInput): Promise<SurfacePostResult>;
-  readThread(opts?: { limit?: number }): Promise<SurfaceReadResult>;
+  readThread(opts?: { limit?: number; before?: string }): Promise<SurfaceReadResult>;
   whatsNew(opts?: { since?: string }): Promise<SurfaceWhatsNewResult>;
   search(query: string, opts?: SurfaceSearchToolOpts): Promise<SurfaceSearchResult>;
   getStandingOrder(): Promise<SurfaceStandingOrderResult>;

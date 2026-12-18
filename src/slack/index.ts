@@ -286,6 +286,7 @@ export async function startSlackPlugin(
     ) as Pick<typeof historyApi.conversations, "history" | "replies">,
   };
   const readHistory = createSlackHistoryReader({
+    tenant,
     historyLimit: cfg.historyLimit,
     core,
     ids,
@@ -466,7 +467,7 @@ export async function startSlackPlugin(
     ...(denyResponder ? { denyResponder } : {}),
     ...(cfg.chatWebUrl ? { chatWebUrl: cfg.chatWebUrl } : {}),
     ...(!cfg.externalAccess
-      ? { backfillHistory: (client: unknown, channel: string) => readHistory(client, channel) }
+      ? { backfillHistory: (client: unknown, channel: string) => readHistory.refill(client, channel) }
       : {}),
     ensureHeader,
   });

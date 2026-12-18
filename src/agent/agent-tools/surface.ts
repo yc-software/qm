@@ -117,6 +117,12 @@ export function surfaceTool(kit: ToolKit) {
             "In a channel or group, hits from the asker's DMs or private channels are for their eyes: don't quote that content to the room — acknowledge you found it and take it to their DM.",
         }),
       ),
+      before: Type.Optional(
+        Type.String({
+          description:
+            "read_thread: read the page older than this message marker (the `older messages` marker from an earlier read_thread). Fills from Slack when not yet stored.",
+        }),
+      ),
       since: Type.Optional(
         Type.String({
           description:
@@ -290,8 +296,12 @@ export function surfaceTool(kit: ToolKit) {
             tool: surfaceName,
             action: "read_thread",
             ...(params.limit !== undefined ? { limit: params.limit } : {}),
+            ...(params.before !== undefined ? { before: params.before } : {}),
           });
-          const r = await tc.readThread(params.limit !== undefined ? { limit: params.limit } : undefined);
+          const r = await tc.readThread({
+            ...(params.limit !== undefined ? { limit: params.limit } : {}),
+            ...(params.before !== undefined ? { before: params.before } : {}),
+          });
           if (!r.ok)
             return recordResult(
               callId,
@@ -310,7 +320,11 @@ export function surfaceTool(kit: ToolKit) {
               ...(r.message ? { note: r.message } : {}),
             },
             text(
-              [messages.length ? JSON.stringify(messages, null, 2) : "[no messages in this thread]", r.message]
+              [
+                messages.length ? JSON.stringify(messages, null, 2) : "[no messages in this thread]",
+                r.message,
+                r.nextBefore ? `[older messages exist: read_thread with before "${r.nextBefore}"]` : "",
+              ]
                 .filter(Boolean)
                 .join("\n"),
             ),
@@ -338,7 +352,7 @@ export function surfaceTool(kit: ToolKit) {
             (others > 0 ? `, ${others} other ${others === 1 ? "thread" : "threads"} active` : "") +
             "." +
             (r.latest ? ` (as of ${r.latest} — pass this as \`since\` next time.)` : "") +
-            (r.coverageSince ? ` (mirror covers this channel since ${r.coverageSince})` : "");
+            (r.coverageSince ? ` (mirror covers this channel since ${r.coverageSince}; read_thread pages older)` : "");
           return recordResult(
             callId,
             {
@@ -374,7 +388,9 @@ export function surfaceTool(kit: ToolKit) {
               true,
             );
           const hits = r.hits ?? [];
-          const coverage = r.coverageSince ? ` (mirror covers this channel since ${r.coverageSince})` : "";
+          const coverage = r.coverageSince
+            ? ` (mirror covers this channel since ${r.coverageSince}; read_thread pages older)`
+            : "";
           let body = `[nothing here matches "${params.query}"]`;
           if (hits.length) {
             body =

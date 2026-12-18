@@ -37,6 +37,15 @@ export interface CachedMessage extends SurfaceKey {
   createdAt: number;
 }
 
+export interface HistoryFill extends SurfaceKey {
+  container: string;
+  thread?: string;
+  boundaryTs?: string;
+  complete: boolean;
+  from?: string;
+  resetThreads?: boolean;
+}
+
 export interface ContainerState {
   container: string;
   lastTs?: string;
@@ -170,8 +179,9 @@ export type LiveFallback = (container: string, opts: ReadMessagesOpts) => Promis
 export interface SurfaceCache {
   ingest(
     events: IngestEvent[],
-    opts?: { rooms?: readonly RoomHold[]; backfill?: boolean },
+    opts?: { rooms?: readonly RoomHold[]; backfill?: boolean; fill?: HistoryFill },
   ): Promise<{ upserted: number }>;
+  historyFill(tenant: Tenant, container: string, thread?: string, key?: SurfaceKey): Promise<HistoryFill | null>;
   markHandled(container: string, ts: string, key?: SurfaceKey): Promise<void>;
   claimForAmbient(container: string, timestamps: string[], key?: SurfaceKey): Promise<string[]>;
   claimPassiveMemoryTenants(): Promise<ClaimedRow[]>;
