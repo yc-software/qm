@@ -73,7 +73,7 @@ function fixture(t: TestContext) {
             pushes.push(body);
             return false;
           }
-          const applied = await pushIntoStore(store, body);
+          const applied = await pushIntoStore(store, body, tenant);
           pushes.push(body);
           return applied;
         },
@@ -253,7 +253,7 @@ for (const change of ["absent", "unavailable"] as const) {
     await a.refresh();
     if (change === "absent") a.state.groups.shift();
     else {
-      await store.replace([], Date.now() + 1);
+      await store.replace(testTenant, [], Date.now() + 1);
       a.state.failMembers = true;
     }
     advance(2);
