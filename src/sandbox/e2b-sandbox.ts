@@ -35,6 +35,7 @@ import {
   attemptSnapshot,
   createHomeSnapshotOps,
   HOME_SNAPSHOT_PRUNE,
+  homeRestoreFor,
   isJobComputerScope,
   snapshotDue,
   type HomeSnapshotStore,
@@ -146,9 +147,6 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
     await store.merge(scope, { lastSnapshotMs: Date.now(), homeDirty: false });
   }
 
-  const hydrateHome = async (scope: string, session: E2bSession): Promise<boolean> =>
-    homeSnapshots ? homeSnapshots.hydrateHome(scope, session) : false;
-
   async function ensureSession(
     scope: string,
     name: string,
@@ -214,16 +212,17 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
       onStatus?.("Creating the sandbox…");
       const template = await opts.imageFor?.(scope);
       const session = await client.create({ metadata: { name }, autoPause: true, ...(template ? { template } : {}) });
+      const restore = homeRestoreFor(scope, homeSnapshots);
       await store.put(scope, {
         sandboxId: session.sandboxId,
         createdAtMs: Date.now(),
-        ...(homeSnapshots ? { hydrationPending: true } : {}),
+        ...(restore ? { hydrationPending: true } : {}),
         nativePause: false,
         preservationState: "running",
       });
       let hydrated: boolean;
       try {
-        hydrated = await hydrateHome(scope, session);
+        hydrated = restore ? await restore(session) : false;
         await store.merge(scope, { nativePause: client.nativePause, hydrationPending: undefined });
       } catch (e) {
         reportError("sandbox_hydrate", "hydrate_failed", errMessage(e), scope);

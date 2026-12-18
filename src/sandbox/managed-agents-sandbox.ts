@@ -35,6 +35,7 @@ import {
   attemptSnapshot,
   createHomeSnapshotOps,
   HOME_SNAPSHOT_PRUNE,
+  homeRestoreFor,
   isJobComputerScope,
   snapshotDue,
   type HomeSnapshotStore,
@@ -217,9 +218,6 @@ export function createManagedAgentsSandbox(opts: ManagedAgentsSandboxOptions): S
     if (previous && previous !== captured.checkpointId) await forgetCheckpoint(scope, session, previous);
   }
 
-  const hydrateHome = async (scope: string, session: ManagedAgentsSession): Promise<boolean> =>
-    homeSnapshots ? homeSnapshots.hydrateHome(scope, session) : false;
-
   const recordSession = (scope: string, session: ManagedAgentsSession, hydrationPending = false): Promise<void> =>
     store.put(scope, {
       ...(hydrationPending ? { hydrationPending } : {}),
@@ -277,11 +275,12 @@ export function createManagedAgentsSandbox(opts: ManagedAgentsSandboxOptions): S
       onStatus?.("Creating the sandbox…");
       const template = await opts.imageFor?.(scope);
       const session = await client.create({ name, ...egressAllow, ...(template ? { template } : {}) });
-      await recordSession(scope, session, !!homeSnapshots);
+      const restore = homeRestoreFor(scope, homeSnapshots);
+      await recordSession(scope, session, !!restore);
       let hydrated: boolean;
       try {
-        hydrated = await hydrateHome(scope, session);
-        if (homeSnapshots) await store.merge(scope, { hydrationPending: undefined });
+        hydrated = restore ? await restore(session) : false;
+        if (restore) await store.merge(scope, { hydrationPending: undefined });
       } catch (e) {
         reportError("sandbox_hydrate", "hydrate_failed", errMessage(e), scope);
         sessionByName.delete(name);

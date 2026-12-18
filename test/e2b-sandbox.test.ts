@@ -4,7 +4,7 @@ import { test, afterEach, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createE2bSandbox, type StoredE2bSandbox } from "../src/sandbox/e2b-sandbox.ts";
 import { sandboxScopeName } from "../src/sandbox/exec-sandbox-base.ts";
-import { instrumentedSnapshotStore, testSnapshotStore } from "./support/snapshot-stores.ts";
+import { assertJobResume, instrumentedSnapshotStore, testSnapshotStore } from "./support/snapshot-stores.ts";
 import { supportsBlobStaging, supportsProcessSessions } from "../src/sandbox/sandbox.ts";
 import { type DurableMap } from "../src/persistence/durable-map.ts";
 import { createMemoryBlobTransferStore } from "../src/persistence/blob-transfer.ts";
@@ -542,6 +542,9 @@ test("recovery snapshots follow the native interval and supersede the previous c
   await eager.destroyScope!(scope);
   assert.deepEqual(fake.snapshots(), [], "destroying the scope deletes its snapshot");
 });
+
+test("an interrupted job creation resumes without replacing the computer", () =>
+  assertJobResume(testMap<StoredE2bSandbox>(), make));
 
 test("a job computer on native E2B gets no recovery snapshot and no portable checkpoint", async () => {
   const store = testMap<StoredE2bSandbox>();

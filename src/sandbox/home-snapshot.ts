@@ -197,6 +197,11 @@ export interface HomeSnapshotOpsOptions<S> {
 export const JOB_COMPUTER_SCOPE_PREFIX = "job-";
 export const isJobComputerScope = (scope: string): boolean => scope.startsWith(JOB_COMPUTER_SCOPE_PREFIX);
 
+export function homeRestoreFor<S>(scope: string | undefined, snapshots: HomeSnapshotOps<S> | undefined) {
+  if (!snapshots || !scope || isJobComputerScope(scope)) return undefined;
+  return (session: S) => snapshots.hydrateHome(scope, session);
+}
+
 export interface HomeSnapshotOps<S> {
   snapshotHome(scope: string, session: S): Promise<void>;
   hydrateHome(scope: string, session: S): Promise<boolean>;

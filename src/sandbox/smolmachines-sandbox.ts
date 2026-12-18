@@ -19,7 +19,7 @@ import {
   attemptSnapshot,
   createHomeSnapshotOps,
   HOME_SNAPSHOT_PRUNE,
-  isJobComputerScope,
+  homeRestoreFor,
   snapshotDue,
   type HomeSnapshotStore,
   type SnapshotBookkeeping,
@@ -397,9 +397,9 @@ export function createSmolmachinesSandbox(opts: SmolmachinesSandboxOptions): San
   ): Promise<{ coldStart: boolean }> {
     const stored = await store.get(scope);
     if (idByName.has(name) && !stored?.initializationPending) return { coldStart: false };
-    const canRestore = homeSnapshots && !isJobComputerScope(scope);
+    const restore = homeRestoreFor(scope, homeSnapshots);
     const existing = await findMachine(name);
-    if (existing && (!stored?.initializationPending || !canRestore)) {
+    if (existing && (!stored?.initializationPending || !restore)) {
       idByName.set(name, existing.id);
       if (!isRunning(existing)) await startMachine(existing.id);
       if (stored?.initializationPending) await mergeStored(scope, { initializationPending: undefined });
@@ -411,10 +411,10 @@ export function createSmolmachinesSandbox(opts: SmolmachinesSandboxOptions): San
     onStatus?.("Preparing the sandbox…");
     try {
       const { info, created } = await createMachine(name, false, scope);
-      if (!created && canRestore && stored?.initializationPending)
+      if (!created && restore && stored?.initializationPending)
         throw new Error(`smolmachines ${name}: replacement name still in use after incomplete initialization`);
       idByName.set(name, info.id);
-      const hydrated = canRestore ? await homeSnapshots.hydrateHome(scope, name) : false;
+      const hydrated = restore ? await restore(name) : false;
       await mergeStored(scope, { initializationPending: undefined, ...(hydrated ? { homeDirty: false } : {}) });
       return { coldStart: !hydrated };
     } catch (e) {

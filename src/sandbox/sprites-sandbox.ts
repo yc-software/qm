@@ -26,7 +26,7 @@ import {
   attemptSnapshot,
   createHomeSnapshotOps,
   HOME_SNAPSHOT_PRUNE,
-  isJobComputerScope,
+  homeRestoreFor,
   snapshotDue,
   type HomeSnapshotStore,
   type SnapshotBookkeeping,
@@ -459,9 +459,9 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
         const pending = (await initializationStore.get(name))?.pending;
         if (ensured.has(name) && !pending) return { coldStart: false };
         const scope = base.scopeFor(name);
-        const canRestore = homeSnapshots && scope && !isJobComputerScope(scope);
+        const restore = homeRestoreFor(scope, homeSnapshots);
         const exists = await spriteExists(name);
-        if (exists && (!pending || !canRestore)) {
+        if (exists && (!pending || !restore)) {
           await applyResources(name);
           if (pending) await initializationStore.delete(name);
           ensured.add(name);
@@ -476,7 +476,7 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
         try {
           await attempt(`create ${name}`, () => client.createSprite(name, { waitForCapacity: true }));
           await applyResources(name);
-          const hydrated = canRestore ? await homeSnapshots.hydrateHome(scope, name) : false;
+          const hydrated = restore ? await restore(name) : false;
           await initializationStore.delete(name);
           ensured.add(name);
           return { coldStart: !hydrated };

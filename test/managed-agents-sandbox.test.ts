@@ -20,7 +20,7 @@ import { scopeId } from "../src/types.ts";
 import { prepareExecutionFiles } from "../src/credentials/execute-files.ts";
 import { installFakeManagedAgents, type FakeManagedAgents } from "./support/fake-managed-agents.ts";
 import type { Sandbox } from "../src/sandbox/sandbox.ts";
-import { instrumentedSnapshotStore, testSnapshotStore } from "./support/snapshot-stores.ts";
+import { assertJobResume, instrumentedSnapshotStore, testSnapshotStore } from "./support/snapshot-stores.ts";
 import { testMap } from "./support/test-database.ts";
 
 let fake: FakeManagedAgents;
@@ -243,6 +243,9 @@ test("with a home backup store, restart backs up the home and replaces the sessi
   assert.equal(again.coldStart, false);
   assert.equal((await sandbox.run(again, "cat ~/kept.txt")).stdout.trim(), "after");
 });
+
+test("an interrupted job creation resumes without replacing the computer", () =>
+  assertJobResume(testMap<StoredManagedAgentsSandbox>(), make));
 
 test("a surviving partial restore is discarded without saving before provisioning retries", async () => {
   const store = testMap<StoredManagedAgentsSandbox>();
