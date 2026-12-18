@@ -224,8 +224,8 @@ export function createSmolmachinesSandbox(opts: SmolmachinesSandboxOptions): San
     return found.id;
   }
 
-  async function deleteMachine(name: string): Promise<void> {
-    const found = (await findMachine(name))?.id;
+  async function deleteMachine(name: string, id?: string): Promise<void> {
+    const found = id ?? (await findMachine(name))?.id;
     if (!found) {
       idByName.delete(name);
       return;
@@ -402,12 +402,15 @@ export function createSmolmachinesSandbox(opts: SmolmachinesSandboxOptions): San
       if (!isRunning(existing)) await startMachine(existing.id);
       return { coldStart: false };
     }
+    idByName.delete(name);
+    if (existing) await deleteMachine(name, existing.id);
     await mergeStored(scope, { initializationPending: true });
     onStatus?.("Preparing the sandbox…");
     try {
-      const info = existing ?? (await createMachine(name, false, scope)).info;
+      const { info, created } = await createMachine(name, false, scope);
+      if (!created && stored?.initializationPending)
+        throw new Error(`smolmachines ${name}: replacement name still in use after incomplete initialization`);
       idByName.set(name, info.id);
-      if (existing && !isRunning(existing)) await startMachine(existing.id);
       const hydrated = homeSnapshots ? await homeSnapshots.hydrateHome(scope, name) : false;
       await mergeStored(scope, { initializationPending: undefined, ...(hydrated ? { homeDirty: false } : {}) });
       return { coldStart: !hydrated };

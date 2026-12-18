@@ -2,6 +2,7 @@ import { pollProcess } from "../src/sandbox/process-poll.ts";
 import { test, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { inspect } from "node:util";
+import { writeFileSync } from "node:fs";
 import {
   createSpritesSandbox,
   processKeepaliveScript,
@@ -836,14 +837,14 @@ test("failed hydration and failed deletion remain pending across adapters withou
   const snapshots = testSnapshotStore();
   const initializationStore = testMap<{ pending: boolean }>();
   const advisoryLock = testAdvisoryLock();
-  let failOpen = false;
+  let wrongSize = false;
   let opens = 0;
   const wrapped = {
     ...snapshots,
     open: async (id: string, signal: AbortSignal) => {
       opens++;
-      if (failOpen) throw new Error("snapshot unavailable");
-      return snapshots.open(id, signal);
+      const stored = await snapshots.open(id, signal);
+      return wrongSize && stored ? { ...stored, size: stored.size + 1 } : stored;
     },
   };
   const options = { snapshots: wrapped, initializationStore, advisoryLock };
@@ -851,19 +852,21 @@ test("failed hydration and failed deletion remain pending across adapters withou
   const h = await a.provision(scope);
   await a.writeFile(h, "ledger", "saved");
   await a.destroyScope!(scope);
-  failOpen = true;
+  wrongSize = true;
   fake.refuseDelete(403);
-  await assert.rejects(a.provision(scope), /snapshot unavailable/);
+  await assert.rejects(a.provision(scope), /hydrate: received .* bytes, expected/);
+  writeFileSync(`${fake.homeDir(h.id)}/stale`, "partial restore");
   assert.deepEqual(await initializationStore.get(h.id), { pending: true });
   const b = make(options);
   await assert.rejects(b.persistHomeSnapshot!(scope), /initialization is incomplete/);
   await assert.rejects(b.restartComputer!(scope), /initialization is incomplete/);
   const before = opens;
-  await assert.rejects(b.provision(scope), /snapshot unavailable/);
-  assert.equal(opens, before + 1);
-  failOpen = false;
+  await assert.rejects(b.provision(scope), /sprites delete .*http 403/);
+  assert.equal(opens, before);
+  wrongSize = false;
   fake.refuseDelete();
   const restored = await make(options).provision(scope);
   assert.equal(await b.readFile(restored, "ledger"), "saved");
+  assert.equal((await b.run(restored, 'test ! -e "$HOME/stale"')).code, 0);
   assert.equal(await initializationStore.get(h.id), null);
 });

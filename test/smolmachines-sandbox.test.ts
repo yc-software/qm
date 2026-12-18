@@ -460,7 +460,13 @@ for (const lostResponse of ["disconnect", "503"] as const) {
     await assert.rejects(replacing.provision(scope), /response lost after create/);
     assert.equal((await store.get(scope))?.initializationPending, true);
     const next = make({ snapshots, store, advisoryLock });
+    assert.ok(fake.machine(original.id));
+    const pendingHome = fake.homeDir(original.id);
+    fake.failNext(403, { match: (call) => call.method === "DELETE" });
+    await assert.rejects(next.provision(scope), /smolmachines delete .*403/);
+    assert.equal((await store.get(scope))?.initializationPending, true);
     const restored = await next.provision(scope);
+    assert.notEqual(fake.homeDir(restored.id), pendingHome);
     assert.equal(await next.readFile(restored, "notes.txt"), "preserve me");
     assert.equal((await store.get(scope))?.initializationPending, undefined);
     assert.equal(fake.names().length, 1);

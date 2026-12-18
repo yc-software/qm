@@ -329,12 +329,16 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
     }
   }
 
-  async function deleteSprite(name: string): Promise<void> {
+  async function deleteInstance(name: string): Promise<void> {
     try {
       await retrySpritesControl(() => client.deleteSprite(name));
     } catch (e) {
       if (!isMissing(e)) throw new Error(`sprites delete ${name}: ${spritesErrorDetail(e)}`, { cause: e });
     }
+  }
+
+  async function deleteSprite(name: string): Promise<void> {
+    await deleteInstance(name);
     await initializationStore.delete(name);
   }
 
@@ -459,11 +463,13 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
           ensured.add(name);
           return { coldStart: false };
         }
-        await initializationStore.put(name, { pending: true });
+        forget(name);
+        if (exists) await deleteInstance(name);
+        if (!pending) await initializationStore.put(name, { pending: true });
         onStatus?.("Preparing the sandbox…");
         const scope = base.scopeFor(name);
         try {
-          if (!exists) await attempt(`create ${name}`, () => client.createSprite(name, { waitForCapacity: true }));
+          await attempt(`create ${name}`, () => client.createSprite(name, { waitForCapacity: true }));
           await applyResources(name);
           const hydrated = homeSnapshots && scope ? await homeSnapshots.hydrateHome(scope, name) : false;
           await initializationStore.delete(name);
@@ -472,7 +478,7 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
         } catch (e) {
           forget(name);
           reportError("sandbox_hydrate", "hydrate_failed", errMessage(e), scope);
-          await deleteSprite(name).catch((deleteErr) =>
+          await deleteInstance(name).catch((deleteErr) =>
             swallow("sprites-sandbox: delete after failed hydrate", deleteErr),
           );
           throw e;
