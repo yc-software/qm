@@ -1068,9 +1068,9 @@ export function createSessionMethods(
       const tails = await deps.sessions.visibleItemsMany(
         allowed.map((row) => row.id),
         principalId,
-        ENTRIES_PER_TURN_ESTIMATE,
+        LAST_SAID_SCAN,
       );
-      return Array.from(tails, ([id, items]) => ({ id, items: windowedTranscript(items, { tailTurns: 1 }).items }));
+      return allowed.map(({ id }) => ({ id, items: windowedTranscript(tails.get(id) ?? [], { tailTurns: 1 }).items }));
     },
 
     async botOverview(tenant, principalId, query) {

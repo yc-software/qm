@@ -11,20 +11,22 @@ const cache = new LRUCache<string, TranscriptPage>({
 const pendingRefreshes = new Map<string, ReturnType<typeof setTimeout>>();
 
 const CACHE_REFRESH_DEBOUNCE_MS = 1_000;
-let recentIds: string[] = [];
+let warming = new Set<string>();
 
 export async function warmTranscripts(ids: string[]): Promise<void> {
-  if (ids.length === recentIds.length && ids.every((id, i) => recentIds[i] === id)) return;
-  recentIds = ids;
-  const missing = ids.filter((id) => !cache.has(id));
+  const pending = warming;
+  const missing = ids.filter((id) => !cache.has(id) && !pending.has(id));
   if (!missing.length) return;
+  for (const id of missing) pending.add(id);
   try {
     const qs = new URLSearchParams(missing.map((id) => ["id", id]));
     const tails = await api<Array<{ id: string; items: TranscriptPage["items"] }>>(`/api/sessions/tails?${qs}`);
-    if (recentIds !== ids) return;
+    if (pending !== warming) return;
     for (const { id, items } of tails) if (!cache.has(id)) storeTranscript(id, { items });
   } catch (error) {
     swallow("web-ui: preload recent transcripts", error);
+  } finally {
+    for (const id of missing) pending.delete(id);
   }
 }
 
@@ -43,7 +45,7 @@ export function dropTranscript(id: string): void {
 export function clearTranscriptCache(): void {
   for (const timer of pendingRefreshes.values()) clearTimeout(timer);
   pendingRefreshes.clear();
-  recentIds = [];
+  warming = new Set();
   cache.clear();
 }
 

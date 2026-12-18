@@ -274,12 +274,7 @@ function detailsTpl(bot: RailBot, sessions: readonly CoreSession[], live: Readon
       (!session.parentSessionId || session.parentSessionId === main?.id),
   );
   work.sort((a, b) => activityOf(b) - activityOf(a));
-  void warmTranscripts(
-    work
-      .slice(0, RECENT_BOT_SESSIONS)
-      .filter((s) => !s.meetingId)
-      .map((s) => s.id),
-  );
+  void warmTranscripts(work.slice(0, RECENT_BOT_SESSIONS).map((s) => s.id));
   const presence = railPresence(bot, sessions, live);
   return html`
     <div class="bot-details-top">
