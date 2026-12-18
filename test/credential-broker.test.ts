@@ -131,6 +131,7 @@ test("WHAT scheme normalization: a scheme missing its trailing space still emits
     }),
   );
   assert.equal(cap2.calls[0]!.headers["X-Api-Key"], SECRET);
+  assert.equal(cap2.calls[0]!.headers["Authorization"], undefined);
 });
 
 test("WHO: a slug NOT in the token's signed set is refused (no record read, no fetch)", async () => {
@@ -282,22 +283,6 @@ test("caller-supplied headers cannot override the injected auth header or smuggl
   assert.equal(h["Host"], undefined);
   assert.equal(h["Cookie"], undefined);
   assert.equal(h["Accept"], "application/json");
-});
-
-test("a custom injection header + scheme is honored", async () => {
-  const cap = captureFetch();
-  await brokerCredentialCall(
-    base({
-      reader: reader({
-        slug: "x-firehose",
-        injection: { header: "X-Api-Key", scheme: "" },
-        allowedPathPrefixes: ["/"],
-      }),
-      fetchImpl: cap.fetch,
-    }),
-  );
-  assert.equal(cap.calls[0]!.headers["X-Api-Key"], SECRET);
-  assert.equal(cap.calls[0]!.headers["Authorization"], undefined);
 });
 
 test("an upstream fetch error is reported generically (never leaks the URL/headers) + recorded", async () => {
