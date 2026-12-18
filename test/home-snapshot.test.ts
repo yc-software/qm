@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   createHomeSnapshotOps,
+  HOME_SNAPSHOT_PRUNE,
   createMemorySnapshotStore,
   snapshotDue,
   SnapshotTooLargeError,
@@ -100,9 +101,9 @@ function recordingStore(): { store: HomeSnapshotStore; parts: number[]; complete
 test("snapshot streams the home tar as fixed-size parts and hydrates it back byte for byte", async () => {
   const a = box();
   const big = fill(a.home, "project/data.bin", 4096 * 5 + 123);
-  fill(a.home, "project/node_modules/dep/index.js", 2048);
+  fill(a.home, "infra/.terraform/providers/provider.bin", 2048);
   const rec = recordingStore();
-  await ops(a, rec.store).snapshotHome("scope", a);
+  await ops(a, rec.store, { prunePaths: HOME_SNAPSHOT_PRUNE }).snapshotHome("scope", a);
 
   assert.equal(rec.completed, 1);
   assert.equal(rec.aborted, 0);
@@ -116,7 +117,7 @@ test("snapshot streams the home tar as fixed-size parts and hydrates it back byt
   const b = box();
   assert.equal(await ops(b, rec.store).hydrateHome("scope", b), true);
   assert.ok(Buffer.from(readFileSync(join(b.home, "project/data.bin"))).equals(big));
-  assert.equal(existsSync(join(b.home, "project/node_modules")), false, "node_modules was pruned from the snapshot");
+  assert.equal(existsSync(join(b.home, "infra/.terraform/providers")), false, "provider caches were pruned");
   assert.equal(existsSync(b.tar), false);
 });
 
