@@ -27,6 +27,7 @@ import {
 import { enqueuePull, markReady, type GitHubRequest } from "../auto-pilot/github-merge.ts";
 import { type ConsentCheck, describeMerge } from "../auto-pilot/merge-consent.ts";
 import type { ReviewStore } from "../auto-pilot/review.ts";
+import { cronIdOf } from "../sessions/session-store.ts";
 
 export interface BrokerFetchResponse {
   status: number;
@@ -355,6 +356,7 @@ export async function admitBrokerDailyCall(
 
 export async function brokerCredentialCall(opts: {
   tenant: Tenant;
+  scheduledSubmission?: (id: string, target: ReviewedTarget) => Promise<true | string>;
   claims: CapabilityClaims;
   body: BrokerRequest;
   orgScopeId: ScopeId;
@@ -513,6 +515,12 @@ export async function brokerCredentialCall(opts: {
       const { error, message } = current.refusal;
       return { ...deny(error === "consent_used" ? 409 : 403, error, message, rec.host), json: current.refusal };
     }
+  }
+  const cronId = cronIdOf(claims.threadRef);
+  if (merge && cronId) {
+    const decision = await opts.scheduledSubmission?.(cronId, merge.target);
+    if (decision !== true)
+      return deny(403, "auto_pilot_merge_held", decision ?? "Could not verify the PR watch.", rec.host);
   }
   let result: BrokerResult;
   let action = opts.approvedMerge ? "credential.broker.merge_consent" : undefined;

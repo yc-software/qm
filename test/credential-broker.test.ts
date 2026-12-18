@@ -839,6 +839,33 @@ test("an armed turn merges through the broker only the head core cleared", async
   assert.deepEqual(await call("linear", "POST", "https://api.linear.app/graphql", '{"query":"mutation { a }"}'), ok);
 });
 
+test("a scheduled merge must clear its current watch after GitHub checks and before the write", async () => {
+  const sha = "a".repeat(40),
+    from = "c".repeat(40);
+  const cap = captureFetch(JSON.stringify(githubPull(sha, from)));
+  const result = await brokerCredentialCall(
+    base({
+      claims: { ...claims(["github"]), autoPilot: true, threadRef: "cron:abc:fire:123" },
+      body: {
+        credential: "github",
+        method: "PUT",
+        url: "https://api.github.com/repos/o/r/pulls/7/merge",
+        body: JSON.stringify({ sha }),
+      },
+      reader: reader({ slug: "github", host: "api.github.com", allowedMethods: ["GET", "POST", "PUT"] }),
+      fetchImpl: cap.fetch,
+      reviews: clearedReview(sha, from),
+      scheduledSubmission: async (id, target) => {
+        assert.equal(id, "abc");
+        assert.equal(target.number, 7);
+        return "Watch stopped";
+      },
+    }),
+  );
+  assert.equal(result.status, 403);
+  assert.equal(cap.calls.length, 1);
+});
+
 test("an armed merge is held with GitHub's reason unless the pull request is open at the reviewed head and base", async () => {
   const head = "a".repeat(40);
   const from = "c".repeat(40);

@@ -1,6 +1,7 @@
 import { swallow } from "../util/errors.ts";
 import { compareBase, readPull, type GitHubRequest } from "./github-merge.ts";
 import { mergeable, type ReviewStore } from "./review.ts";
+import { isCommit } from "../util/git.ts";
 
 type Pull = Omit<MergeTarget, "sha">;
 type Merge = { heads: string[]; pull: Pull; ready: boolean } | { refused: string };
@@ -100,9 +101,6 @@ function pullFromUrl(url: URL, segs = segments(url.pathname), operation = "merge
   return { owner, repo: project, number: Number(pull) };
 }
 
-const isCommit = (head: string) =>
-  (head.length === 40 || head.length === 64) && [...head].every((c) => "0123456789abcdef".includes(c));
-
 export interface MergeTarget {
   owner: string;
   repo: string;
@@ -112,7 +110,7 @@ export interface MergeTarget {
 
 export async function mergeStatus(url: URL, sha: unknown, github: GitHubRequest) {
   const pull = pullFromUrl(url);
-  if (!pull || typeof sha !== "string" || !isCommit(sha))
+  if (!pull || !isCommit(sha))
     return {
       status: 400,
       json: { error: "bad_request", message: "Supply the GitHub PR merge URL and full reviewed head." },
@@ -234,8 +232,7 @@ export async function autoPilotMergeCheck(
       ? `cannot mark pull request ${number} ready with auto-merge enabled`
       : `GitHub did not confirm whether auto-merge is off for pull request ${number}`;
   const base = pr.baseRefOid;
-  if (typeof base !== "string" || !isCommit(base))
-    return `auto-pilot holds this merge: GitHub did not name pull request ${number}'s base commit.`;
+  if (!isCommit(base)) return `auto-pilot holds this merge: GitHub did not name pull request ${number}'s base commit.`;
   let compared: Comparison | undefined;
   if (base !== subject.from) {
     compared = await compareBase(github, slug, base, head);
