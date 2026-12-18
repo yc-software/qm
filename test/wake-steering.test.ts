@@ -580,7 +580,8 @@ for (const viaPost of [false, true]) {
         },
       });
       const reply = { ...mention("stop", channel, rootTs), deliveryTarget: `${channel}:${rootTs}` };
-      assert.ok(!(await built.app.turn(reply, undefined, undefined, testTenant)).stopped);
+      assert.equal((await built.app.turn(reply, undefined, undefined, testTenant)).status, "silent");
+      assert.deepEqual(await built.runs.inFlightForThread(reply.conversation.threadRef), []);
       assert.deepEqual(await takeSignals(built.signals, childRun.id), []);
       assert.ok(await built.runs.withdraw(hidden.id));
     }

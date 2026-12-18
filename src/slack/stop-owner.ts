@@ -37,20 +37,21 @@ export async function stopOwner(
   if (owner?.scopeId === scope && owner.threadRef === source.sourceThreadRef) return owner;
 }
 
-export async function ownerStopCandidates(
+export async function ownerStopCandidate(
   deps: TreeDeps & Parameters<typeof stopOwner>[0],
   tenant: Tenant,
   conversation: Conversation,
   scope: ScopeId,
   viewer: string,
   ambientRef: string | undefined,
-): Promise<Array<{ run?: Run; turn: LiveTurn; rootRef: string; viewer: string }>> {
+): Promise<{ run?: Run; turn: LiveTurn; rootRef: string; viewer: string } | "hidden" | undefined> {
   const owner = await stopOwner(deps, tenant, conversation, scope);
-  if (!owner || owner.threadRef === ambientRef) return [];
+  if (!owner || owner.threadRef === ambientRef) return;
   const tree = await usableTree(deps, owner, viewer);
-  if (!tree?.runs.length) return [];
+  if (!tree) return "hidden";
+  if (!tree.runs.length) return;
   const rootRef = owner.threadRef;
   const own = tree.runs.find((run) => run.sessionId === rootRef && !isTerminal(run.status));
-  if (own) return [{ run: own, turn: liveTurnOf(own), rootRef, viewer }];
-  return [{ rootRef, viewer, turn: { kind: "descendants", actorIds: tree.runs.map((run) => run.request.actor.id) } }];
+  if (own) return { run: own, turn: liveTurnOf(own), rootRef, viewer };
+  return { rootRef, viewer, turn: { kind: "descendants", actorIds: tree.runs.map((run) => run.request.actor.id) } };
 }

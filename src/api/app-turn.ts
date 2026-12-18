@@ -26,7 +26,7 @@ import { LINKED_CHAT_QUEUE_ONLY, linkedDirectChatRef } from "./linked-web-sessio
 import { conversationWriteAccess } from "./conversation-write-access.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
 import type { Tenant } from "../tenants/context.ts";
-import { ownerStopCandidates, usableTree } from "../slack/stop-owner.ts";
+import { ownerStopCandidate, usableTree } from "../slack/stop-owner.ts";
 import { unsharedAppRefusal } from "../personas/persona-service.ts";
 import {
   liveTurnOf,
@@ -652,17 +652,19 @@ export function createTurnMethods(
             : undefined;
         const halting = stopsLiveWork(incoming, true);
         const candidates = await liveTurnsFor(conversation.threadRef, ambientRef, halting);
-        if (halting && spineRouted && tenant && req.surface === "slack")
-          candidates.push(
-            ...(await ownerStopCandidates(
-              { ...treeDeps, deliveries: deps.deliveries },
-              tenant,
-              conversation,
-              conversationScope(conversation, actor.id),
-              actor.id,
-              ambientRef,
-            )),
+        if (halting && spineRouted && tenant && req.surface === "slack") {
+          const owner = await ownerStopCandidate(
+            { ...treeDeps, deliveries: deps.deliveries },
+            tenant,
+            conversation,
+            conversationScope(conversation, actor.id),
+            actor.id,
+            ambientRef,
           );
+          if (owner === "hidden") {
+            if (!candidates.length) return { status: "silent" };
+          } else if (owner) candidates.push(owner);
+        }
         if (redeliveryKey && candidates.some(({ run }) => run?.dedupKey === redeliveryKey)) return { status: "silent" };
         const prefs = req.midTurn ? { midTurn: req.midTurn } : {};
         const routes = candidates

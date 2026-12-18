@@ -404,12 +404,21 @@ async function wakeParentForMail(
   return undefined;
 }
 
-interface StoppedTree {
-  children: Map<string, Session>;
-  parents: Map<string, Session>;
+async function returnSessions(sessions: Pick<SessionStore, "getMany">, pending: Run[]) {
+  const children = await sessions.getMany({ ids: [], threadRefs: pending.map((run) => run.sessionId) });
+  const ids = [...new Set(children.flatMap((s) => s.parentSessionId ?? []))];
+  const parents = await sessions.getMany({ ids, threadRefs: [] });
+  return {
+    children: new Map(children.map((s) => [s.threadRef, s])),
+    parents: new Map(parents.map((s) => [s.id, s])),
+  };
 }
 
-export async function deliverSubagentMail(deps: SubagentMailDeps, run: Run, quiet?: StoppedTree): Promise<boolean> {
+export async function deliverSubagentMail(
+  deps: SubagentMailDeps,
+  run: Run,
+  quiet?: Awaited<ReturnType<typeof returnSessions>>,
+): Promise<boolean> {
   if (!isSubagentThreadRef(run.sessionId) || run.request.privateSessionMessage) return true;
   const stopped =
     !quiet && deps.signals && deps.runs.get
@@ -507,10 +516,10 @@ export async function deliverSubagentMail(deps: SubagentMailDeps, run: Run, quie
 export async function returnSubagentRun(
   deps: SubagentMailDeps & { runs: Pick<RunStore, "markReturned" | "deferReturn"> },
   run: Run,
-  quiet?: StoppedTree,
+  quiet?: ReturnType<typeof returnSessions>,
 ): Promise<void> {
   try {
-    if (await deliverSubagentMail(deps, run, quiet)) await deps.runs.markReturned(run.id);
+    if (await deliverSubagentMail(deps, run, await quiet)) await deps.runs.markReturned(run.id);
   } catch (error) {
     await deps.runs.deferReturn(run.id, 60_000);
     throw error;
@@ -532,13 +541,7 @@ export async function settleTreeWakes(
     (run) => !botRunsOnly || run.request.botActor,
   );
   if (!pending.length) return;
-  const children = await deps.sessions.getMany({ ids: [], threadRefs: pending.map((run) => run.sessionId) });
-  const ids = [...new Set(children.flatMap((s) => s.parentSessionId ?? []))];
-  const parents = await deps.sessions.getMany({ ids, threadRefs: [] });
-  const quiet = {
-    children: new Map(children.map((s) => [s.threadRef, s])),
-    parents: new Map(parents.map((s) => [s.id, s])),
-  };
+  const quiet = returnSessions(deps.sessions, pending);
   for (const run of pending)
     await returnSubagentRun(deps, run, quiet).catch(swallowAs("sessions: settle tree return", undefined));
 }
