@@ -224,6 +224,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   let revision = "";
   const fire = "cron:check:fire:1";
   let latestSeq = 10;
+  let scheduledAnswer = "";
   const upstream: BrokerFetch = async (url, init) => {
     assert.equal(init.headers.Authorization, "Bearer ghp-owner-token");
     if (url.endsWith("/graphql") && JSON.parse(init.body!).query.startsWith("query")) {
@@ -410,6 +411,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
         return { answer: JSON.stringify({ consent: "ask", reason: "missing disclosure" }), model: "m" };
       if (prompt.includes("only that revision"))
         return { answer: JSON.stringify({ consent: "ask", reason: "revision changed" }), model: "m" };
+      if (scheduledAnswer) return { answer: scheduledAnswer, model: "m" };
       const consent =
         prompt.includes("<merge>acme/repo#1 ") && /<reply>\n(ship it|yes)/.test(prompt) && !prompt.includes("wait");
       return { answer: JSON.stringify({ consent, reason: consent ? "agreed" : "no approval" }), model: "m" };
@@ -521,15 +523,30 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   currentBase = reviewedBase;
   const scheduled = () => run(input, { ...unspoken, runId: "scheduled", threadRef: fire }, "watch-reply");
   request.text = "yes, merge when green";
+  assert.equal((await scheduled()).status, 403);
+  const delayed = { consent: "delayed", reason: "explicitly after CI" };
+  for (scheduledAnswer of [
+    "null",
+    `wait ${JSON.stringify(delayed)}`,
+    JSON.stringify({ ...delayed, hold: true }),
+    JSON.stringify({ ...delayed, reason: "" }),
+  ])
+    assert.equal((await scheduled()).status, 403);
+  assert.equal(writes.length, 0);
+  scheduledAnswer = JSON.stringify(delayed);
   latestSeq = 11;
   assert.equal((await scheduled()).status, 403);
   latestSeq = 10;
   queued = request.text;
   assert.equal((await scheduled()).status, 403);
   queued = "";
+  controlSignals = [{ ...receipt("approval"), kind: "pending", isApproval: true }];
+  assert.equal((await scheduled()).status, 403);
+  controlSignals = [];
   assert.equal((await scheduled()).status, 200);
   assert.deepEqual(writes.pop(), { url: input.url, body: input.body });
   assert.equal((await scheduled()).status, 409);
+  scheduledAnswer = "";
   request.text = "ship it";
   const continuation = { ...claims, runId: "continuation" };
   later = [
