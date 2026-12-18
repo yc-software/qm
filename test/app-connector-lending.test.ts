@@ -259,6 +259,8 @@ test("an app uses a connection standing-granted to its home, while the grant las
     t,
     {
       ...kc,
+      grantsForScope: async (...a: Parameters<typeof kc.grantsForScope>) =>
+        (await kc.grantsForScope(...a)).toSorted((x, y) => x.grant.mode.localeCompare(y.grant.mode)),
       prepareMaterialize: async (...a: Parameters<typeof kc.prepareMaterialize>) => {
         const prepared = await kc.prepareMaterialize(...a);
         if (revokeWhilePreparing) await kc.revokeGrant(CO_MANAGER, a[0]);
@@ -278,6 +280,14 @@ test("an app uses a connection standing-granted to its home, while the grant las
   assert.equal((await h.broker(get("gmail.googleapis.com"))).status, 200);
   assert.equal(h.upstream.at(-1)!.headers.authorization, "Bearer granted");
   assert.ok(h.audits.some((e) => e.action === "connector.broker.use" && e.detail?.endsWith(`grant:${grant!.id}`)));
+  await kc.createGrant({
+    credentialId: grant!.credentialId,
+    ownerId: CO_MANAGER,
+    audienceScopeId: home,
+    mode: "once",
+    purpose,
+  });
+  assert.equal((await h.broker(get("gmail.googleapis.com"))).status, 200);
   revokeWhilePreparing = true;
   const calls = h.upstream.length;
   assert.equal((await h.broker(get("gmail.googleapis.com"))).json.error, "connector_unavailable");
