@@ -560,14 +560,12 @@ export async function stoppableRoot(
 }
 
 export async function sessionTreeWorking(
-  sessions: Pick<SessionStore, "childrenOf">,
-  runs: Pick<RunStore, "activeForThread">,
+  sessions: Pick<SessionStore, "descendantsOf">,
+  runs: Pick<RunStore, "activeForThreads">,
   root: Session,
 ): Promise<boolean> {
-  for (const session of await treeSessions(sessions, root)) {
-    if (session.scopeId === root.scopeId && (await runs.activeForThread(session.threadRef))) return true;
-  }
-  return false;
+  const tree = await sameScopeTree(sessions, root);
+  return (await runs.activeForThreads(tree.map((session) => session.threadRef))).size > 0;
 }
 
 export async function workingSessionThreadRefs(
@@ -580,23 +578,6 @@ export async function workingSessionThreadRefs(
   for (const ancestor of await sessions.sameScopeAncestors(active))
     if (!ancestor.parentSessionId && !awaitingSessionIds.has(ancestor.id)) working.add(ancestor.threadRef);
   return working;
-}
-
-export async function treeSessions(sessions: Pick<SessionStore, "childrenOf">, root: Session): Promise<Session[]> {
-  const all: Session[] = [root];
-  const queue = [root];
-  const seen = new Set([root.id]);
-  while (queue.length) {
-    const next = queue.shift()!;
-    const children = await sessions.childrenOf(next.id);
-    for (const child of children) {
-      if (seen.has(child.id)) throw new Error("session parent cycle");
-      seen.add(child.id);
-      all.push(child);
-      queue.push(child);
-    }
-  }
-  return all;
 }
 
 export const PARENT_INTERRUPT = "by the parent agent";
@@ -768,7 +749,8 @@ export async function readSessionTree(
 
 export async function sameScopeTree(sessions: Pick<SessionStore, "descendantsOf">, root: Session) {
   const below = await sessions.descendantsOf([root.id]);
-  return [root, ...below].filter((session) => session.scopeId === root.scopeId);
+  if (below.some((session) => session.id === root.id)) throw new Error("session parent cycle");
+  return [root, ...below.filter((session) => session.scopeId === root.scopeId)];
 }
 
 export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscallsFactory {
