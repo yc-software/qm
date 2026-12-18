@@ -251,6 +251,7 @@ async function reachNow(ctx: ApiCtx): Promise<void> {
     senderId: capability.actorId,
     senderScope: capability.scopeId,
     ...(capability.sessionId ? { sessionId: capability.sessionId } : {}),
+    ...(capability.runId ? { runId: capability.runId } : {}),
     ...(text !== undefined ? { text } : {}),
     ...(edit ? { edit } : {}),
     ...(threadTs !== undefined ? { threadTs } : {}),
