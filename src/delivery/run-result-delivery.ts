@@ -56,7 +56,7 @@ export function runResultDelivery(run: Run, adminUrlFor?: AdminUrlFor, notice?: 
   const outboxOnly =
     surfaceOrigin?.outboxOnly && !run.request.approval && run.result && outboxReply(run.result, direct);
   const editRef = !outboxOnly && run.deliveryState?.editRef;
-  const failed = run.status === "failed";
+  const failed = run.status === "failed" || (!!outboxOnly && run.result?.status === "failed");
   const webTranscript = autoDest ? undefined : webTranscriptNote(run, surface!, failed);
   const destination: Destination = autoDest ?? {
     type: surface!,
@@ -88,7 +88,7 @@ export function runResultDelivery(run: Run, adminUrlFor?: AdminUrlFor, notice?: 
       ? { sourceAssistantEntrySeq: run.result.sourceAssistantEntrySeq }
       : {}),
   });
-  if (outboxOnly && run.result && run.result.status !== "ok") {
+  if (outboxOnly && run.result?.status === "refused") {
     return { destination, text: refusalNote(run.result, "dm"), provenance, idempotencyKey };
   }
   const noticeText = notice?.(run);

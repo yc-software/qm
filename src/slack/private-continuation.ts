@@ -52,6 +52,7 @@ export async function continueInPrivate(
   const result = await core.submitTurn({
     actor,
     surfaceOrigin: slackSurfaceOrigin({
+      outboxOnly: true,
       accountId: origin.author.account,
       teamId: origin.workspace,
       userId: origin.author.id,

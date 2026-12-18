@@ -421,6 +421,7 @@ export function createTurnHandler(deps: {
         ...(inc.userId
           ? {
               surfaceOrigin: slackSurfaceOrigin({
+                outboxOnly: true,
                 accountId: deps.accountId ?? "default",
                 teamId: ids.ownTeamId,
                 userId: inc.userId,

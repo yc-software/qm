@@ -85,6 +85,7 @@ test("runResultDelivery retains the Slack policy used for private admission", ()
   const request = {
     ...turn("hi", "DPRIVATE"),
     surfaceOrigin: slackSurfaceOrigin({
+      outboxOnly: true,
       accountId: "partner",
       teamId: "TPARTNER",
       userId: "U1",
@@ -97,6 +98,8 @@ test("runResultDelivery retains the Slack policy used for private admission", ()
   });
   assert.equal(runResultDelivery(refused)?.destination.outboxOnly, true);
   assert.equal(runResultDelivery(refused)?.destination.target, "DPRIVATE");
+  const failure = run({ request: refused.request, result: { status: "failed", sessionId: "s1" } });
+  assert.ok(runResultDelivery(failure, () => "https://example.org/error")?.text.includes("https://example.org/error"));
   assert.deepEqual(runResultDelivery(run({ request }))?.destination, {
     type: "slack",
     target: "DPRIVATE",
