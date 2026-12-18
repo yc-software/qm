@@ -416,12 +416,7 @@ export class OnboardingWelcome extends LitElement {
         if (this.connectionOutcome === "success") {
           completeConnectionReturn(this.previewUser(), attempt.state);
           this.realReturn = null;
-          const replaced = accounts.find(
-            (account) => account.id === attempt.replaces && account.id !== attempt.accountId,
-          );
-          if (replaced && !(await this.disconnect(replaced, attempt.service.name)))
-            this.connectionError = `${attempt.service.name} is reconnected, but the old connection is still there. Disconnect it below.`;
-          else returnToHost("apps");
+          returnToHost("apps");
         }
       }
       await this.updateComplete;

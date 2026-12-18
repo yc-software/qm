@@ -18,8 +18,9 @@ import { entitledOrgWide, entitledScopes } from "../../resolution/context-filter
 import { refuseImpersonated, sendJson } from "../http.ts";
 import { redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
 import { createExactSecretValueMasker } from "../../security/secret-masking.ts";
-import { errMessage, httpFailure, reportFailure, reportFailureAs, swallow } from "../../util/errors.ts";
+import { errMessage, httpFailure, reportFailure, swallow } from "../../util/errors.ts";
 import { activePrincipal, audit, requirePersonAuthority } from "./shared.ts";
+import { missingScopes, retire, settleConfirmedLinks } from "./composio-accounts.ts";
 import { tenantOf, type ApiCtx, type Route } from "./route.ts";
 import {
   connectorApps,
@@ -218,7 +219,7 @@ export async function externalApps(ctx: ApiCtx): Promise<ConnectorApp[]> {
   return connectorApps(await ctx.deps.mcpServers.list());
 }
 
-function maskedError(key: string, error: unknown): Error {
+export function maskedError(key: string, error: unknown): Error {
   return new Error(createExactSecretValueMasker([key])(redactSecrets(errMessage(error))));
 }
 
@@ -314,7 +315,7 @@ async function catalog(ctx: ApiCtx): Promise<void> {
   }
 }
 
-async function ownedAccount(
+export async function ownedAccount(
   ctx: ApiCtx,
   access: { key: string; principal: string },
   accountId: string,
@@ -339,54 +340,6 @@ export async function activeOwnedAccount(
   return owned && owned.account.status === "ACTIVE" && owned.account.is_disabled !== true ? owned : null;
 }
 
-type Scopes = { scopes: string[]; updatedAt: number };
-const NO_SCOPES: Scopes = { scopes: [], updatedAt: Number.NaN };
-const scopeCache = new LRUCache<string, Promise<Scopes>>({ ttl: 5 * 60_000, ttlAutopurge: true });
-
-function scopesOf(
-  ctx: ApiCtx,
-  key: string,
-  path: "auth_configs" | "connected_accounts",
-  id: string,
-  listed: (body: Record<string, unknown>) => unknown,
-): Promise<Scopes> {
-  const cacheKey = JSON.stringify([tenantOf(ctx).id, id]);
-  const cached = scopeCache.get(cacheKey);
-  if (cached) return cached;
-  const found = request(ctx, key, `/${path}/${encodeURIComponent(id)}`)
-    .then((body) => {
-      const scopes = listed(body);
-      return {
-        scopes: Array.isArray(scopes) ? scopes.filter((scope): scope is string => typeof scope === "string") : [],
-        updatedAt: Date.parse(String(body.last_updated_at)),
-      };
-    })
-    .catch((error: unknown) => {
-      scopeCache.delete(cacheKey);
-      reportFailure(`composio: ${path} scopes`, maskedError(key, error), id);
-      return NO_SCOPES;
-    });
-  scopeCache.set(cacheKey, found);
-  return found;
-}
-
-function scopeName(scope: string): string {
-  return scope.slice(scope.lastIndexOf("/") + 1) || scope;
-}
-
-async function missingScopes(
-  ctx: ApiCtx,
-  key: string,
-  account: { id: string; created_at?: unknown },
-  config: Scopes,
-): Promise<string[]> {
-  if (!config.scopes.length || config.updatedAt <= Date.parse(String(account.created_at))) return [];
-  const asked = await scopesOf(ctx, key, "connected_accounts", account.id, (body) => body.requested_scopes);
-  if (!asked.scopes.length) return [];
-  const names = new Set(asked.scopes.map(scopeName));
-  return config.scopes.filter((scope) => !names.has(scopeName(scope)));
-}
-
 async function connections(ctx: ApiCtx): Promise<void> {
   const access = await credential(ctx, true);
   if (!access) return;
@@ -404,40 +357,18 @@ async function connections(ctx: ApiCtx): Promise<void> {
     ]);
     if (!Array.isArray(data.items)) throw new Error("Invalid accounts");
     const accounts = data.items.filter((item) => usableAccount(item, userIds));
-    await wakeConfirmedLinks(ctx, accounts).catch(reportFailureAs("composio: connection wake", undefined));
-    const configIds = [
-      ...new Set(
-        accounts
-          .map((item) => item.auth_config?.id)
-          .filter((id): id is string => typeof id === "string" && /^ac_[a-zA-Z0-9_-]+$/.test(id)),
-      ),
-    ];
-    const configs = new Map(
-      await Promise.all(
-        configIds.map(
-          async (id) =>
-            [
-              id,
-              await scopesOf(
-                ctx,
-                access.key!,
-                "auth_configs",
-                id,
-                (body) => (body.credentials as { scopes?: unknown } | undefined)?.scopes,
-              ),
-            ] as const,
-        ),
-      ),
-    );
+    const retired = await settleConfirmedLinks(ctx, access, accounts);
     const items = [
       ...(await Promise.all(
-        accounts.map(async (item) => ({
-          id: item.id,
-          toolkit: item.toolkit.slug,
-          userId: item.user_id,
-          ...accountLabel(item),
-          missingScopes: await missingScopes(ctx, access.key!, item, configs.get(item.auth_config?.id) ?? NO_SCOPES),
-        })),
+        accounts
+          .filter((item) => !retired.has(item.id))
+          .map(async (item) => ({
+            id: item.id,
+            toolkit: item.toolkit.slug,
+            userId: item.user_id,
+            ...accountLabel(item),
+            missingScopes: (await missingScopes(ctx, access.key!, item.id, item)) ?? [],
+          })),
       )),
       ...external
         .filter((app) => app.connected)
@@ -470,15 +401,7 @@ async function disconnect(ctx: ApiCtx): Promise<void> {
     if (!owned) return sendJson(ctx.res, 403, { error: "connection_not_authorized" });
     const { toolkit } = owned;
     if (!(await actionApproved(ctx, { summary: `Disconnect ${toolkit} account ${accountId}` }))) return;
-    await request(ctx, access.key, `/connected_accounts/${encodeURIComponent(accountId)}`, undefined, 20_000, "DELETE");
-    for (const id of personIds(access.principal))
-      if ((await ctx.deps.slackAccounts.get(id))?.accountId === accountId) await ctx.deps.slackAccounts.delete(id);
-    audit(ctx, {
-      principalId: access.principal,
-      action: "composio.disconnected",
-      resource: `${toolkit}/${accountId}`,
-      scopeLabel: ctx.capability?.scopeId ?? scopeId("personal", access.principal),
-    });
+    await retire(ctx, access, accountId, toolkit);
     return sendJson(ctx.res, 200, { disconnected: accountId, toolkit });
   } catch (error) {
     if (error instanceof ComposioHttpError && error.status === 404)
@@ -609,36 +532,6 @@ async function execute(ctx: ApiCtx): Promise<void> {
     const mask = createExactSecretValueMasker([access.key]);
     reportFailure("composio: execute", maskedError(access.key, error), `tool=${body.tool}`);
     return sendExecutionFailure(ctx, error, mask, "composio_execution_failed");
-  }
-}
-
-export interface ComposioReturn {
-  url: string | null;
-  toolkit: string;
-  expiresAt: number;
-  wake?: { principal: string; accountId: string; sessionId: string | null };
-}
-
-export function wakeComposioLink(ctx: ApiCtx, saved: ComposioReturn | null): void {
-  if (saved?.wake)
-    ctx.deps.connectionWake({
-      principal: saved.wake.principal,
-      connector: saved.toolkit,
-      linkId: `composio:${saved.wake.accountId}`,
-      sessionId: saved.wake.sessionId,
-    });
-}
-
-async function wakeConfirmedLinks(
-  ctx: ApiCtx,
-  accounts: ReadonlyArray<{ id: string; user_id?: unknown }>,
-): Promise<void> {
-  const returns = ctx.deps.composioReturns;
-  if (!accounts.length) return;
-  const keys = new Map(accounts.map((account) => [account.id, `${String(account.user_id)}:${account.id}`]));
-  for (const pending of await returns.getMany([...keys.values()])) {
-    const key = pending.wake && keys.get(pending.wake.accountId);
-    if (key) wakeComposioLink(ctx, await returns.take(key));
   }
 }
 

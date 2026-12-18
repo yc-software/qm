@@ -47,6 +47,9 @@ async function authorize(ctx: ApiCtx, linkSlack: boolean, callbackUrl: unknown):
   if (linkSlack && (!ctx.deps.signingSecret || ctx.actor?.imp))
     return sendJson(ctx.res, 403, { error: "link_unavailable", message: "Sign in as yourself to connect Slack." });
   if (!isToolkitId(toolkit)) return sendJson(ctx.res, 400, { error: "invalid_toolkit" });
+  const replaces = linkSlack ? undefined : (body.replaces ?? undefined);
+  if (replaces !== undefined && (typeof replaces !== "string" || !ACCOUNT_ID.test(replaces)))
+    return sendJson(ctx.res, 400, { error: "invalid_replaces" });
   const external = (await externalApps(ctx)).find((app) => app.toolkit === toolkit);
   if (external)
     return sendJson(ctx.res, 409, {
@@ -96,15 +99,12 @@ async function authorize(ctx: ApiCtx, linkSlack: boolean, callbackUrl: unknown):
       url: typeof callbackUrl === "string" ? callbackUrl : null,
       toolkit,
       expiresAt: Date.now() + 20 * 60_000,
-      ...(!linkSlack && typeof body.replaces !== "string"
-        ? {
-            wake: {
-              principal: access.principal,
-              accountId: link.connected_account_id,
-              sessionId: wakeSession,
-            },
-          }
-        : {}),
+      ...(linkSlack
+        ? {}
+        : {
+            wake: { principal: access.principal, accountId: link.connected_account_id, sessionId: wakeSession },
+            ...(replaces ? { replaces } : {}),
+          }),
     });
     const url = new URL(String(link.redirect_url));
     if (
