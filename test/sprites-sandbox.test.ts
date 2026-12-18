@@ -833,15 +833,17 @@ for (const outcome of ["healthy", "unknown", "403", "503"]) {
   });
 }
 
-test("pending creation without a snapshot store keeps the existing sprite", async () => {
-  const h = await sandbox.provision(scope);
-  await sandbox.writeFile(h, "ledger", "resident");
-  const initializationStore = testMap<{ pending: boolean }>();
-  await initializationStore.put(h.id, { pending: true });
-  const next = make({ initializationStore });
-  assert.equal(await next.readFile(await next.provision(scope), "ledger"), "resident");
-  assert.equal(await initializationStore.get(h.id), null);
-});
+for (const target of [scope, "job-1234"]) {
+  test(`pending creation without portable restore keeps the existing sprite for ${target}`, async () => {
+    const h = await sandbox.provision(target);
+    await sandbox.writeFile(h, "ledger", "resident");
+    const initializationStore = testMap<{ pending: boolean }>();
+    await initializationStore.put(h.id, { pending: true });
+    const next = make({ initializationStore, snapshots: target === scope ? undefined : testSnapshotStore() });
+    assert.equal(await next.readFile(await next.provision(target), "ledger"), "resident");
+    assert.equal(await initializationStore.get(h.id), null);
+  });
+}
 
 test("failed hydration and failed deletion remain pending across adapters without overwriting the saved home", async () => {
   const snapshots = testSnapshotStore();

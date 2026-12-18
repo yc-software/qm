@@ -436,15 +436,17 @@ test("exec is never retried and its failure names the request id", async () => {
   assert.equal(fake.calls.filter((c) => c.path.endsWith("/exec")).length, before + 1);
 });
 
-test("pending creation without a snapshot store keeps the existing machine", async () => {
-  const h = await sandbox.provision(scope);
-  await sandbox.writeFile(h, "ledger", "resident");
-  const store = testMap<StoredSmolmachinesSandbox>();
-  await store.put(scope, { initializationPending: true });
-  const next = make({ store });
-  assert.equal(await next.readFile(await next.provision(scope), "ledger"), "resident");
-  assert.equal((await store.get(scope))?.initializationPending, undefined);
-});
+for (const target of [scope, "job-1234"]) {
+  test(`pending creation without portable restore keeps the existing machine for ${target}`, async () => {
+    const h = await sandbox.provision(target);
+    await sandbox.writeFile(h, "ledger", "resident");
+    const store = testMap<StoredSmolmachinesSandbox>();
+    await store.put(target, { initializationPending: true });
+    const next = make({ store, snapshots: target === scope ? undefined : testSnapshotStore() });
+    assert.equal(await next.readFile(await next.provision(target), "ledger"), "resident");
+    assert.equal((await store.get(target))?.initializationPending, undefined);
+  });
+}
 
 for (const lostResponse of ["disconnect", "503"] as const) {
   test(`accepted replacement create with ${lostResponse} restores the home on the next core`, async () => {
