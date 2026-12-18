@@ -97,7 +97,7 @@ function cronDefinition(cron: Cron) {
     title: cron.title,
     task: cron.action,
     text: cron.message,
-    script: cron.script?.command,
+    script: cron.script,
   };
 }
 

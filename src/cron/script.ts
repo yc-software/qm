@@ -18,6 +18,17 @@ export const CRON_SCRIPT_TOOL_ONLY = "set a cron's script with the cron tool, wh
 
 export type CronScriptTrial = (script: CronScript) => Promise<string | undefined>;
 
+export interface CronScriptInput {
+  command: string;
+  credentials?: string[];
+  sandboxId?: string | null;
+}
+
+export interface CronScriptTrialOutcome {
+  exit: string;
+  output?: string;
+}
+
 export async function trialBeforeSave(
   script: CronScript | null | undefined,
   schedule: CronSchedule | undefined,
@@ -30,10 +41,10 @@ export async function trialBeforeSave(
   if (refused) throw new Error(refused);
 }
 
-type ScriptedCron = { action?: string; message?: string; text?: string; loopId?: string };
+type ScriptedCron = { action?: string; message?: string; text?: string; loopId?: string; script?: CronScript };
 
 export function cronScriptFrom(
-  req: CronScript,
+  req: CronScriptInput,
   cron: ScriptedCron,
   patch: Pick<ScriptedCron, "action" | "text"> = {},
 ): CronScript | string {
@@ -48,12 +59,14 @@ export function cronScriptFrom(
     !(Array.isArray(req.credentials) && req.credentials.every((c) => typeof c === "string"))
   )
     return "script.credentials must be credential handles";
-  if (req.sandboxId !== undefined && (typeof req.sandboxId !== "string" || !req.sandboxId))
+  if (req.sandboxId !== undefined && req.sandboxId !== null && (typeof req.sandboxId !== "string" || !req.sandboxId))
     return "script.sandboxId must be a sandbox id";
+  const credentials = req.credentials === undefined ? cron.script?.credentials : req.credentials;
+  const sandboxId = req.sandboxId === undefined ? cron.script?.sandboxId : (req.sandboxId ?? undefined);
   return {
     command: req.command,
-    ...(req.credentials?.length ? { credentials: req.credentials } : {}),
-    ...(req.sandboxId ? { sandboxId: req.sandboxId } : {}),
+    ...(credentials?.length ? { credentials } : {}),
+    ...(sandboxId ? { sandboxId } : {}),
   };
 }
 

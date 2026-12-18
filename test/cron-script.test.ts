@@ -7,7 +7,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp } from "./support/build-app.ts";
 import { selectDefaultSandbox } from "./support/default-sandbox.ts";
-import { createControlService } from "../src/api/control-service.ts";
+import { createControlService, type CronCreateRequest, type CronPatchRequest } from "../src/api/control-service.ts";
+import { cronTools } from "../src/agent/agent-tools/cron.ts";
+import { createToolKit } from "../src/agent/agent-tools/kit.ts";
 import type { CronScript } from "../src/triggers/types.ts";
 import { scopeId } from "../src/types.ts";
 import { CAPABILITY_TTL_MS, type CapabilityClaims } from "../src/auth/capability-token.ts";
@@ -127,9 +129,89 @@ test("a script's trial runs in the cron's scope from any room and keeps it only 
   const found = await create("echo row 7; exit 1", elsewhere);
   assert.ok(found.ok);
   assert.equal(found.cron.ownerScopeId, HOME);
+  assert.deepEqual(found.scriptTrial, { exit: "exit 1" });
+
+  const local = await create("echo row 7; exit 1");
+  assert.ok(local.ok);
+  assert.deepEqual(local.scriptTrial, { exit: "exit 1", output: "row 7" });
+
   const patched = await control.patchCron(found.cron.id, { script: { command: failing } }, elsewhere);
   assert.ok(!patched.ok);
   assert.deepEqual((await built.app.getCron(found.cron.id))?.script, { command: "echo row 7; exit 1" });
   const trials = (await built.sessions.listByScope(HOME)).filter((s) => s.threadRef.startsWith("cron:trial-"));
-  assert.equal(trials.length, 4);
+  assert.equal(trials.length, 5);
+});
+
+test("cron patch preserves omitted script credentials/sandboxId, clears explicitly, and cron tool surfaces them with trial output", async () => {
+  const { built, control } = await setup();
+  assert.ok(built.keychain);
+  const saved = await built.keychain.save({
+    ownerId: OWNER,
+    service: "demo-api",
+    secret: "demo-secret",
+    envKey: "DEMO_API_TOKEN",
+  });
+  const handle = `${saved.service}:${saved.id}`;
+  const { defaultSandboxId: sandboxId } = await built.sandboxResources
+    .forTurn({ actorId: OWNER, scopeId: HOME, isCurrent: async () => true })
+    .list(OWNER, HOME);
+  assert.ok(sandboxId);
+
+  const c = claims();
+  const { cron } = cronTools(
+    createToolKit({
+      current: {
+        cronCreate: (req: CronCreateRequest) => control.createCron(req, c),
+        cronGet: (id: string) => control.getCron(id, c),
+        cronPatch: (id: string, req: CronPatchRequest) => control.patchCron(id, req, c),
+      } as never,
+    }),
+  );
+  const call = async (params: Record<string, unknown>) => {
+    const res = await cron.execute("call-1", params as never, new AbortController().signal, () => {}, {} as never);
+    return res.content.map((p) => ("text" in p ? p.text : "")).join("\n");
+  };
+
+  const checkCmd = (tag: string) =>
+    `test -n "$DEMO_API_TOKEN" && echo "${tag} ok" || { echo "missing DEMO_API_TOKEN" >&2; exit 1; }`;
+
+  const createdText = await call({
+    action: "create",
+    title: "API check",
+    schedule: { everyMs: 3_600_000 },
+    task: "report failures",
+    script: { command: checkCmd("v1"), credentials: [handle], sandboxId },
+  });
+  const id = createdText.match(/Created cron ([a-f0-9]+)/)?.[1];
+  assert.ok(id, createdText);
+  assert.match(createdText, new RegExp(`script credentials: ${handle}`));
+  assert.match(createdText, new RegExp(`script sandboxId: ${sandboxId}`));
+  assert.match(createdText, /Script trial: exit 0/);
+  assert.match(createdText, /v1 ok/);
+
+  const gotText = await call({ action: "get", id });
+  assert.match(gotText, new RegExp(`script credentials: ${handle}`));
+  assert.match(gotText, new RegExp(`script sandboxId: ${sandboxId}`));
+
+  const patchedText = await call({ action: "patch", id, script: { command: checkCmd("v2") } });
+  assert.match(patchedText, new RegExp(`script credentials: ${handle}`));
+  assert.match(patchedText, new RegExp(`script sandboxId: ${sandboxId}`));
+  assert.match(patchedText, /Script trial: exit 0/);
+  assert.match(patchedText, /v2 ok/);
+  assert.deepEqual((await built.app.getCron(id))?.script, {
+    command: checkCmd("v2"),
+    credentials: [handle],
+    sandboxId,
+  });
+
+  const clearedText = await call({
+    action: "patch",
+    id,
+    script: { command: checkCmd("v3"), credentials: [], sandboxId: null },
+  });
+  assert.doesNotMatch(clearedText, /script credentials:/);
+  assert.doesNotMatch(clearedText, /script sandboxId:/);
+  assert.match(clearedText, /Script trial: exit 1/);
+  assert.match(clearedText, /missing DEMO_API_TOKEN/);
+  assert.deepEqual((await built.app.getCron(id))?.script, { command: checkCmd("v3") });
 });
