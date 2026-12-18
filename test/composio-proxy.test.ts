@@ -71,6 +71,7 @@ test("forwards a raw request through the caller's only matching connection and r
   assert.equal(result.headers["set-cookie"], undefined);
   assert.doesNotMatch(result.text, /private-key|hidden/);
   assert.deepEqual(f.calls[1]!.body, {
+    user_id: alice,
     connected_account_id: "ca_gmail",
     endpoint: "https://gmail.googleapis.com/gmail/v1/users/me/drafts?fields=id%2Cmessage",
     method: "POST",
@@ -133,6 +134,7 @@ test("binary uploads go as a binary body and binary downloads come back as bytes
   });
   assert.equal(up.status, 200);
   assert.deepEqual(f.calls[1]!.body, {
+    user_id: alice,
     connected_account_id: "ca_dbx",
     endpoint: "https://content.dropboxapi.com/2/files/upload",
     method: "POST",
@@ -198,6 +200,10 @@ test("an explicit account of another app cannot reach this app's API", async () 
   const result = await f.send({ url: "https://gmail.googleapis.com/gmail/v1/users/me/profile", accountId: "ca_cal" });
   assert.equal(result.status, 403);
   assert.equal(result.data.error, "url_not_allowed");
+  const g = await fixture();
+  g.replies.push(gmail, proxied({}));
+  await g.send({ url: "https://gmail.googleapis.com/gmail/v1/users/me/profile", accountId: "ca_gmail" });
+  assert.equal(g.calls[1]!.body!.user_id, alice);
   assert.equal(f.calls.length, 1);
 });
 

@@ -30,7 +30,7 @@ class XMediaError extends Error {
 async function xMedia(
   ctx: ApiCtx,
   key: string,
-  accountId: string,
+  account: { id: string; userId: string },
   endpoint: string,
   body?: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
@@ -38,7 +38,13 @@ async function xMedia(
     ctx,
     key,
     "/tools/execute/proxy",
-    { connected_account_id: accountId, endpoint, method: "POST", ...(body ? { body } : {}) },
+    {
+      user_id: account.userId,
+      connected_account_id: account.id,
+      endpoint,
+      method: "POST",
+      ...(body ? { body } : {}),
+    },
     UPLOAD_TIMEOUT_MS,
   );
   const status = typeof result.status === "number" ? result.status : 0;
@@ -83,13 +89,14 @@ async function uploadMedia(ctx: ApiCtx): Promise<void> {
     if (!owned || owned.toolkit !== "twitter") return sendJson(ctx.res, 403, { error: "connection_not_authorized" });
     if (!composioUserIds(access.principal).includes(String(owned.account.user_id)))
       return sendJson(ctx.res, 403, { error: "connection_not_authorized" });
+    const account = { id: accountId, userId: String(owned.account.user_id) };
     audit(ctx, {
       principalId: access.principal,
       action: "composio.twitter_media.started",
       resource,
       scopeLabel: ctx.capability.scopeId,
     });
-    const started = await xMedia(ctx, access.key, accountId, `${X_MEDIA_UPLOAD}/initialize`, {
+    const started = await xMedia(ctx, access.key, account, `${X_MEDIA_UPLOAD}/initialize`, {
       media_type: mediaType,
       total_bytes: bytes.length,
       media_category: "tweet_image",
@@ -97,12 +104,12 @@ async function uploadMedia(ctx: ApiCtx): Promise<void> {
     const mediaId = started.id;
     if (typeof mediaId !== "string" || !/^\d{1,32}$/.test(mediaId)) throw new Error("Invalid media id");
     for (let offset = 0, segment = 0; offset < bytes.length; offset += CHUNK_BYTES, segment++) {
-      await xMedia(ctx, access.key, accountId, `${X_MEDIA_UPLOAD}/${mediaId}/append`, {
+      await xMedia(ctx, access.key, account, `${X_MEDIA_UPLOAD}/${mediaId}/append`, {
         media: bytes.subarray(offset, offset + CHUNK_BYTES).toString("base64"),
         segment_index: segment,
       });
     }
-    const finished = await xMedia(ctx, access.key, accountId, `${X_MEDIA_UPLOAD}/${mediaId}/finalize`);
+    const finished = await xMedia(ctx, access.key, account, `${X_MEDIA_UPLOAD}/${mediaId}/finalize`);
     if (finished.id !== mediaId) throw new Error("Media id changed during upload");
     audit(ctx, {
       principalId: access.principal,

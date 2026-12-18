@@ -65,18 +65,25 @@ test("uploads an image through the caller's own X connection and returns only th
   assert.ok(f.calls.slice(1).every((call) => call.url.endsWith("/tools/execute/proxy")));
   assert.deepEqual(proxyCalls, [
     {
+      user_id: xAccount.user_id,
       connected_account_id: "ca_alice",
       endpoint: "https://api.x.com/2/media/upload/initialize",
       method: "POST",
       body: { media_type: "image/png", total_bytes: PNG.length, media_category: "tweet_image" },
     },
     {
+      user_id: xAccount.user_id,
       connected_account_id: "ca_alice",
       endpoint: "https://api.x.com/2/media/upload/1001/append",
       method: "POST",
       body: { media: PNG.toString("base64"), segment_index: 0 },
     },
-    { connected_account_id: "ca_alice", endpoint: "https://api.x.com/2/media/upload/1001/finalize", method: "POST" },
+    {
+      user_id: xAccount.user_id,
+      connected_account_id: "ca_alice",
+      endpoint: "https://api.x.com/2/media/upload/1001/finalize",
+      method: "POST",
+    },
   ]);
   assert.deepEqual(f.audits, ["composio.twitter_media.started", "composio.twitter_media.completed"]);
 });

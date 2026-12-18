@@ -563,6 +563,8 @@ test("Slack connection links verified workspace identity to the web owner and pe
     f.replies.push({ items: [] });
     const linked = await f.invoke("/v1/composio/slack/complete", { ticket: started.data.ticket });
     assert.equal(linked.status, 200);
+    const verify = f.calls.find((call) => call.url.endsWith("/tools/execute/proxy"));
+    assert.equal(JSON.parse(String(verify?.init?.body)).user_id, account.user_id);
     assert.equal(canonicalPerson("work@example.test"), "alice");
     assert.equal((await f.deps.slackAccounts.get("alice"))?.accountId, "ca_test");
     assert.deepEqual(wakes, [{ principal: "alice", connector: "slack", linkId: "composio:ca_test", sessionId: null }]);
@@ -1235,6 +1237,7 @@ test("Slack replies use only the viewer's verified user connection and server-si
   });
   const request = JSON.parse(String(f.calls.at(-1)!.init!.body));
   assert.equal(request.connected_account_id, "ca_alice");
+  assert.equal(request.user_id, f.account.user_id);
   assert.equal(request.endpoint, "https://slack.com/api/chat.postMessage");
   assert.deepEqual(request.body, {
     channel: "C123",

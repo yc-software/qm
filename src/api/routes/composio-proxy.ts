@@ -125,7 +125,7 @@ async function pickAccount(
   access: { key: string; principal: string },
   input: ProxyInput,
   toolkits: string[],
-): Promise<string | null> {
+): Promise<{ id: string; userId: string } | null> {
   if (input.accountId) {
     const owned = await activeOwnedAccount(ctx, access, input.accountId);
     if (!owned) {
@@ -139,7 +139,7 @@ async function pickAccount(
       });
       return null;
     }
-    return input.accountId;
+    return { id: input.accountId, userId: String(owned.account.user_id) };
   }
   const userIds = composioUserIds(access.principal);
   const query = new URLSearchParams({
@@ -153,7 +153,7 @@ async function pickAccount(
   const accounts = (data.items as Array<ComposioAccountRecord | null>)
     .filter((item) => usableAccount(item, userIds))
     .filter((item) => toolkits.includes(item.toolkit.slug));
-  if (accounts.length === 1) return accounts[0]!.id;
+  if (accounts.length === 1) return { id: accounts[0]!.id, userId: String(accounts[0]!.user_id) };
   if (accounts.length === 0)
     sendJson(ctx.res, 409, {
       error: "not_connected",
@@ -233,8 +233,9 @@ async function proxy(ctx: ApiCtx): Promise<void> {
   const resource = `${input.method} ${input.url.hostname}${input.url.pathname}`;
   let account: string | null = null;
   try {
-    account = await pickAccount(ctx, access, input, toolkits);
-    if (!account) return;
+    const picked = await pickAccount(ctx, access, input, toolkits);
+    if (!picked) return;
+    account = picked.id;
     const contentType = input.headers.find((h) => h.name.toLowerCase() === "content-type")?.value;
     const binaryBody =
       input.bodyBase64 ??
@@ -254,6 +255,7 @@ async function proxy(ctx: ApiCtx): Promise<void> {
       access.key,
       "/tools/execute/proxy",
       {
+        user_id: picked.userId,
         connected_account_id: account,
         endpoint: input.url.href,
         method: input.method,

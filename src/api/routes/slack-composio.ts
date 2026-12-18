@@ -47,6 +47,7 @@ export async function composioSlackConnection(ctx: ApiCtx) {
       continue;
     const proxy = async (method: string, payload?: Record<string, unknown>) => {
       const result = await request(ctx, access.key, "/tools/execute/proxy", {
+        user_id: String(account.user_id),
         connected_account_id: record.accountId,
         endpoint: `https://slack.com/api/${method}`,
         method: method === "chat.postMessage" ? "POST" : "GET",
