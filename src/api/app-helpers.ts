@@ -741,16 +741,19 @@ export function createAppHelpers(deps: AppDeps, app: App) {
         });
       }
     }
-    for (const scope of await scopesForViewer(principalId)) {
+    const scopes = await scopesForViewer(principalId);
+    const groupFacts = await deps.directory.groupMemberships(
+      scopes
+        .map((scope) => parseScopeId(scope.scopeId))
+        .filter(({ kind, ref }) => kind === "group" && !deps.managedGroups.recognizes(ref))
+        .map(({ ref }) => ref),
+      principalId,
+    );
+    for (const scope of scopes) {
       const { kind, ref } = parseScopeId(scope.scopeId);
       if (scope.scopeId !== personal && kind !== "channel" && kind !== "group") continue;
       let ctx = byScope.get(scope.scopeId);
-      if (
-        !ctx &&
-        kind === "group" &&
-        !deps.managedGroups.recognizes(ref) &&
-        (await deps.directory.groupMember(ref, principalId))
-      ) {
+      if (!ctx && kind === "group" && groupFacts.get(ref)?.member === true) {
         ctx = {
           scopeId: scope.scopeId,
           kind: "group",
@@ -952,7 +955,8 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     const canWriteScope = createCanWriteScope(membership);
     const canManageScope = createCanManageScope(membership);
     const managesArtifactHome = createManagesArtifactHome(membership, canManageScope);
-    const channelPrivacy = (ref: string) => membership.directory?.channelPrivacy?.(ref).catch(() => undefined);
+    const channelPrivacy = (ref: string) =>
+      membership.directory?.channelPrivacy?.(ref).catch(swallowAs("scope rules: channel privacy", undefined));
 
     async function canAccessCurrentScope(principalId: string, targetScope: ScopeId): Promise<boolean> {
       if (await canWriteScope(principalId, targetScope)) return true;
@@ -1073,9 +1077,13 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     if (!deps.identity.isInternal(deps.identity.classify(claims.actorId))) return false;
     const { kind, ref } = parseScopeId(claims.scopeId);
     const privateChannel =
-      kind === "channel" && (await deps.directory.channelPrivacy?.(ref).catch(() => undefined)) === true;
+      kind === "channel" &&
+      (await deps.directory.channelPrivacy?.(ref).catch(swallowAs("capability scope: channel privacy", undefined))) ===
+        true;
     const capabilityMembership = privateChannel
-      ? await deps.directory.channelMembership(ref, claims.actorId).catch(() => undefined)
+      ? await deps.directory
+          .channelMembership(ref, claims.actorId)
+          .catch(swallowAs("capability scope: channel membership", undefined))
       : undefined;
     const attestedBot =
       privateChannel &&
