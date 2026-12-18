@@ -7,7 +7,7 @@ import { createPgPool } from "../src/persistence/pg-pool.ts";
 import { createPostgresLeaderLease } from "../src/persistence/leader-lease.ts";
 import { createPostgresDeliveryStore } from "../src/delivery/postgres-delivery-store.ts";
 import type { DeliveryStore } from "../src/delivery/delivery-store.ts";
-import { createSlackDeliveryJobs, type DeliveryLane } from "../src/slack/delivery-jobs.ts";
+import { runDeliveryGuard, createSlackDeliveryJobs, type DeliveryLane } from "../src/slack/delivery-jobs.ts";
 import { currentTenant, withTenant } from "../src/tenants/context.ts";
 import type { Delivery } from "../src/types.ts";
 import { settle } from "./support/settle.ts";
@@ -206,6 +206,24 @@ describeTwoTenants("slack deliveries run as pg-boss jobs per conversation across
     assert.deepEqual(log.map(([text]) => text).sort(), ["held", "waiting"]);
     const delivered = await withTenant(b, () => cores[1]!.get(held!.id));
     assert.ok(delivered!.deliveredAt! >= held!.createdAt + 2_000);
+  });
+
+  it("excludes a concurrent sender and allows recovery after a failed send", async () => {
+    const clients = cores.map((deliveries) => runDeliveryGuard(a, createPostgresLeaderLease(db.app), deliveries));
+    await withTenant(a, async () => {
+      const send = async () => {};
+      const first = clients[0]!;
+      const second = clients[1]!;
+      await assert.rejects(
+        first("r1", async () => {
+          assert.equal(await second("r1", send), false);
+          assert.equal(await second("r2", send), true);
+          throw new Error("send failed");
+        }),
+        /send failed/,
+      );
+      assert.equal(await second("r1", send), true);
+    });
   });
 
   it("holds directory sync per Slack bot account, so one tenant's crawl never blocks another's", async () => {

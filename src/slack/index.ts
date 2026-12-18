@@ -380,7 +380,9 @@ export async function startSlackPlugin(
     return statusSync;
   };
   const statusSweep = createSweeper(reconcileStatus, 5_000, { label: "slack session status", immediate: true });
+  const withRunDelivery = core.runDeliveryGuard(tenant);
   const handler = createTurnHandler({
+    withRunDelivery,
     accountId: ACCOUNT_LABEL,
     ...(cfg.personaId ? { personaId: cfg.personaId } : {}),
     siblings,
@@ -487,6 +489,7 @@ export async function startSlackPlugin(
     clientOptions: CLIENT_OPTIONS,
   });
   const deliveries = createSlackDeliverer({
+    withRunDelivery,
     clientForAccount: (id, teamId) => {
       const account = slackAccountClients().get(id);
       if (!account || (teamId && account.teamId !== teamId)) return undefined;

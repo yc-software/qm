@@ -1,3 +1,4 @@
+import { withRunDelivery } from "./support/slack-delivery.ts";
 import { createSlackCoreClient, type SlackCoreClientDeps } from "../src/api/slack-core-client.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -304,6 +305,7 @@ test("delivery recovery routes private result only through its originating accou
     },
   };
   const deliverer = createSlackDeliverer({
+    withRunDelivery,
     core: core as never,
     flow: { inFlightRuns: new Set() } as never,
     threads: { mark: () => {} } as never,
@@ -363,6 +365,7 @@ test("external account poller neither claims default identity nor releases pre-p
       },
     };
     const deliverer = createSlackDeliverer({
+      withRunDelivery,
       core: core as never,
       flow: { inFlightRuns: new Set() } as never,
       threads: {} as never,

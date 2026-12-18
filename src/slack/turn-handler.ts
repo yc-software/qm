@@ -1,3 +1,4 @@
+import type { RunDeliveryGuard } from "./delivery-jobs.ts";
 import {
   externalSlackNamespace,
   extractPrivateContinuation,
@@ -122,6 +123,7 @@ function channelLocation(
 }
 
 export function createTurnHandler(deps: {
+  withRunDelivery: RunDeliveryGuard;
   accountId?: string;
   personaId?: string;
   siblings?(): (BotIdentity & { client?: any })[];
@@ -475,6 +477,7 @@ export function createTurnHandler(deps: {
       {
         kind: inc.kind,
         trigger: inc.ts,
+        withRunDelivery: deps.withRunDelivery,
         where: `ch=${inc.channel} ts=${inc.ts}`,
         ...(inc.unprompted ? { unprompted: true } : {}),
         ...(inc.synthetic ? { synthetic: true } : {}),

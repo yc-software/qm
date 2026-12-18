@@ -46,7 +46,7 @@ import { liveRunHoldsDelivery, runDeliveryId, type TurnFlow } from "../surfaces/
 import { cleanAgentReplyForSlack, stripSlackDirectives } from "./messaging.ts";
 import { cronIdOf } from "../sessions/session-store.ts";
 import { slackErrorCode } from "./payloads.ts";
-import { SLACK_DELIVERY_CLAIM_MS } from "./delivery-jobs.ts";
+import { SLACK_DELIVERY_CLAIM_MS, type RunDeliveryGuard } from "./delivery-jobs.ts";
 import { slackRetryAfterMs, slackUserIdFor } from "./delivery.ts";
 import type { SlackStatusCard } from "./session-status.ts";
 
@@ -102,6 +102,7 @@ function swallowUnlessRateLimited(label: string): (err: unknown) => undefined {
 }
 
 export function createSlackDeliverer(deps: {
+  withRunDelivery: RunDeliveryGuard;
   clientForAccount?: (accountId: string, teamId?: string) => any;
   forAccount?: (accountId: string) =>
     | {
@@ -205,9 +206,20 @@ export function createSlackDeliverer(deps: {
       return;
     }
     const posting = deps.forAccount?.(account?.id ?? "default");
+    if (liveRunHoldsDelivery(posting?.inFlightRuns ?? inFlightRuns, d)) return;
+    const send = () => sendToConversation(client, d, runId, posting);
+    if (runId) await deps.withRunDelivery(runId, send);
+    else await send();
+  }
+
+  async function sendToConversation(
+    client: any,
+    d: Delivery,
+    runId: string | undefined,
+    posting: ReturnType<NonNullable<typeof deps.forAccount>>,
+  ) {
     const threads = posting?.threads ?? deps.threads;
     const card = posting?.card ?? deps.card;
-    if (liveRunHoldsDelivery(posting?.inFlightRuns ?? inFlightRuns, d)) return;
     let slackApiMs: number | undefined;
     await deliverWithRetry({
       tracker: deliveryTracker,

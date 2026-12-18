@@ -1,3 +1,4 @@
+import type { DeliveryStore } from "../delivery/delivery-store.ts";
 import { recordErrorInBinding, type ErrorEvent } from "../admin/error-log.ts";
 import { isSessionTurn } from "../core/turn-origin.ts";
 import { replayableRequest } from "../core/orchestrator/turn-helpers.ts";
@@ -40,7 +41,7 @@ import { MAX_BLOB_BYTES } from "../persistence/blob-transfer.ts";
 import type { RunStore } from "../runs/run-store.ts";
 import type { TurnStream } from "../runs/turn-stream.ts";
 import { createRunWaiter } from "../surfaces/run-wait.ts";
-import { turnSurface, type RunHooks } from "../surfaces/turn-flow.ts";
+import { runDeliveryKey, turnSurface, type RunHooks } from "../surfaces/turn-flow.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import { swallowAs } from "../util/errors.ts";
 import { resolveRuntimeChoice } from "../agent/runtime-choice.ts";
@@ -49,7 +50,12 @@ import { modelDisplayName } from "../model/pi-models.ts";
 import type { ConversationEvent } from "../loops/sources/adapter.ts";
 import { slackConversationRef } from "../loops/sources/slack.ts";
 import { ambientTenant } from "../tenants/context.ts";
-import type { DeliveryLane, SlackDeliveryJobs } from "../slack/delivery-jobs.ts";
+import {
+  runDeliveryGuard,
+  type RunDeliveryGuard,
+  type DeliveryLane,
+  type SlackDeliveryJobs,
+} from "../slack/delivery-jobs.ts";
 
 interface StoredApprovalView extends Omit<PendingApproval, "reason"> {
   batch?: PendingApproval[];
@@ -124,6 +130,7 @@ export interface SlackCoreClient {
   reportDeliveryUndeliverable?(id: string, reason: string): Promise<void>;
   failDelivery(id: string, reason: string): Promise<void>;
 
+  runDeliveryGuard(tenant: string): RunDeliveryGuard;
   serveDeliveries(tenant: string, lane: DeliveryLane): () => void;
   holdEnvelopeReplay<T>(account: string, fn: (lost: Promise<void>) => Promise<T>): Promise<T | null>;
   stagedEnvelopes?: DurableMap<StagedEnvelope>;
@@ -168,6 +175,7 @@ export interface SlackCoreClientDeps {
   runtimeFallback: RuntimeChoice;
   blobTransfer: BlobTransferStore;
   deliveryJobs: SlackDeliveryJobs;
+  deliveries: Pick<DeliveryStore, "listByKeys">;
   errors?: ErrorLog;
   runs: RunStore;
   turnStream: TurnStream;
@@ -313,7 +321,7 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
     }),
 
     async ackRunDelivery(runId) {
-      await deps.app.ackDeliveryByKey(`run:${runId}`);
+      await deps.app.ackDeliveryByKey(runDeliveryKey(runId));
     },
 
     async reportRunEditRef(runId, editRef) {
@@ -376,6 +384,7 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
       return deps.app.registerGroupRoster(groupId, principalIds, observedAt);
     },
 
+    runDeliveryGuard: (tenant) => runDeliveryGuard(tenant, lease, deps.deliveries),
     serveDeliveries(tenant, lane) {
       return deps.deliveryJobs.serve(tenant, lane);
     },

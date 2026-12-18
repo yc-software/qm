@@ -1,3 +1,4 @@
+import { withRunDelivery } from "./support/slack-delivery.ts";
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import type { SlackCoreClient } from "../src/slack/index.ts";
@@ -327,6 +328,7 @@ class FakeCore implements SlackCoreClient {
     this.result = result;
     this.releaseRun?.();
   }
+  runDeliveryGuard = () => withRunDelivery;
   async ackRunDelivery(): Promise<void> {}
   async reportRunEditRef(): Promise<void> {}
   async getApproval(): Promise<null> {
