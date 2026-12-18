@@ -38,7 +38,7 @@ export async function cleanupFailedProvision(
   provisionError: unknown,
 ): Promise<void> {
   try {
-    await sandbox.teardown(handle, handle.scratch ? { destroy: true } : undefined);
+    await sandbox.teardown(handle, handle.scratch ? { destroy: true } : { homeUnchanged: true });
   } catch (error) {
     if (handle.scratch) throw new SandboxProvisionCleanupError(handle, error, provisionError);
     swallow("sandbox: teardown after failed provision", error);

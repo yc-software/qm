@@ -25,6 +25,8 @@ export const HOME_SNAPSHOT_PRUNE = [
   "*/.cache",
   "./.npm/_cacache",
   "./.pnpm-store",
+  "./.local/share/pnpm/store",
+  "*/.terraform/providers",
   "./.cargo/registry",
   "./go/pkg/mod",
   "*/node_modules",
