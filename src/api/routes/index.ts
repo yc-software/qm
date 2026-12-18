@@ -1,4 +1,5 @@
 import { bootTenant, inBootTenant } from "../../tenants/boot.ts";
+import { mcpRawRoutes, mcpRoutes } from "./mcp.ts";
 import { browserModelRoutes } from "./browser-model.ts";
 import { sandboxModelRoutes } from "./sandbox-model.ts";
 import { deploymentLiveSmokeRoutes } from "./deployment-live-smoke.ts";
@@ -66,6 +67,7 @@ import { swarmRoutes } from "./swarms.ts";
 import { personaRoutes } from "./personas.ts";
 
 export const rawRoutes: ReadonlyArray<Route<BaseCtx>> = [
+  ...mcpRawRoutes,
   {
     method: "GET",
     path: "/healthz",
@@ -125,6 +127,7 @@ function closedToNotebookOnly(routes: ReadonlyArray<Route<ApiCtx>>): Route<ApiCt
 }
 
 export const apiRoutes: ReadonlyArray<Route<ApiCtx>> = [
+  ...mcpRoutes,
   ...browserModelRoutes,
   ...browserUploadRoutes,
   ...sandboxModelRoutes,

@@ -26,6 +26,7 @@ export function parseSandboxCapabilityTtlMs(value: string | undefined): number {
 
 export const SANDBOX_CAPABILITY_TTL_MS = parseSandboxCapabilityTtlMs(undefined);
 
+export const MCP_AUD = "personal-mcp";
 export const BROWSER_MODEL_AUD = "browser-model";
 export const SANDBOX_MODEL_AUD = "sandbox-model";
 

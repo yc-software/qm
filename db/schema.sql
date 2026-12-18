@@ -3006,6 +3006,12 @@ CREATE TABLE public.mcp_servers (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
 
+CREATE TABLE public.mcp_tokens (
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    id text NOT NULL,
+    json jsonb NOT NULL
+);
+
 CREATE TABLE public.meetings (
     id uuid NOT NULL,
     session_id text NOT NULL,
@@ -4021,6 +4027,9 @@ ALTER TABLE ONLY public.loops
 ALTER TABLE ONLY public.mcp_servers
     ADD CONSTRAINT mcp_servers_pkey PRIMARY KEY (tenant_id, id);
 
+ALTER TABLE ONLY public.mcp_tokens
+    ADD CONSTRAINT mcp_tokens_pkey PRIMARY KEY (tenant_id, id);
+
 ALTER TABLE ONLY public.meetings
     ADD CONSTRAINT meetings_pkey PRIMARY KEY (tenant_id, id);
 
@@ -4967,6 +4976,9 @@ ALTER TABLE ONLY public.loops
 ALTER TABLE ONLY public.mcp_servers
     ADD CONSTRAINT mcp_servers_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
+ALTER TABLE ONLY public.mcp_tokens
+    ADD CONSTRAINT mcp_tokens_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
 ALTER TABLE ONLY public.meetings
     ADD CONSTRAINT meetings_session_id_fkey FOREIGN KEY (tenant_id, session_id) REFERENCES public.sessions(tenant_id, id) ON DELETE CASCADE;
 
@@ -5409,6 +5421,8 @@ ALTER TABLE public.loops ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.mcp_servers ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.mcp_tokens ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.meetings ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.memory_facts ENABLE ROW LEVEL SECURITY;
@@ -5717,6 +5731,8 @@ CREATE POLICY tenant_isolation ON public.loops USING ((tenant_id = public.qm_bou
 
 CREATE POLICY tenant_isolation ON public.mcp_servers USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
+CREATE POLICY tenant_isolation ON public.mcp_tokens USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
 CREATE POLICY tenant_isolation ON public.meetings USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.memory_facts USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
@@ -5952,3 +5968,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0057-d
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0058-user-link-origin', '934c41147c8ecd4bdf1b2140e562d2b3d7909efcb6fe75cee4b1ade830385caf');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0059-ando-workspace', 'd7c6fdfa2c6ff3adb7ba11b8d4e91b80926a801b0a05b8dd69585e7869955be9');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0060-teams-tenant', 'c7d5347780196c2e8e2d87d04d42c11fa9e128cf93caf4a2b0e2f524c9e58dc4');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0061-mcp-tokens', '52fbc60c5fe3af89364c3462b4d4a34fd05f121b6ae91852c8941c45ac8d1a96');

@@ -1,8 +1,14 @@
-import type { ConnectorTokenStore } from "../credentials/keychain.ts";
+import { liveConnector, connectorHandle, type ConnectorTokenStore } from "../credentials/keychain.ts";
 import { recordAuditInBinding, type AuditLog } from "../audit/audit-log.ts";
 import { errMessage, reportFailureAs } from "../util/errors.ts";
 import { snippet } from "../util/text.ts";
-import { setPublicOAuthClientSource, setPublicOAuthClients, type PublicOAuthClient } from "../connectors/oauth.ts";
+import {
+  oauthProviderEntries,
+  publicOAuthClientsReady,
+  setPublicOAuthClientSource,
+  setPublicOAuthClients,
+  type PublicOAuthClient,
+} from "../connectors/oauth.ts";
 import { LRUCache } from "lru-cache";
 import { onTenantLoad, perTenant } from "../tenants/cache.ts";
 import {
@@ -28,7 +34,7 @@ import {
   type AttestingTurn,
 } from "../directory/person.ts";
 import type { AddressFetch } from "../util/network.ts";
-import type { ScopeId } from "../types.ts";
+import { personalScope, type ScopeId } from "../types.ts";
 
 const REFRESH_INTERVAL_MS = 5 * 60_000;
 const CATALOG_SEARCH_LIMIT = 50;
@@ -116,6 +122,7 @@ interface McpAppConnection extends ConnectorApp {
 
 export interface McpToolService {
   toolDefs(): Promise<McpToolDescriptor[]>;
+  personalConnectors(principalId: string): Promise<{ providers: string[]; tools: McpToolDescriptor[] }>;
   toolDefsFor(principalId?: string, audienceScopeId?: ScopeId, turn?: AttestingTurn): Promise<McpToolDescriptor[]>;
   call(
     name: string,
@@ -126,6 +133,7 @@ export interface McpToolService {
     turn?: AttestingTurn,
     onToolsChanged?: () => void,
   ): Promise<string>;
+  callResult(...params: Parameters<McpToolService["call"]>): Promise<string | McpCallResult>;
   needsApproval(
     name: string,
     args: Record<string, unknown>,
@@ -291,7 +299,7 @@ export function mcpServerAuth(server: McpServer): McpAuth {
 export function createMcpToolService(opts: {
   servers: McpServerStore;
   audit?: AuditLog;
-  userTokens?: Pick<ConnectorTokenStore, "connectorAccessToken" | "connectorTokenStatus">;
+  userTokens?: Pick<ConnectorTokenStore, "connectorAccessToken" | "connectorTokenStatus" | "listConnectorsByOwners">;
   now?: () => number;
   refreshIntervalMs?: number;
   signInUrl?: (serverId: string) => string;
@@ -466,7 +474,7 @@ export function createMcpToolService(opts: {
     principalId: string | undefined,
     approval: string | undefined,
     turn: AttestingTurn | undefined,
-  ): Promise<string> {
+  ): Promise<string | McpCallResult> {
     if (args.operation === "search") {
       const query = typeof args.query === "string" ? args.query : "";
       return catalogSearch(server, await catalogTools(server, principalId), query);
@@ -501,12 +509,12 @@ export function createMcpToolService(opts: {
     result: McpCallResult,
     principalId: string | undefined,
     onToolsChanged?: () => void,
-  ): Promise<string> {
+  ): Promise<McpCallResult> {
     if (result.toolsChanged) {
       await relist(server, client, principalId).catch(reportFailureAs(`mcp ${server.id}: relist tools`, undefined));
       onToolsChanged?.();
     }
-    return mcpResultText(result);
+    return result;
   }
 
   async function relist(server: McpServer, client: McpClient, principalId: string | undefined): Promise<void> {
@@ -603,12 +611,17 @@ export function createMcpToolService(opts: {
     state.version = version;
   }
 
-  async function connected(server: McpServer, principalId: string | undefined): Promise<boolean> {
+  async function connected(
+    server: McpServer,
+    principalId: string | undefined,
+    handles?: Set<string>,
+  ): Promise<boolean> {
     if (!principalId || !server.credentialHost || !opts.userTokens) return false;
+    if (handles) return handles.has(connectorHandle(server.credentialHost, server.credentialAccountType));
     const status = await opts.userTokens
       .connectorTokenStatus(server.credentialHost, principalId, server.credentialAccountType)
       .catch(reportFailureAs("mcp: connector status", null));
-    return Boolean(status?.connected && !status.needsReconnect);
+    return liveConnector(status ?? undefined);
   }
 
   function refreshIfStale(state: ReturnType<typeof tenantState>): void {
@@ -636,25 +649,41 @@ export function createMcpToolService(opts: {
     return state;
   }
 
+  async function audienceTools(principalId?: string, audienceScopeId?: ScopeId, turn?: AttestingTurn) {
+    const { snapshot, servers, perUserServers } = await upToDate();
+    const tools = snapshot.filter((tool) =>
+      servesTurn(servers.get(tool.serverId)!, principalId, audienceScopeId, turn),
+    );
+    return { tools, servers, perUserServers };
+  }
+
+  async function connectedServers(
+    tools: McpToolDescriptor[],
+    gated: Map<string, McpServer>,
+    principalId?: string,
+    handles?: Set<string>,
+  ) {
+    const withTools = new Set(tools.filter((t) => gated.has(t.serverId) && !t.signIn).map((t) => t.serverId));
+    const ready = new Set<string>();
+    await Promise.all(
+      [...withTools].map(async (id) => {
+        if (await connected(gated.get(id)!, principalId, handles)) ready.add(id);
+      }),
+    );
+    return ready;
+  }
+
   async function toolDefsFor(
     principalId?: string,
     audienceScopeId?: ScopeId,
     turn?: AttestingTurn,
   ): Promise<McpToolDescriptor[]> {
-    const { snapshot, perUserServers: gated, servers } = await upToDate();
+    const { tools, perUserServers: gated, servers } = await audienceTools(principalId, audienceScopeId, turn);
     const current = await Promise.all(
-      snapshot
-        .filter((t) => servesTurn(servers.get(t.serverId)!, principalId, audienceScopeId, turn))
-        .map((t) => (t.catalog ? withCatalogInstructions(t, servers.get(t.serverId)!, principalId) : t)),
+      tools.map((t) => (t.catalog ? withCatalogInstructions(t, servers.get(t.serverId)!, principalId) : t)),
     );
     if (!gated.size) return current;
-    const withTools = new Set(current.filter((t) => gated.has(t.serverId) && !t.signIn).map((t) => t.serverId));
-    const ready = new Set<string>();
-    await Promise.all(
-      [...withTools].map(async (id) => {
-        if (await connected(gated.get(id)!, principalId)) ready.add(id);
-      }),
-    );
+    const ready = await connectedServers(current, gated, principalId);
     return current.filter((t) => !gated.has(t.serverId) || Boolean(t.signIn) !== ready.has(t.serverId));
   }
 
@@ -672,6 +701,23 @@ export function createMcpToolService(opts: {
   return {
     toolDefs: async () => (await loaded()).snapshot,
     toolDefsFor,
+    async personalConnectors(principalId) {
+      const [{ tools: visible, servers }, inventory] = await Promise.all([
+        audienceTools(principalId, personalScope(principalId)),
+        opts.userTokens?.listConnectorsByOwners?.([principalId]),
+        publicOAuthClientsReady(),
+      ]);
+      const accounts = inventory?.get(principalId)?.filter(liveConnector) ?? [];
+      const handles = inventory && new Set(accounts.map((item) => connectorHandle(item.host, item.accountType)));
+      const hosts = new Set(accounts.map((item) => item.host));
+      const providers = oauthProviderEntries()
+        .filter(([, provider]) => provider.hosts.some((host) => hosts.has(host)))
+        .map(([name]) => name);
+      const gated = new Map([...servers].filter(([, server]) => server.credentialScope === "per-user"));
+      const ready = await connectedServers(visible, gated, principalId, handles);
+      const tools = visible.filter((tool) => !tool.signIn && (!gated.has(tool.serverId) || ready.has(tool.serverId)));
+      return { providers, tools };
+    },
     async needsApproval(name, args, principalId, audienceScopeId, turn) {
       const def = (await loaded()).snapshot.find((t) => t.name === name);
       if (!def) throw new Error(`unknown MCP tool: ${name}`);
@@ -689,7 +735,11 @@ export function createMcpToolService(opts: {
         throw e;
       }
     },
-    async call(name, args, principalId, approval, audienceScopeId, turn, onToolsChanged) {
+    async call(...params) {
+      const result = await this.callResult(...params);
+      return typeof result === "string" ? result : mcpResultText(result);
+    },
+    async callResult(name, args, principalId, approval, audienceScopeId, turn, onToolsChanged) {
       const def = (await loaded()).snapshot.find((t) => t.name === name);
       if (!def) throw new Error(`unknown MCP tool: ${name}`);
       const server = await opts.servers.get(def.serverId);
@@ -710,7 +760,7 @@ export function createMcpToolService(opts: {
       } catch (e) {
         if (e instanceof SignInRequired) {
           record("call", callResource(def, args), "sign-in required", principalId);
-          return e.message;
+          return { isError: true, content: [{ type: "text", text: e.message }] };
         }
         record("call", callResource(def, args), `error: ${errMessage(e)}`, principalId);
         throw e;

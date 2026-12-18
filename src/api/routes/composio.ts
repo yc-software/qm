@@ -42,16 +42,26 @@ export function composioUserIds(principal: string): string[] {
   return [...new Set(personIds(principal).map((id) => composioUserId(externalOrgId(), id)))];
 }
 
-export function composioUnavailable(ctx: ApiCtx, status: number): void {
-  sendJson(ctx.res, status, {
+export type ComposioReply = [status: number, body: Record<string, unknown>];
+
+function reply(...values: ComposioReply): ComposioReply {
+  return values;
+}
+
+function unavailable(status: number): ComposioReply {
+  return reply(status, {
     error: "composio_unavailable",
     message: "App connections aren’t available for your account yet. Ask your administrator to enable them.",
   });
 }
 
-async function capabilityRefused(ctx: ApiCtx, principal: string): Promise<boolean> {
+export function composioUnavailable(ctx: ApiCtx, status: number): void {
+  sendJson(ctx.res, ...unavailable(status));
+}
+
+async function capabilityRefusal(ctx: ApiCtx, principal: string): Promise<ComposioReply | null> {
   const cap = ctx.capability;
-  if (!cap) return false;
+  if (!cap) return null;
   const personal = scopeId("personal", principal);
   if (
     cap.ownerConnections === true &&
@@ -61,12 +71,11 @@ async function capabilityRefused(ctx: ApiCtx, principal: string): Promise<boolea
       !carriesPersonAuthority(cap) ||
       (await ctx.deps.config.resolveSharingPostureDurable(personal, cap.scopeId)) === "open")
   )
-    return false;
-  sendJson(ctx.res, 403, {
+    return null;
+  return reply(403, {
     error: "private_connections",
     message: "Use your connected apps in your own conversation, or explicitly open sharing to this conversation.",
   });
-  return true;
 }
 
 export async function credential(ctx: ApiCtx): Promise<{ key: string; principal: string } | null>;
@@ -78,40 +87,51 @@ export async function credential(
   ctx: ApiCtx,
   optional = false,
 ): Promise<{ key: string | null; principal: string } | null> {
+  const access = await resolveAccess(ctx, optional);
+  if (!Array.isArray(access)) return access;
+  sendJson(ctx.res, ...access);
+  return null;
+}
+
+async function resolveAccess(ctx: ApiCtx, optional: false): Promise<{ key: string; principal: string } | ComposioReply>;
+async function resolveAccess(
+  ctx: ApiCtx,
+  optional: boolean,
+): Promise<{ key: string | null; principal: string } | ComposioReply>;
+async function resolveAccess(
+  ctx: ApiCtx,
+  optional: boolean,
+): Promise<{ key: string | null; principal: string } | ComposioReply> {
   const principal = ctx.capability?.actorId ?? ctx.actor?.p;
   if (!principal) {
-    sendJson(ctx.res, 401, { error: "unauthorized" });
-    return null;
+    return reply(401, { error: "unauthorized" });
   }
   if (!(await activePrincipal(ctx.deps, principal))) {
-    sendJson(ctx.res, 403, { error: "forbidden" });
-    return null;
+    return reply(403, { error: "forbidden" });
   }
-  if (await capabilityRefused(ctx, principal)) return null;
+  const refusal = await capabilityRefusal(ctx, principal);
+  if (refusal) return refusal;
   const personal = scopeId("personal", principal);
   const own = (await ctx.deps.keychain?.listByOwner(principal)) ?? [];
   const candidates = own.filter(
     (c) => c.kind === "env" && isBackendCredential(c) && (!c.expiresAt || c.expiresAt > Date.now()),
   );
   if (candidates.length > 1) {
-    sendJson(ctx.res, 409, {
+    return reply(409, {
       error: "ambiguous_credential",
       message: "Choose a single Composio credential in your keychain.",
     });
-    return null;
   }
   if (candidates.length === 1) {
     const key = await ctx.deps.keychain!.composioKey(principal, candidates[0]!.id);
     if (key) return { key, principal };
-    sendJson(ctx.res, 503, { error: "credential_unavailable" });
-    return null;
+    return reply(503, { error: "credential_unavailable" });
   }
   const org = scopeId("org", orgId());
   const identity = ctx.deps.identity.classify(principal);
   const audience = ctx.capability && ctx.capability.scopeId !== personal ? ctx.capability.keychainMembers : [identity];
   if (!audience?.length || audience.some((member) => member.type !== "internal")) {
-    sendJson(ctx.res, 403, { error: "unknown_audience" });
-    return null;
+    return reply(403, { error: "unknown_audience" });
   }
   const grants = await ctx.deps.acl.grantsOfKind(
     tenantOf(ctx),
@@ -129,13 +149,11 @@ export async function credential(
 
   if (!records.length && optional) return { key: null, principal };
   if (records.length !== 1) {
-    composioUnavailable(ctx, records.length ? 409 : 403);
-    return null;
+    return unavailable(records.length ? 409 : 403);
   }
   const record = await ctx.deps.serviceCreds.getServiceCredentialSecret(org, records[0]!.slug);
   if (!record?.enabled || record.delivery !== "env" || record.envKey !== COMPOSIO_ENV_KEY || !record.secret) {
-    sendJson(ctx.res, 403, { error: "composio_unavailable" });
-    return null;
+    return reply(403, { error: "composio_unavailable" });
   }
   return { key: record.secret, principal };
 }
@@ -179,9 +197,13 @@ export function usableAccount<T extends ComposioAccountRecord>(
 }
 
 export function sendExecutionFailure(ctx: ApiCtx, error: unknown, mask: (text: string) => string, code: string): void {
+  sendJson(ctx.res, ...executionFailure(error, mask, code));
+}
+
+function executionFailure(error: unknown, mask: (text: string) => string, code: string): ComposioReply {
   const timedOut = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
   const provider = error instanceof ComposioHttpError ? error : undefined;
-  sendJson(ctx.res, 502, {
+  return reply(502, {
     error: code,
     cause: (timedOut && "timeout") || (provider && "provider_error") || "unavailable",
     ...(provider ? { providerStatus: provider.status, providerDetail: mask(redactSecrets(provider.message)) } : {}),
@@ -387,6 +409,33 @@ async function missingScopes(
   return config.scopes.filter((scope) => !names.has(scopeName(scope)));
 }
 
+async function activeAccounts(ctx: ApiCtx, access: { key: string | null; principal: string }, cursor: string) {
+  const userIds = composioUserIds(access.principal);
+  const query = new URLSearchParams({ user_ids: userIds.join(","), statuses: "ACTIVE", limit: "100" });
+  if (cursor) query.set("cursor", cursor);
+  const data = access.key ? await request(ctx, access.key, `/connected_accounts?${query}`) : NO_COMPOSIO;
+  if (!Array.isArray(data.items)) throw new Error("Invalid accounts");
+  return {
+    accounts: data.items.filter((item) => usableAccount(item, userIds)),
+    nextCursor: typeof data.next_cursor === "string" ? data.next_cursor : null,
+  };
+}
+
+export async function connectedAccounts(ctx: ApiCtx, cursor: string): Promise<ComposioReply> {
+  const access = await resolveAccess(ctx, true);
+  if (Array.isArray(access)) return access;
+  try {
+    const { accounts, nextCursor } = await activeAccounts(ctx, access, cursor);
+    return reply(200, {
+      items: accounts.map((item) => ({ id: item.id, toolkit: item.toolkit.slug, ...accountLabel(item) })),
+      nextCursor,
+    });
+  } catch (error) {
+    reportFailure("composio: accounts", access.key ? maskedError(access.key, error) : error);
+    return reply(502, { error: "composio_unavailable" });
+  }
+}
+
 async function connections(ctx: ApiCtx): Promise<void> {
   const access = await credential(ctx, true);
   if (!access) return;
@@ -394,16 +443,11 @@ async function connections(ctx: ApiCtx): Promise<void> {
   if (!access.key && !connectorApps(servers).length) return composioUnavailable(ctx, 403);
   const cursor = ctx.url.searchParams.get("cursor") ?? "";
   if (cursor.length > 2048) return sendJson(ctx.res, 400, { error: "bad_cursor" });
-  const userIds = composioUserIds(access.principal);
-  const query = new URLSearchParams({ user_ids: userIds.join(","), statuses: "ACTIVE", limit: "100" });
-  if (cursor) query.set("cursor", cursor);
   try {
-    const [data, external] = await Promise.all([
-      access.key ? request(ctx, access.key, `/connected_accounts?${query}`) : NO_COMPOSIO,
+    const [{ accounts, nextCursor }, external] = await Promise.all([
+      activeAccounts(ctx, access, cursor),
       cursor ? [] : ctx.deps.mcpToolService.appConnections(access.principal, servers),
     ]);
-    if (!Array.isArray(data.items)) throw new Error("Invalid accounts");
-    const accounts = data.items.filter((item) => usableAccount(item, userIds));
     await wakeConfirmedLinks(ctx, accounts).catch(reportFailureAs("composio: connection wake", undefined));
     const configIds = [
       ...new Set(
@@ -446,7 +490,7 @@ async function connections(ctx: ApiCtx): Promise<void> {
     ctx.res.setHeader("Cache-Control", "no-store");
     return sendJson(ctx.res, 200, {
       items,
-      nextCursor: typeof data.next_cursor === "string" ? data.next_cursor : null,
+      nextCursor,
     });
   } catch (error) {
     reportFailure("composio: connections", access.key ? maskedError(access.key, error) : error);
@@ -492,13 +536,20 @@ async function disconnect(ctx: ApiCtx): Promise<void> {
 }
 
 async function tools(ctx: ApiCtx): Promise<void> {
-  const access = await credential(ctx);
-  if (!access) return;
   const toolkit = ctx.url.searchParams.get("toolkit") ?? "";
   const query = ctx.url.searchParams.get("query") ?? "";
   const cursor = ctx.url.searchParams.get("cursor") ?? "";
+  sendJson(ctx.res, ...(await composioTools(ctx, { toolkit, query, cursor })));
+}
+
+export async function composioTools(
+  ctx: ApiCtx,
+  { toolkit, query, cursor }: { toolkit: string; query: string; cursor: string },
+): Promise<ComposioReply> {
+  const access = await resolveAccess(ctx, false);
+  if (Array.isArray(access)) return access;
   if (!isToolkitId(toolkit) || query.length > 1000 || cursor.length > 2048)
-    return sendJson(ctx.res, 400, { error: "invalid_query" });
+    return reply(400, { error: "invalid_query" });
   const params = new URLSearchParams({ toolkit_slug: toolkit, query, limit: "25", toolkit_versions: "latest" });
   if (cursor) params.set("cursor", cursor);
   try {
@@ -513,21 +564,25 @@ async function tools(ctx: ApiCtx): Promise<void> {
         version: item.version,
         input_parameters: item.input_parameters,
       }));
-    return sendJson(ctx.res, 200, {
+    return reply(200, {
       items,
       nextCursor: typeof data.next_cursor === "string" ? data.next_cursor : null,
     });
   } catch (error) {
     reportFailure("composio: tools", maskedError(access.key, error), `toolkit=${toolkit}`);
-    return sendJson(ctx.res, 502, { error: "composio_unavailable" });
+    return reply(502, { error: "composio_unavailable" });
   }
 }
 
 async function execute(ctx: ApiCtx): Promise<void> {
-  if (!ctx.capability || ctx.actor) return sendJson(ctx.res, 403, { error: "agent_capability_required" });
-  const access = await credential(ctx);
-  if (!access) return;
-  const body = ctx.body as Record<string, unknown> | null;
+  sendJson(ctx.res, ...(await executeComposio(ctx, ctx.body)));
+}
+
+export async function executeComposio(ctx: ApiCtx, input: unknown): Promise<ComposioReply> {
+  if (!ctx.capability || ctx.actor) return reply(403, { error: "agent_capability_required" });
+  const access = await resolveAccess(ctx, false);
+  if (Array.isArray(access)) return access;
+  const body = input as Record<string, unknown> | null;
   if (
     !body ||
     Object.keys(body).some((key) => !["tool", "accountId", "version", "arguments"].includes(key)) ||
@@ -543,7 +598,7 @@ async function execute(ctx: ApiCtx): Promise<void> {
     typeof body.arguments !== "object" ||
     Array.isArray(body.arguments)
   )
-    return sendJson(ctx.res, 400, {
+    return reply(400, {
       error: "invalid_execution",
       message: "Supply tool, accountId, a concrete version, and arguments only.",
     });
@@ -555,10 +610,10 @@ async function execute(ctx: ApiCtx): Promise<void> {
         nullIfNotFound(access.key, `tool ${resource}`),
       ),
     ]);
-    if (!owned) return sendJson(ctx.res, 403, { error: "connection_not_authorized" });
+    if (!owned) return reply(403, { error: "connection_not_authorized" });
     const { account, toolkit } = owned;
     if (!tool)
-      return sendJson(ctx.res, 404, {
+      return reply(404, {
         error: "tool_not_found",
         message: "No such tool at this version. Search the toolkit's tools for its current slug and version.",
       });
@@ -567,9 +622,9 @@ async function execute(ctx: ApiCtx): Promise<void> {
       (tool.toolkit as { slug?: string } | undefined)?.slug !== toolkit ||
       tool.version !== body.version
     )
-      return sendJson(ctx.res, 403, { error: "tool_not_authorized" });
+      return reply(403, { error: "tool_not_authorized" });
     if (!composioUserIds(access.principal).includes(String(account.user_id)))
-      return sendJson(ctx.res, 403, { error: "connection_not_authorized" });
+      return reply(403, { error: "connection_not_authorized" });
     audit(ctx, {
       principalId: access.principal,
       action: "composio.execute.started",
@@ -594,7 +649,7 @@ async function execute(ctx: ApiCtx): Promise<void> {
       resource,
       scopeLabel: ctx.capability.scopeId,
     });
-    return sendJson(ctx.res, 200, {
+    return reply(200, {
       data: result.data,
       successful: result.successful === true,
       error: result.error ?? null,
@@ -608,7 +663,7 @@ async function execute(ctx: ApiCtx): Promise<void> {
     });
     const mask = createExactSecretValueMasker([access.key]);
     reportFailure("composio: execute", maskedError(access.key, error), `tool=${body.tool}`);
-    return sendExecutionFailure(ctx, error, mask, "composio_execution_failed");
+    return executionFailure(error, mask, "composio_execution_failed");
   }
 }
 
@@ -669,7 +724,8 @@ async function slackStatus(ctx: ApiCtx): Promise<void> {
   if (principal) {
     try {
       if (!(await activePrincipal(ctx.deps, principal))) return sendJson(ctx.res, 403, { error: "forbidden" });
-      if (await capabilityRefused(ctx, principal)) return;
+      const refusal = await capabilityRefusal(ctx, principal);
+      if (refusal) return sendJson(ctx.res, ...refusal);
       const native = await nativeSlackConnection(ctx, principal);
       if (native)
         return sendJson(ctx.res, 200, {

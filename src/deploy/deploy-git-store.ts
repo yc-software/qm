@@ -1,9 +1,10 @@
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { type FileHandle, mkdir, mkdtemp, open, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { LRUCache } from "lru-cache";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { DurableByteStore } from "../files/durable-byte-store.ts";
 import { collectBytes } from "../util/bytes.ts";
@@ -37,6 +38,13 @@ export interface DeployGitStore {
   }): Promise<string>;
   treeOf(appId: string, commitSha: string): Promise<DeployGitTreeFile[]>;
   filesOf(appId: string, commitSha: string, paths?: string[]): Promise<DeployGitInputFile[]>;
+  readChunk(
+    appId: string,
+    commit: string,
+    path: string,
+    offset: number,
+    maxBytes: number,
+  ): Promise<{ data: Uint8Array; sizeBytes: number } | null>;
   filesIn(appId: string, entries: readonly DeployGitBlobRef[]): Promise<DeployGitInputFile[]>;
   bundle(appId: string, commitSha: string): Promise<Uint8Array>;
   setRef(appId: string, ref: string, sha: string): Promise<void>;
@@ -79,13 +87,13 @@ export function createDeployGitStore(opts: DeployGitStoreOptions = {}): DeployGi
 
   async function gitResult(
     args: string[],
-    options: { cwd?: string; okExitCodes?: number[]; input?: string } = {},
+    options: { cwd?: string; okExitCodes?: number[]; input?: string; outputFd?: number } = {},
   ): Promise<GitResult> {
     const ok = new Set(options.okExitCodes ?? [0]);
     return new Promise((resolveGit, rejectGit) => {
       const child = spawn(gitBin, args, {
         cwd: options.cwd,
-        stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+        stdio: [options.input === undefined ? "ignore" : "pipe", options.outputFd ?? "pipe", "pipe"],
       });
       if (options.input !== undefined) {
         child.stdin!.on("error", rejectGit);
@@ -93,7 +101,7 @@ export function createDeployGitStore(opts: DeployGitStoreOptions = {}): DeployGi
       }
       const stdout: Buffer[] = [];
       const stderr: Buffer[] = [];
-      child.stdout!.on("data", (d) => stdout.push(Buffer.from(d)));
+      child.stdout?.on("data", (d) => stdout.push(Buffer.from(d)));
       child.stderr!.on("data", (d) => stderr.push(Buffer.from(d)));
       child.on("error", rejectGit);
       child.on("close", (code) => {
@@ -102,6 +110,13 @@ export function createDeployGitStore(opts: DeployGitStoreOptions = {}): DeployGi
       });
     });
   }
+
+  const closeBlob = (file: FileHandle) => file.close().catch(swallowAs("deploy-git: close source blob", undefined));
+  const blobs = new LRUCache<string, { file: FileHandle; sizeBytes: number }>({
+    max: 16,
+    dispose: ({ file }) => void closeBlob(file),
+  });
+
   const git = async (
     args: string[],
     options: { cwd?: string; okExitCodes?: number[]; input?: string } = {},
@@ -314,6 +329,32 @@ export function createDeployGitStore(opts: DeployGitStoreOptions = {}): DeployGi
       const wanted = paths ? new Set(paths.map(normalizeRelPath)) : null;
       const entries = await treeOf(appId, commitSha);
       return filesIn(appId, wanted ? entries.filter((entry) => wanted.has(entry.path)) : entries);
+    },
+    async readChunk(appId, commit, path, offset, maxBytes) {
+      const key = JSON.stringify([appId, commit, path]);
+      let blob = blobs.get(key);
+      if (!blob) {
+        const entry = (await treeOf(appId, commit)).find((file) => file.path === path);
+        if (!entry) return null;
+        const repo = repoPath(appId);
+        const temp = join(repo, randomUUID());
+        const file = await open(temp, "wx+", 0o600);
+        try {
+          await rm(temp);
+          await gitResult(["--git-dir", repo, "cat-file", "blob", entry.sha], { outputFd: file.fd });
+        } catch (error) {
+          await closeBlob(file);
+          throw error;
+        }
+        blob = { file, sizeBytes: entry.size };
+        blobs.set(key, blob);
+      }
+      const { file, sizeBytes } = blob;
+      if (offset && offset >= sizeBytes) return null;
+      const data = Buffer.alloc(Math.min(maxBytes, sizeBytes - offset));
+      const { bytesRead } = await file.read(data, 0, data.length, offset);
+      if (bytesRead !== data.length) throw new Error(`Incomplete git blob ${commit}:${path} at offset ${offset}`);
+      return { data, sizeBytes };
     },
     filesIn,
     async bundle(appId, commitSha) {

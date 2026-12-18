@@ -267,7 +267,7 @@ export function artifactPath(id: string, name: string): string {
 }
 
 const DEFAULT_LIMIT = 50;
-const MAX_LIMIT = 200;
+export const MAX_FILE_PAGE_SIZE = 200;
 
 export function encodeCursor(a: FileArtifact): string {
   return Buffer.from(`${a.createdAt}|${a.id}`, "utf8").toString("base64url");
@@ -285,5 +285,5 @@ export function decodeCursor(cursor: string): { createdAt: number; id: string } 
 
 export function clampLimit(limit?: number): number {
   if (limit == null || !Number.isFinite(limit) || limit <= 0) return DEFAULT_LIMIT;
-  return Math.min(Math.floor(limit), MAX_LIMIT);
+  return Math.min(Math.floor(limit), MAX_FILE_PAGE_SIZE);
 }

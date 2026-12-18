@@ -27,6 +27,8 @@ const EXPORT_HEADERS = ["authorization", "accept"] as const;
 const WEBHOOK_HEADERS = [...FORWARD_WEBHOOK_HEADERS, "authorization"] as const;
 
 export function matchPublicPassthrough(method: string, pathname: string): PublicPassthroughMatch | null {
+  if (pathname === "/mcp" && (method === "POST" || method === "GET"))
+    return { headers: [...BEARER_HOST_HEADERS, "accept", "mcp-protocol-version", "origin"], forwardSearch: false };
   if (
     (pathname === "/v1/slack/managed/installation" && (method === "POST" || method === "DELETE")) ||
     (pathname === "/v1/slack/managed/events" && method === "POST")

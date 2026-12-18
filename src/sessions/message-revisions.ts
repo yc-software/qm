@@ -1,6 +1,7 @@
 import type { SessionStore } from "./session-store.ts";
 import { isoFromTs, speakerAttrs, xmlAttrEscape, xmlEscape } from "../util/message-tag.ts";
-import { isHidden, isShownReply, type Item } from "./items.ts";
+import { visibleMessageEntries } from "./session-share.ts";
+import { isHidden, isShownReply, messageTs, type Item } from "./items.ts";
 
 export interface MessageRevisionPayload {
   action: "edited" | "deleted";
@@ -50,6 +51,39 @@ export function latestShownReply(items: readonly Item[]): string | undefined {
   );
   const reply = items.findLast((item) => isShownReply(item) && !isHidden(item) && !deleted.has(item.seq));
   return reply && messageVersions(reply, items).at(-1)!.text;
+}
+
+export async function currentTranscriptMessages(
+  sessions: Pick<SessionStore, "visibleItems">,
+  sessionId: string,
+  actorId: string,
+  items: readonly Item[],
+  beforeSeq?: number,
+) {
+  const visible = items.filter((item) => !isHidden(item));
+  const timestamps = visible.flatMap((item) => messageTs(item) ?? []);
+  const later =
+    beforeSeq && timestamps.length
+      ? await sessions.visibleItems(sessionId, actorId, {
+          sinceSeq: beforeSeq,
+          revisionTimestamps: timestamps,
+          transcript: true,
+        })
+      : [];
+  const edits = new Map<number | string, string | null>();
+  for (const item of [...visible, ...later]) {
+    const revision = messageRevision(item);
+    if (!revision || isHidden(item)) continue;
+    const key = revision.targetSeq ?? revision.ts;
+    if (key !== undefined) edits.set(key, revision.action === "deleted" ? null : (revision.text ?? ""));
+  }
+  return visibleMessageEntries(visible).flatMap(({ item, role, text }) => {
+    if (item.kind === "AgentMessage" && !isShownReply(item)) return [];
+    const { seq, author, createdAt } = item;
+    const edit = edits.has(seq) ? edits.get(seq) : edits.get(messageTs(item) ?? seq);
+    const kind = role === "assistant" ? "AgentMessage" : item.kind;
+    return edit === null ? [] : [{ seq, kind, author, text: edit ?? text, createdAt }];
+  });
 }
 
 export async function currentVersions(
