@@ -1,3 +1,4 @@
+import { nextIntervalSlot } from "../../plugins/chassis/src/cron.ts";
 import { Cron as Croner } from "croner";
 import type { CronSchedule } from "../triggers/types.ts";
 import { isObj } from "../util/objects.ts";
@@ -178,6 +179,5 @@ export function advanceNextFireAt(schedule: CronSchedule, firedAt: number): numb
   if (isCalendarSchedule(schedule)) return nextCalendarFireAfter(schedule, firedAt);
   const everyMs = finitePositiveMs(schedule.everyMs, "schedule.everyMs");
   if (everyMs === undefined) return undefined;
-  const next = firedAt + everyMs;
-  return schedule.until !== undefined && next > schedule.until ? undefined : next;
+  return nextIntervalSlot(schedule, firedAt);
 }

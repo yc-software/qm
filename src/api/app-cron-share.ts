@@ -3,7 +3,6 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { App, AppDeps, CronCopy, VisibleCron } from "./app-types.ts";
 import type { CronPatch } from "../cron/cron-store.ts";
-import { intervalEnd } from "../cron/schedule.ts";
 import type { Cron, CronOrigin, CronSchedule } from "../triggers/types.ts";
 import { isSharedScope, parseScopeId, scopeId, type Destination, type ScopeId } from "../types.ts";
 import { personaWornBy } from "../personas/persona-service.ts";
@@ -65,7 +64,7 @@ export function deliversToOwner(cron: Pick<Cron, "destination" | "ownerScopeId" 
 
 function scheduleText(s: CronSchedule): string {
   if (s.cron) return `\`${s.cron}\`${s.timezone ? ` (${s.timezone})` : ""}`;
-  if (s.everyMs) return `every ${Math.max(1, Math.round(s.everyMs / 60_000))} min${intervalEnd(s)}`;
+  if (s.everyMs) return `every ${Math.max(1, Math.round(s.everyMs / 60_000))} min`;
   return "once";
 }
 

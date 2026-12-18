@@ -84,6 +84,7 @@ test("an interval wakes through its last slot, then retires even after scheduler
     createdBy: "U1",
     ownerScopeId: personalScope("U1"),
   });
+  now += 250;
   for (let i = 0; i < 3; i++) {
     await scheduler.tick();
     assert.equal(calls.length, i + 1);

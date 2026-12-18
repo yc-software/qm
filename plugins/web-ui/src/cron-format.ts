@@ -1,5 +1,6 @@
 import { addDays, isSameDay } from "date-fns";
 import { TZDate } from "@date-fns/tz";
+import { nextIntervalSlot } from "../../chassis/src/cron.ts";
 import { relTime } from "./ui.ts";
 
 export interface CronTimingView {
@@ -52,10 +53,9 @@ export function cronScheduleDetail(c: CronTimingView): string {
 export function cronNextFire(c: CronTimingView): number | null {
   if (c.archived || !c.enabled) return null;
   if (c.nextFireAt != null && Number.isFinite(c.nextFireAt)) return c.nextFireAt;
-  if (c.schedule.cron || c.schedule.until != null) return null;
+  if (c.schedule.cron) return null;
   if (c.lastFiredAt == null) return c.schedule.firstFireAt ?? c.createdAt;
-  if (c.schedule.everyMs == null) return null;
-  return c.lastFiredAt + c.schedule.everyMs;
+  return nextIntervalSlot(c.schedule, c.lastFiredAt) ?? null;
 }
 
 export function cronRunSummary(c: CronTimingView, now = Date.now()): string {

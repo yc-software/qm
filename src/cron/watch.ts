@@ -9,7 +9,7 @@ export function isBangCommand(task: string): boolean {
   return /^!(run|scratch)\s/.test(task.trimStart());
 }
 
-export const WATCH_KEY_MAX_LENGTH = 256;
+export const WATCH_KEY_MAX_LENGTH = "github.com/".length + 39 + 1 + 100 + 1 + String(Number.MAX_SAFE_INTEGER).length;
 
 export function validWatchKey(value: unknown): value is string {
   return (
