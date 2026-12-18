@@ -4407,8 +4407,6 @@ CREATE INDEX audit_log_by_at ON public.audit_log USING btree (at DESC);
 
 CREATE UNIQUE INDEX audit_log_by_idempotency_key ON public.audit_log USING btree (tenant_id, idempotency_key) WHERE (idempotency_key IS NOT NULL);
 
-CREATE INDEX audit_log_by_long_resource ON public.audit_log USING btree (tenant_id, action, md5(resource), at DESC, id DESC) WHERE ((octet_length(action) + octet_length(resource)) > 2000);
-
 CREATE INDEX audit_log_by_resource ON public.audit_log USING btree (tenant_id, action, resource, at DESC, id DESC) WHERE ((octet_length(action) + octet_length(resource)) <= 2000);
 
 CREATE INDEX audit_log_by_scope_at ON public.audit_log USING btree (scope_label, at DESC);
@@ -6093,4 +6091,3 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0066-p
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0067-session-counts', '5dfde0eb5455c6072dce9e3397d128e587119f4446b0c609435a176b7a5f110d');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0068-backfill-session-counts', 'c3f7a184315d39ffe29a8a7913685735cd66815739052c4c2a93666aca2d0329');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0069-audit-resources-trgm', 'fa9dc028066ec697eb3d8f4d9ca927d42e20015566db8f2bb75df644b867fcd9');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0070-audit-long-resource-lookup', 'e776eb03dc98255e1d7143bf8dabbc033a2fbf855346caf65f52811e4f8bd3e5');

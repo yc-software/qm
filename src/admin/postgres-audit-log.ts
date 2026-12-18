@@ -170,43 +170,24 @@ export function createPostgresAuditLog(connectionString: string): AuditLog {
             }
             return from((await newest(limit)).lo);
           };
-          if (found.length > PROBED_KEYS)
+          if (!found.length) return [];
+          if (
+            found.length > PROBED_KEYS ||
+            found.some((key) => Buffer.byteLength(only) + Buffer.byteLength(key) > COMPACT_KEY_BYTES)
+          )
             return windowed(like, (params, page) => {
               const where = `${filter(params)} AND ${like(params)}`;
               return `SELECT at, id FROM audit_log WHERE ${where} ${order} LIMIT ${page}`;
             });
-          if (!found.length) return [];
-          const short: string[] = [];
-          const long: string[] = [];
-          for (const key of found)
-            (Buffer.byteLength(only) + Buffer.byteLength(key) <= COMPACT_KEY_BYTES ? short : long).push(key);
-          if (!long.length && scopeLabel === undefined && principalId === undefined)
-            return windowed(
-              (params) => `resource = ANY($${params.push(short)}::text[]) AND ${COMPACT}`,
-              (params, page) => {
-                const where = `${filter(params)} AND resource = k.key AND ${COMPACT}`;
-                return `SELECT top.* FROM unnest($${params.push(short)}::text[]) k(key) CROSS JOIN LATERAL (
-                  SELECT at, id FROM audit_log WHERE ${where} ${order} LIMIT ${page}
-                ) top ${order} LIMIT ${page}`;
-              },
-            );
-          const params: unknown[] = [];
-          const where = filter(params);
-          const page = `$${params.push(limit)}`;
-          const rows = await run(
-            `SELECT ${COLS} FROM (
-               SELECT events.* FROM unnest($${params.push(short)}::text[]) k(key) CROSS JOIN LATERAL (
-                 SELECT ${COLS}, id FROM audit_log WHERE ${where} AND resource = k.key AND ${COMPACT} ${order} LIMIT ${page}
-               ) events
-               UNION ALL
-               SELECT events.* FROM unnest($${params.push(long)}::text[]) k(key) CROSS JOIN LATERAL (
-                 SELECT ${COLS}, id FROM audit_log WHERE ${where} AND md5(resource) = md5(k.key) AND resource = k.key
-                   AND ${KEY_BYTES} > ${COMPACT_KEY_BYTES} ${order} LIMIT ${page}
-               ) events
-             ) events ${order} LIMIT ${page}`,
-            params,
+          return windowed(
+            (params) => `resource = ANY($${params.push(found)}::text[]) AND ${COMPACT}`,
+            (params, page) => {
+              const where = `${filter(params)} AND resource = k.key AND ${COMPACT}`;
+              return `SELECT top.* FROM unnest($${params.push(found)}::text[]) k(key) CROSS JOIN LATERAL (
+                SELECT at, id FROM audit_log WHERE ${where} ${order} LIMIT ${page}
+              ) top ${order} LIMIT ${page}`;
+            },
           );
-          return rows.map(rowToEvent);
         },
         { readOnlySnapshot: true },
       );
