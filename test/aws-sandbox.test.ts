@@ -311,7 +311,7 @@ for (const writer of ["teardown", "reaper"] as const) {
     await sb.writeFile(handle, "retired.txt", "must not return");
     if (writer === "reaper") {
       await sb.teardown(handle);
-      await store.merge(scope, { lastActivityMs: 2, lastSnapshotMs: 1 });
+      await store.merge(scope, { lastActivityMs: 2, homeDirty: true });
     }
     const uploading = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
