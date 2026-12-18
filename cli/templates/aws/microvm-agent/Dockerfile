@@ -28,10 +28,10 @@ RUN curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-aarch64-2.36.5.zip
   && aws --version
 
 RUN ARCH="$(uname -m)" && case "$ARCH" in \
-      x86_64) LS_ARCH=amd64; LS_SHA=eb75a3de5cab03875cdae9f5f539e6aedadd66607003d9b1e7a9077948818ba0 ;; \
-      aarch64) LS_ARCH=arm64; LS_SHA=9585f5a508516bd66af2b2376bab4de256a5ef8e2b73ec760559e679628f2d59 ;; \
+      x86_64) LS_ARCH=amd64; LS_SHA=880ccafc9514650c4a2a0cc78eb1e61aaad95dd3e86e877c8694f955c9095436 ;; \
+      aarch64) LS_ARCH=arm64; LS_SHA=4d375a66653e4a9b27a5b38ce9cb73681c39893ba0485f81ab860d4cd427e642 ;; \
       *) echo "unsupported arch $ARCH" && exit 1 ;; esac \
-  && curl -fsSL "https://github.com/benbjohnson/litestream/releases/download/v0.3.13/litestream-v0.3.13-linux-${LS_ARCH}.tar.gz" -o /tmp/litestream.tgz \
+  && curl -fsSL "https://github.com/benbjohnson/litestream/releases/download/v0.3.14/litestream-v0.3.14-linux-${LS_ARCH}.tar.gz" -o /tmp/litestream.tgz \
   && echo "${LS_SHA}  /tmp/litestream.tgz" | sha256sum -c - \
   && tar -xzf /tmp/litestream.tgz -C /usr/local/bin litestream \
   && rm /tmp/litestream.tgz \
