@@ -178,6 +178,7 @@ export interface RunStore {
   onTerminal(listener: (run: Run) => void): void;
 
   get(runId: string): Promise<Run | null>;
+  getMany(ids: readonly string[]): Promise<Run[]>;
 
   requestSources(
     tenant: Tenant,

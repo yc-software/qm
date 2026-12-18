@@ -628,13 +628,15 @@ export function createTurnMethods(
             ? `${req.surface}:${conversation.channelRef ?? conversation.threadRef}:ambient:${origin.messageTs}`
             : undefined;
         const prefs = req.midTurn ? { midTurn: req.midTurn } : {};
+        const slack = spineRouted && req.surface === "slack";
+        if (slack && stopsLiveWork(incoming, true) && !tenant) throw new Error("Slack stop requires a bound tenant");
         const routes = await liveRoutesFor(
           treeDeps,
           conversation,
           incoming,
           prefs,
           ambientRef,
-          spineRouted && req.surface === "slack" ? tenant : undefined,
+          slack ? tenant : undefined,
           redeliveryKey,
         );
         if (!routes) return { status: "silent" };

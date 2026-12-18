@@ -67,8 +67,12 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
   }
   const { close: closeWatch, ...watch } = createRunWatch(connectionString, pg, getRun);
   function loaded(claim: () => Promise<ClaimedRow[]>): Promise<Run[]> {
-    return claimThenLoad(claim, async (ids) =>
-      (await q("SELECT * FROM runs WHERE id = ANY($1)", [ids])).rows.map(rowToRun),
+    return claimThenLoad(claim, getMany);
+  }
+  async function getMany(ids: readonly string[]) {
+    if (!ids.length) return [];
+    return (await q("SELECT * FROM runs WHERE tenant_id = qm_bound_tenant() AND id = ANY($1)", [ids])).rows.map(
+      rowToRun,
     );
   }
   const terminalListeners: Array<(run: Run) => void> = [];
@@ -285,6 +289,7 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
     },
 
     get: getRun,
+    getMany,
 
     async editPendingText(runId: string, text: string, expectedText: string): Promise<boolean> {
       const { rowCount } = await q(
