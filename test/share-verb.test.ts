@@ -417,6 +417,7 @@ test("a non-member can't share into a scope they're not in (forbidden), but an o
   const move = { type: "deploy", id: "D1", scope: scopeId("channel", "C9"), move: true } as const;
   assert.equal(((await svc.shareArtifact(move, cap("U1"))) as { code?: string }).code, "forbidden");
   state.admins.add("U1");
+  assert.equal((await svc.shareArtifact({ ...move, type: "file", id: "F1", move: false }, cap("U1"))).ok, false);
   const ok = await svc.shareArtifact(move, cap("U1"));
   assert.ok(ok.ok, JSON.stringify(ok));
   assert.deepEqual(state.moves, [{ type: "deploy", id: "D1", toScope: scopeId("channel", "C9"), movedBy: "U1" }]);

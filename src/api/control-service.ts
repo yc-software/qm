@@ -1052,7 +1052,8 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
         };
       const toKind = parseScopeId(toScope).kind;
       const reachesTarget = async () =>
-        (await app.belongsToScope(capability.actorId, toScope)) || (await asOrgAdmin(app, capability));
+        (await app.belongsToScope(capability.actorId, toScope)) ||
+        (req.type === "deploy" && toKind !== "persona" && (await asOrgAdmin(app, capability)));
 
       const isOrg = toKind === "org";
       const orgSkillCede = isOrg && req.type === "skill" && !remove;
