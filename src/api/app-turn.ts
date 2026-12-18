@@ -254,7 +254,7 @@ export function createTurnMethods(
     run: Run | undefined,
     tree: boolean,
     botRunsOnly = false,
-    viewer?: string,
+    post?: Awaited<ReturnType<typeof stopOwner>>,
   ): Promise<boolean> {
     if (!deps.signals) return false;
     const stopDeps = { sessions: deps.sessions, runs: deps.runs, signals: deps.signals };
@@ -263,10 +263,7 @@ export function createTurnMethods(
     const stop = async () => {
       const session = await deps.sessions.getByThread(threadRef);
       if (session && tree) {
-        if (viewer) {
-          const runs = await sessionTreeRuns(deps.sessions, deps.runs, session);
-          if ((await runsVisibleTo(runs, viewer)).length !== runs.length) return false;
-        }
+        if (post && !(await post.allows(session))) return false;
         const stopped = await stopSessionTree(stopDeps, session, reason, botRunsOnly);
         await deps.settleTreeWakes?.(session, botRunsOnly);
         return stopped;
@@ -662,20 +659,16 @@ export function createTurnMethods(
           ...candidate,
           route: routeIncoming(incoming, candidate.turn, prefs),
         }));
-        let postRef: string | undefined;
+        let post: Awaited<ReturnType<typeof stopOwner>>;
         if (spineRouted && req.surface === "slack" && stopsLiveWork(incoming, true)) {
           if (!tenant) throw new Error("Slack stop requires a bound tenant");
-          const owner = await stopOwner(deps, tenant, conversation, conversationScope(conversation, actor.id));
-          if (owner && owner !== ambientRef) {
-            const [target] = await liveTurnsFor(owner, undefined, true);
-            if (target && routeIncoming(incoming, target.turn, prefs).kind === "abort") postRef = owner;
-          }
+          post = await stopOwner(deps, tenant, conversation, incoming, runsVisibleTo);
         }
         const live = routes.find(({ route }) => route.kind !== "turn") ?? routes[0];
         const route = live?.route ?? routeIncoming(incoming, null, prefs);
-        if (postRef || route.kind === "abort") {
+        if (post || route.kind === "abort") {
           const stopped = await withCurrentRoster(async () => {
-            const posted = postRef ? await stopThread(postRef, undefined, true, incoming.bot, actor.id) : false;
+            const posted = post ? await stopThread(post.threadRef, undefined, true, incoming.bot, post) : false;
             if (route.kind !== "abort") return posted;
             const own = candidates.find(({ run }) => run?.sessionId === conversation.threadRef)?.run;
             let any = await stopThread(conversation.threadRef, own, true, incoming.bot);

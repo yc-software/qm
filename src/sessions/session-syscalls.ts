@@ -739,15 +739,12 @@ export async function stopSessionTree(
 }
 
 export async function sessionTreeRuns(
-  sessions: Pick<SessionStore, "childrenOf">,
-  runs: Pick<RunStore, "inFlightForThread">,
+  sessions: Pick<SessionStore, "descendantsOf">,
+  runs: Pick<RunStore, "inFlightForThreads">,
   root: Session,
 ): Promise<Run[]> {
-  const live: Run[] = [];
-  for (const session of await treeSessions(sessions, root)) {
-    live.push(...(await runs.inFlightForThread(session.threadRef)));
-  }
-  return live;
+  const below = await sessions.descendantsOf([root.id]);
+  return runs.inFlightForThreads([root.threadRef, ...below.map((session) => session.threadRef)]);
 }
 
 export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscallsFactory {

@@ -506,38 +506,20 @@ test("a Slack message that names the agent before a bare stop stops the live run
   );
 });
 
-test("a bare stop stops a conversation's subagents even when its own turn is idle", async () => {
-  const built = freshApp();
-  const root = await built.sessions.getOrCreateByThread("dm:D-TREE", "dm", personalScope("U1"));
-  const child = await built.sessions.getOrCreateByThread("agent:main:subagent:tree-child", "dm", personalScope("U1"));
-  await built.sessions.setParentSession(child.id, root.id);
-  const { run: childRun } = await built.runs.enqueue({
-    sessionId: child.threadRef,
-    request: {
-      actor: { id: "U1", type: "internal" },
-      conversation: { kind: "dm", threadRef: child.threadRef, audience: [{ id: "U1", type: "internal" }] },
-      text: "background work",
-      origin: { kind: "direct" },
-    },
-  });
-  assert.ok(await built.runs.claimById(childRun.id, "worker", 30_000));
-  const stop = await built.app.turn(dm("stop", "D-TREE"));
-  assert.equal(stop.stopped, true);
-  assert.deepEqual(
-    (await takeSignals(built.signals, childRun.id)).map((signal) => signal.kind),
-    ["abort"],
-  );
-  assert.equal((await built.runs.list()).filter((r) => r.sessionId === "dm:D-TREE").length, 0, "no turn for the stop");
-});
-
-for (const viaPost of [false, true]) {
-  test(`the starter's stop reaches an idle session's subagents via ${viaPost ? "its post" : "its own thread"}`, async () => {
+for (const via of ["dm", "channel", "post"] as const) {
+  test(`the starter's stop reaches an idle session's subagents via ${via}`, async () => {
+    const viaPost = via === "post";
     const built = freshApp();
     const channel = "C19";
     const rootTs = "1900.9";
-    const threadRef = viaPost ? `slack:${channel}:ambient:1900.1` : `ch:${channel}:${rootTs}`;
+    const reply = {
+      dm: dm("stop", "D-TREE"),
+      post: mention("stop", channel, rootTs),
+      channel: { ...overheard("stop", channel, rootTs), actor },
+    }[via];
+    const threadRef = viaPost ? `slack:${channel}:ambient:1900.1` : reply.conversation.threadRef;
     const scope = viaPost ? "channel:C19" : personalScope("U1");
-    const root = await built.sessions.getOrCreateByThread(threadRef, "channel", scope);
+    const root = await built.sessions.getOrCreateByThread(threadRef, via === "dm" ? "dm" : "channel", scope);
     if (viaPost) {
       const post = await built.deliveries.enqueue({
         destination: { type: "slack", target: channel },
@@ -549,6 +531,7 @@ for (const viaPost of [false, true]) {
           fireKey: "f",
           sourceScopeId: scope,
           sourceSessionId: root.id,
+          sourceRunId: "source",
           sourceThreadRef: threadRef,
         },
       });
@@ -556,43 +539,32 @@ for (const viaPost of [false, true]) {
     }
     const child = await built.sessions.getOrCreateByThread("agent:main:subagent:starter-child", "dm", scope);
     await built.sessions.setParentSession(child.id, root.id);
-    const { run: childRun } = await built.runs.enqueue({
-      sessionId: child.threadRef,
-      request: {
-        actor: { id: "U1", type: "internal" },
-        conversation: { kind: "dm", threadRef: child.threadRef, audience: [{ id: "U1", type: "internal" }] },
-        text: "background work",
-        origin: { kind: "direct" },
-      },
-    });
+    const enqueue = (id: string) => {
+      const actor = { id, type: "internal" as const };
+      const conversation = { kind: "dm" as const, threadRef: child.threadRef, audience: [actor] };
+      const request = { actor, conversation, text: "work", origin: { kind: "direct" as const } };
+      return built.runs.enqueue({
+        sessionId: child.threadRef,
+        request: viaPost ? { ...request, delegatingRunId: "source" } : request,
+      });
+    };
+    const { run: childRun } = await enqueue("U1");
     assert.ok(await built.runs.claimById(childRun.id, "worker", 30_000));
 
     if (viaPost) {
       const unrelated = await built.app.turn(mention("stop", channel, "1900.8"), undefined, undefined, testTenant);
       assert.ok(!unrelated.stopped);
-      const { run: hidden } = await built.runs.enqueue({
-        sessionId: child.threadRef,
-        request: {
-          actor: { id: "U2", type: "internal" },
-          conversation: { kind: "dm", threadRef: child.threadRef, audience: [{ id: "U2", type: "internal" }] },
-          text: "someone else's work",
-          origin: { kind: "direct" },
-        },
-      });
-      const reply = { ...mention("stop", channel, rootTs), deliveryTarget: `${channel}:${rootTs}` };
+      const { run: hidden } = await enqueue("U2");
       assert.equal((await built.app.turn(reply, undefined, undefined, testTenant)).status, "silent");
       assert.deepEqual(await built.runs.inFlightForThread(reply.conversation.threadRef), []);
       assert.deepEqual(await takeSignals(built.signals, childRun.id), []);
       assert.ok(await built.runs.withdraw(hidden.id));
+      const { run: later } = await automationWakeRun(built, threadRef);
+      assert.ok(!(await built.app.turn(reply)).stopped);
+      assert.ok(await built.runs.withdraw(later.id));
     }
-    const starter = await built.app.turn(
-      viaPost
-        ? { ...mention("stop", channel, rootTs), deliveryTarget: `${channel}:${rootTs}` }
-        : { ...overheard("stop", channel, rootTs), actor },
-      undefined,
-      undefined,
-      testTenant,
-    );
+    const starter = await built.app.turn(reply);
+    assert.equal((await built.runs.list()).filter((r) => r.sessionId === threadRef).length, 0, "no turn for the stop");
     assert.equal(starter.stopped, true);
     assert.deepEqual(
       (await takeSignals(built.signals, childRun.id)).map((signal) => signal.kind),
