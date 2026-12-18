@@ -61,8 +61,6 @@ test("Slack replies use the normal composer, show at once, and keep a rejected s
     assert.deepEqual(Object.keys(messages[0]!).sort(), ["clientMessageId", "sessionId", "text"]);
     const press = (label: RegExp) =>
       [...sent()!.querySelectorAll("button")].find((button) => label.test(button.textContent!))!.click();
-    window.dispatchEvent(new window.Event("pagehide"));
-    assert.match(localStorage.getItem("web-ui:drafts")!, /Hello Slack/);
     press(/Retry/);
     await until(() => messages.length === 2 && /Slack denied/.test(sent()?.textContent ?? ""));
     assert.equal(messages[1]!.clientMessageId, messages[0]!.clientMessageId);
@@ -85,6 +83,23 @@ test("Slack replies use the normal composer, show at once, and keep a rejected s
     await until(() => messages.length === 4 && transcriptReads() > beforeUnrecorded);
     assert.equal(document.querySelector(".send-failure"), null);
     assert.equal(document.querySelectorAll("textarea, .empty-chat").length, 1);
+    [recorded, succeed] = [true, false];
+    const last = widget.querySelector("textarea")!;
+    last.value = "Left behind";
+    last.dispatchEvent(new window.Event("input", { bubbles: true }));
+    widget.querySelector("form")!.dispatchEvent(new window.Event("submit", { cancelable: true }));
+    await until(() => !!document.querySelector(".send-failure"));
+    window.dispatchEvent(new window.Event("pagehide"));
+    window.dispatchEvent(new window.Event("pagehide"));
+    await until(() => !document.querySelector(".send-failure"));
+    assert.equal(widget.querySelector("textarea")!.value, "Left behind");
+    assert.match(localStorage.getItem("web-ui:drafts")!, /"Left behind"\]/);
+    widget.querySelector("form")!.dispatchEvent(new window.Event("submit", { cancelable: true }));
+    await until(() => !!document.querySelector(".send-failure"));
+    await h.openSession({ ...session, id: "elsewhere", threadRef: "ch:C123:789.000" });
+    await h.openSession(session);
+    await until(() => document.querySelector<HTMLTextAreaElement>("qm-slack-reply textarea")?.value === "Left behind");
+    assert.equal(document.querySelector(".send-failure"), null);
     assert.equal(
       h.requests.some((path) => path === "/api/turn"),
       false,

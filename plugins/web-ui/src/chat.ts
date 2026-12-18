@@ -382,7 +382,7 @@ export function createChatSurface(
   let liveRow: AgentMessage | undefined;
   let replyDrafts = new Set<Item>();
   let slackReactions = collectReactions([], messageText);
-  const slackOutbox = new SlackOutbox(() => drawActiveChat());
+  const slackOutbox = new SlackOutbox(() => (chatState.host ? drawActiveChat() : readOnly.returnFailedSlackReplies()));
   const steerMessageCache = new WeakMap<WorkBlock["activity"], Array<{ seq: number; message: AgentMessage }>>();
 
   function prepareMessageRows(messages: AgentMessage[], live: AgentMessage | undefined): void {
@@ -563,6 +563,7 @@ export function createChatSurface(
     sideChats.dispose();
     transcriptViewport.dispose();
     transcriptRefreshGeneration++;
+    readOnly.returnFailedSlackReplies();
     readOnly.clear();
     preserveOutgoingWorkingDot(null);
     detachActiveChat();
@@ -925,7 +926,7 @@ export function createChatSurface(
   });
   const onPageHide = (): void => {
     cleanupEphemeral(true);
-    slackOutbox.saveFailedAsDrafts();
+    readOnly.returnFailedSlackReplies();
   };
   window.addEventListener("pagehide", onPageHide);
   const holdUpdateWhileSlackSends = (event: Event): void => {

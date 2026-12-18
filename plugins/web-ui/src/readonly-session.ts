@@ -1,7 +1,8 @@
 import { Agent, type AgentMessage } from "@earendil-works/pi-agent-core";
 import "./slack-reply";
 import type { SlackReply } from "./slack-reply";
-import type { SlackOutbox, SlackPost } from "./slack-outbox";
+import { slackDraftKey, type SlackOutbox, type SlackPost } from "./slack-outbox";
+import { draftAhead, flushDrafts, saveDraft, storedDraft } from "./drafts";
 import {
   runApprovalTurn,
   unresolvedApprovals,
@@ -35,6 +36,7 @@ export type ReadOnlySessionController = {
   retrySlackMessage: (message: AgentMessage) => boolean;
   editableSlackMessage: (message: AgentMessage) => boolean;
   editSlackMessage: (message: AgentMessage) => void;
+  returnFailedSlackReplies: () => void;
   consumeFollowSend: () => boolean;
   activate: (s: CoreSession, container: HTMLElement, sameSession: boolean, messages: AgentMessage[]) => void;
   refreshApprovals: () => Promise<void>;
@@ -143,6 +145,14 @@ export function createReadOnlySession(deps: ReadOnlySessionDeps): ReadOnlySessio
     editableSlackMessage: (message) => Boolean(replyEl?.editable) && deps.slackOutbox.holds(message),
     editSlackMessage: (message) => {
       if (replyEl?.editable) replyEl.restore(deps.slackOutbox.take(message));
+    },
+    returnFailedSlackReplies: () => {
+      for (const { sessionId, draft } of deps.slackOutbox.takeFailed().reverse()) {
+        const key = slackDraftKey(sessionId);
+        if (sessionId === currentSession?.id && replyEl?.editable) replyEl.restore(draft);
+        else saveDraft(key, draftAhead(draft.text, storedDraft(key)));
+      }
+      flushDrafts();
     },
     consumeFollowSend: () => {
       const value = followSend;

@@ -1,7 +1,6 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { Attachment } from "@earendil-works/pi-web-ui";
 import { errMessage } from "../../chassis/src/errors.ts";
-import { flushDrafts, saveDraft, storedDraft } from "./drafts.ts";
 
 export type SlackDraft = { text: string; staged: Attachment[] };
 
@@ -91,13 +90,10 @@ export class SlackOutbox {
     return this.entries.some((entry) => !entry.ts && !entry.message.sendFailure);
   }
 
-  saveFailedAsDrafts(): void {
+  takeFailed(): SlackPost[] {
     const failed = this.entries.filter((entry) => entry.message.sendFailure);
-    for (const sessionId of new Set(failed.map((entry) => entry.post.sessionId))) {
-      const key = slackDraftKey(sessionId);
-      const texts = failed.filter((entry) => entry.post.sessionId === sessionId).map((entry) => entry.post.draft.text);
-      saveDraft(key, [...texts, storedDraft(key)].filter(Boolean).join("\n"));
-    }
-    flushDrafts();
+    this.entries = this.entries.filter((entry) => !failed.includes(entry));
+    if (failed.length) this.redraw();
+    return failed.map((entry) => entry.post);
   }
 }
