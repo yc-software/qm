@@ -49,6 +49,10 @@ export function snapshotDue(
   return !tdOpts?.homeUnchanged || stored?.homeDirty !== false;
 }
 
+export function retryIntervalMs(stored: SnapshotBookkeeping & { createdAtMs: number }, intervalMs: number): number {
+  return Math.max(intervalMs, (stored.lastSnapshotAttemptMs ?? 0) - (stored.lastSnapshotMs ?? stored.createdAtMs));
+}
+
 export async function attemptSnapshot(
   stored: SnapshotBookkeeping | null | undefined,
   record: (patch: SnapshotBookkeeping) => Promise<unknown>,

@@ -311,7 +311,7 @@ for (const writer of ["teardown", "reaper"] as const) {
     await sb.writeFile(handle, "retired.txt", "must not return");
     if (writer === "reaper") {
       await sb.teardown(handle);
-      await store.merge(scope, { lastActivityMs: 2, lastSnapshotMs: 1 });
+      await store.merge(scope, { lastActivityMs: 2, homeDirty: true });
     }
     const uploading = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
@@ -361,6 +361,65 @@ test("failed overlapping preparation releases only its own sandbox lease", async
   assert.equal(fake.s3store.size, 0);
   await sb.teardown(first);
   assert.equal(fake.bodies.get(first.id)?.state, "SUSPENDED");
+});
+
+test("a failed provision skips saving an unchanged home but keeps keep-warm changes for the next save", async () => {
+  const fake = installFakeMicrovm();
+  let failPreparation = false;
+  const sb = makeSandbox(fake, {
+    snapshotIntervalMs: 0,
+    fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
+      if (failPreparation && new URL(String(url)).pathname === "/exec") {
+        failPreparation = false;
+        throw new Error("injected preparation failure");
+      }
+      return fake.fetchImpl(url, init);
+    }) as typeof fetch,
+  });
+  const scope = scopeId("personal", "failed-provision-save");
+  const saves = () => fake.commands.filter((command) => command.includes("agent-home.tar")).length;
+  await sb.teardown(await sb.provision(scope));
+  const saved = saves();
+  failPreparation = true;
+  await assert.rejects(sb.provision(scope), /injected preparation failure/);
+  assert.equal(saves(), saved);
+
+  const warm = await sb.provision(scope);
+  await sb.writeFile(warm, "warm.txt", "kept");
+  await sb.teardown(warm, { keepWarm: true });
+  await sb.teardown(await sb.provision(scope), { homeUnchanged: true });
+  fake.killBody(warm.id);
+  assert.equal(await sb.readFile(await sb.provision(scope), "warm.txt"), "kept");
+});
+
+test("a throttled teardown leaves the home dirty and the maintenance sweep saves it", async () => {
+  const fake = installFakeMicrovm();
+  const sb = makeSandbox(fake, { snapshotIntervalMs: 50 });
+  const scope = scopeId("personal", "throttled-save");
+  await sb.teardown(await sb.provision(scope));
+  const h = await sb.provision(scope);
+  await sb.writeFile(h, "late.txt", "v2");
+  await sb.teardown(h);
+  await sleep(60);
+  await sb.reapDeepIdle!(60_000);
+  assert.equal(fake.bodies.get(h.id)!.state, "SUSPENDED");
+  fake.killBody(h.id);
+  assert.equal(await sb.readFile(await sb.provision(scope), "late.txt"), "v2");
+});
+
+test("the sweep saves a keep-warm home once the provider suspends it", async () => {
+  const fake = installFakeMicrovm();
+  const sb = makeSandbox(fake);
+  const scope = scopeId("personal", "keep-warm-sweep");
+  const h = await sb.provision(scope);
+  await sb.writeFile(h, "job.txt", "done");
+  await sb.teardown(h, { keepWarm: true });
+  await sb.reapDeepIdle!(60_000);
+  assert.equal(fake.s3store.size, 0);
+  await fake.api.suspend(h.id);
+  await sb.reapDeepIdle!(60_000);
+  fake.killBody(h.id);
+  assert.equal(await sb.readFile(await sb.provision(scope), "job.txt"), "done");
 });
 
 test("a computer's chosen image is the microVM image, without the default image's version", async () => {
