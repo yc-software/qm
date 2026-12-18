@@ -1710,9 +1710,14 @@ test("agent reconnects identify the active original even across connection pages
   const f = fixture();
   await f.own();
   f.link("ca_new");
-  const body = { toolkit: "gmail", replaces: "ca_old" };
+  const body = { toolkit: "gmail", replaces: "ca_old", callbackUrl: RETURN_URL };
   const started = await f.invoke("/v1/composio/authorize", body, null, privateCap);
   assert.equal(started.data.accountId, "ca_new");
+  const confirmed = { connected_account_id: "ca_new", toolkit_slug: "gmail" };
+  f.replies.push(confirmed, confirmed);
+  const callback = "/v1/composio/callback?session_uri=opaque";
+  assert.equal((await f.invoke(callback)).location, RETURN_URL);
+  assert.equal((await f.invoke(callback)).location, SETTINGS);
   const user_id = composioUserId(orgId(), "alice");
   const current = { id: "ca_new", user_id, status: "ACTIVE", toolkit: { slug: "gmail" } };
   const old = { ...current, id: "ca_old" };

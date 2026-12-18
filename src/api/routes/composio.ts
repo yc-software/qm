@@ -405,7 +405,7 @@ async function connections(ctx: ApiCtx): Promise<void> {
     if (!Array.isArray(data.items)) throw new Error("Invalid accounts");
     const accounts = data.items.filter((item) => usableAccount(item, userIds));
     const pending = await wakeConfirmedLinks(ctx, accounts).catch(reportFailureAs("composio: connection wake", []));
-    const replacements = await pendingReplacements(ctx, accounts, pending, access, Boolean(cursor || data.next_cursor));
+    const replacementLookup = pendingReplacements(ctx, accounts, pending, access, Boolean(cursor || data.next_cursor));
     const configIds = [
       ...new Set(
         accounts
@@ -430,6 +430,7 @@ async function connections(ctx: ApiCtx): Promise<void> {
         ),
       ),
     );
+    const replacements = await replacementLookup;
     const items = [
       ...(await Promise.all(
         accounts.map(async (item) => ({

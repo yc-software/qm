@@ -96,11 +96,7 @@ async function authorize(ctx: ApiCtx, linkSlack: boolean, callbackUrl: unknown):
       url: typeof callbackUrl === "string" ? callbackUrl : null,
       toolkit,
       expiresAt: Date.now() + 20 * 60_000,
-      ...(ctx.capability &&
-      !callbackUrl &&
-      !linkSlack &&
-      typeof body.replaces === "string" &&
-      ACCOUNT_ID.test(body.replaces)
+      ...(ctx.capability && !linkSlack && typeof body.replaces === "string" && ACCOUNT_ID.test(body.replaces)
         ? { replacement: { accountId: link.connected_account_id, replaces: body.replaces } }
         : {}),
       ...(!linkSlack && typeof body.replaces !== "string"
