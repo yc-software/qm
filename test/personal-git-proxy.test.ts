@@ -137,6 +137,7 @@ test("a live personal PR creation arms one bounded watch only for the author's r
   const body = { method: "POST", url: "https://api.github.com/repos/acme/repo/pulls", credential: github };
   let answer = "stop";
   let steer = false;
+  const client = new AbortController();
   let calls = 0;
   const send = async (extra = {}, claims = {}, status = 201) => {
     const text = JSON.stringify({ ...pull, ...extra });
@@ -144,6 +145,7 @@ test("a live personal PR creation arms one bounded watch only for the author's r
     await credentialRoutes[0]!.handle({
       tenant: testTenant,
       body,
+      req: { signal: client.signal },
       capability: { ...capability, ...claims },
       app: built.app,
       deps: {
@@ -152,6 +154,7 @@ test("a live personal PR creation arms one bounded watch only for the author's r
         autoPilotAsk: async () => {
           calls++;
           if (answer === "offline") throw new Error("private reviewer error");
+          if (answer === "disconnect") client.abort();
           if (steer) {
             steer = false;
             const request: TurnRequest = {
@@ -254,6 +257,10 @@ test("a live personal PR creation arms one bounded watch only for the author's r
   answer = "submit";
   await send({ number: 46 });
   assert.equal(calls, before + 1);
+  assert.equal((await jobs()).length, 5);
+  answer = "disconnect";
+  await send({ number: 48 });
+  assert.ok(client.signal.aborted);
   assert.equal((await jobs()).length, 5);
 });
 

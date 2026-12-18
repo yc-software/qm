@@ -4,10 +4,9 @@ import type { CapabilityClaims } from "../auth/capability-token.ts";
 import { resolveTurnDelivery } from "../core/orchestrator/turn-helpers.ts";
 import { personalCredentialId } from "../credentials/personal-git.ts";
 import { validWatchKey, watchSession } from "../cron/watch.ts";
-import { hookSignal } from "../decisions/hooks.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { Run } from "../runs/run-store.ts";
-import { isDeepStrictEqual } from "node:util";
+import { getSystemErrorName, isDeepStrictEqual } from "node:util";
 import { swallow } from "../util/errors.ts";
 import { ProviderTurnError } from "../core/turn-error.ts";
 import { isCommit } from "../util/git.ts";
@@ -21,12 +20,15 @@ class WatchError extends Error {}
 
 export function watchFailure<T>(stage: string, fallback: T) {
   return (error: unknown) => {
-    const reason =
-      error instanceof WatchError
-        ? error.message
-        : error instanceof ProviderTurnError
-          ? error.code
-          : "unexpected failure";
+    let reason = "unexpected failure";
+    if (error instanceof WatchError) reason = error.message;
+    else if (error instanceof ProviderTurnError) reason = error.code;
+    else if (error instanceof Error) {
+      reason = error.constructor.name;
+      if ("status" in error && typeof error.status === "number") reason += ` HTTP ${error.status}`;
+      if ("errno" in error && typeof error.errno === "number" && Number.isSafeInteger(error.errno) && error.errno < 0)
+        reason += ` ${getSystemErrorName(error.errno)}`;
+    }
     swallow(`auto-pilot: PR watch ${stage}`, reason);
     return fallback;
   };
@@ -51,6 +53,7 @@ async function watchScope(
   sessionId: string,
   policy: ApprovalPolicy | undefined,
   deadline: number,
+  disconnect: AbortSignal | undefined,
 ) {
   if (!deps.autoPilotAsk || run.turnUserSeq == null)
     throw new WatchError("Watch reviewer or original turn unavailable");
@@ -63,26 +66,32 @@ async function watchScope(
   const snapshot = () => followUps(tenant, deps, { sessionId, reply }, run, run);
   const remaining = deadline - Date.now();
   if (remaining <= 0) return "stop";
-  const cancel = AbortSignal.timeout(remaining);
+  const timeout = AbortSignal.timeout(remaining);
+  const signal = disconnect ? AbortSignal.any([disconnect, timeout]) : timeout;
   const { repo, policy: rules, holds, guidance } = policy ?? {};
   const prior = await snapshot();
   if ("why" in prior) {
-    if (prior.stopped) return "stop";
+    if (prior.stopped) {
+      swallow("auto-pilot: PR watch stopped", prior.why);
+      return "stop";
+    }
     throw new WatchError(prior.why);
   }
   const messages = prior.evidence.map(({ text, confirmed }) => ({ text, confirmed }));
-  const signal = hookSignal({ cancel });
   const result = await deps
     .autoPilotAsk(WATCH_SCOPE, JSON.stringify({ repo, rules, holds, guidance, messages }), signal)
     .catch(watchFailure("classification", null));
   const scope = result?.answer.trim();
-  if (scope === "stop" || cancel.aborted) return "stop";
+  if (scope === "stop") return "stop";
+  if (signal.aborted) {
+    swallow("auto-pilot: PR watch stopped", timeout.aborted ? "deadline elapsed" : "broker disconnected");
+    return "stop";
+  }
   const current = await snapshot();
   if ("why" in current || !isDeepStrictEqual(prior.evidence, current.evidence)) {
     swallow("auto-pilot: PR watch stopped", "why" in current ? current.why : "instructions changed");
     return "stop";
   }
-  if (signal.aborted) throw new WatchError("Watch classification timed out");
   if (result === null) return "read";
   if (scope !== "read" && scope !== "monitor" && scope !== "submit" && scope !== "once")
     throw new WatchError(
@@ -100,6 +109,7 @@ export async function watchCreatedPull(
   request: BrokerRequest,
   result: BrokerResult,
   policyFor: (repo: string) => Promise<ApprovalPolicy>,
+  disconnect?: AbortSignal,
 ) {
   if (
     !claims.autoPilot ||
@@ -158,6 +168,7 @@ export async function watchCreatedPull(
     sessionId,
     policy,
     Math.min(live.leaseExpiresAt!, claims.exp || Infinity),
+    disconnect,
   ).catch(watchFailure("scope", "read"));
   if (scope === "stop" || (claims.exp !== 0 && claims.exp <= Date.now()) || !(await liveBrokerRun(deps.runs, claims)))
     return;
