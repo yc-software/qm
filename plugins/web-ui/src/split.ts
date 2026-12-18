@@ -1198,6 +1198,7 @@ class PaneTab implements ITabRenderer {
     const background = paneBackground(panel);
     const sessionId = panelParams(panel).sessionId ?? paneSession(panel)?.id;
     const parent = sessionId ? sessionParent(sessionId) : undefined;
+    const extra = paneHeaderExtra(paneSession(panel)?.id);
     render(
       html`
         ${working ? workingMark() : nothing}
@@ -1226,7 +1227,7 @@ class PaneTab implements ITabRenderer {
             : nothing
         }
         <span class="split-pane-title-text" dir="auto">${title}</span>
-        ${paneHeaderExtra(paneSession(panel)?.id) ?? sessionPersonaChip(paneSession(panel))}
+        ${extra ? html`<span class="split-tab-extra">${extra}</span>` : sessionPersonaChip(paneSession(panel))}
         ${paneSession(panel)?.fireAndForget ? fireAndForgetMark() : nothing}
         ${
           background
@@ -1376,6 +1377,7 @@ class GroupActions implements IHeaderActionsRenderer {
     const single = dockApi?.panels.length === 1;
     const sessionId =
       panel && !paneKindEntry(panelParams(panel)) ? (panelParams(panel).sessionId ?? paneSession(panel)?.id) : null;
+    const extra = paneHeaderExtra(sessionId ?? undefined);
     const maximized = props.api.isMaximized();
     if (single) this.menuOpen = false;
     const closeMenu = (): void => {
@@ -1507,6 +1509,7 @@ class GroupActions implements IHeaderActionsRenderer {
               ${menu}
             </span>`
       }
+      ${extra ? html`<span class="split-group-extra">${extra}</span>` : nothing}
       ${
         panel && !paneKindEntry(panelParams(panel)) && !paneHeaderExtraKey(sessionId ?? undefined)
           ? membersButtonTpl(scope, { sessionId: sessionId ?? null, title: paneSession(panel)?.title?.trim() ?? "" })

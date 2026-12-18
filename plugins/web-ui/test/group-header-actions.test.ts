@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { JSDOM } from "jsdom";
-import { testViteServer } from "./vite-server.ts";
+import { testViteServer, type TestViteServer } from "./vite-server.ts";
 
-async function withTabs(run: (requests: string[]) => Promise<void>): Promise<void> {
+async function withTabs(
+  run: (requests: string[], load: TestViteServer["ssrLoadModule"]) => Promise<void>,
+): Promise<void> {
   const dom = new JSDOM('<!doctype html><div id="app"></div>', { url: "http://localhost/" });
   const requests: string[] = [];
   const list = ["a", "b", "c"].map((id) => ({
@@ -120,7 +122,7 @@ async function withTabs(run: (requests: string[]) => Promise<void>): Promise<voi
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
     requests.length = 0;
-    await run(requests);
+    await run(requests, (url) => vite.ssrLoadModule(url));
   } finally {
     split?.exitSplitIfActive();
     await new Promise((resolve) => setTimeout(resolve, 500));
@@ -132,6 +134,20 @@ async function withTabs(run: (requests: string[]) => Promise<void>): Promise<voi
     }
   }
 }
+
+test("a tab strip shows its active tab's header extra with the pane actions", async () => {
+  await withTabs(async (_requests, load) => {
+    const { html } = await load("lit");
+    const { setPaneHeaderExtra } = await load("/src/pane-header-extras.ts");
+    const href = "https://example.slack.com/archives/C1";
+    setPaneHeaderExtra("b", "people", html`<a class="open-in-surface" href=${href}>Open in Slack</a>`);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const stack = Array.from(document.querySelectorAll(".dv-groupview")).find(
+      (group) => group.querySelectorAll(".dv-tab").length === 2,
+    )!;
+    assert.equal(stack.querySelector(".split-pane-actions .open-in-surface")?.getAttribute("href"), href);
+  });
+});
 
 for (const action of ["Archive session", "Share conversation"]) {
   test(`group ${action} follows the surviving tab after closing the active tab`, async () => {
