@@ -35,10 +35,7 @@ struct NativeAgentBranch: Identifiable, Equatable {
     }
     let end = live ? now.timeIntervalSince1970 * 1000 : conversation.lastActivityAt ?? start
     let seconds = max(0, ((end - start) / 1000).rounded())
-    let units: Set<Duration.UnitsFormatStyle.Unit> =
-      seconds < 3600 ? [.minutes, .seconds] : [.hours, .minutes]
-    let elapsed = Duration.seconds(seconds).formatted(
-      .units(allowed: units, width: .narrow, fractionalPart: .hide(rounded: .down)))
+    let elapsed = Duration.seconds(seconds).elapsedText
     return state == .working ? elapsed : "\(state.rawValue) · \(elapsed)"
   }
 

@@ -129,7 +129,9 @@ final class NativeWorkPresentationTests: XCTestCase {
   func testAnswerKeepsAttentionStatesAndDoesNotHideNextRunThinking() {
     let message = ChatMessage(id: "answer", role: "assistant", text: "Hello", runID: "run")
     let timeline = NativeChatTimeline(messages: [message], items: [], activeRunID: "run")
-    for status: NativeReadOnlyWorkStatus in [.reconnecting, .awaitingInput, .pending] {
+    for status: NativeReadOnlyWorkStatus in [
+      .reconnecting, .awaitingInput, .interrupted, .stopping,
+    ] {
       XCTAssertEqual(
         NativeChatTranscriptSection.grouped(
           timeline.items, activeRunID: "run", status: status
