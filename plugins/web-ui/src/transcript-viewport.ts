@@ -391,8 +391,6 @@ export function createTranscriptViewport(options: { pinPrompt?: () => boolean } 
     button.click();
   }
 
-  let filling = false;
-
   function fillViewport(): void {
     const button = earlierButton();
     if (!button || !scroller || scroller.clientHeight === 0) return;
@@ -400,12 +398,7 @@ export function createTranscriptViewport(options: { pinPrompt?: () => boolean } 
     const size = (stack ?? scroller).getElementsByTagName("*").length;
     if (size === filledAtSize) return;
     filledAtSize = size;
-    filling = true;
-    try {
-      button.click();
-    } finally {
-      filling = false;
-    }
+    button.click();
   }
 
   function catchUpScroll(): boolean {
@@ -602,29 +595,11 @@ export function createTranscriptViewport(options: { pinPrompt?: () => boolean } 
     );
   }
 
-  function showEarlier(messages: readonly { role: string }[]): void {
-    if (filling) open(messages.slice(0, start(messages)));
-    else expand();
-  }
-
-  function expand(seq?: number): boolean {
-    if (openingTurn === undefined || (seq !== undefined && seq >= openingTurn)) return false;
+  function reveal(seq: number): boolean {
+    if (openingTurn === undefined || seq >= openingTurn) return false;
     openingTurn = undefined;
     return true;
   }
 
-  return {
-    open,
-    start,
-    expand,
-    showEarlier,
-    sync,
-    refresh,
-    follow,
-    cancelFollow,
-    hold,
-    beforeRender,
-    afterRender,
-    dispose,
-  };
+  return { open, start, reveal, sync, refresh, follow, cancelFollow, hold, beforeRender, afterRender, dispose };
 }

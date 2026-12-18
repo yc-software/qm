@@ -1674,7 +1674,7 @@ export function createChatSurface(
         ?data-preview=${preview && !hidden}
         ?disabled=${chatState.loadingEarlier}
         @click=${() => {
-          transcriptViewport.showEarlier(chatState.agent?.state.messages ?? []);
+          transcriptViewport.open(chatState.agent?.state.messages.slice(0, hidden) ?? []);
           if (hidden) drawActiveChat();
           else if (preview && chatState.agent) void replaceTranscriptFromItems(chatState.agent);
           else void loadEarlierMessages();
@@ -4148,7 +4148,7 @@ export function createChatSurface(
     scrollToBottom,
     holdTranscript: (element) => transcriptViewport.hold(element),
     revealEntry: (seq: number) => {
-      if (transcriptViewport.expand(seq)) drawActiveChat();
+      if (transcriptViewport.reveal(seq)) drawActiveChat();
       if (chatState.inheritedMessages.some((message) => messageEntrySeqs(message).includes(seq))) {
         chatState.inheritedExpanded = true;
         drawActiveChat();
