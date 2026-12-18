@@ -1,3 +1,4 @@
+import { withRunDelivery } from "./support/slack-delivery.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createSlackDeliverer } from "../src/slack/deliveries.ts";
@@ -53,6 +54,7 @@ function agent() {
   const undeliverable: Array<{ id: string; reason: string }> = [];
   const failed: Array<{ id: string; reason: string }> = [];
   const deliverer = createSlackDeliverer({
+    withRunDelivery,
     core: {
       ackDelivery: async (id: string) => {
         await store.ack(id, Date.now());

@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
-import type { SlackCoreClient } from "../src/slack/index.ts";
+import { createSlackCoreClient, type SlackCoreClient, type SlackCoreClientDeps } from "../src/api/slack-core-client.ts";
+import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createPgPool } from "../src/persistence/pg-pool.ts";
+import { createPostgresLeaderLease } from "../src/persistence/leader-lease.ts";
+import { withRunDelivery } from "./support/slack-delivery.ts";
 import type { TurnResult } from "../src/types.ts";
 import { withTenant } from "../src/tenants/context.ts";
 import { personalScope } from "../src/types.ts";
@@ -327,7 +331,7 @@ class FakeCore implements SlackCoreClient {
     this.result = result;
     this.releaseRun?.();
   }
-  deliveryReceipt: SlackCoreClient["deliveryReceipt"] = async () => undefined;
+  withRunDelivery: SlackCoreClient["withRunDelivery"] = (_, id, send) => withRunDelivery(id, send);
   async ackRunDelivery(): Promise<void> {}
   async reportRunEditRef(): Promise<void> {}
   async getApproval(): Promise<null> {
@@ -550,15 +554,26 @@ test("a redelivery of a message still in flight on this instance is not treated 
   }
 });
 
-test("a late live sender skips a reply already delivered by recovery", async (t) => {
+test("recovery excludes live replies during and after delivery", { skip: !process.env.DATABASE_URL }, async (t) => {
   const f = await fixture();
+  const pg = createPgPool(process.env.DATABASE_URL!);
   t.after(() => f.stop());
-  f.core.holdRun("R1");
-  f.core.deliveryReceipt = async (key) => (key === "run:R1" ? { messageTs: "301.1" } : undefined);
-  const dm = f.app.emitMessage({ channel: "D1", channel_type: "im", user: "U1", text: "ask", ts: "300.1" });
-  await waitFor(() => f.core.polled.length === 1);
-  f.core.finishRun({ status: "ok", reply: "agent reply" });
-  await dm;
+  t.after(() => pg.close());
+  const deliveries = createDeliveryStore();
+  const sender = () =>
+    createSlackCoreClient({ leaderLease: createPostgresLeaderLease(pg), deliveries } as unknown as SlackCoreClientDeps)
+      .withRunDelivery;
+  f.core.withRunDelivery = sender();
+  const reply = async (ts: string) => {
+    f.core.holdRun("R1");
+    f.core.finishRun({ status: "ok", reply: "agent reply" });
+    await f.app.emitMessage({ channel: "D1", channel_type: "im", user: "U1", text: "ask", ts });
+  };
+  const recover = sender();
+  await recover(TENANT, "R1", () => reply("300.1"));
+  await deliveries.ackByKey("run:R1", Date.now());
+  await reply("300.2");
+  assert.deepEqual(f.core.polled, ["R1", "R1"]);
   assert.deepEqual(f.client.posts, []);
 });
 

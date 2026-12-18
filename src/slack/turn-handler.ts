@@ -43,7 +43,7 @@ import { isOwnSlackMessage } from "./message-gating.ts";
 import type { GatewayContext } from "../types.ts";
 import type { AckGate } from "./deferred-ack.ts";
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
-import type { TurnFlow } from "../surfaces/turn-flow.ts";
+import type { RunDeliveryGuard, TurnFlow } from "../surfaces/turn-flow.ts";
 import { HANDOFF_INSTRUCTION, runSurfaceTurn, type SurfaceTurnBody } from "../surfaces/turn-driver.ts";
 import { createSlackTurnTransport } from "./turn-transport.ts";
 import type { BotIdentity, Directory } from "./directory.ts";
@@ -122,6 +122,7 @@ function channelLocation(
 }
 
 export function createTurnHandler(deps: {
+  withRunDelivery: RunDeliveryGuard;
   accountId?: string;
   personaId?: string;
   siblings?(): (BotIdentity & { client?: any })[];
@@ -280,7 +281,6 @@ export function createTurnHandler(deps: {
     const transport = createSlackTurnTransport({
       client,
       blobs: core,
-      deliveryReceipt: core.deliveryReceipt,
       kind: inc.kind,
       channel: inc.channel,
       userId: inc.userId,
@@ -476,6 +476,7 @@ export function createTurnHandler(deps: {
       {
         kind: inc.kind,
         trigger: inc.ts,
+        withRunDelivery: deps.withRunDelivery,
         where: `ch=${inc.channel} ts=${inc.ts}`,
         ...(inc.unprompted ? { unprompted: true } : {}),
         ...(inc.synthetic ? { synthetic: true } : {}),

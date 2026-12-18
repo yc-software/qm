@@ -42,7 +42,7 @@ import {
 } from "./lib.ts";
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
 import type { Delivery } from "../types.ts";
-import { liveRunHoldsDelivery, runDeliveryId, type TurnFlow } from "../surfaces/turn-flow.ts";
+import { liveRunHoldsDelivery, runDeliveryId, type RunDeliveryGuard, type TurnFlow } from "../surfaces/turn-flow.ts";
 import { cleanAgentReplyForSlack, stripSlackDirectives } from "./messaging.ts";
 import { cronIdOf } from "../sessions/session-store.ts";
 import { slackErrorCode } from "./payloads.ts";
@@ -102,6 +102,7 @@ function swallowUnlessRateLimited(label: string): (err: unknown) => undefined {
 }
 
 export function createSlackDeliverer(deps: {
+  withRunDelivery: RunDeliveryGuard;
   clientForAccount?: (accountId: string, teamId?: string) => any;
   forAccount?: (accountId: string) =>
     | {
@@ -209,7 +210,7 @@ export function createSlackDeliverer(deps: {
     const card = posting?.card ?? deps.card;
     if (liveRunHoldsDelivery(posting?.inFlightRuns ?? inFlightRuns, d)) return;
     let slackApiMs: number | undefined;
-    await deliverWithRetry({
+    const attempt: Parameters<typeof deliverWithRetry>[0] = {
       tracker: deliveryTracker,
       id: d.id,
       post: async () => {
@@ -399,7 +400,10 @@ export function createSlackDeliverer(deps: {
         return acked;
       },
       onError: logDeliveryError(d.id),
-    });
+    };
+    const send = () => deliverWithRetry(attempt);
+    if (runId) await deps.withRunDelivery(runId, send);
+    else await send();
   }
 
   async function deliverToPrincipal(defaultClient: any, d: Delivery): Promise<void> {

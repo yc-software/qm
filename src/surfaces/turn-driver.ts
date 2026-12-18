@@ -5,7 +5,13 @@ import { AWAITING_APPROVAL } from "./approval-cards.ts";
 import { unreadFilesNotice, type SurfaceFile } from "./attachments.ts";
 import type { ReplyReaction } from "./reactions.ts";
 import { postThenAckRunDelivery, refusalDelivery, refusalNote } from "./refusals.ts";
-import { turnFailureText, typedOffDesktop, type CoreTurnBody, type TurnFlow } from "./turn-flow.ts";
+import {
+  turnFailureText,
+  typedOffDesktop,
+  type CoreTurnBody,
+  type RunDeliveryGuard,
+  type TurnFlow,
+} from "./turn-flow.ts";
 import {
   createAckPresenter,
   createGoalNoticePresenter,
@@ -52,6 +58,7 @@ export interface SurfaceTurn {
   prepare(): Promise<SurfaceTurnBody | undefined>;
   ackEmoji: { candidates(): readonly string[]; pick(): Promise<string | undefined> };
   taskAck?: { move(runId: string, first: boolean): Promise<void>; finish(runId: string): Promise<void> };
+  withRunDelivery?: RunDeliveryGuard;
   handOff?(runId: string, reply: string): Promise<boolean>;
   onAccepted?(): void;
   onRejected?(reason: string): void;
@@ -197,8 +204,13 @@ export async function runSurfaceTurn(
     if (queuedRunId) void transport.typing(false).catch(swallowAs(`${label}: typing off`, undefined));
   }
 
-  const afterPost = (runId: string, post: () => Promise<unknown>): Promise<void> =>
-    postThenAckRunDelivery({ post, ack: () => ackRunDelivery(runId), release: () => inFlightRuns.delete(runId) });
+  const afterPost = (runId: string, post: () => Promise<void>) =>
+    postThenAckRunDelivery({
+      post,
+      ack: () => ackRunDelivery(runId),
+      release: () => inFlightRuns.delete(runId),
+      guard: turn.withRunDelivery?.bind(turn, runId),
+    });
 
   if (result.steered) {
     await settleAck();
@@ -249,12 +261,11 @@ export async function runSurfaceTurn(
         });
       if (uploaded.failureNote) await transport.post(uploaded.failureNote, persona ? { persona } : undefined);
       await transport.applyReactions(reactions);
-      await settleAck();
-      await finishTaskAck();
     };
     try {
       if (queuedRunId) await afterPost(queuedRunId, deliverReply);
       else await deliverReply();
+      await settleAck();
     } catch (err) {
       await settleAck();
       if (!queuedRunId) throw err;

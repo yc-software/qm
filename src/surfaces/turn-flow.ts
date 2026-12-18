@@ -51,10 +51,12 @@ interface TurnHooks {
   onGoal?: (goal: GoalNoticeView) => void;
 }
 
+export type RunDeliveryGuard = (runId: string, send: () => Promise<void>) => Promise<boolean>;
+
 export interface TurnFlow {
   callCore(body: CoreTurnBody, hooks?: TurnHooks): Promise<TurnResult>;
   inFlightRuns: { add(runId: string): void; delete(runId: string): void; has(runId: string): boolean };
-  ackRunDelivery(runId: string): void;
+  ackRunDelivery(runId: string): void | Promise<void>;
 }
 
 const ACK_RETRY_DELAYS_MS = [2_000, 5_000, 15_000, 30_000];
@@ -91,8 +93,8 @@ export function createTurnFlow(core: TurnCore, label: string): TurnFlow {
     has: (runId: string): boolean => inFlightRunPins.has(runId),
   };
 
-  function ackRunDelivery(runId: string): void {
-    void (async () => {
+  function ackRunDelivery(runId: string): Promise<void> {
+    return (async () => {
       for (let attempt = 0; ; attempt++) {
         try {
           await core.ackRunDelivery(runId);

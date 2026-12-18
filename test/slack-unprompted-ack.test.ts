@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { withRunDelivery } from "./support/slack-delivery.ts";
 import assert from "node:assert/strict";
 import { createTurnHandler } from "../src/slack/turn-handler.ts";
 import { createConversationSerializer } from "../src/slack/conversation-view.ts";
@@ -37,9 +38,9 @@ function agent(run: (hooks: any) => Promise<unknown>) {
     },
   };
   const handler = createTurnHandler({
+    withRunDelivery,
     core: {
       stageBlob: async () => ({ blobId: "b", sizeBytes: 0 }),
-      deliveryReceipt: async () => undefined,
       reportRunEditRef: async () => {},
     },
     flow: {

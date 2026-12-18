@@ -109,7 +109,7 @@ export interface SlackCoreClient {
   holdRoom?(container: string, source: SurfaceSource, left?: string): Promise<void>;
   submitTurn(body: CoreTurnBody): Promise<TurnResult>;
   waitRun(runId: string, hooks?: RunHooks): Promise<TurnResult | null>;
-  deliveryReceipt(key: string): Promise<{ messageTs?: string } | undefined>;
+  withRunDelivery(tenant: string, runId: string, send: () => Promise<void>): Promise<boolean>;
   ackRunDelivery(runId: string): Promise<void>;
   reportRunEditRef(runId: string, editRef: string): Promise<void>;
   getApproval(requestId: string): Promise<StoredApprovalView | null>;
@@ -315,9 +315,17 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
       shutdown: deps.shutdown,
     }),
 
-    async deliveryReceipt(key) {
-      const [row] = await deps.deliveries.listByKeys([key]);
-      return row?.deliveredAt != null ? row : undefined;
+    async withRunDelivery(tenant, runId, send) {
+      const key = `run:${runId}`;
+      const sent = await lease.hold(`slack:delivery:${tenant}:${key}`, async (lost) => {
+        let held = true;
+        void lost.then(() => (held = false));
+        const [row] = await deps.deliveries.listByKeys([key]);
+        if (!held || row?.deliveredAt != null) return false;
+        await send();
+        return true;
+      });
+      return sent === true;
     },
 
     async ackRunDelivery(runId) {
