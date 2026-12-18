@@ -68,6 +68,8 @@ import {
   type ScopePinsView,
   type SessionPinView,
   type SessionSearchHit,
+  TAIL_WINDOW_ENTRY_CAP,
+  type TranscriptWindow,
 } from "./app-types.ts";
 import type { AppHelpers } from "./app-helpers.ts";
 
@@ -75,13 +77,6 @@ const MAX_SESSION_PINS = 50;
 const MAX_PIN_TEXT_CHARS = 2000;
 const PIN_PREVIEW_CHARS = 240;
 const ENTRIES_PER_TURN_ESTIMATE = 40;
-const TAIL_WINDOW_ENTRY_CAP = 2000;
-
-interface TranscriptWindow {
-  tailTurns?: number;
-  sinceSeq?: number;
-  beforeSeq?: number;
-}
 
 function tailWindowLimit(window?: TranscriptWindow): number | undefined {
   if (window?.tailTurns === undefined || window.sinceSeq !== undefined) return undefined;
@@ -94,8 +89,11 @@ async function readTailWindow(
 ): Promise<TranscriptRead> {
   let limit = tailWindowLimit(window);
   let current = await read({ limit, beforeSeq: window?.beforeSeq, sinceSeq: window?.sinceSeq });
-  while (limit !== undefined && current.earlier > 0 && current.items.filter(isUserItem).length < window!.tailTurns!) {
-    limit *= 2;
+  while (limit !== undefined && current.earlier > 0) {
+    const turns = current.items.filter(isUserItem).length;
+    if (turns >= window!.tailTurns! || (window?.messagePage && limit >= TAIL_WINDOW_ENTRY_CAP && turns > 0)) break;
+    limit =
+      window?.messagePage && limit < TAIL_WINDOW_ENTRY_CAP ? Math.min(limit * 2, TAIL_WINDOW_ENTRY_CAP) : limit * 2;
     current = await read({ limit, beforeSeq: window?.beforeSeq });
   }
   return current;
@@ -747,10 +745,12 @@ export function createSessionMethods(
       if (!found || !sessionVisibleTo(viewer, found) || isPrivateWebRoomSession(found, audience)) return null;
       if (!audience.inOwnPrivate && found.scopeId !== audience.roomScope) return null;
       if (!(await allowedInRoomAudience(found, audience))) return null;
-      const readTranscript = (opts: { limit?: number; beforeSeq?: number; sinceSeq?: number }) =>
-        participantSession
-          ? transcripts.forViewer(sessionId, principalId, opts)
-          : transcripts.forRender(sessionId, opts);
+      const readTranscript = (opts: { limit?: number; beforeSeq?: number; sinceSeq?: number }) => {
+        const page = window?.messagePage ? { ...opts, messagesOnly: "conversation" as const } : opts;
+        return participantSession
+          ? transcripts.forViewer(sessionId, principalId, page)
+          : transcripts.forRender(sessionId, page);
+      };
       const [read, pinRecords, goals, latestPromptAt, run] = await Promise.all([
         readTailWindow(readTranscript, window),
         deps.sessions.listPins(sessionId),

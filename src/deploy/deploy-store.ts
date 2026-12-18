@@ -14,6 +14,7 @@ import {
   createDeployGitStore,
   type DeployGitBlobRef,
   type DeployGitInputFile,
+  type DeployGitStore,
   type DeployGitStoreOptions,
   type DeployGitTreeFile,
 } from "./deploy-git-store.ts";
@@ -197,7 +198,7 @@ export interface DeployStore {
   treeOf(id: string, version: number): Promise<DeployGitTreeFile[] | null>;
   commitTreeOf(id: string, commit: string): Promise<DeployGitTreeFile[]>;
   filesOf(id: string, commit: string, paths?: string[]): Promise<DeployGitInputFile[]>;
-  blobRange(id: string, sha: string, offset: number, length: number): Promise<Uint8Array>;
+  readChunk: DeployGitStore["readChunk"];
   filesIn(id: string, entries: readonly DeployGitBlobRef[]): Promise<DeployGitInputFile[]>;
   bundleOf(id: string, commit: string): Promise<Uint8Array>;
   commitDraft(id: string, files: DeployGitInputFile[], parent: string, deletedPaths?: string[]): Promise<string>;
@@ -499,7 +500,7 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
     },
     commitTreeOf: (id, commit) => git.treeOf(id, commit),
     filesOf: (id, commit, paths) => git.filesOf(id, commit, paths),
-    blobRange: git.blobRange,
+    readChunk: git.readChunk,
     filesIn: (id, entries) => git.filesIn(id, entries),
     bundleOf: (id, commit) => git.bundle(id, commit),
     keepCommit: (id, commit) => git.setRef(id, `refs/deploy-commits/${commit}`, commit),

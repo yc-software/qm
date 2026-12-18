@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -35,4 +35,20 @@ test("git store batches blobs, reports missing ones, keeps executables and names
   assert.equal(await store.refOf("d1", "refs/heads/none"), null);
   writeFileSync(join(await store.repoUrl("d1"), "config"), "[core");
   await assert.rejects(store.refOf("d1", "refs/heads/none"), /bad config/);
+});
+
+test("parallel source reads survive cache eviction", async (t) => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "git-source-"));
+  t.after(() => rmSync(repoRoot, { recursive: true, force: true }));
+  const store = createDeployGitStore({ repoRoot });
+  const files = Array.from({ length: 24 }, (_, i) => ({ path: i + ".txt", data: "file " + i }));
+  const commit = await store.commit({ deploymentId: "app", version: 1, files });
+  for (const count of [24, 16, 24]) {
+    await Promise.all(
+      files.slice(0, count).map(async ({ path, data }) => {
+        const chunk = await store.readChunk("app", commit, path, 0, 12);
+        assert.deepEqual(chunk?.data, Buffer.from(data));
+      }),
+    );
+  }
 });

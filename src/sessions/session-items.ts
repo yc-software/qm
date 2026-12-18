@@ -152,6 +152,13 @@ export function createSessionItems(deps: {
       sql += ` AND i.external_id = ANY($${params.length}::text[]) AND i.kind = 'UserMessage' AND ${receipt("i")}`;
     }
     if (opts?.messagesOnly === "user") sql += ` AND i.kind IN ${USER_KINDS} AND i.variant IS NULL`;
+    else if (opts?.messagesOnly === "conversation")
+      sql += ` AND (i.kind IN ${USER_KINDS} OR i.kind='Retraction' OR (i.kind='AgentMessage' AND i.variant IS NULL)
+        OR (i.kind='ToolCall' AND i.body->>'action'='post')
+        OR (i.kind='ToolResult' AND EXISTS (
+          SELECT 1 FROM items c WHERE c.tenant_id=i.tenant_id AND c.session_id=i.session_id AND c.kind='ToolCall'
+            AND md5(c.call_id)=md5(i.call_id) AND c.call_id=i.call_id AND c.body->>'action'='post'
+        )))`;
     else if (opts?.messagesOnly === "chat")
       sql += ` AND (i.kind IN ${USER_KINDS} OR i.kind='AgentMessage' OR (i.kind='ToolCall' AND i.body->>'action'='post'))`;
     else if (opts?.messagesOnly)

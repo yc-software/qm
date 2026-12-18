@@ -10,6 +10,7 @@ import { MCP_READS } from "../plugins/chassis/src/mcp-reads.ts";
 import { orgScope } from "../src/config.ts";
 import { personalScope } from "../src/types.ts";
 import { createServer } from "../src/api/server.ts";
+import { TAIL_WINDOW_ENTRY_CAP } from "../src/api/app-types.ts";
 import { composioUserIds } from "../src/api/routes/composio.ts";
 import { createMcpClient } from "../src/mcp/mcp-client.ts";
 import { createMcpToolService } from "../src/mcp/mcp-tool-service.ts";
@@ -125,7 +126,18 @@ test("a personal MCP client reads the viewer's resources and calls connected too
     const writer = { sessionId: session.id };
     await core.sessions.append(writer, { kind: "UserMessage", text: owner + " report", externalId: "100.1" });
     const reply = await core.sessions.append(writer, { kind: "AgentMessage", text: "Draft ready" });
-    await core.sessions.append(writer, { kind: "UserMessage", text: "Next task" });
+    await core.sessions.append(writer, { kind: "UserMessage", text: "Model context", body: { display: "Next task" } });
+    await core.sessions.append(writer, {
+      kind: "ToolCall",
+      callId: "post",
+      body: { action: "post", text: "Published" },
+    });
+    await core.sessions.append(writer, { kind: "ToolResult", callId: "post", body: { ok: true } });
+    await core.sessions.append(writer, { kind: "AgentMessage", text: "Unpublished draft" });
+    await core.sessions.append(writer, { kind: "UserMessage", text: "Follow up" });
+    await core.sessions.append(writer, { kind: "ToolCall", callId: "fail", body: { action: "post", text: "Failed" } });
+    await core.sessions.append(writer, { kind: "ToolResult", callId: "fail", body: { ok: false } });
+    await core.sessions.append(writer, { kind: "AgentMessage", text: "Fallback" });
     await core.sessions.append(writer, {
       kind: "Retraction",
       targetSeq: reply.seq,
@@ -243,12 +255,32 @@ test("a personal MCP client reads the viewer's resources and calls connected too
   assert.doesNotMatch(memory, /bob/);
   const hits = JSON.stringify(await read("search_conversations", { query: "report" }));
   assert.ok(hits.includes(mine.sessionId) && !hits.includes(other.sessionId));
-  const latest = await read("get_conversation", { sessionId: mine.sessionId, tailTurns: 1 });
+  const latest = await read("get_conversation", { sessionId: mine.sessionId, tailTurns: 2 });
   assert.ok(latest?.nextBeforeSeq);
+  assert.deepEqual(
+    (latest.messages as { text: string }[]).map((message) => message.text),
+    ["Next task", "Published", "Follow up", "Fallback"],
+  );
   const previous = await read("get_conversation", { sessionId: mine.sessionId, beforeSeq: latest.nextBeforeSeq });
   assert.deepEqual(
     (previous!.messages as { text: string }[]).map((m) => m.text),
     ["Final version"],
+  );
+  const writer = { sessionId: mine.sessionId };
+  await core.sessions.appendMany(writer, [
+    { kind: "UserMessage", text: "Long task" },
+    ...Array.from({ length: TAIL_WINDOW_ENTRY_CAP }, () => ({
+      kind: "AgentMessage" as const,
+      variant: "narration" as const,
+      text: "Working",
+    })),
+    { kind: "AgentMessage", text: "Long task done" },
+  ]);
+  const dense = await read("get_conversation", { sessionId: mine.sessionId, tailTurns: 1 });
+  assert.ok(dense?.nextBeforeSeq);
+  assert.deepEqual(
+    (dense.messages as { text: string }[]).map((message) => message.text),
+    ["Long task", "Long task done"],
   );
   assert.match(JSON.stringify(await read("list_cron_runs", { id: mine.cron })), /alice update/);
   assert.match(JSON.stringify(await read("get_web_app_source", { id: mine.app })), /index.html/);

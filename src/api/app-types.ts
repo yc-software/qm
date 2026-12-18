@@ -294,7 +294,10 @@ interface SessionBackgroundOutput {
   exitCode?: number;
 }
 
-interface TranscriptWindow {
+export const TAIL_WINDOW_ENTRY_CAP = 2000;
+
+export interface TranscriptWindow {
+  messagePage?: boolean;
   tailTurns?: number;
   sinceSeq?: number;
   beforeSeq?: number;

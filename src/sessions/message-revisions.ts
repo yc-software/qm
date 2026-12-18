@@ -1,6 +1,7 @@
 import type { SessionStore } from "./session-store.ts";
 import { isoFromTs, speakerAttrs, xmlAttrEscape, xmlEscape } from "../util/message-tag.ts";
-import { isHidden, isShownReply, isUserItem, messageTs, type Item } from "./items.ts";
+import { visibleMessageEntries } from "./session-share.ts";
+import { isHidden, isShownReply, messageTs, type Item } from "./items.ts";
 
 export interface MessageRevisionPayload {
   action: "edited" | "deleted";
@@ -76,11 +77,12 @@ export async function currentTranscriptMessages(
     const key = revision.targetSeq ?? revision.ts;
     if (key !== undefined) edits.set(key, revision.action === "deleted" ? null : (revision.text ?? ""));
   }
-  return visible.flatMap((item) => {
-    if (!isUserItem(item) && !isShownReply(item)) return [];
-    const { seq, kind, author, createdAt } = item;
+  return visibleMessageEntries(visible).flatMap(({ item, role, text }) => {
+    if (item.kind === "AgentMessage" && !isShownReply(item)) return [];
+    const { seq, author, createdAt } = item;
     const edit = edits.has(seq) ? edits.get(seq) : edits.get(messageTs(item) ?? seq);
-    return edit === null ? [] : [{ seq, kind, author, text: edit ?? item.text, createdAt }];
+    const kind = role === "assistant" ? "AgentMessage" : item.kind;
+    return edit === null ? [] : [{ seq, kind, author, text: edit ?? text, createdAt }];
   });
 }
 

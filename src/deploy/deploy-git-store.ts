@@ -38,7 +38,13 @@ export interface DeployGitStore {
   }): Promise<string>;
   treeOf(appId: string, commitSha: string): Promise<DeployGitTreeFile[]>;
   filesOf(appId: string, commitSha: string, paths?: string[]): Promise<DeployGitInputFile[]>;
-  blobRange(appId: string, sha: string, offset: number, length: number): Promise<Uint8Array>;
+  readChunk(
+    appId: string,
+    commit: string,
+    path: string,
+    offset: number,
+    maxBytes: number,
+  ): Promise<{ data: Uint8Array; sizeBytes: number } | null>;
   filesIn(appId: string, entries: readonly DeployGitBlobRef[]): Promise<DeployGitInputFile[]>;
   bundle(appId: string, commitSha: string): Promise<Uint8Array>;
   setRef(appId: string, ref: string, sha: string): Promise<void>;
@@ -106,22 +112,9 @@ export function createDeployGitStore(opts: DeployGitStoreOptions = {}): DeployGi
   }
 
   const closeBlob = (file: FileHandle) => file.close().catch(swallowAs("deploy-git: close source blob", undefined));
-  const blobs = new LRUCache<string, FileHandle, { repo: string; sha: string }>({
+  const blobs = new LRUCache<string, { file: FileHandle; sizeBytes: number }>({
     max: 16,
-    dispose: (file) => void closeBlob(file),
-    async fetchMethod(_key, _previous, { signal, context: { repo, sha } }) {
-      const path = join(repo, randomUUID());
-      const file = await open(path, "wx+", 0o600);
-      try {
-        await rm(path);
-        await gitResult(["--git-dir", repo, "cat-file", "blob", sha], { outputFd: file.fd });
-        signal.throwIfAborted();
-        return file;
-      } catch (error) {
-        await closeBlob(file);
-        throw error;
-      }
-    },
+    dispose: ({ file }) => void closeBlob(file),
   });
 
   const git = async (
@@ -337,13 +330,31 @@ export function createDeployGitStore(opts: DeployGitStoreOptions = {}): DeployGi
       const entries = await treeOf(appId, commitSha);
       return filesIn(appId, wanted ? entries.filter((entry) => wanted.has(entry.path)) : entries);
     },
-    async blobRange(appId, sha, offset, length) {
-      const repo = await ensureRepo(appId);
-      const file = await blobs.forceFetch(join(repo, sha), { context: { repo, sha } });
-      const data = Buffer.alloc(length);
-      const { bytesRead } = await file.read(data, 0, length, offset);
-      if (bytesRead !== length) throw new Error(`Incomplete git blob ${sha} at offset ${offset}`);
-      return data;
+    async readChunk(appId, commit, path, offset, maxBytes) {
+      const key = JSON.stringify([appId, commit, path]);
+      let blob = blobs.get(key);
+      if (!blob) {
+        const entry = (await treeOf(appId, commit)).find((file) => file.path === path);
+        if (!entry) return null;
+        const repo = repoPath(appId);
+        const temp = join(repo, randomUUID());
+        const file = await open(temp, "wx+", 0o600);
+        try {
+          await rm(temp);
+          await gitResult(["--git-dir", repo, "cat-file", "blob", entry.sha], { outputFd: file.fd });
+        } catch (error) {
+          await closeBlob(file);
+          throw error;
+        }
+        blob = { file, sizeBytes: entry.size };
+        blobs.set(key, blob);
+      }
+      const { file, sizeBytes } = blob;
+      if (offset && offset >= sizeBytes) return null;
+      const data = Buffer.alloc(Math.min(maxBytes, sizeBytes - offset));
+      const { bytesRead } = await file.read(data, 0, data.length, offset);
+      if (bytesRead !== data.length) throw new Error(`Incomplete git blob ${commit}:${path} at offset ${offset}`);
+      return { data, sizeBytes };
     },
     filesIn,
     async bundle(appId, commitSha) {

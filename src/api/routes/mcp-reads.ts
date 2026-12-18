@@ -7,11 +7,13 @@ import { MAX_FILE_PAGE_SIZE } from "../../files/file-artifact-store.ts";
 import { MAX_SEARCH_HITS } from "../../sessions/entry-search.ts";
 import { MAX_NOTEBOOK_SEARCH_HITS, searchAcrossScopes } from "../../memory/cross-scope.ts";
 import { recallMemoryScopes } from "../../memory/policy.ts";
+import { isUserItem } from "../../sessions/items.ts";
 import { currentTranscriptMessages } from "../../sessions/message-revisions.ts";
 import { DEFAULT_INLINE_TOKENS, inlineChars } from "../../sessions/tool-output.ts";
 import { parseScopeId } from "../../types.ts";
 import { collectBytes } from "../../util/bytes.ts";
 import { reportFailure } from "../../util/errors.ts";
+import { TAIL_WINDOW_ENTRY_CAP } from "../app-types.ts";
 import { administersCron } from "../cron-administration.ts";
 import { memoryForRequest } from "./memory-access.ts";
 import { tenantOf, type ApiCtx } from "./route.ts";
@@ -154,16 +156,21 @@ export function registerWorkspaceReads(server: McpServer, ctx: ApiCtx, reads: Mc
     );
     read(
       "get_conversation",
-      "Read recent user messages and replies by session ID. Use nextBeforeSeq for older turns.",
+      `Read recent user messages and replies by session ID. Pages target ${TAIL_WINDOW_ENTRY_CAP} entries and keep turns together. Use nextBeforeSeq for older turns.`,
       { sessionId: id, tailTurns: positive.default(25), beforeSeq: limit },
       async ({ sessionId, ...window }) => {
-        const found = await app.getSessionForViewer(sessionId, viewer, window);
+        const found = await app.getSessionForViewer(sessionId, viewer, {
+          ...window,
+          messagePage: true,
+        });
         if (!found) return null;
+        const start = found.earlierItems ? found.items.findIndex(isUserItem) : 0;
+        const items = start > 0 ? found.items.slice(start) : found.items;
         return {
           sessionId,
           title: found.session.title,
-          messages: await currentTranscriptMessages(deps.sessions, sessionId, actorId, found.items, window.beforeSeq),
-          nextBeforeSeq: found.earlierItems ? found.items[0]?.seq : null,
+          messages: await currentTranscriptMessages(deps.sessions, sessionId, actorId, items, window.beforeSeq),
+          nextBeforeSeq: found.earlierItems ? items[0]?.seq : null,
         };
       },
     );
