@@ -1,3 +1,4 @@
+import { storeMembers } from "./support/directory-fixtures.ts";
 import { Readable } from "node:stream";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
 import type { CapabilityClaims } from "../src/auth/capability-token.ts";
@@ -543,7 +544,7 @@ test("Slack connection links verified workspace identity to the web owner and pe
   f.deps.slackAccounts = testMap();
   f.deps.signingSecret = "qa-slack-link-secret";
   f.deps.directory = createPostgresDirectoryStore(testDatabaseUrl());
-  await f.deps.directory.replace([
+  await storeMembers(f.deps.directory, [
     { principalId: "work@example.test", slackId: "U123", displayName: "Alice", type: "internal" },
   ]);
   f.deps.slackEnvBotToken = "bot-test";
@@ -628,7 +629,7 @@ test("Slack link rejects changed browser accounts, wrong owner, bots, other work
     f.deps.principalLinks = createPrincipalLinkService(testUserStore(), testAdvisoryLock());
     f.deps.slackAccounts = testMap();
     f.deps.directory = createPostgresDirectoryStore(testDatabaseUrl());
-    await f.deps.directory.replace([
+    await storeMembers(f.deps.directory, [
       { principalId: "work@example.test", slackId: "U123", displayName: "Alice", type: "internal" },
     ]);
     f.deps.slackEnvBotToken = "bot-test";
@@ -1352,7 +1353,9 @@ async function nativeSlackFixture(linked = true) {
     createEnvSecretSource({ SLACK_OAUTH_CLIENT_ID: "native-client", SLACK_OAUTH_CLIENT_SECRET: "native-secret" }),
   );
   f.deps.directory = createPostgresDirectoryStore(testDatabaseUrl());
-  await f.deps.directory.replace([{ principalId: "alice", slackId: "U123", displayName: "Alice", type: "internal" }]);
+  await storeMembers(f.deps.directory, [
+    { principalId: "alice", slackId: "U123", displayName: "Alice", type: "internal" },
+  ]);
   f.deps.slackEnvBotToken = "workspace-bot";
   f.deps.slackEnvTenant = tenant.id;
   if (linked) await f.deps.connectorTokens!.setConnectorToken("slack.com", "alice", { accessToken: "alice-user" });
@@ -1457,7 +1460,7 @@ test("native Slack OAuth links a Slack identity with a different email, and repo
       }) as never;
     f.deps.principalLinks = createPrincipalLinkService(testUserStore(), testAdvisoryLock());
     installPrincipalLinks(f.deps.principalLinks);
-    await f.deps.directory!.replace([
+    await storeMembers(f.deps.directory!, [
       { principalId: "work@example.test", slackId: "U123", displayName: "Alice", type: "internal" },
     ]);
     if (scenario === "existing-key") await f.own("work@example.test");

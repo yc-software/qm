@@ -1,4 +1,13 @@
-import { seedMembers, testMember } from "./support/directory-fixtures.ts";
+import {
+  channelPair,
+  groupPair,
+  privateRoom,
+  seedMembers,
+  storeChannels,
+  storeGroups,
+  testChannel,
+  testMember,
+} from "./support/directory-fixtures.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,34 +19,21 @@ import { testConfig } from "./support/test-config.ts";
 test("capability scope checks follow current shared rosters", async () => {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "capability-roster-")) }));
   await seedMembers(built.app, [testMember("member", "Member")]);
-  await built.directory.replaceChannels(
-    [
-      { channelId: "C-public", name: "public" },
-      { channelId: "C-private", name: "private", isPrivate: true },
-    ],
-    [
-      { channelId: "C-public", principalId: "member" },
-      { channelId: "C-private", principalId: "member" },
-      { channelId: "C-private", principalId: "B1" },
-    ],
+  await storeChannels(
+    built.directory,
+    [testChannel("C-public", "public"), privateRoom("C-private", "private")],
+    [channelPair("C-public", "member"), channelPair("C-private", "member"), channelPair("C-private", "B1")],
     1,
   );
-  await built.directory.replaceGroups([{ groupId: "G1", principalId: "member" }], 1);
+  await storeGroups(built.directory, [groupPair("G1", "member")], 1);
 
   assert.equal(await built.app.authorizesCapabilityScope({ actorId: "member", scopeId: "channel:C-private" }), true);
   assert.equal(await built.app.authorizesCapabilityScope({ actorId: "B1", scopeId: "channel:C-private" }), true);
   assert.equal(await built.app.authorizesCapabilityScope({ actorId: "member", scopeId: "group:G1" }), true);
   assert.equal(await built.app.authorizesCapabilityScope({ actorId: "member", scopeId: "channel:C-public" }), true);
 
-  await built.directory.replaceChannels(
-    [
-      { channelId: "C-public", name: "public" },
-      { channelId: "C-private", name: "private", isPrivate: true },
-    ],
-    [],
-    2,
-  );
-  await built.directory.replaceGroups([], 2);
+  await storeChannels(built.directory, [testChannel("C-public", "public"), privateRoom("C-private", "private")], [], 2);
+  await storeGroups(built.directory, [], 2);
 
   assert.equal(await built.app.authorizesCapabilityScope({ actorId: "member", scopeId: "channel:C-private" }), false);
   assert.equal(await built.app.authorizesCapabilityScope({ actorId: "member", scopeId: "group:G1" }), false);
@@ -47,12 +43,13 @@ test("capability scope checks follow current shared rosters", async () => {
 test("capability scope checks honor a linked identity's room membership", async () => {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "capability-linked-")) }));
   await seedMembers(built.app, [testMember("slack-person@example.com", "Person")]);
-  await built.directory.replaceChannels(
-    [{ channelId: "C-private", name: "private", isPrivate: true }],
-    [{ channelId: "C-private", principalId: "slack-person@example.com" }],
+  await storeChannels(
+    built.directory,
+    [privateRoom("C-private", "private")],
+    [channelPair("C-private", "slack-person@example.com")],
     1,
   );
-  await built.directory.replaceGroups([{ groupId: "G1", principalId: "slack-person@example.com" }], 1);
+  await storeGroups(built.directory, [groupPair("G1", "slack-person@example.com")], 1);
   const check = (actorId: string, scopeId: string) => built.app.authorizesCapabilityScope({ actorId, scopeId });
 
   assert.equal(await check("web-person", "channel:C-private"), false);
@@ -66,7 +63,7 @@ test("capability scope checks honor a linked identity's room membership", async 
   assert.equal(await check("web-person", "group:G1"), true);
   assert.equal(await check("someone-else", "channel:C-private"), false);
 
-  await built.directory.replaceChannels([{ channelId: "C-private", name: "private", isPrivate: true }], [], 2);
+  await storeChannels(built.directory, [privateRoom("C-private", "private")], [], 2);
   assert.equal(await check("web-person", "channel:C-private"), false);
   await built.principalLinks.unlink("slack-person@example.com");
   assert.equal(await check("web-person", "group:G1"), false);
@@ -75,7 +72,7 @@ test("capability scope checks honor a linked identity's room membership", async 
 test("channel capabilities open a public channel to active internal members and honor deactivation", async () => {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "capability-transition-")) }));
   await seedMembers(built.app, [testMember("member", "Member")]);
-  await built.directory.replaceChannels([{ channelId: "C-public", name: "public" }], []);
+  await storeChannels(built.directory, [testChannel("C-public", "public")], []);
   assert.equal(await built.app.authorizesCapabilityScope({ actorId: "member", scopeId: "channel:C-public" }), true);
   await built.identity.deactivate("member");
   assert.equal(await built.app.authorizesCapabilityScope({ actorId: "member", scopeId: "channel:C-public" }), false);

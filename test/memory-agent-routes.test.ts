@@ -1,3 +1,13 @@
+import {
+  channelPair,
+  groupPair,
+  privateRoom,
+  publicRoom,
+  storeChannels,
+  storeGroups,
+  storeMembers,
+  testMember,
+} from "./support/directory-fixtures.ts";
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
@@ -466,7 +476,7 @@ describe("agent memory self-API (/v1/memory/self|search|facts)", () => {
     const actor = "U-native";
     const home = personalScope(actor);
     t.mock.method(built.identity, "classify", () => ({ id: actor, type: "internal", teamIds: ["design"] }));
-    await built.directory.replaceGroups([{ groupId: "G-native", principalId: actor }]);
+    await storeGroups(built.directory, [groupPair("G-native", actor)]);
     await built.config.setSharingPosture(ORG, "open");
     t.after(() => built.config.clearSharingPosture(ORG));
     const scopes = [home, ORG, "team:design"];
@@ -521,22 +531,17 @@ describe("agent memory: cross-conversation writes are refused", () => {
         signingSecret: SECRET,
       }),
     );
-    await built.directory.replace([
-      { principalId: "U1", displayName: "Una", type: "internal" },
-      { principalId: "U-carol", displayName: "Carol", type: "internal" },
-      { principalId: "U-sam", displayName: "Sam", type: "internal" },
+    await storeMembers(built.directory, [
+      testMember("U1", "Una"),
+      testMember("U-carol", "Carol"),
+      testMember("U-sam", "Sam"),
     ]);
-    await built.directory.replaceChannels(
-      [
-        { channelId: CH_PUBLIC, name: "eng", isPrivate: false },
-        { channelId: CH_PRIVATE, name: "secret", isPrivate: true },
-      ],
-      [{ channelId: CH_PRIVATE, principalId: "U-carol" }],
+    await storeChannels(
+      built.directory,
+      [publicRoom(CH_PUBLIC, "eng"), privateRoom(CH_PRIVATE, "secret")],
+      [channelPair(CH_PRIVATE, "U-carol")],
     );
-    await built.directory.replaceGroups([
-      { groupId: GROUP, principalId: "U-carol" },
-      { groupId: GROUP, principalId: "U-sam" },
-    ]);
+    await storeGroups(built.directory, [groupPair(GROUP, "U-carol"), groupPair(GROUP, "U-sam")]);
     server = createServer(built.app, {
       ...testCore(built),
       replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
@@ -594,14 +599,15 @@ describe("agent memory: cross-conversation writes are refused", () => {
   });
 
   it("refuses even ambiguous named targets before resolution", async () => {
-    await built.directory.replaceChannels(
+    await storeChannels(
+      built.directory,
       [
-        { channelId: CH_PUBLIC, name: "eng", isPrivate: false },
-        { channelId: CH_PRIVATE, name: "secret", isPrivate: true },
-        { channelId: "C-dup1", name: "dup", isPrivate: false },
-        { channelId: "C-dup2", name: "dup", isPrivate: false },
+        publicRoom(CH_PUBLIC, "eng"),
+        privateRoom(CH_PRIVATE, "secret"),
+        publicRoom("C-dup1", "dup"),
+        publicRoom("C-dup2", "dup"),
       ],
-      [{ channelId: CH_PRIVATE, principalId: "U-carol" }],
+      [channelPair(CH_PRIVATE, "U-carol")],
     );
     const cap = await capFor("U1", { write: scopeId("personal", "U1"), read: [scopeId("personal", "U1")] });
     const res = await post({ channel: "dup", facts: ["x"] }, cap);

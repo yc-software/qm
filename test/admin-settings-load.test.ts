@@ -1,3 +1,4 @@
+import { storeChannels, testChannel } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -31,7 +32,7 @@ test("settings projections preserve values while excluding unrelated payloads", 
   const srv = start();
   t.after(srv.close);
   await srv.built.config.setBranding("org:default-org", { selfLabel: "Test assistant", accent: "#445566" });
-  await srv.built.directory.replaceChannels([{ channelId: "C-settings", name: "settings-test" }]);
+  await storeChannels(srv.built.directory, [testChannel("C-settings", "settings-test")]);
   const full = (await (await fetch(srv.base + scopePath, { headers: ADMIN })).json()) as Record<string, unknown>;
   for (const view of [
     "customize",

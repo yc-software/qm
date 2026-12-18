@@ -4,6 +4,7 @@ import {
   publicRoom,
   seedChannels,
   seedMembers,
+  storeChannels,
   testChannel,
   testMember,
 } from "./support/directory-fixtures.ts";
@@ -971,10 +972,7 @@ test("one turn_start call routes a DM to the persona it is addressed to, alongsi
 
 test("a channel's grant follows its members, and a persona's own Slack app answers nobody else", async () => {
   const { built, personas } = setup();
-  await built.directory.replaceChannels(
-    [{ channelId: "C_LAB", name: "lab", isPrivate: false }],
-    [{ channelId: "C_LAB", principalId: CAROL }],
-  );
+  await storeChannels(built.directory, [publicRoom("C_LAB", "lab")], [channelPair("C_LAB", CAROL)]);
   const ada = ok(await personas.create(ALICE, { name: "Ada" }));
   const owner = { scopeId: scopeId("personal", ALICE), role: "owner" };
   ok(await personas.setAccess(ALICE, ada.id, [owner, { scopeId: "channel:C_LAB", role: "read" }]));
@@ -1845,9 +1843,10 @@ test("persona HTTP routes scope room-bound capabilities and keep management in p
     { principalId: "G_ROOM", displayName: "Guest", type: "guest" },
   ]);
   const sync = (ids: string[]) =>
-    built.directory.replaceChannels(
-      [{ channelId: "C_ROOM", name: "room", isPrivate: true }],
-      ids.map((principalId) => ({ channelId: "C_ROOM", principalId })),
+    storeChannels(
+      built.directory,
+      [privateRoom("C_ROOM", "room")],
+      ids.map((principalId) => channelPair("C_ROOM", principalId)),
       Date.now(),
       ["C_ROOM"],
       [],
