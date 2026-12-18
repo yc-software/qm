@@ -57,3 +57,31 @@ test("cap hit in DM tailors copy for admin vs member, notifies admins once per d
     assert.equal(extMsg, MODEL_BUDGET_TEXT);
     assert.doesNotMatch(extMsg, /qm\.example\.com/);
   }));
+
+test("cap hit after the workspace's own key also failed names the provider and why, and DMs admins with the fix link", () =>
+  withTenant(TEST_TENANT, async (tenant) => {
+    const deliveries = createDeliveryStore();
+    const cause = {
+      ownKeyFailure: { provider: "openai", code: "account" as const, message: "You exceeded your current quota." },
+      supportUrl: "https://example.slack.com/archives/C1",
+    };
+    const msg = await handleModelBudgetCap(
+      { admin: fakeAdmin, deliveries, chatWebUrl: URL, ownModelProviders: async () => new Set(["openai"]) },
+      tenant,
+      { kind: "dm" },
+      member,
+      false,
+      undefined,
+      cause,
+    );
+    assert.equal(
+      msg,
+      "This workspace's included model budget is used up, and its OpenAI API key is out of quota or credits. Pick another model, or check the OpenAI key.",
+    );
+    const dms = await deliveries.claimPending("principal", 60_000);
+    assert.equal(dms.length, 3);
+    assert.equal(
+      dms[0]!.text,
+      "This workspace's included model budget is used up, and its OpenAI API key is out of quota or credits. OpenAI said: You exceeded your current quota.\nFix or replace the key: https://qm.example.com/settings/onboarding Questions: https://example.slack.com/archives/C1",
+    );
+  }));
