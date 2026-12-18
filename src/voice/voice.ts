@@ -74,7 +74,12 @@ interface Caller {
   signal: AbortSignal;
 }
 
-async function openai(path: string, body: ReadableStream | string, headers: Record<string, string>, caller: Caller) {
+async function openaiResponse(
+  path: string,
+  body: ReadableStream | string | FormData,
+  headers: Record<string, string>,
+  caller: Caller,
+) {
   const token = await caller.credential(caller.signal);
   let response: Response;
   try {
@@ -111,8 +116,30 @@ async function openai(path: string, body: ReadableStream | string, headers: Reco
     throw new VoiceProviderError(`OpenAI ${path} returned HTTP ${response.status}`, {
       ...detail,
       ...providerError(text),
-      body: text.slice(0, 500),
+      ...(body instanceof FormData ? {} : { body: text.slice(0, 500) }),
     });
+  return { text, detail };
+}
+
+export async function createComputerSession(sdp: string, caller: Caller) {
+  const form = new FormData();
+  form.set("sdp", sdp);
+  form.set(
+    "session",
+    JSON.stringify({
+      type: "realtime",
+      model: "gpt-realtime-2.1",
+      output_modalities: ["text"],
+      audio: { input: { turn_detection: { type: "server_vad", create_response: false, interrupt_response: false } } },
+    }),
+  );
+  const { text, detail } = await openaiResponse("realtime/calls", form, {}, caller);
+  if (!text.startsWith("v=0")) throw new VoiceProviderError("Invalid Realtime answer", detail);
+  return { sdp: text };
+}
+
+async function openai(path: string, body: ReadableStream | string, headers: Record<string, string>, caller: Caller) {
+  const { text, detail } = await openaiResponse(path, body, headers, caller);
   try {
     return JSON.parse(text) as Record<string, unknown> | null;
   } catch (error) {

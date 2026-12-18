@@ -17,6 +17,7 @@ import { promisify } from "node:util";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { callComputer, registerComputerRuntime, stopComputer } from "./runtime.mjs";
+import { liveWindow } from "./live-window.mjs";
 import { installationProver } from "./installation.mjs";
 import {
   registerComputerPermissions,
@@ -299,6 +300,7 @@ async function showInstance(url) {
       return true;
     return systemPreferences.askForMediaAccess("microphone");
   };
+  liveWindow.configure(instanceRequest, microphone, handleComputerReply);
   session.setPermissionRequestHandler((_contents, permission, callback, details) => {
     const audioOnly = details.mediaTypes?.length > 0 && details.mediaTypes.every((type) => type === "audio");
     if (permission === "media" && audioOnly && trusted(details.requestingUrl))
@@ -365,6 +367,7 @@ async function showInstance(url) {
       }
     };
     page.webContents.on("render-process-gone", (_event, details) => {
+      liveWindow.close();
       stopComputer();
       console.error("QM desktop renderer gone", details);
       if (details?.reason !== "clean-exit") scheduleRetry(page.webContents.getURL());
@@ -375,6 +378,7 @@ async function showInstance(url) {
         retryUrl = undefined;
         clearTimeout(retryTimer);
         retryTimer = undefined;
+        liveWindow.close();
         stopComputer();
       }
     });
@@ -444,6 +448,7 @@ async function showInstance(url) {
     window.setFullScreen(false);
   });
   window.on("closed", () => {
+    liveWindow.close();
     stopComputer();
     for (const child of children) if (!child.isDestroyed()) child.destroy();
     if (mainWindow === window) mainWindow = undefined;
@@ -507,7 +512,7 @@ async function start() {
   };
   const checkForUpdates = startUpdates(
     async () => {
-      if (isRecording()) return false;
+      if (isRecording() || liveWindow.active()) return false;
       if (!(await pagesReady())) return false;
       lockWindows(true);
       if (!(await pagesReady())) return false;
@@ -565,6 +570,7 @@ async function start() {
   });
   ipcMain.handle("qm:computer-call", (event, args, clientId, deadline) => {
     assertWorkspace(event);
+    if (liveWindow.active()) throw new Error("End Live Control before starting a desktop turn.");
     if (!Number.isFinite(deadline)) throw new Error("Invalid computer deadline");
     return callComputer(args, deskOwner(event, clientId), deadline);
   });
@@ -632,6 +638,15 @@ async function start() {
             visible: process.platform === "darwin",
             click: () => {
               void showComputerPermissions().catch((error) => dialog.showErrorBox("Computer access", error.message));
+            },
+          },
+          {
+            label: "Live Control…",
+            visible: process.platform === "darwin",
+            click: () => {
+              if (!mainWindow) return showSetup();
+              if (!liveWindow.active()) stopComputer();
+              void liveWindow.open().catch((error) => dialog.showErrorBox("Live Control", error.message));
             },
           },
           { label: "Change Instance…", accelerator: "CmdOrCtrl+,", click: showSetup },
@@ -722,6 +737,7 @@ async function start() {
 
 app.on("before-quit", (event) => {
   quitting = true;
+  liveWindow.close();
   stopComputer();
   if (!isRecording()) return;
   event.preventDefault();

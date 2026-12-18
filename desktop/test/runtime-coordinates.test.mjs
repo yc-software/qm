@@ -1,9 +1,6 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import test from "node:test";
-import vm from "node:vm";
-
-const source = await readFile(new URL("../runtime.js", import.meta.url), "utf8");
+import { runtimeScript } from "./runtime-script.mjs";
 
 test("coordinate actions require a screenshot of the current process, window and geometry", async () => {
   const calls = [];
@@ -42,7 +39,7 @@ test("coordinate actions require a screenshot of the current process, window and
       },
     },
   };
-  vm.runInNewContext(source, {
+  runtimeScript.runInNewContext({
     window,
     console: {},
     Blob,
@@ -157,7 +154,7 @@ test("screenshot conversion releases decoded pixels after drawing and on drawing
         },
       },
     };
-    vm.runInNewContext(source, {
+    runtimeScript.runInNewContext({
       window,
       console: {},
       Blob,
