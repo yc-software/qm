@@ -364,6 +364,7 @@ test("a guest chat message the host scopes to a connector gets only that connect
     assert.ok(!ephemeral.some((tool) => tool.name === "execute"));
     const listed = async () => (await tools.mcpTools())?.map((tool) => tool.name);
     assert.deepEqual(await listed(), []);
+    assert.throws(() => tools.memoryRead(), /`records` tool covers the request/);
     for (const id of ["records", "other"]) await built.mcpServers.merge(id, { attestAudience: "guests" });
     assert.deepEqual(await listed(), ["records"]);
     await assert.rejects(tools.callMcpTool("other", { operation: "invoke", tool: "query" }));

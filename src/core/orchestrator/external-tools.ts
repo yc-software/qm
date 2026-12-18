@@ -3,8 +3,13 @@ import type { ToolContext } from "../../tools/primitives.ts";
 const PRIVATE_CONTINUATION_DENIAL =
   "This operation requires private access. Continue in the requesting person's DM with [[continue-private: task]].";
 
-export const GUEST_CHAT_DENIAL =
+const GUEST_CHAT_DENIAL =
   "This operation isn't available while guests are in this chat. Tell the requester to ask you in a private chat instead.";
+
+export function guestChatDenial(connector?: string): string {
+  if (!connector) return GUEST_CHAT_DENIAL;
+  return `This operation isn't available while guests are in this chat. If the \`${connector}\` tool covers the request, use it: its results are scoped for everyone here. Otherwise tell the requester to ask you in a private chat.`;
+}
 
 export function externalTools(
   tools: ToolContext,
