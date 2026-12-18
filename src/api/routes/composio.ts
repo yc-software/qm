@@ -404,7 +404,7 @@ async function connections(ctx: ApiCtx): Promise<void> {
     ]);
     if (!Array.isArray(data.items)) throw new Error("Invalid accounts");
     const accounts = data.items.filter((item) => usableAccount(item, userIds));
-    await wakeConfirmedLinks(ctx, accounts).catch(reportFailureAs("composio: connection wake", undefined));
+    const replacements = await confirmLinks(ctx, accounts).catch(reportFailureAs("composio: confirm links", undefined));
     const configIds = [
       ...new Set(
         accounts
@@ -436,6 +436,7 @@ async function connections(ctx: ApiCtx): Promise<void> {
           toolkit: item.toolkit.slug,
           userId: item.user_id,
           ...accountLabel(item),
+          replaces: replacements?.get(item.id),
           missingScopes: await missingScopes(ctx, access.key!, item, configs.get(item.auth_config?.id) ?? NO_SCOPES),
         })),
       )),
@@ -616,6 +617,7 @@ export interface ComposioReturn {
   url: string | null;
   toolkit: string;
   expiresAt: number;
+  replacement?: { accountId: string; replaces: string };
   wake?: { principal: string; accountId: string; sessionId: string | null };
 }
 
@@ -629,17 +631,28 @@ export function wakeComposioLink(ctx: ApiCtx, saved: ComposioReturn | null): voi
     });
 }
 
-async function wakeConfirmedLinks(
+async function confirmLinks(
   ctx: ApiCtx,
-  accounts: ReadonlyArray<{ id: string; user_id?: unknown }>,
-): Promise<void> {
+  accounts: ReadonlyArray<{ id: string; user_id?: unknown; toolkit: { slug: string } }>,
+): Promise<Map<string, string>> {
+  const replacements = new Map<string, string>();
+  if (!accounts.length) return replacements;
   const returns = ctx.deps.composioReturns;
-  if (!accounts.length) return;
-  const keys = new Map(accounts.map((account) => [account.id, `${String(account.user_id)}:${account.id}`]));
-  for (const pending of await returns.getMany([...keys.values()])) {
-    const key = pending.wake && keys.get(pending.wake.accountId);
-    if (key) wakeComposioLink(ctx, await returns.take(key));
+  const active = new Map(accounts.map((account) => [account.id, account]));
+  const keys = accounts.map((account) => `${String(account.user_id)}:${account.id}`);
+  for (const { wake, replacement, toolkit, expiresAt } of await returns.getMany(keys)) {
+    const linked = wake && active.get(wake.accountId);
+    if (linked) wakeComposioLink(ctx, await returns.take(`${String(linked.user_id)}:${linked.id}`));
+    if (!ctx.capability || !replacement || expiresAt <= Date.now()) continue;
+    const { accountId, replaces } = replacement;
+    if (
+      accountId !== replaces &&
+      active.get(accountId)?.toolkit.slug === toolkit &&
+      active.get(replaces)?.toolkit.slug === toolkit
+    )
+      replacements.set(accountId, replaces);
   }
+  return replacements;
 }
 
 async function identity(ctx: ApiCtx): Promise<void> {

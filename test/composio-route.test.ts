@@ -1705,3 +1705,21 @@ test("each added account wakes the conversation it started from once; reconnects
     })),
   );
 });
+
+test("agent reconnects identify the replacement only alongside the active original", async () => {
+  const f = fixture();
+  await f.own();
+  f.link("ca_new");
+  const body = { toolkit: "gmail", replaces: "ca_old" };
+  const started = await f.invoke("/v1/composio/authorize", body, null, privateCap);
+  assert.equal(started.data.accountId, "ca_new");
+  const user_id = composioUserId(orgId(), "alice");
+  const current = { id: "ca_new", user_id, status: "ACTIVE", toolkit: { slug: "gmail" } };
+  const old = { ...current, id: "ca_old" };
+  const list = async () => (await f.invoke("/v1/composio/connections", undefined, null, privateCap)).data.items;
+  f.replies.push({ items: [current, { ...old, status: "EXPIRED" }] }, { items: [current, old] });
+  assert.equal((await list())[0].replaces, undefined);
+  const [replacement, original] = await list();
+  assert.equal(replacement.replaces, "ca_old");
+  assert.equal(original.replaces, undefined);
+});
