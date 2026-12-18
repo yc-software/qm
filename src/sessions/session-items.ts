@@ -430,7 +430,6 @@ export function createSessionItems(deps: {
           WHERE i.tenant_id = ${TENANT} AND i.session_id = wanted."sessionId"
             AND i.seq BETWEEN wanted."sinceSeq" AND coalesce(wanted."throughSeq", 9223372036854775807)
             AND i.kind IN ('UserMessage', 'SteeringMessage') AND ${transcriptItemPredicate("i")}
-          ORDER BY i.seq
         ) i`,
           [JSON.stringify(ranges)],
         )

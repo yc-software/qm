@@ -112,10 +112,13 @@ export function createPostgresAuditLog(connectionString: string): AuditLog {
           ...(principalId === undefined ? [] : [`principal_id = ${bind(principalId)}`]),
         ].join(" AND ");
       };
-      const select = async (extra: (params: unknown[]) => string = () => "TRUE") => {
+      const select = async (
+        extra: (params: unknown[]) => string = () => "TRUE",
+        query: (sql: string, params: unknown[]) => Promise<Record<string, unknown>[]> = db.q,
+      ) => {
         const params: unknown[] = [];
         const where = `${filter(params)} AND ${extra(params)}`;
-        return db.q(`SELECT ${COLS} FROM audit_log WHERE ${where} ${order} LIMIT $${params.push(limit)}`, params);
+        return query(`SELECT ${COLS} FROM audit_log WHERE ${where} ${order} LIMIT $${params.push(limit)}`, params);
       };
       const like = (params: unknown[]) => `resource LIKE $${params.push(likeContains(resourceContains!))} ESCAPE '\\'`;
       if (resourceContains === undefined) return (await select()).map(rowToEvent);
@@ -130,16 +133,12 @@ export function createPostgresAuditLog(connectionString: string): AuditLog {
               lookup,
             )
           ).map((r) => r.resource as string);
-          if (found.length > PROBED_KEYS) {
-            const params: unknown[] = [];
-            const where = `${filter(params)} AND ${like(params)}`;
-            return (
-              await run(`SELECT ${COLS} FROM audit_log WHERE ${where} ${order} LIMIT $${params.push(limit)}`, params)
-            ).map(rowToEvent);
-          }
+          if (found.length > PROBED_KEYS) return (await select(like, run)).map(rowToEvent);
           if (!found.length) return [];
-          const short = found.filter((key) => Buffer.byteLength(only) + Buffer.byteLength(key) <= COMPACT_KEY_BYTES);
-          const long = found.filter((key) => Buffer.byteLength(only) + Buffer.byteLength(key) > COMPACT_KEY_BYTES);
+          const short: string[] = [];
+          const long: string[] = [];
+          for (const key of found)
+            (Buffer.byteLength(only) + Buffer.byteLength(key) <= COMPACT_KEY_BYTES ? short : long).push(key);
           if (!long.length && scopeLabel === undefined && principalId === undefined) {
             const newest = async (n: number) => {
               const params: unknown[] = [];
