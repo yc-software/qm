@@ -59,8 +59,9 @@ A person can connect more than one account of an app, such as work and personal 
 
 - If the provider reports insufficient scopes (Google `error.details[].reason` of `ACCESS_TOKEN_SCOPE_INSUFFICIENT`), offer to reconnect even with an empty list. For a generic 403, check for a matching missing permission first.
 - Verify Gmail access after reconnecting. If the scope error persists, stop and ask the operator to check the configured permissions.
-- In web chat, call `card` with kind `apps` and toolkit `twitter`. For a connected app it offers Reconnect and Disconnect, and removes the replaced account itself after a verified reconnect.
-- Elsewhere, `authorize` a new link (step 3 below) with `replaces` set to the old account ID, so it isn't announced as an added account. Once the new account ID is listed in `connections`, remove the old one with `apps("disconnect", {accountId})`, never before.
+- For Slack or an app with a `connector`, use its dedicated connection flow above. Skip the generic reconnect steps below.
+- For other apps in web chat, call `card` with kind `apps` and the affected account's `toolkit` (e.g. `gmail`). The card removes the old account after a verified replacement.
+- For other apps outside web chat, `authorize` a new link (step 3 below) with `replaces` set to the old account ID, so it isn't announced as an added account. Once the new account ID is listed in `connections`, remove the old one with `apps("disconnect", {accountId})`, never before.
 - When asked to remove or reset a connection, call `apps("disconnect", {accountId})`; it raises an approval card to the user, only removes their own connections and can't be undone.
 
 ## Backend API
