@@ -12,6 +12,11 @@ const pendingRefreshes = new Map<string, ReturnType<typeof setTimeout>>();
 
 const CACHE_REFRESH_DEBOUNCE_MS = 1_000;
 let warming = new Set<string>();
+const partial = new WeakSet<TranscriptPage>();
+
+export function isTranscriptPreview(page?: TranscriptPage): boolean {
+  return !!page && partial.has(page);
+}
 
 export async function warmTranscripts(ids: string[]): Promise<void> {
   const pending = warming;
@@ -24,9 +29,12 @@ export async function warmTranscripts(ids: string[]): Promise<void> {
       previews: Array<{ id: string; preview: TranscriptPage["items"]; hasEarlier: boolean }>;
     }>(`/api/sessions/tails?${qs}`);
     if (pending !== warming) return;
-    for (const { id, preview, hasEarlier } of previews)
-      if (!cache.has(id))
-        storeTranscript(id, { items: preview, preview: hasEarlier, earlierItems: hasEarlier ? 1 : 0 });
+    for (const { id, preview, hasEarlier } of previews) {
+      if (cache.has(id)) continue;
+      const page = { items: preview, earlierItems: hasEarlier ? 1 : 0 };
+      if (hasEarlier) partial.add(page);
+      storeTranscript(id, page);
+    }
   } catch (error) {
     swallow("web-ui: preload recent transcripts", error);
   } finally {
@@ -103,7 +111,7 @@ export function withEarlierItems(loaded: TranscriptPage, earlier: TranscriptPage
 }
 
 export function transcriptChanged(cached: TranscriptPage, fresh: TranscriptPage): boolean {
-  if (cached.preview) return true;
+  if (isTranscriptPreview(cached)) return true;
   const seen = new Set(cached.items.map((item) => item.seq));
   if (fresh.items.some((item) => !seen.has(item.seq))) return true;
   const extras = (page: TranscriptPage) => JSON.stringify([page.pins ?? [], page.goal ?? null, page.runtime ?? null]);

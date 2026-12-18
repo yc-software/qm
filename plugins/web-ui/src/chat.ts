@@ -248,7 +248,14 @@ import { createForkOriginController, forkOriginView } from "./fork-origin";
 import { personaById, sessionPersonaChip } from "./personas";
 import { projectIconUrl } from "./project-icon";
 import { base64ToBytes } from "./paste-text";
-import { latestSeq, pageAnchor, storeTranscript, withEarlierItems, withNewerItems } from "./transcript-cache";
+import {
+  isTranscriptPreview,
+  latestSeq,
+  pageAnchor,
+  storeTranscript,
+  withEarlierItems,
+  withNewerItems,
+} from "./transcript-cache";
 import { tip } from "./tooltip";
 import { goalWorked, workSeconds, workedLabel } from "./work-duration";
 import { liveWorkDuration } from "./live-work-duration";
@@ -1660,7 +1667,7 @@ export function createChatSurface(
     return html`<div class="earlier-messages">
       <button
         class="earlier-messages-btn"
-        ?data-preview=${chatState.loadedPage?.page.preview}
+        ?data-preview=${isTranscriptPreview(chatState.loadedPage?.page)}
         ?disabled=${chatState.loadingEarlier}
         @click=${() => void loadEarlierMessages()}
       >

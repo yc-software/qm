@@ -424,7 +424,6 @@ export interface SessionPin {
 }
 
 export interface TranscriptPage {
-  preview?: boolean;
   session?: CoreSession;
   items: Item[];
   earlierItems?: number;
