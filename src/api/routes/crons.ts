@@ -1,7 +1,7 @@
 import { isCronRuntime } from "../../cron/runtime.ts";
 import { CRON_SCRIPT_TOOL_ONLY } from "../../cron/script.ts";
 import type { Cron } from "../../triggers/types.ts";
-import type { CreateCronInput, CronPatch } from "../../cron/cron-store.ts";
+import { validWatchKey, type CreateCronInput, type CronPatch } from "../../cron/cron-store.ts";
 import { describeRunNowRefusal } from "../../cron/scheduler.ts";
 import { DEFAULT_CRON_TIMEZONE, userScheduleFromBody } from "../../cron/schedule.ts";
 import type { CapabilityClaims } from "../../auth/capability-token.ts";
@@ -23,6 +23,7 @@ function isCreateCron(b: unknown): b is CreateCronInput {
   return (
     isObj(b) &&
     isCronRuntime(b.runtime) &&
+    (b.watchKey === undefined || validWatchKey(b.watchKey)) &&
     userScheduleFromBody(b.schedule) !== null &&
     (typeof b.action === "string" || typeof (b as { message?: unknown }).message === "string") &&
     typeof b.ownerScopeId === "string" &&
@@ -175,8 +176,8 @@ async function createCron(ctx: ApiCtx): Promise<void> {
       });
     }
     if (!isCronRuntime(b.runtime)) return sendJson(res, 400, { error: "bad_request", message: "invalid cron runtime" });
-    if (b.watchKey !== undefined && typeof b.watchKey !== "string")
-      return sendJson(res, 400, { error: "bad_request", message: "watchKey must be a string" });
+    if (b.watchKey !== undefined && !validWatchKey(b.watchKey))
+      return sendJson(res, 400, { error: "bad_request", message: "invalid watchKey" });
     const result = await ctx.deps.control.createCron(
       {
         schedule,

@@ -99,11 +99,21 @@ export function isBangCommand(task: string): boolean {
   return /^!(run|scratch)\s/.test(task.trimStart());
 }
 
+export const WATCH_KEY_MAX_LENGTH = 256;
+
+export function validWatchKey(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= WATCH_KEY_MAX_LENGTH &&
+    [...value].every((c) => c >= "!" && c <= "~")
+  );
+}
+
 export function assertWatch(input: CreateCronInput) {
   if (canReconfigureCron(input)) return;
   if (
-    typeof input.watchKey !== "string" ||
-    !input.watchKey.trim() ||
+    !validWatchKey(input.watchKey) ||
     !input.sessionRef ||
     !input.action?.trim() ||
     isBangCommand(input.action) ||
@@ -191,7 +201,7 @@ export function createCronStore(
       const title = normalizeTitle(input.title);
       const { schedule, nextFireAt } = normalizeSchedule(input.schedule, now);
       assertWatch(input);
-      const key = input.watchKey?.trim().toLowerCase();
+      const key = input.watchKey?.toLowerCase();
       const contentId =
         key !== undefined
           ? hashId(["watch", contentPart([input.owner, input.ownerScopeId, input.sessionRef, key])])

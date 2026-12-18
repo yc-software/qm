@@ -1,6 +1,7 @@
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { CronFireLogEntry, CronSchedule } from "../../triggers/types.ts";
+import { WATCH_KEY_MAX_LENGTH } from "../../cron/cron-store.ts";
 import { intervalEnd } from "../../cron/schedule.ts";
 import { formatCronRuntime } from "../../cron/runtime.ts";
 import { CRON_FIRE_NOTE_MAX_CHARS } from "../../api/control-service.ts";
@@ -144,8 +145,10 @@ export function cronTools(kit: ToolKit) {
       id: Type.Optional(Type.String({ description: "The cron id (all actions except create/list)." })),
       watchKey: Type.Optional(
         Type.String({
+          minLength: 1,
+          maxLength: WATCH_KEY_MAX_LENGTH,
           description:
-            "create: stable key for one bounded task in this session. Reuses the original watch unchanged; check returned task and schedule. No scripts.",
+            "create: stable printable ASCII key without spaces for one bounded task in this session. Reuses the original watch unchanged; check returned task and schedule. No scripts.",
         }),
       ),
       title: Type.Optional(
