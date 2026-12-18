@@ -75,6 +75,7 @@ let meetingEnded;
 let recording;
 let notes;
 let prompt;
+let promptLeaving = false;
 let promptHidden;
 let promptPending;
 let calendarPoll;
@@ -151,7 +152,7 @@ function render() {
     showPill({
       prompt: { title: prompt.title, ...(prompt.detail ? { detail: prompt.detail } : { start: prompt.start }) },
     });
-  else showPill(undefined);
+  else showPill(promptLeaving ? { leaving: true } : undefined);
 }
 
 function prepareModel() {
@@ -492,13 +493,15 @@ function offer(next) {
   if (recording || !enabled || !prompting) return;
   clearTimeout(promptHidden);
   prompt = next;
+  promptLeaving = false;
   promptHidden = setTimeout(dismissPrompt, Math.max(0, next.hideAt - Date.now()));
   render();
 }
 
-function dismissPrompt() {
-  if (!prompt) return;
+function dismissPrompt(leaving = false) {
+  if (!prompt && !promptLeaving) return;
   clearTimeout(promptHidden);
+  promptLeaving = leaving && Boolean(prompt);
   prompt = undefined;
   render();
 }
@@ -635,12 +638,15 @@ export function configureMeetings(options) {
     open: () => recording?.path && openNotes(recording.path),
     stop: () => void stopRecording(),
     take: takeNotes,
-    dismiss: dismissPrompt,
-    never: () =>
-      setPrompting(false).then(
+    dismiss: () => dismissPrompt(true),
+    gone: () => promptLeaving && dismissPrompt(),
+    never: () => {
+      dismissPrompt();
+      return setPrompting(false).then(
         () => notify("QM won't offer to take meeting notes", `Turn this back on in File → ${promptingLabel}.`),
         settingNotSaved,
-      ),
+      );
+    },
   });
 }
 
