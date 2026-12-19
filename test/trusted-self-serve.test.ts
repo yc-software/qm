@@ -417,3 +417,34 @@ test("the trusted offboard needs the source signature and a well-formed body", a
   assert.equal((await offboard({ subject: "1", tenant: "acme" })).status, 400);
   assert.deepEqual(((await (await offboard({ subject: "999" })).json()) as any).workspaces, []);
 });
+
+test("a company's workspace is found for its members and for no one else", async (t) => {
+  const { s } = await shared(t);
+  const org = { id: "91", name: "Lookup Labs" };
+  const tenant = await withoutTenant(() =>
+    selfServeWorkspace(s.config, { subject: "member", email: "member@lookup.test" }, org),
+  );
+  await withoutTenant(() =>
+    selfServeWorkspace(s.config, { subject: "other", email: null }, { id: "92", name: "Else" }),
+  );
+  const lookup = async (query: Record<string, string>) => {
+    const path = withSourceAuthNonce(`/v1/auth/broker/org-tenant?${new URLSearchParams(query)}`, signingSecret);
+    const response = await withoutTenant(() =>
+      fetch(s.base + path, { headers: signedHeaders(signingSecret, "GET", path) }),
+    );
+    return [response.status, ((await response.json()) as { tenant?: unknown }).tenant];
+  };
+  const principal = (subject: string) => trustedPrincipal(issuer, subject);
+  assert.deepEqual(await lookup({ issuer, org: "91", principal: principal("member") }), [200, tenant]);
+  assert.deepEqual(await lookup({ issuer, org: "91", principal: principal("other") }), [200, null]);
+  assert.deepEqual(await lookup({ issuer, org: "91", principal: principal("invited"), email: "Member@lookup.test" }), [
+    200,
+    tenant,
+  ]);
+  assert.deepEqual(await lookup({ issuer: "https://elsewhere.test", org: "91", principal: principal("member") }), [
+    200,
+    null,
+  ]);
+  assert.deepEqual(await lookup({ issuer, org: "404", principal: principal("member") }), [200, null]);
+  assert.equal((await lookup({ issuer, org: "91" }))[0], 400);
+});

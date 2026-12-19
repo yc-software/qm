@@ -17,6 +17,7 @@ export interface CronSchedule {
   cron?: string;
   timezone?: string;
   everyMs?: number;
+  until?: number;
   firstFireAt?: number;
 }
 
@@ -45,6 +46,8 @@ export interface CronFireNote {
 }
 
 export interface Cron extends TriggerBase {
+  watchKey?: string;
+  watchSubmitSha?: string;
   runtime?: RuntimeChoice | null;
   schedule: CronSchedule;
   nextFireAt?: number;

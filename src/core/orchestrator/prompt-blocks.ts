@@ -1,4 +1,4 @@
-import type { ClientSurface } from "../../../plugins/chassis/src/client-surface.ts";
+import type { ClientSurface, ClientSurfaceSnapshot } from "../../../plugins/chassis/src/client-surface.ts";
 import cronstrue from "cronstrue";
 import { CronPattern } from "croner";
 import { retainedSnapshot } from "../../agent/context-snapshot.ts";
@@ -377,14 +377,8 @@ const CLIENT_LINES: Record<ClientSurface, string> = {
   desktop: "Client: desktop app",
   browser: "Client: browser",
   ios: "Client: iOS app",
+  embedded: "Client: embedded chat panel, no other QM pages",
 };
-
-interface ClientSurfaceSnapshot {
-  client: ClientSurface;
-  sessionId: string;
-  desktopClientId?: string;
-  desktopName?: string;
-}
 
 export function clientLine(snapshot: Pick<ClientSurfaceSnapshot, "client" | "desktopName">): string {
   const machine = snapshot.client === "desktop" && snapshot.desktopName ? ` on ${snapshot.desktopName}` : "";
@@ -627,38 +621,45 @@ export function renderSystemContext(blocks: SystemContextBlocks): string {
     .join("\n\n");
 }
 
-const LOAD_STALE_MS = 60_000;
+const LOAD_STALE_MS = 10 * 60_000;
 const LOAD_FULL_SIGNAL = 0.85;
+const LOAD_PER_CPU_SIGNAL = 2;
 
-const ageText = (ms: number): string => {
-  const sec = Math.max(0, Math.round(ms / 1000));
-  if (sec < 60) return `${sec}s`;
-  if (sec < 3600) return `${Math.round(sec / 60)}m`;
-  return `${Math.round(sec / 3600)}h`;
+const strainFindings = (sample: LoadSample): string[] => {
+  const memShare = sample.memUsedMb / sample.memTotalMb;
+  return [
+    ...(memShare >= LOAD_FULL_SIGNAL ? [`memory ${Math.round(memShare * 100)}% used`] : []),
+    ...(sample.cpus && sample.load1 >= sample.cpus * LOAD_PER_CPU_SIGNAL
+      ? [`load ${sample.load1} on ${sample.cpus} ${sample.cpus === 1 ? "CPU" : "CPUs"}`]
+      : []),
+    ...((sample.ioFull60 ?? 0) >= IO_SATURATED_FULL60 ? ["disk is stalling, so disk-heavy work will crawl"] : []),
+  ];
 };
 
-const gb = (mb: number): string => (mb / 1024).toFixed(1);
+const diskFinding = (sample: LoadSample): string[] => {
+  const share = sample.diskUsedGb / sample.diskTotalGb;
+  if (share < LOAD_FULL_SIGNAL) return [];
+  const free = Math.max(0, sample.diskTotalGb - sample.diskUsedGb).toFixed(1);
+  return [
+    `disk ${Math.round(share * 100)}% full, ${free} GB free: clear build output or work elsewhere before big installs`,
+  ];
+};
 
 export function sandboxLoadLine(
-  resource: Pick<SandboxResource, "id" | "name" | "backend" | "holders">,
+  resource: Pick<SandboxResource, "id" | "name">,
   sample: LoadSample | null,
   nowMs: number,
+  runId?: string,
 ): string {
-  const sessions = resource.holders?.length ?? 0;
-  const memShare = sample ? sample.memUsedMb / sample.memTotalMb : 0;
-  const diskShare = sample ? sample.diskUsedGb / sample.diskTotalGb : 0;
-  const signal =
-    sessions >= 2 ||
-    (sample?.ioFull60 ?? 0) >= IO_SATURATED_FULL60 ||
-    diskShare >= LOAD_FULL_SIGNAL ||
-    memShare >= LOAD_FULL_SIGNAL;
-  if (!signal) return "";
-  const head = `Sandboxes: default "${resource.name || resource.id.slice(0, 8)}" (${resource.backend}) — ${sessions} ${sessions === 1 ? "session" : "sessions"} active`;
-  if (!sample) return `${head} (no load sample yet). Scratch: available.`;
-  const age = nowMs - sample.sampledAt;
-  const io = sample.ioFull60 === null ? "" : `, io ${Math.round(sample.ioFull60)}% saturated`;
-  const when = `${age > LOAD_STALE_MS ? "stale, " : ""}sampled ${ageText(age)} ago`;
-  return `${head}${io}, load ${sample.load1}, mem ${gb(sample.memUsedMb)}/${gb(sample.memTotalMb)} GB, disk ${Math.round(diskShare * 100)}% full (${when}). Scratch: available.`;
+  if (!sample || nowMs - sample.sampledAt > LOAD_STALE_MS) return "";
+  const strain = strainFindings(sample);
+  const findings = [...strain, ...diskFinding(sample)];
+  if (!findings.length) return "";
+  const others = sample.liveRuns?.filter((id) => id !== runId).length ?? 0;
+  const cause =
+    others > 0 ? ` (${others} other ${others === 1 ? "agent is" : "agents are"} running commands here now)` : "";
+  const advice = strain.length ? " Put big builds or long jobs on a sandbox of your own." : "";
+  return `Sandboxes: default computer "${resource.name || resource.id.slice(0, 8)}": ${findings.join("; ")}${cause}.${advice}`;
 }
 
 export async function defaultSandboxLoadLine(
@@ -668,6 +669,5 @@ export async function defaultSandboxLoadLine(
 ): Promise<string> {
   const resource = await resources.resolve(scopeId);
   if (!resource) return "";
-  const holders = [...new Set([...(resource.holders ?? []), ...(runId ? [runId] : [])])];
-  return sandboxLoadLine({ ...resource, holders }, await resources.load(resource.id), Date.now());
+  return sandboxLoadLine(resource, await resources.load(resource.id), Date.now(), runId);
 }

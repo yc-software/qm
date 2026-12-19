@@ -5,6 +5,7 @@ import { relayStream, withVary } from "../../chassis/src/http.ts";
 import { mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../../chassis/src/portal-identity.ts";
 import { CLIENT_SURFACE_HEADER } from "../../chassis/src/client-surface.ts";
 import { REQUEST_ID_HEADERS } from "../../chassis/src/error-reporting.ts";
+import { errChain } from "../../chassis/src/errors.ts";
 
 const IDENTITY_TTL_MS = 60_000;
 
@@ -83,7 +84,9 @@ function relay(
       relayStream(upRes, res);
     },
   );
-  up.on("error", () => {
+  up.on("error", (error) => {
+    if (res.destroyed) return;
+    console.warn(`[portal] relay ${req.method ?? "?"} ${target.path.split("?")[0]} failed: ${errChain(error)}`);
     if (!res.headersSent) {
       res.writeHead(502, { "content-type": "application/json" });
       res.end(JSON.stringify({ error: "bad_gateway", message: "upstream unreachable" }));

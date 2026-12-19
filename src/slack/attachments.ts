@@ -106,7 +106,8 @@ async function waitForShareCommit(client: UploadClient, channel: string, fileId:
     let info: unknown;
     try {
       info = await client.files.info({ file: fileId });
-    } catch {
+    } catch (err) {
+      swallow(`slack: files.info ${fileId}`, err);
       return undefined;
     }
     const ts = channelShareTs(info, channel);
@@ -132,12 +133,11 @@ export async function uploadAttachments(
     ...(opts.initialComment ? { initial_comment: opts.initialComment } : {}),
     file_uploads: fileUploads,
   });
-  let messageTs: string | undefined;
   for (const fileId of parseUploadedFileIds(res)) {
-    const sharedTs = await waitForShareCommit(client, channel, fileId);
-    messageTs ??= sharedTs;
+    const messageTs = await waitForShareCommit(client, channel, fileId);
+    if (messageTs) return { uploaded: true, messageTs };
   }
-  return { uploaded: true, ...(messageTs ? { messageTs } : {}) };
+  return { uploaded: true };
 }
 
 export function uploadFailureNote(err: unknown): string {

@@ -1,5 +1,5 @@
 import { EMPTY_ENDING_MIN_BUDGET_MS } from "../turn-wall-clock.ts";
-import { Check } from "typebox/value";
+import { Errors } from "typebox/value";
 import { IO_SATURATED_FULL60 } from "../../sandbox/load-probe.ts";
 import { isObj } from "../../util/objects.ts";
 import { MaskedExecutionError } from "../../security/secret-masking.ts";
@@ -9,7 +9,6 @@ import { CONFIG_DEFAULTS } from "../../config.ts";
 import { NeedsApproval, CommandDenied } from "../../tools/primitives.ts";
 import { errMessage, swallow } from "../../util/errors.ts";
 import { withAbort } from "../../util/async.ts";
-import { computerVerdict } from "../../sandbox/sandbox.ts";
 import { redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
 import { SANDBOX_CAPABILITY_TTL_MS } from "../../auth/capability-token.ts";
 import { text, type ToolKit } from "./kit.ts";
@@ -23,6 +22,7 @@ function fmtStatus(s: { state: "running" } | { state: "exited"; code: number }):
 
 export function computerTools(kit: ToolKit) {
   const { ref, opts, logResult, recordCall, recordResult, blockOnApproval } = kit;
+  const scratchAvailable = ref.current?.scratchAvailable;
   const execTimeoutSec = Math.round((opts?.execTimeoutMs ?? CONFIG_DEFAULTS.execTimeoutDefaultSec * 1000) / 1000);
   const execCeilingSec = Math.round((opts?.execTimeoutCeilingMs ?? CONFIG_DEFAULTS.execTimeoutMaxSec * 1000) / 1000);
   const bgTtlSec = Math.round((opts?.backgroundJobTtlMs ?? CONFIG_DEFAULTS.backgroundJobTtlSec * 1000) / 1000);
@@ -68,8 +68,9 @@ export function computerTools(kit: ToolKit) {
 
     credentials: Type.Optional(
       Type.Array(Type.String(), {
-        description:
-          "Exact authorized credential handles to materialize for this command only (for a background job, until it exits). Newly granted handles are accepted. In a shared conversation, credentials other than brokered org services run on this turn's scratch computer instead, even with sandbox_id (no conversation workspace files: fetch scripts from Files or git in the command), and so does a saved file login in any conversation; a background job naming them gets its own computer that nothing else can reach.",
+        description: scratchAvailable
+          ? "Exact authorized credential handles to materialize for this command only (for a background job, until it exits). Newly granted handles are accepted. In a shared conversation, credentials other than brokered org services run on this turn's scratch computer instead, even with sandbox_id (no conversation workspace files: fetch scripts from Files or git in the command), and so does a saved file login in any conversation; a background job naming them gets its own computer that nothing else can reach."
+          : "Exact authorized credential handles for this command.",
       }),
     ),
   };
@@ -116,7 +117,7 @@ export function computerTools(kit: ToolKit) {
       const localExec = !route?.scratch && !scratchReroute;
       const pressureNote =
         localExec && r.load && (r.load.ioFull60 ?? 0) >= IO_SATURATED_FULL60
-          ? `\n[pressure] this computer's disk is saturated (io ${r.load.ioFull60}%, load ${r.load.load1}) — sequence heavy work, move self-contained runs to scope:"scratch", or check sandbox action=status`
+          ? `\n[pressure] this computer's disk is saturated (io ${r.load.ioFull60}%, load ${r.load.load1}) — sequence heavy work, ${scratchAvailable ? 'move self-contained runs to scope:"scratch", or ' : ""}check sandbox action=status`
           : "";
       const skill = await kit.codingSkill();
       return recordResult(
@@ -167,7 +168,7 @@ export function computerTools(kit: ToolKit) {
   const scopeDescription =
     "Run a shell command and return stdout/stderr/exit code. `scope` picks the computer:\n" +
     scopedLine +
-    scratchLine +
+    (scratchAvailable ? scratchLine : "") +
     FILE_SEND_GUIDANCE +
     EXECUTE_TIMEOUT_GUIDANCE;
 
@@ -207,21 +208,19 @@ export function computerTools(kit: ToolKit) {
       : Type.Object({
           ...executeBaseParams,
           scope: Type.Optional(
-            Type.Union([Type.Literal("scoped"), Type.Literal("scratch")], {
-              description: "Which computer runs this; see the tool description.",
-            }),
+            scratchAvailable
+              ? Type.Union([Type.Literal("scoped"), Type.Literal("scratch")], {
+                  description: "Which computer runs this; see the tool description.",
+                })
+              : Type.Literal("scoped"),
           ),
         }),
     execute: (callId, params) => runCommand(callId, params as Parameters<typeof runCommand>[1]),
   });
 
-  const sandboxActions = [
-    "status",
-    "restart",
-    ...(opts?.sandboxResources ? ["list", "create", ...(opts.botActor ? [] : ["set_default"]), "retire"] : []),
-  ];
-  const memorySizedBackends = opts?.sandboxResources ? (opts.memorySizedBackends ?? []) : [];
-  const sandboxImages = opts?.sandboxResources ? (opts.sandboxImages ?? []) : [];
+  const sandboxActions = ["status", "restart", "list", "create", ...(opts?.botActor ? [] : ["set_default"]), "retire"];
+  const memorySizedBackends = opts?.memorySizedBackends ?? [];
+  const sandboxImages = opts?.sandboxImages ?? [];
   const sandboxManagement = defineTool({
     name: "sandbox",
     label: "sandbox",
@@ -304,7 +303,6 @@ export function computerTools(kit: ToolKit) {
           );
         }
         const s = await tc.computerStatus(params.sandbox_id);
-        const verdict = computerVerdict(s);
         const machineLine = s.listed && s.listed !== s.machine ? `${s.machine} (listed: ${s.listed})` : s.machine;
         const loadLine = s.load
           ? `${s.load.ioFull60 === null ? "" : `; io pressure: ${s.load.ioFull60}%`}; load ${s.load.load1}, memory ${s.load.memUsedMb}/${s.load.memTotalMb} MiB, disk ${s.load.diskUsedGb}/${s.load.diskTotalGb} GiB`
@@ -327,14 +325,10 @@ export function computerTools(kit: ToolKit) {
             recoveryLines.push(`checkpoint expires: ${new Date(s.recovery.checkpointExpiresAtMs).toISOString()}`);
           if (s.recovery.error) recoveryLines.push(`recovery error: ${s.recovery.error}`);
         }
-        const verdictLine =
-          verdict === "wedged"
-            ? ` — WEDGED: a machine exists but its shell is not answering; the platform's health reporting goes stale in exactly this state, so trust the shell probe over any healthy/running claim and restart the computer; if it is still wedged after a restart or two, create a fresh sandbox, ${adoptSandbox}, and retry there`
-            : "";
         return recordResult(
           callId,
-          { tool: "sandbox", action: "status", verdict, ...s },
-          text([`machine: ${machineLine}; shell: ${shellLine}${loadLine}${verdictLine}`, ...recoveryLines].join("\n")),
+          { tool: "sandbox", action: "status", ...s },
+          text([`machine: ${machineLine}; shell: ${shellLine}${loadLine}`, ...recoveryLines].join("\n")),
         );
       } catch (e) {
         if (e instanceof NeedsApproval) return blockOnApproval(callId, e, params.purpose, { tool: "sandbox" });
@@ -648,7 +642,7 @@ export function computerTools(kit: ToolKit) {
     },
   });
 
-  return { execute, sandboxManagement, background };
+  return { execute: opts?.ephemeral && !scratchAvailable ? undefined : execute, sandboxManagement, background };
 }
 
 const operationFields: Record<string, Record<string, string[]>> = {
@@ -721,8 +715,8 @@ export function validateSandboxTool(
           return operations && Object.hasOwn(operations, "set_default")
             ? "`sandbox_id: null` only clears the default with set_default; omit it or pass a sandbox ID"
             : "omit `sandbox_id` or pass a sandbox ID";
-        if (!Check(schema, params)) return "a field has the wrong type or value; check the tool schema";
-        return undefined;
+        const [error] = Errors(schema, params);
+        return error && `\`${error.instancePath || "/"}\` ${error.message}`;
       })();
       if (problem) {
         await recordCall(callId, {

@@ -3,6 +3,7 @@ import { SlackClient, sleep, type SlackMessage } from "./slack.ts";
 import { CoreClient } from "./core.ts";
 import { modelGatewayFromEnv } from "../../src/config.ts";
 import { modelGatewayRoute } from "../../src/model/provider-endpoints.ts";
+import { errMessage } from "../../src/util/errors.ts";
 
 export interface Scenario {
   name: string;
@@ -87,17 +88,6 @@ export interface ActorPoster {
   threadReply(rootTs: string, text: string): Promise<string>;
 }
 
-export const TICKER_FRAME_RE = /^(?:[⚙⏳]|:gear:|:hourglass_flowing_sand:) .*… \d+s/u;
-export const INLINE_LIVE_STATUS_RE =
-  /\n\n(?:(?:[⚙⏳]|:gear:|:hourglass_flowing_sand:) .*… \d+s|(?:💭|:thought_balloon:) )/u;
-export function isLiveStatusText(text: string): boolean {
-  if (TICKER_FRAME_RE.test(text)) return true;
-  if (/^(?:💭|:thought_balloon:) /u.test(text)) return true;
-  if (INLINE_LIVE_STATUS_RE.test(text)) return true;
-  if (text.trimEnd().endsWith("▌")) return true;
-  return false;
-}
-
 const POLL_MS = 2500;
 const STABLE_MS = 5000;
 
@@ -139,7 +129,6 @@ async function waitForFinalBotMessage(
     }
     for (const m of fromBot) {
       const text = m.text ?? "";
-      if (isLiveStatusText(text)) continue;
       if (opts.match && !opts.match.test(text)) continue;
       if (opts.accept && !opts.accept(m)) continue;
       const entry = seen.get(m.ts);
@@ -410,13 +399,15 @@ export class Ctx {
 
   async cleanup(): Promise<void> {
     for (const ch of this.createdChannels) await this.env.qa.archive(ch.id);
-    try {
-      const { crons } = await this.env.core.listCrons();
-      for (const c of crons) {
-        if ((c.message ?? c.action)?.includes(this.marker())) await this.env.core.deleteCron(c).catch(() => {});
-      }
-    } catch {
-      void 0;
+    const { crons } = await this.env.core.listCrons().catch((err: unknown) => {
+      console.error(`  ⚠️  test cron cleanup could not list crons: ${errMessage(err)}`);
+      return { crons: [] };
+    });
+    for (const c of crons) {
+      if ((c.message ?? c.action)?.includes(this.marker()))
+        await this.env.core
+          .deleteCron(c)
+          .catch((err: unknown) => console.error(`  ⚠️  leaked test cron ${c.id}: ${errMessage(err)}`));
     }
   }
 }

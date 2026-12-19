@@ -108,6 +108,7 @@ export interface SandboxResources {
   status(actorId: string, id: string): Promise<ComputerStatus>;
   restart(actorId: string, id: string, memoryGb?: number): Promise<void>;
   imageFor(backingScopeId: string): Promise<string | undefined>;
+  ownerOf(backingScopeId: string): Promise<ScopeId>;
   creatorOf(backingScopeId: string): Promise<string | undefined>;
   retire(actorId: string, id: string): Promise<void>;
   notePersonUse(id: string): Promise<SandboxResource>;
@@ -169,6 +170,15 @@ export async function accessConversationSandbox(
   const refusal = await sandboxRefusal(resource, canUseScope, botMayUse);
   if (refusal) throw refusal;
   return resource!;
+}
+
+function memoizedScopeCheck(check: (scope: ScopeId) => Promise<boolean>): (scope: ScopeId) => Promise<boolean> {
+  const decisions = new Map<ScopeId, Promise<boolean>>();
+  return (scope) => {
+    let decision = decisions.get(scope);
+    if (!decision) decisions.set(scope, (decision = check(scope)));
+    return decision;
+  };
 }
 
 async function sandboxRefusal(
@@ -327,6 +337,13 @@ export function createSandboxResources(opts: {
       const record = await backedBy(backingScopeId);
       return record && imageRef(record);
     },
+    async ownerOf(backingScopeId) {
+      const { kind, ref } = parseScopeId(backingScopeId);
+      if (kind && ref) return backingScopeId;
+      const record = await backedBy(backingScopeId);
+      if (!record) throw new Error("Home snapshot needs a known computer owner");
+      return record.ownerScopeId;
+    },
     async creatorOf(backingScopeId) {
       const record = await backedBy(backingScopeId);
       return record?.actsAsCreator ? record.createdBy : undefined;
@@ -441,12 +458,7 @@ export function createSandboxResources(opts: {
       await initialize();
       const route = await opts.defaults.get(scopeId);
       const sandboxes: SandboxResource[] = [];
-      const usable = new Map<ScopeId, Promise<boolean>>();
-      const canUse = (scope: ScopeId) => {
-        let decision = usable.get(scope);
-        if (!decision) usable.set(scope, (decision = opts.canUseScope(actorId, scope)));
-        return decision;
-      };
+      const canUse = memoizedScopeCheck((scope) => opts.canUseScope(actorId, scope));
       for (const record of await opts.records.all()) {
         if (record.jobOnly || !(await canUse(record.ownerScopeId))) continue;
         const backend = opts.backends[record.backend];
@@ -618,12 +630,7 @@ export function createTurnSandboxAccess(ctx: {
     };
   };
   const usableResources = async (records: readonly SandboxResource[]): Promise<SandboxResource[]> => {
-    const scopes = new Map<ScopeId, Promise<boolean>>();
-    const canUse = (scope: ScopeId) => {
-      let decision = scopes.get(scope);
-      if (!decision) scopes.set(scope, (decision = canUseSandboxScope(scope)));
-      return decision;
-    };
+    const canUse = memoizedScopeCheck(canUseSandboxScope);
     const usable: SandboxResource[] = [];
     for (const record of records) {
       const refusal = await sandboxRefusal(record, canUse, botMayUse).catch(

@@ -10,7 +10,7 @@ import { composioProxyRoutes } from "./composio-proxy.ts";
 import { loopIngressRoutes, loopIngressRawRoutes } from "./loop-ingress.ts";
 import { sendJson } from "../http.ts";
 import { type ApiCtx, type BaseCtx, type Route } from "./route.ts";
-import { connectorRawRoutes, connectorRoutes } from "./connectors.ts";
+import { connectorRoutes } from "./connectors.ts";
 import { appRawRoutes, appRoutes } from "./apps.ts";
 import { appSharingRoutes } from "./app-sharing.ts";
 import { seededAppRoutes } from "./seeded-apps.ts";
@@ -22,6 +22,7 @@ import { webhookRawRoutes, webhookRoutes } from "./webhooks.ts";
 import { runEventRoutes } from "./run-events.ts";
 import { turnRoutes } from "./turns.ts";
 import { webTurnRoutes } from "./web-turns.ts";
+import { approvalGrantRoutes } from "./approval-grants.ts";
 import { webEventRoutes } from "./web-events.ts";
 import { webMeRoutes } from "./web-me.ts";
 import { pushDeviceRoutes } from "./push-devices.ts";
@@ -104,7 +105,6 @@ export const rawRoutes: ReadonlyArray<Route<BaseCtx>> = [
   ...genericChatEventRawRoutes,
   { method: "GET", path: "/v1/spend/export", auth: "public", handle: spendExport },
   { match: (_m, p) => p.startsWith(GIT_HTTP_BROKER_PREFIX), auth: { aud: "credential-broker" }, handle: brokerGitHttp },
-  ...connectorRawRoutes,
   ...appRawRoutes,
   ...blobRoutes,
   ...webhookRawRoutes,
@@ -135,6 +135,7 @@ export const apiRoutes: ReadonlyArray<Route<ApiCtx>> = [
   ...deploymentLiveSmokeRoutes,
   ...turnRoutes,
   ...webTurnRoutes,
+  ...approvalGrantRoutes,
   ...webEventRoutes,
   ...webMeRoutes,
   ...pushDeviceRoutes,

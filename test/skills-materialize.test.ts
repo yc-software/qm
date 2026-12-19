@@ -216,7 +216,7 @@ test("the bundled skills fit the default index budget with full descriptions", (
     .flatMap((entry) => {
       const path = new URL(`../skills-seed/${entry.name}/SKILL.md`, import.meta.url);
       try {
-        const manifest = parseSeedSkill(readFileSync(path, "utf8"));
+        const manifest = parseSeedSkill(readFileSync(path, "utf8"), path.pathname);
         const result = res(manifest.name, manifest.body);
         result.skill!.manifest = manifest;
         return [result];

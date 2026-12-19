@@ -340,13 +340,6 @@ test("s3: a body of EXACTLY one part stays a single PutObject (no multipart uplo
   assert.equal((await collectBlob(opened!.stream)).length, S3_PART_BYTES);
 });
 
-test("s3: a body that fits in one part never opens a multipart upload", async () => {
-  const f = fakeS3();
-  const store = createS3BlobTransferStore({ bucket: "b", _client: f.client });
-  await store.put(Buffer.from("small"));
-  assert.equal(f.partSizes.length, 0, "single PutObject, exactly as before");
-});
-
 test("s3: maxBytes tripped mid-multipart aborts the upload instead of stranding parts", async () => {
   const f = fakeS3();
   const store = createS3BlobTransferStore({ bucket: "b", _client: f.client });

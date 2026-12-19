@@ -152,7 +152,7 @@ body {
 
 .sidebar {
   anchor-name: --qm-sidebar;
-  width: var(--sidebar-w);
+  width: clamp(200px, var(--sidebar-w), 520px);
   flex-shrink: 0;
   box-sizing: border-box;
   border-right: 1px solid var(--border);
@@ -229,12 +229,9 @@ body.resizing-sidebar .sidebar {
 }
 
 .sidebar-resize-handle {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: var(--sidebar-w);
-  width: 10px;
-  transform: translateX(-50%);
+  position: relative;
+  flex: 0 0 10px;
+  margin-inline: -5px;
   z-index: 11;
   cursor: col-resize;
   touch-action: none;
@@ -258,7 +255,7 @@ body.resizing-sidebar {
   cursor: col-resize;
   user-select: none;
 }
-.layout.sidebar-closed .sidebar-resize-handle {
+.layout.sidebar-closed:not(.bot-rail-shown) .sidebar-resize-handle {
   display: none;
 }
 
@@ -936,12 +933,35 @@ a.navrow {
 .settings-row:last-child {
   border-bottom: 0;
 }
+.settings-connections {
+  display: grid;
+  gap: 12px;
+}
+.settings-connections:has(.settings-slack-account .connection-connected):has(
+    qm-onboarding-welcome .connection-connected
+  ) {
+  gap: 0;
+}
+.settings-connections .welcome-slack,
+.settings-connections .welcome-content {
+  max-width: none;
+}
+.settings-connections .welcome-content {
+  padding: 0;
+}
 .settings-slack-account qm-slack-account {
   width: 100%;
 }
-.settings-slack-account .slack-connected,
+.settings-slack-account .connection-connected,
 .settings-slack-account .welcome-slack {
   margin-bottom: 0;
+}
+.settings-connections:has(qm-onboarding-welcome .connection-connected) .settings-slack-account .connection-connected {
+  border-bottom: 0;
+  border-radius: 10px 10px 0 0;
+}
+.settings-connections:has(.settings-slack-account .connection-connected) qm-onboarding-welcome .connection-connected {
+  border-radius: 0 0 10px 10px;
 }
 .settings-row-copy {
   flex: 1 1 260px;
@@ -949,11 +969,16 @@ a.navrow {
 }
 .settings-row-title {
   font-size: var(--font-14);
+  overflow-wrap: anywhere;
 }
 .settings-row-note {
   margin-top: 2px;
   font-size: var(--font-12-5);
   color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+.settings-row-note a {
+  color: var(--foreground);
 }
 .settings-row-action {
   display: inline-flex;
@@ -991,6 +1016,12 @@ a.navrow {
 .settings-choice-option.selected {
   background: var(--background);
   color: var(--foreground);
+}
+.settings-choice-option:disabled {
+  cursor: default;
+}
+.settings-choice-option:disabled:not(.selected) {
+  color: var(--muted-foreground);
 }
 .settings-theme-controls {
   display: flex;
@@ -1704,6 +1735,9 @@ a.navrow {
   pointer-events: auto;
   transition: box-shadow 120ms ease;
 }
+.message-stack .user-row.latest-prompt > .send-failure {
+  pointer-events: auto;
+}
 
 .message-stack .user-row.stuck > .user-bubble {
   box-shadow: var(--chat-surface-shadow);
@@ -1923,11 +1957,11 @@ a.navrow {
     0 0 0 3px var(--background),
     var(--chat-surface-shadow);
 }
-.group-chat .named-assistant-row:has(> .assistant-body > .message-meta.has-versions) + .named-user-row {
-  margin-top: 10px;
+.assistant-row:has(> :where(.assistant-body) > :where(.message-meta.has-versions)) {
+  margin-bottom: 10px;
 }
-.group-chat .named-assistant-row:has(> .assistant-body > .message-meta.has-versions) + .named-user-row.latest-prompt {
-  margin-top: 2px;
+.assistant-row:has(> :where(.assistant-body) > :where(.message-meta.has-versions)) + .user-row:not(.latest-prompt) {
+  margin-top: 0;
 }
 
 .revision-badge {
@@ -1985,6 +2019,10 @@ a.navrow {
 }
 .approval-record-detail .ac-text {
   font-size: 1em;
+}
+.approval-record-detail .ac-tool {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .system-note-text {
   font-style: italic;
@@ -3202,7 +3240,7 @@ qm-markdown .tok-in {
   min-width: 0;
   anchor-scope: --qm-composer;
 }
-.chat-bottom-dock :is(.composer-wrap, .slack-reply-pill) {
+.chat-bottom-dock .composer-wrap {
   anchor-name: --qm-composer;
 }
 .scroll-bottom-btn {
@@ -4390,6 +4428,14 @@ summary.stopped-head:focus-visible {
 .readonly-chat .chat-scroll {
   flex: 1;
 }
+.readonly-chat .custom-chat-shell > .composer-approval-panel {
+  flex: 0 1 auto;
+  min-height: 0;
+  box-sizing: content-box;
+  width: min(var(--content-w), calc(100% - 32px));
+  padding-inline: 6px;
+  margin: 10px auto 0;
+}
 
 .impersonation-banner {
   position: fixed;
@@ -4514,6 +4560,7 @@ summary.stopped-head:focus-visible {
 }
 .slack-thread-chat .message-stack > :is(.user-row, .assistant-row) {
   position: relative;
+  top: auto;
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -4522,7 +4569,6 @@ summary.stopped-head:focus-visible {
   width: auto;
   max-width: none;
   padding: 0 0 0 48px;
-  transition: opacity 0.2s ease;
 }
 @media (hover: none) {
   .slack-thread-chat .message-stack > :is(.user-row, .assistant-row) {
@@ -4574,7 +4620,12 @@ summary.stopped-head:focus-visible {
   }
 }
 .slack-thread-chat .message-stack > .sending-row {
-  opacity: 0.5;
+  animation: ac-in 180ms ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .slack-thread-chat .message-stack > .sending-row {
+    animation: none;
+  }
 }
 .slack-thread-chat .message-stack > :is(.user-row, .assistant-row) > .speaker-label {
   align-items: baseline;
@@ -4610,6 +4661,9 @@ summary.stopped-head:focus-visible {
 }
 .slack-thread-chat .message-stack > .user-row > :is(.attachment-gallery, .slack-reactions, .send-failure) {
   order: 1;
+}
+.slack-thread-chat .message-stack > .user-row > .send-failure {
+  justify-content: flex-start;
 }
 .slack-thread-chat .message-stack > .user-row > .attachment-gallery {
   align-items: flex-start;
@@ -9634,6 +9688,7 @@ h3.ambient-field-label {
 .inbox-chat-composer {
   flex: 0 0 auto;
   min-width: 0;
+  container: inbox-composer / inline-size;
 }
 .inbox-chat-composer .composer-wrap {
   width: 100%;
@@ -12609,8 +12664,12 @@ html.app-share-embed body {
   color: var(--muted-foreground);
   font-size: var(--font-12-5);
 }
-.settings-section-head > a {
+.settings-section-head > :is(a, .btn) {
   margin-left: auto;
+}
+.settings-section-head:has(> :is(a, .btn)) > span {
+  order: 1;
+  flex-basis: 100%;
 }
 .settings-card {
   border: 1px solid color-mix(in srgb, var(--foreground) 9%, var(--background));
@@ -12694,17 +12753,6 @@ button:disabled .qm-switch {
     letter-spacing: -0.01em;
     line-height: 1.2;
   }
-  .settings-connections {
-    display: grid;
-    gap: 12px;
-  }
-  .settings-connections .welcome-slack,
-  .settings-connections .welcome-content {
-    max-width: none;
-  }
-  .settings-connections .welcome-content {
-    padding: 0;
-  }
   .settings-connections .welcome-slack,
   .settings-connections .welcome-load,
   .settings-connections .connection-picker {
@@ -12731,12 +12779,8 @@ button:disabled .qm-switch {
   .settings-general .settings-card > .settings-row:last-child {
     border-bottom: 0;
   }
-  .settings-general .settings-section:not(:last-child) .settings-row:last-child,
-  .settings-connections > .settings-slack-account {
+  .settings-general .settings-section:not(:last-child) .settings-row:last-child {
     border-bottom: 1px solid var(--border);
-  }
-  .settings-connections > * {
-    padding: 16px 2px;
   }
 }
 
@@ -12885,6 +12929,24 @@ button:disabled .qm-switch {
   font-weight: 600;
   color: var(--foreground);
 }
+.ac-head:has(.ac-asker) {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.ac-eyebrow:has(.ac-asker),
+.ac-eyebrow:has(.ac-asker) ~ .ac-tool {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.ac-eyebrow:has(.ac-asker) ~ .ac-dismiss {
+  flex: none;
+  white-space: nowrap;
+}
+.ac-asker {
+  color: var(--foreground);
+}
 .ac-tool {
   min-width: 0;
   overflow: hidden;
@@ -12981,6 +13043,7 @@ button:disabled .qm-switch {
   margin-top: 8px;
   font-size: 0.93em;
   color: var(--muted-foreground);
+  overflow-wrap: anywhere;
 }
 .ac-note > code {
   font-family: var(--font-mono);
@@ -13018,13 +13081,45 @@ button:disabled .qm-switch {
   max-height: 200px;
   overflow-y: auto;
 }
-.ac-scopes {
+.ac-grant {
   display: flex;
-  gap: 6px;
-  margin: 10px 0 0 -6px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin-top: 14px;
+}
+.ac-grant:has(.settings-choice-option:disabled) {
+  opacity: 0.58;
+}
+.ac-grant .settings-choice {
+  flex: none;
+}
+.ac-grant .settings-choice-option {
+  padding: 4px 10px;
   font-size: 0.93em;
 }
-.ac-scopes button,
+.ac-grant .settings-choice-option.selected {
+  box-shadow: 0 0 0 1px var(--ac-rule);
+}
+.ac-grant-note {
+  flex: 1 1 16em;
+  min-width: 0;
+  font-size: 0.93em;
+  color: var(--muted-foreground);
+  text-wrap: pretty;
+}
+.ac-grant-note > b {
+  font-weight: 500;
+  color: var(--foreground);
+  overflow-wrap: anywhere;
+}
+.ac-caution {
+  display: inline-flex;
+  color: var(--warning);
+}
+.ac-grant-note > .ac-caution {
+  display: inline;
+}
 .ac-dismiss {
   padding: 4px 6px;
   border: 0;
@@ -13034,11 +13129,6 @@ button:disabled .qm-switch {
   font: inherit;
   cursor: pointer;
 }
-.ac-scopes button {
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-.ac-scopes button:hover:not(:disabled),
 .ac-dismiss:hover:not(:disabled) {
   color: var(--foreground);
 }
@@ -13131,8 +13221,31 @@ button:disabled .qm-switch {
 }
 .ac-summary-top .ac-tool {
   flex: none;
+  max-width: 50%;
   margin-left: auto;
   font-size: 0.81em;
+}
+.ac-summary-top .ac-asker {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow-wrap: anywhere;
+  font-size: 0.81em;
+  color: var(--muted-foreground);
+}
+.ac-summary-top .ac-asker ~ .ac-tool {
+  flex: 0 1 auto;
+  overflow-wrap: anywhere;
+}
+.ac-item details[open] .ac-summary-top:has(.ac-asker) {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+.ac-item details[open] .ac-summary-top .ac-tool {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .ac-item-title {
   flex: 0 1 auto;
@@ -13158,7 +13271,9 @@ button:disabled .qm-switch {
 .ac-item details[open] > summary > svg {
   transform: rotate(90deg);
 }
-.ac-item details[open] .ac-item-title {
+.ac-item details[open] .ac-item-title,
+.ac-item details[open] .ac-asker,
+.ac-item details[open] .ac-asker ~ .ac-tool {
   white-space: normal;
 }
 .ac-item-body .ac-text {
@@ -13204,6 +13319,35 @@ button:disabled .qm-switch {
   font-size: 0.92em;
   line-height: 1;
   opacity: 0.7;
+}
+.ac-confirm-short {
+  display: none;
+}
+@container chat (max-width: 600px) {
+  .ac-confirm-full {
+    display: none;
+  }
+  .ac-confirm-short {
+    display: inline;
+  }
+}
+@container inbox-composer (max-width: 600px) {
+  .ac-confirm-full {
+    display: none;
+  }
+  .ac-confirm-short {
+    display: inline;
+  }
+}
+@container chat (max-width: 470px) {
+  .send-btn.ac-confirm kbd {
+    display: none;
+  }
+}
+@container inbox-composer (max-width: 470px) {
+  .send-btn.ac-confirm kbd {
+    display: none;
+  }
 }
 .ac-receipt {
   display: flex;

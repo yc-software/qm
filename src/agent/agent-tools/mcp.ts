@@ -3,9 +3,9 @@ import { Type } from "typebox";
 import { deferredMcpTools, mcpToolDescription, searchMcpTools, visibleMcpTools } from "../deferred-tools.ts";
 import { errMessage } from "../../util/errors.ts";
 import { isObj } from "../../util/objects.ts";
-import type { McpToolDescriptor } from "../../mcp/mcp-tool-service.ts";
+import { calledTool, type McpToolDescriptor } from "../../mcp/mcp-tool-service.ts";
 import { text, type ToolKit } from "./kit.ts";
-import { withToolApprovalGate } from "./wrappers.ts";
+import { CALL_LABEL_SCHEMA, takesCallLabel, withToolApprovalGate } from "./wrappers.ts";
 import { replayText } from "../replay.ts";
 
 export function mcpTools(kit: ToolKit, nativeNames: Set<string>) {
@@ -54,6 +54,10 @@ export function mcpTools(kit: ToolKit, nativeNames: Set<string>) {
           return tc.mcpToolNeedsApproval(d.name, (isObj(params) ? params : {}) as Record<string, unknown>);
         }
       : d.needsApproval === true,
+    approvalGrant: (params: unknown) => {
+      const tool = calledTool(d, (isObj(params) ? params : {}) as Record<string, unknown>);
+      return { unit: `mcp:${d.serverId}/${tool}`, covers: `${d.serverName} / ${tool}`, widest: "always" as const };
+    },
   });
   const toolSearch = defineTool({
     name: "tool_search",
@@ -79,12 +83,19 @@ export function mcpTools(kit: ToolKit, nativeNames: Set<string>) {
       args: Type.Optional(
         Type.Object({}, { additionalProperties: true, description: "Arguments matching that tool's input schema." }),
       ),
+      purpose: CALL_LABEL_SCHEMA,
     }),
     async execute(callId, params, ...rest) {
       const find = ({ callable, byServer }: ConnectorIndex) =>
         params.server === undefined ? callable.get(params.tool) : byServer.get(params.server)?.get(params.tool);
       const target = find(connectors) ?? find(await latest());
-      if (target) return target.execute(callId, params.args ?? {}, ...rest);
+      const args = params.args ?? {};
+      if (target)
+        return target.execute(
+          callId,
+          params.purpose && takesCallLabel(target) ? { ...args, purpose: params.purpose } : args,
+          ...rest,
+        );
       const named = params.server === undefined ? `"${params.tool}"` : `"${params.tool}" on server "${params.server}"`;
       await recordCall(callId, {
         tool: "mcp_call",

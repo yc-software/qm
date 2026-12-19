@@ -329,6 +329,37 @@ describe("agent memory self-API (/v1/memory/self|search|facts)", () => {
     assert.equal((await post("/v1/memory/search", { query: "x" }, { "x-agent-capability": wrongAud })).status, 403);
   });
 
+  it("the Auto-pilot broker's policy scopes grant no access to memory routes", async () => {
+    const token = await mintCapabilityToken(
+      {
+        actorId: "U1",
+        scopeId: U1,
+        autoPilot: true,
+        aud: CREDENTIAL_BROKER_AUD,
+        exp: Date.now() + CAPABILITY_TTL_MS,
+        memory: { read: [U1, ORG] },
+      },
+      SECRET,
+    );
+    const headers = { "x-agent-capability": token };
+    for (const [method, path] of [
+      ["GET", "self"],
+      ["GET", `self?scope=${ORG}`],
+      ["POST", "search"],
+      ["POST", "facts"],
+      ["PATCH", "facts"],
+      ["DELETE", "facts"],
+      ["GET", "brain"],
+      ["PUT", "brain"],
+      ["DELETE", "brain"],
+    ] as const) {
+      const url = `/v1/memory/${path}`;
+      const response = await send(method, url, method === "GET" ? undefined : { query: "example" }, headers);
+      assert.equal(response.status, 403, `${method} ${path}`);
+      assert.match(await response.text(), /audience/);
+    }
+  });
+
   it("rejects an unauthenticated call outright", async () => {
     const res = await post("/v1/memory/facts", { facts: ["x"] });
     assert.notEqual(res.status, 200);

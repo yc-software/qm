@@ -4,7 +4,9 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { hostingProvider } from "../src/backends/registry.ts";
 import { renderMinioInitCommand } from "../src/render-minio.ts";
+import { deployedRender, fakeRender, writes } from "./render-fixture.ts";
 
 test("MinIO initialization executes as Render job arguments, re-attaches its policy, and reports failed operations", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "qm-minio-command-"));
@@ -79,4 +81,108 @@ if [ "$QM_TEST_FAIL" = 1 ]; then printf 'AccessDenied\\n' >&2; exit 42; fi
   assert.match(failed.stderr, /AccessDenied/);
   assert.match(failed.stderr, /exit 42/);
   assert.equal(failed.stdout, "");
+});
+
+test("Render up retains MinIO until its upgrade is explicit", async (t) => {
+  const { d, c } = await deployedRender(t);
+  const services = d.saved().services;
+  d.setCommit("c".repeat(40));
+  await d.backend.up({ dryRun: false });
+  assert.deepEqual(d.saved().services, services);
+  assert.equal(c.deploys.get("srv-acme-core")!.commit!.id, "c".repeat(40));
+  assert.equal(c.deploys.get("srv-acme-minio")!.commit!.id, "a".repeat(40));
+  const provider = hostingProvider("render");
+  await d.backend.up(provider.upOptions(d.ctx, { "upgrade-minio": true }, false));
+  assert.equal(c.deploys.get("srv-acme-minio")!.commit!.id, "c".repeat(40));
+  d.setCommit("d".repeat(40));
+  await d.backend.up({ dryRun: false });
+  assert.equal(c.deploys.get("srv-acme-core")!.commit!.id, "d".repeat(40));
+  assert.equal(c.deploys.get("srv-acme-minio")!.commit!.id, "c".repeat(40));
+});
+
+test("Render retains the MinIO source when the QM repository and branch change", async (t) => {
+  const { d, c } = await deployedRender(t);
+  d.setCommit("c".repeat(40));
+  d.ctx.config.render!.source = { repo: "https://github.com/acme/qm-next", branch: "release" };
+  await d.backend.up({ dryRun: false });
+  assert.equal(c.services.get("srv-acme-minio")!.repo, "https://github.com/acme/qm");
+  assert.equal(c.services.get("srv-acme-minio")!.branch, "main");
+  assert.equal(c.services.get("srv-acme-core")!.repo, "https://github.com/acme/qm-next");
+  assert.equal(c.deploys.get("srv-acme-minio")!.commit!.id, "a".repeat(40));
+  await d.backend.up({ dryRun: false, upgradeMinio: true });
+  assert.equal(c.services.get("srv-acme-minio")!.repo, "https://github.com/acme/qm-next");
+  assert.equal(c.services.get("srv-acme-minio")!.branch, "release");
+  assert.equal(c.deploys.get("srv-acme-minio")!.commit!.id, "c".repeat(40));
+});
+
+for (const failure of ["build", "status"]) {
+  test(`Render retries the selected MinIO source after an explicit upgrade ${failure} failure`, async (t) => {
+    const { d, c } = await deployedRender(t);
+    d.setCommit("c".repeat(40));
+    d.ctx.config.render!.source = { repo: "https://github.com/acme/qm-next", branch: "release" };
+    if (failure === "build") c.nextDeployStatus = "build_failed";
+    else
+      c.intercept = ({ path, method }) =>
+        path.startsWith("/services/srv-acme-minio/deploys/") &&
+        method === "GET" &&
+        c.deploys.get("srv-acme-minio")?.commit?.id === "c".repeat(40)
+          ? new Response(null, { status: 403 })
+          : undefined;
+    await assert.rejects(d.backend.up({ dryRun: false, upgradeMinio: true }), /build_failed|HTTP 403/);
+    assert.deepEqual(d.saved().minioSource, {
+      repo: "https://github.com/acme/qm-next",
+      branch: "release",
+      commit: "c".repeat(40),
+    });
+    assert.equal(c.deploys.get("srv-acme-minio")!.status, failure === "build" ? "build_failed" : "live");
+    c.nextDeployStatus = "live";
+    c.intercept = undefined;
+    d.setCommit("d".repeat(40));
+    const mark = c.calls.length;
+    await hostingProvider("render").createBackend(d.ctx).up({ dryRun: false });
+    const storageDeploys = writes(c.calls.slice(mark)).filter(
+      (call) => call.path === "/services/srv-acme-minio/deploys",
+    );
+    assert.equal(storageDeploys.length, Number(failure === "build"));
+    assert.equal(c.deploys.get("srv-acme-minio")!.commit!.id, "c".repeat(40));
+    assert.equal(c.services.get("srv-acme-minio")!.repo, "https://github.com/acme/qm-next");
+    assert.equal(c.services.get("srv-acme-minio")!.branch, "release");
+    assert.equal(c.deploys.get("srv-acme-core")!.commit!.id, "d".repeat(40));
+  });
+}
+
+test("Render refuses to change an unknown MinIO version without an explicit upgrade", async (t) => {
+  const { d, c } = await deployedRender(t);
+  const saved = d.saved();
+  delete saved.minioSource;
+  writeFileSync(join(d.ctx.configDir, "render.resources.json"), JSON.stringify(saved));
+  d.setCommit("c".repeat(40));
+  const mark = c.calls.length;
+  await assert.rejects(d.backend.up({ dryRun: false }), /MinIO has no saved Git source.*render.resources.json/);
+  assert.ok(!writes(c.calls.slice(mark)).some((call) => call.path === "/services/srv-acme-minio/deploys"));
+});
+
+test("Render waits for MinIO initialization before deploying core and retries a failed job", async (t) => {
+  const { d, c } = fakeRender(t);
+  c.nextJobStatus = "failed";
+  await assert.rejects(d.backend.up({ dryRun: false }), /MinIO initialization job.*failed/);
+  assert.equal(
+    c.calls.some((call) => call.method === "POST" && call.path === "/services/srv-acme-core/deploys"),
+    false,
+  );
+  const before = c.calls.length;
+  c.nextJobStatus = "succeeded";
+  await d.backend.up({ dryRun: false });
+  const writesAfter = writes(c.calls.slice(before));
+  assert.equal(
+    writesAfter.some((call) => call.path === "/services"),
+    false,
+  );
+  const initialized = writesAfter.findIndex((call) => call.path === "/services/srv-acme-minio/jobs");
+  const coreDeploy = writesAfter.findIndex((call) => call.path === "/services/srv-acme-core/deploys");
+  assert.ok(initialized >= 0 && coreDeploy > initialized);
+  const command = (writesAfter[initialized]!.body as { startCommand: string }).startCommand;
+  const env = c.envs.get("srv-acme-minio")!;
+  for (const secret of [env.MINIO_ROOT_PASSWORD!, env.QM_STORAGE_SECRET_KEY!])
+    assert.equal(command.includes(secret), false);
 });

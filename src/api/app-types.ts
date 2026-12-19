@@ -1,3 +1,4 @@
+import type { MergeQuestionStore } from "../auto-pilot/merge-questions.ts";
 import type { ReviewStore } from "../auto-pilot/review.ts";
 import type { AskReviewer } from "../auto-pilot/service.ts";
 import type { PersonaHandover } from "../personas/persona-handover.ts";
@@ -16,6 +17,7 @@ import type { ResourceSearchStore, ResourceSearchHit } from "../search/resource-
 import type { ModelOverlayStore } from "../model/model-overlay-store.ts";
 import type { SwarmService } from "../swarms/swarm-service.ts";
 import type {
+  CommandApprovalGrant,
   DeliveryProvenance,
   Grant,
   PendingApproval,
@@ -101,6 +103,7 @@ import type { AckEmojiPickStore } from "../surface-cache/ack-emoji-pick-store.ts
 import { isPublicApp, lentConnectors, type PublishedApp, type AppDraft } from "../deploy/deploy-store.ts";
 import type { DeploymentLayerRuntime } from "../deployment/load-layer.ts";
 import { type ArtifactHome, type ArtifactType, type ShareAccess, type SkillEditor } from "./artifact-share.ts";
+import type { ResourceKind } from "../acl/resource-ref.ts";
 import type {
   DeployService,
   DeployInput,
@@ -338,20 +341,24 @@ export interface App {
   swarms?: SwarmService;
   personas?: PersonaService;
   personaHandover?: PersonaHandover;
-  turn(req: TurnRequest, replay?: { signalDedupKey: string }): Promise<TurnResult>;
+  turn(req: TurnRequest, replay?: { signalDedupKey: string }, queue?: RunStore["enqueue"]): Promise<TurnResult>;
   getApproval(
     requestId: string,
     viewer?: string,
   ): Promise<
-    | (Omit<PendingApprovalRecord, "call" | "classifiedAttachments" | "allowedInputBy"> & {
+    | (Omit<PendingApprovalRecord, "call" | "classifiedAttachments" | "allowedInputBy" | "cardBatch"> & {
+        batch?: PendingApproval[];
         requestId: string;
+        grantCovers?: string;
+        grantCaution?: string;
         executesOnApprove?: boolean;
+        call?: PendingApproval["call"];
       })
     | null
   >;
   subscribeSessionStates(cb: (event: SessionStateEvent) => void | Promise<void>, opts?: SubscribeOptions): () => void;
   subscribeLedgerEvents(cb: (event: OwnedLedgerEvent) => void | Promise<void>, opts?: SubscribeOptions): () => void;
-  listSessionApprovals(sessionId: string, viewer: string): Promise<PendingApproval[]>;
+  listSessionApprovals(tenant: Tenant, sessionId: string, viewer: string): Promise<PendingApproval[]>;
   pendingApprovalForThread(threadRef: string, viewer?: string): Promise<TurnResult | null>;
   subscribeRun(runId: string, listener: (event: RunStreamEvent) => void, onResync?: () => void): () => void;
   syncRunStream(runId: string, offset: number, reasoning: Record<string, number>): void;
@@ -400,6 +407,7 @@ export interface App {
   ): Promise<{ edited: boolean; reason?: string }>;
   withdrawRun(runId: string, viewer?: string): Promise<{ withdrawn: boolean; reason?: string }>;
   signalRun(
+    tenant: Tenant,
     runId: string,
     signal: RunSignal & { tree?: boolean; remark?: boolean },
     viewer?: string,
@@ -435,10 +443,12 @@ export interface App {
   unpinConversationItem(threadRef: string, pinId: string): Promise<boolean | null>;
   listSessions(viewer: SessionViewer): Promise<Session[]>;
   listSessionPage(principalId: string, query: SessionPageQuery): Promise<SessionPageResult>;
+  botOverview(tenant: Tenant, principalId: string, query: { surface?: string }): Promise<Session[]>;
   sideChats(principalId: string, sessionId: string): Promise<Session[] | null>;
   expandSideChat(principalId: string, sessionId: string): Promise<Session | null>;
   sessionChildren(principalId: string, sessionId: string): Promise<Session[] | null>;
   sessionRow(principalId: string, ref: { id?: string; threadRef?: string }): Promise<Session | null>;
+  sessionRows(principalId: string, ids: readonly string[]): Promise<Session[]>;
   searchResources(
     tenant: Tenant,
     principalId: string,
@@ -589,6 +599,18 @@ export interface App {
   canReadRoomSession(session: Session, capability: CapabilityClaims, members: readonly Principal[]): Promise<boolean>;
   authorizesCapabilityScope(claims: ScopeAuthorizationClaims): Promise<boolean>;
   authorizesAudienceScope(capability: CapabilityClaims, roomScope: ScopeId): Promise<boolean>;
+  sharedResourceForViewer(
+    tenant: Tenant,
+    resource: { ownerScopeId: ScopeId; ref: string },
+    principalId: string,
+    capability?: CapabilityClaims | null,
+  ): Promise<boolean>;
+  sharedRefsForViewer(
+    tenant: Tenant,
+    kind: ResourceKind,
+    principalId: string,
+    capability?: CapabilityClaims | null,
+  ): Promise<{ ownerScopeId: ScopeId; id: string }[]>;
   fileForViewer(
     tenant: Tenant,
     id: string,
@@ -635,7 +657,7 @@ export interface App {
   administersScope(principalId: string, scope: ScopeId): Promise<boolean>;
   canManageArtifactHome(homeScopeId: ScopeId, createdBy: string, principalId: string): Promise<boolean>;
   artifactGrantPermission(ownerScopeId: ScopeId, ref: string, principalId: string): Promise<Permission | null>;
-  getArtifactHome(type: ArtifactType, idOrName: string): Promise<ArtifactHome | null>;
+  getArtifactHome(tenant: Tenant, type: ArtifactType, idOrName: string): Promise<ArtifactHome | null>;
   moveArtifactHome(tenant: Tenant, type: ArtifactType, id: string, toScope: ScopeId, movedBy: string): Promise<void>;
   getSoul(
     scopeId: ScopeId,
@@ -653,7 +675,7 @@ export interface App {
     scopeId: ScopeId,
     content: string,
     actorId: string,
-    opts?: { allowSharedScope?: boolean; botActor?: boolean; expectedVersion?: number; sessionId?: string },
+    opts?: { botActor?: boolean; expectedVersion?: number; sessionId?: string },
   ): Promise<number>;
   createCron(input: CreateCronInput, trial?: CronScriptTrial): Promise<Cron>;
   getCron(id: string): Promise<Cron | null>;
@@ -702,7 +724,7 @@ export interface App {
   fulfillContextRequest(id: string, outcome: { result?: SurfaceContextResult; error?: string }): Promise<boolean>;
   onContextRequestCreated(listener: (request: SurfaceContextRequest) => void): () => void;
   surfaceMirrored(kind: string): boolean;
-  chatSurfaces(): { kind: string; label: string; mark?: string }[];
+  chatSurfaces(): { kind: string; label: string; mark?: string; url?: string }[];
   holdSurfaceRoom(container: string, source: SurfaceSource, left?: string): Promise<void>;
   ingestSurfaceEvents(
     events: IngestEvent[],
@@ -918,6 +940,7 @@ interface AppGitPrincipals {
 export interface AppDeps {
   linkedWebContinuation?: { issuer: string };
   autoPilotReviews?: ReviewStore;
+  mergeQuestions?: MergeQuestionStore;
   autoPilotAsk?: AskReviewer;
   isOrgAdmin?: (principalId: string) => Promise<boolean>;
   personas?: PersonaService;
@@ -974,6 +997,7 @@ export interface AppDeps {
   deploymentLayer: DeploymentLayerRuntime;
   files: FileArtifactStore;
   approvals: DurableMap<PendingApprovalRecord>;
+  approvalGrants: DurableMap<CommandApprovalGrant>;
   continueApproval?: import("../triggers/approval-continuation.ts").ApprovalContinuation;
   sessionStateBus: SessionStateBus;
   ledgerEventBus: LedgerEventBus;
@@ -1120,6 +1144,7 @@ interface SessionPageQuery {
   surface?: string;
   scopeId?: ScopeId;
   titleQuery?: string;
+  bot?: string;
 }
 
 export type SessionPageStatus = "active" | "archived" | "waiting";

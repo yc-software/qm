@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createAgent } from "../src/agent/agent-run.ts";
-import { createModelRoutes } from "../src/model/model-route.ts";
-import { auxiliaryModelFor } from "../src/model/pi-models.ts";
+import { createModelRoutes, resolveConfiguredModelId } from "../src/model/model-route.ts";
+import { DEFAULT_AGENT_MODEL_ID, auxiliaryModelFor, getRequiredModel } from "../src/model/pi-models.ts";
 import { TITLE_GENERATION_PROMPT } from "../src/agent/session-title-prompt.ts";
 import type { AgentTurnInput, CompactInput } from "../src/agent/agent.ts";
 import type { Item, NewItem } from "../src/sessions/items.ts";
@@ -180,6 +180,49 @@ test("an out-of-budget summary moves to the configured fallback on another accou
   );
 });
 
+test("with the gateway out of budget, the turn fallback and built-in title and suggestion models run on the org's own key", async () => {
+  const routes = createModelRoutes({
+    defaultModelId: "gpt-6-astra",
+    modelGateway: {
+      ...GATEWAY,
+      models: {
+        ...GATEWAY.models,
+        "claude-sonnet-5-5": "anthropic/claude-sonnet-5-5",
+        "claude-opus-5-5": "anthropic/claude-opus-5-5",
+      },
+    },
+    resolveProviderKeys: async () => ({ openai: "sk-own" }),
+    ownProviders: async () => new Set(["openai"]),
+    resolveFallbackRuntime: () => ({ modelId: "claude-opus-5-5" }),
+  });
+  const agent = createAgent({ routes });
+  const pinned = createAgent({ routes, titleModelId: "claude-sonnet-5-5" });
+  let ownKey = errorReply(400, "invalid_request_error", "stop");
+  await withFetch(
+    (url) => (url.includes("gateway.example") ? budgetRejection() : ownKey.clone()),
+    async (calls) => {
+      await turn(agent, "claude-sonnet-5-5").catch(() => undefined);
+      await agent.generateTitle!("a transcript").catch(() => undefined);
+      await agent.suggestNextPrompt!("system", "input").catch(() => undefined);
+      await pinned.generateTitle!("a transcript").catch(() => undefined);
+      ownKey = errorReply(401, "authentication_error", "revoked");
+      await turn(agent, "gpt-6-astra").catch(() => undefined);
+      assert.deepEqual(
+        calls.map((call) => call.host),
+        [
+          "gateway.example",
+          "api.openai.com",
+          "api.openai.com",
+          "api.openai.com",
+          "gateway.example",
+          "api.openai.com",
+          "gateway.example",
+        ],
+      );
+    },
+  );
+});
+
 const CHATGPT_LOGIN = `x.${btoa(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acct" } }))}.y`;
 const PERSONAL_KEYS = { "openai-codex": CHATGPT_LOGIN, anthropic: "sk-personal" };
 
@@ -253,7 +296,8 @@ test("a summary that fails everywhere names each route it tried and why", async 
         (e: unknown) => e,
       );
       assert.ok(error instanceof ProviderTurnError);
-      assert.equal(error.code, "auth");
+      assert.equal(error.code, "model_budget");
+      assert.equal(error.ownKeyFailure?.code, "auth");
       assert.match(error.message, /shared model gateway.*Budget has been exceeded/s);
       assert.match(error.message, /fallback .*organization's own provider key or subscription\).*key revoked/s);
     },
@@ -426,5 +470,20 @@ test("titles run the title prompt on Sonnet", async () => {
   assert.deepEqual(
     bodies.map((body) => JSON.stringify(body.system).includes(JSON.stringify(TITLE_GENERATION_PROMPT).slice(1, -1))),
     [true],
+  );
+});
+
+test("resolveConfiguredModelId: known ids pass through, unknown ids fall back to the default", () => {
+  assert.equal(resolveConfiguredModelId("claude-opus-4-8"), "claude-opus-4-8");
+  assert.equal(resolveConfiguredModelId(undefined), DEFAULT_AGENT_MODEL_ID);
+  assert.equal(resolveConfiguredModelId("claude-dropped-by-pi-ai"), DEFAULT_AGENT_MODEL_ID);
+  assert.equal(resolveConfiguredModelId("claude-dropped-by-pi-ai", "claude-opus-4-8"), "claude-opus-4-8");
+});
+
+test("resolveConfiguredModelId: an unresolvable default is rejected too, so auxiliaries never chase a dead id", () => {
+  assert.equal(resolveConfiguredModelId(undefined, "anthropic/claude-sonnet-4-5"), DEFAULT_AGENT_MODEL_ID);
+  assert.equal(resolveConfiguredModelId("also-not-real", "anthropic/claude-sonnet-4-5"), DEFAULT_AGENT_MODEL_ID);
+  assert.doesNotThrow(() =>
+    getRequiredModel(auxiliaryModelFor(resolveConfiguredModelId(undefined, "anthropic/claude-sonnet-4-5"))),
   );
 });

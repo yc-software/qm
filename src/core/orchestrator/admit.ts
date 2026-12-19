@@ -106,7 +106,7 @@ export async function sharedChatInput(
   const roster = await deps.managedGroups?.roster(ref);
   if (!roster) return input;
   const rehomed = sharedChatRequest(ref, ref, roster, await rosterAudience(deps, roster.members, input.actor));
-  if (input.runId && input.runLeaseToken) await deps.runs?.rehome(tenant, input.runId, input.runLeaseToken, rehomed);
+  if (input.runId && input.runLeaseToken) await deps.runs.rehome(tenant, input.runId, input.runLeaseToken, rehomed);
   return { ...input, ...rehomed };
 }
 

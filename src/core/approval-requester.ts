@@ -1,11 +1,22 @@
 import type { DurableMap } from "../persistence/durable-map.ts";
+import type { PoolClient } from "../persistence/pg-pool.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
+import { lockSession } from "../sessions/session-items.ts";
+import type { EnqueueInput, EnqueueResult, RunStore } from "../runs/run-store.ts";
 import type { AuditEvent, AuditLog } from "../audit/audit-log.ts";
 import type { Tenant } from "../tenants/context.ts";
-import { APPROVAL_LIFETIME_MS, type PendingApprovalRecord, type ScopeId, type TurnResult } from "../types.ts";
+import {
+  APPROVAL_LIFETIME_MS,
+  type PendingApproval,
+  type PendingApprovalRecord,
+  type ScopeId,
+  type TurnResult,
+} from "../types.ts";
 import { deleteApprovalCards } from "../surfaces/approval-store.ts";
 import type { ExpiredApprovalWake } from "../triggers/approval-continuation.ts";
-import { swallowAs } from "../util/errors.ts";
+import { reportFailure, swallowAs } from "../util/errors.ts";
+import { redactCommandSecrets } from "../sandbox/exec-process-session.ts";
+import { isSensitiveKey, redactSecrets } from "../../plugins/chassis/src/redact-secrets.ts";
 
 export const BOT_REQUESTER_APPROVAL_NOTE =
   "This request came from a bot or app, not a person. Only the person who asked can approve a step that needs approval, so no approval was requested and the step did not run. Continue without it, and tell the thread that a person has to ask for this step themselves.";
@@ -49,33 +60,62 @@ export const expiredApprovalNote = (): string =>
 const stepOf = (record: PendingApprovalRecord): string =>
   record.screenedOutput ? record.command : (record.summary ?? record.command);
 
-async function recordDeclined(
+function redactedValue(value: unknown): unknown {
+  if (typeof value === "string") return redactCommandSecrets(redactSecrets(value));
+  if (Array.isArray(value)) return value.map(redactedValue);
+  if (value && typeof value === "object")
+    return Object.fromEntries(
+      Object.entries(value).map(([k, v]) => [k, isSensitiveKey(k) ? "[redacted]" : redactedValue(v)]),
+    );
+  return value;
+}
+
+export function visibleCall(record: Pick<PendingApprovalRecord, "call">): Pick<PendingApproval, "call"> {
+  if (!record.call) return {};
+  return { call: { tool: record.call.tool, input: redactedValue(record.call.input) as Record<string, unknown> } };
+}
+
+export const approvalStepBody = (record: PendingApprovalRecord): Record<string, unknown> => ({
+  command: record.command,
+  ...(record.purpose ? { purpose: record.purpose } : {}),
+  ...(record.call ? { ...visibleCall(record), ...(record.summary ? { summary: record.summary } : {}) } : {}),
+});
+
+async function appendDeclinedResponse(
   sessions: Pick<SessionStore, "append">,
   requestId: string,
   record: PendingApprovalRecord,
   author: string,
   body: Record<string, unknown>,
-  note: string,
-  wake?: (text: string) => Promise<boolean>,
+  client?: PoolClient,
 ): Promise<void> {
-  const writer = { sessionId: record.sessionId };
-  await sessions.append(writer, {
-    kind: "ElicitationResponse",
-    elicitId: requestId,
-    approved: false,
-    author,
-    body: {
-      command: record.command,
-      ...(record.purpose ? { purpose: record.purpose } : {}),
-      ...(record.summary && record.call ? { summary: record.summary } : {}),
-      ...body,
+  await sessions.append(
+    { sessionId: record.sessionId },
+    {
+      kind: "ElicitationResponse",
+      elicitId: requestId,
+      approved: false,
+      author,
+      body: { ...approvalStepBody(record), ...body },
     },
-  });
-  if (record.kind === "input") return;
-  const text = `${note}\nThe step: ${stepOf(record)}`;
-  if (await wake?.(text)) return;
-  await sessions.append(writer, { kind: "UserMessage", hidden: true, text });
+    client,
+  );
 }
+
+const declinedNote = (record: PendingApprovalRecord, note: string): string | undefined =>
+  record.kind === "input" ? undefined : `${note}\nThe step: ${stepOf(record)}`;
+
+async function appendHiddenNote(
+  sessions: Pick<SessionStore, "append">,
+  record: PendingApprovalRecord,
+  text: string | undefined,
+  client?: PoolClient,
+): Promise<void> {
+  if (text !== undefined)
+    await sessions.append({ sessionId: record.sessionId }, { kind: "UserMessage", hidden: true, text }, client);
+}
+
+const claimLost = new Error("approval already settled");
 
 export async function declineUnreachableApproval(
   deps: { approvals: DurableMap<PendingApprovalRecord>; sessions: Pick<SessionStore, "append"> },
@@ -84,14 +124,11 @@ export async function declineUnreachableApproval(
 ): Promise<PendingApprovalRecord | null> {
   const record = await deps.approvals.take(requestId);
   if (!record) return null;
-  await recordDeclined(
-    deps.sessions,
-    requestId,
-    record,
-    UNREACHABLE_APPROVAL_DECIDER,
-    { declined: "requester_unreachable", failure },
-    undeliverableApprovalNote(failure),
-  );
+  await appendDeclinedResponse(deps.sessions, requestId, record, UNREACHABLE_APPROVAL_DECIDER, {
+    declined: "requester_unreachable",
+    failure,
+  });
+  await appendHiddenNote(deps.sessions, record, declinedNote(record, undeliverableApprovalNote(failure)));
   return record;
 }
 
@@ -99,6 +136,7 @@ export async function expireStaleApprovals(
   deps: {
     approvals: DurableMap<PendingApprovalRecord>;
     sessions: Pick<SessionStore, "append">;
+    runs: Pick<RunStore, "enqueue"> & { announce(input: EnqueueInput, result: EnqueueResult): Promise<void> };
     audit: Pick<AuditLog, "record">;
     deliveries?: Parameters<typeof deleteApprovalCards>[0];
     wake?: ExpiredApprovalWake;
@@ -108,35 +146,76 @@ export async function expireStaleApprovals(
 ): Promise<void> {
   const cutoff = Date.now() - APPROVAL_LIFETIME_MS;
   const expired: Array<[string, PendingApprovalRecord]> = [];
-  for (const [id, record] of await deps.approvals.entries()) {
-    if (record.createdAt === undefined || record.createdAt >= cutoff) continue;
-    await recordDeclined(
-      deps.sessions,
-      id,
-      record,
-      APPROVAL_EXPIRED_DECIDER,
-      { declined: "expired" },
-      expiredApprovalNote(),
-      deps.wake && ((text) => deps.wake!(id, record, text)),
-    );
-    deps.audit.record(tenant, {
-      at: Date.now(),
-      principalId: "system",
-      action: "command_approval.expire",
-      resource: id,
-      scopeLabel,
-      status: "ok",
-      detail: JSON.stringify({
-        lifetimeMs: APPROVAL_LIFETIME_MS,
-        kind: record.kind ?? "approval",
-        command: stepOf(record),
-        sessionId: record.sessionId,
-        requester: record.request?.actor.externalId,
-      }),
-    });
-    if (await deps.approvals.deleteIf(id, (current) => current.createdAt === record.createdAt))
+  const expire = async (id: string, record: PendingApprovalRecord): Promise<boolean> => {
+    const text = declinedNote(record, expiredApprovalNote());
+    const settle = (then: (client: PoolClient) => Promise<unknown>) =>
+      deps.approvals.transaction(tenant, async (client) => {
+        await lockSession(client, record.sessionId);
+        if (!(await deps.approvals.deleteIf(id, (current) => current.createdAt === record.createdAt, client)))
+          return false;
+        await appendDeclinedResponse(
+          deps.sessions,
+          id,
+          record,
+          APPROVAL_EXPIRED_DECIDER,
+          { declined: "expired" },
+          client,
+        );
+        await then(client);
+        return true;
+      });
+    let claimed: boolean | undefined;
+    let attempted = false;
+    const queue = async (input: EnqueueInput): Promise<EnqueueResult> => {
+      attempted = true;
+      let queued: EnqueueResult | undefined;
+      claimed = await settle(async (client) => {
+        queued = await deps.runs.enqueue(input, client);
+      });
+      if (!queued) throw claimLost;
+      await deps.runs.announce(input, queued);
+      return queued;
+    };
+    const woken =
+      text !== undefined && deps.wake
+        ? await deps.wake(id, record, text, queue).catch((error: unknown) => {
+            if (error === claimLost) return false;
+            if (attempted && claimed === undefined) throw error;
+            reportFailure("approval expiry wake", error, id);
+            return claimed === true;
+          })
+        : false;
+    return (claimed ??= await settle((client) =>
+      woken ? Promise.resolve() : appendHiddenNote(deps.sessions, record, text, client),
+    ));
+  };
+  try {
+    for (const [id, record] of await deps.approvals.entries()) {
+      if (record.createdAt === undefined || record.createdAt >= cutoff) continue;
+      const claimed = await expire(id, record).catch((error: unknown) => {
+        reportFailure("approvals: expire", error, id);
+        return false;
+      });
+      if (!claimed) continue;
       expired.push([id, record]);
+      deps.audit.record(tenant, {
+        at: Date.now(),
+        principalId: "system",
+        action: "command_approval.expire",
+        resource: id,
+        scopeLabel,
+        status: "ok",
+        detail: JSON.stringify({
+          lifetimeMs: APPROVAL_LIFETIME_MS,
+          kind: record.kind ?? "approval",
+          command: stepOf(record),
+          sessionId: record.sessionId,
+          requester: record.request?.actor.externalId,
+        }),
+      });
+    }
+  } finally {
+    if (deps.deliveries)
+      await deleteApprovalCards(deps.deliveries, expired).catch(swallowAs("approvals: delete cards", undefined));
   }
-  if (deps.deliveries)
-    await deleteApprovalCards(deps.deliveries, expired).catch(swallowAs("approvals: delete cards", undefined));
 }

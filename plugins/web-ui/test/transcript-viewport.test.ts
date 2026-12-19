@@ -144,33 +144,11 @@ function fixture(options: Parameters<typeof createTranscriptViewport>[0] = {}) {
       top = Math.min(value, height - 200);
     },
   });
-  const frames = new Map<number, FrameRequestCallback>();
-  let id = 0;
-  let resize = () => {};
-  const restore = ["requestAnimationFrame", "cancelAnimationFrame", "ResizeObserver", "getComputedStyle"].map(
-    (key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const,
-  );
-  Object.assign(globalThis, {
-    getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
-    requestAnimationFrame: (cb: FrameRequestCallback) => {
-      frames.set(++id, cb);
-      return id;
-    },
-    cancelAnimationFrame: (n: number) => frames.delete(n),
-    ResizeObserver: class {
-      constructor(cb: () => void) {
-        resize = cb;
-      }
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  });
+  const frames = frameHarness(dom);
   const viewport = createTranscriptViewport(options);
   viewport.sync(s);
   viewport.follow(true);
-  for (const cb of frames.values()) cb(0);
-  frames.clear();
+  frames.flush();
   writes.length = 0;
   return {
     s,
@@ -180,7 +158,7 @@ function fixture(options: Parameters<typeof createTranscriptViewport>[0] = {}) {
     resize: (pinHeight: number, top: number) => {
       pinsHeight = pinHeight;
       promptTop = top;
-      resize();
+      frames.resize();
     },
     fit: () => {
       height = 200;
@@ -200,13 +178,45 @@ function fixture(options: Parameters<typeof createTranscriptViewport>[0] = {}) {
       s.dispatchEvent(new dom.window.Event("scroll"));
     },
     wheelUp: () => s.dispatchEvent(new dom.window.WheelEvent("wheel", { deltaY: -1 })),
+    flush: frames.flush,
+    close: () => {
+      viewport.dispose();
+      frames.close();
+    },
+  };
+}
+
+function frameHarness(dom: JSDOM) {
+  const frames = new Map<number, FrameRequestCallback>();
+  let id = 0;
+  let observed: (entries?: unknown[]) => void = () => {};
+  const restore = ["requestAnimationFrame", "cancelAnimationFrame", "ResizeObserver", "getComputedStyle"].map(
+    (key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const,
+  );
+  Object.assign(globalThis, {
+    getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+    requestAnimationFrame: (cb: FrameRequestCallback) => {
+      frames.set(++id, cb);
+      return id;
+    },
+    cancelAnimationFrame: (n: number) => frames.delete(n),
+    ResizeObserver: class {
+      constructor(cb: (entries?: unknown[]) => void) {
+        observed = cb;
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  });
+  return {
+    resize: () => observed([]),
     flush: () => {
       const pending = [...frames.values()];
       frames.clear();
       for (const cb of pending) cb(0);
     },
     close: () => {
-      viewport.dispose();
       dom.window.close();
       for (const [key, descriptor] of restore) {
         if (descriptor) Object.defineProperty(globalThis, key, descriptor);
@@ -1305,28 +1315,7 @@ function readingFixture(rows: number[]) {
     return originalRect.call(this);
   };
   stack.getBoundingClientRect = () => ({ top: 20 - top, height: total() }) as DOMRect;
-  const frames = new Map<number, FrameRequestCallback>();
-  let id = 0;
-  let resize: (entries?: unknown[]) => void = () => {};
-  const restore = ["requestAnimationFrame", "cancelAnimationFrame", "ResizeObserver", "getComputedStyle"].map(
-    (key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const,
-  );
-  Object.assign(globalThis, {
-    getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
-    requestAnimationFrame: (cb: FrameRequestCallback) => {
-      frames.set(++id, cb);
-      return id;
-    },
-    cancelAnimationFrame: (n: number) => frames.delete(n),
-    ResizeObserver: class {
-      constructor(cb: (entries?: unknown[]) => void) {
-        resize = cb;
-      }
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  });
+  const frames = frameHarness(dom);
   rows.forEach((height, index) => {
     heights.push(height);
     texts.push(`Paragraph ${index}`);
@@ -1334,11 +1323,6 @@ function readingFixture(rows: number[]) {
   draw();
   const viewport = createTranscriptViewport({ pinPrompt: () => false });
   viewport.sync(s);
-  const flush = (): void => {
-    const pending = [...frames.values()];
-    frames.clear();
-    for (const cb of pending) cb(0);
-  };
   const paragraph = (text: string): HTMLElement =>
     [...stack.querySelectorAll<HTMLElement>("p")].find((node) => node.textContent === text)!;
   return {
@@ -1348,9 +1332,9 @@ function readingFixture(rows: number[]) {
     heights,
     texts,
     draw,
-    flush,
+    flush: frames.flush,
     paragraph,
-    layout: () => resize([]),
+    layout: frames.resize,
     scroll: (value: number) => {
       s.scrollTop = value;
       s.dispatchEvent(new dom.window.Event("scroll"));
@@ -1358,11 +1342,7 @@ function readingFixture(rows: number[]) {
     top: (text: string) => paragraph(text).getBoundingClientRect().top,
     close: () => {
       viewport.dispose();
-      dom.window.close();
-      for (const [key, descriptor] of restore) {
-        if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-        else Reflect.deleteProperty(globalThis, key);
-      }
+      frames.close();
     },
   };
 }

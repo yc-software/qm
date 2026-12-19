@@ -105,25 +105,30 @@ function slackSyncCovers(kind: PassiveMemoryRoom["kind"], latestAt: number, cove
   return channelsSynced && groupsSynced;
 }
 
+function coverageRoom(room: PassiveMemoryRoom): RosterCoverageRoom | undefined {
+  if (room.kind === "dm") return undefined;
+  if (room.surface === "slack" && !room.container.startsWith("D"))
+    return {
+      surface: "slack",
+      id: room.container,
+      ...(room.kind === "channel" || room.kind === "group" ? { kind: room.kind } : {}),
+    };
+  if (room.surface !== GENERIC_CHAT) return undefined;
+  const parsed = parseGenericChatRef(GENERIC_CHAT, room.container);
+  if (!parsed || parsed.kind !== "group" || parsed.thread !== undefined) return undefined;
+  return { surface: GENERIC_CHAT, id: room.container, kind: "group" };
+}
+
 function roomEligibility(room: PassiveMemoryRoom, coverage: RosterCoverageResult): RoomEligibility {
-  if (room.kind === "dm") return { status: "ineligible" };
-  if (room.surface === "slack") {
-    if (room.container.startsWith("D")) return { status: "ineligible" };
-    const info = coverage.rooms.get(rosterCoverageKey("slack", room.container));
-    if (!info) {
-      return slackSyncCovers(room.kind, room.latestAt, coverage) ? { status: "ineligible" } : { status: "defer" };
-    }
-    if (info.covers) return { status: "eligible", scope: scopeId(info.kind, room.container) };
-    if (!info.isExternal && !info.observed) return { status: "defer" };
-    return { status: "ineligible" };
-  }
-  if (room.surface === GENERIC_CHAT) {
-    const parsed = parseGenericChatRef(room.container);
-    if (!parsed || parsed.kind !== "group" || parsed.thread !== undefined) return { status: "ineligible" };
-    const info = coverage.rooms.get(rosterCoverageKey(GENERIC_CHAT, room.container));
-    if (!info || !info.covers) return { status: "ineligible" };
-    return { status: "eligible", scope: scopeId("group", room.container) };
-  }
+  const target = coverageRoom(room);
+  if (!target) return { status: "ineligible" };
+  const info = coverage.rooms.get(rosterCoverageKey(target.surface, target.id));
+  if (target.surface === GENERIC_CHAT)
+    return info?.covers ? { status: "eligible", scope: scopeId("group", target.id) } : { status: "ineligible" };
+  if (!info)
+    return slackSyncCovers(room.kind, room.latestAt, coverage) ? { status: "ineligible" } : { status: "defer" };
+  if (info.covers) return { status: "eligible", scope: scopeId(info.kind, target.id) };
+  if (!info.isExternal && !info.observed) return { status: "defer" };
   return { status: "ineligible" };
 }
 
@@ -339,22 +344,7 @@ export function createPassiveChannelCapture(deps: PassiveChannelCaptureDeps): Pa
     });
     if (!rooms.length || signal.aborted) return { work: [] };
 
-    const coverageRooms: RosterCoverageRoom[] = [];
-    for (const r of rooms) {
-      if (r.kind === "dm") continue;
-      if (r.surface === "slack" && !r.container.startsWith("D")) {
-        coverageRooms.push({
-          surface: "slack",
-          id: r.container,
-          ...(r.kind === "channel" || r.kind === "group" ? { kind: r.kind } : {}),
-        });
-      } else if (r.surface === GENERIC_CHAT) {
-        const parsed = parseGenericChatRef(r.container);
-        if (parsed && parsed.kind === "group" && parsed.thread === undefined) {
-          coverageRooms.push({ surface: GENERIC_CHAT, id: r.container, kind: "group" });
-        }
-      }
-    }
+    const coverageRooms = rooms.flatMap((room) => coverageRoom(room) ?? []);
     const coverage: RosterCoverageResult = coverageRooms.length
       ? await deps.directory.rosterCoverage(tenant, coverageRooms)
       : { rooms: new Map() };

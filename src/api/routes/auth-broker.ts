@@ -146,6 +146,22 @@ async function principalTenants(ctx: ApiCtx): Promise<void> {
   });
 }
 
+async function orgTenant(ctx: ApiCtx): Promise<void> {
+  const [issuer, org, principal] = ["issuer", "org", "principal"].map((key) =>
+    (ctx.url.searchParams.get(key) ?? "").trim(),
+  );
+  if (!issuer || !org || !principal)
+    return sendJson(ctx.res, 400, { error: "bad_request", message: "issuer, org and principal required" });
+  const email = (ctx.url.searchParams.get("email") ?? "").trim().toLowerCase();
+  const tenant = await ctx.deps.sessions.tenantLookup.externalOrgTenant(issuer, org);
+  const memberships = async () => [
+    ...((await ctx.deps.directory.tenantsForPrincipal?.(principal)) ?? []),
+    ...(email ? ((await ctx.deps.directory.tenantsForEmail?.(email)) ?? []) : []),
+  ];
+  const member = tenant !== undefined && (await memberships()).some(({ id }) => id === tenant);
+  return sendJson(ctx.res, 200, { tenant: member ? tenant : null });
+}
+
 async function appHostTenant(ctx: ApiCtx, host: string): Promise<string | undefined> {
   const label = labelOfAppHost(host, ctx.deps.deployAppsDomain);
   return label && !label.includes(".") ? ctx.deps.directory.tenantForAppHost?.(label) : undefined;
@@ -158,7 +174,7 @@ async function hostTenant(ctx: ApiCtx): Promise<void> {
   return sendJson(ctx.res, 200, app ? { tenant: app, app: true } : { tenant: null });
 }
 
-const LINK_KEYS: ReadonlyArray<TenantKey> = ["secret_drop", "consent_link"];
+const LINK_KEYS: ReadonlyArray<TenantKey> = ["secret_drop", "consent_link", "oauth_flow"];
 
 async function linkTenant(ctx: ApiCtx): Promise<void> {
   const key = LINK_KEYS.find((k) => k === ctx.url.searchParams.get("kind"));
@@ -439,6 +455,7 @@ export const authBrokerRoutes: ReadonlyArray<Route<ApiCtx>> = [
     tenant: "none",
     handle: principalTenants,
   },
+  { method: "GET", path: "/v1/auth/broker/org-tenant", auth: "source", tenant: "none", handle: orgTenant },
   { method: "GET", path: "/v1/auth/broker/host-tenant", auth: "source", tenant: "none", handle: hostTenant },
   { method: "GET", path: "/v1/auth/broker/link-tenant", auth: "source", tenant: "none", handle: linkTenant },
 ];

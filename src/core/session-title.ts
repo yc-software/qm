@@ -19,8 +19,8 @@ function fallbackSessionTitle(text: string): string | undefined {
 export function createSessionTitles(deps: {
   sessions: SessionStore;
   agent: Agent;
-  sessionStateBus?: SessionStateBus;
-  errors?: ErrorLog;
+  sessionStateBus: SessionStateBus;
+  errors: ErrorLog;
 }) {
   async function generateAndStore(
     sessionId: string,
@@ -55,7 +55,7 @@ export function createSessionTitles(deps: {
   }
 
   const announce = async (session: { id: string; threadRef: string }) =>
-    deps.sessionStateBus?.emit({
+    deps.sessionStateBus.emit({
       threadRef: session.threadRef,
       sessionId: session.id,
       participants: await deps.sessions.participantsOf(session.id),
@@ -79,7 +79,7 @@ export function createSessionTitles(deps: {
         if (title) await announce(session);
         return title;
       })
-      .finally(() => deps.errors?.flush())
+      .finally(() => deps.errors.flush())
       .catch(swallowAs("session title", undefined));
     return { written, generated };
   }

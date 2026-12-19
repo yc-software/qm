@@ -9,6 +9,7 @@ import { slackSurfaceOrigin } from "../src/surfaces/slack/adapter.ts";
 import type { PendingApprovalRecord } from "../src/types.ts";
 import { testMap } from "./support/test-database.ts";
 import { personalScope } from "../src/types.ts";
+import { withoutClient } from "./support/turn-extra.ts";
 import { expireStaleApprovals, expiredApprovalNote } from "../src/core/approval-requester.ts";
 import { ambientTenant } from "../src/tenants/context.ts";
 
@@ -156,12 +157,12 @@ test("automation approvals route through the fallback route and generic-chat des
     deliveries,
     { slack: slackApprovalCardRoute },
     noSessions,
-    (req) => genericChatApprovalCardRoute(req) ?? slackApprovalCardRoute(req),
+    (req) => genericChatApprovalCardRoute({ surface: GENERIC_CHAT }, req) ?? slackApprovalCardRoute(req),
   );
   const auto = {
     ...record("cron:c1:1"),
     request: {
-      ...record("cron:c1:1").request!,
+      ...withoutClient(record("cron:c1:1").request!),
       surface: "cron",
       origin: { kind: "automation" as const },
     },
@@ -182,6 +183,41 @@ test("automation approvals route through the fallback route and generic-chat des
     (await deliveries.pending(GENERIC_CHAT)).map((d) => [d.destination.commandApprovalId, d.destination.target]),
     [["a-chat", "acc:room"]],
   );
+});
+
+test("calls filed under one card share its delivery wherever the card goes to a person; a chat host gets a card each", async () => {
+  const cards = async (request: PendingApprovalRecord["request"], first = request) => {
+    const deliveries = createDeliveryStore();
+    const store = createRoutedApprovalStore(
+      testMap<PendingApprovalRecord>(),
+      deliveries,
+      { slack: slackApprovalCardRoute },
+      noSessions,
+      (req) => genericChatApprovalCardRoute({ surface: GENERIC_CHAT }, req) ?? slackApprovalCardRoute(req),
+    );
+    const held = { ...record("dm:D1"), kind: "approval" as const, request };
+    await store.putTurn(
+      new Map([
+        ["b1", { ...held, request: first, cardBatch: { leader: "b2" } }],
+        ["b2", { ...held, cardBatch: { leader: "b2", members: ["b1", "b2"] } }],
+      ]),
+    );
+    const posted = [...(await deliveries.pending("principal")), ...(await deliveries.pending(GENERIC_CHAT))];
+    const shared = (await Promise.all(["b1", "b2"].map((id) => store.get(id)))).some((held) => held?.cardBatch);
+    return [posted.map((d) => d.destination.commandApprovalId).sort(), shared];
+  };
+  const asked = withoutClient(record("dm:D1").request!);
+  assert.deepEqual(await cards(asked), [["b2"], true], "a Slack turn");
+  const fire = (surface: string, destination?: object) => ({
+    ...asked,
+    surface,
+    origin: { kind: "automation" as const, ...(destination ? { destination } : {}) },
+  });
+  for (const surface of ["cron", "webhook", "loop"])
+    assert.deepEqual(await cards(fire(surface) as never), [["b2"], true], surface);
+  const chat = fire("cron", { type: GENERIC_CHAT, target: "acc:room" });
+  assert.deepEqual(await cards(chat as never), [["b1", "b2"], false], "a chat host shows one call per card");
+  assert.deepEqual(await cards(asked, chat as never), [["b1", "b2"], false], "one card for all, or one each");
 });
 
 test("a fire's approval reaches its owner's DM whatever surface the run came from", async () => {
@@ -210,7 +246,14 @@ test("an expired approval deletes its posted card and wakes the agent with the e
   const wakes: Array<[string, string]> = [];
   const wake = async (id: string, _record: PendingApprovalRecord, note: string) => wakes.push([id, note]) > 0;
   await expireStaleApprovals(
-    { approvals, sessions, audit: { record: () => {} }, deliveries, wake },
+    {
+      approvals,
+      sessions,
+      runs: { enqueue: async () => ({}) as never, announce: async () => {} },
+      audit: { record: () => {} },
+      deliveries,
+      wake,
+    },
     ambientTenant(),
     "org",
   );

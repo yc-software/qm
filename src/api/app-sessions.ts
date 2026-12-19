@@ -2,12 +2,14 @@ import { isSideChatAnchor } from "../sessions/side-chat.ts";
 import { composeSoul } from "../resolution/resolution-service.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
 import { selfReadAudience } from "../auth/self-read-audience.ts";
-import { loadsScopeContext } from "../resolution/context-filter.ts";
+import { isOwnScopeBotWork, loadsScopeContext } from "../resolution/context-filter.ts";
 import { createCurrentScopeMembers } from "../resolution/scope-membership.ts";
 import { notifyAppShared } from "../deploy/share-notice.ts";
 import { appShareScope } from "../deploy/email-access.ts";
 import { DeployAccessError } from "../deploy/deploy-service.ts";
-import { isSubagentThreadRef, workingSessionThreadRefs } from "../sessions/session-syscalls.ts";
+import { isSubagentThreadRef, LAST_SAID_SCAN, workingSessionThreadRefs } from "../sessions/session-syscalls.ts";
+import { ownsMainChat } from "../sessions/main-chat.ts";
+import { latestShownReply } from "../sessions/message-revisions.ts";
 import { isSharedChatScope } from "../sessions/shared-chat.ts";
 import { sessionVisibleTo } from "../sessions/session-rows.ts";
 import type { ParticipantPageQuery, SessionSearchRoom, ToolStep } from "../sessions/session-store.ts";
@@ -18,8 +20,10 @@ import { orgId as orgIdOf } from "../config.ts";
 import { actsAsScope, canonicalScopeId, isSystemActor, parseScopeId, personalScope, scopeId } from "../types.ts";
 import { accountOf } from "../surfaces/contract.ts";
 import type { Tenant } from "../tenants/context.ts";
+import { uuidSchema } from "../util/ids.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { reportFailure } from "../util/errors.ts";
+import { snippet } from "../util/text.ts";
 import {
   fileArtifactId,
   artifactPath,
@@ -30,7 +34,7 @@ import {
   type FileArtifact,
 } from "../files/file-artifact-store.ts";
 import { windowedTranscript, type SessionOrigin } from "../sessions/session-store.ts";
-import { createTranscriptSource } from "../sessions/transcript-source.ts";
+import { createTranscriptSource, type TranscriptRead } from "../sessions/transcript-source.ts";
 import { cancelGoal, goalCancelledItem, openGoal, resumeGoal } from "../agent/goal.ts";
 import { goalView } from "../runs/turn-stream.ts";
 import { SEARCH_HIT_LIMIT, searchSnippet, searchTerms } from "../sessions/entry-search.ts";
@@ -38,6 +42,7 @@ import { supportsProcessSessions } from "../sandbox/sandbox.ts";
 import { ProcessSessionGoneError } from "../sandbox/exec-process-session.ts";
 import { cronIsActive, cronTiedTo } from "../cron/cron-store.ts";
 import { cronRef, deployRef, encodeRef, fileRef, parseRef, skillRef } from "../acl/resource-ref.ts";
+import { meetingResource } from "./meeting-header.ts";
 import { samePerson } from "../directory/person.ts";
 import { AdminError } from "../admin/admin-service.ts";
 import { swallowAs } from "../util/errors.ts";
@@ -83,13 +88,30 @@ function tailWindowLimit(window?: TranscriptWindow): number | undefined {
   return Math.min(window.tailTurns * ENTRIES_PER_TURN_ESTIMATE, TAIL_WINDOW_ENTRY_CAP);
 }
 
-function coversTailWindow(items: readonly Item[], tailTurns: number): boolean {
-  return items.filter(isUserItem).length >= tailTurns;
+async function readTailWindow(
+  read: (opts: { limit?: number; beforeSeq?: number; sinceSeq?: number }) => Promise<TranscriptRead>,
+  window?: TranscriptWindow,
+): Promise<TranscriptRead> {
+  let limit = tailWindowLimit(window);
+  let current = await read({ limit, beforeSeq: window?.beforeSeq, sinceSeq: window?.sinceSeq });
+  while (limit !== undefined && current.earlier > 0 && current.items.filter(isUserItem).length < window!.tailTurns!) {
+    limit *= 2;
+    current = await read({ limit, beforeSeq: window?.beforeSeq });
+  }
+  return current;
 }
 
 const GOAL_CANCEL_WAIT_MS = 30_000;
 
 const holdsItsFiles = (scope: ScopeId): boolean => parseScopeId(scope).kind === "persona";
+
+interface ViewerCache {
+  roomAuthorized?: () => Promise<boolean>;
+  roomAudience?: () => Promise<{ internalRoom: boolean; audienceSets: Set<ScopeId>[] }>;
+  myScopes?: () => Promise<ScopeId[]>;
+  grants?: (resource: { ownerScopeId: ScopeId; ref: string }) => Promise<Grant[]>;
+  canReadScope?: (principalId: string, scope: ScopeId) => Promise<boolean>;
+}
 
 const MAX_LISTED_CHILDREN = 500;
 
@@ -109,14 +131,18 @@ export function createSessionMethods(
   | "uploadFileForViewer"
   | "editFileForViewer"
   | "fileForViewer"
+  | "sharedResourceForViewer"
+  | "sharedRefsForViewer"
   | "openFileForViewer"
   | "fileOpenerForViewer"
   | "listSessions"
   | "listSessionPage"
+  | "botOverview"
   | "sessionChildren"
   | "sideChats"
   | "expandSideChat"
   | "sessionRow"
+  | "sessionRows"
   | "searchSessions"
   | "sessionBackground"
   | "readSessionBackgroundOutput"
@@ -176,10 +202,12 @@ export function createSessionMethods(
     mayWriteSession,
     managedGroupMemberships,
     filesForViewer,
+    sharedRefsForViewer,
     canUseContext,
     currentResourceScopesForViewer,
     contextsFor,
     currentApprovals,
+    approvalsRaisedUnder,
     principalCanAccessCurrentScope,
     principalCanWriteScope,
     canContinueOnWeb,
@@ -191,7 +219,6 @@ export function createSessionMethods(
     authorizesCapabilityScope,
     principalManagesArtifactHome,
     rulesForRequest,
-    artifactAuthor,
   } = h;
   const transcripts = createTranscriptSource(deps.sessions);
   const fireOrigins: ReadonlySet<SessionOrigin> = new Set(["cron", "webhook", "monitor", "loop"]);
@@ -332,55 +359,60 @@ export function createSessionMethods(
       });
     return { status: "ok", scopeId: scope, sessionId, pinned: false };
   };
+  const sharedResourceReadable = async (
+    tenant: Tenant,
+    resource: { ownerScopeId: ScopeId; ref: string },
+    principalId: string,
+    ownScopeBotWork: boolean,
+    capability?: CapabilityClaims | null,
+    cached?: ViewerCache,
+  ): Promise<boolean> => {
+    const { inOwnPrivate, roomScope } = selfReadAudience(capability, principalId);
+    if (!inOwnPrivate) {
+      if (!roomScope) return false;
+      const ok = await (cached?.roomAuthorized
+        ? cached.roomAuthorized()
+        : authorizesAudienceScope(capability!, roomScope));
+      if (!ok) return false;
+    }
+    if (!loadsScopeContext(principalId, resource.ownerScopeId, ownScopeBotWork)) return false;
+    let grants: Grant[] | undefined;
+    const loadGrants = async () =>
+      (grants ??= cached?.grants
+        ? await cached.grants(resource)
+        : await deps.acl.grantsFor(tenant, resource.ownerScopeId, resource.ref));
+    if (!inOwnPrivate) {
+      if (resource.ownerScopeId === roomScope) return true;
+      const resolved = await (cached?.roomAudience ? cached.roomAudience() : roomAudienceSets(capability!));
+      if (resolved.internalRoom && resource.ownerScopeId === scopeId("org", orgIdOf())) return true;
+      return grantsReachRoom(
+        resource.ownerScopeId,
+        await loadGrants(),
+        roomScope!,
+        resolved.internalRoom,
+        resolved.audienceSets,
+      );
+    }
+    const myScopes = await (cached?.myScopes
+      ? cached.myScopes()
+      : currentResourceScopesForViewer(principalId, ownScopeBotWork, resource.ownerScopeId, cached?.canReadScope));
+    if (myScopes.includes(resource.ownerScopeId)) return true;
+    return (await loadGrants()).some((g) => myScopes.includes(g.granteeScopeId));
+  };
   const fileArtifactForViewer = async (
     tenant: Tenant,
     id: string,
     principalId: string,
     ownScopeBotWork: boolean,
     capability?: CapabilityClaims | null,
-    cached?: {
-      roomAuthorized?: () => Promise<boolean>;
-      roomAudience?: () => Promise<{ internalRoom: boolean; audienceSets: Set<ScopeId>[] }>;
-      myScopes?: () => Promise<ScopeId[]>;
-      artifact?: (fileId: string) => Promise<FileArtifact | null>;
-      grants?: (art: FileArtifact) => Promise<Grant[]>;
-      canReadScope?: (principalId: string, scope: ScopeId) => Promise<boolean>;
-    },
+    cached?: ViewerCache & { artifact?: (fileId: string) => Promise<FileArtifact | null> },
   ) => {
-    const { inOwnPrivate, roomScope } = selfReadAudience(capability, principalId);
-    if (!inOwnPrivate) {
-      if (!roomScope) return null;
-      const ok = await (cached?.roomAuthorized
-        ? cached.roomAuthorized()
-        : authorizesAudienceScope(capability!, roomScope));
-      if (!ok) return null;
-    }
     const art = await (cached?.artifact ? cached.artifact(id) : deps.files.get(id));
-    if (!art || !loadsScopeContext(principalId, art.ownerScopeId, ownScopeBotWork)) return null;
-    let grants: Grant[] | undefined;
-    const loadGrants = async () =>
-      (grants ??= cached?.grants
-        ? await cached.grants(art)
-        : await deps.acl.grantsFor(tenant, art.ownerScopeId, art.id));
-    if (!inOwnPrivate) {
-      if (art.ownerScopeId === roomScope) return art;
-      const resolved = await (cached?.roomAudience ? cached.roomAudience() : roomAudienceSets(capability!));
-      if (resolved.internalRoom && art.ownerScopeId === scopeId("org", orgIdOf())) return art;
-      return grantsReachRoom(
-        art.ownerScopeId,
-        await loadGrants(),
-        roomScope!,
-        resolved.internalRoom,
-        resolved.audienceSets,
-      )
-        ? art
-        : null;
-    }
-    const myScopes = await (cached?.myScopes
-      ? cached.myScopes()
-      : currentResourceScopesForViewer(principalId, ownScopeBotWork, art.ownerScopeId, cached?.canReadScope));
-    if (myScopes.includes(art.ownerScopeId)) return art;
-    return (await loadGrants()).some((g) => myScopes.includes(g.granteeScopeId)) ? art : null;
+    if (!art) return null;
+    const resource = { ownerScopeId: art.ownerScopeId, ref: art.id };
+    return (await sharedResourceReadable(tenant, resource, principalId, ownScopeBotWork, capability, cached))
+      ? art
+      : null;
   };
   const artifactForEditor = async (
     tenant: Tenant,
@@ -543,34 +575,27 @@ export function createSessionMethods(
   const ownRunState = (run: Run | undefined) =>
     run ? { working: true as const, workingSince: run.startedAt ?? run.createdAt, workingRun: run.id } : {};
 
+  async function viewable(principalId: string, rows: Session[]): Promise<Session[]> {
+    const allowed = await managedGroupMemberships(
+      rows.map((row) => row.scopeId),
+      principalId,
+    );
+    return rows.filter((row) => allowed.get(row.scopeId) !== false);
+  }
+
   async function decorateSessions(principalId: string, rows: Session[]): Promise<Session[]> {
     const all = rows.map(withoutStoredFacts);
-    const visibleById = new Map(all.map((session) => [session.id, session]));
-    const roots = all.map((session) => session.id);
-    const descendants = roots.length ? await deps.sessions.descendantsOf(roots) : [];
-    const descendantIds = new Set(descendants.map((d) => d.id));
-    const approvalIds = [...visibleById.keys(), ...descendantIds];
-    const approvals = approvalIds.length
-      ? await deps.approvals?.selectEntries({ where: { field: "sessionId", anyOfFold: approvalIds } })
-      : [];
-    const records = (approvals ?? []).map(([, record]) => record);
-    const below = [...new Set(records.map((record) => record.sessionId))].filter(
-      (id) => descendantIds.has(id) && !visibleById.has(id),
+    const { descendants, raised } = await approvalsRaisedUnder(all, (ids) =>
+      deps.sessions.getMany({ ids, threadRefs: [] }),
     );
-    const sessionOf = new Map(
-      [...all, ...(below.length ? await deps.sessions.getMany({ ids: below, threadRefs: [] }) : [])].map(
-        (session) => [session.id, session] as const,
-      ),
-    );
-    const approvalRows = (
-      await currentApprovals(
-        records.flatMap((record) => {
-          const session = sessionOf.get(record.sessionId);
-          return session ? [{ record, session }] : [];
-        }),
-      )
-    ).map(({ record }) => record);
+    const approvalRows = (await currentApprovals(raised)).map(({ record }) => record);
     const waiting = new Set(approvalRows.filter((r) => r.blocksInput !== false).map((r) => r.sessionId));
+    const asked = new Map<string, { pending: number; latestAt: number }>();
+    for (const { sessionId, createdAt = 0, request } of approvalRows) {
+      if (!samePerson(request?.actor.externalId, principalId)) continue;
+      const { pending, latestAt } = asked.get(sessionId) ?? { pending: 0, latestAt: 0 };
+      asked.set(sessionId, { pending: pending + 1, latestAt: Math.max(latestAt, createdAt) });
+    }
     const workingThreadRefs = await workingSessionThreadRefs(deps.sessions, deps.runs, waiting);
     const sharedAccess = new Map<string, Promise<boolean>>(
       all
@@ -663,6 +688,7 @@ export function createSessionMethods(
       subagents.size === 0 &&
       workingThreadRefs.size === 0 &&
       waiting.size === 0 &&
+      asked.size === 0 &&
       failedChildren.size === 0 &&
       jobCounts.size === 0 &&
       watchCounts.size === 0 &&
@@ -673,6 +699,7 @@ export function createSessionMethods(
       ...s,
       ...(workingThreadRefs.has(s.threadRef) ? { working: true } : {}),
       ...(waiting.has(s.id) ? { awaitingInput: true } : {}),
+      ...(asked.has(s.id) ? { approvals: asked.get(s.id)! } : {}),
       ...(failedChildren.has(s.id) ? { lastTurnFailed: true } : {}),
       ...(jobCounts.has(s.threadRef) ? { backgroundJobs: jobCounts.get(s.threadRef)! } : {}),
       ...(watchCounts.has(s.threadRef) ? { watches: watchCounts.get(s.threadRef)! } : {}),
@@ -687,18 +714,11 @@ export function createSessionMethods(
     async getSession(sessionId, window) {
       const session = await deps.sessions.get(sessionId);
       if (!session) return null;
-      let limit = tailWindowLimit(window);
-      const [initialRead, pinRecords] = await Promise.all([
-        transcripts.forRender(sessionId, { limit, beforeSeq: window?.beforeSeq, sinceSeq: window?.sinceSeq }),
+      const [read, pinRecords] = await Promise.all([
+        readTailWindow((opts) => transcripts.forRender(sessionId, opts), window),
         deps.sessions.listPins(sessionId),
       ]);
-      let read = initialRead;
-      let all = read.items;
-      while (limit !== undefined && read.earlier > 0 && !coversTailWindow(all, window!.tailTurns!)) {
-        limit *= 2;
-        read = await transcripts.forRender(sessionId, { limit, beforeSeq: window?.beforeSeq });
-        all = read.items;
-      }
+      const all = read.items;
       const w = windowedTranscript(all, window);
       const earlier = w.earlier + read.earlier;
       const pins = await decoratedPins(pinRecords, all, (seqs) => storedItemsAt(sessionId, seqs));
@@ -731,13 +751,8 @@ export function createSessionMethods(
         participantSession
           ? transcripts.forViewer(sessionId, principalId, opts)
           : transcripts.forRender(sessionId, opts);
-      let limit = tailWindowLimit(window);
-      const [initialRead, pinRecords, goals, latestPromptAt, run] = await Promise.all([
-        readTranscript({
-          limit,
-          beforeSeq: window?.beforeSeq,
-          sinceSeq: window?.sinceSeq,
-        }),
+      const [read, pinRecords, goals, latestPromptAt, run] = await Promise.all([
+        readTailWindow(readTranscript, window),
         deps.sessions.listPins(sessionId),
         deps.sessions.goals([sessionId]),
         participantSession && window?.beforeSeq === undefined
@@ -752,13 +767,7 @@ export function createSessionMethods(
       };
       const goal = openGoal(goals.get(sessionId));
       const runtime = window?.beforeSeq === undefined ? found.runtime : undefined;
-      let read = initialRead;
-      let visible = read.items;
-      while (limit !== undefined && read.earlier > 0 && !coversTailWindow(visible, window!.tailTurns!)) {
-        limit *= 2;
-        read = await readTranscript({ limit, beforeSeq: window?.beforeSeq });
-        visible = read.items;
-      }
+      const visible = read.items;
       const w = windowedTranscript(visible, window);
       const earlier = w.earlier + read.earlier;
       const pins = participantSession
@@ -921,6 +930,13 @@ export function createSessionMethods(
       };
     },
 
+    sharedResourceForViewer(tenant, resource, principalId, capability) {
+      const ownScopeBotWork = capability ? isOwnScopeBotWork(capability) : false;
+      return sharedResourceReadable(tenant, resource, principalId, ownScopeBotWork, capability);
+    },
+
+    sharedRefsForViewer,
+
     async fileForViewer(tenant, id, principalId, ownScopeBotWork, capability, withEtag) {
       const art = await fileArtifactForViewer(tenant, id, principalId, ownScopeBotWork, capability);
       return art ? toFileItem(art, { withEtag }) : null;
@@ -988,7 +1004,7 @@ export function createSessionMethods(
             ? {
                 myScopes: () => (myScopes ??= currentResourceScopesForViewer(principalId, ownScopeBotWork)),
                 artifact: async (fileId) => (await loadBatch()).artifacts.get(fileId) ?? null,
-                grants: async (file) => (await loadBatch()).grants.get(grantKey(file.ownerScopeId, file.id)) ?? [],
+                grants: async (file) => (await loadBatch()).grants.get(grantKey(file.ownerScopeId, file.ref)) ?? [],
               }
             : {}),
         });
@@ -1015,6 +1031,7 @@ export function createSessionMethods(
         ...(query.surface ? { surface: query.surface } : {}),
         ...(query.scopeId ? { scopeId: query.scopeId } : {}),
         ...(query.titleQuery ? { titleQuery: query.titleQuery } : {}),
+        ...(query.bot ? { bot: query.bot } : {}),
       };
       if (query.status === "waiting") {
         const pending = ((await deps.approvals?.all()) ?? []).filter((record) => record.blocksInput !== false);
@@ -1029,14 +1046,7 @@ export function createSessionMethods(
         firstPage ? deps.sessions.listParticipantPage(principalId, { ...filter, pinned: true, limit: 200 }) : null,
         firstPage ? deps.sessions.listParticipantPage(principalId, { ...filter, archived: true, limit: 1 }) : null,
       ]);
-      const viewable = async (rows: Session[]) => {
-        const allowed = await managedGroupMemberships(
-          rows.map((row) => row.scopeId),
-          principalId,
-        );
-        return rows.filter((row) => allowed.get(row.scopeId) !== false);
-      };
-      const rows = await viewable([...(pinned?.sessions ?? []), ...page.sessions]);
+      const rows = await viewable(principalId, [...(pinned?.sessions ?? []), ...page.sessions]);
       let decorated = await decorateSessions(principalId, rows);
       if (query.status === "waiting") decorated = decorated.filter((s) => s.awaitingInput);
       const pinnedIds = new Set(pinned?.sessions.map((s) => s.id) ?? []);
@@ -1046,6 +1056,45 @@ export function createSessionMethods(
         ...(archived ? { hasArchived: archived.sessions.length > 0 } : {}),
         next: page.next,
       };
+    },
+
+    async botOverview(tenant, principalId, query) {
+      const [ids, approvals, active] = await Promise.all([
+        deps.sessions.botOverviewIds(tenant, principalId, query),
+        deps.approvals?.all() ?? [],
+        deps.runs.activeSessionIds(),
+      ]);
+      const pending = approvals.filter((record) => record.blocksInput !== false).map((record) => record.sessionId);
+      const busy = await deps.sessions.getMany({ ids: pending, threadRefs: active });
+      const roots = await deps.sessions.sameScopeAncestors(busy.map((session) => session.threadRef));
+      const sessionIds = [...new Set([...ids, ...busy.map((s) => s.id), ...roots.map((s) => s.id)])];
+      const rows: Session[] = [];
+      for (let before: { activity: number; id: string } | undefined, more = true; more;) {
+        const page = await deps.sessions.listParticipantPage(principalId, {
+          limit: 200,
+          archived: false,
+          sessionIds,
+          ...(before ? { before } : {}),
+          ...(query.surface ? { surface: query.surface } : {}),
+        });
+        rows.push(...page.sessions);
+        before = page.next ?? undefined;
+        more = page.next !== null;
+      }
+      const overview = new Set(ids);
+      const sessions = (await decorateSessions(principalId, await viewable(principalId, rows))).filter(
+        (s) => overview.has(s.id) || s.working || s.awaitingInput || s.subagents?.running || s.subagents?.waiting,
+      );
+      const mains = sessions.filter((s) => ownsMainChat(principalId, s, s.personaId));
+      const recent = await deps.sessions.visibleItemsMany(
+        mains.map((s) => s.id),
+        principalId,
+        LAST_SAID_SCAN,
+      );
+      return sessions.map((s) => {
+        const said = mains.includes(s) ? latestShownReply(recent.get(s.id) ?? []) : undefined;
+        return said ? { ...s, mainChatPreview: snippet(said, 200) } : s;
+      });
     },
 
     async sideChats(principalId, sessionId) {
@@ -1078,8 +1127,26 @@ export function createSessionMethods(
     async sessionChildren(principalId, sessionId) {
       const root = await sessionForViewer(sessionId, principalId);
       if (!root) return null;
-      const children = await deps.sessions.listDescendantsForParticipant(root.id, principalId, MAX_LISTED_CHILDREN);
-      return decorateSessions(principalId, children);
+      const [{ descendants, raised }, active] = await Promise.all([
+        approvalsRaisedUnder([root], (ids) => deps.sessions.getMany({ ids, threadRefs: [] })),
+        deps.runs.activeSessionIds(),
+      ]);
+      if (!descendants.length) return [];
+      const parents = new Map(descendants.map((d) => [d.id, d.parentId]));
+      const working = new Set(active);
+      const asking = new Set(raised.map(({ session }) => session.id));
+      const live = new Set<string>();
+      for (const d of descendants)
+        if (working.has(d.threadRef) || asking.has(d.id))
+          for (let id = d.id; parents.has(id) && !live.has(id); id = parents.get(id)!) live.add(id);
+      const listed = new Set([...descendants.slice(0, MAX_LISTED_CHILDREN).map((d) => d.id), ...live]);
+      return decorateSessions(principalId, await deps.sessions.listDescendantsForParticipant(principalId, [...listed]));
+    },
+
+    async sessionRows(principalId, ids) {
+      const rows = await deps.sessions.getForParticipants(ids.map((sessionId) => ({ principalId, sessionId })));
+      const mine = rows.flatMap((row) => (row ? [row] : []));
+      return (await viewable(principalId, mine)).map(withoutStoredFacts);
     },
 
     async sessionRow(principalId, ref) {
@@ -1456,6 +1523,8 @@ export function createSessionMethods(
       if (parsed.kind === "group") kind = "group";
       else if (parsed.kind === "channel") kind = "channel";
       const session = await deps.sessions.getOrCreateByThread(threadRef, kind, scope, undefined, "web");
+      if (opts.threadRef && (session.type !== kind || session.scopeId !== scope || session.parentSessionId))
+        return null;
       await deps.sessions.addParticipant(session.id, principalId);
       if (opts.title?.trim()) await deps.sessions.updateTitle(session.id, opts.title.trim());
       h.recordAudit({
@@ -1566,7 +1635,7 @@ export function createSessionMethods(
         };
         await deps.deploy.assertShareAllowed(publishedApp, g.granteeScopeId, g.permission, g.grantedBy);
       }
-      await deps.acl.grant(tenant, g, await artifactAuthor(g.ownerScopeId, g.ref));
+      await deps.acl.grant(tenant, g);
       deps.auditLog.record(tenant, {
         at: Date.now(),
         principalId: g.grantedBy,
@@ -1584,14 +1653,7 @@ export function createSessionMethods(
       }));
     },
     async revokeGrant(tenant, ownerScopeId, ref, granteeScopeId, revokedBy) {
-      await deps.acl.revoke(
-        tenant,
-        ownerScopeId,
-        ref,
-        granteeScopeId,
-        revokedBy,
-        await artifactAuthor(ownerScopeId, ref),
-      );
+      await deps.acl.revoke(tenant, ownerScopeId, ref, granteeScopeId);
       deps.auditLog.record(tenant, {
         at: Date.now(),
         principalId: revokedBy,
@@ -1640,7 +1702,7 @@ export function createSessionMethods(
       return h.artifactGrantPermission(ownerScopeId, ref, principalId);
     },
 
-    async getArtifactHome(type, idOrName): Promise<ArtifactHome | null> {
+    async getArtifactHome(tenant, type, idOrName): Promise<ArtifactHome | null> {
       if (type === "skill") {
         const s = await deps.skills.get(idOrName);
         return s
@@ -1662,6 +1724,21 @@ export function createSessionMethods(
               createdBy: c.createdBy,
               grantRef: encodeRef(cronRef(c.id)),
               ...(c.title ? { name: c.title } : {}),
+            }
+          : null;
+      }
+      if (type === "meeting") {
+        const m = uuidSchema.safeParse(idOrName).success
+          ? await deps.sessions.getMeeting(tenant, idOrName.toLowerCase())
+          : null;
+        const event = m?.calendar.calendar === "found" ? m.calendar.event : null;
+        return m
+          ? {
+              id: m.id,
+              ownerScopeId: meetingResource(m).ownerScopeId,
+              createdBy: m.owner,
+              grantRef: meetingResource(m).ref,
+              ...(event ? { name: event.title } : {}),
             }
           : null;
       }
@@ -1694,7 +1771,8 @@ export function createSessionMethods(
         await deps.deploy.transferAppOwner(id, toScope, { callerId: movedBy });
         return;
       }
-      if (type === "cron") throw new Error("moving a cron's home isn't supported — share it instead (add a grant)");
+      if (type === "cron" || type === "meeting")
+        throw new Error(`moving a ${type}'s home isn't supported — share it instead (add a grant)`);
       if (type === "file" && !holdsItsFiles(toScope))
         throw new Error("a file's home can only move into a persona — share it instead (add a grant)");
       if (type === "skill") await deps.skills.move(id, toScope);
@@ -1735,7 +1813,10 @@ export function createSessionMethods(
         kind === "personal" &&
         samePerson(ref, actorId) &&
         loadsScopeContext(actorId, scopeIdValue, opts?.botActor === true);
-      const allowedShared = opts?.allowSharedScope && (kind === "channel" || kind === "group");
+      const allowedShared =
+        (kind === "channel" || kind === "group") &&
+        opts?.botActor !== true &&
+        (await principalCanManageScope(actorId, scopeIdValue));
       if (!allowedPersonal && !allowedShared) {
         throw new SoulUpdateDeniedError();
       }

@@ -1,5 +1,6 @@
 import type { PgPool } from "../persistence/pg-pool.ts";
-import type { Run, RunStore } from "./run-store.ts";
+import type { TurnRequest } from "../types.ts";
+import type { ApprovalDecisionsInFlight, Run, RunStore } from "./run-store.ts";
 import { rowToRun, turnOrder } from "./run-rows.ts";
 
 export function createRunReads(
@@ -9,6 +10,7 @@ export function createRunReads(
   | "getByDedupKey"
   | "requestSources"
   | "activeForThreads"
+  | "approvalDecisionsInFlight"
   | "hasRunningForThreads"
   | "activeForThread"
   | "inFlightForThread"
@@ -22,6 +24,7 @@ export function createRunReads(
     | "getByDedupKey"
     | "requestSources"
     | "activeForThreads"
+    | "approvalDecisionsInFlight"
     | "hasRunningForThreads"
     | "activeForThread"
     | "inFlightForThread"
@@ -29,8 +32,9 @@ export function createRunReads(
     | "activeSessionIds"
     | "list"
   > = {
-    async getByDedupKey(dedupKey) {
-      const { rows } = await q(`SELECT * FROM runs WHERE idempotency_key = $1`, [dedupKey]);
+    async getByDedupKey(dedupKey, client) {
+      const sql = `SELECT * FROM runs WHERE idempotency_key = $1`;
+      const { rows } = client ? await client.query(sql, [dedupKey]) : await q(sql, [dedupKey]);
       return rows[0] ? rowToRun(rows[0]) : null;
     },
 
@@ -38,7 +42,7 @@ export function createRunReads(
       if (!runIds.length) return new Map();
       const rows = await pg.forTenant(tenant).q(
         `SELECT id, request::jsonb -> 'actor' ->> 'id' AS actor, request::jsonb -> 'origin' ->> 'kind' AS origin,
-                request::jsonb ->> 'surface' AS surface
+                request::jsonb ->> 'surface' AS surface, request::jsonb ->> 'delegatingRunId' AS delegator
          FROM runs WHERE tenant_id = $1 AND id = ANY($2::text[])`,
         [tenant.id, [...new Set(runIds)]],
       );
@@ -49,6 +53,7 @@ export function createRunReads(
             actorId: row.actor as string,
             ...(row.origin ? { origin: { kind: row.origin } } : {}),
             ...(row.surface ? { surface: row.surface as string } : {}),
+            ...(row.delegator ? { delegatingRunId: row.delegator as string } : {}),
           },
         ]),
       );
@@ -70,6 +75,29 @@ export function createRunReads(
           return [run.sessionId, run];
         }),
       );
+    },
+    async approvalDecisionsInFlight(tenant, threadRefs) {
+      const inFlight: ApprovalDecisionsInFlight = { decided: new Map(), replies: [] };
+      if (!threadRefs.length) return inFlight;
+      const rows = await pg.forTenant(tenant).q(
+        `SELECT session_id, request::jsonb -> 'approval' AS approval,
+                request::jsonb -> 'actor' ->> 'id' AS actor, created_at FROM runs
+          WHERE tenant_id = $1 AND session_id = ANY($2::text[]) AND status IN ('pending','running')
+            AND (jsonb_typeof(request::jsonb -> 'approval') = 'object'
+              OR request::jsonb -> 'declinePendingApprovals' = 'true'::jsonb)`,
+        [tenant.id, [...new Set(threadRefs)]],
+      );
+      for (const row of rows) {
+        const at = Number(row.created_at);
+        const decision = row.approval as TurnRequest["approval"] | null;
+        if (!decision) {
+          if (row.actor) inFlight.replies.push({ threadRef: String(row.session_id), actor: String(row.actor), at });
+          continue;
+        }
+        for (const requestId of [decision.requestId, ...(decision.also ?? [])])
+          inFlight.decided.set(requestId, Math.max(inFlight.decided.get(requestId) ?? 0, at));
+      }
+      return inFlight;
     },
     async hasRunningForThreads(tenant, threadRefs): Promise<boolean> {
       if (!threadRefs.length) return false;

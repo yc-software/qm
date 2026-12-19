@@ -112,12 +112,6 @@ CREATE FUNCTION public.claim_approval_grants_tenants() RETURNS TABLE(tenant_id u
     SET search_path TO 'public', 'pg_temp'
     AS $$ SELECT DISTINCT tenant_id, 'approval_grants'::text FROM approval_grants WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
 
-CREATE FUNCTION public.claim_approval_grants_tenants_by_actorid(value text) RETURNS TABLE(tenant_id uuid, id text)
-    LANGUAGE sql SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    AS $$ SELECT DISTINCT tenant_id, 'approval_grants'::text FROM approval_grants
-                WHERE lower(json->>'actorId') = lower(value) AND tenant_id IN (SELECT qm_serving_tenants()) $$;
-
 CREATE FUNCTION public.claim_approvals() RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -1549,6 +1543,16 @@ CREATE FUNCTION public.qm_claim_tenant_handle(claimant uuid, seed text) RETURNS 
     RETURN candidate;
   END $$;
 
+CREATE FUNCTION public.qm_discord_bindings(guild text DEFAULT NULL::text) RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$
+    SELECT t.id, t.settings #>> '{discord,version}'
+    FROM public.tenants t
+    WHERE t.settings ? 'discord' AND t.id IN (SELECT public.qm_serving_tenants())
+      AND (guild IS NULL OR t.settings #>> '{discord,guildId}' = guild)
+  $$;
+
 CREATE FUNCTION public.qm_move_exact_personal_scopes() RETURNS TABLE(scope_table text, scope_tenant uuid, moved_rows bigint, dropped_rows bigint)
     LANGUAGE plpgsql
     AS $_$
@@ -1810,6 +1814,16 @@ CREATE FUNCTION public.qm_serving_tenants() RETURNS SETOF uuid
           WHERE settings->>'serving' IS DISTINCT FROM 'false' OR qm_boot_tenant() IS NOT NULL;
       END $$;
 
+CREATE FUNCTION public.qm_set_discord_settings(workspace uuid, config jsonb) RETURNS void
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$
+    UPDATE public.tenants
+    SET settings = CASE WHEN config IS NULL THEN settings - 'discord'
+                        ELSE jsonb_set(settings, '{discord}', config) END
+    WHERE id = workspace AND id = public.qm_bound_tenant()
+  $$;
+
 CREATE FUNCTION public.qm_set_tenant_handle(handle text) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -1820,6 +1834,15 @@ CREATE FUNCTION public.qm_set_tenant_handle(handle text) RETURNS void
     END IF;
     UPDATE tenants SET settings = jsonb_set(settings, '{handle}', to_jsonb(handle)) WHERE id = qm_bound_tenant();
   END $$;
+
+CREATE FUNCTION public.qm_set_tenant_teams(teams jsonb) RETURNS void
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$
+    UPDATE tenants SET settings = CASE WHEN teams IS NULL THEN settings - 'teams'
+      ELSE settings || jsonb_build_object('teams', teams) END
+    WHERE id = qm_bound_tenant()
+  $$;
 
 CREATE FUNCTION public.qm_sync_app_host() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER
@@ -1858,6 +1881,14 @@ CREATE FUNCTION public.qm_sync_tenant_app_hosts(tenant uuid) RETURNS void
               FROM deployments d JOIN tenants t ON t.id = d.tenant_id WHERE d.tenant_id = $1) found
      WHERE label IS NOT NULL;
 $_$;
+
+CREATE FUNCTION public.qm_tenant_for_ando_workspace(key text) RETURNS uuid
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$
+    SELECT t.id FROM public.tenants t
+    WHERE t.settings #>> '{ando,workspaceId}' = key AND t.id IN (SELECT public.qm_serving_tenants())
+  $$;
 
 CREATE FUNCTION public.qm_tenant_for_app_handle(handle text) RETURNS uuid
     LANGUAGE sql STABLE SECURITY DEFINER
@@ -1924,6 +1955,11 @@ CREATE FUNCTION public.qm_tenant_for_slack_team(key text) RETURNS uuid
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
     AS $_$ SELECT (array_agg(DISTINCT tenant_id))[1] FROM (SELECT tenant_id FROM slack_installation WHERE json->>'teamId' = $1 AND json->>'disabled' IS DISTINCT FROM 'true') found HAVING count(DISTINCT tenant_id) = 1 $_$;
+
+CREATE FUNCTION public.qm_tenant_for_teams_tenant(key text) RETURNS uuid
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $_$ SELECT id FROM tenants WHERE settings->'teams'->>'tenantId' = $1 AND id IN (SELECT qm_serving_tenants()) $_$;
 
 CREATE FUNCTION public.qm_tenant_for_webhook(key text) RETURNS uuid
     LANGUAGE sql STABLE SECURITY DEFINER
@@ -2180,7 +2216,13 @@ CREATE TABLE public.approval_grant_modes (
 CREATE TABLE public.approval_grants (
     id text NOT NULL,
     json jsonb NOT NULL,
-    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    session_id text GENERATED ALWAYS AS ((json ->> 'sessionId'::text)) STORED,
+    actor_id text GENERATED ALWAYS AS (
+CASE
+    WHEN ((json ->> 'actorId'::text) ~ '[^\x01-\x7f]'::text) THEN NULL::text
+    ELSE lower((json ->> 'actorId'::text))
+END) STORED
 );
 
 CREATE TABLE public.approvals (
@@ -3436,6 +3478,8 @@ CREATE TABLE public.sessions (
     bot_work boolean GENERATED ALWAYS AS (public.session_bot_work(spawn_meta)) STORED NOT NULL,
     ephemeral boolean DEFAULT false NOT NULL,
     fire_and_forget boolean DEFAULT false NOT NULL,
+    first_user_source jsonb,
+    CONSTRAINT sessions_first_user_source_client CHECK ((((first_user_source -> 'client'::text) IS NULL) OR ((first_user_source ->> 'surface'::text) = 'web'::text))),
     CONSTRAINT sessions_fork_provenance_pair CHECK (((forked_from_session_id IS NULL) = (fork_boundary_seq IS NULL)))
 )
 WITH (fillfactor='70');
@@ -3611,7 +3655,9 @@ CREATE TABLE public.user_links (
     linked_by uuid,
     created_at timestamp with time zone NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
-    CONSTRAINT user_links_alias_id_check CHECK ((alias_id <> ''::text))
+    origin text,
+    CONSTRAINT user_links_alias_id_check CHECK ((alias_id <> ''::text)),
+    CONSTRAINT user_links_origin_check CHECK ((origin = 'discord-settings'::text))
 );
 
 CREATE TABLE public.users (
@@ -4254,9 +4300,9 @@ CREATE INDEX app_page_views_by_deployment_at ON public.app_page_views USING btre
 
 CREATE INDEX app_page_views_by_viewer ON public.app_page_views USING btree (tenant_id, viewer, deployment_id, at DESC);
 
-CREATE INDEX approval_grants_actorid_fold ON public.approval_grants USING hash (lower((json ->> 'actorId'::text)));
+CREATE INDEX approval_grants_actor ON public.approval_grants USING btree (tenant_id, actor_id);
 
-CREATE INDEX approval_grants_actorid_unicode ON public.approval_grants USING btree (id) WHERE ((json ->> 'actorId'::text) ~ '[^\x01-\x7f]'::text);
+CREATE INDEX approval_grants_session ON public.approval_grants USING btree (tenant_id, session_id);
 
 CREATE INDEX approvals_cardto_fold ON public.approvals USING hash (lower((json ->> 'cardTo'::text)));
 
@@ -4556,7 +4602,15 @@ CREATE INDEX team_members_principal ON public.team_members USING btree (principa
 
 CREATE INDEX team_rooms_scope ON public.team_rooms USING btree (scope_id);
 
+CREATE UNIQUE INDEX tenants_ando_workspace_uidx ON public.tenants USING btree (((settings #>> '{ando,workspaceId}'::text[]))) WHERE (settings ? 'ando'::text);
+
 CREATE UNIQUE INDEX tenants_app_handle ON public.tenants USING btree (public.qm_tenant_handle(settings));
+
+CREATE UNIQUE INDEX tenants_discord_bot_uidx ON public.tenants USING btree (((settings #>> '{discord,botUserId}'::text[]))) WHERE (settings ? 'discord'::text);
+
+CREATE UNIQUE INDEX tenants_discord_guild_uidx ON public.tenants USING btree (((settings #>> '{discord,guildId}'::text[]))) WHERE (settings ? 'discord'::text);
+
+CREATE UNIQUE INDEX tenants_teams_tenant ON public.tenants USING btree ((((settings -> 'teams'::text) ->> 'tenantId'::text)));
 
 CREATE INDEX webhooks_inbound_id ON public.webhooks USING btree (id);
 
@@ -4567,8 +4621,6 @@ CREATE INDEX webhooks_ownerscopeid_unicode ON public.webhooks USING btree (id) W
 CREATE INDEX webhooks_resource_search_gin ON public.webhooks USING gin (to_tsvector('simple'::regconfig, ((COALESCE((json ->> 'action'::text), ''::text) || ' '::text) || COALESCE(((json -> 'verification'::text) ->> 'scheme'::text), ''::text))));
 
 CREATE STATISTICS public.apns_devices_principalid_stats ON (json ->> 'principalId'::text) FROM public.apns_devices;
-
-CREATE STATISTICS public.approval_grants_actorid_stats ON (json ->> 'actorId'::text) FROM public.approval_grants;
 
 CREATE STATISTICS public.approvals_cardto_stats ON (json ->> 'cardTo'::text) FROM public.approvals;
 
@@ -5886,3 +5938,17 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0043-f
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0044-persona-grantees', '9f34c0b2a8b31f31aae04786d134e36f4129c076e684945bcb72eafc0cf7a7ef');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0045-tenant-scoped-upload-keys', '62d8654dda065e5bbb4166337e5dbdb9ab3005c49b6b6709529c1343c1b267a9');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0046-web-sessions-by-id', '783b4329ef4c67a1fd6c9d2be3c95cfa24a22eaf51cc125c854ea8d2c4f81bd0');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0047-sessions-first-user-source', '50710f9beeddbf140813838a83d67918d89518b588fbe8df87638a52e3157362');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0048-validate-sessions-first-user-source-client', 'a12d7286f340eb50937cc9235cbe9b539b2067e2bc63f142249cbb140b30d213');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0049-zero-negative-request-cost', 'c95f650a89cc58db6e1109383a1d7239b158660ed8145050d68c0e6cdfff45a7');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0050-approval-grants-follow-sessions-and-name-coverage', '1e9b28eac0bda669741eda195694dccdd10cb05ca9347987fd4004c1846e3f10');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0051-approval-grants-lookup-columns', 'e4e36c26c5aa844190752d4ad7a2ce83b5ef396d99fafc859b940d3ca93717ce');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0052-approval-grants-session-index', '51049b5c7398f8cefd2c3037ab9de72f7c500fab4806129fcc9ffac2eba2d458');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0053-approval-grants-actor-index', 'eaa53084b3bf2d262c26a7f4d36c770f9dada8fc1fcfacdb82d76581aec91651');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0054-approval-grants-drop-json-actor-lookup', '17a859552adee08e2a89e89e228eba31ee4c5a227be85c6e173a9ab1e18342b6');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0055-approval-grants-on-the-conversation-root', '574f7d64819cc54b62a52406a7e99959ac121bb6a43cd0e365c89dae0d25f771');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0056-meeting-attendees-to-grants', '35e79cdb6ef78d49c10fd51f6d5fa79c2a7a68c0b34a38c509d0038fcf12045a');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0057-discord-integration', 'c8e66159596eac1d7a314cb732340f2060edfc25d1c9605320c7640991a838ad');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0058-user-link-origin', '934c41147c8ecd4bdf1b2140e562d2b3d7909efcb6fe75cee4b1ade830385caf');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0059-ando-workspace', 'd7c6fdfa2c6ff3adb7ba11b8d4e91b80926a801b0a05b8dd69585e7869955be9');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0060-teams-tenant', 'c7d5347780196c2e8e2d87d04d42c11fa9e128cf93caf4a2b0e2f524c9e58dc4');

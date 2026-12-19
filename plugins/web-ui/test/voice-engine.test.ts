@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { browserEnv } from "./browser-env.ts";
 import { VOICE_PROMPTS as P } from "../../chassis/src/voice-prompts.ts";
+import { until } from "./until.ts";
 
 type Handler = (url: URL, init: RequestInit | undefined) => Response | undefined;
 
@@ -110,11 +111,6 @@ class FakePeer extends EventTarget {
   }
 }
 
-async function until(check: () => boolean): Promise<void> {
-  for (let i = 0; i < 200 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 5));
-  assert.ok(check(), "condition never held");
-}
-
 async function setup(t: { after: (fn: () => Promise<void>) => void }, handler: Handler, micError?: DOMException) {
   const media = fakeMedia(handler, micError);
   const env = await browserEnv({ fetch: media.fetch });
@@ -217,7 +213,7 @@ test("a voice call hands a spoken request to the open conversation and speaks th
   peer.channel.deliver({ type: "session.delegation.created", offset_ms: 600, delegation: { id: "d1" } });
   await until(() => peer.channel.sent.some((event) => event.content === "Sent the note."));
   const turn = media.calls.find((entry) => entry.path === "/api/turn")!.body as Record<string, unknown>;
-  assert.equal(turn.text, P.request + "Email the team" + P.spokenNote);
+  assert.deepEqual([turn.text, turn.spoken], ["Email the team", true]);
   assert.equal(turn.threadRef, "web:dana:t1");
   assert.equal(turn.scopeId, "personal:dana");
   assert.equal(turn.fastMode, true);

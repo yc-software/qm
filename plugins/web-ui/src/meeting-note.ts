@@ -2,25 +2,33 @@ import { html, nothing, render, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
 import { AudioLines } from "lucide";
+import models from "../../chassis/src/meeting-models.json" with { type: "json" };
+import { fieldSelect } from "./ui";
 import "./meeting-note.css";
 import { reportHandledError } from "./browser-errors";
 import { type CoreSession, startGoogleConnect } from "./core-bridge";
-import { api, withBase } from "./core-fetch";
+import { api, desktopDownloadUrl } from "./core-fetch";
 import { deepLinkPath, UI_BASE } from "./deep-link";
 import { icon } from "./icons";
 import { listBackLink } from "./list-page";
 import { type MeetingLine, tidyMeetingTranscript } from "./meeting-transcript";
 import { markdown } from "./message-markdown";
 import { suggestedActivities } from "./suggested-activities";
+import { shareButton } from "./share-dialog";
 import { tip } from "./tooltip";
 import type { SuggestedActivity } from "../../chassis/src/suggested-activities.ts";
 
-type Recorder = { recording: false } | { recording: true; path?: string; startedAt: number; stopping: boolean };
+type Provider = keyof typeof models.labels;
+type Recorder = ({ recording: false } | { recording: true; path?: string; startedAt: number; stopping: boolean }) & {
+  provider?: Provider;
+  availableProviders: Provider[];
+};
 
 interface DesktopMeetings {
   start(): Promise<{ path: string }>;
   stop(discard?: boolean): Promise<void>;
   state(): Promise<Recorder>;
+  setTranscriptionProvider(provider: Provider): Promise<void>;
   onState(cb: (state: Recorder) => void): void;
 }
 
@@ -34,7 +42,7 @@ interface Note {
   event: { title: string; attendees: { name: string; email: string; member: boolean }[] } | null;
   brief: string | null;
   briefing: boolean;
-  shareable: string[];
+  canShare: boolean;
   notes: string;
   transcript: MeetingLine[];
   flags: { at: number; text: string }[];
@@ -48,7 +56,8 @@ const SAVE_NOTES_AFTER_TYPING_PAUSE_MS = 800;
 
 let enabled = false;
 let flag: Promise<boolean> | null = null;
-let recorder: Recorder = { recording: false };
+let recorder: Recorder | undefined;
+let savingProvider = false;
 let starting = false;
 let startError: string | null = null;
 const listeners = new Set<() => void>();
@@ -66,13 +75,41 @@ function follow(state: Recorder): void {
   changed();
 }
 
+function unavailableSelection(): boolean {
+  return Boolean(recorder?.provider && !recorder.availableProviders.includes(recorder.provider));
+}
+
+async function selectProvider(desk: DesktopMeetings, choice: string): Promise<void> {
+  if (choice !== "local" && choice !== "openai") return;
+  if (savingProvider || starting || recorder?.recording || !recorder?.availableProviders.includes(choice)) return;
+  savingProvider = true;
+  startError = null;
+  changed();
+  try {
+    await desk.setTranscriptionProvider(choice);
+  } catch (error) {
+    reportHandledError("web:meeting_provider", error);
+    startError = problem(error);
+  } finally {
+    savingProvider = false;
+    changed();
+  }
+}
+
 export function meetingsReady(): Promise<boolean> {
   flag ??= api<{ enabled?: boolean }>("/api/meetings")
     .then((r) => {
       enabled = r.enabled === true;
       const desk = enabled ? desktopMeetings() : undefined;
       desk?.onState(follow);
-      void desk?.state().then(follow);
+      void desk
+        ?.state()
+        .then(follow)
+        .catch((error: unknown) => {
+          reportHandledError("web:meeting_recorder_state", error);
+          startError = problem(error);
+          changed();
+        });
       if (enabled) changed();
       return enabled;
     })
@@ -101,7 +138,9 @@ async function begin(nav: MeetingsNav): Promise<void> {
   startError = null;
   const desk = desktopMeetings();
   if (!desk) return nav.showPage();
-  if (recorder.recording && recorder.path) return nav.open(sessionOf(recorder.path));
+  if (recorder?.recording) return recorder.path ? nav.open(sessionOf(recorder.path)) : nav.showPage();
+  if (unavailableSelection()) return nav.showPage();
+  if (starting || savingProvider) return;
   starting = true;
   changed();
   try {
@@ -117,7 +156,8 @@ async function begin(nav: MeetingsNav): Promise<void> {
 
 function recordLabel(): string {
   if (starting) return "Starting…";
-  return recorder.recording ? "Open the meeting being recorded" : "Record a meeting";
+  if (recorder?.recording) return "Open the meeting being recorded";
+  return unavailableSelection() ? "Choose a transcription model" : "Record a meeting";
 }
 
 export function meetingsNavRow(
@@ -137,10 +177,10 @@ export function meetingsNavRow(
       ${icon(AudioLines, 17)}<span>Meetings</span>
     </a>
     <button
-      class="meeting-record ${recorder.recording ? "on" : ""}"
+      class="meeting-record ${recorder?.recording ? "on" : ""}"
       type="button"
       aria-label=${recordLabel()}
-      ?disabled=${starting}
+      ?disabled=${starting || savingProvider}
       ${tip(recordLabel())}
       @click=${() => void begin(nav)}
     >
@@ -161,23 +201,55 @@ export function meetingsPageParts(nav: MeetingsNav): {
     notices.push(
       html`<div class="action-notice">
         Meetings record in the QM desktop app on your Mac.
-        <a href=${withBase("/api/desktop/download")} target="_blank" rel="noreferrer noopener">Get the Mac app</a>
+        <a href=${desktopDownloadUrl()} target="_blank" rel="noreferrer noopener">Get the Mac app</a>
       </div>`,
     );
+  const state = recorder;
   if (startError) notices.push(html`<div class="action-notice" role="alert">${startError}</div>`);
+  else if (state?.provider === "openai" && !state.recording) {
+    notices.push(
+      unavailableSelection()
+        ? html`<div class="action-notice" role="alert">${models.unavailable}</div>`
+        : html`<p class="meeting-picker-hint">Audio is sent to OpenAI for transcription.</p>`,
+    );
+  }
   let label = "Record";
   if (starting) label = "Starting…";
-  else if (recorder.recording) label = "Recording";
+  else if (state?.recording) label = "Recording";
   const controls =
     enabled && desk
-      ? html`<button
-          class="btn primary list-page-action meeting-record-btn"
-          type="button"
-          ?disabled=${starting}
-          @click=${() => void begin(nav)}
-        >
-          <span class="meeting-record-dot ${recorder.recording ? "on" : ""}"></span><span>${label}</span>
-        </button>`
+      ? html`<div class="meeting-record-controls">
+          ${
+            state?.provider
+              ? html`<label class="meeting-model-label"
+                  >Transcription model
+                  ${fieldSelect({
+                    value: state.provider,
+                    disabled: starting || state.recording || savingProvider,
+                    options: (Object.keys(models.labels) as Provider[]).map(
+                      (choice) =>
+                        html`<option
+                          value=${choice}
+                          ?selected=${state.provider === choice}
+                          ?disabled=${!state.availableProviders.includes(choice)}
+                        >
+                          ${models.labels[choice]}
+                        </option>`,
+                    ),
+                    onChange: (value) => void selectProvider(desk, value),
+                  })}
+                </label>`
+              : nothing
+          }
+          <button
+            class="btn primary list-page-action meeting-record-btn"
+            type="button"
+            ?disabled=${starting || savingProvider || (!state?.recording && unavailableSelection())}
+            @click=${() => void begin(nav)}
+          >
+            <span class="meeting-record-dot ${state?.recording ? "on" : ""}"></span><span>${label}</span>
+          </button>
+        </div>`
       : undefined;
   return { enabled, ...(controls ? { controls } : {}), notices };
 }
@@ -260,8 +332,6 @@ export function mountMeetingNote(
   let saveTimer: number | undefined;
   let saveError: string | null = null;
   let connectError: string | null = null;
-  let sharing = false;
-  let shareError: string | null = null;
   let tidy: MeetingLine[] | null = null;
   let showTidy = false;
   let copyStatus: "" | "Copied" | "Couldn't copy" = "";
@@ -310,7 +380,7 @@ export function mountMeetingNote(
     window.clearTimeout(saveTimer);
     saveTimer = window.setTimeout(() => void save(), SAVE_NOTES_AFTER_TYPING_PAUSE_MS);
   };
-  const ours = () => recorder.recording && sessionOf(recorder.path ?? "") === sessionId;
+  const ours = () => recorder?.recording === true && sessionOf(recorder.path ?? "") === sessionId;
   const view = (): TemplateResult => {
     const back = listBackLink("All recordings", onBack);
     if (!note)
@@ -322,7 +392,7 @@ export function mountMeetingNote(
       </div>`;
     const n = note;
     const rows = n.transcript.length ? transcriptRows((showTidy ? tidy : null) ?? n.transcript, n.flags) : [];
-    const stopping = recorder.recording && recorder.stopping;
+    const stopping = recorder?.recording && recorder.stopping;
     const day = new Date(n.startedAt).toLocaleDateString([], { month: "short", day: "numeric" });
     let writeup: TemplateResult | typeof nothing = nothing;
     if (n.writeup)
@@ -340,40 +410,9 @@ export function mountMeetingNote(
     return html`<div class="meeting-note">
       <article class="meeting-body">
         ${back} ${inPane ? nothing : html`<h1 dir="auto">${title}</h1>`} ${people(n)}
-        ${
-          n.shareable.length
-            ? html`<p class="meeting-connect meeting-share">
-                <button
-                  type="button"
-                  ?disabled=${sharing}
-                  title=${n.shareable.join(", ")}
-                  @click=${async () => {
-                    sharing = true;
-                    shareError = null;
-                    draw();
-                    try {
-                      await api(`/api/meetings/${encodeURIComponent(id)}/share`, { method: "POST" });
-                      await load();
-                    } catch (error) {
-                      shareError = problem(error);
-                    } finally {
-                      sharing = false;
-                      draw();
-                    }
-                  }}
-                >
-                  ${sharing ? "Sharing…" : `Share with ${n.shareable.length} attendee${n.shareable.length === 1 ? "" : "s"}`}
-                </button>
-                <span
-                  >${n.shareable.join(", ")} · They can read earlier notes, which may contain your private
-                  information</span
-                >
-                ${shareError ? html`<span role="alert">${shareError}</span>` : nothing}
-              </p>`
-            : nothing
-        }
         <div class="meeting-meta">
           ${status(n, ours())}<span>${day}, ${clock(n.startedAt)}</span>
+          ${n.canShare ? shareButton({ type: "meeting", id, title }) : nothing}
           ${
             ours()
               ? html`<button
@@ -423,7 +462,7 @@ export function mountMeetingNote(
         <textarea
           class="meeting-mine"
           aria-label="Your notes"
-          placeholder="Write notes… QM fills in the rest when the meeting ends."
+          placeholder=${n.canShare ? "Write notes… QM fills in the rest when the meeting ends." : "Write your own notes…"}
           .value=${live(notes ?? n.notes)}
           @input=${onNotes}
           @blur=${() => void save()}

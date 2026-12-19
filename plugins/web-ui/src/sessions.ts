@@ -1,4 +1,7 @@
+import { BOT_OVERVIEW } from "../../chassis/src/main-chat";
 import { openSessionShare } from "./session-share";
+import { personalScopeOf, scopePersonLabel } from "./scope-labels";
+import { api } from "./core-fetch";
 import { onCustomEmojiLoaded } from "./project-icon";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { meetingOf, meetingsPageParts, meetingsReady, mountMeetingNote } from "./meeting-note";
@@ -51,6 +54,7 @@ import {
   updateSession,
   type PendingApproval,
   type CoreSession,
+  type SessionPageQuery,
   userSendMessage,
 } from "./core-bridge";
 import { deepLinkPath, isPlainLeftClick, sessionLink, UI_BASE } from "./deep-link";
@@ -108,6 +112,7 @@ import { groupAvatarStackTpl } from "./group-avatars";
 import { transcriptModel } from "./model-options";
 import {
   appState,
+  botRailLayout,
   closeSidebarOnNarrowView,
   renderSidebarTop,
   switchView,
@@ -137,6 +142,8 @@ import { fireAndForgetMark } from "./fire-and-forget";
 import { reportSessionSwitch } from "./browser-errors.ts";
 import { emptySelection, pruneSelection, selectionClick, type SessionSelection } from "./session-select";
 import { beginBotDrag, botDropHandlers, endBotDrag, SESSION_DRAG_TYPE } from "./bot-drop";
+import { drawBotSidebar } from "./bot-sidebar";
+import { closeBotDetails, resetBotRail, returnToMainChat } from "./bot-details";
 import { glide, liveTimer, syncLiveTimers, whenLabel } from "./chat-row";
 import { SESSION_COLORS, sessionMenuTpl } from "./session-menu";
 import { hidePeekOfGoneRow, leavePeek, peekOnHover, takePeekedPage, type PeekSubject } from "./chat-peek";
@@ -184,10 +191,13 @@ function redrawSelection(): void {
   renderSidebarTop();
 }
 
+function sidebarElements<T extends HTMLElement>(selector: string): T[] {
+  const roots = botRailLayout() ? [appState.botRailEl, appState.botDetailsEl] : [appState.listEl];
+  return roots.flatMap((root) => (root && !root.hidden ? [...root.querySelectorAll<T>(selector)] : []));
+}
+
 function visibleRowOrder(): string[] {
-  const el = appState.listEl;
-  if (!el) return [];
-  return [...el.querySelectorAll<HTMLElement>("[data-session-id]")]
+  return sidebarElements("[data-session-id]")
     .filter((row) => !row.closest("[hidden]"))
     .map((n) => n.dataset.sessionId ?? "")
     .filter(Boolean);
@@ -228,10 +238,32 @@ let activePaged = false;
 let archivedCursor: string | null = null;
 let archivedLoaded = false;
 let pageLoading: "active" | "archived" | null = null;
-let chatsPageRows: CoreSession[] = [];
-let chatsPageCursor: string | null = null;
-let chatsPageLoading = false;
-let chatsPageSeq = 0;
+interface ListPager {
+  rows: CoreSession[];
+  cursor: string | null;
+  loading: boolean;
+  seq: number;
+  query: () => Omit<SessionPageQuery, "limit" | "before">;
+  draw: () => void;
+  notice: (message: string) => void;
+  failure: string;
+}
+
+const chatsPager: ListPager = {
+  rows: [],
+  cursor: null,
+  loading: false,
+  seq: 0,
+  query: () => ({
+    status: chatsPageStatus,
+    scope: chatsPageScope,
+    q: chatsPageQuery,
+    ...(chatsPageSurface === "all" ? {} : { surface: chatsPageSurface }),
+  }),
+  draw: () => drawChatsPage(),
+  notice: (message) => (sessionsNotice = message),
+  failure: "Failed to load conversations.",
+};
 let chatsPageQueryTimer: ReturnType<typeof setTimeout> | null = null;
 
 let chatsPageScope: string | null = null;
@@ -239,11 +271,64 @@ let chatsPageQuery = "";
 let chatsPageStatus: ChatBrowseStatus = "active";
 let chatsPageSurface = "all";
 let chatsPageHost: HTMLElement | null = null;
-let meetingsPageRows: CoreSession[] = [];
-let meetingsPageCursor: string | null = null;
-let meetingsPageLoading = false;
 let meetingsPageError = "";
-let meetingsPageSeq = 0;
+const meetingsPager: ListPager = {
+  rows: [],
+  cursor: null,
+  loading: false,
+  seq: 0,
+  query: () => ({ status: "active", meeting: true }),
+  draw: () => drawMeetingsPage(),
+  notice: (message) => (meetingsPageError = message),
+  failure: "Failed to load meetings.",
+};
+
+function resetPager(pager: ListPager): void {
+  Object.assign(pager, { rows: [], cursor: null, loading: false, seq: pager.seq + 1 });
+}
+
+async function loadPage(pager: ListPager, append: boolean): Promise<void> {
+  if (append && (!pager.cursor || pager.loading)) return;
+  const seq = ++pager.seq;
+  pager.loading = true;
+  if (!append) pager.cursor = null;
+  pager.draw();
+  try {
+    const page = await fetchSessionPage({
+      limit: SESSION_BATCH_SIZE,
+      before: append ? pager.cursor : null,
+      ...pager.query(),
+    });
+    if (seq !== pager.seq) return;
+    const pageRows = [...(page.pinned ?? []), ...page.sessions];
+    pager.rows = append ? [...pager.rows, ...page.sessions] : pageRows;
+    pager.cursor = page.nextCursor;
+    sessionsState.list = upsertSessions(sessionsState.list, pageRows);
+    pager.notice("");
+  } catch (e) {
+    if (seq !== pager.seq) return;
+    pager.notice(errMessage(e, pager.failure));
+  } finally {
+    if (seq === pager.seq) {
+      pager.loading = false;
+      pager.draw();
+    }
+  }
+}
+
+function showMoreFooter(pager: ListPager, label: string): TemplateResult {
+  return html`<div class="list-footer">
+    <button
+      class="btn"
+      type="button"
+      ?disabled=${pager.loading}
+      aria-busy=${pager.loading ? "true" : "false"}
+      @click=${() => void loadPage(pager, true)}
+    >
+      ${sheenLabel(label, pager.loading)}
+    </button>
+  </div>`;
+}
 
 export function resetSessionsState(): void {
   selection = emptySelection();
@@ -280,10 +365,7 @@ export function resetSessionsState(): void {
   archivedCursor = null;
   archivedLoaded = false;
   pageLoading = null;
-  chatsPageRows = [];
-  chatsPageCursor = null;
-  chatsPageLoading = false;
-  chatsPageSeq++;
+  resetPager(chatsPager);
   if (chatsPageQueryTimer) clearTimeout(chatsPageQueryTimer);
   chatsPageQueryTimer = null;
   chatsPageScope = null;
@@ -291,13 +373,13 @@ export function resetSessionsState(): void {
   chatsPageStatus = "active";
   chatsPageSurface = "all";
   chatsPageHost = null;
-  meetingsPageRows = [];
-  meetingsPageCursor = null;
-  meetingsPageLoading = false;
+  resetPager(meetingsPager);
   meetingsPageError = "";
-  meetingsPageSeq++;
   meetingsPageHost = null;
   recentContextsRequest = null;
+  resetBotPages();
+  mainPreviews.clear();
+  resetBotRail();
 }
 
 function projectSeedsForRecents() {
@@ -342,7 +424,9 @@ function projectMenuKey(scopeId: string): string {
   return `project:${scopeId}`;
 }
 
-export function defaultSessionTitle(s: CoreSession): string {
+export type TitledSession = Pick<CoreSession, "id" | "title" | "type" | "surface" | "channelName">;
+
+export function defaultSessionTitle(s: TitledSession): string {
   const automation = automationRunLabel(s);
   if (automation) return automation;
   const surface = surfaceOf(s);
@@ -352,7 +436,7 @@ export function defaultSessionTitle(s: CoreSession): string {
   return surface === "chat" ? "Direct message" : "Untitled chat";
 }
 
-function channelLabel(s: CoreSession): string | null {
+function channelLabel(s: TitledSession): string | null {
   return s.channelName && s.channelName.trim() ? `#${s.channelName.replace(/^#/, "")}` : null;
 }
 
@@ -367,7 +451,7 @@ export function groupDmTitle(s: CoreSession): TemplateResult | string {
   </span>`;
 }
 
-export function sessionTitle(s: CoreSession): string {
+export function sessionTitle(s: TitledSession): string {
   return s.title && s.title.trim() ? s.title : defaultSessionTitle(s);
 }
 
@@ -383,30 +467,36 @@ export function renderList(): void {
   const listEl = appState.listEl;
   if (!listEl) return;
   const visible = visibleSessions();
-  const live = liveThreads();
   const open = visible.filter((s) => !s.archived && !meetingOf(s));
-  const now = needsYou(open, live);
-  const { pinned, rest } = splitPinned(open.filter((s) => !now.includes(s)));
-  const archived = visible.filter((s) => s.archived);
-  const shownThreads = new Set(visible.map((session) => session.threadRef));
-  const activeItems = recentItemsFor(rest);
-  const archivedItems: RecentItem[] = archived.map((session) => ({
-    kind: "session",
-    session,
-  }));
   if (meetingsPageShowing()) drawMeetingsPage();
-  const order = listOrder([now, pinned, showArchived ? archived : []], activeItems);
-  const draw = (): void => drawList({ now, pinned, activeItems, archived, archivedItems, shownThreads, visible });
-  if (order === drawnOrder || !drawnOrder) draw();
-  else glide(listEl, draw);
-  drawnOrder = order;
+  if (botRailLayout() && appState.botRailEl) {
+    if (drawnOrder) render(nothing, listEl);
+    drawnOrder = "";
+    drawBotSidebar(appState.botRailEl, open, sessionsNotice);
+  } else {
+    closeBotDetails();
+    const now = needsYou(open, liveThreads());
+    const { pinned, rest } = splitPinned(open.filter((s) => !now.includes(s)));
+    const archived = visible.filter((s) => s.archived);
+    const shownThreads = new Set(visible.map((session) => session.threadRef));
+    const activeItems = recentItemsFor(rest);
+    const archivedItems: RecentItem[] = archived.map((session) => ({
+      kind: "session",
+      session,
+    }));
+    const order = listOrder([now, pinned, showArchived ? archived : []], activeItems);
+    const draw = (): void => drawList({ now, pinned, activeItems, archived, archivedItems, shownThreads, visible });
+    if (order === drawnOrder || !drawnOrder) draw();
+    else glide(listEl, draw);
+    drawnOrder = order;
+  }
   hidePeekOfGoneRow();
   syncLiveTimers();
   const beforePrune = selection.ids.size;
   selection = pruneSelection(selection, new Set(visibleRowOrder()));
   if (selection.ids.size !== beforePrune) renderSidebarTop();
   if (sessionsState.openMenuId) {
-    requestAnimationFrame(() => placeSessionMenu(listEl.querySelector(".session-menu-popover") ?? undefined));
+    requestAnimationFrame(() => placeSessionMenu(sidebarElements<HTMLElement>(".session-menu-popover")[0]));
   }
   notifyPanesChanged();
 }
@@ -712,7 +802,7 @@ function startPersonaChatFromSidebar(event: Event, personaId: string): void {
   void chatWithPersonaId(personaId);
 }
 
-function personaMenuPopover(personaId: string): TemplateResult {
+export function personaMenuPopover(personaId: string): TemplateResult {
   return html`
     <div class="session-menu-popover" role="menu" ${ref(placeSessionMenu)} @click=${(e: Event) => e.stopPropagation()}>
       <button
@@ -769,6 +859,17 @@ function openContextFromMenu(scopeId: string): void {
 }
 
 let meetingsPageHost: HTMLElement | null = null;
+let sharedMeetings: CoreSession[] = [];
+let sharedMeetingOwners = new Map<string, string>();
+
+interface SharedMeeting {
+  id: string;
+  sessionId: string;
+  threadRef: string;
+  title: string | null;
+  owner: string;
+  startedAt: number;
+}
 let showMeetingsPage: () => void = () => {};
 
 export function setMeetingsPageOpener(open: () => void): void {
@@ -784,37 +885,33 @@ export async function renderMeetingsPage(): Promise<void> {
   const enabled = await meetingsReady();
   drawMeetingsPage();
   if (!enabled) return;
-  await loadMeetingsPage(false);
+  await loadPage(meetingsPager, false);
+  await loadSharedMeetings();
 }
 
-async function loadMeetingsPage(append: boolean): Promise<void> {
-  if (append && (!meetingsPageCursor || meetingsPageLoading)) return;
-  const seq = ++meetingsPageSeq;
-  meetingsPageLoading = true;
-  if (!append) meetingsPageCursor = null;
-  drawMeetingsPage();
+async function loadSharedMeetings(): Promise<void> {
   try {
-    const page = await fetchSessionPage({
-      limit: SESSION_BATCH_SIZE,
-      before: append ? meetingsPageCursor : null,
-      status: "active",
-      meeting: true,
-    });
-    if (seq !== meetingsPageSeq) return;
-    const pageRows = [...(page.pinned ?? []), ...page.sessions];
-    meetingsPageRows = append ? [...meetingsPageRows, ...page.sessions] : pageRows;
-    meetingsPageCursor = page.nextCursor;
-    sessionsState.list = upsertSessions(sessionsState.list, pageRows);
-    meetingsPageError = "";
+    const listed = new Set(meetingsPager.rows.map((s) => s.id));
+    const meetings = (await api<{ meetings: SharedMeeting[] }>("/api/shared-meetings")).meetings.filter(
+      (m) => !listed.has(m.sessionId),
+    );
+    sharedMeetingOwners = new Map(meetings.map((m) => [m.sessionId, m.owner]));
+    sharedMeetings = meetings.map((m) => ({
+      id: m.sessionId,
+      type: "dm",
+      scopeId: `personal:${m.owner}`,
+      threadRef: m.threadRef,
+      createdAt: m.startedAt,
+      lastActivityAt: m.startedAt,
+      title: m.title,
+      canContinue: false,
+      meetingId: m.id,
+    }));
+    sessionsState.list = upsertSessions(sessionsState.list, sharedMeetings);
   } catch (e) {
-    if (seq !== meetingsPageSeq) return;
-    meetingsPageError = errMessage(e, "Failed to load meetings.");
-  } finally {
-    if (seq === meetingsPageSeq) {
-      meetingsPageLoading = false;
-      drawMeetingsPage();
-    }
+    meetingsPageError = errMessage(e, "Failed to load meetings shared with you.");
   }
+  drawMeetingsPage();
 }
 
 export function drawMeetingsPage(): void {
@@ -831,42 +928,33 @@ export function drawMeetingsPage(): void {
     const cached = new Map(sessionsState.list.map((s) => [s.id, s]));
     const loadedIds = new Set<string>();
     const loaded: CoreSession[] = [];
-    for (const s of meetingsPageRows) {
+    for (const s of meetingsPager.rows) {
       if (loadedIds.has(s.id)) continue;
       loadedIds.add(s.id);
       const resolved = cached.get(s.id) ?? s;
       if (!resolved.archived && meetingOf(resolved)) loaded.push(resolved);
     }
     const tail = loaded[loaded.length - 1];
-    const floor = meetingsPageCursor && tail ? activityOf(tail) : Number.NEGATIVE_INFINITY;
+    const floor = meetingsPager.cursor && tail ? activityOf(tail) : Number.NEGATIVE_INFINITY;
     const fresh = sessionsState.list.filter(
       (s) => !s.archived && meetingOf(s) && !loadedIds.has(s.id) && activityOf(s) >= floor,
     );
-    const merged = [...fresh, ...loaded].sort(
+    const shared = sharedMeetings.filter((s) => !loadedIds.has(s.id) && !fresh.some((f) => f.id === s.id));
+    const merged = [...fresh, ...loaded, ...shared].sort(
       (a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || activityOf(b) - activityOf(a),
     );
-    for (const s of merged) rows.push(chatPageRow(s));
-    if (meetingsPageCursor)
-      rows.push(
-        html`<div class="list-footer">
-          <button
-            class="btn"
-            type="button"
-            ?disabled=${meetingsPageLoading}
-            aria-busy=${meetingsPageLoading ? "true" : "false"}
-            @click=${() => void loadMeetingsPage(true)}
-          >
-            ${sheenLabel("Show more meetings", meetingsPageLoading)}
-          </button>
-        </div>`,
-      );
+    for (const s of merged) {
+      const owner = personalScopeOf(sharedMeetingOwners.get(s.id));
+      rows.push(chatPageRow(s, owner ? scopePersonLabel(owner) : undefined));
+    }
+    if (meetingsPager.cursor) rows.push(showMoreFooter(meetingsPager, "Show more meetings"));
   }
   const notices = meetingsPageError
     ? [...parts.notices, html`<div class="action-notice" role="alert">${meetingsPageError}</div>`]
     : parts.notices;
   let empty = "No meetings yet. Record one from the QM desktop app.";
   if (!parts.enabled) empty = "Meetings aren't turned on for you.";
-  else if (meetingsPageLoading && rows.length === 0) empty = "Loading meetings…";
+  else if (meetingsPager.loading && rows.length === 0) empty = "Loading meetings…";
   render(
     listPageTpl({
       title: "Meetings",
@@ -883,47 +971,16 @@ export async function renderChatsPage(): Promise<void> {
   if (appState.currentView !== "chats") return;
   await ensureContexts();
   drawChatsPage();
-  await loadChatsPage(false);
+  await loadPage(chatsPager, false);
 }
 
 function chatsPageShowing(): boolean {
   return Boolean(chatsPageHost && appState.mainEl && chatsPageHost.parentElement === appState.mainEl);
 }
 
-async function loadChatsPage(append: boolean): Promise<void> {
-  if (append && !chatsPageCursor) return;
-  const seq = ++chatsPageSeq;
-  chatsPageLoading = true;
-  if (!append) chatsPageCursor = null;
-  drawChatsPage();
-  try {
-    const page = await fetchSessionPage({
-      limit: SESSION_BATCH_SIZE,
-      before: append ? chatsPageCursor : null,
-      status: chatsPageStatus,
-      scope: chatsPageScope,
-      q: chatsPageQuery,
-      ...(chatsPageSurface === "all" ? {} : { surface: chatsPageSurface }),
-    });
-    if (seq !== chatsPageSeq) return;
-    chatsPageRows = append ? [...chatsPageRows, ...page.sessions] : [...(page.pinned ?? []), ...page.sessions];
-    chatsPageCursor = page.nextCursor;
-    sessionsState.list = upsertSessions(sessionsState.list, [...(page.pinned ?? []), ...page.sessions]);
-    sessionsNotice = "";
-  } catch (e) {
-    if (seq !== chatsPageSeq) return;
-    sessionsNotice = errMessage(e, "Failed to load conversations.");
-  } finally {
-    if (seq === chatsPageSeq) {
-      chatsPageLoading = false;
-      drawChatsPage();
-    }
-  }
-}
-
 function reloadChatsPage(): void {
-  chatsPageRows = [];
-  void loadChatsPage(false);
+  chatsPager.rows = [];
+  void loadPage(chatsPager, false);
 }
 
 export function drawChatsPage(): void {
@@ -935,26 +992,13 @@ export function drawChatsPage(): void {
     appState.mainEl.replaceChildren(chatsPageHost);
   }
   const cached = new Map(sessionsState.list.map((s) => [s.id, s]));
-  const rows = chatsPageRows
+  const rows = chatsPager.rows
     .map((s) => cached.get(s.id) ?? s)
     .filter((s) => chatBrowseStatusMatches(s, chatsPageStatus))
     .map((s) => chatPageRow(s));
-  if (chatsPageCursor)
-    rows.push(
-      html`<div class="list-footer">
-        <button
-          class="btn"
-          type="button"
-          ?disabled=${chatsPageLoading}
-          aria-busy=${chatsPageLoading ? "true" : "false"}
-          @click=${() => void loadChatsPage(true)}
-        >
-          ${sheenLabel("Show more conversations", chatsPageLoading)}
-        </button>
-      </div>`,
-    );
+  if (chatsPager.cursor) rows.push(showMoreFooter(chatsPager, "Show more conversations"));
   let empty = "No conversations yet. Start a new chat.";
-  if (chatsPageLoading && chatsPageRows.length === 0) empty = "Loading conversations…";
+  if (chatsPager.loading && chatsPager.rows.length === 0) empty = "Loading conversations…";
   else if (chatsPageScope || chatsPageQuery.trim() || chatsPageStatus !== "active" || chatsPageSurface !== "all") {
     empty = "No conversations match.";
   }
@@ -1037,7 +1081,7 @@ const syncWorkingPulse = (el?: Element): void => {
   else requestAnimationFrame(pin);
 };
 
-function liveThreads(): ReadonlySet<string> {
+export function liveThreads(): ReadonlySet<string> {
   const live = new Set<string>();
   for (const conv of allConversations()) {
     const ref = liveTurnOf(conv.state);
@@ -1085,7 +1129,7 @@ export function isActiveRow(s: CoreSession): boolean {
   return Boolean((main.sessionId && s.id === main.sessionId) || (main.threadRef && s.threadRef === main.threadRef));
 }
 
-function chatPageRow(s: CoreSession): TemplateResult {
+function chatPageRow(s: CoreSession, sharedBy?: string): TemplateResult {
   const ind = rowIndicators(s, liveThreads());
   const readOnly = !repliesAsViewer(s) && !s.canContinue;
   const color = displaySessionColor(s.color);
@@ -1105,7 +1149,8 @@ function chatPageRow(s: CoreSession): TemplateResult {
           ><span dir="auto">${groupDmTitle(s)}</span>${backgroundChip(s, ind)}</span
         >
         <span class="list-row-meta">
-          ${contextScope(s) ? scopeChip(s.scopeId, s.channelName ?? null) : nothing}
+          ${sharedBy ? html`<span class="scope-chip">${icon(UserRound, 12)}<span dir="auto">Shared by ${sharedBy}</span></span>` : nothing}
+          ${!sharedBy && contextScope(s) ? scopeChip(s.scopeId, s.channelName ?? null) : nothing}
           ${chatSurfaceMark(s, 13, "surface surface-mark")}
           ${readOnly ? html`<span class="ro-lock" ${tip("Read-only")}>${icon(Lock, 12)}</span>` : nothing}
           <span class="list-row-date">${listWhen(activityOf(s))}</span>
@@ -1114,7 +1159,10 @@ function chatPageRow(s: CoreSession): TemplateResult {
       </a>
       ${
         s.id
-          ? html`<span class="chat-row-actions">
+          ? html`<span
+              class="chat-row-actions ${sharedBy ? "chat-row-actions-unavailable" : ""}"
+              ?inert=${Boolean(sharedBy)}
+            >
               <button
                 class="icon-btn"
                 type="button"
@@ -1260,8 +1308,9 @@ export function sessionPeek(s: CoreSession): PeekSubject {
   };
 }
 
-function sessionRow(s: CoreSession, projectChild = false, source = true): TemplateResult {
+export function sessionRow(s: CoreSession, projectChild = false, source = true): TemplateResult {
   const saved = Boolean(s.id);
+  const selectable = saved && !botRailLayout();
   if (saved && sessionsState.renamingId === s.id) return renameRow(s);
   const active = isActiveRow(s);
   const menuOpen = saved && sessionsState.openMenuId === s.id;
@@ -1308,18 +1357,18 @@ function sessionRow(s: CoreSession, projectChild = false, source = true): Templa
         aria-busy=${refreshingTitle || pendingForkThreads.has(s.threadRef) ? "true" : "false"}
         aria-disabled=${pendingForkThreads.has(s.threadRef) ? "true" : nothing}
         aria-label=${ariaLabel}
-        aria-keyshortcuts="Space Shift+Space Control+Space Meta+Space"
-        draggable=${saved ? "true" : "false"}
+        aria-keyshortcuts=${selectable ? "Space Shift+Space Control+Space Meta+Space" : nothing}
+        draggable=${selectable ? "true" : "false"}
         @dragstart=${(e: DragEvent) => onSessionDragStart(e, s)}
         @dragend=${() => endSessionDrag()}
         @pointermove=${(e: PointerEvent) =>
-          peekOnHover(e, () => (saved && !isActiveRow(s) && !sessionsState.openMenuId ? sessionPeek(s) : null))}
+          peekOnHover(e, () => (selectable && !isActiveRow(s) && !sessionsState.openMenuId ? sessionPeek(s) : null))}
         @pointerleave=${leavePeek}
         @mousedown=${(e: MouseEvent) => {
-          if (saved && e.shiftKey) e.preventDefault();
+          if (selectable && e.shiftKey) e.preventDefault();
         }}
         @click=${(e: MouseEvent) => {
-          if (saved && e.button === 0 && (e.shiftKey || e.metaKey || e.ctrlKey)) {
+          if (selectable && e.button === 0 && (e.shiftKey || e.metaKey || e.ctrlKey)) {
             e.preventDefault();
             selection = selectionClick(selection, visibleRowOrder(), s.id, {
               shift: e.shiftKey,
@@ -1337,7 +1386,7 @@ function sessionRow(s: CoreSession, projectChild = false, source = true): Templa
           void openSession(s);
         }}
         @keydown=${(e: KeyboardEvent) => {
-          if (!saved || e.key !== " ") return;
+          if (!selectable || e.key !== " ") return;
           e.preventDefault();
           selection = selectionClick(selection, visibleRowOrder(), s.id, {
             shift: e.shiftKey,
@@ -1484,7 +1533,7 @@ const placeSessionMenu = (el?: Element): void => {
   if (!(el instanceof HTMLElement)) return;
   el.classList.remove("drop-up");
   const margin = 8;
-  const scrollport = el.closest(".list")?.getBoundingClientRect();
+  const scrollport = el.closest(".list, .bot-rail, .bot-details")?.getBoundingClientRect();
   const bottomLimit = Math.min(window.innerHeight, scrollport?.bottom ?? Infinity) - margin;
   const topLimit = Math.max(0, scrollport?.top ?? 0) + margin;
   const rect = el.getBoundingClientRect();
@@ -1589,9 +1638,40 @@ async function loadMoreSessions(kind: "active" | "archived"): Promise<void> {
   }
 }
 
+const botPagers = new Map<string, ListPager>();
+export const mainPreviews = new Map<string, string>();
+
+export function botSessionFooter(bot: string): TemplateResult | typeof nothing {
+  let pager = botPagers.get(bot);
+  if (!pager) {
+    pager = {
+      rows: [],
+      cursor: null,
+      loading: false,
+      seq: 0,
+      query: () => ({ bot, status: "active", ...(sessionsState.webOnly ? { surface: "web" } : {}) }),
+      draw: renderList,
+      notice: (message) => (sessionsNotice = message),
+      failure: "Failed to load sessions.",
+    };
+    botPagers.set(bot, pager);
+    const first = pager;
+    queueMicrotask(() => {
+      if (botPagers.get(bot) === first) void loadPage(first, false);
+    });
+  }
+  return pager.cursor ? showMoreFooter(pager, "Show more sessions") : nothing;
+}
+
+function resetBotPages(): void {
+  for (const pager of botPagers.values()) resetPager(pager);
+  botPagers.clear();
+}
+
 export function setWebOnly(webOnly: boolean): void {
   if (sessionsState.webOnly === webOnly) return;
   sessionsState.webOnly = webOnly;
+  resetBotPages();
   storeFlag(WEB_ONLY_KEY, webOnly);
   activeCursor = null;
   activePaged = false;
@@ -1620,7 +1700,7 @@ async function copySessionLink(s: CoreSession): Promise<void> {
   await copyText(sessionLink(location.origin, UI_BASE, s.id));
 }
 
-function toggleSessionMenu(e: Event, id: string): void {
+export function toggleSessionMenu(e: Event, id: string): void {
   e.stopPropagation();
   sessionsState.openMenuId = sessionsState.openMenuId === id ? null : id;
   renderList();
@@ -1636,7 +1716,7 @@ function beginRename(key: string, draft: string): void {
   renameDraft = draft;
   renderList();
   requestAnimationFrame(() => {
-    const input = appState.listEl?.querySelector<HTMLInputElement>(".session-rename-input");
+    const [input] = sidebarElements<HTMLInputElement>(".session-rename-input");
     if (!input) return;
     input.focus();
     input.select();
@@ -1645,8 +1725,8 @@ function beginRename(key: string, draft: string): void {
 
 function focusSessionMenuButton(menuKey: string): void {
   requestAnimationFrame(() => {
-    const buttons = appState.listEl?.querySelectorAll<HTMLButtonElement>(".session-menu-btn") ?? [];
-    [...buttons].find((button) => button.dataset.menuId === menuKey)?.focus();
+    const buttons = sidebarElements<HTMLButtonElement>(".session-menu-btn");
+    buttons.find((button) => button.dataset.menuId === menuKey)?.focus();
   });
 }
 
@@ -1813,7 +1893,7 @@ async function bulkPatch(patch: SessionPatch): Promise<void> {
 
 function setArchived(s: CoreSession, archived: boolean): void {
   sessionsState.openMenuId = null;
-  if (archived && s.id) closeSessionSurfaces(s.id);
+  if (archived && s.id && !returnToMainChat(s)) closeSessionSurfaces(s.id);
   void persistSessionPatch(s.id, { archived });
 }
 
@@ -1823,7 +1903,7 @@ function setUnread(s: CoreSession, unread: boolean): void {
   void persistSessionPatch(s.id, { unread });
 }
 
-function showsUnread(s: CoreSession): boolean {
+export function showsUnread(s: CoreSession): boolean {
   return Boolean(s.id && s.unread && (keptUnreadId === s.id || !openConversationIds().includes(s.id)));
 }
 
@@ -1865,7 +1945,7 @@ function mergeResolvedSession(s: CoreSession, updated: CoreSession): CoreSession
 
 function applyResolvedSession(updated: CoreSession): void {
   sessionsState.list = sessionsState.list.map((s) => mergeResolvedSession(s, updated));
-  meetingsPageRows = meetingsPageRows.map((s) => mergeResolvedSession(s, updated));
+  meetingsPager.rows = meetingsPager.rows.map((s) => mergeResolvedSession(s, updated));
 }
 
 async function refreshSessionTitle(s: CoreSession): Promise<void> {
@@ -2035,9 +2115,14 @@ async function runSessionsRefresh(
     const nested = [...new Set(openConversationIds())].filter((id) =>
       sessionsState.list.some((row) => row.id === id && row.parentSessionId),
     );
-    const [page, nestedRows] = await Promise.all([
+    const [page, nestedRows, overview] = await Promise.all([
       fetchSessionPage({ limit: SESSION_BATCH_SIZE, ...(surface ? { surface } : {}) }),
       Promise.all(nested.map((id) => fetchSessionRow({ id }).catch(swallowAs("web-ui: refresh subagent", null)))),
+      botRailLayout()
+        ? fetchSessionPage({ limit: SESSION_BATCH_SIZE, bot: BOT_OVERVIEW, surface }).catch(
+            swallowAs("web-ui: bot overview", null),
+          )
+        : null,
     ]);
     if (seq !== sessionRefreshSeq) return sessionsState.loaded || ((await newerRun()) ?? false);
     if (patchEpoch !== sessionPatchEpoch) {
@@ -2059,6 +2144,25 @@ async function runSessionsRefresh(
       list,
       nestedRows.filter((row) => row !== null),
     );
+    if (overview) {
+      mainPreviews.clear();
+      for (const s of overview.sessions) if (s.mainChatPreview) mainPreviews.set(s.id, s.mainChatPreview);
+      const fresh = new Set([...page.sessions, ...(page.pinned ?? []), ...overview.sessions].map((s) => s.id));
+      const unreadBots = new Set(overview.sessions.filter((s) => s.unread).map((s) => s.personaId ?? s.type === "dm"));
+      const refreshed = sessionsState.list.map((s) => {
+        if (fresh.has(s.id) || s.parentSessionId || s.archived || !s.id || (surface && s.surface !== surface)) return s;
+        const clearUnread = s.unread && !unreadBots.has(s.personaId ?? s.type === "dm");
+        if (!clearUnread && !s.working && !s.awaitingInput && !s.subagents?.running && !s.subagents?.waiting) return s;
+        return {
+          ...s,
+          working: false,
+          awaitingInput: false,
+          subagents: undefined,
+          ...(clearUnread ? { unread: false, mentions: 0 } : {}),
+        };
+      });
+      sessionsState.list = upsertSessions(refreshed, overview.sessions);
+    }
     sessionsState.hasArchived = Boolean(page.hasArchived);
     if (!activePaged) activeCursor = page.nextCursor;
     sessionsState.loaded = true;
@@ -2158,7 +2262,6 @@ export function refreshOpenTrees(): void {
 }
 
 function refreshTreesFrom(id: string): void {
-  const open = new Set(openConversationIds());
   const seen = new Set<string>();
   for (
     let at: string | undefined = id;
@@ -2166,7 +2269,7 @@ function refreshTreesFrom(id: string): void {
     at = sessionsState.list.find((s) => s.id === at)?.parentSessionId
   ) {
     seen.add(at);
-    if (open.has(at)) refreshTree(at);
+    if (visibleTree(at)) refreshTree(at);
   }
 }
 
@@ -2183,9 +2286,14 @@ export function refreshTree(rootId: string): void {
     t.timer = setTimeout(() => void runTreeRefresh(rootId, t), Math.max(0, t.at + TREE_REFRESH_MS - Date.now()));
 }
 
+function visibleTree(rootId: string): boolean {
+  const panel = appState.botDetailsEl;
+  return openConversationIds().includes(rootId) || (!!panel && !panel.hidden && panel.dataset.root === rootId);
+}
+
 async function runTreeRefresh(rootId: string, t: TreeRefresh): Promise<void> {
   t.timer = null;
-  if (!openConversationIds().includes(rootId)) return;
+  if (!visibleTree(rootId)) return;
   t.running = true;
   t.at = Date.now();
   const epoch = sessionPatchEpoch;
@@ -2193,8 +2301,7 @@ async function runTreeRefresh(rootId: string, t: TreeRefresh): Promise<void> {
   try {
     const children = await fetchSessionChildren(rootId).catch(swallowAs("web-ui: load subagents", null));
     if (epoch !== sessionPatchEpoch) t.again = true;
-    if (!children || request < t.applied || epoch !== sessionPatchEpoch || !openConversationIds().includes(rootId))
-      return;
+    if (!children || request < t.applied || epoch !== sessionPatchEpoch || !visibleTree(rootId)) return;
     t.applied = request;
     sessionsState.list = mergeChildren(sessionsState.list, rootId, children);
     renderList();

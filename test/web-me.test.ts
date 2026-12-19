@@ -72,7 +72,12 @@ test("/me describes the signed-in person, the company and the web app's settings
     mode: "portal",
     slackWorkspaceUrl: "https://acme.slack.com",
     slackAppIconUrl: "https://avatars.slack-edge.com/app_72.png",
-    chatSurfaces: [{ kind: "slack", label: "Slack" }],
+    chatSurfaces: [
+      { kind: "slack", label: "Slack" },
+      { kind: "discord", label: "Discord" },
+      { kind: "ando", label: "Ando" },
+      { kind: "teams", label: "Microsoft Teams" },
+    ],
     individualModelAuth: false,
     modelAuthConnected: false,
     impersonatedBy: null,
@@ -115,6 +120,20 @@ test("loops and inbox permissions follow the person's inbox_loops flag", async (
   assert.deepEqual((await me(browserSessionCookie("alice@example.com"))).permissions, ["loops", "inbox"]);
   assert.deepEqual((await me(browserSessionCookie("bob@example.com"))).permissions, []);
   await flag("alice@example.com", false);
+});
+
+test("the bot-first sidebar is off by default and follows the selected person", async () => {
+  const dana = browserSessionCookie("dana@example.com");
+  const scope = personalScope("dana@example.com");
+  assert.deepEqual((await me(dana)).permissions, []);
+  await built.featureFlags.setEnabled("bot-first", scope, true, "test");
+  try {
+    assert.deepEqual((await me(dana)).permissions, ["bot-first"]);
+    assert.deepEqual((await me(browserSessionCookie("bob@example.com"))).permissions, []);
+  } finally {
+    await built.featureFlags.setEnabled("bot-first", scope, false, "test");
+  }
+  assert.deepEqual((await me(dana)).permissions, []);
 });
 
 test("the voice permission needs the person's web_voice flag, the instance's OpenAI key and no impersonation", async () => {
@@ -233,4 +252,14 @@ test("/me sets slackConnected only when a Slack workspace bot token is configure
     slackEnvTenant: "00000000-0000-4000-8000-0000000000bb",
   });
   assert.equal((await me(cookie, otherTenantSlack)).slackConnected, undefined);
+});
+
+test("/me sets appConnections only when the organization has a usable Composio key", async () => {
+  const cookie = browserSessionCookie("bob@example.com");
+  assert.equal((await me(cookie)).appConnections, undefined);
+  const key = { slug: "composio", enabled: true, hasSecret: true, delivery: "env", envKey: "COMPOSIO_API_KEY" };
+  const withKey = (record: object) =>
+    serve({ serviceCreds: { ...built.serviceCreds, listServiceCredentials: async () => [record] } as never });
+  assert.equal((await me(cookie, await withKey(key))).appConnections, true);
+  assert.equal((await me(cookie, await withKey({ ...key, enabled: false }))).appConnections, undefined);
 });

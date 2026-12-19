@@ -61,10 +61,8 @@ jobs:
         run: |
           xcodebuild -project QM.xcodeproj -scheme QM -configuration Release \
             -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/QM.xcarchive" \
-            -allowProvisioningUpdates -authenticationKeyPath "$RUNNER_TEMP/AuthKey.p8" \
-            -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
             DEVELOPMENT_TEAM="$TEAM_ID" QM_BUNDLE_ID="${{ vars.QM_BUNDLE_ID }}" \
-            QM_BASE_URL="${{ vars.QM_BASE_URL }}" \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="Apple Distribution" QM_PROVISIONING_PROFILE="$PROFILE_UUID" \
             CURRENT_PROJECT_VERSION="$(date -u +%Y%m%d.%H%M)" \
             archive
       - name: Export

@@ -13,6 +13,8 @@ pub enum Command {
     Permissions {
         #[serde(default)]
         prompt: bool,
+        #[serde(default)]
+        only: Option<Permission>,
     },
     Apps,
     Windows {
@@ -350,6 +352,16 @@ pub struct Failure {
     pub code: ErrorCode,
     pub message: String,
     pub action: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission: Option<Permission>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Permission {
+    Accessibility,
+    ScreenRecording,
+    InputMonitoring,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -368,7 +380,11 @@ pub enum ErrorCode {
 
 impl Failure {
     pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
-        Failure { code, message: message.into(), action: None }
+        Failure { code, message: message.into(), action: None, permission: None }
+    }
+
+    pub fn missing(permission: Permission, message: impl Into<String>) -> Self {
+        Failure { code: ErrorCode::PermissionMissing, message: message.into(), action: None, permission: Some(permission) }
     }
 }
 
@@ -399,6 +415,14 @@ mod tests {
         let press: Command = serde_json::from_str(r#"{"type":"press_menu","app":"Mail","path":["File","Save"]}"#).unwrap();
         assert!(matches!(press, Command::PressMenu { ref path, .. } if path == &["File", "Save"]));
         assert!(serde_json::from_str::<Command>(r#"{"type":"press_menu","app":"Mail"}"#).is_err());
+    }
+
+    #[test]
+    fn missing_permission_failures_name_the_permission() {
+        let json = serde_json::to_value(Failure::missing(Permission::ScreenRecording, "no")).unwrap();
+        assert_eq!(json["code"], "permission_missing");
+        assert_eq!(json["permission"], "screen_recording");
+        assert!(serde_json::to_value(Failure::new(ErrorCode::ActionFailed, "no")).unwrap().get("permission").is_none());
     }
 
     #[test]

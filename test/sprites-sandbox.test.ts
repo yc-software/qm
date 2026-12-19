@@ -2,6 +2,7 @@ import { pollProcess } from "../src/sandbox/process-poll.ts";
 import { test, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { inspect } from "node:util";
+import { writeFileSync } from "node:fs";
 import {
   createSpritesSandbox,
   processKeepaliveScript,
@@ -10,7 +11,7 @@ import {
 } from "../src/sandbox/sprites-sandbox.ts";
 import { sandboxScopeName } from "../src/sandbox/exec-sandbox-base.ts";
 import { execFailureDetail, supportsProcessSessions, supportsBlobStaging } from "../src/sandbox/sandbox.ts";
-import { createMemorySnapshotStore } from "../src/sandbox/home-snapshot.ts";
+import { testSnapshotStore } from "./support/snapshot-stores.ts";
 import { sleep } from "../src/util/async.ts";
 import { createMemoryBlobTransferStore } from "../src/persistence/blob-transfer.ts";
 import { scopeId, personalScope } from "../src/types.ts";
@@ -678,27 +679,53 @@ test("a prep failure that writes nothing still names its cause", () => {
 });
 
 test("destroying a scope exports the home to the snapshot store first and a replacement hydrates from it", async () => {
-  const snapshots = createMemorySnapshotStore();
+  const snapshots = testSnapshotStore();
   const s = make({ snapshots });
   const h = await s.provision(scope);
-  await s.run(h, 'printf survivor > "$HOME/notes.txt"');
-  assert.equal(await snapshots.open(scope), null);
+  const before = await s.run(h, 'printf survivor > "$HOME/notes.txt"; stat -c %a "$HOME/notes.txt"');
+  assert.equal(await snapshots.open(scope, AbortSignal.timeout(5000)), null);
 
   await s.destroyScope!(scope);
   assert.ok(!fake.names().includes(h.id), "the sprite is gone");
-  const stored = await snapshots.open(scope);
+  const stored = await snapshots.open(scope, AbortSignal.timeout(5000));
   assert.ok(stored && stored.size > 0, "but its home was exported before deletion");
 
   const again = await s.provision(scope);
   assert.equal(again.coldStart, false, "the replacement is hydrated, not cold");
   const back = await s.run(again, 'cat "$HOME/notes.txt"');
   assert.equal(back.stdout, "survivor");
+  assert.equal((await s.run(again, 'stat -c %a "$HOME/notes.txt"')).stdout, before.stdout);
   assert.equal(typeof s.persistHomeSnapshot, "function", "explicit export is offered when a store is wired");
   assert.equal(typeof make().persistHomeSnapshot, "undefined");
 });
 
+test("a lost Sprites exec result during upload does not replay the transfer or prevent a fresh restore", async () => {
+  const snapshots = testSnapshotStore();
+  const s = make({ snapshots });
+  const h = await s.provision(scope);
+  await s.run(h, 'printf saved > "$HOME/note"');
+  const create = snapshots.createUpload;
+  let uploads = 0;
+  snapshots.createUpload = async (id, signal) => {
+    uploads++;
+    fake.stallAfterRun(h.id);
+    return create(id, signal);
+  };
+  await s.destroyScope!(scope);
+  assert.equal(uploads, 1);
+  assert.ok(!fake.names().includes(h.id));
+  const fresh = await s.provision(scope);
+  assert.equal((await s.run(fresh, 'cat "$HOME/note"')).stdout, "saved");
+  snapshots.createUpload = async (id, signal) => {
+    const upload = await create(id, signal);
+    return { ...upload, sign: async (...args) => (await upload.sign(...args)).replace("X-Amz-Signature", "invalid") };
+  };
+  await assert.rejects(s.destroyScope!(scope), /S3 part 00001 failed \(curl exit 22, HTTP 403/);
+  assert.ok(fake.names().includes(fresh.id));
+});
+
 test("a job computer's home is never snapshotted, on teardown or destroy", async () => {
-  const snapshots = createMemorySnapshotStore();
+  const snapshots = testSnapshotStore();
   const s = make({ snapshots });
   const jobScope = "job-1234";
   const h = await s.provision(jobScope);
@@ -706,10 +733,10 @@ test("a job computer's home is never snapshotted, on teardown or destroy", async
   await s.teardown(h, { keepWarm: true });
   await s.destroyScope!(jobScope);
   assert.ok(!fake.names().includes(h.id), "the sprite is gone");
-  assert.equal(await snapshots.open(jobScope), null);
+  assert.equal(await snapshots.open(jobScope, AbortSignal.timeout(5000)), null);
 });
 test("a failed export refuses to destroy the sprite", async () => {
-  const snapshots = createMemorySnapshotStore();
+  const snapshots = testSnapshotStore();
   const s = make({ snapshots });
   const h = await s.provision(scope);
   fake.fail502(h.id);
@@ -806,18 +833,48 @@ for (const outcome of ["healthy", "unknown", "403", "503"]) {
   });
 }
 
+for (const target of [scope, "job-1234", "no-storage"]) {
+  test(`pending creation without portable restore keeps the existing sprite for ${target}`, async () => {
+    const h = await sandbox.provision(target);
+    await sandbox.writeFile(h, "ledger", "resident");
+    const initializationStore = testMap<{ pending: boolean; hydrationPending?: boolean }>();
+    await initializationStore.put(h.id, {
+      pending: true,
+      ...(target === "job-1234" ? {} : { hydrationPending: false }),
+    });
+    const next = make({ initializationStore, snapshots: target === "no-storage" ? undefined : testSnapshotStore() });
+    assert.equal(await next.readFile(await next.provision(target), "ledger"), "resident");
+    assert.equal(await initializationStore.get(h.id), null);
+  });
+}
+
+test("an ambiguous pending sprite is preserved, but a missing one restores the saved home", async () => {
+  const initializationStore = testMap<{ pending: boolean; hydrationPending?: boolean }>();
+  const s = make({ initializationStore, snapshots: testSnapshotStore() });
+  const h = await s.provision(scope);
+  await s.writeFile(h, "ledger", "saved");
+  await s.persistHomeSnapshot!(scope);
+  await s.writeFile(h, "ledger", "resident");
+  await initializationStore.put(h.id, { pending: true });
+  await assert.rejects(s.provision(scope), /restore intent is unknown/);
+  assert.equal(await s.readFile(h, "ledger"), "resident");
+  await s.destroyScope!(scope);
+  await initializationStore.put(h.id, { pending: true, hydrationPending: false });
+  assert.equal(await s.readFile(await s.provision(scope), "ledger"), "saved");
+});
+
 test("failed hydration and failed deletion remain pending across adapters without overwriting the saved home", async () => {
-  const snapshots = createMemorySnapshotStore();
+  const snapshots = testSnapshotStore();
   const initializationStore = testMap<{ pending: boolean }>();
   const advisoryLock = testAdvisoryLock();
-  let failOpen = false;
+  let wrongSize = false;
   let opens = 0;
   const wrapped = {
     ...snapshots,
-    open: async (id: string) => {
+    open: async (id: string, signal: AbortSignal) => {
       opens++;
-      if (failOpen) throw new Error("snapshot unavailable");
-      return snapshots.open(id);
+      const stored = await snapshots.open(id, signal);
+      return wrongSize && stored ? { ...stored, size: stored.size + 1 } : stored;
     },
   };
   const options = { snapshots: wrapped, initializationStore, advisoryLock };
@@ -825,19 +882,22 @@ test("failed hydration and failed deletion remain pending across adapters withou
   const h = await a.provision(scope);
   await a.writeFile(h, "ledger", "saved");
   await a.destroyScope!(scope);
-  failOpen = true;
+  wrongSize = true;
   fake.refuseDelete(403);
-  await assert.rejects(a.provision(scope), /snapshot unavailable/);
-  assert.deepEqual(await initializationStore.get(h.id), { pending: true });
+  await assert.rejects(a.provision(scope), /hydrate: received .* bytes, expected/);
+  writeFileSync(`${fake.homeDir(h.id)}/stale`, "partial restore");
+  await assert.rejects(make({ ...options, snapshots: undefined }).provision(scope), /restore.*unavailable/);
+  assert.deepEqual(await initializationStore.get(h.id), { pending: true, hydrationPending: true });
   const b = make(options);
   await assert.rejects(b.persistHomeSnapshot!(scope), /initialization is incomplete/);
   await assert.rejects(b.restartComputer!(scope), /initialization is incomplete/);
   const before = opens;
-  await assert.rejects(b.provision(scope), /snapshot unavailable/);
-  assert.equal(opens, before + 1);
-  failOpen = false;
+  await assert.rejects(b.provision(scope), /sprites delete .*http 403/);
+  assert.equal(opens, before);
+  wrongSize = false;
   fake.refuseDelete();
   const restored = await make(options).provision(scope);
   assert.equal(await b.readFile(restored, "ledger"), "saved");
+  assert.equal((await b.run(restored, 'test ! -e "$HOME/stale"')).code, 0);
   assert.equal(await initializationStore.get(h.id), null);
 });

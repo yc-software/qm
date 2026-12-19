@@ -1,52 +1,19 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { loopRoutes, type LoopServiceDeps } from "../src/api/routes/loops.ts";
-import { createLoopStore } from "../src/loops/loop-store.ts";
-import { createLoopItemLedger } from "../src/loops/item-ledger.ts";
-import { createLoopOutputStore } from "../src/loops/output-store.ts";
-import { createShipGrantStore } from "../src/loops/ship-grant-store.ts";
 import { decideShip } from "../src/loops/ship-gate.ts";
-import { createCronStore } from "../src/cron/cron-store.ts";
 import { findRoute } from "../src/api/routes/route.ts";
 import type { ApiCtx, Route } from "../src/api/routes/route.ts";
 import { scopeId, type PendingApprovalRecord, type TurnRequest } from "../src/types.ts";
 import { createLoopFireService } from "../src/loops/loop-fire.ts";
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
 import type { Loop, ShipGrant } from "../src/loops/types.ts";
-import { testConfigStore, testDatabaseUrl, testMap } from "./support/test-database.ts";
-import { createPostgresCronFireStore } from "../src/cron/fire-store.ts";
+import { testMap } from "./support/test-database.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
-import { signOffs } from "./support/signed-off-action.ts";
+import { approvedRequest, signOffs } from "./support/signed-off-action.ts";
+import { fakeFire, loopServices } from "./support/loop-services.ts";
+import { fakeRes } from "./support/route-response.ts";
 import { testCore } from "./support/build-app.ts";
-
-function fakeRes() {
-  const out = { status: 0, body: undefined as unknown };
-  return {
-    res: {
-      getHeader() {},
-      writeHead(status: number) {
-        out.status = status;
-        return this;
-      },
-      end(data?: string) {
-        out.body = data ? JSON.parse(data) : undefined;
-      },
-    } as unknown as ApiCtx["res"],
-    out,
-  };
-}
-
-function services(): LoopServiceDeps {
-  return {
-    store: createLoopStore(testMap()),
-    items: createLoopItemLedger(testMap()),
-    outputs: createLoopOutputStore(testMap()),
-    grants: createShipGrantStore(testMap()),
-    crons: createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) }),
-    config: testConfigStore("org"),
-    fire: {} as LoopServiceDeps["fire"],
-  };
-}
 
 const signOff = signOffs({ getItems: async () => [] });
 const approvals = testMap<PendingApprovalRecord>();
@@ -99,15 +66,15 @@ async function call(
   const url = new URL(`http://x${path}`);
   if (mode === "source") url.searchParams.set("principalId", actor);
   const run = runOf(actor);
-  const headers =
+  const approved =
     mode === "capability" && signed
       ? signOff.approve(
           { actorId: actor, sessionId: run.sessionId, runId: run.runId },
           { method, path: `${url.pathname}${url.search}`, ...(body === undefined ? {} : { body }) },
         )
-      : {};
+      : undefined;
   const ctx = {
-    req: { headers },
+    req: approvedRequest(approved),
     res,
     method,
     url,
@@ -161,7 +128,7 @@ const CREATE = {
 };
 
 test("creating a loop with a schedule creates a bound child cron", async () => {
-  const deps = services();
+  const deps = loopServices();
   const out = await call(deps, "POST", "/v1/loops", { ...CREATE, schedule: { everyMs: 3_600_000 } });
   assert.equal(out.status, 200);
   const loop = (out.body as { loop: { id: string; cronId?: string; owner: string } }).loop;
@@ -173,7 +140,7 @@ test("creating a loop with a schedule creates a bound child cron", async () => {
 });
 
 test("create parses and validates schedules before storing the loop", async () => {
-  const deps = services();
+  const deps = loopServices();
   const tooFast = await call(deps, "POST", "/v1/loops", { ...CREATE, schedule: { everyMs: 1 } });
   assert.equal(tooFast.status, 400);
   assert.match((tooFast.body as { message: string }).message, /schedule\.everyMs/);
@@ -189,7 +156,7 @@ test("create parses and validates schedules before storing the loop", async () =
 });
 
 test("create and patch configure a validated escalation destination", async () => {
-  const deps = services();
+  const deps = loopServices();
   const invalid = await call(deps, "POST", "/v1/loops", { ...CREATE, destinationKey: "missing" });
   assert.equal(invalid.status, 400);
   const created = await call(deps, "POST", "/v1/loops", { ...CREATE, destinationKey: "alerts" });
@@ -221,7 +188,7 @@ test("create and patch configure a validated escalation destination", async () =
 });
 
 test("reposting a loop with a different schedule creates the requested cron", async () => {
-  const deps = services();
+  const deps = loopServices();
   const first = await call(deps, "POST", "/v1/loops", { ...CREATE, schedule: { everyMs: 3_600_000 } });
   const original = (first.body as { loop: { id: string; cronId: string } }).loop;
   const second = await call(deps, "POST", "/v1/loops", { ...CREATE, schedule: { everyMs: 7_200_000 } });
@@ -233,7 +200,7 @@ test("reposting a loop with a different schedule creates the requested cron", as
 });
 
 test("reposting a loop with an invalid schedule leaves the existing loop intact", async () => {
-  const deps = services();
+  const deps = loopServices();
   const first = await call(deps, "POST", "/v1/loops", { ...CREATE, schedule: { everyMs: 3_600_000 } });
   const original = (first.body as { loop: { id: string; cronId: string } }).loop;
   const second = await call(deps, "POST", "/v1/loops", { ...CREATE, schedule: { everyMs: -1 } });
@@ -243,7 +210,7 @@ test("reposting a loop with an invalid schedule leaves the existing loop intact"
 });
 
 test("reposting an identical scheduled loop is deduplicated", async () => {
-  const deps = services();
+  const deps = loopServices();
   const body = { ...CREATE, schedule: { everyMs: 3_600_000 } };
   const first = await call(deps, "POST", "/v1/loops", body);
   const second = await call(deps, "POST", "/v1/loops", body);
@@ -253,7 +220,7 @@ test("reposting an identical scheduled loop is deduplicated", async () => {
 });
 
 test("create validates the essentials", async () => {
-  const deps = services();
+  const deps = loopServices();
   assert.equal((await call(deps, "POST", "/v1/loops", { playbook: "p", successCondition: "c" })).status, 400);
   assert.equal(
     (await call(deps, "POST", "/v1/loops", { ...CREATE, shipActions: [{ action: "x", gate: "yolo" }] })).status,
@@ -277,13 +244,13 @@ test("create and patch reject invalid operational numbers and accept their bound
     ["governor", "maxReturnRate", 0],
   ] as const;
   for (const [section, field, value] of invalid) {
-    const deps = services();
+    const deps = loopServices();
     const result = await call(deps, "POST", "/v1/loops", { ...CREATE, [section]: { [field]: value } });
     assert.equal(result.status, 400, `${section}.${field} accepted ${value}`);
     assert.match((result.body as { message: string }).message, new RegExp(field));
   }
 
-  const deps = services();
+  const deps = loopServices();
   const created = await call(deps, "POST", "/v1/loops", {
     ...CREATE,
     caps: { maxItemsPerFire: 1, maxConcurrentItems: 1, maxOpenOutputs: 1, maxItemAttempts: 1 },
@@ -313,7 +280,7 @@ test("create and patch reject invalid operational numbers and accept their bound
 });
 
 test("introducing an auto ship gate raises an approval card and applies once approved", async () => {
-  const deps = services();
+  const deps = loopServices();
   const autoCreate = { ...CREATE, shipActions: [{ action: "open_pr", gate: "auto" }] };
   cardRaised(await call(deps, "POST", "/v1/loops", autoCreate, "josh", "capability", unsigned));
   const fromSource = await call(deps, "POST", "/v1/loops", autoCreate, "josh", "source");
@@ -349,7 +316,7 @@ test("introducing an auto ship gate raises an approval card and applies once app
 });
 
 test("create and patch accept the stale-fire governor threshold", async () => {
-  const deps = services();
+  const deps = loopServices();
   const created = await call(deps, "POST", "/v1/loops", { ...CREATE, governor: { staleFireMs: 60_000 } });
   assert.equal(created.status, 200);
   const loop = (created.body as { loop: { id: string; governor: { staleFireMs: number } } }).loop;
@@ -359,7 +326,7 @@ test("create and patch accept the stale-fire governor threshold", async () => {
 });
 
 test("only the owner may read, patch, or delete a personal loop", async () => {
-  const deps = services();
+  const deps = loopServices();
   const created = await call(deps, "POST", "/v1/loops", CREATE);
   const id = (created.body as { loop: { id: string } }).loop.id;
   assert.equal((await call(deps, "GET", `/v1/loops/${id}`)).status, 200);
@@ -371,7 +338,7 @@ test("only the owner may read, patch, or delete a personal loop", async () => {
 });
 
 test("a loop made for a persona belongs to it, for people who can write to the persona", async () => {
-  const deps = services();
+  const deps = loopServices();
   const ada = { personas: [{ id: "P1", name: "Ada" }] };
   const body = { ...CREATE, persona: "Ada", schedule: { everyMs: 3_600_000 } };
   assert.equal((await call(deps, "POST", "/v1/loops", body, "josh", "capability", ada)).status, 403);
@@ -388,7 +355,7 @@ test("a loop made for a persona belongs to it, for people who can write to the p
 });
 
 test("pausing a loop pauses its child cron; re-enabling resumes it", async () => {
-  const deps = services();
+  const deps = loopServices();
   const created = await call(deps, "POST", "/v1/loops", { ...CREATE, schedule: { everyMs: 3_600_000 } });
   const loop = (created.body as { loop: { id: string; cronId: string } }).loop;
   await call(deps, "PATCH", `/v1/loops/${loop.id}`, { state: "paused" });
@@ -398,7 +365,7 @@ test("pausing a loop pauses its child cron; re-enabling resumes it", async () =>
 });
 
 test("clearing quarantine raises an approval card and the approved clearance is audited", async () => {
-  const deps = services();
+  const deps = loopServices();
   const created = await call(deps, "POST", "/v1/loops", CREATE);
   const id = (created.body as { loop: Loop }).loop.id;
   await call(deps, "PATCH", `/v1/loops/${id}`, { state: "quarantined" }, "josh", "capability", unsigned);
@@ -415,7 +382,7 @@ test("clearing quarantine raises an approval card and the approved clearance is 
 });
 
 test("a playbook edit through PATCH versions the playbook", async () => {
-  const deps = services();
+  const deps = loopServices();
   const created = await call(deps, "POST", "/v1/loops", CREATE);
   const id = (created.body as { loop: { id: string } }).loop.id;
   const patched = await call(deps, "PATCH", `/v1/loops/${id}`, { playbook: "triage harder", note: "tighten" });
@@ -425,7 +392,7 @@ test("a playbook edit through PATCH versions the playbook", async () => {
 });
 
 test("without the loop_triage flag, triage can be turned off but not on", async () => {
-  const deps = services();
+  const deps = loopServices();
   const created = await call(deps, "POST", "/v1/loops", CREATE);
   const id = (created.body as { loop: { id: string } }).loop.id;
   const on = await call(deps, "PATCH", `/v1/loops/${id}`, { triage: { prioritize: { enabled: true } } });
@@ -437,7 +404,7 @@ test("without the loop_triage flag, triage can be turned off but not on", async 
 });
 
 test("deleting a loop deletes its child cron and grants", async () => {
-  const deps = services();
+  const deps = loopServices();
   const created = await call(deps, "POST", "/v1/loops", { ...CREATE, schedule: { everyMs: 3_600_000 } });
   const loop = (created.body as { loop: { id: string; cronId: string } }).loop;
   await call(deps, "POST", `/v1/loops/${loop.id}/grants`, { shipAction: "open_pr" });
@@ -448,7 +415,7 @@ test("deleting a loop deletes its child cron and grants", async () => {
 });
 
 test("graduating a ship action refuses one the loop never declared", async () => {
-  const deps = services();
+  const deps = loopServices();
   const created = await call(deps, "POST", "/v1/loops", CREATE);
   const id = (created.body as { loop: { id: string } }).loop.id;
   assert.equal((await call(deps, "POST", `/v1/loops/${id}/grants`, { shipAction: "send_email" })).status, 400);
@@ -460,7 +427,7 @@ test("graduating a ship action refuses one the loop never declared", async () =>
 });
 
 test("a Slack bot's turn raises approval cards at its loop's ship gates", async () => {
-  const deps = services();
+  const deps = loopServices();
   const bot = (method: string, path: string, body?: unknown) =>
     call(deps, method, path, body, "release-bot", "capability", { signed: false, botActor: true });
   const autoGate = await bot("POST", "/v1/loops", { ...CREATE, shipActions: [{ action: "open_pr", gate: "auto" }] });
@@ -474,20 +441,14 @@ test("a Slack bot's turn raises approval cards at its loop's ship gates", async 
 });
 
 test("decisions and grants raise approval cards", async () => {
-  const deps = services();
+  const deps = loopServices();
   const shipped: string[] = [];
-  deps.fire = {
-    fire: async () => ({ status: "ok" as const }),
+  deps.fire = fakeFire({
     shipOutput: async (_loopId, outputId) => {
       shipped.push(outputId);
       return null;
     },
-    returnOutput: async () => null,
-    sweepStale: async () => {},
-    followUp: async () => null,
-    itemAction: async () => ({ ok: true }),
-    previewTriage: async () => [],
-  };
+  });
   const created = await call(deps, "POST", "/v1/loops", CREATE);
   const id = (created.body as { loop: { id: string } }).loop.id;
   cardRaised(
@@ -505,7 +466,7 @@ test("decisions and grants raise approval cards", async () => {
 });
 
 test("ship grants become stale after policy edits and can be revoked by their owner", async () => {
-  const deps = services();
+  const deps = loopServices();
   const created = await call(deps, "POST", "/v1/loops", CREATE);
   const loop = (created.body as { loop: { id: string; policyVersion: number } }).loop;
   const granted = await call(deps, "POST", `/v1/loops/${loop.id}/grants`, { shipAction: "open_pr" });
@@ -554,7 +515,7 @@ test("ship grants become stale after policy edits and can be revoked by their ow
 });
 
 test("turning on autopilot raises an approval card, then enables every gate and grant", async () => {
-  const deps = services();
+  const deps = loopServices();
   const created = await call(deps, "POST", "/v1/loops", {
     ...CREATE,
     shipActions: [
@@ -583,7 +544,7 @@ test("turning on autopilot raises an approval card, then enables every gate and 
 });
 
 test("an agent can disable autopilot and revoke every active grant", async () => {
-  const deps = services();
+  const deps = loopServices();
   const created = await call(deps, "POST", "/v1/loops", CREATE);
   const loop = (created.body as { loop: Loop }).loop;
   await call(deps, "POST", `/v1/loops/${loop.id}/autopilot`, { enabled: true });
@@ -615,7 +576,7 @@ test("an agent can disable autopilot and revoke every active grant", async () =>
 });
 
 test("autopilot cannot be enabled on a quarantined loop", async () => {
-  const deps = services();
+  const deps = loopServices();
   const created = await call(deps, "POST", "/v1/loops", CREATE);
   const loop = (created.body as { loop: Loop }).loop;
   await deps.store.setState(loop.id, "quarantined");
@@ -625,45 +586,30 @@ test("autopilot cannot be enabled on a quarantined loop", async () => {
 });
 
 test("deciding an output ships or returns through the fire service", async () => {
-  const deps = services();
+  const deps = loopServices();
   const decisions: string[] = [];
-  deps.fire = {
-    fire: async () => ({ status: "ok" as const }),
+  const decided = (loopId: string, id: string, state: "shipped" | "returned") => ({
+    id,
+    loopId,
+    itemId: "i1",
+    attemptId: "a1",
+    shipAction: "open_pr",
+    title: "t",
+    state,
+    capturedBy: "agent" as const,
+    createdAt: 0,
+    updatedAt: 0,
+  });
+  deps.fire = fakeFire({
     shipOutput: async (loopId, outputId, actorId) => {
       decisions.push(`ship:${outputId}:${actorId}`);
-      return {
-        id: outputId,
-        loopId,
-        itemId: "i1",
-        attemptId: "a1",
-        shipAction: "open_pr",
-        title: "t",
-        state: "shipped",
-        capturedBy: "agent",
-        createdAt: 0,
-        updatedAt: 0,
-      };
+      return decided(loopId, outputId, "shipped");
     },
     returnOutput: async (loopId, outputId, actorId, note) => {
       decisions.push(`return:${outputId}:${actorId}:${note}`);
-      return {
-        id: outputId,
-        loopId,
-        itemId: "i1",
-        attemptId: "a1",
-        shipAction: "open_pr",
-        title: "t",
-        state: "returned",
-        capturedBy: "agent",
-        createdAt: 0,
-        updatedAt: 0,
-      };
+      return decided(loopId, outputId, "returned");
     },
-    sweepStale: async () => {},
-    followUp: async () => null,
-    itemAction: async () => ({ ok: true }),
-    previewTriage: async () => [],
-  };
+  });
   const created = await call(deps, "POST", "/v1/loops", CREATE);
   const id = (created.body as { loop: { id: string } }).loop.id;
   assert.equal((await call(deps, "POST", `/v1/loops/${id}/outputs/o1/decide`, { decision: "ship" })).status, 200);
@@ -676,16 +622,7 @@ test("deciding an output ships or returns through the fire service", async () =>
 });
 
 test("deciding an output reports an active item decision lease", async () => {
-  const deps = services();
-  deps.fire = {
-    fire: async () => ({ status: "ok" as const }),
-    shipOutput: async () => null,
-    returnOutput: async () => null,
-    sweepStale: async () => {},
-    followUp: async () => null,
-    itemAction: async () => ({ ok: true }),
-    previewTriage: async () => [],
-  };
+  const deps = loopServices();
   const created = await call(deps, "POST", "/v1/loops", CREATE);
   const loopId = (created.body as { loop: { id: string } }).loop.id;
   const { item } = await deps.items.enqueue({ loopId, sourceKey: "leased" });
@@ -706,7 +643,7 @@ test("deciding an output reports an active item decision lease", async () => {
 });
 
 test("the portal's source-authed path acts as the signed principalId", async () => {
-  const deps = services();
+  const deps = loopServices();
   const created = await call(deps, "POST", "/v1/loops", CREATE, "josh", "source");
   assert.equal(created.status, 200);
   const id = (created.body as { loop: { id: string; owner: string } }).loop.id;
@@ -714,11 +651,11 @@ test("the portal's source-authed path acts as the signed principalId", async () 
   assert.equal((await call(deps, "GET", `/v1/loops/${id}`, undefined, "josh", "source")).status, 200);
   assert.equal((await call(deps, "GET", `/v1/loops/${id}`, undefined, "mallory", "source")).status, 403);
   const bare = await call(deps, "GET", "/v1/loops", undefined, "", "capability");
-  assert.ok(bare.status === 200 || bare.status === 403);
+  assert.deepEqual(bare, { status: 200, body: { loops: [] } });
 });
 
 test("a guest-audience turn raises approval cards before retargeting a loop or changing its triage", async () => {
-  const deps = services();
+  const deps = loopServices();
   const created = await call(deps, "POST", "/v1/loops", CREATE);
   const loop = (created.body as { loop: Loop }).loop;
   const guest = { signed: false, guest: true } as const;
@@ -764,7 +701,7 @@ test("a guest-audience turn raises approval cards before retargeting a loop or c
 });
 
 test("a bare principalId caller cannot change a loop's triage or revoke its grants", async () => {
-  const deps = services();
+  const deps = loopServices();
   const created = await call(deps, "POST", "/v1/loops", CREATE, "josh", "source");
   const loop = (created.body as { loop: Loop }).loop;
   const triage = await call(
@@ -783,7 +720,7 @@ test("a bare principalId caller cannot change a loop's triage or revoke its gran
 });
 
 test("a source call without a principal is refused", async () => {
-  const deps = services();
+  const deps = loopServices();
   const found = findRoute(loopRoutes as ReadonlyArray<Route<ApiCtx>>, "GET", "/v1/loops");
   const { res, out } = fakeRes();
   await found!.route.handle({
@@ -799,7 +736,7 @@ test("a source call without a principal is refused", async () => {
 });
 
 test("a grant failure while enabling autopilot leaves every gate holding", async () => {
-  const deps = services();
+  const deps = loopServices();
   const created = await call(deps, "POST", "/v1/loops", CREATE);
   const loop = (created.body as { loop: Loop }).loop;
   const broken: LoopServiceDeps = {
@@ -811,9 +748,7 @@ test("a grant failure while enabling autopilot leaves every gate holding", async
       },
     },
   };
-  const out = await call(broken, "POST", `/v1/loops/${loop.id}/autopilot`, { enabled: true });
-  assert.equal(out.status, 403);
-  assert.equal((out.body as { error: string }).error, "grant_refused");
+  await assert.rejects(call(broken, "POST", `/v1/loops/${loop.id}/autopilot`, { enabled: true }), /grant store down/);
   const after = await deps.store.get(loop.id);
   assert.ok(after, "loop survives the failed enable");
   assert.ok(
@@ -825,7 +760,7 @@ test("a grant failure while enabling autopilot leaves every gate holding", async
 });
 
 test("re-enabling an archived loop raises an approval card and applies once approved", async () => {
-  const deps = services();
+  const deps = loopServices();
   const created = await call(deps, "POST", "/v1/loops", CREATE);
   const loop = (created.body as { loop: Loop }).loop;
   const archived = await call(deps, "PATCH", `/v1/loops/${loop.id}`, { state: "archived" });
@@ -838,16 +773,16 @@ test("re-enabling an archived loop raises an approval card and applies once appr
 });
 
 test("a bound loop's config and manual fires need only its owner", async () => {
-  const deps = services();
+  const deps = loopServices();
   const created = await call(deps, "POST", "/v1/loops", { ...CREATE, schedule: { everyMs: 60_000 } });
   const loop = (created.body as { loop: Loop }).loop;
   let fires = 0;
-  deps.fire = {
+  deps.fire = fakeFire({
     fire: async () => {
       fires++;
       return { status: "ok" };
     },
-  } as never;
+  });
   const revised = await call(
     deps,
     "PATCH",
@@ -864,7 +799,7 @@ test("a bound loop's config and manual fires need only its owner", async () => {
 });
 
 test("loop icons can be set and reset by their owner, reject invalid input and retain authorization", async () => {
-  const deps = services();
+  const deps = loopServices();
   const created = await call(deps, "POST", "/v1/loops", {
     name: "Icons",
     icon: "bug",
@@ -903,7 +838,7 @@ test("loop icons can be set and reset by their owner, reject invalid input and r
 });
 
 test("agent loop reads omit Slack avatar metadata", async () => {
-  const deps = services();
+  const deps = loopServices();
   const created = await call(deps, "POST", "/v1/loops", CREATE);
   const loop = (created.body as { loop: Loop }).loop;
   const payload = {
@@ -925,7 +860,7 @@ test("agent loop reads omit Slack avatar metadata", async () => {
 });
 
 test("a scheduled loop a Slack bot's turn creates fires as the bot's work", async () => {
-  const deps = services();
+  const deps = loopServices();
   const turns: TurnRequest[] = [];
   const fire = createLoopFireService({
     loops: deps.store,
@@ -968,7 +903,7 @@ test("a scheduled loop a Slack bot's turn creates fires as the bot's work", asyn
 });
 
 test("a bot-prompted ambient wake can't change a loop the shared ambient actor owns", async () => {
-  const deps = services();
+  const deps = loopServices();
   const as = (botActor: boolean) => ["system:ambient:acme", "capability", { signed: false, botActor }] as const;
   const made = await call(deps, "POST", "/v1/loops", { ...CREATE, schedule: { everyMs: 3_600_000 } }, ...as(false));
   const id = (made.body as { loop: Loop }).loop.id;
