@@ -842,28 +842,33 @@ test("an armed turn merges through the broker only the head core cleared", async
 test("a scheduled merge must clear its current watch after GitHub checks and before the write", async () => {
   const sha = "a".repeat(40),
     from = "c".repeat(40);
-  const cap = captureFetch(JSON.stringify(githubPull(sha, from)));
-  const result = await brokerCredentialCall(
-    base({
-      claims: { ...claims(["github"]), autoPilot: true, threadRef: "cron:abc:fire:123" },
-      body: {
-        credential: "github",
-        method: "PUT",
-        url: "https://api.github.com/repos/o/r/pulls/7/merge",
-        body: JSON.stringify({ sha }),
-      },
-      reader: reader({ slug: "github", host: "api.github.com", allowedMethods: ["GET", "POST", "PUT"] }),
-      fetchImpl: cap.fetch,
-      reviews: clearedReview(sha, from),
-      scheduledSubmission: async (id, target) => {
-        assert.equal(id, "abc");
-        assert.equal(target.number, 7);
-        return "Watch stopped";
-      },
-    }),
-  );
-  assert.equal(result.status, 403);
-  assert.equal(cap.calls.length, 1);
+  const run = async (queueEnabled: boolean, permission: { firstFireAt: number } | string) => {
+    const cap = captureFetch(JSON.stringify(githubPull(sha, from, queueEnabled)));
+    const result = await brokerCredentialCall(
+      base({
+        claims: { ...claims(["github"]), autoPilot: true, threadRef: "cron:abc:fire:123" },
+        body: {
+          credential: "github",
+          method: "PUT",
+          url: "https://api.github.com/repos/o/r/pulls/7/merge",
+          body: JSON.stringify({ sha }),
+        },
+        reader: reader({ slug: "github", host: "api.github.com", allowedMethods: ["GET", "POST", "PUT"] }),
+        fetchImpl: cap.fetch,
+        reviews: clearedReview(sha, from),
+        scheduledSubmission: async (id, target) => {
+          assert.equal(id, "abc");
+          assert.equal(target.number, 7);
+          return permission;
+        },
+      }),
+    );
+    return [result.status, cap.calls.map((call) => call.method)];
+  };
+  assert.deepEqual(await run(false, "Watch stopped"), [403, ["POST"]]);
+  const once = { firstFireAt: Date.now() };
+  assert.deepEqual(await run(false, once), [200, ["POST", "PUT"]]);
+  assert.deepEqual(await run(true, once), [403, ["POST"]]);
 });
 
 test("an armed merge is held with GitHub's reason unless the pull request is open at the reviewed head and base", async () => {
@@ -1117,7 +1122,16 @@ test("the broker queues a reviewed PR on a required queue without issuing a dire
   });
   assert.equal((await brokerCredentialCall({ ...options, reader: restricted })).status, 403);
   assert.equal((await queue(false)).status, 403);
+  const scheduled = (until: number) =>
+    brokerCredentialCall({
+      ...options,
+      claims: { ...options.claims, threadRef: "cron:abc:fire:123" },
+      scheduledSubmission: async () => ({ everyMs: 60000, until }),
+    });
+  assert.equal((await scheduled(Date.now() + 30000)).status, 403);
   assert.deepEqual(writes, []);
+  assert.equal(((await scheduled(Date.now() + 120000)).json as { status: number }).status, 202);
+  assert.deepEqual(writes.splice(0), [graphql]);
   assert.deepEqual(await upstream(), { status: 202, body: { merged: false, state: "queued", entryId: "entry" } });
   const status = async () => {
     const result = await brokerCredentialCall({

@@ -10,7 +10,7 @@ import { buildApp } from "./support/build-app.ts";
 import { createControlService } from "../src/api/control-service.ts";
 import { scopeId, type ScopeId, personalScope } from "../src/types.ts";
 import { CAPABILITY_TTL_MS, type CapabilityClaims } from "../src/auth/capability-token.ts";
-import { watchSubmissionHold } from "../src/auto-pilot/watch-submission.ts";
+import { watchSubmissionSchedule } from "../src/auto-pilot/watch-submission.ts";
 import { testConfig } from "./support/test-config.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { runNowSettled } from "./support/settle.ts";
@@ -97,13 +97,13 @@ test("a later message in the original session holds a scheduled submission even 
   );
   assert.ok(made.ok, JSON.stringify(made));
   const allowed = (number = 42, cron = made.cron) =>
-    watchSubmissionHold(cron, built.sessions, actor, {
+    watchSubmissionSchedule(cron, built.sessions, actor, {
       owner: "Example",
       repo: "app",
       number,
       sha: "a".repeat(40),
     });
-  assert.equal(await allowed(), true);
+  assert.deepEqual(await allowed(), made.cron.schedule);
   const interval = { ...made.cron, schedule: { everyMs: 60_000, until: Date.now() - 1 } };
   assert.match(String(await allowed(42, interval)), /expired/);
   assert.match(String(await allowed(43)), /different pull request/);

@@ -1,3 +1,5 @@
+import { advanceNextFireAt } from "../cron/schedule.ts";
+import type { CronSchedule } from "../triggers/types.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { isComposioHost, KeychainError } from "../credentials/keychain.ts";
 import { errMessage, swallow } from "../util/errors.ts";
@@ -358,7 +360,7 @@ export async function admitBrokerDailyCall(
 
 export async function brokerCredentialCall(opts: {
   tenant: Tenant;
-  scheduledSubmission?: (id: string, target: ReviewedTarget) => Promise<true | string>;
+  scheduledSubmission?: (id: string, target: ReviewedTarget) => Promise<CronSchedule | string>;
   claims: CapabilityClaims;
   body: BrokerRequest;
   orgScopeId: ScopeId;
@@ -533,9 +535,11 @@ export async function brokerCredentialCall(opts: {
   }
   const cronId = cronIdOf(claims.threadRef);
   if (merge && cronId) {
-    const decision = await opts.scheduledSubmission?.(cronId, merge.target);
-    if (decision !== true)
-      return deny(403, "auto_pilot_merge_held", decision ?? "Could not verify the PR watch.", rec.host);
+    const schedule = await opts.scheduledSubmission?.(cronId, merge.target);
+    if (!schedule || typeof schedule === "string")
+      return deny(403, "auto_pilot_merge_held", schedule ?? "Could not verify the PR watch.", rec.host);
+    if (merge.queuePullId && advanceNextFireAt(schedule, Date.now()) === undefined)
+      return deny(403, "auto_pilot_merge_held", "No scheduled follow-up remains to verify the queue.", rec.host);
   }
   let result: BrokerResult;
   let action = opts.approvedMerge ? "credential.broker.merge_consent" : undefined;
