@@ -1,3 +1,4 @@
+import { testTenant } from "./support/test-tenant.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createMemoryTidyService, withMemoryTidy, type MemoryTidyProfile } from "../src/memory/tidy.ts";
@@ -219,7 +220,7 @@ test("room-owned tidy skips external or invalidated rooms without counting as ti
   await f.fireAt(room, Date.now() + 240_000);
   assert.equal(f.calls.length, 1);
   const gc = scopeId("group", "partner-chat:1:group:9");
-  await directory.upsertGroup("partner-chat:1:group:9", ["bob@example.com"], "partner-chat", 1);
+  await directory.upsertGroup(testTenant, "partner-chat:1:group:9", ["bob@example.com"], "partner-chat", 1);
   f.notebooks.set(gc, [f.fact(10)]);
   await f.service.ensure(gc);
   await f.fireAt(gc, Date.now() + 360_000);

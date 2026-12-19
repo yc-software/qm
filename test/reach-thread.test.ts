@@ -1,3 +1,4 @@
+import { testTenant } from "./support/test-tenant.ts";
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
@@ -39,7 +40,7 @@ describe("POST /v1/reach with threadTs", () => {
       { principalId: "U-alice", displayName: "Alice", type: "internal" },
     ]);
     await built.app.upsertChannels([{ channelId: "C-eng", name: "eng" }]);
-    await built.app.registerGroupRoster("G-duo", ["U-carol", "U-alice"], Date.now());
+    await built.app.registerGroupRoster(testTenant, "G-duo", ["U-carol", "U-alice"], Date.now());
     server = createServer(built.app, {
       ...testCore(built),
       replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),

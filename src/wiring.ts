@@ -2810,8 +2810,8 @@ export function buildApp(
       unansweredReply: genericChatNotices.unanswered,
       guestReply: genericChatNotices.guest,
       turns,
-      registerGroup: (groupId, principalIds, observedAt) =>
-        directory.upsertGroup(groupId, principalIds, client.surface, observedAt),
+      registerGroup: (tenant, groupId, principalIds, observedAt) =>
+        directory.upsertGroup(tenant, groupId, principalIds, client.surface, observedAt),
       onAction: createGenericChatApprovals({ client, app, keychainApprovals }).invoke,
     });
     const relay = createDeliveryRelay(deliveries, {

@@ -70,7 +70,6 @@ import { entitledScopes, isOwnScopeBotWork, loadsScopeContext } from "../resolut
 import {
   openGroupViaSurface,
   resolveReachTarget,
-  type ReachOpts,
   type ReachResolution,
   type ReachTarget,
   type ReachDirectory,
@@ -112,13 +111,20 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     groupMember: (g, p) => deps.directory.groupMember(g, p),
     directoryMember: (p) => deps.directory.get(p),
     openGroup: (parts) => openGroupViaSurface((query) => surfaceContext.pull(SLACK, query), parts),
-    registerGroup: (g, parts) => deps.directory.upsertGroup(g, parts, SLACK),
   };
   const resolveReachTargetFor = (
     target: ReachTarget,
     authorityId: string,
-    opts?: ReachOpts,
-  ): Promise<ReachResolution> => resolveReachTarget(reachDir, target, authorityId, opts);
+    openGroupFor?: Tenant,
+  ): Promise<ReachResolution> =>
+    resolveReachTarget(
+      openGroupFor
+        ? { ...reachDir, registerGroup: (g, parts) => deps.directory.upsertGroup(openGroupFor, g, parts, SLACK) }
+        : reachDir,
+      target,
+      authorityId,
+      { mayOpenGroup: !!openGroupFor },
+    );
 
   async function withAdminLink(result: TurnResult): Promise<TurnResult> {
     if (!result.sessionId) return result;

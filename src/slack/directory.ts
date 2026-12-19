@@ -1,3 +1,4 @@
+import type { Tenant } from "../tenants/context.ts";
 import { companySlackActor, type ExternalSlackAccess } from "./external-access.ts";
 import {
   type ActorAssertion,
@@ -146,6 +147,7 @@ export interface Directory {
 }
 
 export function createDirectory(deps: {
+  tenant: Tenant;
   externalAccess?: ExternalSlackAccess;
   core: SlackCoreClient;
   ids: BotIdentity;
@@ -787,6 +789,7 @@ export function createDirectory(deps: {
       if (info?.is_mpim) {
         if (
           !(await core.registerGroupRoster(
+            deps.tenant,
             channel,
             membership.publishMembers?.map((member) => member.externalId),
             groupObservedAt,

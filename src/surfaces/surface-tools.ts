@@ -458,7 +458,8 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
           ? {
               openGroup: (parts: readonly string[]) =>
                 openGroupViaSurface((query) => surfaceContext.pull(SLACK, query), parts),
-              registerGroup: (g: string, parts: readonly string[]) => deps.directory.upsertGroup(g, parts, SLACK),
+              registerGroup: (g: string, parts: readonly string[]) =>
+                deps.directory.upsertGroup(tenant, g, parts, SLACK),
             }
           : {}),
       },
