@@ -68,7 +68,11 @@ never returns leaves delivery unverified; `up` flags and rotates past that too.
 **Re-running `up` on a live instance is a reload, not a no-op**: it re-reads your shell
 env, dev.env, and `.env`, diffs against what the children are running, and does a rolling
 restart + re-verification when anything changed (`--force` to restart regardless,
-`--rotate` to move to a different Slack app).
+`--rotate` to move to a different Slack app). Same-surface reload keeps the running boot
+settings: explicit `--sandbox`, `--no-watch`, or `DEV_INSTANCE_WATCH` options that match
+live status reload normally, while conflicting or unverifiable options (including
+`--strict`) exit with code 2 and leave the running instance unchanged (`down` then `up`
+to apply them).
 
 Open the portal URL printed by the CLI. Direct web/admin URLs are also printed for
 debugging, but the portal URL is the prod-like path.

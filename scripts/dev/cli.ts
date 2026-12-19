@@ -36,13 +36,14 @@ import {
   streamBootEvents,
   supervisorReachable,
   supervisorRequest,
+  supervisorStatus,
   waitForSupervisor,
 } from "./lib/client.ts";
 import { sweepSlackTokenOrphans } from "./lib/orphans.ts";
-import { destroyLocalDevSandboxes } from "./lib/sandbox.ts";
+import { destroyLocalDevSandboxes, requestedSandboxBackend } from "./lib/sandbox.ts";
 import { bestEffort, errMessage, formatAge, nowEpoch, sleep, swallowAs } from "./lib/util.ts";
 import { runDoctor } from "./commands/doctor.ts";
-import type { BootPhaseEvent, BootResult, DevSandboxChoice, LeaseInfo } from "./lib/types.ts";
+import type { BootPhaseEvent, BootResult, DevSandboxChoice, LeaseInfo, StatusReport } from "./lib/types.ts";
 import { CHILD_ORDER, EXIT } from "./lib/types.ts";
 import { validOrgId } from "../../cli/src/config.ts";
 
@@ -130,6 +131,52 @@ if (opts.surface && opts["no-slack"] && opts.surface !== "web") {
 }
 let withSlack = requestedSurface === "slack" || requestedSurface === "both";
 let withWeb = requestedSurface !== "slack";
+
+function resolveWatch(callerEnv: Record<string, string>): boolean {
+  return !opts["no-watch"] && callerEnv.DEV_INSTANCE_WATCH !== "0";
+}
+
+function reloadOptionIssues(
+  status: Partial<StatusReport>,
+  slot: string,
+  worktree: string,
+): { mismatched: string[]; unverifiable: string[] } {
+  const mismatched: string[] = [];
+  const unverifiable: string[] = [];
+  const hasOption = (name: string): boolean => tokens.some((token) => token.kind === "option" && token.name === name);
+  const trusted = status.slot === slot && status.worktree === worktree && status.state === "live";
+  if (hasOption("sandbox")) {
+    const label = opts.sandbox ? `--sandbox ${opts.sandbox}` : "--sandbox";
+    const live =
+      trusted &&
+      typeof status.sandbox?.backend === "string" &&
+      status.sandbox.backend !== "" &&
+      status.sandbox.backend !== "none"
+        ? status.sandbox.backend
+        : null;
+    if (live === null) unverifiable.push(label);
+    else if (requestedSandboxBackend(opts.sandbox as DevSandboxChoice) !== live)
+      mismatched.push(`${label} (running ${live})`);
+  }
+  if (hasOption("strict")) unverifiable.push("--strict");
+  const hasNoWatch = hasOption("no-watch");
+  const envWatch = process.env.DEV_INSTANCE_WATCH;
+  const hasEnvWatch = envWatch !== undefined && envWatch !== "";
+  if (hasNoWatch || hasEnvWatch) {
+    const liveWatch = trusted && typeof status.watch === "boolean" ? status.watch : null;
+    const wantedWatch = resolveWatch(process.env as Record<string, string>);
+    if (liveWatch === null) {
+      if (hasNoWatch) unverifiable.push("--no-watch");
+      if (hasEnvWatch) unverifiable.push(`DEV_INSTANCE_WATCH=${envWatch}`);
+    } else if (wantedWatch !== liveWatch) {
+      const running = `running watch=${liveWatch ? "1" : "0"}`;
+      if (hasNoWatch) mismatched.push(`--no-watch (${running})`);
+      if (hasEnvWatch && (envWatch !== "0") === wantedWatch)
+        mismatched.push(`DEV_INSTANCE_WATCH=${envWatch} (${running})`);
+    }
+  }
+  return { mismatched, unverifiable };
+}
 
 async function legacyTeardown(lease: LeaseInfo): Promise<void> {
   for (const name of ["portal", "web", "web-build", "slack", "core", "tunnel", "supervisor"]) {
@@ -247,7 +294,7 @@ async function bootOnSlot(slot: string, worktree: string, branch: string): Promi
         worktree,
         branch,
         callerEnv,
-        watch: !opts["no-watch"] && callerEnv.DEV_INSTANCE_WATCH !== "0",
+        watch: resolveWatch(callerEnv),
         sandbox: opts.sandbox as DevSandboxChoice,
         canaryChannel,
         strict: opts.strict,
@@ -333,7 +380,8 @@ async function cmdUp(): Promise<number> {
       withWeb = mine.meta.web !== "0";
     }
     const sock = resolveSocketPath(mine.lockDir);
-    if (await supervisorReachable(sock)) {
+    const liveStatus = await supervisorStatus(sock);
+    if (liveStatus) {
       if (withSlack !== (mine.meta.slack !== "0") || withWeb !== (mine.meta.web !== "0")) {
         out(`switching surfaces on ${mine.slot}...`);
         await teardownLease(mine);
@@ -342,6 +390,25 @@ async function cmdUp(): Promise<number> {
         writeSlotFlag(mine.slot, { reason: "manual rotate", at: nowEpoch() }, store);
         await teardownLease(mine);
       } else {
+        const { mismatched, unverifiable } = reloadOptionIssues(liveStatus, mine.slot, worktree);
+        if (mismatched.length || unverifiable.length) {
+          let surface = "web";
+          if (withSlack && withWeb) surface = "both";
+          else if (withSlack) surface = "slack";
+          const issues = [
+            ...(mismatched.length ? [`cannot apply ${mismatched.join(", ")}`] : []),
+            ...(unverifiable.length ? [`cannot confirm ${unverifiable.join(", ")}`] : []),
+          ];
+          const reason = [
+            `same-surface reload ${issues.join(" and ")};`,
+            `running ${surface} dev instance on ${mine.slot} (${worktree}) left unchanged.`,
+            `From ${worktree}, run bash scripts/dev-instance.sh down then bash scripts/dev-instance.sh up`,
+            "with the intended surface and options, or run bash scripts/dev-instance.sh up without boot options to reload in place.",
+          ].join(" ");
+          if (opts.json) emitJson({ ok: false, slot: mine.slot, reason });
+          else console.error(`dev: ${reason}`);
+          return EXIT.usage;
+        }
         out(`slot ${mine.slot} is live for this worktree -- reloading with fresh env...`);
         const res = await supervisorRequest(
           sock,
