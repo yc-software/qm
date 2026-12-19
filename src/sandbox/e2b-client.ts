@@ -1,6 +1,7 @@
 import type { ExecResult } from "./sandbox.ts";
 import { shq } from "../util/shell.ts";
 import { errText } from "../util/errors.ts";
+import qmPackage from "../../package.json" with { type: "json" };
 
 export interface E2bCommandResult {
   stdout: string;
@@ -187,7 +188,10 @@ export function createSdkE2bClient(opts: SdkE2bClientOptions): E2bClient {
   let sdk: Promise<E2bSdk> | null = null;
   const loadSdk = (): Promise<E2bSdk> => {
     const loaded = (sdk ??= import("e2b").then(
-      (m) => m as unknown as E2bSdk,
+      (m) => {
+        m.ConnectionConfig.setIntegration(`qm/${qmPackage.version}`);
+        return m as unknown as E2bSdk;
+      },
       (e) => {
         sdk = null;
         throw new Error(`the e2b SDK is not installed: ${errText(e)}`);
