@@ -22,7 +22,7 @@ struct RootView: View {
 
   @State private var homePath: [Page] = []
   @Bindable var model: AppModel
-  @State private var selectedConversation: Conversation?
+  @State private var chat: ChatModel?
   @State private var showingConversations = false
   @AppStorage("appearance") private var appearance = "system"
   @AppStorage("webOnly") private var webOnly = false
@@ -64,7 +64,7 @@ struct RootView: View {
             }
             NativeConversationSections(
               conversations: visibleConversations, contexts: contexts,
-              selectedID: selectedConversation?.id, updatingIDs: model.updatingConversationIDs,
+              selectedID: chat?.conversation.id, updatingIDs: model.updatingConversationIDs,
               onOpen: open, actions: conversationActions
             )
             .id(model.client?.baseURL)
@@ -174,7 +174,7 @@ struct RootView: View {
       "Sign out of QM?", isPresented: $confirmingSignOut, titleVisibility: .visible
     ) {
       Button("Sign out", role: .destructive) {
-        selectedConversation = nil
+        chat = nil
         homePath = []
         showingConversations = true
         model.signOut()
@@ -183,24 +183,25 @@ struct RootView: View {
       Text("Signing out clears unsent drafts for this account on this device.")
     }
     .onChange(of: model.client?.baseURL) {
-      selectedConversation = nil
+      chat = nil
       homePath = []
       showingConversations = true
     }
     .modifier(
       ConversationDrawerEffects(
-        isOpen: $showingConversations, selected: selectedConversation,
+        isOpen: $showingConversations, selected: chat?.conversation,
         listVisible: homePath.isEmpty, phase: phase, model: model)
     )
     .task(id: webOnly) { await model.narrow(webOnly: webOnly) }
-    .onChange(of: model.notifiedConversation, initial: true) { _, conversation in
+    .onChange(of: model.identity == nil ? nil : model.notifiedConversation, initial: true) {
+      _, conversation in
       guard let conversation else { return }
       model.notifiedConversation = nil
       open(conversation)
     }
     .onChange(of: model.client?.hasSession) { _, hasSession in
       if hasSession == false {
-        selectedConversation = nil
+        chat = nil
         homePath = []
         showingConversations = true
         model.resetAfterSessionLoss()
@@ -208,10 +209,21 @@ struct RootView: View {
     }
   }
 
+  private func chatModel(_ conversation: Conversation) -> ChatModel? {
+    guard let client = model.client, let user = model.identity?.user else { return nil }
+    return ChatModel(
+      conversation: conversation, client: client, user: user,
+      knownSession: conversation.localOnly != true)
+  }
+
   private func open(_ conversation: Conversation) {
     UIApplication.shared.sendAction(
       #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-    selectedConversation = conversation
+    if chat?.conversation.threadRef != conversation.threadRef {
+      chat = chatModel(conversation)
+    } else {
+      chat?.adopt(conversation)
+    }
     homePath = []
     page = .main
     showingConversations = false
@@ -305,24 +317,19 @@ struct RootView: View {
       } else if page == .more {
         NavigationStack { MoreGrid(identity: identity, client: client) }
           .modifier(NavRoom())
-      } else if let conversation = selectedConversation {
-        NavigationStack {
-          ChatView(
-            model: ChatModel(
-              conversation: conversation, client: client, user: identity.user,
-              knownSession: conversation.localOnly != true))
-        }
-        .modifier(NavRoom(composer: true))
-        .id(conversation.id)
-        .environment(\.scenePhase, homePath.isEmpty ? phase : .background)
+      } else if let chat {
+        NavigationStack { ChatView(model: chat) }
+          .modifier(NavRoom(composer: true))
+          .id(ObjectIdentifier(chat))
+          .environment(\.scenePhase, homePath.isEmpty ? phase : .background)
       } else {
         QMTheme.paper.ignoresSafeArea()
-          .task { selectedConversation = model.newConversation() }
+          .task { if chat == nil { chat = model.newConversation().flatMap(chatModel) } }
       }
     }
   }
 
-  private var blankChat: Bool { page == .main && selectedConversation?.localOnly == true }
+  private var blankChat: Bool { page == .main && chat?.blank == true }
 
   private func newChat() {
     // Already on a blank chat: just bring it back instead of doing nothing.
