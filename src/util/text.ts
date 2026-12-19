@@ -101,13 +101,18 @@ export function trimTrailingSlashes(s: string): string {
   return trimTrailing(s, (char) => char === "/");
 }
 
+export function uniqueIndex(text: string, old: string): number | "missing" | "repeated" {
+  const at = old ? text.indexOf(old) : -1;
+  if (at < 0) return "missing";
+  return text.indexOf(old, at + 1) < 0 ? at : "repeated";
+}
+
 export function replaceUnique(
   text: string,
   old: string,
   next: string,
 ): { ok: true; at: number; text: string } | { ok: false; reason: "missing" | "repeated" } {
-  const at = old ? text.indexOf(old) : -1;
-  if (at < 0) return { ok: false, reason: "missing" };
-  if (text.indexOf(old, at + 1) >= 0) return { ok: false, reason: "repeated" };
+  const at = uniqueIndex(text, old);
+  if (typeof at !== "number") return { ok: false, reason: at };
   return { ok: true, at, text: text.slice(0, at) + next + text.slice(at + old.length) };
 }
