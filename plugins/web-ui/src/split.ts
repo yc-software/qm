@@ -38,7 +38,8 @@ import { paneKindEntry } from "./pane-kinds";
 import { focusComposerOnPaneClick, focusPaneComposer, preservingFocus } from "./pane-focus";
 import { tip } from "./tooltip";
 import { personaName, sessionPersonaChip } from "./personas";
-import { botDetailsShown, botHeaderTpl, isMainChat, sessionBot, type RailBot } from "./bot-details";
+import { botDetailsShown, isMainChat, sessionBot, type RailBot } from "./bot-details";
+import { BotChip } from "./bot-header";
 import { fireAndForgetMark } from "./fire-and-forget";
 import { icon } from "./icons";
 import { contextScope, contextsState, scopeCrumb } from "./contexts";
@@ -109,7 +110,6 @@ let pendingSeed: PendingSeed | null = null;
 const paneContents = new Map<string, PaneContent>();
 const paneTabs = new Set<PaneTab>();
 const groupActions = new Set<GroupActions>();
-const botChips = new Map<string, BotChip>();
 const stripDrops = new Set<StripDrop>();
 let paneDrag: PaneDrag | null = null;
 let dropPreview: SplitDropPreview | null = null;
@@ -195,7 +195,7 @@ function buildDock(): DockviewApi {
     disableTabsOverflowList: true,
     createComponent: () => new PaneContent(),
     createTabComponent: () => new PaneTab(),
-    createLeftHeaderActionComponent: () => new BotChip(),
+    createLeftHeaderActionComponent: () => new BotChip(paneBot),
     createRightHeaderActionComponent: () => new GroupActions(),
     createPrefixHeaderActionComponent: () => new StripDrop(),
     singleTabMode: "fullwidth",
@@ -288,7 +288,7 @@ function disposeDock(): void {
   paneContents.clear();
   paneTabs.clear();
   groupActions.clear();
-  botChips.clear();
+  BotChip.groups.clear();
   stripDrops.clear();
   toastEl = null;
 }
@@ -1358,27 +1358,6 @@ class StripDrop implements IHeaderActionsRenderer {
   }
 }
 
-class BotChip implements IHeaderActionsRenderer {
-  readonly element = document.createElement("span");
-  private groupId = "";
-
-  init(props: IGroupHeaderProps): void {
-    this.groupId = props.group.id;
-    botChips.set(this.groupId, this);
-    this.draw();
-  }
-
-  draw(): void {
-    const group = dockApi?.groups.find((g) => g.id === this.groupId);
-    const bot = paneBot(group?.activePanel ?? group?.panels[0] ?? null);
-    render(bot ? botHeaderTpl(bot) : nothing, this.element);
-  }
-
-  dispose(): void {
-    if (botChips.get(this.groupId) === this) botChips.delete(this.groupId);
-  }
-}
-
 class GroupActions implements IHeaderActionsRenderer {
   readonly element: HTMLElement;
   private activePanelChange: DockviewIDisposable | null = null;
@@ -1430,7 +1409,7 @@ class GroupActions implements IHeaderActionsRenderer {
     const sessionId =
       panel && !paneKindEntry(panelParams(panel)) ? (panelParams(panel).sessionId ?? paneSession(panel)?.id) : null;
     const maximized = props.api.isMaximized();
-    botChips.get(props.group.id)?.draw();
+    BotChip.groups.get(props.group.id)?.draw(panel);
     if (single) this.menuOpen = false;
     const closeMenu = (): void => {
       this.menuOpen = false;

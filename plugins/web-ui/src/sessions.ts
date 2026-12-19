@@ -1774,19 +1774,20 @@ export function archiveSessionById(sessionId: string): void {
 export async function clearMainChatById(sessionId: string): Promise<void> {
   const s = sessionsState.list.find((x) => x.id === sessionId);
   if (!s) return;
-  const shown = () => allConversations().find((conv) => conv.state.sessionId === s.id);
+  const shown = () => allConversations().filter((conv) => conv.state.sessionId === s.id);
   try {
     await clearMainChat(s.id);
     dropTranscript(s.id);
     const page = await fetchTranscript(s.id, { tailTurns: TAIL_TURNS });
-    const open = shown();
-    if (open) await openSessionInto(open, s, Promise.resolve(page));
+    await Promise.all(shown().map((open) => openSessionInto(open, s, Promise.resolve(page))));
     await refreshSessions({ silent: true });
   } catch (error) {
-    const open = shown();
-    if (!open) return reportHandledError("web:clear_main_chat", error);
-    open.composer.state.error = errMessage(error, "Couldn't clear this chat.");
-    open.redraw();
+    const panes = shown();
+    if (!panes.length) return reportHandledError("web:clear_main_chat", error);
+    for (const open of panes) {
+      open.composer.state.error = errMessage(error, "Couldn't clear this chat.");
+      open.redraw();
+    }
   }
 }
 
