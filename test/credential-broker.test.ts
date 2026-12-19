@@ -842,11 +842,17 @@ test("an armed turn merges through the broker only the head core cleared", async
 test("a scheduled merge must clear its current watch after GitHub checks and before the write", async () => {
   const sha = "a".repeat(40),
     from = "c".repeat(40);
-  const run = async (queueEnabled: boolean, permission: { firstFireAt: number } | string) => {
+  const attempted = new Set<string>();
+  const run = async (
+    queueEnabled: boolean,
+    permission: { firstFireAt: number } | string,
+    watch = "abc",
+    timeout = false,
+  ) => {
     const cap = captureFetch(JSON.stringify(githubPull(sha, from, queueEnabled)));
     const result = await brokerCredentialCall(
       base({
-        claims: { ...claims(["github"]), autoPilot: true, threadRef: "cron:abc:fire:123" },
+        claims: { ...claims(["github"]), autoPilot: true, threadRef: `cron:${watch}:fire:123` },
         body: {
           credential: "github",
           method: "PUT",
@@ -854,12 +860,25 @@ test("a scheduled merge must clear its current watch after GitHub checks and bef
           body: JSON.stringify({ sha }),
         },
         reader: reader({ slug: "github", host: "api.github.com", allowedMethods: ["GET", "POST", "PUT"] }),
-        fetchImpl: cap.fetch,
+        fetchImpl: async (url, init) => {
+          const result = await cap.fetch(url, init);
+          if (timeout && init.method === "PUT") throw new Error("timeout");
+          return result;
+        },
         reviews: clearedReview(sha, from),
         scheduledSubmission: async (id, target) => {
-          assert.equal(id, "abc");
+          assert.equal(id, watch);
           assert.equal(target.number, 7);
-          return permission;
+          return typeof permission === "string"
+            ? permission
+            : {
+                schedule: permission,
+                claimDirect: async () => {
+                  if (attempted.has(id)) return false;
+                  attempted.add(id);
+                  return true;
+                },
+              };
         },
       }),
     );
@@ -867,8 +886,15 @@ test("a scheduled merge must clear its current watch after GitHub checks and bef
   };
   assert.deepEqual(await run(false, "Watch stopped"), [403, ["POST"]]);
   const once = { firstFireAt: Date.now() };
-  assert.deepEqual(await run(false, once), [200, ["POST", "PUT"]]);
   assert.deepEqual(await run(true, once), [403, ["POST"]]);
+  assert.equal(attempted.size, 0);
+  const raced = await Promise.all([run(false, once, "abc", true), run(false, once, "abc", true)]);
+  assert.deepEqual(raced.sort(), [
+    [403, ["POST"]],
+    [502, ["POST", "PUT"]],
+  ]);
+  assert.deepEqual(await run(false, once), [403, ["POST"]]);
+  assert.deepEqual(await run(false, once, "def"), [200, ["POST", "PUT"]]);
 });
 
 test("an armed merge is held with GitHub's reason unless the pull request is open at the reviewed head and base", async () => {
@@ -1126,7 +1152,10 @@ test("the broker queues a reviewed PR on a required queue without issuing a dire
     brokerCredentialCall({
       ...options,
       claims: { ...options.claims, threadRef: "cron:abc:fire:123" },
-      scheduledSubmission: async () => ({ everyMs: 60000, until }),
+      scheduledSubmission: async () => ({
+        schedule: { everyMs: 60000, until },
+        claimDirect: async () => assert.fail("queue path consumed a direct attempt"),
+      }),
     });
   assert.equal((await scheduled(Date.now() + 30000)).status, 403);
   assert.deepEqual(writes, []);

@@ -70,8 +70,12 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       orgScopeId: orgScope,
       reader,
       appBorrows: appBorrows(ctx),
-      scheduledSubmission: async (id, target) =>
-        watchSubmissionSchedule(await app.getCron(id), deps.sessions, capability!, target),
+      scheduledSubmission: async (id, target) => {
+        const watch = await deps.crons.get(id);
+        const schedule = await watchSubmissionSchedule(watch, deps.sessions, capability!, target);
+        if (typeof schedule === "string") return schedule;
+        return { schedule, claimDirect: () => deps.crons.claimDirectMerge(watch!) };
+      },
       fetchImpl: deps.brokerFetch ?? realBrokerFetch,
       usage: deps.credentialUsage,
       audit,

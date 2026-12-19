@@ -47,6 +47,33 @@ test("concurrent watch handoffs reuse the first task without changing its deadli
   await assert.rejects(store.create({ ...watch, schedule: { everyMs: 60_000 } }), /bounded/);
 });
 
+test("a direct merge claim survives a lost response, recovery and scheduler updates", async () => {
+  const backing = testMap<Cron>();
+  const open = () => createCronStore(backing, { fires: createPostgresCronFireStore(testDatabaseUrl()) });
+  const store = open();
+  const input = {
+    ...base,
+    watchKey: "github.com/example/app#42",
+    watchSubmitSha: "a".repeat(40),
+    sessionRef: "chat",
+    schedule: { firstFireAt: Date.now() },
+    directMergeClaimed: true,
+  };
+  const watch = await store.create(input);
+  assert.equal(watch.directMergeClaimed, undefined);
+  assert.equal(await store.claimDirectMerge({ ...watch, owner: "other" }), false);
+  const attempts = await Promise.all([store.claimDirectMerge(watch), open().claimDirectMerge(watch)]);
+  assert.deepEqual(attempts.sort(), [false, true]);
+  const recovered = open();
+  const patch = { title: "changed", directMergeClaimed: false };
+  await recovered.updateLinked(watch.id, patch, {});
+  const after = await recovered.create(input);
+  assert.equal(after.directMergeClaimed, true);
+  assert.equal(await recovered.claimDirectMerge(after), false);
+  await recovered.markFired(watch, Date.now());
+  assert.equal((await store.get(watch.id))?.directMergeClaimed, true);
+});
+
 test("pending watch lookup reads one scoped batch regardless of repeated keys and unrelated history", async (t) => {
   const store = createCronStore(createPostgresMap<Cron>(testPgPool(), "crons"), {
     fires: createPostgresCronFireStore(testDatabaseUrl()),

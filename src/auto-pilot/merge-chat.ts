@@ -9,7 +9,7 @@ import { PARENT_INTERRUPT, USER_STOP, USER_STOP_ALL } from "../sessions/session-
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { Tenant } from "../tenants/context.ts";
 
-export const CHAT_PAGE = 50;
+const CHAT_PAGE = 50;
 const spoke = (item: Item): boolean => isUserItem(item) && !isHidden(item) && !isOverheard(item);
 
 export async function chatBefore(
@@ -94,18 +94,30 @@ export async function followUps(
   { sessionId, reply }: { sessionId: string; reply: Item },
   run: Run,
   replied: Run,
-  limit?: number,
+  signal?: AbortSignal,
 ): Promise<
   | { evidence: Reply[]; inputs: ChatInput[]; lastUserItem: Item; completed: Record<string, number> }
   | { why: string; stopped?: true }
 > {
   const { actor, conversation, text } = replied.request;
-  const items = await sessions.getItems(sessionId, {
-    sinceSeq: reply.seq,
-    messagesOnly: "user",
-    ...(limit === undefined ? {} : { limit: limit + 1 }),
-  });
-  if (limit !== undefined && items.length > limit) return { why: "Follow-up evidence exceeds one chat page" };
+  const pages: Item[][] = [];
+  for (let beforeSeq: number | undefined; ;) {
+    signal?.throwIfAborted();
+    const page = await sessions.getItems(sessionId, {
+      sinceSeq: reply.seq,
+      ...(beforeSeq === undefined ? {} : { beforeSeq }),
+      messagesOnly: "user",
+      limit: CHAT_PAGE,
+    });
+    const first = page[0]?.seq;
+    if (first === undefined || (beforeSeq !== undefined && first >= beforeSeq))
+      return { why: "Incomplete follow-up evidence" };
+    pages.push(page);
+    if (first === reply.seq) break;
+    if (page.length < CHAT_PAGE) return { why: "Missing original message" };
+    beforeSeq = first;
+  }
+  const items = pages.reverse().flat();
   const [original, ...later] = items.filter(spoke);
   if (
     original?.kind !== "UserMessage" ||

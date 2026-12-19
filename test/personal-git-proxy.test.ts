@@ -364,6 +364,10 @@ test("a live personal PR creation arms one bounded watch only for the author's r
   assert.match(log, /classification: Error/);
   assert.doesNotMatch(log, /private reviewer|private nested/);
   assert.equal((await jobs()).length, 4);
+  await built.sessions.appendMany(
+    { sessionId: session.id, turnId: run.id },
+    Array.from({ length: 101 }, () => ({ kind: "UserMessage" as const, hidden: true, text: "Tool receipt", body: {} })),
+  );
   const before = calls;
   steer = true;
   answer = "submit";

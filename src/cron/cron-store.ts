@@ -117,6 +117,7 @@ export interface CronStore {
   retireCompleted(fired: Pick<Cron, "id" | "schedule">): Promise<void>;
   markAttempted(id: string, at: number): Promise<void>;
   defer(id: string, until: number): Promise<void>;
+  claimDirectMerge(watch: Cron): Promise<boolean>;
   claimSlot(id: string, scheduledAt: number, at: number): Promise<boolean>;
   unclaimSlot(
     fired: Pick<Cron, "id" | "schedule">,
@@ -255,7 +256,7 @@ export function createCronStore(
     pendingWatches: (tenant, ownerScopeId, owner, sessionRefs, since) =>
       backing.transaction(tenant, async (client) => {
         const { rows } = await client.query<{ watch: Cron }>(
-          `SELECT json - ARRAY['action','script','message','destination','lastFireNote','title','runtime','watchSubmitSha','watchedHeadSha'] AS watch
+          `SELECT json - ARRAY['action','script','message','destination','lastFireNote','title','runtime','watchSubmitSha','watchedHeadSha','directMergeClaimed'] AS watch
          FROM crons
          WHERE tenant_id = $1 AND lower(json->>'ownerScopeId') = lower($2) AND json->>'ownerScopeId' = $2
            AND json->>'owner' = $3 AND json->>'sessionRef' = ANY($4::text[]) AND json->'enabled' = 'true'::jsonb
@@ -366,6 +367,24 @@ export function createCronStore(
       await backing.update(fired.id, (cron) =>
         isDeepStrictEqual(cron.schedule, fired.schedule) ? { ...cron, enabled: false } : cron,
       );
+    },
+    async claimDirectMerge(watch) {
+      let claimed = false;
+      await backing.update(watch.id, (cron) => {
+        claimed = false;
+        if (
+          !cron.watchKey ||
+          !cron.watchSubmitSha ||
+          cron.directMergeClaimed ||
+          !hasPendingFire(cron) ||
+          (cron.schedule.until !== undefined && Date.now() > cron.schedule.until) ||
+          !isDeepStrictEqual(cron, watch)
+        )
+          return cron;
+        claimed = true;
+        return { ...cron, directMergeClaimed: true };
+      });
+      return claimed;
     },
     async claimSlot(id, scheduledAt, at) {
       let claimed = false;

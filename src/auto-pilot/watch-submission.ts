@@ -14,6 +14,7 @@ export async function watchSubmissionSchedule(
 ): Promise<Cron["schedule"] | string> {
   if (!cron || !hasPendingFire(cron)) return "The scheduled check is missing or stopped.";
   if (cron.owner !== actor.actorId || cron.ownerScopeId !== actor.scopeId) return "The watch owner or scope changed.";
+  if (cron.directMergeClaimed) return "This watch already attempted a direct merge. Check its status; do not retry.";
   if (!cron.watchKey) return "Only a PR watch can submit from a scheduled check.";
   if (cron.watchKey !== pullWatchKey(target)) return "The watch is for a different pull request.";
   if (!cron.watchSubmitSha) return "This watch is read-only.";

@@ -184,9 +184,14 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
     const task = { schedule: { firstFireAt: Date.now() + 600000 }, action: "Check CI" };
     const create = (fields: object) => post("/v1/crons", { ...task, ...fields }, headers);
     const { cron: watch } = (await (await create({ watchKey: "github.com/example/app#42" })).json()) as any;
-    const spoof = { watchedHeadSha: "b".repeat(40) };
-    assert.equal((await create({ ...spoof, watchKey: watch.watchKey })).status, 400);
-    assert.equal((await patch(`/v1/crons/${watch.id}`, { ...spoof, title: "Renamed" }, headers)).status, 400);
+    for (const spoof of [
+      { watchedHeadSha: "b".repeat(40) },
+      { directMergeClaimed: true },
+      { directMergeClaimed: false },
+    ]) {
+      assert.equal((await create({ ...spoof, watchKey: watch.watchKey })).status, 400);
+      assert.equal((await patch(`/v1/crons/${watch.id}`, { ...spoof, title: "Renamed" }, headers)).status, 400);
+    }
     assert.deepEqual(await built.crons.get(watch.id), watch);
     const collision = await create({});
     assert.equal(collision.status, 400);
