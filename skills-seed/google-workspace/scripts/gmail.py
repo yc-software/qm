@@ -59,6 +59,8 @@ def send(method: str, url: str, what: str, body: dict | str | None = None,
     tok = os.environ.get("VAULT_TOKEN_GMAIL_GOOGLEAPIS_COM", "")
     base, cap = os.environ.get("AGENT_API_URL", ""), os.environ.get("AGENT_API_TOKEN", "")
     head = None
+    if tok and ACCOUNT:
+        sys.exit("cannot select an app connection with a direct Gmail token")
     if tok:
         cmd = ["curl", "-sS", "--max-time", "60", "-X", method,
                "-H", f"Authorization: Bearer {tok}", "-H", f"Content-Type: {content_type}",
@@ -382,6 +384,7 @@ def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--account", help="app connection id (ca_...) when several Gmail connections match")
     sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("check-read")
     s = sub.add_parser("search")
     s.add_argument("query")
     s.add_argument("--limit", type=lambda v: max(1, int(v)), default=10)
@@ -407,7 +410,12 @@ def main() -> None:
     a = p.parse_args()
     ACCOUNT = a.account
 
-    if a.cmd == "search":
+    if a.cmd == "check-read":
+        result = call("GET", "messages", query={"q": "in:inbox", "maxResults": 1, "fields": "resultSizeEstimate"})
+        if not isinstance(result, dict) or type(result.get("resultSizeEstimate")) is not int:
+            sys.exit("Gmail did not confirm inbox search access")
+        print(json.dumps({"readable": True, **({"accountId": ACCOUNT} if ACCOUNT else {})}))
+    elif a.cmd == "search":
         msgs, page = [], None
         while len(msgs) < a.limit:
             q = {"q": a.query, "maxResults": min(a.limit - len(msgs), 100),

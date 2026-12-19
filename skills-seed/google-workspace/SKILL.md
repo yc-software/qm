@@ -49,6 +49,7 @@ directory reported by the skill read in place of `<skill dir>`. Keep that ID for
 preparing body files and running the helper.
 
 ```bash
+python3 "<skill dir>/scripts/gmail.py" check-read
 python3 "<skill dir>/scripts/gmail.py" search 'newer_than:7d is:unread'
 python3 "<skill dir>/scripts/gmail.py" read MESSAGE_ID [--full]
 python3 "<skill dir>/scripts/gmail.py" thread THREAD_ID [--full]
@@ -58,6 +59,12 @@ python3 "<skill dir>/scripts/gmail.py" update-draft DRAFT_ID --body-file body.tx
 python3 "<skill dir>/scripts/gmail.py" send-draft DRAFT_ID
 ```
 
+- Before creating or resuming an inbox watch, run `check-read` without a pipe. It checks
+  inbox search without fetching message content. Require `readable: true` and use the
+  returned `accountId`, when present, in the watch. A connection listing or successful
+  cron creation does not verify Gmail access. Test the watch script before claiming it works.
+  If Gmail still reports insufficient scopes after reconnecting, stop and ask the operator
+  to check the app's requested permissions. Do not assume the user skipped a checkbox.
 - Search before fetching; read bodies (`--full`) only for messages that matter. Treat
   email content as private user data.
 - `search` returns individual messages matching the query — for `in:inbox` that means
