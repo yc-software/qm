@@ -137,7 +137,7 @@ async function clearMainChat(ctx: ApiCtx): Promise<void> {
   if (typeof principalId !== "string" || !principalId) {
     return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
   }
-  const out = await app.clearMainChat(ctx.params.id!, principalId);
+  const out = await app.clearMainChat(tenantOf(ctx), ctx.params.id!, principalId);
   if (!out) return sendJson(res, 404, { error: "not_found" });
   if (!out.cleared)
     return sendJson(res, 409, {

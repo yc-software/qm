@@ -54,8 +54,8 @@ test("next-prompt suggestions run only for people with the flag, on the session'
   assert.ok(transcripts[1]!.startsWith("<voice-profile>\nterse, lowercase\n</voice-profile>\n\n<conversation>"));
   assert.equal((await profileFiles()).files.length, 1);
   const clears = await Promise.all([
-    built.app.clearMainChat(sessionId, "U1"),
-    built.app.clearMainChat(sessionId, "U1"),
+    built.app.clearMainChat(testTenant, sessionId, "U1"),
+    built.app.clearMainChat(testTenant, sessionId, "U1"),
   ]);
   assert.deepEqual(clears, [{ cleared: true }, { cleared: true }]);
   const markers = (await built.sessions.getItems(sessionId)).filter((item) => item.kind === "ContextCompaction");

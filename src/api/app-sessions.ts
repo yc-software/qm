@@ -19,7 +19,7 @@ import { isUserItem, type Item, messageTs, placedSeq, proseText } from "../sessi
 import { orgId as orgIdOf } from "../config.ts";
 import { actsAsScope, canonicalScopeId, isSystemActor, parseScopeId, personalScope, scopeId } from "../types.ts";
 import { accountOf } from "../surfaces/contract.ts";
-import { ambientTenant, type Tenant } from "../tenants/context.ts";
+import type { Tenant } from "../tenants/context.ts";
 import { uuidSchema } from "../util/ids.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { reportFailure } from "../util/errors.ts";
@@ -1429,10 +1429,9 @@ export function createSessionMethods(
       return deps.advisoryLock.withLock("session-tree-admission", detach);
     },
 
-    async clearMainChat(sessionId, principalId) {
+    async clearMainChat(tenant, sessionId, principalId) {
       const session = await sessionForViewer(sessionId, principalId);
       if (!session || !ownsMainChat(principalId, session, session.personaId)) return null;
-      const tenant = ambientTenant();
       const busy = async () => {
         const [runs, approvals, goals] = await Promise.all([
           deps.runs.inFlightForThread(session.threadRef),
