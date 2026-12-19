@@ -82,7 +82,7 @@
 }
 .channel-row-more {
   color: var(--muted-foreground);
-  font-size: var(--font-12);
+  font-size: var(--font-12-5);
 }
 .channel-row-tail .bot-presence,
 .split-pane-title > .bot-avatar .bot-presence,
@@ -92,6 +92,13 @@
   width: 9px;
   height: 9px;
   border-width: 1.5px;
+}
+.channel-line .bot-presence {
+  right: -3px;
+  bottom: -3px;
+  width: 12px;
+  height: 12px;
+  border-width: 2px;
 }
 .channel-row-tail .bot-avatar-tile,
 .pane-channel-chip .bot-avatar-tile {
@@ -172,7 +179,7 @@
 }
 .channel-line-sub {
   color: var(--muted-foreground);
-  font-size: var(--font-12);
+  font-size: var(--font-12-5);
 }
 .channel-line-sub:empty {
   display: none;
@@ -202,7 +209,7 @@
   border-radius: 12px;
   background: var(--background);
   color: var(--muted-foreground);
-  font-size: var(--font-12);
+  font-size: var(--font-12-5);
 }
 @container pane-group (max-width: 620px) {
   .pane-channel-chip {
@@ -230,6 +237,7 @@
   border-width: 1.5px;
 }
 .channel-row-tail .bot-presence::after,
+.channel-line .bot-presence::after,
 .split-pane-title > .bot-avatar .bot-presence::after,
 .pane-channel-chip .bot-presence::after,
 .context-row-bots .bot-presence::after {
@@ -241,5 +249,5 @@
 .bot-details > .status {
   margin: 14px 0 0;
   color: var(--destructive);
-  font-size: var(--font-12);
+  font-size: var(--font-12-5);
 }
