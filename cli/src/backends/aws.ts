@@ -3660,6 +3660,8 @@ function awsPublicFrontDoor(config: QmConfig): AwsPublicFrontDoor {
   return { loadBalancerArn: loadBalancer.LoadBalancerArn, dnsName: loadBalancer.DNSName, listener };
 }
 
+const CLOUDFRONT_CACHING_DISABLED_POLICY_ID = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad";
+
 function assertCloudFrontLayerTarget(config: QmConfig, url: URL, target: string): void {
   interface Distribution {
     DomainName?: string;
@@ -3690,12 +3692,14 @@ function assertCloudFrontLayerTarget(config: QmConfig, url: URL, target: string)
   const distribution = matches.length === 1 ? matches[0] : undefined;
   const behavior = distribution?.DefaultCacheBehavior;
   const origin = distribution?.Origins?.Items?.find((item) => item.Id === behavior?.TargetOriginId);
+  const cachingDisabled =
+    behavior?.CachePolicyId === CLOUDFRONT_CACHING_DISABLED_POLICY_ID ||
+    (!behavior?.CachePolicyId && behavior?.MaxTTL === 0);
   if (
     !distribution?.Enabled ||
     distribution.Status !== "Deployed" ||
     distribution.ContinuousDeploymentPolicyId ||
-    behavior?.MaxTTL !== 0 ||
-    behavior.CachePolicyId ||
+    !cachingDisabled ||
     distribution.CacheBehaviors?.Quantity !== 0 ||
     (behavior?.FunctionAssociations?.Quantity ?? 0) !== 0 ||
     (behavior?.LambdaFunctionAssociations?.Quantity ?? 0) !== 0 ||
