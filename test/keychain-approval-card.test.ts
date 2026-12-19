@@ -5,12 +5,12 @@ import {
   approvalCardDestination,
   approvalWaitingDestination,
   createKeychainApprovals,
+  keychainWaitingText,
 } from "../src/credentials/keychain-approval.ts";
 import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import {
   keychainApprovalMessage,
-  keychainWaitingMessage,
   deliverKeychainCard,
   registerKeychainApprovalActions,
 } from "../src/slack/keychain-approvals.ts";
@@ -54,7 +54,7 @@ async function fixture() {
     listContexts: async () => [{ scopeId: ask.requesterScopeId, name: "the Reports conversation" }],
   } as unknown as Pick<App, "belongsToScope" | "listContexts">;
   const identity = createIdentityService(testMap(), { externalMembers: testMap() });
-  const enqueued: Array<{ destination: { target: string; keychainAskId?: string }; idempotencyKey?: string }> = [];
+  const enqueued: any[] = [];
   const approvals = createKeychainApprovals({
     deliveries: {
       enqueue: async (d: any) => {
@@ -315,24 +315,15 @@ test("approval labels use the owner's session title without exposing inaccessibl
 
 test("the card reaches only the owner; a shared Slack conversation gets a buttonless waiting line", () => {
   const ask = { id: "a1", ownerId: "alice", requesterId: "bob", requesterScopeId: "channel:C1" } as KeychainAsk;
-  const slack = { type: "slack", target: "C1:1.2", audienceScopeId: "channel:C1" } as const;
-  const inChannel = { ...ask, requesterDestination: slack };
-  assert.equal(approvalCardDestination(inChannel)!.target, "alice", "a channel ask is decided in the owner's DM");
-  assert.deepEqual(approvalWaitingDestination(inChannel), { ...slack, keychainAskId: "a1" });
-  const group = { type: "group", target: "G1:1.2", audienceScopeId: "group:G1" };
-  const inGroup = { ...ask, requesterScopeId: "group:G1", requesterDestination: group } as KeychainAsk;
-  assert.equal(approvalCardDestination(inGroup)!.target, "alice");
-  assert.equal(approvalWaitingDestination(inGroup)!.target, "G1:1.2");
-  const dm = { type: "slack", target: "D1:1.2", audienceScopeId: personalScope("alice") };
-  const inDm = { ...ask, requesterId: "alice", requesterScopeId: personalScope("alice"), requesterDestination: dm };
-  assert.deepEqual(approvalCardDestination(inDm), { ...dm, keychainAskId: "a1" }, "the owner's own DM keeps it");
-  assert.equal(approvalWaitingDestination(inDm), null);
-  const bookface = {
-    ...ask,
-    requesterDestination: { type: "generic-chat", target: "g", audienceScopeId: "channel:C1" },
+  const routes = (scope: string, type: string, target: string) => {
+    const at = { ...ask, requesterScopeId: scope, requesterDestination: { type, target, audienceScopeId: scope } };
+    return [approvalCardDestination(at as KeychainAsk)?.target, approvalWaitingDestination(at as KeychainAsk)?.target];
   };
-  assert.equal(approvalCardDestination(bookface)!.target, "g", "hosts that hide others' buttons keep it in place");
-  assert.equal(approvalWaitingDestination(bookface), null);
+  assert.deepEqual(routes("channel:C1", "slack", "C1:1.2"), ["alice", "C1:1.2"], "channel: card to the owner");
+  assert.deepEqual(routes("group:G1", "group", "G1:1.2"), ["alice", "G1:1.2"]);
+  assert.deepEqual(routes(personalScope("bob"), "slack", "D2"), ["alice", "D2"], "the requester's own DM");
+  assert.deepEqual(routes(personalScope("alice"), "slack", "D1"), ["D1", undefined], "the owner's DM keeps it");
+  assert.deepEqual(routes("channel:C1", "generic-chat", "g"), ["g", undefined], "hosts gate buttons themselves");
   const web = { type: "web", target: "web:x" };
   assert.equal(approvalCardDestination({ ...ask, requesterId: "alice", requesterDestination: web }), null);
   assert.equal(
@@ -421,7 +412,7 @@ test("a channel ask shows the channel a waiting line without buttons and settles
     requesterDestination: channel,
     purpose: "Audit the doc",
   });
-  const [posts, updates]: any[][] = [[], []];
+  const [posts, updates]: [any[], any[]] = [[], []];
   const key = `ask:${ask.id}:waiting`;
   const client = {
     conversations: {
@@ -437,15 +428,19 @@ test("a channel ask shows the channel a waiting line without buttons and settles
     },
   };
   const core = { keychainApprovals: f.approvals } as unknown as SlackCoreClient;
-  const waiting = { idempotencyKey: key, destination: approvalWaitingDestination(ask)! };
-  await deliverKeychainCard(core, client, waiting, "C1", "7.7", undefined);
-  assert.equal(posts.length, 1);
-  assert.deepEqual(
-    posts[0].blocks.map((b: any) => [b.type, b.elements[0].text]),
-    [["context", "⏳ Waiting on the credential owner to allow their aws credential here."]],
+  const waiting = { text: keychainWaitingText("Alice", "aws"), idempotencyKey: key };
+  await deliverKeychainCard(
+    core,
+    client,
+    { ...waiting, destination: approvalWaitingDestination(ask)! },
+    "C1",
+    "7.7",
+    undefined,
   );
-  const view = (await f.approvals.card(ask.id))!;
-  assert.match(keychainWaitingMessage({ ...view, ownerName: "Alice" }).text, /Waiting on Alice/);
+  assert.deepEqual(
+    posts.map((p) => p.blocks.map((b: any) => [b.type, b.elements[0].text])),
+    [[["context", "⏳ Waiting on Alice to allow their aws credential here."]]],
+  );
 
   await f.approvals.decide(ask.id, { externalId: "alice@example.com" }, "once");
   const synced = f.enqueued.filter((d) => d.idempotencyKey?.startsWith(`ask:${ask.id}:`));
@@ -470,7 +465,7 @@ test("the card is posted without a preview of the conversation it links", async 
     chat: { postMessage: async (args: Record<string, unknown>) => (posts.push(args), { ts: "5.5" }) },
   };
   const core = { keychainApprovals: f.approvals } as unknown as SlackCoreClient;
-  const notice = { idempotencyKey: `ask:${f.ask.id}:notice`, destination: { keychainAskId: f.ask.id } };
+  const notice = { text: "", idempotencyKey: `ask:${f.ask.id}:notice`, destination: { keychainAskId: f.ask.id } };
   await deliverKeychainCard(core, client, notice, "D1", undefined, undefined);
   assert.deepEqual(
     posts.map((post) => post.unfurl_links),

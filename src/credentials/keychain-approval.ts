@@ -14,7 +14,7 @@ import {
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
 import { principalDestination } from "../reach/reach.ts";
 import { samePerson } from "../directory/person.ts";
-import { swallow, swallowAs } from "../util/errors.ts";
+import { swallow } from "../util/errors.ts";
 
 export interface KeychainApprovalView {
   ask: KeychainAsk;
@@ -26,7 +26,6 @@ export interface KeychainApprovalView {
   seq?: number;
   slack?: { channel: string; ts: string };
   mode?: "once" | "standing";
-  ownerName?: string;
 }
 
 export interface KeychainApprovals {
@@ -52,27 +51,34 @@ export function approvalCardDestination(ask: KeychainAsk): Destination | null {
   const own = samePerson(ask.ownerId, ask.requesterId);
   if (d?.type === "web" && own) return null;
   if (
-    d &&
-    !sharedSlackAsk(ask) &&
-    (d.type === "principal"
-      ? ownersAlone(d, ask.ownerId)
-      : d.type !== "web" && d.audienceScopeId === ask.requesterScopeId)
+    d?.type === "principal"
+      ? samePerson(d.target, ask.ownerId)
+      : d &&
+        d.type !== "web" &&
+        d.audienceScopeId === ask.requesterScopeId &&
+        (!SLACK_DELIVERY_TYPES.includes(d.type) || ownersAlone(d, ask.ownerId))
   )
-    return { ...d, keychainAskId: ask.id };
+    return { ...d!, keychainAskId: ask.id };
   const card = { ...principalDestination(ask.ownerId, ask.requesterId), keychainAskId: ask.id };
   return d?.persona ? wornOn(card, d.persona, slackAppOf(d)) : card;
 }
-
-export const KEYCHAIN_WAITING_KEY = "waiting";
 
 export function approvalWaitingDestination(ask: KeychainAsk): Destination | null {
   const d = sharedSlackAsk(ask);
   return d ? { ...d, keychainAskId: ask.id } : null;
 }
 
+export function keychainCardKey(id: string, kind: "notice" | "resolved" | "waiting" | "waiting:resolved"): string {
+  return `ask:${id}:${kind}`;
+}
+
+export function keychainWaitingText(ownerName: string | undefined, service: string): string {
+  return `⏳ Waiting on ${ownerName ?? "the credential owner"} to allow their ${service} credential here.`;
+}
+
 export function createKeychainApprovals(deps: {
   keychain: Keychain;
-  app: Pick<App, "belongsToScope" | "listContexts"> & Partial<Pick<App, "directoryMember">>;
+  app: Pick<App, "belongsToScope" | "listContexts">;
   identity: IdentityService;
   sessions: SessionStore;
   audit?: AuditLog;
@@ -81,10 +87,9 @@ export function createKeychainApprovals(deps: {
 }): KeychainApprovals {
   const { keychain, app, identity, sessions } = deps;
   async function syncCards(ask: KeychainAsk): Promise<void> {
-    const id = ask.id;
     const cards: Array<[Destination | null, string]> = [
-      [approvalCardDestination(ask), `ask:${id}:resolved`],
-      [approvalWaitingDestination(ask), `ask:${id}:${KEYCHAIN_WAITING_KEY}:resolved`],
+      [approvalCardDestination(ask), keychainCardKey(ask.id, "resolved")],
+      [approvalWaitingDestination(ask), keychainCardKey(ask.id, "waiting:resolved")],
     ];
     for (const [destination, idempotencyKey] of cards)
       if (destination)
@@ -117,7 +122,6 @@ export function createKeychainApprovals(deps: {
       slack?.[2] ??
       ask.requesterDestination?.threadTs;
     const grant = ask.grantId ? await keychain.getGrant(ask.grantId) : null;
-    const owner = await app.directoryMember?.(ask.ownerId).catch(swallowAs("keychain: owner name", null));
     return {
       ask,
       service: credential.service,
@@ -130,7 +134,6 @@ export function createKeychainApprovals(deps: {
         : {}),
       ...(slack && slackTs ? { slack: { channel: slack[1]!, ts: slackTs } } : {}),
       ...(grant ? { mode: grant.mode } : {}),
-      ...(owner?.displayName ? { ownerName: owner.displayName } : {}),
     };
   }
   return {
