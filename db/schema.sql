@@ -893,16 +893,6 @@ CREATE FUNCTION public.claim_reclaimable_file_edit_blobs() RETURNS TABLE(tenant_
    RETURNING target.tenant_id, target.blob_key || ' ' || target.claim_token::text AS id
 $$;
 
-CREATE FUNCTION public.claim_render_app_storage() RETURNS TABLE(tenant_id uuid, id text)
-    LANGUAGE sql SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    AS $$ SELECT tenant_id, id FROM render_app_storage WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) ORDER BY tenant_id, id $$;
-
-CREATE FUNCTION public.claim_render_app_storage_tenants() RETURNS TABLE(tenant_id uuid, id text)
-    LANGUAGE sql SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    AS $$ SELECT DISTINCT tenant_id, 'render_app_storage'::text FROM render_app_storage WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
-
 CREATE FUNCTION public.claim_render_deploy_bodies() RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -3212,12 +3202,6 @@ CREATE TABLE public.qm_settings (
     updated_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
-CREATE TABLE public.render_app_storage (
-    id text NOT NULL,
-    json jsonb NOT NULL,
-    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
-);
-
 CREATE TABLE public.render_deploy_bodies (
     id text NOT NULL,
     json jsonb NOT NULL,
@@ -4090,9 +4074,6 @@ ALTER TABLE ONLY public.prompt_snapshots
 
 ALTER TABLE ONLY public.qm_settings
     ADD CONSTRAINT qm_settings_pkey PRIMARY KEY (key);
-
-ALTER TABLE ONLY public.render_app_storage
-    ADD CONSTRAINT render_app_storage_pkey PRIMARY KEY (tenant_id, id);
 
 ALTER TABLE ONLY public.render_deploy_bodies
     ADD CONSTRAINT render_deploy_bodies_pkey PRIMARY KEY (tenant_id, id);
@@ -5054,9 +5035,6 @@ ALTER TABLE ONLY public.projects
 ALTER TABLE ONLY public.prompt_snapshots
     ADD CONSTRAINT prompt_snapshots_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
-ALTER TABLE ONLY public.render_app_storage
-    ADD CONSTRAINT render_app_storage_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
-
 ALTER TABLE ONLY public.render_deploy_bodies
     ADD CONSTRAINT render_deploy_bodies_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
@@ -5455,8 +5433,6 @@ ALTER TABLE public.projects ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.prompt_snapshots ENABLE ROW LEVEL SECURITY;
 
-ALTER TABLE public.render_app_storage ENABLE ROW LEVEL SECURITY;
-
 ALTER TABLE public.render_deploy_bodies ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.render_deploy_credentials ENABLE ROW LEVEL SECURITY;
@@ -5763,8 +5739,6 @@ CREATE POLICY tenant_isolation ON public.projects USING ((tenant_id = public.qm_
 
 CREATE POLICY tenant_isolation ON public.prompt_snapshots USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
-CREATE POLICY tenant_isolation ON public.render_app_storage USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
-
 CREATE POLICY tenant_isolation ON public.render_deploy_bodies USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.render_deploy_credentials USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
@@ -5961,3 +5935,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0060-t
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0061-title-main-chats', 'aaf12c6d5a500cf4915a12e59780b09bdb38cc98302e623b4ddb3a47171de0b4');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0062-claim-pending-reports', 'e8b670c3216c1be84605cb65eecab8a757f5d52f8e41e9d41e52eca5eb5535ff');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0063-run-pending-reports-index', 'e82612378799481bd2367c4ab2bb61af75b1c7f7e6a6765bc6c78ca8720bbc9d');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0064-drop-render-app-storage', '893c84f809e4116504a7e88fd7ad4dbd64c961c35e3843ca6f98a90ae4a945af');
