@@ -1,6 +1,7 @@
 import { emojiCompletion, type MentionSource } from "./emoji-completion";
 import { html, nothing, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
+import { customEmojiRows } from "./project-icon";
 
 export function composerInput(options: {
   value: string;
@@ -15,7 +16,7 @@ export function composerInput(options: {
 }): TemplateResult {
   return html`<textarea
     class="composer-input"
-    ${emojiCompletion(options.value, options.mentions)}
+    ${emojiCompletion(options.value, options.mentions, customEmojiRows)}
     dir="auto"
     rows="1"
     aria-label=${options.label ?? nothing}
@@ -29,6 +30,9 @@ export function composerInput(options: {
   ></textarea>`;
 }
 
+export const isMac = ["Mac", "iPhone", "iPad", "iPod"].some((p) => navigator.platform.startsWith(p));
+export const modKey = isMac ? "⌘" : "Ctrl+";
+
 export function imeComposing(event: KeyboardEvent): boolean {
   return event.isComposing || event.keyCode === 229;
 }
@@ -37,14 +41,15 @@ const modifierListeners = new Set<(held: boolean) => void>();
 let modifierDown = false;
 
 function trackModifier(event: Event): void {
-  const held = event instanceof KeyboardEvent && (event.metaKey || event.ctrlKey);
+  const held = (event instanceof KeyboardEvent || event instanceof MouseEvent) && (event.metaKey || event.ctrlKey);
   if (held === modifierDown) return;
   modifierDown = held;
   for (const listener of modifierListeners) listener(held);
 }
 
 export function onModifierHeld(listener: (held: boolean) => void): () => void {
-  for (const type of ["keydown", "keyup", "blur"]) window.addEventListener(type, trackModifier);
+  for (const type of ["keydown", "keyup", "blur", "pointermove", "pointerdown"])
+    window.addEventListener(type, trackModifier);
   modifierListeners.add(listener);
   return () => modifierListeners.delete(listener);
 }

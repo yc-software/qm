@@ -1,9 +1,11 @@
+import { createHash } from "node:crypto";
 import { MAX_OUTBOUND_FILES } from "../../core/attachments.ts";
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type, type TSchema } from "typebox";
 import { Check } from "typebox/value";
 import { NeedsApproval } from "../../tools/primitives.ts";
 import { isObj } from "../../util/objects.ts";
+import { swallow } from "../../util/errors.ts";
 import { APPROVAL_LIFETIME_MS } from "../../types.ts";
 import type { ToolContextRef, AgentToolsOptions } from "../agent-tools.ts";
 
@@ -61,6 +63,7 @@ export function createToolKit(ref: ToolContextRef, opts?: AgentToolsOptions) {
       ...(purpose ? { purpose } : {}),
       ...(e.approvalKey ? { approvalKey: e.approvalKey } : {}),
       ...(e.grantModes ? { grantModes: e.grantModes } : {}),
+      ...(e.grant ? { grant: e.grant } : {}),
     });
     ref.pausedOnApproval = true;
     return recordResult(
@@ -135,10 +138,32 @@ export function createToolKit(ref: ToolContextRef, opts?: AgentToolsOptions) {
       },
     });
   }
+  async function codingSkill(): Promise<{ text: string; ids: string[]; record: { guides?: string[] } }> {
+    const none = { text: "", ids: [], record: {} };
+    const tc = ref.current;
+    if (ref.codingSkillShown || !tc) return none;
+    ref.codingSkillShown = true;
+    let content;
+    try {
+      ({ content } = await tc.skill("coding", ref.abortSignal ? { signal: ref.abortSignal } : {}));
+    } catch (error) {
+      swallow("load coding skill", error);
+      return none;
+    }
+    if (!content) return none;
+    const id = `skill coding sha256:${createHash("sha256").update(content).digest("hex").slice(0, 12)}`;
+    if (ref.guideInContext?.(id)) return none;
+    return {
+      text: `\n\n[skill coding, loaded with the first computer call; follow it for coding work in this conversation]\n${content}`,
+      ids: [id],
+      record: { guides: [id] },
+    };
+  }
   return {
     ref,
     opts,
     ...recorder,
+    codingSkill,
     blockOnApproval,
     approvalUnavailableResult,
     unavailable,

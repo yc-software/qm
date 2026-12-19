@@ -3,11 +3,15 @@ import {
   DESKTOP_LAUNCH_SCRIPT_HASH,
   desktopChallenge,
   freshSignInFor,
+  mintDesktopConfirm,
   mintDesktopLogin,
+  openDesktopConfirm,
+  openDesktopInstall,
   openDesktopLogin,
   sealFreshSignIn,
 } from "./desktop-login.ts";
 import { createSurfaceConfigs } from "./surface-config.ts";
+import { createCompanyInstall, DESKTOP_DOWNLOAD_PATH, type CompanyTenantLookup } from "./company-install.ts";
 import { INVITE_LOGIN_SCRIPT, INVITE_LOGIN_SCRIPT_HASH } from "./invite-login.ts";
 import { isDnsLabel } from "../../chassis/src/dns-label.ts";
 import { isTenantId } from "../../chassis/src/tenant.ts";
@@ -20,7 +24,11 @@ import {
   connectErrorHtml,
   connectPage,
   connectWrongRecipientHtml,
+  iosInstallUrl,
+  iosLinkHtml,
   LOCK_ICON,
+  OTHER_WORKSPACE,
+  noCompanyHtml,
   noWorkspaceHtml,
   notConfiguredHtml,
   serveCardScene,
@@ -39,10 +47,13 @@ import { createTrustedEntry, trustedEntryConfig, trustedPrincipal } from "./trus
 import { coreAppHostTenant, createAppHandoff } from "./app-handoff.ts";
 import {
   coreEmailTenants,
+  coreCompanyTenant,
   createTenantChoice,
+  linkWorkspace,
   verifiedEmail,
   type ExternalOrg,
   type SignInTenant,
+  type WorkspaceLink,
   type TrustedSignIn,
   type VerifiedSignIn,
 } from "./tenant-choice.ts";
@@ -52,6 +63,7 @@ import {
   seal,
   openSession,
   openImpersonation,
+  impersonationFor,
   openTmp,
   setCookie,
   sessionCookieHeaders,
@@ -72,6 +84,8 @@ import {
   buildAuthorizeUrl,
   exchangeCode,
   fetchUserinfo,
+  issuerUserinfo,
+  isMicrosoftIssuer,
   resolvePrincipal,
   AdmissionRefusedError,
   verifyIdToken,
@@ -118,6 +132,7 @@ import {
   isMissingOrPlaceholder,
 } from "../../chassis/src/env.ts";
 import { isAppGitRoute } from "../../chassis/src/app-git.ts";
+import { createConnectorCallback } from "./connector-callback.ts";
 import { matchPublicPassthrough } from "./public-passthrough.ts";
 
 const PUBLIC_URL = (process.env.PUBLIC_WEB_URL ?? "http://localhost:8097").replace(/\/$/, "");
@@ -134,6 +149,7 @@ const IS_PROD = process.env.NODE_ENV === "production";
 const SECURE_COOKIES = PUBLIC_URL.startsWith("https://");
 const ORIGIN = originOf(PUBLIC_URL);
 const API_ALLOWED_ORIGINS = parseAllowedOrigins(process.env.PORTAL_API_ALLOWED_ORIGINS);
+const IOS_INSTALL_URL = iosInstallUrl(process.env.PORTAL_IOS_INSTALL_URL);
 const LOCAL_AUTH_BYPASS_REQUESTED = process.env.PORTAL_LOCAL_AUTH_BYPASS === "1";
 const LOCAL_AUTH_BYPASS = LOCAL_AUTH_BYPASS_REQUESTED && !IS_PROD && isLoopbackUrl(PUBLIC_URL);
 const LOCAL_AUTH_PRINCIPAL = process.env.PORTAL_DEV_PRINCIPAL || process.env.USER || "dev-admin";
@@ -144,7 +160,7 @@ const surfaceConfigs = createSurfaceConfigs(NEUTRAL_ACCENT, async (tenant, sub) 
     headers: { ...signedHeaders(CORE_SIGNING_SECRET, "GET", path), ...(sub ? portalIdentityHeaders(sub, tenant) : {}) },
     signal: AbortSignal.timeout(2_000),
   });
-  if (!r.ok) return null;
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
   const body = (await r.json()) as {
     branding?: { accent?: unknown; selfLabel?: unknown };
     modelProviderConfigured?: unknown;
@@ -231,6 +247,25 @@ const sessionKey = deriveKey(SESSION_SECRET ?? DEV_SECRET, "portal.session.v1");
 const tmpKey = deriveKey(SESSION_SECRET ?? DEV_SECRET, "portal.tmp.v1");
 const impersonateKey = deriveKey(SESSION_SECRET ?? DEV_SECRET, "portal.impersonate.v1");
 const trustedOidc = trustedEntryConfig(process.env, PUBLIC_URL);
+const companyTenant: CompanyTenantLookup | undefined = trustedOidc
+  ? (company, principal, email) =>
+      coreCompanyTenant(CORE, CORE_SIGNING_SECRET, {
+        issuer: trustedOidc.issuer,
+        org: company,
+        principal,
+        ...(email ? { email } : {}),
+      })
+  : undefined;
+const companyInstall = createCompanyInstall({
+  publicUrl: PUBLIC_URL,
+  origin: ORIGIN,
+  org: ORG,
+  sessionMaxTtlS: SESSION_MAX_TTL_S,
+  companyTenant,
+  sendHtml: (res, status, html) => sendHtml(res, status, html),
+  signInErrorHtml,
+  noCompanyHtml,
+});
 const trustedSubjectPrefix = trustedOidc
   ? `oidc:${createHash("sha256").update(trustedOidc.issuer).digest("hex")}:`
   : undefined;
@@ -263,6 +298,8 @@ const appHandoff = createAppHandoff({
 
 const TMP_TTL_S = 600;
 const LOCAL_LOGOUT_COOKIE = "portal_local_logout";
+const AUTO_CONNECT_COOKIE = "portal_auto_connect";
+const AUTO_CONNECT_MAX_AGE_S = 400 * 24 * 60 * 60;
 const CONSUMED_STATES_MAX = 10_000;
 export const consumedStates = new LRUCache<string, number>({ max: CONSUMED_STATES_MAX, ttl: 2 * TMP_TTL_S * 1000 });
 export function consumeState(state: string): boolean {
@@ -395,11 +432,16 @@ function sendHtml(res: ServerResponse, status: number, html: string, csp = PAGE_
     {
       "content-type": "text/html; charset=utf-8",
       "content-security-policy": csp,
+      "cross-origin-opener-policy": "same-origin",
       "x-content-type-options": "nosniff",
       "cache-control": "no-store",
     },
     html,
   );
+}
+
+function isTopLevelNavigation(req: IncomingMessage): boolean {
+  return req.headers["sec-fetch-dest"] === "document" && req.headers["sec-fetch-mode"] === "navigate";
 }
 
 const sameOriginRequest = (req: IncomingMessage) => sameOriginFor(req, ORIGIN);
@@ -474,23 +516,43 @@ function storedSession(req: IncomingMessage): SessionClaims | null {
   return openSession(readCookie(req.headers.cookie, "portal_session"), sessionKey, Date.now(), ORG, SESSION_MAX_TTL_S);
 }
 
+async function linkIdentity(
+  req: IncomingMessage,
+  session: SessionClaims,
+  link: WorkspaceLink,
+): Promise<Record<string, string> | null> {
+  const signedIn = currentSession(req) ?? session;
+  const workspace = await linkWorkspace(CORE, CORE_SIGNING_SECRET, link, signedIn);
+  if (workspace === null) return null;
+  return workspace ? portalIdentityHeaders(signedIn.sub, workspace) : portalIdentityHeaders(session.sub, session.t);
+}
+
+const connectorCallback = createConnectorCallback({
+  core: CORE,
+  signingSecret: CORE_SIGNING_SECRET,
+  impersonating: (req, session) => impersonationFor(session, req.headers.cookie, impersonateKey, Date.now()) !== null,
+  identity: async (req, session, link) =>
+    link ? linkIdentity(req, session, link) : portalIdentityHeaders(session.sub, session.t),
+  page: (res, status, html) => sendHtml(res, status, html),
+});
+
 async function handleConsentRedeem(
+  req: IncomingMessage,
   res: ServerResponse,
-  o: { corePath: string; session: SessionClaims },
+  o: { link: string; corePath: string; session: SessionClaims },
 ): Promise<void> {
   const path = withSourceAuthNonce(o.corePath, CORE_SIGNING_SECRET);
-  const headers = {
-    ...signedHeaders(CORE_SIGNING_SECRET, "GET", path),
-    "x-consent-clicker": o.session.sub,
-    "x-consent-clicker-org": o.session.org,
-    ...portalIdentityHeaders(o.session.sub, o.session.t),
-  };
   const errorPage = (detail: string) => connectErrorHtml(detail);
   let data: { status?: string; authorizeUrl?: string; provider?: string; clickerConnected?: boolean };
   try {
-    const r = await fetch(`${CORE}${path}`, { headers });
+    const identity = await linkIdentity(req, o.session, { kind: "consent_link", id: o.link });
+    if (!identity) return sendHtml(res, 403, connectPage({ ...OTHER_WORKSPACE, icon: LOCK_ICON }));
+    const r = await fetch(`${CORE}${path}`, {
+      headers: { ...signedHeaders(CORE_SIGNING_SECRET, "GET", path), ...identity },
+    });
     data = (await r.json().catch(() => ({}))) as typeof data;
-  } catch {
+  } catch (error) {
+    console.warn(`[portal] connect link redeem failed: ${errMessage(error)}`);
     return sendHtml(
       res,
       502,
@@ -540,7 +602,7 @@ function readRequestBody(req: IncomingMessage, maxBytes = 64 * 1024): Promise<st
 async function handleSecretDrop(
   req: IncomingMessage,
   res: ServerResponse,
-  o: { method: string; corePath: string; session: SessionClaims },
+  o: { method: string; drop: string; corePath: string; session: SessionClaims },
 ): Promise<void> {
   const isPost = o.method === "POST";
   let rawBody = "";
@@ -552,20 +614,24 @@ async function handleSecretDrop(
     }
   }
   const path = withSourceAuthNonce(o.corePath, CORE_SIGNING_SECRET);
-  const headers = {
-    ...signedHeaders(CORE_SIGNING_SECRET, isPost ? "POST" : "GET", path, rawBody),
-    "x-drop-owner": o.session.sub,
-    "x-drop-owner-org": o.session.org,
-    ...portalIdentityHeaders(o.session.sub, o.session.t),
-  };
   let r: Response;
   try {
+    const identity = await linkIdentity(req, o.session, { kind: "secret_drop", id: o.drop });
+    if (!identity) {
+      if (isPost)
+        return json(res, 403, {
+          error: "other_workspace",
+          message: `${OTHER_WORKSPACE.title}. ${OTHER_WORKSPACE.body}`,
+        });
+      return sendHtml(res, 403, connectPage({ ...OTHER_WORKSPACE, icon: LOCK_ICON }));
+    }
     r = await fetch(`${CORE}${path}`, {
       method: isPost ? "POST" : "GET",
-      headers,
+      headers: { ...signedHeaders(CORE_SIGNING_SECRET, isPost ? "POST" : "GET", path, rawBody), ...identity },
       ...(isPost ? { body: rawBody } : {}),
     });
-  } catch {
+  } catch (error) {
+    console.warn(`[portal] secret drop ${isPost ? "submit" : "form"} failed: ${errMessage(error)}`);
     if (isPost)
       return json(res, 502, {
         error: "unreachable",
@@ -576,18 +642,27 @@ async function handleSecretDrop(
   const bodyText = await r.text();
   const ct = r.headers.get("content-type") ?? (isPost ? "application/json" : "text/html; charset=utf-8");
   const csp = r.headers.get("content-security-policy");
+  const coop = r.headers.get("cross-origin-opener-policy");
   res.writeHead(r.status, {
     "content-type": ct,
     "cache-control": "no-store",
     ...(csp ? { "content-security-policy": csp } : {}),
+    ...(coop ? { "cross-origin-opener-policy": coop } : {}),
   });
   return void res.end(bodyText);
 }
 
-async function handleSelfConnect(res: ServerResponse, o: { provider: string; session: SessionClaims }): Promise<void> {
+async function handleSelfConnect(
+  res: ServerResponse,
+  o: { provider: string; session: SessionClaims; returnTo?: string },
+): Promise<void> {
   const errorPage = (detail: string) => connectErrorHtml(detail);
   const redirectUri = `${PUBLIC_URL}/v1/connectors/oauth/${encodeURIComponent(o.provider)}/callback`;
-  const qs = new URLSearchParams({ principalId: o.session.sub, redirectUri });
+  const qs = new URLSearchParams({
+    principalId: o.session.sub,
+    redirectUri,
+    ...(o.returnTo ? { returnTo: o.returnTo } : {}),
+  });
   const path = withSourceAuthNonce(
     `/v1/connectors/oauth/${encodeURIComponent(o.provider)}/start?${qs.toString()}`,
     CORE_SIGNING_SECRET,
@@ -765,8 +840,20 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     return proxyToAppHost(req, res, CORE, clientIpOf(req));
   }
 
+  if (req.headers["service-worker"] !== undefined || req.headers["sec-fetch-dest"] === "serviceworker") {
+    return json(res, 403, { error: "forbidden" });
+  }
+
   const crossOrigin = prepareCors(req, res, pathname, API_ALLOWED_ORIGINS.origins);
   if (crossOrigin && method === "OPTIONS") return answerPreflight(res);
+
+  if (method === "GET" && pathname === "/ios")
+    return sendHtml(
+      res,
+      200,
+      iosLinkHtml(ORIGIN, IOS_INSTALL_URL),
+      `${PAGE_CSP}; script-src '${DESKTOP_LAUNCH_SCRIPT_HASH}'`,
+    );
 
   const brokerPath = brokerRouteFor(method, pathname);
   const reauthentication =
@@ -989,10 +1076,12 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     res.writeHead(302, { location: `/auth/login?returnTo=${encodeURIComponent(`${pathname}${url.search}`)}` });
     return void res.end();
   };
+  if (await connectorCallback(req, res, url, session, consentBounce)) return;
   const redeem = /^\/connect\/redeem\/([^/]+)$/.exec(pathname);
   if (method === "GET" && redeem) {
     if (!session) return consentBounce();
-    return handleConsentRedeem(res, {
+    return handleConsentRedeem(req, res, {
+      link: redeem[1]!,
       corePath: `/v1/connectors/oauth/consent/redeem/${redeem[1]}${url.search}`,
       session,
     });
@@ -1000,7 +1089,29 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   const selfConnect = /^\/connect\/([^/]+)\/self-connect$/.exec(pathname);
   if (method === "GET" && selfConnect) {
     if (!session) return consentBounce();
-    return handleSelfConnect(res, { provider: decodeURIComponent(selfConnect[1] ?? ""), session });
+    const returnTo = url.searchParams.get("returnTo");
+    if (url.searchParams.get("auto") === "1") {
+      const marks = (readCookie(req.headers.cookie, AUTO_CONNECT_COOKIE) ?? "").split(".").filter(Boolean);
+      const mark = createHash("sha256").update(session.sub).digest("hex").slice(0, 16);
+      if (marks.includes(mark)) {
+        res.writeHead(302, {
+          location: sanitizeReturnTo(returnTo, PUBLIC_URL, APPS_DOMAIN),
+          "cache-control": "no-store",
+        });
+        return void res.end();
+      }
+      setSession(res, [
+        setCookie(AUTO_CONNECT_COOKIE, [...marks, mark].slice(-8).join("."), {
+          maxAge: AUTO_CONNECT_MAX_AGE_S,
+          secure: SECURE_COOKIES,
+        }),
+      ]);
+    }
+    return handleSelfConnect(res, {
+      provider: decodeURIComponent(selfConnect[1] ?? ""),
+      session,
+      ...(returnTo ? { returnTo: sanitizeReturnTo(returnTo, PUBLIC_URL, APPS_DOMAIN) } : {}),
+    });
   }
 
   const dropForm = /^\/drop\/([^/]+)\/form$/.exec(pathname);
@@ -1008,6 +1119,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     if (!session) return consentBounce();
     return handleSecretDrop(req, res, {
       method,
+      drop: dropForm[1]!,
       corePath: `/v1/keychain/drops/${dropForm[1]}/form${url.search}`,
       session,
     });
@@ -1023,6 +1135,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     if (!sameOriginRequest(req)) return json(res, 403, { error: "forbidden", message: "cross-origin request refused" });
     return handleSecretDrop(req, res, {
       method,
+      drop: dropSubmit[1]!,
       corePath: `/v1/keychain/drops/${dropSubmit[1]}${url.search}`,
       session,
     });
@@ -1102,8 +1215,11 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     });
   }
 
+  const download = method === "GET" && pathname === DESKTOP_DOWNLOAD_PATH;
+  if (download && SESSION_SECRET && (await companyInstall.download(res, session, url, SESSION_SECRET))) return;
+
   const settingsPath = pathname === "/settings" || pathname.startsWith("/settings/");
-  if (method === "GET" && wantsHtml(req) && !settingsPath) {
+  if (method === "GET" && wantsHtml(req) && !settingsPath && !download) {
     await surfaceConfigs.refresh(session.t, session.sub);
     if (surfaceConfigs.modelProviderConfigured(session.t) === false) {
       if (await isAdmin(session.sub, session.t)) {
@@ -1149,21 +1265,25 @@ async function desktopLogin(req: IncomingMessage, res: ServerResponse, url: URL)
       if (error instanceof PayloadTooLargeError) return json(res, 413, { error: "payload_too_large" });
       throw error;
     }
-    const claims = openDesktopLogin(
-      body.get("code") ?? "",
-      body.get("verifier") ?? "",
-      body.get("state") ?? "",
-      SESSION_SECRET,
-      ORIGIN,
-      ORG,
-      SESSION_MAX_TTL_S,
-    );
+    const install = body.get("install");
+    const claims =
+      install === null
+        ? openDesktopLogin(
+            body.get("code") ?? "",
+            body.get("verifier") ?? "",
+            body.get("state") ?? "",
+            SESSION_SECRET,
+            ORIGIN,
+            ORG,
+            SESSION_MAX_TTL_S,
+          )
+        : await openDesktopInstall(install, SESSION_SECRET, ORIGIN, ORG, SESSION_MAX_TTL_S);
     if (!claims) return json(res, 400, { error: "invalid_desktop_login" });
     try {
       if (
         !(await claimOnce(
           coreClaimStore(CORE, CORE_SIGNING_SECRET, "portal"),
-          `desktop-login:${claims.jti}`,
+          `${install === null ? "desktop-login" : "desktop-install"}:${claims.jti}`,
           claims.expiresAtMs,
         ))
       ) {
@@ -1179,24 +1299,64 @@ async function desktopLogin(req: IncomingMessage, res: ServerResponse, url: URL)
     ]);
     return json(res, 200, { ok: true });
   }
+  res.setHeader("cross-origin-opener-policy", "same-origin");
   if (req.method !== "GET" && req.method !== "POST") return json(res, 405, { error: "method_not_allowed" });
+  if (
+    !isTopLevelNavigation(req) ||
+    (req.method === "POST" && (req.headers["sec-fetch-site"] !== "same-origin" || !sameOriginRequest(req)))
+  )
+    return json(res, 403, { error: "forbidden" });
   const challenge = url.searchParams.get("challenge") ?? "";
   const state = url.searchParams.get("state") ?? "";
   if (!desktopChallenge(challenge) || !desktopChallenge(state))
     return json(res, 400, { error: "invalid_desktop_request" });
-  if (req.method === "POST" && !sameOriginRequest(req)) return json(res, 403, { error: "forbidden" });
-  const session = renewSessionCookie(req, res) ?? currentSession(req);
-  if (!session) {
+  const signedIn = currentSession(req);
+  if (!signedIn) {
     res.writeHead(303, {
       location: `/auth/login?returnTo=${encodeURIComponent(`${url.pathname}${url.search}`)}`,
       "cache-control": "no-store",
     });
     return void res.end();
   }
+  const existing = await companyInstall.companySession(res, signedIn, url);
+  if (!existing) return;
+  if (req.method === "POST") {
+    let confirm: string;
+    try {
+      confirm = new URLSearchParams(await readBody(req, 8192)).get("confirm") ?? "";
+    } catch (error) {
+      if (error instanceof PayloadTooLargeError) return json(res, 413, { error: "payload_too_large" });
+      throw error;
+    }
+    const confirmStatus = openDesktopConfirm(confirm, existing, SESSION_SECRET, ORIGIN, challenge, state);
+    if (confirmStatus === "expired")
+      return sendHtml(
+        res,
+        410,
+        cardPage({
+          title: "Sign-in expired",
+          heading: "Sign-in request expired",
+          icon: LOCK_ICON,
+          warn: true,
+          msg: "This sign-in request has expired. Start sign-in again from the QM app.",
+          actions: "",
+          help: "",
+        }),
+      );
+    if (confirmStatus === "invalid") return json(res, 403, { error: "forbidden" });
+  }
+  const renewed = renewSessionCookie(req, res);
+  const session = renewed ? { ...renewed, t: existing.t } : existing;
   if (
     req.method === "GET" &&
-    !freshSignInFor(readCookie(req.headers.cookie, "portal_fresh_sign_in"), tmpKey, `${url.pathname}${url.search}`)
+    !freshSignInFor(
+      readCookie(req.headers.cookie, "portal_fresh_sign_in"),
+      session,
+      tmpKey,
+      `${url.pathname}${url.search}`,
+    )
   ) {
+    const confirm = mintDesktopConfirm(session, SESSION_SECRET, ORIGIN, challenge, state, TMP_TTL_S);
     return sendHtml(
       res,
       200,
@@ -1205,7 +1365,7 @@ async function desktopLogin(req: IncomingMessage, res: ServerResponse, url: URL)
         heading: "Sign in to the QM app",
         icon: LOCK_ICON,
         msg: `Continue as ${session.sub}.`,
-        actions: `<form method="post" action="${escapeHtml(`${url.pathname}${url.search}`)}"><button class="btn primary" type="submit">Open QM</button></form>`,
+        actions: `<form method="post" action="${escapeHtml(`${url.pathname}${url.search}`)}"><input type="hidden" name="confirm" value="${escapeHtml(confirm)}"><button class="btn primary" type="submit">Open QM</button></form>`,
         help: "Only continue if you just started sign-in in the QM app on this device.",
       }),
     );
@@ -1370,7 +1530,8 @@ async function trustedAuth(req: IncomingMessage, res: ServerResponse, url: URL):
       );
       adminCache.delete(identity.sub);
     }
-    await tenantChoice.settleTrusted(req, res, identity);
+    const company = companyInstall.requestedCompany(identity.returnTo);
+    await tenantChoice.settleTrusted(req, res, company === undefined ? identity : { ...identity, company });
   } catch (error) {
     console.warn(`[portal] trusted sign-in failed: ${errMessage(error)}`);
     sendHtml(
@@ -1415,6 +1576,8 @@ const tenantChoice = createTenantChoice({
   cardPage,
   signInErrorHtml,
   noWorkspaceHtml,
+  noCompanyHtml,
+  ...(companyTenant ? { companyTenant } : {}),
   sendHtml: (res, status, html, scriptHash) =>
     sendHtml(res, status, html, scriptHash ? `${PAGE_CSP}; script-src '${scriptHash}'` : PAGE_CSP),
   finishSignIn,
@@ -1470,21 +1633,21 @@ function setAuthenticatedSession(
 }
 
 function authLogin(req: IncomingMessage, res: ServerResponse, url: URL): void {
+  const returnTo = sanitizeReturnTo(url.searchParams.get("returnTo"), PUBLIC_URL, APPS_DOMAIN);
   if (
     trustedOidc &&
-    trustedSignInLabel &&
     url.searchParams.get("provider") !== "primary" &&
-    readCookie(req.headers.cookie, "portal_login_provider") ===
-      createHash("sha256").update(trustedOidc.issuer).digest("hex")
+    (companyInstall.requestedCompany(returnTo) !== undefined ||
+      (trustedSignInLabel &&
+        readCookie(req.headers.cookie, "portal_login_provider") ===
+          createHash("sha256").update(trustedOidc.issuer).digest("hex")))
   ) {
-    const returnTo = sanitizeReturnTo(url.searchParams.get("returnTo"), PUBLIC_URL, APPS_DOMAIN);
     res.writeHead(302, {
       location: `/auth/trusted/login?returnTo=${encodeURIComponent(returnTo)}`,
       "cache-control": "no-store",
     });
     return void res.end();
   }
-  const returnTo = sanitizeReturnTo(url.searchParams.get("returnTo"), PUBLIC_URL, APPS_DOMAIN);
   const localSession = localDevSession(req, Date.now(), true);
   if (localSession) {
     setSession(res, [
@@ -1532,7 +1695,7 @@ async function authCallback(req: IncomingMessage, res: ServerResponse, url: URL)
       const team = claims["https://slack.com/team_id"];
       if (team !== OIDC.expectedTeamId) throw new Error("workspace not permitted");
     }
-    const info = await fetchUserinfo(OIDC, accessToken);
+    const info = issuerUserinfo(OIDC, claims, await fetchUserinfo(OIDC, accessToken));
     const infoSub = typeof info.sub === "string" ? info.sub : "";
     if (!infoSub) throw new Error("userinfo missing sub");
     if (typeof claims.sub === "string" && claims.sub !== infoSub) throw new Error("subject mismatch");
@@ -1549,6 +1712,7 @@ async function authCallback(req: IncomingMessage, res: ServerResponse, url: URL)
   } catch (e) {
     return fail(errMessage(e, "sign-in failed"));
   }
+  if (companyInstall.requestedCompany(tmp.returnTo) !== undefined) return sendHtml(res, 403, noCompanyHtml(false));
   return tenantChoice.settle(
     res,
     { signIn },
@@ -1568,8 +1732,22 @@ async function finishTrustedSignIn(
 ): Promise<void> {
   await signedInNames.record(who.sub, who.name, tenant);
   setAuthenticatedSession(res, who.sub, who.name, false, tenant);
-  res.writeHead(302, { location: sanitizeReturnTo(returnTo, PUBLIC_URL, APPS_DOMAIN), "cache-control": "no-store" });
+  const location = sanitizeReturnTo(returnTo, PUBLIC_URL, APPS_DOMAIN);
+  if (who.freshAuth) setSession(res, [freshSignInCookie(location, who.sub, tenant)]);
+  res.writeHead(302, { location, "cache-control": "no-store" });
   res.end();
+}
+
+function freshSignInCookie(location: string, sub: string, tenant: string | undefined): string {
+  return setCookie(
+    "portal_fresh_sign_in",
+    sealFreshSignIn(location, { sub, ...(tenant ? { t: tenant } : {}) }, tmpKey, TMP_TTL_S),
+    {
+      path: "/auth/desktop",
+      maxAge: TMP_TTL_S,
+      secure: SECURE_COOKIES,
+    },
+  );
 }
 
 async function finishSignIn(
@@ -1600,16 +1778,34 @@ async function finishSignIn(
   if (!principal.appOnly) await signedInNames.record(principal.sub, name, tenant);
   setAuthenticatedSession(res, principal.sub, name, principal.appOnly, tenant);
   const location = sanitizeReturnTo(returnTo, PUBLIC_URL, APPS_DOMAIN);
-  if (freshAuth && !principal.appOnly)
-    setSession(res, [
-      setCookie("portal_fresh_sign_in", sealFreshSignIn(location, tmpKey, TMP_TTL_S), {
-        path: "/auth/desktop",
-        maxAge: TMP_TTL_S,
-        secure: SECURE_COOKIES,
-      }),
-    ]);
-  res.writeHead(302, { location, "cache-control": "no-store" });
+  if (freshAuth && !principal.appOnly) setSession(res, [freshSignInCookie(location, principal.sub, tenant)]);
+  const connect = !principal.appOnly && (await microsoftUnconnected(principal.sub, tenant));
+  res.writeHead(302, {
+    location: connect ? `/connect/microsoft/self-connect?auto=1&returnTo=${encodeURIComponent(location)}` : location,
+    "cache-control": "no-store",
+  });
   res.end();
+}
+
+async function microsoftUnconnected(sub: string, tenant: string | undefined): Promise<boolean> {
+  if (!isMicrosoftIssuer(OIDC.issuer)) return false;
+  const path = withSourceAuthNonce(
+    `/v1/connectors/oauth/status?${new URLSearchParams({ principalId: sub })}`,
+    CORE_SIGNING_SECRET,
+  );
+  try {
+    const r = await fetch(`${CORE}${path}`, {
+      headers: { ...signedHeaders(CORE_SIGNING_SECRET, "GET", path), ...portalIdentityHeaders(sub, tenant) },
+    });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const { providers } = (await r.json()) as {
+      providers?: { microsoft?: { configured?: boolean; connected?: boolean } };
+    };
+    return providers?.microsoft?.configured === true && providers.microsoft.connected !== true;
+  } catch (error) {
+    console.warn(`[portal] couldn't check the Microsoft 365 connection at sign-in: ${errMessage(error)}`);
+    return false;
+  }
 }
 
 export function bootChecks(): void {

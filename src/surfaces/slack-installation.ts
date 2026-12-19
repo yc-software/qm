@@ -19,6 +19,8 @@ import {
 } from "../slack/deferred-ack.ts";
 import { sendJson } from "../api/http.ts";
 import { errMessage, swallow, swallowAs } from "../util/errors.ts";
+import { publicFetch } from "../util/network.ts";
+import { slackAppIconPng } from "./slack-app-icon.ts";
 import { buildSlackAppManifest, slackBotManifestCreationUrl, slackOAuthAuthorizeUrl } from "./slack-manifest.ts";
 
 const MAX_EVENT_BODY_BYTES = 5 * 1024 * 1024;
@@ -186,6 +188,7 @@ export interface SlackInstallationStore {
     configToken?: string;
   }): Promise<void>;
   listPersonaApps(): Promise<SlackInstallation[]>;
+  hasPersonaApp(personaId: string): Promise<boolean>;
 
   receiver(target: string, signingSecret: string, staging?: EnvelopeStaging): Receiver;
   handleHttpEvent(target: string, req: IncomingMessage, res: ServerResponse): Promise<void>;
@@ -281,6 +284,7 @@ export function createSlackInstallationStore(
     await deleteReplacedSecrets(secrets, liveConfigSecrets(prior), liveConfigSecrets(record));
   };
   const fetchImpl = opts?.fetchImpl ?? fetch;
+  const imageFetch = opts?.fetchImpl ?? publicFetch;
   const baseUrl = opts?.publicUrl?.replace(/\/+$/, "");
 
   const personaPrefix = `${orgId}:persona:`;
@@ -303,16 +307,16 @@ export function createSlackInstallationStore(
   const callSlack = async (
     method: string,
     token: string | undefined,
-    body?: Record<string, unknown> | string,
+    body?: Record<string, unknown> | string | FormData,
     form = false,
   ): Promise<SlackApiResult> => {
     const headers: Record<string, string> = {};
     if (token) headers.authorization = `Bearer ${token}`;
-    if (body !== undefined) {
+    if (body !== undefined && !(body instanceof FormData)) {
       headers["content-type"] = form ? "application/x-www-form-urlencoded" : "application/json; charset=utf-8";
     }
-    let payload = "";
-    if (typeof body === "string") payload = body;
+    let payload: string | FormData = "";
+    if (typeof body === "string" || body instanceof FormData) payload = body;
     else if (body !== undefined) payload = JSON.stringify(body);
     const res = await fetchImpl(`https://slack.com/api/${method}`, {
       method: "POST",
@@ -334,15 +338,15 @@ export function createSlackInstallationStore(
     iconUrl: string,
   ): Promise<string | undefined> => {
     try {
-      await callSlack("apps.icon.set", await accessToken, { app_id: appId, url: iconUrl });
+      const token = await accessToken;
+      const body = new FormData();
+      body.set("app_id", appId);
+      body.set("file", new Blob([await slackAppIconPng(imageFetch, iconUrl)], { type: "image/png" }), "icon.png");
+      await callSlack("apps.icon.set", token, body);
       return undefined;
     } catch (error) {
       swallowAs("slack-app: set icon", undefined)(error);
-      const sizeRule =
-        (error as { code?: string }).code === "invalid_icon_size"
-          ? " Slack app icons must be a public image between 512x512 and 2000x2000 pixels, which rules out custom emoji. Set an image icon in that range."
-          : "";
-      return `Slack app icon not set (${errMessage(error)}).${sizeRule}`;
+      return `Slack app icon not set (${errMessage(error)}).`;
     }
   };
 
@@ -955,6 +959,10 @@ export function createSlackInstallationStore(
         .filter(([k, rec]) => k.startsWith(personaPrefix) && isActiveConnected(rec))
         .map(([, rec]) => rec as ActiveSlackInstallation);
       return Promise.all(active.map(decryptInstallation));
+    },
+
+    async hasPersonaApp(personaId) {
+      return isActiveConnected(await map.get(keyFor(personaId)));
     },
 
     receiver(target, signingSecret, staging) {

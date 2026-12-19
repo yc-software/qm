@@ -122,16 +122,25 @@ interface SlackInteraction {
   channel?: string;
   messageTs?: string;
   messageThreadTs?: string;
+  messageBlocks: Array<Record<string, unknown>>;
+  triggerId?: string;
+  view?: { id?: string; privateMetadata?: string };
 }
 
 export function parseInteractionBody(body: unknown): SlackInteraction {
   const b = rec(body) ?? {};
   const message = rec(b.message);
+  const view = rec(b.view);
   return {
     clickerId: String(rec(b.user)?.id ?? ""),
     channel: coerced(rec(b.channel)?.id),
     messageTs: coerced(message?.ts),
     messageThreadTs: coerced(message?.thread_ts),
+    messageBlocks: (Array.isArray(message?.blocks) ? message.blocks : [])
+      .map(rec)
+      .filter((block) => block !== undefined),
+    triggerId: str(b.trigger_id),
+    ...(view ? { view: { id: str(view.id), privateMetadata: str(view.private_metadata) } } : {}),
   };
 }
 
@@ -172,7 +181,6 @@ export function slackCustomBotName(
 export interface SlackHistoryMessage {
   blocks?: unknown[];
   edited?: { ts?: string };
-  mentionsSelf?: boolean;
   ts?: string;
   user?: string;
   bot_id?: string;

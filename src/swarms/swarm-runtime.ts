@@ -1,8 +1,16 @@
 import type { OrchestratorInput } from "../core/orchestrator.ts";
-import { modelSupported, modelUnavailableReason, thinkingLevelsFor, THINKING_LEVELS } from "../model/pi-models.ts";
+import {
+  modelSupported,
+  modelUnavailableReason,
+  supportedEffortLevel,
+  thinkingLevelsFor,
+  THINKING_LEVELS,
+} from "../model/pi-models.ts";
 
 export type SwarmMemberRuntime = Pick<OrchestratorInput, "model" | "thinkingLevel" | "fastMode">;
-export type SwarmTemplate = Omit<OrchestratorInput, keyof SwarmMemberRuntime>;
+export type SwarmTemplate = Omit<OrchestratorInput, keyof SwarmMemberRuntime | "clientSurface"> & {
+  clientSurface?: never;
+};
 
 export const SPAWN_RUNTIME_FIELDS = ["model", "effort", "fastMode"] as const;
 export type SpawnRuntimeFields = Partial<Record<(typeof SPAWN_RUNTIME_FIELDS)[number], unknown>>;
@@ -37,8 +45,12 @@ export function inheritRuntime(
     const unavailable = modelUnavailableReason(model);
     if (unavailable) throw new Error(`${model}: ${unavailable}`);
     const effort = runtime.thinkingLevel;
-    if (effort && !thinkingLevelsFor(model).includes(effort))
-      throw new Error(`${effort} reasoning is not supported by ${model}`);
+    if (effort && !thinkingLevelsFor(model).includes(effort)) {
+      if (chosen.thinkingLevel !== undefined) throw new Error(`${effort} reasoning is not supported by ${model}`);
+      const fallback = supportedEffortLevel(model, effort);
+      if (fallback) runtime.thinkingLevel = fallback;
+      else delete runtime.thinkingLevel;
+    }
   }
   return Object.keys(runtime).length ? runtime : undefined;
 }

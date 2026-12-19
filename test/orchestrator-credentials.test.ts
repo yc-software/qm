@@ -258,7 +258,7 @@ test("Composio backend access is announced without delivering the project key", 
   assert.match(brokerDelivery, /Composio is configured in the backend/);
   assert.doesNotMatch(brokerDelivery, /`composio`|Shared org credentials available to you/);
   serviceCreds.listServiceCredentials = listServiceCredentials;
-  await acl.revoke(tenant, org, encodeRef(serviceCredRef("composio")), org, "admin@default-org");
+  await acl.revoke(tenant, org, encodeRef(serviceCredRef("composio")), org);
   assert.doesNotMatch(await prompt("revoked"), /COMPOSIO_API_KEY/);
   await grantCred(acl, org, "composio");
   await serviceCreds.setServiceCredential(org, {

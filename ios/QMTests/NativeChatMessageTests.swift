@@ -242,31 +242,19 @@ final class NativeConversationToolsTests: XCTestCase {
           Text("Open in Slack").frame(maxWidth: .infinity, minHeight: 44)
         })
       controller.safeAreaRegions = []
-      let scene = try XCTUnwrap(
-        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-      let previousWindow = scene.keyWindow
-      let window = UIWindow(windowScene: scene)
-      window.rootViewController = controller
-      window.makeKeyAndVisible()
-      defer {
-        window.isHidden = true
-        window.rootViewController = nil
-        previousWindow?.makeKey()
-      }
-      func height() -> CGFloat {
-        controller.sizeThatFits(in: CGSize(width: 390, height: 10_000)).height
-      }
-      XCTAssertEqual(height(), 44, accuracy: 0.5, status)
-      let expected = reference.hasPrefix("ch:") ? ["/api/composio/slack/reply-status"] : []
-      let deadline = ContinuousClock.now + .seconds(5)
-      while requests.count < expected.count, ContinuousClock.now < deadline {
-        try await Task.sleep(for: .milliseconds(20))
-      }
-      for _ in 0..<25 {
-        try await Task.sleep(for: .milliseconds(20))
+      try await hosting(controller) { _ in
+        func height() -> CGFloat {
+          controller.sizeThatFits(in: CGSize(width: 390, height: 10_000)).height
+        }
         XCTAssertEqual(height(), 44, accuracy: 0.5, status)
+        let expected = reference.hasPrefix("ch:") ? ["/api/composio/slack/reply-status"] : []
+        try await eventually { requests.count >= expected.count }
+        for _ in 0..<25 {
+          try await Task.sleep(for: .milliseconds(20))
+          XCTAssertEqual(height(), 44, accuracy: 0.5, status)
+        }
+        XCTAssertEqual(requests.map(\.path), expected, "\(reference) \(status)")
       }
-      XCTAssertEqual(requests.map(\.path), expected, "\(reference) \(status)")
     }
   }
 
@@ -343,24 +331,9 @@ final class NativeConversationToolsTests: XCTestCase {
         NativeConversationDestination(client: client, user: "alice", sessionID: chat.id)
           .environment(\.scenePhase, .active)
       })
-    let scene = try XCTUnwrap(
-      UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-    let previousWindow = scene.keyWindow
-    let window = UIWindow(windowScene: scene)
-    window.rootViewController = controller
-    window.makeKeyAndVisible()
-    defer {
-      window.isHidden = true
-      window.rootViewController = nil
-      previousWindow?.makeKey()
+    try await hosting(controller) { _ in
+      try await eventually { requests.contains { $0.path == "/api/runtime-config" } }
+      XCTAssertFalse(requests.contains { $0.path == "/api/composio/slack/reply-status" })
     }
-    let deadline = ContinuousClock.now + .seconds(5)
-    while !requests.contains(where: { $0.path == "/api/runtime-config" }),
-      ContinuousClock.now < deadline
-    {
-      try await Task.sleep(for: .milliseconds(20))
-    }
-    XCTAssertTrue(requests.contains { $0.path == "/api/runtime-config" })
-    XCTAssertFalse(requests.contains { $0.path == "/api/composio/slack/reply-status" })
   }
 }

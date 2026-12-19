@@ -1,13 +1,17 @@
 import type { TurnRequest } from "../types.ts";
 
-const GUEST_NAMESPACE = "guests";
+const GUEST_PREFIX = "guests:";
 
 export function guestRef(ref: string): string {
-  return `${GUEST_NAMESPACE}:${ref}`;
+  return `${GUEST_PREFIX}${ref}`;
 }
 
 export function inGuestNamespace(ref: string | undefined): boolean {
-  return ref?.startsWith(`${GUEST_NAMESPACE}:`) ?? false;
+  return ref?.startsWith(GUEST_PREFIX) ?? false;
+}
+
+export function withoutGuestNamespace(ref: string): string {
+  return inGuestNamespace(ref) ? ref.slice(GUEST_PREFIX.length) : ref;
 }
 
 export function guestRequestAllowed(

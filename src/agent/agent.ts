@@ -1,9 +1,11 @@
+import type { MessageSource } from "../../plugins/chassis/src/client-surface.ts";
 import type { ModelRequestPurpose } from "../model/provider-endpoints.ts";
 import type { ReplayImageLoader } from "./replay-images.ts";
 import type { ResumableToolCall } from "../core/turn-resume.ts";
 import type { DocumentInput } from "../core/documents.ts";
 import type { RuntimeControl, TurnHandoff } from "./runtime-types.ts";
 import type {
+  ApprovalGrantOffer,
   ApprovedToolCallSpec,
   AttachmentMeta,
   ClientToolDeclaration,
@@ -70,6 +72,7 @@ export interface AgentTurnInput {
   session: Session;
   runId?: string;
   cancel?: AbortSignal;
+  runCancel?: AbortSignal | null;
   continueTurn?: boolean;
   resumeUserSeq?: number;
   shutdown?: AbortSignal;
@@ -78,6 +81,7 @@ export interface AgentTurnInput {
   triggerTs?: string;
   entryTs?: string;
   environment?: string;
+  turnLocalMemory?: string;
   timezone?: string;
   priorTurns?: ConversationTurn[];
   overheard?: OverheardEntryPayload[];
@@ -94,6 +98,7 @@ export interface AgentTurnInput {
     author?: string;
     speakerId?: string;
     authorName?: string;
+    source?: MessageSource;
     withheld?: boolean;
   }>;
   documents?: DocumentInput[];
@@ -120,7 +125,7 @@ export interface AgentTurnInput {
   goalInbox?: import("./goal.ts").GoalInbox;
   tools: ToolContext;
   mcpTools?: McpToolDescriptor[];
-  toolApprovalGate?(tool: string, callKey?: string): boolean;
+  toolApprovalGate?(tool: string, callKey?: string, grant?: ApprovalGrantOffer): boolean;
   approvalUnavailable?: string;
   emit(item: NewItem): Promise<Item>;
   resumeToolCall?: ResumableToolCall;
@@ -141,7 +146,9 @@ export interface AgentTurnInput {
   onTextBlockStart?(phase?: "commentary" | "final_answer"): void | Promise<void>;
   onToolCallStart?(name: string): void;
   checkReply?(draft: string): Promise<ReplyVerdict | undefined>;
+  steer?: import("../decisions/steer.ts").Steer;
   onInterimReply?(text: string): boolean | Promise<boolean>;
+  surfaceReplyPending?(result: AgentTurnResult): boolean;
   screenToolResult?(input: ToolResultScreenInput): Promise<ToolResultScreen>;
   governGoal?: import("./goal.ts").GoalGovernor;
 }
@@ -166,8 +173,8 @@ export interface AgentTurnResult {
   prodded?: string[];
   silent?: boolean;
   stopped?: true;
+  interrupted?: true;
   stopScope?: StopScope;
-  stoppedByUser?: true;
   pendingApprovals?: Array<{
     command: string;
     reason: string;
@@ -177,6 +184,7 @@ export interface AgentTurnResult {
     approvalKey?: string;
     grantModes?: { session: boolean; always: boolean };
     call?: ApprovedToolCallSpec;
+    grant?: ApprovalGrantOffer;
   }>;
   pausedOnApproval?: boolean;
   modelCalls?: number;
@@ -188,6 +196,7 @@ export interface DetectInput extends SessionRoute {
   message: string;
   recentContext: string;
   threadOpener?: string;
+  assistant: string;
   systemPrompt: string;
   reactionGuidance?: string;
   history: Item[];
@@ -215,7 +224,12 @@ export interface ModelUtilities {
   shouldRespond?(input: DetectInput): Promise<DetectResult>;
   compactHistory?(input: CompactInput): Promise<string>;
   contextTokenBudget?(model?: string, cap?: number): number | undefined;
-  oneShot?(systemPrompt: string, prompt: string, purpose?: ModelRequestPurpose): Promise<string | undefined>;
+  oneShot?(
+    systemPrompt: string,
+    prompt: string,
+    purpose?: ModelRequestPurpose,
+    signal?: AbortSignal,
+  ): Promise<string | undefined>;
   judge?(
     systemPrompt: string,
     prompt: string,

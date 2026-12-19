@@ -2,7 +2,7 @@ import { html, nothing, render } from "lit";
 import { copyText, relTime } from "../ui.ts";
 import { formatMessageTime } from "../message-time.ts";
 import type { AdminPage } from "./sections.ts";
-import { pageHeader, table, card, badge, subline, matches } from "./shared.ts";
+import { pageHeader, table, card, badge, skeletonCards, subline, matches } from "./shared.ts";
 import { keychain } from "./keychain.ts";
 import { detail, grantOf, labelRole, userHref } from "./user-detail.ts";
 
@@ -11,6 +11,7 @@ const failure = (r: any, fallback: string) =>
 
 export async function mount(page: AdminPage) {
   if (page.view === "user") return detail(page);
+  render(html`${pageHeader({})}${skeletonCards(`Loading ${page.view}…`)}`, page.host);
   const r = await page.api("GET", page.view === "keychain" ? "/api/keychain" : "/api/users");
   if (!page.current()) return;
   if (!r.ok) return render(html`<p class="empty">${failure(r, "Failed to load")}</p>`, page.host);

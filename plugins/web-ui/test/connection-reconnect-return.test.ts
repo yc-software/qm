@@ -27,10 +27,10 @@ test("a verified reconnect removes the replaced connection, and lists both when 
     await h.boot();
     const widget = connectWidget();
     const status = () => widget.querySelector(".connection-card-status")?.textContent?.trim();
-    const rows = () => [...widget.querySelectorAll(".connection-connected > span")];
+    const rows = () => [...widget.querySelectorAll(".connection-connected > li")];
     await settle(() => rows().length === 2);
     assert.equal(status(), "Gmail is reconnected, but the old connection is still there. Disconnect it below.");
-    assert.match(rows()[0]!.textContent ?? "", /Gmail needs new permissions/);
+    assert.match(rows()[0]!.textContent ?? "", /Gmail\s*Needs new permissions/);
     assert.equal(widget.querySelector(".connection-card > .connection-card-actions .kc-text-action"), null);
     window.confirm = () => true;
     rows()[0]!.querySelector<HTMLButtonElement>(".kc-text-action.danger")!.click();

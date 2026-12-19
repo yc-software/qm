@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
 import type { App } from "../src/api/app-types.ts";
 import type { ServerDeps } from "../src/api/deps.ts";
-import { calendarEventAt, upcomingMeeting } from "../src/api/meeting-calendar.ts";
+import { calendarAgenda, calendarEventAt, upcomingMeeting } from "../src/api/meeting-calendar.ts";
 import { recorderLive } from "../src/api/routes/meetings.ts";
 import { createServer } from "../src/api/server.ts";
 import type { NewItem } from "../src/sessions/items.ts";
@@ -26,7 +26,7 @@ const meetings = new Map<string, Meeting>();
 const meeting = () => meetings.get(id)!;
 const updates: [string, string, unknown][] = [];
 const titles: (string | undefined)[] = [];
-const participants: string[][] = [];
+const granted: string[] = [];
 let googleToken: string | null = "google-token";
 let pending = false;
 
@@ -62,6 +62,9 @@ const members: Record<string, { principalId: string; displayName: string; isBot?
 };
 const directoryLookups: string[][] = [];
 const app = {
+  sharedResourceForViewer: async (_tenant: unknown, _resource: unknown, who: string) =>
+    granted.includes(personalScope(who)),
+  grantees: async () => granted.map((scope) => ({ scope, permission: "read" })),
   directoryMembersFor: async (emails: readonly string[]) => {
     directoryLookups.push([...emails]);
     return new Map(emails.filter((email) => members[email]).map((email) => [email, members[email]]));
@@ -128,14 +131,7 @@ const deps = {
       if (notes) saved[person] = notes;
       else delete saved[person];
     },
-    getForParticipant: async (sessionId: string, who: string) =>
-      sessionId === "meeting-session" && participants.some(([, ...members]) => members.includes(who))
-        ? { id: sessionId }
-        : null,
-    addMeetingAttendees: async (_tenant: unknown, sessionId: string, who: string[]) => {
-      meeting().sharedAt ??= Date.now();
-      if (!participants.length) participants.push([sessionId, ...who]);
-    },
+    getForParticipant: async () => null,
     getItems: async (_session: string, opts?: { sinceSeq?: number }) =>
       appended.map((item, seq) => ({ ...item, seq, createdAt: 0 })).slice(opts?.sinceSeq ?? 0),
     appendDelivery: async (_writer: unknown, item: NewItem) => {
@@ -161,13 +157,14 @@ const post = (path: string, body: unknown, extra: Record<string, string> = { "co
   fetch(`${base}${path}`, { method: "POST", headers: { ...headers, ...extra }, body: JSON.stringify(body) });
 
 test("the recorder stays off until the person's flag is on, and while impersonating", async () => {
-  const enabled = async (cookie: string) =>
-    ((await (await fetch(`${base}/api/meetings`, { headers: { cookie } })).json()) as { enabled: boolean }).enabled;
-  assert.equal(await enabled(headers.cookie), false);
+  const status = async (cookie: string) => (await fetch(`${base}/api/meetings`, { headers: { cookie } })).json();
+  assert.deepEqual(await status(headers.cookie), { enabled: false });
   assert.equal((await post("/api/meetings", { id, startedAt: 1, timezone: "UTC" })).status, 404);
   flagged.add(`meeting_recorder:${personalScope("alice")}`);
-  assert.equal(await enabled(headers.cookie), true);
-  assert.equal(await enabled(`${headers.cookie}; ${browserImpersonationCookie("alice", "bob")}`), false);
+  assert.deepEqual(await status(headers.cookie), { enabled: true, openaiTranscription: true });
+  assert.deepEqual(await status(`${headers.cookie}; ${browserImpersonationCookie("alice", "bob")}`), {
+    enabled: false,
+  });
 });
 
 test("a meeting opens with a brief, stores speech once as overheard lines, checks in, and is written up", async (t) => {
@@ -196,26 +193,12 @@ test("a meeting opens with a brief, stores speech once as overheard lines, check
     [turns[0]!.origin, turns[0]!.displayText, turns[0]!.conversation.threadRef, Boolean(turns[0]!.conversationHeader)],
     [{ kind: "human" }, "Recording started · Zoom · 10:02 AM", thread, true],
   );
-  assert.deepEqual([titles, participants], [["Weekly sync"], []]);
+  assert.deepEqual([titles, granted], [["Weekly sync"], []]);
   assert.deepEqual(directoryLookups, [["alice@example.com", "dana@example.com", "bot@example.com", "pat@outside.com"]]);
   assert.match(turns[0]!.text, /"title":"Weekly sync","time":"10:00 AM to 10:30 AM"/);
   assert.match(turns[0]!.text, /Dana Kowalczyk <dana@example.com> accepted/);
   assert.equal(turns[0]!.conversationHeader!.includes("private email"), false);
-  const before = (await (await fetch(`${base}/api/meetings/${id}`, { headers })).json()) as { shareable: string[] };
-  assert.deepEqual(before.shareable, ["Dana Kowalczyk"]);
-  flagged.add(`meeting_recorder:${personalScope("dana")}`);
-  const denied = await post(
-    `/api/meetings/${id}/share`,
-    {},
-    { cookie: browserSessionCookie("dana", { t: TEST_TENANT }), origin: browserSessionDeps.portalUrl },
-  );
-  assert.equal(denied.status, 404);
-  assert.equal((await post(`/api/meetings/${id}/share`, {})).status, 200);
-  assert.equal((await post(`/api/meetings/${id}/share`, {})).status, 200);
-  assert.deepEqual(participants, [["meeting-session", "dana"]]);
-  const after = (await (await fetch(`${base}/api/meetings/${id}`, { headers })).json()) as { shareable: string[] };
-  assert.deepEqual(after.shareable, []);
-  assert.match((await import("../src/api/meeting-header.ts")).meetingHeader(meeting()), /private email/);
+  granted.push(personalScope("dana"));
   pending = true;
   const speech = (at: number) =>
     post(`/api/meetings/${id}/speech?speaker=others&at=${at}`, "audio", { "content-type": "audio/webm" });
@@ -388,6 +371,25 @@ test("an attendee shared into the meeting reads the whole note and keeps their o
   assert.equal(stop.status, 404);
 });
 
+test("the write-up's follow-ups are listed apart from it, for the person who recorded it", async () => {
+  const stopped = runs.get(`${thread}:stop`)!;
+  const followUp = {
+    id: "send-deck",
+    title: "Send Dana the churn deck",
+    prompt: "Let's send Dana the deck.",
+    icon: "📊",
+  };
+  stopped.status = "done";
+  stopped.result = { status: "ok", reply: `Summary\n\n\`\`\`followups\n${JSON.stringify([followUp])}\n\`\`\`` };
+  const dana = { cookie: browserSessionCookie("dana", { t: TEST_TENANT }), origin: browserSessionDeps.portalUrl };
+  const read = async (who: Record<string, string>) =>
+    (await (await fetch(`${base}/api/meetings/${id}`, { headers: who })).json()) as Record<string, unknown>;
+  assert.deepEqual(await read(headers).then((n) => [n.writeup, n.followUps]), ["Summary", [followUp]]);
+  assert.deepEqual(await read(dana).then((n) => [n.writeup, n.followUps]), ["Summary", []]);
+  stopped.result = { status: "ok", reply: "Summary\n```followups\nnot json\n```" };
+  assert.deepEqual(await read(headers).then((n) => [n.writeup, n.followUps]), [stopped.result.reply, []]);
+});
+
 test("the Mac app can name the calendar event under way when it detects a meeting", async (t) => {
   const realFetch = globalThis.fetch;
   const now = Date.now();
@@ -528,4 +530,32 @@ test("the note stops saying Recording when the Mac stops checking in, and an end
   await post(`/api/meetings/${id}/stop`, { endedAt: Date.now() });
   const again = await post(`/api/meetings/${id}/alive`, {});
   assert.deepEqual([again.status, ((await again.json()) as { error: string }).error], [409, "meeting_ended"]);
+});
+
+test("the agenda lists meetings that have not ended, with the link to join them", async () => {
+  const google = (status: number, items: unknown[]) =>
+    (async () => Response.json({ items }, { status })) as unknown as typeof fetch;
+  const now = Date.parse(at(18, 2));
+  const zoom = {
+    id: "z",
+    summary: "Intro",
+    description: '<a href="https://acme.zoom.us/j/123">Join</a>',
+    start: { dateTime: at(19, 0) },
+    end: { dateTime: at(19, 30) },
+  };
+  const meet = {
+    id: "m",
+    summary: "Pairing",
+    hangoutLink: "https://meet.google.com/abc",
+    start: zoom.start,
+    end: zoom.end,
+  };
+  const items = [...calendarItems.map((item, i) => ({ ...item, id: `c${i}` })), zoom, meet];
+  assert.deepEqual(await calendarAgenda(null, now, now + 1, google(200, items)), { calendar: "not_connected" });
+  const agenda = await calendarAgenda("t", now, now + 1, google(200, items));
+  assert.deepEqual(agenda.calendar === "connected" && agenda.events.map((e) => [e.title, e.join ?? null]), [
+    ["Weekly sync", null],
+    ["Intro", "https://acme.zoom.us/j/123"],
+    ["Pairing", "https://meet.google.com/abc"],
+  ]);
 });

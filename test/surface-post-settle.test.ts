@@ -32,6 +32,9 @@ function toolsWithDeliveries(opts: {
           async get(id: string) {
             return settled(id) as never;
           },
+          async posted() {
+            return null;
+          },
         },
         directory: {
           getMany: (ids: readonly string[]) =>

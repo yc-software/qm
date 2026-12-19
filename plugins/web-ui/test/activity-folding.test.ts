@@ -1,7 +1,19 @@
 import { item } from "./item-fixture.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { harness, SESSION } from "./deep-link-boot-fixture.ts";
+import { harness, SESSION, type Harness } from "./deep-link-boot-fixture.ts";
+
+async function opened(opts: Parameters<typeof harness>[0], check: (h: Harness) => Promise<void> | void) {
+  const h = await harness(opts);
+  try {
+    h.releaseSessions();
+    await h.boot();
+    await h.sessionsReady();
+    await check(h);
+  } finally {
+    await h.close();
+  }
+}
 
 for (const count of [1, 2]) {
   test(`${count} tool items use only useful activity folds`, async () => {
@@ -22,40 +34,44 @@ for (const count of [1, 2]) {
         body: { code: 0 },
       }),
     ]).flat();
-    const h = await harness({ path: `/s/${SESSION.id}`, listSessions: [SESSION], items });
-    try {
-      h.releaseSessions();
-      await h.boot();
-      await h.sessionsReady();
+    await opened({ path: `/s/${SESSION.id}`, listSessions: [SESSION], items }, async () => {
       assert.equal(document.querySelectorAll(".tool-expandable").length, count);
       assert.equal(document.querySelectorAll(".work-fold").length, count === 1 ? 0 : 2);
       const tool = document.querySelector<HTMLDetailsElement>(".tool-expandable")!;
       tool.open = true;
       tool.dispatchEvent(new Event("toggle"));
       assert.match(tool.textContent!, /echo 0/);
-    } finally {
-      await h.close();
-    }
+    });
   });
 }
+
+test("an oversized tool result renders a capped preview with a download", async () => {
+  const output = "y".repeat(600_000);
+  const items = [
+    item("ToolCall", { seq: 0, createdAt: 1, tool: "read", callId: "r", body: { path: "big.log" } }),
+    item("ToolResult", { seq: 1, createdAt: 2, tool: "read", callId: "r", text: output, body: {} }),
+  ];
+  await opened({ path: `/s/${SESSION.id}`, listSessions: [SESSION], items }, async () => {
+    const tool = document.querySelector<HTMLDetailsElement>(".tool-expandable")!;
+    tool.open = true;
+    tool.dispatchEvent(new Event("toggle"));
+    const result = [...tool.querySelectorAll(".tool-payload-card")].at(-1)!;
+    assert.ok(result.querySelector("pre")!.textContent!.length < output.length / 2);
+    assert.equal(result.querySelector(".show-full-btn")!.textContent!.trim(), "Download full result");
+  });
+});
 
 test("a subagent header includes its parent title in the breadcrumb", async () => {
   const parent = { ...SESSION, id: "parent", threadRef: "web:tester:parent", title: "Build report" };
   const child = { ...SESSION, type: "dm" as const, createdAt: 1, parentSessionId: parent.id };
-  const h = await harness({ path: `/s/${SESSION.id}`, session: child, listSessions: [parent, child] });
-  try {
-    h.releaseSessions();
-    await h.boot();
-    await h.sessionsReady();
+  await opened({ path: `/s/${SESSION.id}`, session: child, listSessions: [parent, child] }, async () => {
     const crumb = document.querySelector<HTMLButtonElement>(".split-pane-parent");
     assert.equal(crumb?.textContent?.trim(), "Build report");
     assert.equal(crumb?.getAttribute("aria-label"), "Back to parent: Build report");
-  } finally {
-    await h.close();
-  }
+  });
 });
 
-test("steering separates tool folds with a visible unlabelled user message", async () => {
+test("steering separates tool folds with a visible user message", async () => {
   const tool = (seq: number) => [
     item("ToolCall", {
       seq,
@@ -82,11 +98,7 @@ test("steering separates tool folds with a visible unlabelled user message", asy
     ...tool(8),
     item("AgentMessage", { seq: 10, createdAt: 10000, text: "Done" }),
   ];
-  const h = await harness({ path: `/s/${SESSION.id}`, listSessions: [SESSION], items });
-  try {
-    h.releaseSessions();
-    await h.boot();
-    await h.sessionsReady();
+  await opened({ path: `/s/${SESSION.id}`, listSessions: [SESSION], items }, async (h) => {
     const steer = document.querySelector(".inline-steer")!;
     assert.equal(document.querySelectorAll(".inline-steer").length, 1);
     assert.equal(document.querySelectorAll(".message-stack > .steered-row").length, 0);
@@ -95,8 +107,6 @@ test("steering separates tool folds with a visible unlabelled user message", asy
       "Use the smaller sample",
     );
     assert.equal(steer.closest("details"), null);
-    assert.equal(document.querySelector(".steer-label"), null);
-    assert.doesNotMatch(document.body.textContent!, /steered the running task/);
     const folds = [...document.querySelectorAll(".work.work-fold")];
     assert.equal(folds.length, 2);
     assert.match(folds[0]!.textContent!, /step-1/);
@@ -111,7 +121,7 @@ test("steering separates tool folds with a visible unlabelled user message", asy
     user.speaker = "Another person";
     user.edited = true;
     conv.drawActiveChat();
-    assert.match(document.querySelector(".inline-steer .speaker-label")?.textContent ?? "", /AP\s+another/);
+    assert.match(document.querySelector(".inline-steer .speaker-label")?.textContent ?? "", /AP\s+Another person/);
     assert.equal(document.querySelector(".inline-steer .revision-badge")?.textContent, "(edited)");
     user.deleted = true;
     conv.drawActiveChat();
@@ -120,9 +130,7 @@ test("steering separates tool folds with a visible unlabelled user message", asy
     conv.drawActiveChat();
     assert.equal(document.querySelectorAll(".tool-expandable").length, 0);
     assert.equal(document.querySelectorAll(".inline-steer").length, 1);
-  } finally {
-    await h.close();
-  }
+  });
 });
 
 test("stopping a steered run preserves earlier singleton tools and labels only its last segment stopped", async () => {
@@ -135,11 +143,7 @@ test("stopping a steered run preserves earlier singleton tools and labels only i
     item("ToolResult", { seq: 5, createdAt: 5000, tool: "execute", callId: "b", body: { code: 0 } }),
     item("Stop", { seq: 6, createdAt: 6000, body: { reason: "by user" } }),
   ];
-  const h = await harness({ path: `/s/${SESSION.id}`, listSessions: [SESSION], items });
-  try {
-    h.releaseSessions();
-    await h.boot();
-    await h.sessionsReady();
+  await opened({ path: `/s/${SESSION.id}`, listSessions: [SESSION], items }, async () => {
     const tools = [...document.querySelectorAll(".tool-expandable")];
     assert.equal(tools.length, 2);
     assert.equal(tools[0]!.closest(".work-fold, .stopped-work"), null);
@@ -147,9 +151,7 @@ test("stopping a steered run preserves earlier singleton tools and labels only i
     assert.ok(tools[1]!.closest(".stopped-work"));
     assert.equal(document.querySelectorAll(".stopped-head").length, 1);
     assert.equal(document.querySelector(".inline-steer")!.closest("details"), null);
-  } finally {
-    await h.close();
-  }
+  });
 });
 
 test("a steer the model has not read shows once in the transcript, then once inside the work", async () => {
@@ -158,11 +160,7 @@ test("a steer the model has not read shows once in the transcript, then once ins
     item("ToolCall", { seq: 1, createdAt: 1000, tool: "execute", callId: "a", body: { command: "echo a" } }),
     item("ToolResult", { seq: 2, createdAt: 2000, tool: "execute", callId: "a", body: { code: 0 } }),
   ];
-  const h = await harness({ path: `/s/${SESSION.id}`, listSessions: [SESSION], items });
-  try {
-    h.releaseSessions();
-    await h.boot();
-    await h.sessionsReady();
+  await opened({ path: `/s/${SESSION.id}`, listSessions: [SESSION], items }, async (h) => {
     const conv = h.visibleConversation();
     let waiting = [{ runId: "q1", text: "Use the smaller sample" }];
     conv.composer.waitingSteers = () => waiting;
@@ -187,7 +185,5 @@ test("a steer the model has not read shows once in the transcript, then once ins
     conv.drawActiveChat();
     assert.equal(document.querySelectorAll(".waiting-steer").length, 0);
     assert.equal(document.querySelectorAll(".message-stack > .steered-row").length, 0);
-  } finally {
-    await h.close();
-  }
+  });
 });

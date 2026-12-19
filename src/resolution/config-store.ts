@@ -104,6 +104,7 @@ export interface OrgBranding {
   markUrl?: string;
   selfLabel?: string;
   orgName?: string;
+  supportSlackUrl?: string;
 }
 export interface PersistedDeploymentIdentity {
   orgId: string;
@@ -143,7 +144,6 @@ export interface ScopedConfigStore {
   setApprovalGrantModes(id: ScopeId, modes: ApprovalGrantModes): Promise<void>;
   getEgress(id: ScopeId): EgressPolicy | null;
   setEgress(id: ScopeId, policy: EgressPolicy): Promise<void>;
-  getExternalSlackParticipants(id: ScopeId): boolean;
   setExternalSlackParticipants(id: ScopeId, on: boolean): Promise<void>;
   getExternalSlackParticipantsDurable(id: ScopeId): Promise<boolean>;
   getChannelHeaderPin(id: ScopeId): boolean;
@@ -260,7 +260,8 @@ const CONFIG_STORE_TABLES: Record<keyof ConfigStoreMaps, string> = {
 const scopedRows = <R>(store: DurableMap<R>) =>
   new DataLoader<ScopeId, R | null>(
     async (ids) => {
-      const rows = new Map((await store.getMany(ids)).map((row) => [(row as { scopeId: ScopeId }).scopeId, row]));
+      const unique = [...new Set(ids)];
+      const rows = new Map((await store.getMany(unique)).map((row) => [(row as { scopeId: ScopeId }).scopeId, row]));
       return ids.map((id) => rows.get(id) ?? null);
     },
     { cache: false },
@@ -326,7 +327,7 @@ export function createConfigStore(
       reload: (id: ScopeId) => writeQueue(`${name}:${id}`, () => refresh(id)),
       get: (id: ScopeId) => cache().values.get(id),
       durable: async (id: ScopeId) => {
-        const row = await store.get(id);
+        const row = await cache().rows.load(id);
         return row ? read(row) : undefined;
       },
       set(id: ScopeId, value: T | null) {
@@ -661,8 +662,6 @@ export function createConfigStore(
       settings.approvalGrantModes.set(id, { session: !!modes.session, always: !!modes.always }),
     getEgress: (id) => settings.egressPolicies.get(id) ?? (id === org ? orgDefaultEgress : null),
     setEgress: (id, policy) => settings.egressPolicies.set(id, policy),
-    getExternalSlackParticipants: (id) =>
-      (settings.externalSlackParticipants.get(org) ?? false) || (settings.externalSlackParticipants.get(id) ?? false),
     setExternalSlackParticipants: (id, on) => settings.externalSlackParticipants.set(id, on),
     getExternalSlackParticipantsDurable: async (id) =>
       ((await settings.externalSlackParticipants.durable(org)) ?? false) ||

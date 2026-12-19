@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { buildApp } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { scopeId } from "../src/types.ts";
+import { ambientTenant } from "../src/tenants/context.ts";
 
 test("a fire-and-forget web session keeps its brief on later turns and sends its approvals to the person", async () => {
   const user = "ada@example.com";
@@ -35,7 +36,7 @@ test("a fire-and-forget web session keeps its brief on later turns and sends its
   assert.equal(await archived(ongoing), true, "handing off a chat that has messages archives it too");
   await built.app.upsertDirectory([{ principalId: user, displayName: "Ada", type: "internal" }]);
   const reach = { senderId: user, senderScope: scopeId("personal", user), recipient: "Ada", text: "need a login" };
-  await built.app.reachNow({ ...reach, sessionId: first.sessionId! });
+  await built.app.reachNow({ ...reach, tenant: ambientTenant(), sessionId: first.sessionId! });
   assert.equal(await archived(first.sessionId!), false, "messaging the person brings the session back");
   assert.ok(!(await turn(plain, "!sysprompt")).reply?.includes("## Fire-and-forget session"));
   const listed = await built.sessions.listByParticipant(user);

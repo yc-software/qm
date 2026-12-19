@@ -14,6 +14,7 @@ import { buildApp, testCore } from "./support/build-app.ts";
 import { createServer, createInsecureTestServer } from "../src/api/server.ts";
 import { createPrincipalLinkService, PrincipalLinkError } from "../src/identity/principal-links.ts";
 import type { UserLink } from "../src/identity/user-store.ts";
+import { withTenant } from "../src/tenants/context.ts";
 import {
   canonicalPerson,
   installPrincipalLinks,
@@ -22,6 +23,7 @@ import {
   samePerson,
   samePersonInDirectory,
 } from "../src/directory/person.ts";
+import { foundingUserId } from "../src/directory/person-refs.ts";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../src/auth/portal-identity.ts";
@@ -56,6 +58,32 @@ describe("principal link service: one person, several sign-ins", () => {
     assert.equal(removed?.principalId, OIDC);
     assert.equal(links.canonical(OIDC), undefined);
     assert.equal(await links.unlink(OIDC), null);
+  });
+
+  it("replaces a set of links in one call and reads them back by key with their origin", async () => {
+    const links = createPrincipalLinkService(testUserStore(), testAdvisoryLock());
+    const first = {
+      principalId: "discord:1500000000000000001",
+      canonicalId: EMAIL,
+      evidence: EVIDENCE,
+      linkedBy: "admin",
+    };
+    const second = { ...first, principalId: "discord:1500000000000000002", origin: "discord-settings" as const };
+    await links.relink(tenant, [], [first]);
+    const stored = await links.relink(tenant, [first.principalId], [second]);
+    assert.deepEqual(
+      stored.map((row) => [row.principalId, row.origin]),
+      [[second.principalId, "discord-settings"]],
+    );
+    assert.deepEqual(
+      (await links.linksFor(tenant, [first.principalId, second.principalId])).map((row) => row.principalId),
+      [second.principalId],
+    );
+    assert.equal(links.canonical(first.principalId), undefined);
+    await assert.rejects(
+      withTenant(randomUUID(), () => links.relink(tenant, [], [first])),
+      /used an explicit token for tenant/,
+    );
   });
 
   it("refuses self-links, chains, reversed links, missing evidence, and conflicting re-links", async () => {
@@ -435,6 +463,20 @@ describe("the portal identity gate accepts a linked sign-in for the canonical vi
   });
 });
 
+function stalledLinks(backing: ReturnType<typeof testUserStore>) {
+  const [started, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  let delay = true;
+  const links = async () => {
+    const rows = await backing.links();
+    if (!delay) return rows;
+    delay = false;
+    started.resolve();
+    await release.promise;
+    return rows;
+  };
+  return { started: started.promise, release: release.resolve, store: { ...backing, links } };
+}
+
 describe("recording people a turn claims", () => {
   it("records everyone else in a batch when one person's id can't be stored", async () => {
     const users = testUserStore();
@@ -443,6 +485,26 @@ describe("recording people a turn claims", () => {
     for (const key of [...people, randomBytes(3000).toString("base64")]) links.claim(key, randomUUID());
     for (let i = 0; i < 100 && (await users.resolve(people)).size < people.length; i++) await sleep(50);
     assert.equal((await users.resolve(people)).size, people.length);
+  });
+
+  it("keeps a claimed person when a refresh snapshot taken before ensure commits finishes later", async () => {
+    const backing = testUserStore();
+    const stalled = stalledLinks(backing);
+    const ensured = Promise.withResolvers<void>();
+    const ensure = (ids: readonly string[]) => backing.ensure(ids).finally(ensured.resolve);
+    const links = createPrincipalLinkService({ ...stalled.store, ensure }, testAdvisoryLock());
+    const key = `claim-race-${randomUUID()}`;
+    const id = foundingUserId(key);
+    const pending = links.refresh(true);
+    await stalled.started;
+    links.claim(key, id);
+    await ensured.promise;
+    await sleep(0);
+    stalled.release();
+    await pending;
+    assert.deepEqual([links.userId(key), links.canonical(id)], [id, key]);
+    await links.refresh(true);
+    assert.equal(links.userId(key), id);
   });
 });
 
@@ -459,30 +521,14 @@ describe("link mutation serialization", () => {
   it("does not reuse a snapshot begun before the mutation lock", async () => {
     const backing = testUserStore();
     const lock = testAdvisoryLock();
-    const delayed = Promise.withResolvers<void>();
-    const started = Promise.withResolvers<void>();
-    let delay = true;
-    const a = createPrincipalLinkService(
-      {
-        ...backing,
-        async links() {
-          const rows = await backing.links();
-          if (delay) {
-            delay = false;
-            started.resolve();
-            await delayed.promise;
-          }
-          return rows;
-        },
-      },
-      lock,
-    );
+    const stalled = stalledLinks(backing);
+    const a = createPrincipalLinkService(stalled.store, lock);
     const b = createPrincipalLinkService(backing, lock);
     const pending = a.refresh(true);
-    await started.promise;
+    await stalled.started;
     await b.link({ principalId: "B", canonicalId: "C", evidence: "qa", linkedBy: "qa" });
     const result = a.link({ principalId: "A", canonicalId: "B", evidence: "qa", linkedBy: "qa" });
-    delayed.resolve();
+    stalled.release();
     await pending;
     await assert.rejects(result, /itself linked/);
   });

@@ -1,13 +1,14 @@
+import { canReconfigureCron } from "../../plugins/chassis/src/cron.ts";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { App, AppDeps, CronCopy, VisibleCron } from "./app-types.ts";
 import type { CronPatch } from "../cron/cron-store.ts";
 import type { Cron, CronOrigin, CronSchedule } from "../triggers/types.ts";
 import { isSharedScope, parseScopeId, scopeId, type Destination, type ScopeId } from "../types.ts";
+import { personaWornBy } from "../personas/persona-service.ts";
 import { principalDestination, withWebTranscriptText } from "../reach/reach.ts";
 import { formatCronRuntime } from "../cron/runtime.ts";
 import { samePerson } from "../directory/person.ts";
-import { projectIdFromGroupRef } from "../projects/project-store.ts";
 import { recordErrorInBinding } from "../admin/error-log.ts";
 import { errMessage, reportFailure, reportFailureAs } from "../util/errors.ts";
 
@@ -134,12 +135,7 @@ export function createCronShareMethods(
       (await sessionPersona(ownSession)) ??
       (source.sessionRef !== ownSession ? await sessionPersona(source.sessionRef) : undefined) ??
       pinned;
-    const projectId = kind === "group" ? projectIdFromGroupRef(ref) : null;
-    const project = projectId ? await deps.projects?.get(projectId) : null;
-    return {
-      ...(personaId ? { personaId } : {}),
-      ...(project ? { project: { id: project.id, name: project.name } } : {}),
-    };
+    return personaId ? { personaId } : {};
   }
 
   async function lendPersona(
@@ -182,17 +178,14 @@ export function createCronShareMethods(
       const source = (cron.sharedFrom ? await deps.crons.get(cron.sharedFrom) : null) ?? cron;
       const origin = await originOf(source, cron.ownerScopeId, cron.sessionRef);
       if (cron.message === undefined || parseScopeId(source.ownerScopeId).kind !== "persona") return origin;
-      const held = await app.personas?.forTurn(origin.personaId, cron.owner, cron.ownerScopeId);
-      if (typeof held === "string")
-        recordErrorInBinding(deps.errors, {
-          category: "cron",
-          code: "persona_unavailable",
-          message: `cron ${cron.id} posts without its persona: ${held}`,
-          scopeLabel: cron.ownerScopeId,
-        });
-      if (!held || typeof held === "string") return origin;
-      const { id, name, icon } = held.persona;
-      return { ...origin, persona: { id, name, ...(icon ? { icon } : {}) } };
+      const persona = await personaWornBy(
+        { personas: app.personas, errors: deps.errors },
+        origin.personaId,
+        cron.owner,
+        cron.ownerScopeId,
+        `cron ${cron.id}`,
+      );
+      return persona ? { ...origin, persona } : origin;
     },
     cronCopies: async (id) => (await deps.crons.copiesOf(id)).map(asCopy),
     cronSharing: (cron) => sharingFor(deps.crons, cron),
@@ -203,6 +196,8 @@ export function createCronShareMethods(
     async shareCron(id, recipient, by) {
       const source = await deps.crons.get(id);
       if (!source) throw new Error(`no cron ${id}`);
+      if (!canReconfigureCron(source))
+        throw new Error("a watch belongs to its originating session and can't be shared");
       if (source.script)
         throw new Error("a cron with a script can't be shared with a person: its script runs with the owner's access");
       const linkedTo = source.sharedFrom && !source.forkedAt ? source.sharedFrom : id;

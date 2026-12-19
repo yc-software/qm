@@ -58,6 +58,17 @@ fn glyph_name(glyph: i64) -> Option<String> {
     Some(name.into())
 }
 
+pub fn commands(key: &str) -> bool {
+    crate::keys::parse(key).is_some_and(|chord| chord.flags & crate::keys::COMMAND != 0)
+}
+
+pub fn same_chord(shortcut: &str, key: &str) -> bool {
+    match (crate::keys::parse(shortcut), crate::keys::parse(key)) {
+        (Some(item), Some(wanted)) => item.code == wanted.code && item.flags == wanted.flags,
+        _ => false,
+    }
+}
+
 pub fn same(title: &str, wanted: &str) -> bool {
     let norm = |s: &str| s.trim().replace("...", "…").to_lowercase();
     norm(title) == norm(wanted)
@@ -79,6 +90,19 @@ mod tests {
         assert_eq!(shortcut(Some("F"), None, Some(24)).as_deref(), Some("fn+f"));
         assert_eq!(shortcut(None, None, Some(1)), None);
         assert_eq!(shortcut(Some(""), Some(0), None), None);
+    }
+
+    #[test]
+    fn menu_shortcuts_match_pressed_chords() {
+        let item = |key, modifiers| shortcut(Some(key), None, Some(modifiers)).unwrap();
+        assert!(same_chord(&item("C", 0), "cmd+c"));
+        assert!(same_chord(&item("T", 1), "Command+Shift+T"));
+        assert!(same_chord(&item("?", 0), "cmd+shift+/"));
+        assert!(!same_chord(&item("T", 1), "cmd+t"));
+        assert!(!same_chord(&item("Z", 0), "cmd+shift+z"));
+        assert!(!same_chord(&item("W", 2), "cmd+w"));
+        assert!(commands("cmd+v") && commands("super+a"));
+        assert!(!commands("ctrl+c") && !commands("return") && !commands("cmd+nokey"));
     }
 
     #[test]

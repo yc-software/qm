@@ -1,6 +1,6 @@
-import { isBotAuthored, isOwnSlackMessage, isOwnStatusCard } from "./message-gating.ts";
+import { isBotAuthored, isOwnStatusCard, mentionsAny, writtenByAny } from "./message-gating.ts";
 import { swallow } from "../util/errors.ts";
-import { decodeSlackEntities, isGroupMembershipMessage, mentionsBot } from "./lib.ts";
+import { decodeSlackEntities, isGroupMembershipMessage } from "./lib.ts";
 import { mentionedUserIds } from "./mrkdwn.ts";
 import { slackMessageContent } from "./message-content.ts";
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
@@ -18,6 +18,7 @@ export interface Mirror {
       partial?: boolean;
       editedAt?: number;
       handled?: boolean;
+      ambientClaimed?: boolean;
       containerName?: string;
       kind?: "channel" | "dm" | "group";
     },
@@ -26,6 +27,7 @@ export interface Mirror {
     client: any,
     event: { container: string; ts: string; sub?: string; self?: boolean },
   ): Promise<void>;
+  present(client: any, container: string, left?: string): Promise<void>;
 }
 
 export function slackMessageToIngestEvent(
@@ -35,13 +37,16 @@ export function slackMessageToIngestEvent(
     partial?: boolean;
     editedAt?: number;
     handled?: boolean;
+    ambientClaimed?: boolean;
     containerName?: string;
     kind?: "channel" | "dm" | "group";
+    siblings?: readonly BotIdentity[];
   } = {},
 ): IngestEvent {
   const content = slackMessageContent(m);
-  const self = isOwnSlackMessage(m, ids.botUserId, ids.ownBotId);
-  const authorName = self ? slackCustomBotName(m, botIdentityArgs().username) : slackBotName(m);
+  const ours = [ids, ...(opts.siblings ?? [])];
+  const self = writtenByAny([ids], m);
+  const authorName = self ? slackCustomBotName(m, botIdentityArgs(undefined, undefined).username) : slackBotName(m);
   return {
     container: m.channel!,
     ts: m.ts!,
@@ -57,7 +62,7 @@ export function slackMessageToIngestEvent(
     ...(authorName ? { authorName } : {}),
     text: decodeSlackEntities(content.text),
     raw: { ...m } as Record<string, unknown>,
-    ...(self ? { self: true, handled: true } : {}),
+    ...(writtenByAny(ours, m) ? { self: true, handled: true } : {}),
     files: content.files
       .filter((file) => file.id)
       .map((file) => ({
@@ -68,11 +73,12 @@ export function slackMessageToIngestEvent(
         mimetype: file.mimetype,
       })),
     ...(isBotAuthored(m) ? { bot: true } : {}),
-    ...(mentionsBot(String(m.text ?? ""), ids.botUserId) ? { mentionsSelf: true } : {}),
+    ...(mentionsAny(ours, String(m.text ?? "")) ? { mentionsSelf: true } : {}),
     ...((opts.editedAt ?? Number(m.edited?.ts) * 1000) > 0
       ? { editedAt: Math.round(opts.editedAt ?? Number(m.edited?.ts) * 1000) }
       : {}),
     ...(opts.handled ? { handled: true } : {}),
+    ...(opts.ambientClaimed ? { ambientClaimed: true } : {}),
     ...(opts.containerName ? { containerName: opts.containerName } : {}),
     ...(opts.kind ? { kind: opts.kind } : {}),
   };
@@ -83,6 +89,7 @@ export function createMirror(deps: {
   core: SlackCoreClient;
   ids: BotIdentity;
   directory: Directory;
+  siblings?(): BotIdentity[];
   externalParticipantsEnabled(): Promise<boolean>;
 }): Mirror {
   const { account, core, ids, directory, externalParticipantsEnabled } = deps;
@@ -92,10 +99,12 @@ export function createMirror(deps: {
     return isAllInternalRoom(directory, client, container, { authz: "ambient-work" });
   }
 
+  const sourceOf = () =>
+    ids.ownTeamId && ids.botUserId ? { account, workspace: ids.ownTeamId, assistant: ids.botUserId } : undefined;
+
   async function pushSurfaceEvents(events: IngestEvent[]): Promise<void> {
     if (!events.length) return;
-    const source =
-      ids.ownTeamId && ids.botUserId ? { account, workspace: ids.ownTeamId, assistant: ids.botUserId } : undefined;
+    const source = sourceOf();
     await core.ingestSurfaceEvents(source ? events.map((e) => ({ ...e, source })) : events, {
       name: ids.botHandle,
       mentionId: ids.botUserId,
@@ -125,6 +134,7 @@ export function createMirror(deps: {
       partial?: boolean;
       editedAt?: number;
       handled?: boolean;
+      ambientClaimed?: boolean;
       containerName?: string;
       kind?: "channel" | "dm" | "group";
     } = {},
@@ -145,7 +155,7 @@ export function createMirror(deps: {
       }
       throw err;
     }
-    const event = slackMessageToIngestEvent(m, ids, { ...opts, kind });
+    const event = slackMessageToIngestEvent(m, ids, { ...opts, kind, siblings: deps.siblings?.() });
     const mentions = await resolveMentionNames(client, event.text ?? "");
     await pushSurfaceEvents([Object.keys(mentions).length ? { ...event, mentions } : event]);
   }
@@ -162,5 +172,10 @@ export function createMirror(deps: {
     }
   }
 
-  return { mirrorMessageEvent, mirrorDeletionEvent };
+  async function present(client: any, container: string, left?: string): Promise<void> {
+    const source = sourceOf();
+    if (source && (await canMirrorRoom(client, container))) await core.holdRoom?.(container, source, left);
+  }
+
+  return { mirrorMessageEvent, mirrorDeletionEvent, present };
 }

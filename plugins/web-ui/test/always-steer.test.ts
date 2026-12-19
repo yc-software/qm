@@ -1,40 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Agent } from "@earendil-works/pi-agent-core";
-import { JSDOM } from "jsdom";
-import { testViteServer } from "./vite-server.ts";
+import { browserEnv } from "./browser-env.ts";
 import type { ComposerSurface, ConvCtx } from "../src/conv-types.ts";
 
 test("a mid-run send with the steer preference asks core to steer and queues only when core says so", async (t) => {
-  const dom = new JSDOM('<!doctype html><div id="app"></div><div id="composer"></div>', {
-    url: "http://localhost/",
-    pretendToBeVisual: true,
-  });
-  Object.defineProperty(dom.window, "matchMedia", {
-    value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
-  });
   let turnId = 0;
   const turns: Array<{ text: string; midTurn: string }> = [];
   let coreSteers = true;
-  const globals = {
-    window: dom.window,
-    document: dom.window.document,
-    location: dom.window.location,
-    history: dom.window.history,
-    localStorage: dom.window.localStorage,
-    navigator: dom.window.navigator,
-    HTMLElement: dom.window.HTMLElement,
-    HTMLInputElement: dom.window.HTMLInputElement,
-    HTMLTextAreaElement: dom.window.HTMLTextAreaElement,
-    HTMLButtonElement: dom.window.HTMLButtonElement,
-    Element: dom.window.Element,
-    Node: dom.window.Node,
-    Event: dom.window.Event,
-    KeyboardEvent: dom.window.KeyboardEvent,
-    customElements: dom.window.customElements,
-    getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
-    requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
-    cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
+  const { vite, close } = await browserEnv({
+    html: '<!doctype html><div id="app"></div><div id="composer"></div>',
     fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.endsWith("/api/turn")) {
@@ -47,13 +22,7 @@ test("a mid-run send with the steer preference asks core to steer and queues onl
       if (url.includes("/api/ui-state")) return Response.json({ ok: true, updatedAt: 1 });
       return Response.json({ sessions: [] });
     },
-  };
-  const descriptors = new Map<string, PropertyDescriptor | undefined>();
-  for (const [key, value] of Object.entries(globals)) {
-    descriptors.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-  }
-  const vite = await testViteServer();
+  });
   let composer: ComposerSurface | undefined;
   try {
     const { appState } = await vite.ssrLoadModule("/src/shell-state.ts");
@@ -61,6 +30,7 @@ test("a mid-run send with the steer preference asks core to steer and queues onl
     const { seedRuntimeConfig, invalidateRuntimeConfigs } = await vite.ssrLoadModule("/src/runtime-config-store.ts");
     const { setAlwaysSteer } = await vite.ssrLoadModule("/src/core-bridge.ts");
     const { render } = await vite.ssrLoadModule("lit");
+    const { modKey } = await vite.ssrLoadModule("/src/composer-input.ts");
     appState.me = { user: "tester", personalScope: "personal:tester", org: "test" };
     const model = {
       id: "alpha",
@@ -210,6 +180,20 @@ test("a mid-run send with the steer preference asks core to steer and queues onl
       setAlwaysSteer(true);
     });
 
+    await t.test("the mid-run placeholder names the preferred action and the shortcut for the other", () => {
+      const formHost = document.createElement("div");
+      document.body.append(formHost);
+      const placeholder = (): string => {
+        render(composer!.composerForm(agent), formHost);
+        return formHost.querySelector("textarea")!.placeholder;
+      };
+      assert.equal(placeholder(), `Steer the running task… (${modKey}↵ to queue)`);
+      setAlwaysSteer(false);
+      assert.equal(placeholder(), `Queue a message for after this turn… (${modKey}↵ to steer)`);
+      formHost.remove();
+      setAlwaysSteer(true);
+    });
+
     await t.test("a run that has no live handle asks core to queue", async () => {
       live = false;
       await send("fourth");
@@ -225,13 +209,41 @@ test("a mid-run send with the steer preference asks core to steer and queues onl
       assert.deepEqual(composer!.queuedRunsFor(threadRef), [{ runId: `q${turnId}`, text: "fifth" }]);
       reset();
     });
+
+    await t.test("linked conversations queue follow-ups and hide queued-message steering", async () => {
+      const threadRef = "partner-chat:7001:dm:88";
+      ctx.chat.state.threadRef = threadRef;
+      const linkedSession: NonNullable<ConvCtx["chat"]["state"]["forkSession"]> = {
+        id: "s",
+        threadRef,
+        scopeId: "personal:tester",
+        type: "dm",
+        surface: "partner-chat",
+        createdAt: 1,
+      };
+      ctx.chat.state.forkSession = linkedSession;
+      setAlwaysSteer(true);
+      await send("linked follow-up");
+      setAlwaysSteer(false);
+      await cmdEnter("linked keyboard follow-up");
+      assert.deepEqual(turns.slice(-2), [
+        { text: "linked follow-up", midTurn: "queue" },
+        { text: "linked keyboard follow-up", midTurn: "queue" },
+      ]);
+      assert.deepEqual(chips(), ["Queued", "Queued"]);
+      assert.equal(
+        [...host.querySelectorAll("button")].some((button) => button.textContent?.trim() === "Steer"),
+        false,
+      );
+      const form = document.createElement("div");
+      render(composer!.composerForm(agent), form);
+      assert.equal(form.querySelector('[aria-label="Attach files"]'), null);
+      ctx.chat.state.forkSession = { ...linkedSession, parentSessionId: "linked-root" };
+      render(composer!.composerForm(agent), form);
+      assert.ok(form.querySelector('[aria-label="Attach files"]'));
+    });
   } finally {
     composer?.dispose?.();
-    await vite.close();
-    dom.window.close();
-    for (const [key, descriptor] of descriptors) {
-      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-      else delete (globalThis as Record<string, unknown>)[key];
-    }
+    await close();
   }
 });

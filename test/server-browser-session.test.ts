@@ -19,13 +19,13 @@ const CAPABILITY = "browser-session-capability-secret-0123456789";
 const SESSION = "browser-session-cookie-secret-0123456789abc";
 const ORIGIN = "https://qm.example.com";
 
-const seen: { actor: unknown; principalId: string | null; body: unknown; dropOwner: unknown }[] = [];
+const seen: { actor: unknown; principalId: string | null; body: unknown; relayed: unknown }[] = [];
 const echo = (ctx: ApiCtx): void => {
   seen.push({
     actor: ctx.actor,
     principalId: ctx.url.searchParams.get("principalId"),
     body: ctx.body,
-    dropOwner: ctx.req.headers["x-drop-owner"],
+    relayed: ctx.req.headers["x-as-principal"],
   });
   sendJson(ctx.res, 200, { ok: true });
 };
@@ -324,10 +324,10 @@ test("deactivated people and relay-only identity headers get nothing from a cook
       assert.equal(undeclared.status, 401);
       seen.length = 0;
       const smuggled = await fetch(`${base}/v1/test/browser-read`, {
-        headers: { cookie: sessionCookie(), "x-drop-owner": "bob" },
+        headers: { cookie: sessionCookie(), "x-as-principal": "bob" },
       });
       assert.equal(smuggled.status, 200);
-      assert.equal(seen[0]?.dropOwner, undefined);
+      assert.equal(seen[0]?.relayed, undefined);
     },
     { identity },
   );

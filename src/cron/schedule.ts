@@ -1,5 +1,7 @@
+import { nextIntervalSlot } from "../../plugins/chassis/src/cron.ts";
 import { Cron as Croner } from "croner";
 import type { CronSchedule } from "../triggers/types.ts";
+import { isObj } from "../util/objects.ts";
 
 export const DEFAULT_CRON_TIMEZONE = "America/Los_Angeles";
 
@@ -12,12 +14,13 @@ export interface NormalizedSchedule {
   nextFireAt?: number;
 }
 
-function isObj(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
-
-function hasOwn(value: Record<string, unknown>, key: string): boolean {
-  return Object.prototype.hasOwnProperty.call(value, key);
+function scheduleComboError(has: (key: keyof CronSchedule) => boolean): string | undefined {
+  if (has("until") && !has("everyMs")) return "schedule.until requires schedule.everyMs";
+  if (has("cron"))
+    return has("everyMs") || has("firstFireAt")
+      ? "schedule.cron cannot be combined with everyMs or firstFireAt"
+      : undefined;
+  return has("timezone") ? "schedule.timezone requires schedule.cron" : undefined;
 }
 
 export function userScheduleFromBody(
@@ -25,22 +28,29 @@ export function userScheduleFromBody(
   defaultTimezone: string = DEFAULT_CRON_TIMEZONE,
 ): CronSchedule | null {
   if (!isObj(value)) return null;
-  const hasCron = hasOwn(value, "cron");
-  const hasTimezone = hasOwn(value, "timezone");
-  const hasEveryMs = hasOwn(value, "everyMs");
-  const hasFirstFireAt = hasOwn(value, "firstFireAt");
-  if (hasCron) {
-    if (typeof value.cron !== "string" || hasEveryMs || hasFirstFireAt) return null;
-    const timezone = hasTimezone ? value.timezone : defaultTimezone;
-    return typeof timezone === "string" ? { cron: value.cron, timezone } : null;
+  const has = (key: keyof CronSchedule) => Object.hasOwn(value, key);
+  if (scheduleComboError(has)) return null;
+  if (has("cron")) {
+    const timezone = has("timezone") ? value.timezone : defaultTimezone;
+    return typeof value.cron === "string" && typeof timezone === "string" ? { cron: value.cron, timezone } : null;
   }
-  if (hasTimezone || (!hasEveryMs && !hasFirstFireAt)) return null;
-  if (hasEveryMs && typeof value.everyMs !== "number") return null;
-  if (hasFirstFireAt && typeof value.firstFireAt !== "number") return null;
+  if (!has("everyMs") && !has("firstFireAt")) return null;
+  if (has("everyMs") && typeof value.everyMs !== "number") return null;
+  if (has("until") && typeof value.until !== "number") return null;
+  if (has("firstFireAt") && typeof value.firstFireAt !== "number") return null;
   return {
-    ...(hasEveryMs ? { everyMs: value.everyMs as number } : {}),
-    ...(hasFirstFireAt ? { firstFireAt: value.firstFireAt as number } : {}),
+    ...(has("everyMs") ? { everyMs: value.everyMs as number } : {}),
+    ...(has("until") ? { until: value.until as number } : {}),
+    ...(has("firstFireAt") ? { firstFireAt: value.firstFireAt as number } : {}),
   };
+}
+
+export function intervalEnd(schedule: CronSchedule): string {
+  return schedule.until === undefined ? "" : ` until ${new Date(schedule.until).toISOString()}`;
+}
+
+export function isOneShotSchedule(schedule: CronSchedule): boolean {
+  return schedule.everyMs == null && schedule.cron == null;
 }
 
 export function isCalendarSchedule(schedule: CronSchedule): boolean {
@@ -49,20 +59,18 @@ export function isCalendarSchedule(schedule: CronSchedule): boolean {
 
 function finiteEpochMs(value: number | undefined, name: string): number | undefined {
   if (value === undefined) return undefined;
-  if (!Number.isFinite(value) || !Number.isSafeInteger(value))
-    throw new Error(`${name} must be a finite integer timestamp in ms`);
+  if (!Number.isSafeInteger(value)) throw new Error(`${name} must be a finite integer timestamp in ms`);
   return value;
 }
 
 function finitePositiveMs(value: number | undefined, name: string): number | undefined {
   if (value === undefined) return undefined;
-  if (!Number.isFinite(value) || !Number.isSafeInteger(value) || value <= 0)
-    throw new Error(`${name} must be a positive integer number of ms`);
+  if (!Number.isSafeInteger(value) || value <= 0) throw new Error(`${name} must be a positive integer number of ms`);
   return value;
 }
 
 function normalizeTimezone(input: string | undefined, fallback: string = DEFAULT_CRON_TIMEZONE): string {
-  const tz = (input?.trim() || fallback).trim();
+  const tz = input?.trim() || fallback.trim();
   try {
     new Intl.DateTimeFormat("en-US", { timeZone: tz });
   } catch {
@@ -105,15 +113,11 @@ export function normalizeSchedule(
   now: number,
   defaultTimezone: string = DEFAULT_CRON_TIMEZONE,
 ): NormalizedSchedule {
-  const hasCron = input.cron !== undefined;
-  const hasEveryMs = input.everyMs !== undefined;
-  const hasFirstFireAt = input.firstFireAt !== undefined;
-  const hasTimezone = input.timezone !== undefined;
-
-  if (hasCron) {
+  const comboError = scheduleComboError((key) => input[key] !== undefined);
+  if (comboError) throw new Error(comboError);
+  if (input.cron !== undefined) {
     if (typeof input.cron !== "string" || input.cron.trim() === "")
       throw new Error("schedule.cron must be a non-empty string");
-    if (hasEveryMs || hasFirstFireAt) throw new Error("schedule.cron cannot be combined with everyMs or firstFireAt");
     const schedule = {
       cron: normalizeCronExpression(input.cron),
       timezone: normalizeTimezone(input.timezone, defaultTimezone),
@@ -122,8 +126,6 @@ export function normalizeSchedule(
     if (nextFireAt === undefined) throw new Error("schedule.cron has no future fire time");
     return { schedule, nextFireAt };
   }
-
-  if (hasTimezone) throw new Error("schedule.timezone requires schedule.cron");
 
   if (input.everyMs !== undefined && input.everyMs >= DAY_MS) {
     throw new Error(
@@ -137,7 +139,14 @@ export function normalizeSchedule(
   const everyMs = finitePositiveMs(input.everyMs, "schedule.everyMs");
   const firstFireAt =
     finiteEpochMs(input.firstFireAt, "schedule.firstFireAt") ?? (everyMs !== undefined ? now + everyMs : now);
-  const schedule = { ...(everyMs !== undefined ? { everyMs } : {}), firstFireAt };
+  const until = finiteEpochMs(input.until, "schedule.until");
+  if (until !== undefined && (until < firstFireAt || !Number.isFinite(new Date(until).getTime())))
+    throw new Error("schedule.until must be a valid timestamp at or after the first run");
+  const schedule = {
+    ...(everyMs !== undefined ? { everyMs } : {}),
+    firstFireAt,
+    ...(until !== undefined ? { until } : {}),
+  };
   return { schedule, nextFireAt: firstFireAt };
 }
 
@@ -163,12 +172,12 @@ export function recoverNextFireAt(
   if (nextFireAt !== undefined) return finiteEpochMs(nextFireAt, "nextFireAt");
   if (isCalendarSchedule(schedule)) return nextCalendarFireAfter(schedule, lastFiredAt ?? createdAt);
   if (lastFiredAt === undefined) return finiteEpochMs(schedule.firstFireAt, "schedule.firstFireAt") ?? createdAt;
-  const everyMs = finitePositiveMs(schedule.everyMs, "schedule.everyMs");
-  return everyMs === undefined ? undefined : lastFiredAt + everyMs;
+  return advanceNextFireAt(schedule, lastFiredAt);
 }
 
 export function advanceNextFireAt(schedule: CronSchedule, firedAt: number): number | undefined {
   if (isCalendarSchedule(schedule)) return nextCalendarFireAfter(schedule, firedAt);
   const everyMs = finitePositiveMs(schedule.everyMs, "schedule.everyMs");
-  return everyMs === undefined ? undefined : firedAt + everyMs;
+  if (everyMs === undefined) return undefined;
+  return nextIntervalSlot(schedule, firedAt);
 }

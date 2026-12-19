@@ -311,12 +311,14 @@ test("an exhausted model budget refuses the turn with a plain explanation instea
   const expectedReason = modelBudgetMessage({ personalModelAuth: true });
   assert.equal(refused.refusalKind, "model_budget");
   assert.equal(refused.reason, expectedReason);
+  assert.equal(refused.setupCard, "model_connect", "a typed turn on company access offers the connect card");
   assert.equal(await runs.activeForThread("dm:U1:t1"), null, "nothing is requeued to hit the same limit again");
 
   const found = await app.getSession(t1.sessionId!);
   const failures = found!.items.filter((e) => turnFailure(e));
   assert.equal(failures.length, 1, "the explanation survives a reload");
   assert.equal(turnFailure(failures[0]!)!, expectedReason);
+  assert.equal(failures[0]!.body.setupCard, "model_connect", "the card survives a reload too");
   const logged = (await errors.list(tenant)).find((e) => e.category === "turn" && e.code === "model_budget");
   assert.match(logged!.message, /ExceededBudget: Team=team-a over 1d budget/, "operators keep the gateway's detail");
 });

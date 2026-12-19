@@ -10,6 +10,10 @@ const type = (admin: Page, selector: string, value: string, event = "input") => 
   input.dispatchEvent(new admin.window.Event(event, { bubbles: true }));
 };
 const click = (admin: Page, selector: string) => admin.document.querySelector<HTMLButtonElement>(selector)!.click();
+const pick = (admin: Page, selector: string, text: string) =>
+  [...admin.document.querySelectorAll<HTMLButtonElement>(selector)]
+    .find((b) => b.textContent!.trim() === text)!
+    .click();
 
 const slackRoutes = (
   saves: unknown[],
@@ -36,51 +40,63 @@ const slackRoutes = (
   };
 };
 
-test("Slack settings review the audience change, save toggles, and save picked emoji at once", async () => {
+test("connected Slack shows Connected and saves each section after review", async () => {
   const saves: unknown[] = [];
   const admin = await mountPage("/settings/slack-settings", slackRoutes(saves));
   await admin.settle();
   assert.equal(admin.document.getElementById("slack-installation-state")!.textContent, "Acme");
-  click(admin, '[name="external-slack-choice"][value="on"]');
-  click(admin, '[data-save="external-slack-participants"]');
+  assert.match(admin.document.querySelector("#card-slack-installation .settings-row-title")!.textContent!, /Connected/);
+  pick(admin, "#audience [role=radio]", "Allow mixed rooms");
+  click(admin, '[data-save="audience"]');
   await admin.settle();
   click(admin, "#governance-review-cancel");
   await admin.settle();
   assert.deepEqual(saves, []);
-  click(admin, '[data-save="external-slack-participants"]');
+  click(admin, '[data-save="audience"]');
   await admin.settle();
   assert.match(admin.document.getElementById("governance-review-title")!.textContent!, /Allow external Slack/);
   click(admin, "#governance-review-confirm");
   await admin.settle();
   click(admin, "#channel-header-pin-default");
-  click(admin, '[data-save="channel-header-pin-default"]');
-  await admin.settle();
   click(admin, "#ack-emoji-open");
   click(admin, '#ack-emoji-results [aria-label="tada"]');
+  await admin.settle();
+  assert.equal(saves.length, 1);
+  click(admin, '[data-save="how-qm-shows-up"]');
   await admin.settle();
   assert.deepEqual(plain(saves), [
     ["/scopes/org:acme/external-slack-participants", { on: true }],
     ["/scopes/org:acme/channel-header-pin-default", { on: false }],
     ["/scopes/org:acme/ack-emoji", { names: ["eyes", "tada"] }],
   ]);
-  assert.equal(admin.document.querySelector(".card.dirty"), null);
+  assert.equal(admin.document.querySelector("[data-save]:not(:disabled)"), null);
   admin.close();
 });
 
-test("Slack connection validates token drafts before submitting", async () => {
+test("Slack not connected shows only Connect Slack and connects once both tokens are pasted", async () => {
   const saves: unknown[] = [];
   const admin = await mountPage("/settings/slack-settings", slackRoutes(saves, { configured: false }));
   await admin.settle();
-  assert.equal(admin.document.querySelector<HTMLDetailsElement>("#slack-own-app-guide")!.open, true);
-  click(admin, "#slack-enter-tokens");
+  assert.equal(admin.document.getElementById("slack-installation-state")!.textContent, "Connect Slack");
+  assert.equal(admin.document.getElementById("audience"), null);
+  const connect = admin.document.querySelector<HTMLButtonElement>("#slack-installation-save")!;
   type(admin, "#slack-bot-token", "xoxb-1");
-  click(admin, "#slack-installation-save");
   await admin.settle();
-  assert.equal(admin.document.getElementById("st-slack-installation")!.textContent, "Both Slack tokens are required.");
+  assert.equal(connect.disabled, true);
   type(admin, "#slack-app-token", "xapp-1");
+  await admin.settle();
   click(admin, "#slack-installation-save");
   await admin.settle();
   assert.deepEqual(plain(saves), [["/slack-installation", { botToken: "xoxb-1", appToken: "xapp-1" }]]);
+  admin.close();
+});
+
+test("Slack status that fails to load shows the error, not the Connect Slack card", async () => {
+  const routes = slackRoutes([], { status: 500, body: { message: "Slack status is down" } });
+  const admin = await mountPage("/settings/slack-settings", routes);
+  await admin.settle();
+  assert.match(admin.document.getElementById("view-governance")!.textContent!, /Slack status is down/);
+  assert.equal(admin.document.getElementById("slack-installation-save"), null);
   admin.close();
 });
 
@@ -117,6 +133,7 @@ test("connectors save the OAuth client and delete it", async () => {
   click(admin, "#conn-save");
   await admin.settle();
   assert.match(admin.document.getElementById("conn-list")!.textContent!, /client cid/);
+  assert.ok(admin.document.querySelector('#conn-list .connector-logo[data-service="github"]'));
   click(admin, '#conn-list [aria-label="Delete Github"]');
   await admin.settle();
   assert.deepEqual(plain(saves), [

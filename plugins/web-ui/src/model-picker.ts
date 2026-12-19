@@ -23,12 +23,20 @@ import {
   type LoadoutEntry,
 } from "./composer-loadout.ts";
 import { tip } from "./tooltip.ts";
+import { closeFormMenus } from "./ui.ts";
 import { isPhone } from "./viewport.ts";
 import { burstEffortConfetti } from "./effort-confetti.ts";
 
 const EFFORT_PEAK_FLOOR = EFFORT_LEVELS.findIndex((option) => option.value === "xhigh");
 
 const GROUP_PREVIEW = 4;
+
+export function modelGlyph(option?: ModelOption): TemplateResult {
+  const provider = option ? (option.displayProvider ?? String(option.model.provider)) : "";
+  return html`<span class="loadout-icon" data-provider=${provider} aria-hidden="true"
+    >${modelMark(provider, 16) ?? icon(Sparkles, 16)}</span
+  >`;
+}
 
 function effortText(level: EffortLevel | string): TemplateResult | string {
   const label = effortLabel(level as EffortLevel);
@@ -138,14 +146,6 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
       ? (catalog.options().find((candidate) => candidate.model.id === presetModelId(option.value))?.label ??
           option.label)
       : option.label;
-  }
-
-  function modelGlyph(option: ModelOption): TemplateResult {
-    const provider = option.displayProvider ?? String(option.model.provider);
-    const mark = modelMark(provider, 16);
-    return html`<span class="loadout-icon" data-provider=${provider} aria-hidden="true"
-      >${mark ?? icon(Sparkles, 16)}</span
-    >`;
   }
 
   function loadoutRow(
@@ -303,10 +303,8 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
     const effort = loadoutSection === "effort";
     const entries = seededLoadout(selected);
     const query = composerState.menuQuery.trim().toLocaleLowerCase();
-    const addable = modelLoadoutOptions(catalog.options(), entries).filter(
-      (option) =>
-        !entries.some((entry) => presetModelId(entry.value) === presetModelId(option.value)) &&
-        (!query || modelLabel(option).toLocaleLowerCase().includes(query)),
+    const matches = modelLoadoutOptions(catalog.options(), entries).filter(
+      (option) => !query || modelLabel(option).toLocaleLowerCase().includes(query),
     );
     return html`<div
       class="loadout-submenu"
@@ -368,30 +366,33 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
                   }}
                 />
               </label>
-              ${groupModelsByProvider(addable).map((group) => {
+              ${groupModelsByProvider(matches).map((group) => {
                 const collapsed = !query && !expandedGroups.has(group.label);
-                const shown = collapsed ? group.options.slice(0, GROUP_PREVIEW) : group.options;
+                const preview = Math.min(group.latest, GROUP_PREVIEW);
+                const shown = collapsed ? group.options.slice(0, preview) : group.options;
                 const hidden = group.options.length - shown.length;
                 return html`<div class="loadout-head loadout-group-head" role="presentation">${group.label}</div>
-                  ${shown.map(
-                    (option) =>
-                      html`<button
-                        class="menu-option"
-                        type="button"
-                        role="menuitem"
-                        aria-label=${`Add ${modelLabel(option)} to presets`}
-                        data-model=${option.value}
-                        @click=${() => {
-                          dismissSelection();
-                          presets?.add(option, agent);
-                        }}
-                      >
-                        ${modelGlyph(option)}<span class="menu-option-copy"
-                          ><span>${modelLabel(option)}</span
-                          >${isUltrafastModel(option.model.id) ? html`<span class="loadout-meta">Ultrafast · 6× cost</span>` : nothing}</span
-                        ><span class="loadout-add-label" aria-hidden="true">Add</span>
-                      </button>`,
-                  )}
+                  ${shown.map((option) => {
+                    const preset = entries.find((entry) => presetModelId(entry.value) === presetModelId(option.value));
+                    return html`<button
+                      class="menu-option"
+                      type="button"
+                      role="menuitem"
+                      aria-label=${preset ? `Use ${modelLabel(option)}` : `Add ${modelLabel(option)} to presets`}
+                      data-model=${option.value}
+                      @click=${() => {
+                        dismissSelection();
+                        if (!preset) return presets?.add(option, agent);
+                        composerState.menuQuery = "";
+                        applyLoadout(preset, agent);
+                      }}
+                    >
+                      ${modelGlyph(option)}<span class="menu-option-copy"
+                        ><span>${modelLabel(option)}</span
+                        >${isUltrafastModel(option.model.id) ? html`<span class="loadout-meta">Ultrafast · 6× cost</span>` : nothing}</span
+                      ><span class="loadout-add-label" aria-hidden="true">${preset ? icon(Check, 15) : "Add"}</span>
+                    </button>`;
+                  })}
                   ${
                     hidden > 0
                       ? html`<button
@@ -403,7 +404,7 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
                             expandedGroups.add(group.label);
                             bindings.redraw();
                             positionLoadout();
-                            const next = group.options[GROUP_PREVIEW];
+                            const next = group.options[preview];
                             if (next)
                               requestAnimationFrame(() =>
                                 bindings
@@ -420,7 +421,7 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
                       : nothing
                   }`;
               })}
-              ${addable.length ? nothing : html`<div class="loadout-empty">No models found</div>`}`
+              ${matches.length ? nothing : html`<div class="loadout-empty">No models found</div>`}`
           : nothing
       }
     </div>`;
@@ -492,6 +493,7 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
         @keydown=${(e: KeyboardEvent) => {
           if (e.key === "ArrowDown" || e.key === "ArrowUp") {
             e.preventDefault();
+            closeFormMenus();
             cancelLoadoutClose();
             loadoutSection = null;
             loadoutSectionHovered = false;
@@ -503,6 +505,7 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
         }}
         @click=${(e: Event) => {
           e.stopPropagation();
+          closeFormMenus();
           cancelLoadoutClose();
           loadoutSection = null;
           loadoutSectionHovered = false;

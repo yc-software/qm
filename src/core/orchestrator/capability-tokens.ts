@@ -1,6 +1,7 @@
 import { maxHeaderSize } from "node:http";
 import { CAPABILITY_HEADER, SANDBOX_MODEL_PREFIX } from "../../api/contract.ts";
 import {
+  AUTO_PILOT_REVIEW_AUD,
   BROWSER_MODEL_AUD,
   CAPABILITY_TTL_MS,
   CapabilityClaimsTooLarge,
@@ -56,6 +57,7 @@ export interface CapabilityTurn {
   memoryAccess: TurnContext["memoryAccess"];
   baseRecallScopes: TurnContext["baseRecallScopes"];
   ownCredentialsAllowed: boolean;
+  personaScope?: ScopeId;
   turnTimezone: string | undefined;
   delivery: ReturnType<typeof deliveryCandidatesFor>;
   defaultDestination: CapabilityClaims["destination"];
@@ -64,6 +66,7 @@ export interface CapabilityTurn {
   sessionAuth: { account: NonNullable<CapabilityClaims["browserAccount"]> } | undefined;
   connectorEnv: Record<string, string>;
   turnContextBlocks: SystemContextBlocks;
+  reviewGate: boolean;
 }
 
 export async function mintTurnCapabilities(turn: CapabilityTurn) {
@@ -202,6 +205,7 @@ async function mintControlPlaneTokens(
       ...(!external && conversation.kind !== "dm"
         ? { keychainMembers: conversation.audience.filter((p) => p.type === "internal") }
         : {}),
+      ...(turn.personaScope ? { personaScope: turn.personaScope } : {}),
       ...(memoryClaim ? { memory: memoryClaim } : {}),
       ...runBinding,
       sessionId: session.id,
@@ -262,6 +266,12 @@ async function mintControlPlaneTokens(
           aud: OAUTH_CONSENT_AUD,
           exp: sandboxTokenExpiry,
         },
+        deps.capabilitySecret ?? deps.signingSecret,
+        deps.capabilityTokenCompression,
+      );
+    if (turn.reviewGate)
+      connectorEnv.AUTO_PILOT_REVIEW_TOKEN = await mintCapabilityToken(
+        { ...scopeAttestation, aud: AUTO_PILOT_REVIEW_AUD, exp: sandboxTokenExpiry },
         deps.capabilitySecret ?? deps.signingSecret,
         deps.capabilityTokenCompression,
       );

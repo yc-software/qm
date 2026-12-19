@@ -1,0 +1,13 @@
+diff --git a/public/style.css b/public/style.css
+index 8ce2610..da1deb5 100644
+--- a/public/style.css
++++ b/public/style.css
+@@ -4,7 +4,7 @@ body {
+ }
+
+ header {
+-  background: #ff8a3d;
++  background: #d9601a;
+   color: #fff;
+   padding: 12px 24px;
+ }

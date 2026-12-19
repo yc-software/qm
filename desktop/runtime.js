@@ -164,10 +164,9 @@
   };
 
   class App {
-    #scale = null;
+    #point = null;
     #screenshotWindow = null;
     #appIdentity = null;
-    #offset = { x: 0, y: 0 };
     #window = null;
 
     constructor(name) {
@@ -179,13 +178,13 @@
       this.#appIdentity = o.bundle_id ? `bundle:${o.bundle_id}` : `name:${o.app}`;
       if (!Number.isInteger(o.window_id) || o.window_id <= 0 || o.window_id > 0xffffffff) {
         observedWindows.delete(this.#appIdentity);
-        this.#scale = null;
+        this.#point = null;
         this.#screenshotWindow = null;
         throw new Error("Observation has no valid native window ID; screenshot coordinates cannot be verified.");
       }
       const identity = JSON.stringify([o.pid, o.window_id, o.frame.x, o.frame.y, o.frame.w, o.frame.h]);
       observedWindows.set(this.#appIdentity, identity);
-      if (identity !== this.#screenshotWindow) this.#scale = null;
+      if (identity !== this.#screenshotWindow) this.#point = null;
       const note = appNotes.get(o.bundle_id);
       if (emit && note && !notedApps.has(o.bundle_id)) {
         const line = `App usage notes (${o.bundle_id}): ${note}`;
@@ -197,17 +196,19 @@
       if (emit && tree) say(stateText(o));
       if (emit && o.screenshot_error) say(`[screenshot unavailable: ${o.screenshot_error}]`);
       if (o.screenshot) {
-        const shot = o.screenshot.frame;
-        if (!shot || ![shot.x, shot.y, shot.w, shot.h].every(Number.isFinite) || shot.w <= 0 || shot.h <= 0) {
+        const { screenshotPoint } = await import("./screenshot-point.mjs");
+        let image;
+        this.#point = null;
+        try {
+          const map = screenshotPoint(o);
+          image = await jpeg(o.screenshot);
+          this.#point = map({ width: image.width });
+        } catch (error) {
           observedWindows.delete(this.#appIdentity);
-          this.#scale = null;
           this.#screenshotWindow = null;
-          throw new Error("Observation has no valid screenshot frame; screenshot coordinates cannot be verified.");
+          throw error;
         }
-        const image = await jpeg(o.screenshot);
         this.#screenshotWindow = identity;
-        this.#scale = image.width / shot.w;
-        this.#offset = { x: shot.x - o.frame.x, y: shot.y - o.frame.y };
         if (emit && images.length < 4 && imageSize + image.data.length <= IMAGE_BUDGET) {
           imageSize += image.data.length;
           images.push({ mimeType: "image/jpeg", data: image.data });
@@ -275,9 +276,9 @@
     #target(t) {
       if (typeof t === "number") return { index: t };
       if (Array.isArray(t) && t.length === 2) {
-        if (this.#scale === null || observedWindows.get(this.#appIdentity) !== this.#screenshotWindow)
+        if (!this.#point || observedWindows.get(this.#appIdentity) !== this.#screenshotWindow)
           throw new Error("Get a current screenshot before using point coordinates; the window may have changed.");
-        return { point: { x: this.#offset.x + t[0] / this.#scale, y: this.#offset.y + t[1] / this.#scale } };
+        return { point: this.#point(t[0], t[1]) };
       }
       throw new Error("target must be an element index or [x, y] screenshot pixels");
     }
@@ -428,13 +429,19 @@ computer.listApps() -> [{name, bundle_id, pid, active}]
 computer.getApp(nameOrBundleIdOrFullPath) -> App. Opens an installed app in the background if needed and emits its UI tree.
 All apps are available subject to macOS permissions.
 computer.run(command, {cwd, timeoutMs}) -> {exitCode, signal, timedOut, stdout, stderr} runs a command in the person's login shell
-  (cwd defaults to their home folder) without opening a window, and emits its output. Prefer it over driving Terminal
-  to inspect the Mac: ls, cat, pgrep, lsof, defaults read, mdfind, git status. It is sandboxed: it can read files and
-  run programs, but cannot write outside the temporary folder, reach the network, send Apple Events, launch apps or use
-  the clipboard, and setuid tools (ps, top) and log show refuse to run; those fail with "Operation not permitted" or
-  similar, so ask the person instead of retrying. It is killed after timeoutMs, or just before this call's deadline
-  if that comes first, and returns timedOut: true with the output so far. Without timeoutMs it can use the rest of the
-  call, leaving later commands no time, so set timeoutMs when more work follows.
+  (cwd defaults to their home folder) without opening a window, and emits its output. Reach for it before any app UI
+  whenever the answer is on disk: apps and CLIs keep their data, history and logs in ~/Library/Application Support,
+  ~/Library/Logs and dot-folders such as ~/.config, so locate with mdfind or find, then read. Stdout keeps only its
+  first and last 25,000 characters, so page large files with head, tail or sed -n and pull fields with jq or sqlite3
+  rather than printing whole files. Useful: ls, cat, rg, jq, sqlite3, pgrep, lsof, defaults read, mdfind, git status.
+  By default it is sandboxed: it can read files and run programs, but cannot write outside the temporary folder, reach
+  the network, send Apple Events, launch apps or use the clipboard, and setuid tools (ps, top) and log show refuse to
+  run; those fail with "Operation not permitted" or similar. Don't retry them sandboxed: make a desktop call with
+  unsandboxed: true, which waits for the person to approve it on an approval card, then runs that call's commands in
+  their login shell with their full access. Batch those commands into one such call; it starts a fresh runtime, so
+  earlier bindings are gone. It is killed after timeoutMs, or just before this call's deadline if that comes first,
+  and returns timedOut: true with the output so far. Without timeoutMs it can use the rest of the call, leaving later
+  commands no time, so set timeoutMs when more work follows.
 
 Observation (each emits into the result; pass {emit: false} to only return the data):
 app.getAXState({disableDiffing}) the visible part of the targeted window's accessibility tree (the focused window unless
@@ -465,6 +472,12 @@ app.pressMenuItem(["File", "Save"]) presses a menu item by its titles from the m
 Work in the background by default: the person is usually using their Mac while you act. setValue (navigate Chrome by
 setting its address bar with submit: true) and performSecondaryAction(id, "AXPress") on buttons and checkboxes do not
 raise the window. Use real clicks, keyboard input or raise() only when those cannot do the job, and tell the person first.
+
+Spaces & visibility: listApps(), getMenuBar(), pressMenuItem(), reading AX trees, pure AX actions (AXPress,
+performSecondaryAction, non-submitting setValue when AXFocused is settable), and single-window screenshots work across
+macOS Spaces when macOS exposes the window. Off-Space, pressKey with Cmd presses the enabled menu bar item that has
+that shortcut when the window is its app's main window. Real pointer clicks, drags, scrolls, selectText, submitting
+setValue, and other keyboard input still require the window on the active Space.
 
 Observe the intended app before acting and use targets from its current state. Actions return after input is sent and
 confirm the requested outcome only when given expect. Otherwise observe to verify each meaningful change, and stop once

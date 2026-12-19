@@ -22,5 +22,5 @@ test("modified clicks and unsupported files retain the native link behavior", ()
     previewFile({ ...base, [modifier]: true } as unknown as MouseEvent, "notes.md", "/file");
   }
   previewFile({ ...base, button: 1 } as unknown as MouseEvent, "data.json", "/file");
-  previewFile(base as unknown as MouseEvent, "report.pdf", "/file");
+  previewFile(base as unknown as MouseEvent, "archive.zip", "/file");
 });

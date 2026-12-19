@@ -219,6 +219,7 @@ There is no `PORTAL_ADMIN_PRINCIPALS` — admin
 access is derived from the core (see the security model above).
 `PORTAL_API_ALLOWED_ORIGINS` (default empty) opens the chat API to other first-party origins;
 see the security model. Boot fails on an entry that is not a bare https origin (plain http only for localhost).
+`PORTAL_IOS_INSTALL_URL` (optional) adds a Get the app link to the public `/ios` page, which opens the iOS app at this portal's workspace; non-HTTPS values are ignored.
 For local development only, `PORTAL_LOCAL_AUTH_BYPASS=1` mints a local session as
 `PORTAL_DEV_PRINCIPAL` without contacting OIDC. The portal refuses this in production
 and only accepts it when `PUBLIC_WEB_URL` is loopback.
@@ -263,6 +264,15 @@ The OIDC client is generic, so Google is pure config. One-time setup:
 4. A deployment whose state predates email keying (Slack U… ids in the DB) must be re-keyed
    **once**: `scripts/migrate-principals-to-email.mjs` (dry-run by default; see its header).
    Update the core's `ADMIN_GRANTS` to emails in the same change.
+
+### Microsoft Entra ID sign-in
+
+Microsoft is config too, with one difference: Microsoft's userinfo endpoint never reports
+`email_verified`. For a `login.microsoftonline.com` issuer the portal counts the email as verified
+only when the ID token carries the optional `xms_edov` claim (the email's domain is owned by a
+verified tenant) for that same address, so add the optional ID token claims `email` and `xms_edov`
+to the app registration. A Teams organization reuses its bot's app registration for sign-in; the
+full setup, including the endpoint values, is in [`docs/teams.md`](../../docs/teams.md).
 
 Secrets: `OIDC_CLIENT_SECRET`, `PORTAL_SESSION_SECRET`, and `PORTAL_IDENTITY_SECRET`; each must be
 distinct from `CORE_SIGNING_SECRET`.

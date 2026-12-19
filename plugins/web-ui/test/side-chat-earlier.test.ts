@@ -3,14 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { harness } from "./deep-link-boot-fixture.ts";
 import type { CoreSession } from "../src/core-bridge.ts";
-
-async function until(check: () => boolean): Promise<void> {
-  for (let i = 0; i < 300; i++) {
-    if (check()) return;
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  assert.fail("Side chat did not reach the expected state");
-}
+import { until } from "./until.ts";
 
 test("open a side chat from an earlier inherited assistant reply", async () => {
   const source: CoreSession = {
@@ -72,6 +65,10 @@ test("open a side chat from an earlier inherited assistant reply", async () => {
     const discuss = document.querySelector<HTMLButtonElement>(".side-chat-discuss");
     assert.ok(discuss);
     discuss.click();
+    const question = document.querySelector<HTMLTextAreaElement>(".side-chat-draft textarea")!;
+    question.value = "Why?";
+    question.dispatchEvent(new window.Event("input", { bubbles: true }));
+    question.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     await until(() => Boolean(forkBody));
     assert.deepEqual(forkBody, { upToSeq: 3, sideChat: { entrySeq: 1, quote: "worker crashes", occurrence: 0 } });
   } finally {

@@ -23,6 +23,7 @@ test("a detected call prompts with the calendar event under way, or names the ap
   assert.deepEqual(callPrompt("Zoom", undefined, now, new Set()), {
     key: "call:Zoom",
     title: "Zoom call",
+    detail: "Now",
     app: "Zoom",
     hideAt: now + promptLinger,
   });

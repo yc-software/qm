@@ -70,77 +70,58 @@ final class AttachmentPickerTests: XCTestCase {
     }
   }
 
-  func testPastedImageKeepsBytesAndProvidesPreviewableFilename() async throws {
+  func testPastedImagesAttachAsPhotosAndOtherFormatsBecomeJPEG() async throws {
     let image = UIGraphicsImageRenderer(size: CGSize(width: 10, height: 10)).image { context in
       UIColor.blue.setFill()
       context.fill(CGRect(x: 0, y: 0, width: 10, height: 10))
     }
-    let bytes = try XCTUnwrap(image.pngData())
-    let provider = NSItemProvider()
-    provider.suggestedName = "Copied screenshot"
-    provider.registerDataRepresentation(forTypeIdentifier: UTType.png.identifier, visibility: .all)
-    {
-      completion in
-      completion(bytes, nil)
-      return nil
-    }
-    let attachment = try await AttachmentSource.image(provider).prepare()
-    XCTAssertEqual(attachment.name, "Copied screenshot.png")
-    XCTAssertEqual(attachment.mimetype, "image/png")
-    XCTAssertEqual(attachment.size, bytes.count)
-    XCTAssertEqual(try Data(contentsOf: attachment.url), bytes)
-    XCTAssertNotNil(UIImage(contentsOfFile: attachment.url.path))
+    let png = try XCTUnwrap(image.pngData())
+    let heic = try XCTUnwrap(image.heicData())
+    let pasteboard = UIPasteboard.withUniqueName()
+    defer { UIPasteboard.remove(withName: pasteboard.name) }
+    pasteboard.setItems([
+      [UTType.png.identifier: png], [UTType.heic.identifier: heic],
+      ["public.utf8-plain-text": "x"],
+    ])
+    let date = Date(timeIntervalSince1970: 0)
+    let sources = AttachmentSource.pastedImages(pasteboard, date: date)
+    XCTAssertEqual(sources.count, 2)
+    let first = try await sources[0].prepare()
+    XCTAssertEqual(
+      first.name, AttachmentSource.mediaName(video: false, ordinal: 0, date: date) + ".png")
+    XCTAssertEqual(first.mimetype, "image/png")
+    XCTAssertEqual(try Data(contentsOf: first.url), png)
+    let second = try await sources[1].prepare()
+    XCTAssertEqual(second.mimetype, "image/jpeg")
+    XCTAssertNotNil(UIImage(contentsOfFile: second.url.path))
+
+    pasteboard.setItems([["public.utf8-plain-text": "Pasted text"]])
+    XCTAssertTrue(AttachmentSource.pastedImages(pasteboard).isEmpty)
   }
 
-  func testCopiedUIImageProviderCanBePrepared() async throws {
-    let image = UIGraphicsImageRenderer(size: CGSize(width: 10, height: 10)).image { context in
-      UIColor.orange.setFill()
-      context.fill(CGRect(x: 0, y: 0, width: 10, height: 10))
-    }
-    let attachment = try await AttachmentSource.image(NSItemProvider(object: image)).prepare()
-    XCTAssertTrue(attachment.mimetype.hasPrefix("image/"))
-    XCTAssertFalse(URL(fileURLWithPath: attachment.name).pathExtension.isEmpty)
-    XCTAssertNotNil(UIImage(contentsOfFile: attachment.url.path))
-  }
-
-  func testTextProviderDoesNotBecomeAnAttachment() async throws {
-    try await withChat { chat in
-      chat.draft = "Keep the original draft"
-      await chat.uploadAttachments([.image(NSItemProvider(object: "Pasted text" as NSString))])
-      XCTAssertTrue(chat.attachments.isEmpty)
-      XCTAssertEqual(chat.draft, "Keep the original draft")
-      XCTAssertNotNil(chat.error)
-      XCTAssertFalse(chat.uploading)
-    }
-  }
-
-  func testCancelledProviderCannotClearReplacementUpload() async throws {
-    func provider(name: String, delay: Double, started: XCTestExpectation) -> NSItemProvider {
-      let provider = NSItemProvider()
-      provider.suggestedName = name
-      provider.registerDataRepresentation(
-        forTypeIdentifier: UTType.png.identifier, visibility: .all
-      ) {
-        completion in
+  func testCancelledUploadCannotClearReplacementUpload() async throws {
+    func source(name: String, delay: Double, started: XCTestExpectation) -> AttachmentSource {
+      .media(name: name) {
         started.fulfill()
-        DispatchQueue.global().asyncAfter(deadline: .now() + delay) {
-          completion(Data("abc".utf8), nil)
+        await withCheckedContinuation { done in
+          DispatchQueue.global().asyncAfter(deadline: .now() + delay) { done.resume() }
         }
-        return nil
+        let url = PickedMedia.scratch("png")
+        try Data("abc".utf8).write(to: url)
+        return url
       }
-      return provider
     }
     try await withChat { chat in
-      let firstStarted = expectation(description: "First image provider started")
-      chat.addAttachments([.image(provider(name: "Cancelled", delay: 0.2, started: firstStarted))])
+      let firstStarted = expectation(description: "First upload started")
+      chat.addAttachments([source(name: "Cancelled", delay: 0.2, started: firstStarted)])
       await fulfillment(of: [firstStarted], timeout: 2)
       let cancelled = try XCTUnwrap(chat.attachmentUploadTask)
       chat.cancelAttachmentUpload()
       XCTAssertFalse(chat.uploading)
       XCTAssertNil(chat.attachmentUploadTask)
 
-      let secondStarted = expectation(description: "Replacement image provider started")
-      chat.addAttachments([.image(provider(name: "Kept", delay: 0.6, started: secondStarted))])
+      let secondStarted = expectation(description: "Replacement upload started")
+      chat.addAttachments([source(name: "Kept", delay: 0.6, started: secondStarted)])
       await fulfillment(of: [secondStarted], timeout: 2)
       let replacement = try XCTUnwrap(chat.attachmentUploadTask)
       await cancelled.value

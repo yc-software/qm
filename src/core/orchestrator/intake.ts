@@ -1,3 +1,4 @@
+import { messageSource } from "../../../plugins/chassis/src/client-surface.ts";
 import { randomUUID } from "node:crypto";
 import type { AgentTurnInput, TurnLlmRequestRecord } from "../../agent/agent.ts";
 import { reportFailure } from "../../util/errors.ts";
@@ -20,7 +21,7 @@ import {
   type materializeInbound,
 } from "../attachments.ts";
 import type { TurnOrigin } from "../turn-origin.ts";
-import { senderNote } from "./prompt-blocks.ts";
+import { clientLine, senderNote } from "./prompt-blocks.ts";
 import { isScreenableTextAttachment } from "./turn-helpers.ts";
 import type { Tenant } from "../../tenants/context.ts";
 
@@ -46,7 +47,7 @@ export function senderLine(
 ): string {
   if (speaker.origin.kind === "automation" || speaker.fromSession) return "";
   const named = !!said.trim() && (turn.conversationKind !== "dm" || !samePerson(speaker.id, turn.ownerId));
-  return senderNote(named ? speakerName(speaker, nameOf) : undefined, speaker.origin.id);
+  return senderNote(named ? speakerName(speaker, nameOf) : undefined);
 }
 
 function speakerName(speaker: Speaker, nameOf: (id: string) => string | undefined): string {
@@ -181,15 +182,28 @@ export function createSteerPreparer(turn: SteerTurn): NonNullable<AgentTurnInput
           fromSession: false,
         };
     speaker.origin = withMessageId(speaker.origin, speaker.fromSession);
+    const source = request ? messageSource(request) : undefined;
+    const authorName = samePerson(author, actor.id)
+      ? speaker.name?.trim() || nameOf(author)?.trim()
+      : speakerName(speaker, nameOf);
     const by = {
       author,
       ...(speaker.origin.kind !== "automation" && !speaker.fromSession ? { speakerId: author } : {}),
-      ...(samePerson(author, actor.id) ? {} : { authorName: speakerName(speaker, nameOf) }),
+      ...(authorName ? { authorName } : {}),
+      ...(source ? { source } : {}),
     };
     let said =
       request?.sessionSenderId && request.text.trim()
         ? midTurnSessionMessage(request.text, request.sessionSenderId === session.parentSessionId)
-        : [speakerLine(speaker, text), text].filter(Boolean).join("\n");
+        : [
+            speakerLine(speaker, text),
+            request?.clientSurface
+              ? clientLine({ client: request.clientSurface, desktopName: request.desktopName })
+              : "",
+            text,
+          ]
+            .filter(Boolean)
+            .join("\n");
     const screened = [
       wordsToScreen(said, speaker, actor.id),
       ...(request?.inboundNotes ?? []),
@@ -211,7 +225,7 @@ export function createSteerPreparer(turn: SteerTurn): NonNullable<AgentTurnInput
           text: screen
             ? "A mid-turn message was withheld by the security screen."
             : "A mid-turn message was withheld because the security screen could not check it.",
-          author,
+          ...by,
           authorName: speakerName(speaker, nameOf),
           withheld: true,
         };

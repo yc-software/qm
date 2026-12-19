@@ -36,6 +36,9 @@ test("Local scope deletion removes deterministic resources without provisioning,
   fail = true;
   await assert.rejects(sandbox.destroyScope!("missing"), /daemon unavailable/);
   assert.equal(calls.length, 4);
+  const handle = { id: localContainerName("missing"), rootDir: "/" };
+  await assert.rejects(sandbox.teardown(handle, { destroy: true }), /daemon unavailable/);
+  await assert.rejects(sandbox.teardown({ ...handle, scratch: true }), /daemon unavailable/);
 });
 
 test("Local scope deletion fails a refused core disconnect only while the core is still attached", async () => {

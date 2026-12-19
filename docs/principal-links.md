@@ -56,9 +56,6 @@ before proxying, and the keychain stores credentials under the canonical owner.
     refused. So does an app user the sync leaves for review, even when one of its
     sign-ins is listed as a person; once an admin deletes the link, each sign-in
     works on its own again.
-- **Bot work stays out of a person's projects.** Work that carries the bot marker
-  gets 403 from the project tools, even when the bot is a project member through a
-  channel roster.
 - **Evidence is required.** Every link records how the two identities were
   verified as one person and which admin created it.
 - **Linking merges the users row.** If the linked sign-in already has its own
@@ -141,8 +138,8 @@ scope, and never for a QM system actor (`system:…`) or for a Slack bot's work
 that runs in the person's name. A memory route to an
 `attestActor` provider may list only `personal` or `personal:<id>` selectors, and
 QM refuses any other at startup. Attested MCP connectors are offered and called
-only in the person's direct conversation with QM, not in channels, group
-conversations or projects, unless an administrator sets the connector's
+only in the person's direct conversation with QM, not in channels or group
+conversations, unless an administrator sets the connector's
 `attestAudience` to `any` ([mcp-connectors.md](./mcp-connectors.md)): the answer
 then reaches everyone in the conversation, so set it only for a connector whose
 answers its people may share there. Without `any`, a scheduled turn (a cron,

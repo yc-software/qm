@@ -38,16 +38,17 @@ import {
 import { parseTriggerBots, policyView } from "../../surface-cache/channel-policy-store.ts";
 import { PROVIDERS, type ConsentMode } from "../../connectors/oauth.ts";
 import { encodeRef, serviceCredRef } from "../../acl/resource-ref.ts";
-import { audit } from "./shared.ts";
+import { audit, orgScope } from "./shared.ts";
 import { errMessage, reportFailure, swallowAs } from "../../util/errors.ts";
 import type { ActivitySeeds } from "../../../plugins/chassis/src/suggested-activities.ts";
 import { parseActivitySeeds } from "../../suggestions/company-seeds.ts";
 import { parseSecurityPosture, SECURITY_POSTURES, type SecurityPosture } from "../../security/security-posture.ts";
 import type { ApprovalGrantModes } from "../../types.ts";
 import { parseEgressPolicy } from "../../resolution/egress-policy.ts";
-import { FEATURE_NAMES, FEATURES, type FeatureName } from "../../feature-flags.ts";
+import { teamFlagTarget, FEATURE_NAMES, FEATURES, type FeatureName } from "../../feature-flags.ts";
 import { parseSharingPosture, SHARING_POSTURES, type SharingPosture } from "../../resolution/sharing-posture.ts";
 import { appHandleResource } from "./admin/app-handle.ts";
+import { personNamer } from "./admin/common.ts";
 import type { Tenant } from "../../tenants/context.ts";
 import { COMPACT_KEEP_PERCENT } from "../../agent/context-compaction.ts";
 
@@ -57,12 +58,34 @@ type AdminResourceKind = "boolean" | "string" | "text" | "string-list" | "enum" 
 
 type ApplyResult = { ok: true } | { error: string; code?: string; status?: number };
 
+function flagChange(body: unknown): { feature: FeatureName; target: ScopeId; on: boolean } | { error: string } {
+  const {
+    featureName,
+    scopeId: target,
+    on,
+  } = (body ?? {}) as { featureName?: unknown; scopeId?: unknown; on?: unknown };
+  if (typeof featureName !== "string" || !(FEATURE_NAMES as readonly string[]).includes(featureName)) {
+    return { error: `feature-flags requires featureName: ${FEATURE_NAMES.join(" | ")}` };
+  }
+  if (typeof target !== "string" || !target.trim()) return { error: "feature-flags requires scopeId" };
+  return { feature: featureName as FeatureName, target: target as ScopeId, on: on === true };
+}
+
+async function flagTargetName(ctx: ApiCtx, target: ScopeId): Promise<string> {
+  if (target === orgScope(ctx.deps)) return "the whole organization";
+  const { kind, ref } = parseScopeId(target);
+  if (kind === "personal") return (await personNamer(ctx.app, ctx.deps, [ref]))(ref) ?? target;
+  if (kind === "team") return (await ctx.deps.teams?.namesByIds(tenantOf(ctx), [ref]))?.get(ref) ?? target;
+  return target;
+}
+
 export interface AdminResource {
   id: string;
   kind: AdminResourceKind;
   readKey?: string;
   get?: (deps: ServerDeps, scope: string, tenant: Tenant) => unknown | Promise<unknown>;
   apply: (ctx: ApiCtx, actor: Actor, scope: string) => Promise<ApplyResult>;
+  signOffSummary?: (ctx: ApiCtx) => Promise<string | undefined>;
   target?: "org" | "any";
   secret?: boolean;
   clearable?: boolean;
@@ -300,34 +323,44 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     id: "feature-flags",
     kind: "custom",
     target: "org",
+    authz: "org-admin",
     readKey: "featureFlags",
     label: "Live feature rollout table. Each feature maps to the scopes where it is enabled.",
     get: async (deps) => {
       const rows = await deps.featureFlags.list();
       return FEATURE_NAMES.map((featureName) => ({
         ...FEATURES[featureName],
+        teamTarget: teamFlagTarget(featureName) ?? null,
         ...(rows.find((row) => row.featureName === featureName) ?? { featureName, enabledScopes: [] }),
       }));
     },
+    signOffSummary: async (ctx) => {
+      const change = flagChange(ctx.body);
+      if ("error" in change) return undefined;
+      const state = change.on ? "on" : "off";
+      return `Turn ${state} ${FEATURES[change.feature].label} for ${await flagTargetName(ctx, change.target)}`;
+    },
     apply: async (ctx, actor, scope) => {
-      const body = (ctx.body ?? {}) as { featureName?: unknown; scopeId?: unknown; on?: unknown };
-      if (typeof body.featureName !== "string" || !(FEATURE_NAMES as readonly string[]).includes(body.featureName)) {
-        return { error: `feature-flags requires featureName: ${FEATURE_NAMES.join(" | ")}` };
+      if (scope !== orgScope(ctx.deps)) return { error: "feature flags are organization settings" };
+      const change = flagChange(ctx.body);
+      if ("error" in change) return change;
+      const { feature, target, on } = change;
+      const parsed = parseScopeId(target);
+      if (on && "orgOnly" in FEATURES[feature] && target !== scope)
+        return { error: "this feature must target the organization" };
+      if (on && parsed.kind === "team") {
+        if (!teamFlagTarget(feature)) return { error: "this feature does not support team targeting" };
+        const names = await ctx.deps.teams?.namesByIds(tenantOf(ctx), [parsed.ref]);
+        if (!names?.has(parsed.ref)) return { error: "team not found or team scopes are disabled" };
+      } else if (on && "personalOnly" in FEATURES[feature] && parsed.kind !== "personal" && target !== scope) {
+        return { error: "this feature does not support shared scope targeting" };
       }
-      if (typeof body.scopeId !== "string" || !body.scopeId.trim()) {
-        return { error: "feature-flags requires scopeId" };
-      }
-      const before = await ctx.deps.featureFlags.enabled(body.featureName as FeatureName, body.scopeId as ScopeId);
-      await ctx.deps.featureFlags.setEnabled(
-        body.featureName as FeatureName,
-        body.scopeId as ScopeId,
-        body.on === true,
-        actor.id,
-      );
+      const before = (await ctx.deps.featureFlags.get(feature))?.enabledScopes.includes(target) ?? false;
+      await ctx.deps.featureFlags.setEnabled(feature, target, on, actor.id);
       audit(ctx, {
         principalId: actor.id,
         action: "feature-flag.update",
-        resource: `${body.featureName}:${body.scopeId}:${before}->${body.on === true}`,
+        resource: `${feature}:${target}:${before}->${on}`,
         scopeLabel: scope,
       });
       return { ok: true };
@@ -362,7 +395,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     label:
       "Supports external Slack participants: internal members may chat with the agent in Slack rooms whose audience includes an external user (Connect member or guest). Externals themselves still can't interact.",
     readKey: "externalSlackParticipants",
-    get: (deps, scope) => deps.config.getExternalSlackParticipants(scope),
+    get: (deps, scope) => deps.config.getExternalSlackParticipantsDurable(scope),
     apply: generic<boolean>(
       (body, { scope }) => {
         const bad = orgOnly(scope, "the external-Slack-participants toggle is org-wide");
@@ -629,6 +662,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
         markUrl?: unknown;
         selfLabel?: unknown;
         orgName?: unknown;
+        supportSlackUrl?: unknown;
       };
       const accentInput = typeof body.accent === "string" ? body.accent.trim() : "";
       const markUrlInput = typeof body.markUrl === "string" ? body.markUrl.trim() : "";
@@ -638,6 +672,9 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       }
       if (markUrlInput && !value?.markUrl) {
         return { error: "branding mark image must be an https URL" };
+      }
+      if (typeof body.supportSlackUrl === "string" && body.supportSlackUrl.trim() && !value?.supportSlackUrl) {
+        return { error: "branding help link must be an https URL" };
       }
       await ctx.deps.config.setBranding(scope, value ?? null);
       return { ok: true };
@@ -919,7 +956,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
           }
           if (!credentialRestored) return false;
           const grantsRestored =
-            (await deps.acl.replaceGrantsIfCurrent(tenant, scope, ref, grantsWritten, grantsBefore, actor.id)) ||
+            (await deps.acl.replaceGrantsIfCurrent(tenant, scope, ref, grantsWritten, grantsBefore)) ||
             grantShape(await deps.acl.grantsFor(tenant, scope, ref)) === grantShape(grantsBefore);
           if (!grantsRestored) return false;
           const restored = (await deps.serviceCreds.listServiceCredentials(scope)).find(
@@ -968,7 +1005,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
           );
           const replacement: Grant[] = fallsBack ? grantsBefore : [];
           grantsWritten = replacement;
-          if (!(await deps.acl.replaceGrantsIfCurrent(tenant, scope, ref, grantsBefore, replacement, actor.id)))
+          if (!(await deps.acl.replaceGrantsIfCurrent(tenant, scope, ref, grantsBefore, replacement)))
             return mutationFailed("delete");
           auditGrantChanges(grantChanges(replacement));
           return { ok: true };
@@ -1076,7 +1113,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       );
       grantsWritten = replacement;
       try {
-        if (!(await deps.acl.replaceGrantsIfCurrent(tenant, scope, ref, grantsBefore, replacement, actor.id)))
+        if (!(await deps.acl.replaceGrantsIfCurrent(tenant, scope, ref, grantsBefore, replacement)))
           return mutationFailed(existing ? "update" : "create");
         auditGrantChanges(grantChanges(replacement));
         return { ok: true };

@@ -5,7 +5,7 @@ import XCTest
 
 final class NativeDictationTests: XCTestCase {
   @MainActor
-  func testWorkspaceWithoutDictationNeverAsksForTheMicrophone() async {
+  func testWorkspaceWithoutDictationNeverAsksForTheMicrophone() async throws {
     let provider = DictationProvider()
     provider.unavailable = QMError.message("Dictation is not enabled for this account.")
     var microphoneRequests = 0
@@ -16,7 +16,7 @@ final class NativeDictationTests: XCTestCase {
         return true
       })
     model.start()
-    await waitUntil { model.state == .idle }
+    try await eventually { model.state == .idle }
     XCTAssertEqual(model.error, "Dictation is not enabled for this account.")
     XCTAssertNil(model.permissionError)
     XCTAssertNil(model.completedText)
@@ -25,11 +25,43 @@ final class NativeDictationTests: XCTestCase {
   }
 
   @MainActor
-  func testMicrophoneDenialReturnsToTheDraftWithSettingsRecovery() async {
+  func testPreparedAvailabilityLetsATapRecordWithoutAskingTheWorkspaceAgain() async throws {
+    let provider = DictationProvider()
+    let model = recordingModel(provider)
+    model.prepare()
+    try await eventually { model.availabilityConfirmed }
+    model.prepare()
+    model.start()
+    try await eventually { model.state == .recording }
+    model.cancel()
+    model.start()
+    try await eventually { model.state == .recording }
+    XCTAssertEqual(provider.availabilityChecks, 1)
+    model.cancel()
+  }
+
+  func testWaveformScrollsSteadilyWhileTheMicrophoneDeliversBursts() {
+    let scroll = NativeWaveformScroll()
+    var count = 0
+    var steps: [Double] = []
+    var previous = scroll.advance(to: count, at: 0)
+    for frame in 1...600 {
+      let time = Double(frame) / 120
+      if frame % 12 == 0 { count += 2 }
+      let playhead = scroll.advance(to: count, at: time)
+      if frame > 240 { steps.append((playhead - previous) * 120) }
+      previous = playhead
+    }
+    XCTAssertEqual(steps.min() ?? 0, DictationLevel.barsPerSecond, accuracy: 2)
+    XCTAssertEqual(steps.max() ?? 0, DictationLevel.barsPerSecond, accuracy: 2)
+  }
+
+  @MainActor
+  func testMicrophoneDenialReturnsToTheDraftWithSettingsRecovery() async throws {
     let provider = DictationProvider()
     let model = NativeDictationModel(provider: provider, microphonePermission: { false })
     model.start()
-    await waitUntil { model.state == .idle }
+    try await eventually { model.state == .idle }
     XCTAssertEqual(model.permissionError, .microphoneDenied)
     XCTAssertNotNil(model.error)
     XCTAssertNil(model.completedText)
@@ -41,14 +73,14 @@ final class NativeDictationTests: XCTestCase {
   }
 
   @MainActor
-  func testCanceledMicrophonePermissionPromptCannotStartRecording() async {
+  func testCanceledMicrophonePermissionPromptCannotStartRecording() async throws {
     let provider = DictationProvider()
     var permission: CheckedContinuation<Bool, Never>?
     let model = NativeDictationModel(
       provider: provider,
       microphonePermission: { await withCheckedContinuation { permission = $0 } })
     model.start()
-    await waitUntil { permission != nil }
+    try await eventually { permission != nil }
     XCTAssertEqual(model.state, .preparing)
     model.cancel()
     permission?.resume(returning: true)
@@ -60,15 +92,15 @@ final class NativeDictationTests: XCTestCase {
   }
 
   @MainActor
-  func testSendingUploadsTheRecordingAndCompletesWithItsTranscript() async {
+  func testSendingUploadsTheRecordingAndCompletesWithItsTranscript() async throws {
     let provider = DictationProvider()
     provider.transcripts = [.success(" Review this draft. ")]
     let model = recordingModel(provider)
     model.start()
-    await waitUntil { model.state == .recording }
+    try await eventually { model.state == .recording }
     model.finish(sending: true)
     XCTAssertEqual(model.state, .transcribing)
-    await waitUntil { model.completedText != nil }
+    try await eventually { model.completedText != nil }
     XCTAssertEqual(model.completedText, "Review this draft.")
     XCTAssertTrue(model.sendsWhenDone)
     XCTAssertEqual(model.state, .idle)
@@ -77,7 +109,7 @@ final class NativeDictationTests: XCTestCase {
   }
 
   @MainActor
-  func testFailedUploadKeepsTheRecordingAndRetrySendsItAgain() async {
+  func testFailedUploadKeepsTheRecordingAndRetrySendsItAgain() async throws {
     let provider = DictationProvider()
     provider.transcripts = [
       .failure(QMError.message("Could not transcribe the recording. Please try again.")),
@@ -85,14 +117,14 @@ final class NativeDictationTests: XCTestCase {
     ]
     let model = recordingModel(provider)
     model.start()
-    await waitUntil { model.state == .recording }
+    try await eventually { model.state == .recording }
     model.finish()
-    await waitUntil { model.state == .retry }
+    try await eventually { model.state == .retry }
     XCTAssertEqual(model.error, "Could not transcribe the recording. Please try again.")
     XCTAssertFalse(model.retryRecordsAgain)
     XCTAssertNil(model.completedText)
     model.retry()
-    await waitUntil { model.completedText != nil }
+    try await eventually { model.completedText != nil }
     XCTAssertEqual(model.completedText, "Second try")
     XCTAssertFalse(model.sendsWhenDone)
     XCTAssertEqual(provider.uploads, [Data("audio".utf8), Data("audio".utf8)])
@@ -100,18 +132,18 @@ final class NativeDictationTests: XCTestCase {
   }
 
   @MainActor
-  func testEmptyTranscriptOffersToRecordAgain() async {
+  func testEmptyTranscriptOffersToRecordAgain() async throws {
     let provider = DictationProvider()
     provider.transcripts = [.success("  ")]
     let model = recordingModel(provider)
     model.start()
-    await waitUntil { model.state == .recording }
+    try await eventually { model.state == .recording }
     model.finish()
-    await waitUntil { model.state == .retry }
+    try await eventually { model.state == .retry }
     XCTAssertTrue(model.retryRecordsAgain)
     XCTAssertEqual(model.error, "No speech was detected. Try recording again.")
     model.retry()
-    await waitUntil { model.state == .recording }
+    try await eventually { model.state == .recording }
     XCTAssertNil(model.error)
     XCTAssertFalse(model.retryRecordsAgain)
     XCTAssertEqual(Set(provider.files).count, 1)
@@ -196,14 +228,6 @@ final class NativeDictationTests: XCTestCase {
     for index in 0..<Int(frames) { samples[index] = amplitude }
     return buffer
   }
-
-  @MainActor
-  private func waitUntil(_ condition: () -> Bool) async {
-    for _ in 0..<400 {
-      if condition() { return }
-      try? await Task.sleep(for: .milliseconds(5))
-    }
-  }
 }
 
 @MainActor
@@ -212,8 +236,10 @@ private final class DictationProvider: SpeechToTextProvider {
   var transcripts: [Result<String, any Error>] = []
   var files: [URL] = []
   var uploads: [Data] = []
+  var availabilityChecks = 0
 
   func availability() async throws {
+    availabilityChecks += 1
     if let unavailable { throw unavailable }
   }
 

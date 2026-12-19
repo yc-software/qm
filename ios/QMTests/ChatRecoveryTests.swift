@@ -168,17 +168,6 @@ final class ChatRecoveryTests: XCTestCase {
     ChatRecoveryProtocol.count(chat.client.baseURL.host!, path: path)
   }
 
-  private func until(
-    _ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line
-  ) async throws -> Bool {
-    for _ in 0..<800 {
-      if condition() { return true }
-      try await Task.sleep(for: .milliseconds(10))
-    }
-    XCTFail("The chat never reached the expected recovery state", file: file, line: line)
-    return false
-  }
-
   func testRejectedRunStopsAutomaticRecoveryAndExplicitRetryCanSucceed() async throws {
     for scenario in [
       ChatRecoveryProtocol.Scenario.unavailable(404, disconnected: false),
@@ -191,11 +180,9 @@ final class ChatRecoveryTests: XCTestCase {
       }
       chat.draft = "Keep my unsent message"
       await chat.resume()
-      guard
-        try await until({
-          chat.activeRunID == nil && chat.error == "This run can no longer be accessed."
-        })
-      else { continue }
+      try await eventually {
+        chat.activeRunID == nil && chat.error == "This run can no longer be accessed."
+      }
       XCTAssertEqual(chat.messages.map(\.text), history)
       XCTAssertEqual(chat.draft, "Keep my unsent message")
       XCTAssertEqual(count(chat, "/api/runs/run/events"), 1)
@@ -207,11 +194,9 @@ final class ChatRecoveryTests: XCTestCase {
       XCTAssertEqual(count(chat, "/api/runs/run/events"), 1)
       ChatRecoveryProtocol.recover(chat.client.baseURL.host!)
       await chat.resume()
-      guard
-        try await until({
-          chat.activeRunID == nil && chat.messages.last?.text == "Recovered answer"
-        })
-      else { continue }
+      try await eventually {
+        chat.activeRunID == nil && chat.messages.last?.text == "Recovered answer"
+      }
       XCTAssertEqual(chat.messages.map(\.text), history + ["Recovered answer"])
       XCTAssertEqual(chat.draft, "Keep my unsent message")
       XCTAssertEqual(count(chat, "/api/runs/run/events"), 2)
@@ -227,9 +212,9 @@ final class ChatRecoveryTests: XCTestCase {
       chat.client.signOut()
     }
     await chat.resume()
-    guard
-      try await until({ chat.activeRunID == nil && chat.messages.last?.text == "Recovered answer" })
-    else { return }
+    try await eventually {
+      chat.activeRunID == nil && chat.messages.last?.text == "Recovered answer"
+    }
     XCTAssertEqual(chat.messages.map(\.text), history + ["Recovered answer"])
     XCTAssertEqual(count(chat, "/api/runs/run/events"), 1)
     XCTAssertEqual(count(chat, "/api/runs/run"), 1)
@@ -243,22 +228,18 @@ final class ChatRecoveryTests: XCTestCase {
       chat.client.signOut()
     }
     await chat.resume()
-    guard
-      try await until({
-        chat.activeRunID == nil && chat.error == "This run can no longer be accessed."
-      })
-    else { return }
+    try await eventually {
+      chat.activeRunID == nil && chat.error == "This run can no longer be accessed."
+    }
     XCTAssertEqual(count(chat, "/api/turn"), 0)
     XCTAssertEqual(count(chat, "/api/runs/run/events"), 1)
     ChatRecoveryProtocol.recover(chat.client.baseURL.host!)
     chat.draft = "New follow-up"
     await chat.send()
-    guard
-      try await until({
-        chat.activeRunID == nil && chat.messages.last?.text == "Recovered answer"
-          && chat.error == nil
-      })
-    else { return }
+    try await eventually {
+      chat.activeRunID == nil && chat.messages.last?.text == "Recovered answer"
+        && chat.error == nil
+    }
     XCTAssertEqual(chat.messages.map(\.text), history + ["Recovered answer"])
     XCTAssertEqual(count(chat, "/api/turn"), 1)
     XCTAssertEqual(count(chat, "/api/runs/run/events"), 2)
@@ -275,14 +256,14 @@ final class ChatRecoveryTests: XCTestCase {
       chat.client.signOut()
     }
     await chat.resume()
-    guard try await until({ chat.reconnecting }) else { return }
+    try await eventually { chat.reconnecting }
     XCTAssertEqual(chat.activeRunID, "run")
     XCTAssertEqual(chat.messages.map(\.text), history)
     XCTAssertFalse(chat.showsWorkingStatus)
     XCTAssertNil(chat.error)
-    guard
-      try await until({ chat.activeRunID == nil && chat.messages.last?.text == "Recovered answer" })
-    else { return }
+    try await eventually {
+      chat.activeRunID == nil && chat.messages.last?.text == "Recovered answer"
+    }
     XCTAssertEqual(chat.messages.map(\.text), history + ["Recovered answer"])
     XCTAssertEqual(count(chat, "/api/runs/run/events"), 2)
     XCTAssertEqual(count(chat, "/api/runs/run"), 1)
@@ -298,11 +279,11 @@ final class ChatRecoveryTests: XCTestCase {
       chat.client.signOut()
     }
     await chat.resume()
-    guard try await until({ chat.reconnecting }) else { return }
+    try await eventually { chat.reconnecting }
     chat.draft = "Keep this follow-up"
     await chat.send()
     XCTAssertEqual(chat.error, "Could not send follow-up.")
-    guard try await until({ chat.partial == "Recovered response" }) else { return }
+    try await eventually { chat.partial == "Recovered response" }
     XCTAssertFalse(chat.reconnecting)
     XCTAssertEqual(chat.error, "Could not send follow-up.")
     XCTAssertEqual(chat.pending?.text, "Keep this follow-up")
@@ -333,11 +314,9 @@ final class ChatRecoveryTests: XCTestCase {
       XCTAssertFalse(chat.hasLoadedTranscript)
       XCTAssertNil(chat.error)
       ChatRecoveryProtocol.recover(chat.client.baseURL.host!)
-      guard
-        try await until({
-          chat.activeRunID == nil && chat.messages.last?.text == "Recovered answer"
-        })
-      else { continue }
+      try await eventually {
+        chat.activeRunID == nil && chat.messages.last?.text == "Recovered answer"
+      }
       XCTAssertEqual(chat.messages.map(\.text), history + ["Recovered answer"])
       XCTAssertEqual(chat.draft, "Keep my draft")
       XCTAssertGreaterThanOrEqual(count(chat, "/api/runs/active"), 2)
@@ -355,7 +334,7 @@ final class ChatRecoveryTests: XCTestCase {
       chat.client.signOut()
     }
     await chat.resume()
-    guard try await until({ chat.activeRunID == nil && chat.error != nil }) else { return }
+    try await eventually { chat.activeRunID == nil && chat.error != nil }
     let error = try XCTUnwrap(chat.error)
     XCTAssertFalse(error.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     XCTAssertFalse(error.contains("Reconnecting"))

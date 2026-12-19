@@ -38,6 +38,7 @@ export interface SlackPluginConfig {
   userToken?: string;
   copilotBotToken?: string;
   webUiPublicUrl?: string;
+  chatWebUrl?: string;
   identityEmail?: string;
   logLevel?: string;
   userSnapshotTtlMs?: number;

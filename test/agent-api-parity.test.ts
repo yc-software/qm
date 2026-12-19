@@ -18,9 +18,9 @@ function advertised(): Array<{ method: string; path: string }> {
         memory: { read: [personalScope("U1")], write: personalScope("U1") },
       },
       { isAdmin: true },
-      { swarmsEnabled: true, personasEnabled: true },
+      { swarmsEnabled: true },
     ),
-    renderAgentApis({ ...base }, { isAdmin: false }, { swarmsEnabled: false, personasEnabled: false }),
+    renderAgentApis({ ...base }, { isAdmin: false }, { swarmsEnabled: false }),
   ];
   return listings.flatMap((listing) =>
     listing.endpoints.flatMap(({ method, path }) => {
@@ -48,7 +48,7 @@ test("every endpoint the agent API catalog advertises is served by a route an ag
 });
 
 test("a q filter narrows the catalog to matching families with their usage notes", () => {
-  const args = [{ ...base }, { isAdmin: false }, { swarmsEnabled: false, personasEnabled: false }] as const;
+  const args = [{ ...base }, { isAdmin: false }, { swarmsEnabled: false }] as const;
   const all = renderAgentApis(...args);
   const files = renderAgentApis(...args, "Files upload");
   assert.ok(files.endpoints.length > 0 && files.endpoints.length < all.endpoints.length);

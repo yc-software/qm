@@ -14,7 +14,7 @@ export async function manageSandboxResources(ctx: ApiCtx): Promise<void> {
     if (ctx.req.method === "GET") return sendJson(ctx.res, 200, await resources.list(actor.id, scopeId));
     if (input.action === "retire") {
       if (typeof input.sandboxId !== "string") throw new Error("retire requires sandboxId");
-      const record = await resources.access(actor.id, input.sandboxId);
+      const record = await resources.get(input.sandboxId);
       if (record.ownerScopeId !== scopeId) throw new Error("sandbox belongs to another scope");
       await resources.retire(actor.id, input.sandboxId);
       audit(ctx, {

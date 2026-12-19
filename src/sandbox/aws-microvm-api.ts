@@ -279,6 +279,7 @@ export async function vmFetch(
   const doFetch = opts.fetchImpl ?? fetch;
   const payload = opts.body === undefined ? undefined : JSON.stringify(opts.body);
   const res = await doFetch(`https://${endpoint}${path}`, {
+    redirect: "error",
     method: opts.method ?? "GET",
     headers: {
       "X-aws-proxy-auth": token,

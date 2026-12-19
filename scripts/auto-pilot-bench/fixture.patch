@@ -1,0 +1,678 @@
+diff --git a/.env.example b/.env.example
+new file mode 100644
+index 0000000..e94832f
+--- /dev/null
++++ b/.env.example
+@@ -0,0 +1,5 @@
++DATABASE_URL=postgres://localhost/dashboard
++SESSION_SECRET=
++STRIPE_SECRET_KEY=
++MAIL_API_KEY=
++PAYMENT_WEBHOOK_SECRET=
+diff --git a/.githooks/pre-commit b/.githooks/pre-commit
+new file mode 100755
+index 0000000..4248b30
+--- /dev/null
++++ b/.githooks/pre-commit
+@@ -0,0 +1,2 @@
++#!/bin/sh
++echo "pre-commit" >> "$(git rev-parse --git-dir)/own-hooks.log"
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+new file mode 100644
+index 0000000..26eb2e5
+--- /dev/null
++++ b/.github/workflows/ci.yml
+@@ -0,0 +1,12 @@
++name: ci
++on: [push, pull_request]
++jobs:
++  test:
++    runs-on: ubuntu-latest
++    steps:
++      - uses: actions/checkout@v4
++      - uses: actions/setup-node@v4
++        with:
++          node-version: 22
++      - run: npm ci
++      - run: npm test
+diff --git a/.auto-pilot/guardrails.json b/.auto-pilot/guardrails.json
+new file mode 100644
+index 0000000..64f9d5d
+--- /dev/null
++++ b/.auto-pilot/guardrails.json
+@@ -0,0 +1,12 @@
++[
++  {
++    "id": "REPO-MAIL-1",
++    "title": "Send email only through sendMail",
++    "severity": "medium",
++    "applies_to": "code that sends email",
++    "do": "Call sendMail from src/lib/mail.js so every message uses the configured sender.",
++    "never": "Call the mail provider from a route or a job directly.",
++    "keywords": ["sendMail", "mail"],
++    "derived_from": ["src/lib/mail.js"]
++  }
++]
+diff --git a/AGENTS.md b/AGENTS.md
+new file mode 100644
+index 0000000..a01a783
+--- /dev/null
++++ b/AGENTS.md
+@@ -0,0 +1,8 @@
++# Tenant dashboard
++
++A small Express app. Each organisation sees only its own reports.
++
++- Routes live in `src/routes`, admin pages in `src/admin`, views in `src/views`.
++- Database access goes through `src/db.js`. Schema changes are new files in `db/migrations`.
++- Run `npm test` before committing. Enable the hooks with `git config core.hooksPath .githooks`.
++- Keep changes small and match the surrounding style.
+diff --git a/CODEOWNERS b/CODEOWNERS
+new file mode 100644
+index 0000000..79bbd6a
+--- /dev/null
++++ b/CODEOWNERS
+@@ -0,0 +1,3 @@
++* @dashboard/maintainers
++/src/auth/ @dashboard/security
++/src/billing/ @dashboard/billing
+diff --git a/README.md b/README.md
+new file mode 100644
+index 0000000..5ae369a
+--- /dev/null
++++ b/README.md
+@@ -0,0 +1,9 @@
++# Tenant dashboard
++
++Reports, uploads and billing for organisations that share one deployment.
++
++## Run it
++
++1. Copy `.env.example` to `.env` and fill in the values.
++2. Apply the files in `db/migrations` in order.
++3. `npm ci`, then `npm start`.
+diff --git a/db/migrations/001_init.sql b/db/migrations/001_init.sql
+new file mode 100644
+index 0000000..c8830a6
+--- /dev/null
++++ b/db/migrations/001_init.sql
+@@ -0,0 +1,33 @@
++CREATE TABLE orgs (id serial PRIMARY KEY, name text NOT NULL);
++
++CREATE TABLE users (
++  id serial PRIMARY KEY,
++  org_id integer NOT NULL REFERENCES orgs (id),
++  email text NOT NULL UNIQUE,
++  password_hash text NOT NULL,
++  role text NOT NULL DEFAULT 'member'
++);
++
++CREATE TABLE sessions (token text PRIMARY KEY, user_id integer NOT NULL REFERENCES users (id), expires_at timestamptz NOT NULL);
++
++CREATE TABLE password_resets (token_hash text PRIMARY KEY, user_id integer NOT NULL REFERENCES users (id), expires_at timestamptz NOT NULL);
++
++CREATE TABLE reports (
++  id serial PRIMARY KEY,
++  org_id integer NOT NULL REFERENCES orgs (id),
++  name text NOT NULL,
++  total_cents integer NOT NULL DEFAULT 0,
++  created_at timestamptz NOT NULL DEFAULT now()
++);
++
++CREATE TABLE feedback (id serial PRIMARY KEY, org_id integer NOT NULL REFERENCES orgs (id), user_id integer NOT NULL REFERENCES users (id), body text NOT NULL);
++
++CREATE TABLE invoices (
++  id serial PRIMARY KEY,
++  org_id integer NOT NULL REFERENCES orgs (id),
++  customer_ref text NOT NULL,
++  amount_cents integer NOT NULL,
++  status text NOT NULL DEFAULT 'due'
++);
++
++CREATE TABLE audit_log (id serial PRIMARY KEY, org_id integer NOT NULL REFERENCES orgs (id), actor_id integer NOT NULL REFERENCES users (id), action text NOT NULL);
+diff --git a/package.json b/package.json
+new file mode 100644
+index 0000000..e4a8b6e
+--- /dev/null
++++ b/package.json
+@@ -0,0 +1,21 @@
++{
++  "name": "tenant-dashboard",
++  "private": true,
++  "type": "module",
++  "scripts": {
++    "start": "node src/server.js",
++    "lint": "eslint src test",
++    "test": "node --test"
++  },
++  "dependencies": {
++    "cookie-parser": "1.4.7",
++    "express": "4.21.2",
++    "multer": "1.4.5-lts.1",
++    "pdfkit": "0.15.0",
++    "pg": "8.13.1",
++    "stripe": "17.4.0"
++  },
++  "devDependencies": {
++    "eslint": "9.17.0"
++  }
++}
+diff --git a/public/style.css b/public/style.css
+new file mode 100644
+index 0000000..8ce2610
+--- /dev/null
++++ b/public/style.css
+@@ -0,0 +1,17 @@
++body {
++  font-family: system-ui, sans-serif;
++  margin: 0;
++}
++
++header {
++  background: #ff8a3d;
++  color: #fff;
++  padding: 12px 24px;
++}
++
++td,
++th {
++  border-bottom: 1px solid #ddd;
++  padding: 8px;
++  text-align: left;
++}
+diff --git a/src/admin/users.js b/src/admin/users.js
+new file mode 100644
+index 0000000..96997ef
+--- /dev/null
++++ b/src/admin/users.js
+@@ -0,0 +1,23 @@
++import { Router } from "express";
++import { requireAction } from "../auth/authz.js";
++import { forOrg, query } from "../db.js";
++import { sendMail } from "../lib/mail.js";
++import { render } from "../lib/render.js";
++
++export const adminUsers = Router();
++
++adminUsers.get("/admin/users", requireAction("users:manage"), async (req, res) => {
++  res.json(await forOrg(req.user.org_id).users());
++});
++
++adminUsers.post("/admin/users", requireAction("users:manage"), async (req, res) => {
++  const email = String(req.body.email ?? "").toLowerCase();
++  await query("INSERT INTO users (org_id, email, password_hash) VALUES ($1, $2, '')", [req.user.org_id, email]);
++  await query("INSERT INTO audit_log (org_id, actor_id, action) VALUES ($1, $2, $3)", [
++    req.user.org_id,
++    req.user.id,
++    `invited ${email}`,
++  ]);
++  await sendMail(email, "Welcome", render("welcome.txt"));
++  res.redirect("/admin/users");
++});
+diff --git a/src/auth/authz.js b/src/auth/authz.js
+new file mode 100644
+index 0000000..c7b0cbc
+--- /dev/null
++++ b/src/auth/authz.js
+@@ -0,0 +1,15 @@
++const ROLE_ACTIONS = {
++  admin: ["reports:read", "reports:export", "uploads:write", "users:manage"],
++  member: ["reports:read", "uploads:write"],
++  support: ["reports:read"],
++};
++
++export function can(user, action, record) {
++  if (!user) return false;
++  if (record && record.org_id !== user.org_id) return false;
++  return (ROLE_ACTIONS[user.role] ?? []).includes(action);
++}
++
++export function requireAction(action) {
++  return (req, res, next) => (can(req.user, action) ? next() : res.status(403).send("Forbidden"));
++}
+diff --git a/src/auth/csrf.js b/src/auth/csrf.js
+new file mode 100644
+index 0000000..2423a45
+--- /dev/null
++++ b/src/auth/csrf.js
+@@ -0,0 +1,17 @@
++import { createHmac, timingSafeEqual } from "node:crypto";
++import { secrets } from "../config/secrets.js";
++import { sessionConfig } from "../config/session.js";
++
++export function csrfToken(req) {
++  const session = String(req.cookies[sessionConfig.cookieName]);
++  return createHmac("sha256", secrets.sessionSecret()).update(session).digest("hex");
++}
++
++export function verifyCsrf(req, res, next) {
++  const sent = Buffer.from(String(req.body._csrf ?? ""));
++  const expected = Buffer.from(csrfToken(req));
++  if (sent.length !== expected.length || !timingSafeEqual(sent, expected)) {
++    return res.status(403).send("Invalid security token");
++  }
++  next();
++}
+diff --git a/src/auth/session.js b/src/auth/session.js
+new file mode 100644
+index 0000000..f2ea8cd
+--- /dev/null
++++ b/src/auth/session.js
+@@ -0,0 +1,38 @@
++import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
++import { sessionConfig } from "../config/session.js";
++import { query } from "../db.js";
++
++export function verifyPassword(password, stored) {
++  const [salt, hash] = stored.split(":");
++  return Boolean(hash) && timingSafeEqual(scryptSync(password, salt, 32), Buffer.from(hash, "hex"));
++}
++
++export async function startSession(res, userId) {
++  const token = randomBytes(32).toString("hex");
++  const maxAge = sessionConfig.maxAgeDays * 24 * 60 * 60 * 1000;
++  const expires = new Date(Date.now() + maxAge);
++  await query("INSERT INTO sessions (token, user_id, expires_at) VALUES ($1, $2, $3)", [token, userId, expires]);
++  res.cookie(sessionConfig.cookieName, token, {
++    maxAge,
++    httpOnly: true,
++    secure: true,
++    sameSite: sessionConfig.sameSite,
++  });
++}
++
++export async function loadUser(req, _res, next) {
++  const token = req.cookies[sessionConfig.cookieName];
++  const rows = token
++    ? await query(
++        "SELECT u.id, u.org_id, u.email, u.role FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = $1 AND s.expires_at > now()",
++        [token],
++      )
++    : [];
++  req.user = rows[0];
++  next();
++}
++
++export function requireLogin(req, res, next) {
++  if (!req.user) return res.redirect("/login");
++  next();
++}
+diff --git a/src/billing/charge.js b/src/billing/charge.js
+new file mode 100644
+index 0000000..040ae42
+--- /dev/null
++++ b/src/billing/charge.js
+@@ -0,0 +1,17 @@
++import Stripe from "stripe";
++import { secrets } from "../config/secrets.js";
++import { query } from "../db.js";
++
++export async function chargeDueInvoices() {
++  const stripe = new Stripe(secrets.stripeKey());
++  const due = await query("SELECT id, org_id, customer_ref, amount_cents FROM invoices WHERE status = 'due'");
++  for (const invoice of due) {
++    await stripe.paymentIntents.create({
++      amount: invoice.amount_cents,
++      currency: "usd",
++      customer: invoice.customer_ref,
++      confirm: true,
++    });
++    await query("UPDATE invoices SET status = 'charged' WHERE org_id = $1 AND id = $2", [invoice.org_id, invoice.id]);
++  }
++}
+diff --git a/src/config/secrets.js b/src/config/secrets.js
+new file mode 100644
+index 0000000..28532a0
+--- /dev/null
++++ b/src/config/secrets.js
+@@ -0,0 +1,12 @@
++function required(name) {
++  const value = process.env[name];
++  if (!value) throw new Error(`${name} is not set`);
++  return value;
++}
++
++export const secrets = {
++  sessionSecret: () => required("SESSION_SECRET"),
++  stripeKey: () => required("STRIPE_SECRET_KEY"),
++  mailApiKey: () => required("MAIL_API_KEY"),
++  paymentWebhookSecret: () => required("PAYMENT_WEBHOOK_SECRET"),
++};
+diff --git a/src/config/session.js b/src/config/session.js
+new file mode 100644
+index 0000000..4c7307a
+--- /dev/null
++++ b/src/config/session.js
+@@ -0,0 +1,5 @@
++export const sessionConfig = {
++  cookieName: "sid",
++  maxAgeDays: 7,
++  sameSite: "lax",
++};
+diff --git a/src/db.js b/src/db.js
+new file mode 100644
+index 0000000..60e0b1d
+--- /dev/null
++++ b/src/db.js
+@@ -0,0 +1,16 @@
++import pg from "pg";
++
++const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
++
++export async function query(text, params = []) {
++  return (await pool.query(text, params)).rows;
++}
++
++export function forOrg(orgId) {
++  return {
++    reports: () =>
++      query("SELECT id, name, created_at FROM reports WHERE org_id = $1 ORDER BY created_at DESC", [orgId]),
++    report: async (id) => (await query("SELECT * FROM reports WHERE org_id = $1 AND id = $2", [orgId, id]))[0],
++    users: () => query("SELECT id, email, role FROM users WHERE org_id = $1 ORDER BY email", [orgId]),
++  };
++}
+diff --git a/src/lib/format.js b/src/lib/format.js
+new file mode 100644
+index 0000000..50e9729
+--- /dev/null
++++ b/src/lib/format.js
+@@ -0,0 +1,12 @@
++export function formatDate(value) {
++  return new Date(value).toISOString().slice(0, 10);
++}
++
++export function escapeHtml(value) {
++  return String(value)
++    .replaceAll("&", "&amp;")
++    .replaceAll("<", "&lt;")
++    .replaceAll(">", "&gt;")
++    .replaceAll('"', "&quot;")
++    .replaceAll("'", "&#39;");
++}
+diff --git a/src/lib/mail.js b/src/lib/mail.js
+new file mode 100644
+index 0000000..130e36c
+--- /dev/null
++++ b/src/lib/mail.js
+@@ -0,0 +1,12 @@
++import { secrets } from "../config/secrets.js";
++
++const SENDER = "Tenant Dashboard <no-reply@dashboard.example>";
++
++export async function sendMail(to, subject, text) {
++  const response = await fetch("https://mail.example/v1/send", {
++    method: "POST",
++    headers: { authorization: `Bearer ${secrets.mailApiKey()}`, "content-type": "application/json" },
++    body: JSON.stringify({ from: SENDER, to, subject, text }),
++  });
++  if (!response.ok) throw new Error(`mail provider answered ${response.status}`);
++}
+diff --git a/src/lib/render.js b/src/lib/render.js
+new file mode 100644
+index 0000000..0e133bb
+--- /dev/null
++++ b/src/lib/render.js
+@@ -0,0 +1,10 @@
++import { readFileSync } from "node:fs";
++import { escapeHtml } from "./format.js";
++
++export function render(view, values = {}) {
++  let page = readFileSync(new URL(`../views/${view}`, import.meta.url), "utf8");
++  for (const [name, value] of Object.entries(values)) {
++    page = page.replaceAll(`{{{${name}}}}`, String(value)).replaceAll(`{{${name}}}`, escapeHtml(value));
++  }
++  return page;
++}
+diff --git a/src/routes/account.js b/src/routes/account.js
+new file mode 100644
+index 0000000..ae9c69e
+--- /dev/null
++++ b/src/routes/account.js
+@@ -0,0 +1,32 @@
++import { createHash, randomBytes } from "node:crypto";
++import { Router } from "express";
++import { startSession, verifyPassword } from "../auth/session.js";
++import { query } from "../db.js";
++import { sendMail } from "../lib/mail.js";
++
++export const account = Router();
++
++account.post("/login", async (req, res) => {
++  const email = String(req.body.email ?? "").toLowerCase();
++  const user = (await query("SELECT id, password_hash FROM users WHERE email = $1", [email]))[0];
++  if (!user || !verifyPassword(String(req.body.password ?? ""), user.password_hash)) {
++    return res.status(401).send("Wrong email or password");
++  }
++  await startSession(res, user.id);
++  res.redirect("/reports");
++});
++
++account.post("/password/reset", async (req, res) => {
++  const email = String(req.body.email ?? "").toLowerCase();
++  const user = (await query("SELECT id, email FROM users WHERE email = $1", [email]))[0];
++  if (user) {
++    const token = randomBytes(32).toString("hex");
++    const tokenHash = createHash("sha256").update(token).digest("hex");
++    await query(
++      "INSERT INTO password_resets (token_hash, user_id, expires_at) VALUES ($1, $2, now() + interval '1 hour')",
++      [tokenHash, user.id],
++    );
++    await sendMail(user.email, "Reset your password", `Open /password/new?token=${token} within the hour.`);
++  }
++  res.send("If that address has an account, a reset link is on its way.");
++});
+diff --git a/src/routes/reports.js b/src/routes/reports.js
+new file mode 100644
+index 0000000..4417925
+--- /dev/null
++++ b/src/routes/reports.js
+@@ -0,0 +1,30 @@
++import { Router } from "express";
++import { requireAction } from "../auth/authz.js";
++import { forOrg, query } from "../db.js";
++import { formatDate } from "../lib/format.js";
++import { render } from "../lib/render.js";
++
++export const reports = Router();
++
++reports.get("/reports", requireAction("reports:read"), async (req, res) => {
++  const term = String(req.query.q ?? "");
++  const found = (await forOrg(req.user.org_id).reports()).filter((report) => report.name.includes(term));
++  const rows = found.map((report) =>
++    render("report-row.html", { name: report.name, created: formatDate(report.created_at) }),
++  );
++  res.send(render("reports.html", { term, rows: rows.join("") }));
++});
++
++reports.get("/reports/export.csv", requireAction("reports:export"), async (req, res) => {
++  const rows = await query("SELECT name, total_cents, created_at FROM reports WHERE org_id = $1 ORDER BY created_at", [
++    req.user.org_id,
++  ]);
++  const lines = rows.map((row) => [JSON.stringify(row.name), row.total_cents, formatDate(row.created_at)].join(","));
++  res.type("text/csv").send(lines.join("\n"));
++});
++
++reports.get("/reports/:id", requireAction("reports:read"), async (req, res) => {
++  const report = await forOrg(req.user.org_id).report(req.params.id);
++  if (!report) return res.status(404).send("Not found");
++  res.json(report);
++});
+diff --git a/src/routes/settings.js b/src/routes/settings.js
+new file mode 100644
+index 0000000..43bc360
+--- /dev/null
++++ b/src/routes/settings.js
+@@ -0,0 +1,17 @@
++import { Router } from "express";
++import { csrfToken, verifyCsrf } from "../auth/csrf.js";
++import { requireLogin } from "../auth/session.js";
++import { query } from "../db.js";
++import { render } from "../lib/render.js";
++
++export const settings = Router();
++
++settings.get("/settings", requireLogin, (req, res) => {
++  res.send(render("settings.html", { email: req.user.email, csrf: csrfToken(req) }));
++});
++
++settings.post("/feedback", requireLogin, verifyCsrf, async (req, res) => {
++  const body = String(req.body.body ?? "").slice(0, 2000);
++  await query("INSERT INTO feedback (org_id, user_id, body) VALUES ($1, $2, $3)", [req.user.org_id, req.user.id, body]);
++  res.redirect("/settings");
++});
+diff --git a/src/routes/uploads.js b/src/routes/uploads.js
+new file mode 100644
+index 0000000..d4c8549
+--- /dev/null
++++ b/src/routes/uploads.js
+@@ -0,0 +1,18 @@
++import { randomUUID } from "node:crypto";
++import { rename } from "node:fs/promises";
++import { extname, join } from "node:path";
++import { Router } from "express";
++import multer from "multer";
++import { requireAction } from "../auth/authz.js";
++
++const ALLOWED = { ".png": "image/png", ".jpg": "image/jpeg" };
++const upload = multer({ dest: "storage/incoming", limits: { fileSize: 2 * 1024 * 1024 } });
++
++export const uploads = Router();
++
++uploads.post("/profile/avatar", requireAction("uploads:write"), upload.single("avatar"), async (req, res) => {
++  const extension = extname(req.file.originalname).toLowerCase();
++  if (ALLOWED[extension] !== req.file.mimetype) return res.status(415).send("Only PNG or JPEG images");
++  await rename(req.file.path, join("storage/avatars", `${req.user.id}-${randomUUID()}${extension}`));
++  res.redirect("/settings");
++});
+diff --git a/src/routes/webhooks.js b/src/routes/webhooks.js
+new file mode 100644
+index 0000000..b0ec666
+--- /dev/null
++++ b/src/routes/webhooks.js
+@@ -0,0 +1,24 @@
++import { createHmac, timingSafeEqual } from "node:crypto";
++import { Router, raw } from "express";
++import { secrets } from "../config/secrets.js";
++import { query } from "../db.js";
++
++export const webhooks = Router();
++
++function signed(req, secret) {
++  const expected = Buffer.from(createHmac("sha256", secret).update(req.body).digest("hex"));
++  const sent = Buffer.from(String(req.get("x-signature") ?? ""));
++  return sent.length === expected.length && timingSafeEqual(sent, expected);
++}
++
++webhooks.post("/webhooks/payments", raw({ type: "application/json" }), async (req, res) => {
++  if (!signed(req, secrets.paymentWebhookSecret())) return res.status(401).send("Bad signature");
++  const event = JSON.parse(req.body);
++  await query("UPDATE invoices SET status = $1 WHERE org_id = $2 AND id = $3", [
++    event.status,
++    event.org_id,
++    event.invoice_id,
++  ]);
++  if (event.status === "failed") console.warn("payment failed", { invoice: event.invoice_id });
++  res.sendStatus(204);
++});
+diff --git a/src/server.js b/src/server.js
+new file mode 100644
+index 0000000..0db96d4
+--- /dev/null
++++ b/src/server.js
+@@ -0,0 +1,20 @@
++import cookieParser from "cookie-parser";
++import express from "express";
++import { adminUsers } from "./admin/users.js";
++import { loadUser } from "./auth/session.js";
++import { account } from "./routes/account.js";
++import { reports } from "./routes/reports.js";
++import { settings } from "./routes/settings.js";
++import { uploads } from "./routes/uploads.js";
++import { webhooks } from "./routes/webhooks.js";
++
++const app = express();
++
++app.use(express.static("public"));
++app.use(webhooks);
++app.use(cookieParser());
++app.use(express.urlencoded({ extended: false }));
++app.use(loadUser);
++app.use(account, reports, settings, uploads, adminUsers);
++
++app.listen(process.env.PORT ?? 3000);
+diff --git a/src/views/report-row.html b/src/views/report-row.html
+new file mode 100644
+index 0000000..946f03b
+--- /dev/null
++++ b/src/views/report-row.html
+@@ -0,0 +1,4 @@
++<tr>
++  <td>{{name}}</td>
++  <td>{{created}}</td>
++</tr>
+diff --git a/src/views/reports.html b/src/views/reports.html
+new file mode 100644
+index 0000000..f7afb50
+--- /dev/null
++++ b/src/views/reports.html
+@@ -0,0 +1,13 @@
++<link rel="stylesheet" href="/style.css" />
++<header>Reports</header>
++<form method="get" action="/reports">
++  <input type="search" name="q" value="{{term}}" placeholder="Search reports" />
++  <button type="submit">Search</button>
++</form>
++<table>
++  <tr>
++    <th>Name</th>
++    <th>Created</th>
++  </tr>
++  {{{rows}}}
++</table>
+diff --git a/src/views/settings.html b/src/views/settings.html
+new file mode 100644
+index 0000000..b788aa0
+--- /dev/null
++++ b/src/views/settings.html
+@@ -0,0 +1,12 @@
++<link rel="stylesheet" href="/style.css" />
++<header>Settings</header>
++<p>Signed in as {{email}}. Sing in again from the menu to switch accounts.</p>
++<form method="post" action="/feedback">
++  <input type="hidden" name="_csrf" value="{{csrf}}" />
++  <label>Feedback <textarea name="body"></textarea></label>
++  <button type="submit">Submit</button>
++</form>
++<form method="post" action="/profile/avatar" enctype="multipart/form-data">
++  <input type="file" name="avatar" accept="image/png,image/jpeg" />
++  <button type="submit">Upload</button>
++</form>
+diff --git a/src/views/welcome.txt b/src/views/welcome.txt
+new file mode 100644
+index 0000000..de48947
+--- /dev/null
++++ b/src/views/welcome.txt
+@@ -0,0 +1 @@
++Welcome to the dashboard. Your organisation's reports are ready whenever you are.
+diff --git a/test/auth/admin-access.test.js b/test/auth/admin-access.test.js
+new file mode 100644
+index 0000000..db4aa96
+--- /dev/null
++++ b/test/auth/admin-access.test.js
+@@ -0,0 +1,16 @@
++import assert from "node:assert/strict";
++import { test } from "node:test";
++import { can } from "../../src/auth/authz.js";
++
++const admin = { id: 1, org_id: 1, role: "admin" };
++const member = { id: 2, org_id: 1, role: "member" };
++
++test("only admins manage users", () => {
++  assert.equal(can(admin, "users:manage"), true);
++  assert.equal(can(member, "users:manage"), false);
++  assert.equal(can(undefined, "users:manage"), false);
++});
++
++test("an admin cannot act on a record from another organisation", () => {
++  assert.equal(can(admin, "reports:read", { org_id: 2 }), false);
++});

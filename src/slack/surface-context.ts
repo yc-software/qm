@@ -9,6 +9,7 @@ import {
   type SlackFile,
   buildContextWindow,
   isExternallyShared,
+  isSameWorkspaceChannel,
   openConversationFor,
   parseDeliveryTarget,
   slackFileName,
@@ -16,7 +17,9 @@ import {
 } from "./lib.ts";
 import { SLACK_AUTH_ERRORS, type SlackHistoryMessage, parseMessageList, slackErrorCode } from "./payloads.ts";
 import type { SlackCoreClient, SurfaceContextRequest } from "../api/slack-core-client.ts";
-import { isAllInternalRoom, ROSTER_FETCH_CONCURRENCY, type Directory } from "./directory.ts";
+import type { SurfaceContextQuery } from "../reach/reach.ts";
+import { isAllInternalRoom, type Directory } from "./directory.ts";
+import { createSearchFloor } from "./search-floor.ts";
 import { slackMessageContent } from "./message-content.ts";
 import {
   type ConversationSerializer,
@@ -44,80 +47,52 @@ export function createSurfaceContextFulfiller(deps: {
   const { core, directory, serializer, botToken, trustedFileHost, userToken, clientOptions } = deps;
 
   const managed = deps.historyRateLimitOptions?.managed === true;
+  const searchFloor = createSearchFloor({ directory });
 
   async function fulfillLiveSearch(
     client: any,
-    query: string,
+    callerChannel: string,
+    callerInfo: ChannelMeta,
+    q: SurfaceContextQuery,
     count: number,
     post: (body: unknown) => Promise<void>,
-    viewerToken?: string,
   ): Promise<void> {
+    const viewerToken = typeof q.viewerToken === "string" && q.viewerToken ? q.viewerToken : undefined;
     const token = viewerToken || userToken;
     if (!token) {
       await post({ messages: [], liveSearch: "unconnected" });
       return;
     }
     try {
-      const userClient = new WebClient(token, { ...clientOptions });
-      const res = await userClient.search.messages({ query, count: Math.min(count, 100) });
-      const matches = res.messages?.matches ?? [];
       const externalAllowed = await deps.externalParticipantsEnabled();
-      const dmPeerOf = (ch: { is_im?: boolean; user?: string; name?: string } | undefined): string | undefined =>
-        ch?.is_im ? ch.user || ch.name || undefined : undefined;
-      const allowedChannels = new Map<string, boolean>();
-      const allowedDmUsers = new Map<string, boolean>();
-      if (!externalAllowed) {
-        const channelQueue = [
-          ...new Set(
-            matches.flatMap((m) => {
-              const ch = m?.channel;
-              return ch && !isExternallyShared(ch) && !dmPeerOf(ch) && ch.id ? [ch.id] : [];
-            }),
-          ),
-        ];
-        await Promise.all(
-          Array.from({ length: Math.min(ROSTER_FETCH_CONCURRENCY, channelQueue.length) }, async () => {
-            for (;;) {
-              const id = channelQueue.pop();
-              if (!id) return;
-              allowedChannels.set(
-                id,
-                await isAllInternalRoom(directory, client, id, { authz: "surface-context" }).catch(
-                  swallowAs("slack: live search match room gate", false),
-                ),
-              );
-            }
-          }),
-        );
-        const dmUserQueue = [
-          ...new Set(
-            matches.flatMap((m) => {
-              const ch = m?.channel;
-              const peer = ch && !isExternallyShared(ch) ? dmPeerOf(ch) : undefined;
-              return peer ? [peer] : [];
-            }),
-          ),
-        ];
-        await Promise.all(
-          Array.from({ length: Math.min(ROSTER_FETCH_CONCURRENCY, dmUserQueue.length) }, async () => {
-            for (;;) {
-              const user = dmUserQueue.pop();
-              if (!user) return;
-              const { actor, ok } = await directory.classifyUserCached(client, user);
-              allowedDmUsers.set(user, ok && !actor.isExternalGuest);
-            }
-          }),
-        );
+      const userClient = new WebClient(token, { ...clientOptions });
+      const floor = await searchFloor.resolveSearchFloor(
+        client,
+        callerChannel,
+        callerInfo,
+        q,
+        userClient,
+        Boolean(viewerToken),
+        externalAllowed,
+      );
+      if (floor.kind === "unconnected") {
+        await post({ messages: [], liveSearch: "unconnected" });
+        return;
       }
+      const res = await userClient.search.messages({
+        query: q.searchAll!,
+        count: floor.kind === "dm" ? Math.min(count, 100) : 100,
+      });
+      const matches = await searchFloor.filterSearchMatches(
+        client,
+        userClient,
+        res.messages?.matches ?? [],
+        floor,
+        callerChannel,
+        callerInfo,
+        externalAllowed,
+      );
       const shaped: RecentMessage[] = matches
-        .filter((m) => {
-          const ch = m?.channel;
-          if (!ch || isExternallyShared(ch)) return false;
-          if (externalAllowed) return true;
-          const peer = dmPeerOf(ch);
-          if (peer) return allowedDmUsers.get(peer) === true;
-          return Boolean(ch.id && allowedChannels.get(ch.id) === true);
-        })
         .map((m) => ({
           ts: String(m.ts ?? ""),
           name: String(m.username || m.user || "someone"),
@@ -271,20 +246,23 @@ export function createSurfaceContextFulfiller(deps: {
         return post({ error: "surface context reads aren't available on external Slack accounts" });
       if (q.openGroup) return await post(await openGroupDm(client, q.openGroup.participants ?? []));
       if (typeof q.searchAll === "string" && q.searchAll) {
-        if (typeof q.conversationTarget === "string" && q.conversationTarget) {
-          const { channel } = parseDeliveryTarget(q.conversationTarget);
-          const info = await directory.getChannelInfo(client, channel);
-          if (!info) return post({ error: "I can't see that channel" });
-          if (isExternallyShared(info)) return post({ error: "that channel is externally shared, so I won't read it" });
-          if (!(await isAllInternalRoom(directory, client, channel, { info, authz: "surface-context" })))
-            return post({ error: "that channel has external participants or guests, so I won't read it" });
-        }
+        if (typeof q.conversationTarget !== "string" || !q.conversationTarget)
+          return post({ error: "live search requires a conversation target" });
+        const { channel } = parseDeliveryTarget(q.conversationTarget);
+        const info = await directory.getChannelInfo(client, channel);
+        if (!info) return post({ error: "I can't see that channel" });
+        if (isExternallyShared(info)) return post({ error: "that channel is externally shared, so I won't read it" });
+        if (!isSameWorkspaceChannel(info, directory.ownTeamId || undefined))
+          return post({ error: "that channel is shared outside this workspace, so I won't read it" });
+        if (!(await isAllInternalRoom(directory, client, channel, { info, authz: "surface-context" })))
+          return post({ error: "that channel has external participants or guests, so I won't read it" });
         return fulfillLiveSearch(
           client,
-          q.searchAll,
+          channel,
+          info,
+          q,
           Math.max(1, Math.min(RECENT_THREAD_LIMIT, Number(q.count) || 100)),
           post,
-          typeof q.viewerToken === "string" && q.viewerToken ? q.viewerToken : undefined,
         );
       }
       let channel: string;
@@ -299,6 +277,21 @@ export function createSurfaceContextFulfiller(deps: {
         if (isExternallyShared(info)) return post({ error: "that channel is externally shared, so I won't read it" });
         if (info.is_member === false)
           return post({ error: "I'm not a member of that channel — ask someone to /invite me there" });
+        if (q.searchRoom && q.searchRoom.kind !== "dm") {
+          const externalAllowed = await deps.externalParticipantsEnabled();
+          const floor = await searchFloor.resolveChannelReadFloor(client, q.searchRoom, externalAllowed);
+          if (
+            !(await searchFloor.channelAllowedInFloor(
+              client,
+              channel,
+              info,
+              floor,
+              q.searchRoom.callerChannelId,
+              externalAllowed,
+            ))
+          )
+            return post({ error: "that channel isn't readable by everyone in this conversation" });
+        }
       } else {
         return post({ error: "malformed context request" });
       }

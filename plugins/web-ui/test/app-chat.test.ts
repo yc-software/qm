@@ -3,6 +3,7 @@ import { test } from "node:test";
 import type { RunActivityEntry } from "../src/items.ts";
 import { harness, runtimeConfig } from "./deep-link-boot-fixture.ts";
 import { item } from "./item-fixture.ts";
+import { until } from "./until.ts";
 
 const startedAt = Date.now() - 3000;
 const session = {
@@ -28,14 +29,6 @@ const app = (id: string, name: string, permission: "read" | "write", reloads = 0
 const pin = (id: string, title: string) => ({ id, appId: id, title, position: 0, state: "ok", embeddable: true });
 const me = (permissions: string[]) =>
   Response.json({ user: "tester", personalScope: "personal:tester", org: "test", permissions });
-
-async function until(check: () => boolean): Promise<void> {
-  for (let i = 0; i < 300; i++) {
-    if (check()) return;
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  assert.fail("condition did not settle");
-}
 
 const launcher = () => document.querySelector<HTMLButtonElement>(".app-chat-launcher")!;
 const panel = () => document.querySelector<HTMLElement>(".app-chat-panel")!;

@@ -1,6 +1,7 @@
 import { isModelProvider, providerBaseUrl, type ModelProvider } from "../../../model/provider-endpoints.ts";
 import { cachedModelCatalog, selectableModelCatalog } from "../../../model/model-catalog.ts";
 import { sendJson } from "../../http.ts";
+import { reportFailure } from "../../../util/errors.ts";
 import type { ApiCtx } from "../route.ts";
 import { audit, authorizeAdmin, orgScope } from "../shared.ts";
 import { moveGatewayDefaultsToProvider } from "../../../model/own-provider-defaults.ts";
@@ -37,15 +38,26 @@ async function actor(ctx: ApiCtx) {
   return authorizeAdmin(ctx, scope);
 }
 
-export async function validateProviderApiKey(ctx: ApiCtx, provider: ModelProvider, apiKey: string): Promise<boolean> {
+export async function providerKeyRejection(
+  ctx: ApiCtx,
+  provider: ModelProvider,
+  apiKey: string,
+): Promise<{ status: number; body: { error: string; message: string } } | null> {
   try {
     const response = await (ctx.deps.modelCredentialFetch ?? fetch)(validationUrl(provider), {
       headers: VALIDATION_REQUESTS[provider].headers(apiKey),
       signal: AbortSignal.timeout(5_000),
     });
-    return response.ok;
-  } catch {
-    return false;
+    if (response.ok) return null;
+    if (response.status === 401 || response.status === 403)
+      return { status: 400, body: { error: "invalid_api_key", message: `${provider} rejected this API key` } };
+    throw new Error(`key validation returned HTTP ${response.status}`);
+  } catch (e) {
+    reportFailure("model-providers.validate-key", e, provider);
+    return {
+      status: 502,
+      body: { error: "key_validation_failed", message: `${provider} could not validate this API key` },
+    };
   }
 }
 
@@ -82,9 +94,8 @@ export async function putModelProvider(ctx: ApiCtx): Promise<void> {
   if (typeof apiKey !== "string" || !apiKey.trim()) {
     return sendJson(ctx.res, 400, { error: "bad_request", message: "API key is required" });
   }
-  if (!(await validateProviderApiKey(ctx, provider, apiKey.trim()))) {
-    return sendJson(ctx.res, 400, { error: "invalid_api_key", message: `${provider} rejected this API key` });
-  }
+  const rejection = await providerKeyRejection(ctx, provider, apiKey.trim());
+  if (rejection) return sendJson(ctx.res, rejection.status, rejection.body);
   await ctx.deps.modelCredentials.set(provider, apiKey.trim(), authorized.id);
   const moved = ctx.deps.modelRoutes.gateway
     ? await moveGatewayDefaultsToProvider(

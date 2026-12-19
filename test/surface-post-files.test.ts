@@ -19,7 +19,7 @@ import { createPostgresFileArtifactStore } from "../src/files/postgres-file-arti
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { testSurfaces } from "./support/single-process.ts";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
-import { createSurfaceRegistry } from "../src/surfaces/registry.ts";
+import { createSurfaceRegistry, surfaceToolPrompt } from "../src/surfaces/registry.ts";
 import { createGenericChatSurface } from "../src/surfaces/generic-chat/adapter.ts";
 
 function fakeSandbox(files: Record<string, Uint8Array>): Sandbox {
@@ -415,7 +415,7 @@ test("replacing a path preserves its artifact when staged again by ID", async ()
 });
 
 test("surface edit rewrites a Slack message in place and refuses outside Slack instead of posting", async () => {
-  const edit = async (destination: Record<string, unknown>) => {
+  const edit = async (destination: Record<string, unknown>, poster?: Record<string, unknown>) => {
     const queued: Array<{ destination: Record<string, unknown>; text: string }> = [];
     const tools = createSurfaceToolDeps({
       deps: {
@@ -425,6 +425,7 @@ test("surface edit rewrites a Slack message in place and refuses outside Slack i
             queued.push(d);
             return { id: `D${queued.length}` };
           },
+          posted: async () => (poster ? { destination: poster } : null),
         },
       },
       input: { surfaceTools: true },
@@ -440,6 +441,13 @@ test("surface edit rewrites a Slack message in place and refuses outside Slack i
   assert.equal(slack.result.ok, true);
   assert.deepEqual(slack.queued[0]?.destination.edit, { messageTs: "1723497600.123456" });
   assert.equal(slack.queued[0]?.text, "fixed");
+  const here = { type: "slack", target: "C1", account: { id: "persona:b" } };
+  const through = async (poster?: Record<string, unknown>) => (await edit(here, poster)).queued[0]?.destination.account;
+  assert.deepEqual(
+    [await through({ account: { id: "persona:a" } }), await through({}), await through()],
+    [{ id: "persona:a" }, undefined, { id: "persona:b" }],
+    "an edit goes through the app that posted the message, and as this conversation names it when nothing is recorded",
+  );
   const web = await edit({ type: "web", target: "web:U1:S1" });
   assert.equal(web.result.ok, false);
   assert.deepEqual(web.queued, []);
@@ -450,7 +458,13 @@ test("a text-only surface refuses reactions, deletes, file posts and attachments
   const tools = createSurfaceToolDeps({
     deps: {
       surfaces: createSurfaceRegistry({
-        surfaces: [createGenericChatSurface({ deliveries, surfaceCache: { readMessages: async () => [] } })],
+        surfaces: [
+          createGenericChatSurface({
+            kind: "partner-chat",
+            deliveries,
+            surfaceCache: { readMessages: async () => [] },
+          }),
+        ],
       }),
       deliveries,
     },
@@ -466,6 +480,30 @@ test("a text-only surface refuses reactions, deletes, file posts and attachments
   assert.equal((await tools.post("see attached", undefined, ["a.txt"])).ok, false);
   assert.equal((await createAttachStaging({ textOnly: true } as never).attach(["a.txt"])).ok, false);
   assert.deepEqual(await deliveries.pending("partner-chat"), []);
+});
+
+test("a host that can't carry files refuses file posts and attachments even on a live-reply turn", async () => {
+  const deliveries = createDeliveryStore();
+  const teams = createGenericChatSurface({
+    kind: "teams",
+    label: "Microsoft Teams",
+    noFiles: true,
+    deliveries,
+    surfaceCache: { readMessages: async () => [] },
+  });
+  const tools = createSurfaceToolDeps({
+    deps: { surfaces: createSurfaceRegistry({ surfaces: [teams] }), deliveries },
+    input: { surfaceTools: true, surface: "teams", liveReplies: true },
+    defaultDestination: { type: "teams", target: "teams:t1:group:c1:1002" },
+    strictReadOnly: false,
+    postProvenance: () => ({}),
+    postKeys: turnPostKeys("run-test"),
+    spine: { surfaceOutboundCount: 0, crossConversationPosts: 0 },
+  } as unknown as SurfaceToolsContext)!;
+  assert.match((await tools.post("see attached", undefined, ["a.txt"])).message ?? "", /can't carry file attachments/);
+  assert.equal((await createAttachStaging({ noFiles: true } as never).attach(["a.txt"])).ok, false);
+  assert.equal(surfaceToolPrompt(teams, { surface: "teams", liveReplies: true }).noFiles, true);
+  assert.deepEqual(await deliveries.pending("teams"), []);
 });
 
 test("a post the agent sends to another channel keeps the conversation's persona", async () => {

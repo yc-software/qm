@@ -1,8 +1,8 @@
 import { rosterIds } from "../directory/person.ts";
 import { canonicalJson } from "../../cli/src/canonical-json.ts";
 import { randomUUID } from "node:crypto";
-import { createPgPool, withPgTransaction } from "../persistence/pg-pool.ts";
-import type { Session, SessionType, ScopeId } from "../types.ts";
+import { createPgPool, withPgTransaction, type PoolClient } from "../persistence/pg-pool.ts";
+import { personalScope, type Session, type SessionType, type ScopeId } from "../types.ts";
 import type {
   NewSessionPin,
   SessionPin,
@@ -27,6 +27,45 @@ import { cronIdOf, sessionOrigin } from "./session-store.ts";
 import { authoredUserTurn, TENANT } from "./items.ts";
 import { tenantLookup } from "../tenants/lookup.ts";
 import { jsonbStringify } from "../util/text.ts";
+import { lockThreadsRuns, purgeRunChildren } from "../runs/postgres-run-store.ts";
+
+async function purgeSessionRows(
+  client: PoolClient,
+  tenantId: string,
+  sessionIds: readonly string[],
+  threadRefs: readonly string[],
+): Promise<void> {
+  await client.query("DELETE FROM session_llm_requests WHERE tenant_id = $1 AND session_id = ANY($2::text[])", [
+    tenantId,
+    sessionIds,
+  ]);
+  await client.query("DELETE FROM participants WHERE tenant_id = $1 AND session_id = ANY($2::text[])", [
+    tenantId,
+    sessionIds,
+  ]);
+  await client.query("DELETE FROM session_pins WHERE tenant_id = $1 AND session_id = ANY($2::text[])", [
+    tenantId,
+    sessionIds,
+  ]);
+  await client.query("DELETE FROM prompt_snapshots WHERE tenant_id = $1 AND id = ANY($2::text[])", [
+    tenantId,
+    sessionIds,
+  ]);
+  await client.query("DELETE FROM approval_grants WHERE tenant_id = $1 AND session_id = ANY($2::text[])", [
+    tenantId,
+    sessionIds,
+  ]);
+  if (!threadRefs.length) return;
+  const goneRuns = await client.query<{ id: string }>(
+    "DELETE FROM runs WHERE tenant_id = $1 AND session_id = ANY($2::text[]) AND status NOT IN ('pending', 'running') RETURNING id",
+    [tenantId, threadRefs],
+  );
+  await purgeRunChildren(
+    client,
+    tenantId,
+    goneRuns.rows.map((r) => r.id),
+  );
+}
 
 export function createPostgresSessionStore(connectionString: string, opts: StoreOptions = {}): SessionStore {
   const now = opts.now ?? (() => Date.now());
@@ -47,20 +86,60 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
   const descendantsOf = async (rootIds: readonly string[]): Promise<SessionDescendant[]> => {
     if (!rootIds.length) return [];
     const rows = await q(
-      `WITH RECURSIVE tree(id, root_id, thread_ref) AS (
-         SELECT id, parent_session_id, thread_ref FROM sessions WHERE parent_session_id = ANY($1::text[])
+      `WITH RECURSIVE tree(id, root_id, thread_ref, parent_id) AS (
+         SELECT id, parent_session_id, thread_ref, parent_session_id FROM sessions WHERE parent_session_id = ANY($1::text[])
          UNION
-         SELECT c.id, t.root_id, c.thread_ref FROM tree t
+         SELECT c.id, t.root_id, c.thread_ref, t.id FROM tree t
            CROSS JOIN LATERAL (SELECT id, thread_ref FROM sessions WHERE parent_session_id = t.id OFFSET 0) c
        )
-       SELECT id, root_id, thread_ref FROM tree`,
+       SELECT id, root_id, thread_ref, parent_id FROM tree`,
       [[...rootIds]],
     );
-    return rows.map((r) => ({ id: r.id as string, rootId: r.root_id as string, threadRef: r.thread_ref as string }));
+    return rows.map((r) => ({
+      id: r.id as string,
+      rootId: r.root_id as string,
+      threadRef: r.thread_ref as string,
+      parentId: r.parent_id as string,
+    }));
   };
 
   const db = createPgPool(connectionString);
   const { pool, q } = db;
+  const participants = createSessionParticipants(q, db.forTenant);
+
+  async function deleteSessions(
+    sessionIds: readonly string[],
+    opts?: { scopeId?: ScopeId },
+  ): Promise<{ outcome: "deleted" | "in_flight" | "not_found"; deleted: number }> {
+    const sorted = [...new Set(sessionIds)].sort();
+    if (!sorted.length) return { outcome: "not_found", deleted: 0 };
+    return withPgTransaction(await pool(), async (client) => {
+      for (const id of sorted) await lockSession(client, id);
+      const found = await client.query<{ id: string; tenant_id: string; thread_ref: string }>(
+        `SELECT id, tenant_id, thread_ref
+           FROM sessions
+          WHERE tenant_id = ${TENANT}
+            AND id = ANY($1::text[])
+            AND ($2::text IS NULL OR scope_id = $2)
+          ORDER BY id
+            FOR UPDATE`,
+        [sorted, opts?.scopeId ?? null],
+      );
+      if (!found.rows.length) return { outcome: "not_found", deleted: 0 };
+      const tenantId = found.rows[0]!.tenant_id;
+      const foundIds = found.rows.map((r) => r.id);
+      const threadRefs = found.rows.map((r) => r.thread_ref);
+      await lockThreadsRuns(client, tenantId, threadRefs);
+      const busy = await client.query<{ busy: boolean }>(
+        "SELECT EXISTS (SELECT 1 FROM runs WHERE tenant_id = $1 AND session_id = ANY($2::text[]) AND status IN ('pending', 'running')) AS busy",
+        [tenantId, threadRefs],
+      );
+      if (busy.rows[0]?.busy) return { outcome: "in_flight", deleted: 0 };
+      await client.query("DELETE FROM sessions WHERE tenant_id = $1 AND id = ANY($2::text[])", [tenantId, foundIds]);
+      await purgeSessionRows(client, tenantId, foundIds, threadRefs);
+      return { outcome: "deleted", deleted: foundIds.length };
+    });
+  }
 
   return {
     tenantLookup: tenantLookup(db),
@@ -74,12 +153,12 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
         const healSurface = !!surface && !s.surface;
         const healFire = facts?.fireAndForget === true && !s.fireAndForget;
         if (healSurface || healFire) {
-          await q(
-            "UPDATE sessions SET surface = COALESCE(surface, $2), fire_and_forget = fire_and_forget OR $3 WHERE id = $1",
+          const [healed] = await q(
+            "UPDATE sessions SET surface = COALESCE(surface, $2), fire_and_forget = fire_and_forget OR ($3 AND type = 'dm') WHERE id = $1 RETURNING fire_and_forget",
             [s.id, surface ?? null, healFire],
           );
           if (healSurface) s.surface = surface;
-          if (healFire) s.fireAndForget = true;
+          if (healed?.fire_and_forget === true) s.fireAndForget = true;
         }
         if (facts?.surfaceBinding && !s.surfaceBinding) {
           await q("UPDATE sessions SET slack_binding = $2::jsonb WHERE id = $1 AND slack_binding IS NULL", [
@@ -210,8 +289,8 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       const rows = await q(
         principalId === undefined
           ? `SELECT s.* FROM sessions s WHERE ${forks} AND ${asked} ORDER BY s.created_at`
-          : participantSessionsSql(` AND ${forks} AND (${asked} OR ${queued}) ORDER BY s.created_at`),
-        principalId === undefined ? [sessionId] : [rosterIds(principalId), sessionId],
+          : participantSessionsSql(` AND ${forks} AND (${asked} OR ${queued}) ORDER BY s.created_at`, undefined, "$3"),
+        principalId === undefined ? [sessionId] : [rosterIds(principalId), sessionId, personalScope(principalId)],
       );
       return rows.map(principalId === undefined ? rowToSession : rowToParticipantSession);
     },
@@ -230,11 +309,11 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       return rows[0] ? rowToSession(rows[0]) : null;
     },
 
-    async expandSideChat(sessionId) {
-      await q(
-        "UPDATE sessions SET side_chat = jsonb_set(side_chat, '{expanded}', 'true') WHERE id = $1 AND side_chat IS NOT NULL",
-        [sessionId],
-      );
+    async updateSideChat(sessionId, patch) {
+      await q("UPDATE sessions SET side_chat = side_chat || $2::jsonb WHERE id = $1 AND side_chat IS NOT NULL", [
+        sessionId,
+        JSON.stringify(patch),
+      ]);
     },
 
     async updateForkProvenance(sessionId, provenance): Promise<void> {
@@ -321,14 +400,41 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       return rows.map((r) => ({ id: r.id as string, threadRef: r.thread_ref as string }));
     },
 
-    async deleteSession(sessionId): Promise<void> {
-      await withPgTransaction(await pool(), async (client) => {
-        await lockSession(client, sessionId);
-        await client.query("DELETE FROM session_llm_requests WHERE session_id = $1", [sessionId]);
-        await client.query("DELETE FROM participants WHERE session_id = $1", [sessionId]);
-        await client.query("DELETE FROM session_pins WHERE session_id = $1", [sessionId]);
-        await client.query("DELETE FROM sessions WHERE id = $1", [sessionId]);
-      });
+    async shareChat(tenant, rosterFrom, sessionIds, memberIds, scopeId, spawnMeta) {
+      await db.forTenant(tenant).q(
+        `WITH moved AS (
+           UPDATE sessions s
+              SET type = 'group', fire_and_forget = false, scope_id = $4, spawn_meta = COALESCE(m.meta, s.spawn_meta)
+             FROM unnest($3::text[], $5::text[]) AS m(id, meta)
+            WHERE s.tenant_id = $1 AND s.id = m.id
+           RETURNING s.id
+         ), roster AS (
+           SELECT principal_id FROM participants WHERE tenant_id = $1 AND session_id = $2
+           UNION SELECT unnest($6::text[])
+         )
+         INSERT INTO participants(tenant_id, session_id, principal_id)
+         SELECT $1, moved.id, roster.principal_id FROM moved CROSS JOIN roster
+         ON CONFLICT (tenant_id, session_id, principal_id) DO NOTHING`,
+        [
+          tenant.id,
+          rosterFrom,
+          [...sessionIds],
+          scopeId,
+          sessionIds.map((id) => {
+            const meta = spawnMeta.get(id);
+            return meta ? JSON.stringify(meta) : null;
+          }),
+          [...memberIds],
+        ],
+      );
+    },
+
+    unshareChat: (tenant, sessionIds, memberId) => participants.removeParticipants(sessionIds, [memberId], tenant),
+
+    deleteSessions,
+
+    async deleteSession(sessionId): Promise<boolean> {
+      return (await deleteSessions([sessionId])).outcome === "deleted";
     },
 
     async claimExpiredEphemeral(cutoff, limit = 100, afterId = "") {
@@ -344,16 +450,27 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
     async deleteSessionIfEmpty(sessionId): Promise<boolean> {
       return withPgTransaction(await pool(), async (client) => {
         await lockSession(client, sessionId);
-        const gone = await client.query(
-          `DELETE FROM sessions
-            WHERE id = $1
-              AND NOT EXISTS (SELECT 1 FROM items WHERE tenant_id = ${TENANT} AND session_id = $1)`,
+        const found = await client.query<{ tenant_id: string; thread_ref: string }>(
+          `SELECT tenant_id, thread_ref FROM sessions WHERE tenant_id = ${TENANT} AND id = $1 FOR UPDATE`,
           [sessionId],
         );
+        if (!found.rows.length) return false;
+        const { tenant_id: tenantId, thread_ref: threadRef } = found.rows[0]!;
+        await lockThreadsRuns(client, tenantId, [threadRef]);
+        const gone = await client.query<{ id: string }>(
+          `DELETE FROM sessions
+            WHERE tenant_id = $1
+              AND id = $2
+              AND NOT EXISTS (SELECT 1 FROM items WHERE tenant_id = $1 AND session_id = $2)
+              AND NOT EXISTS (
+                SELECT 1 FROM runs
+                 WHERE tenant_id = $1 AND session_id = $3 AND status IN ('pending', 'running')
+              )
+           RETURNING id`,
+          [tenantId, sessionId, threadRef],
+        );
         if (gone.rowCount === 0) return false;
-        await client.query("DELETE FROM session_llm_requests WHERE session_id = $1", [sessionId]);
-        await client.query("DELETE FROM participants WHERE session_id = $1", [sessionId]);
-        await client.query("DELETE FROM session_pins WHERE session_id = $1", [sessionId]);
+        await purgeSessionRows(client, tenantId, [sessionId], [threadRef]);
         return true;
       });
     },
@@ -370,26 +487,25 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       return (rows[0]?.origin as SessionOrigin | undefined) ?? "conversation";
     },
 
-    async listDescendantsForParticipant(rootId, principalId, limit): Promise<Session[]> {
-      const ids = (await descendantsOf([rootId])).map((d) => d.id).slice(0, Math.max(0, Math.floor(limit)));
+    async listDescendantsForParticipant(principalId, ids): Promise<Session[]> {
       if (!ids.length) return [];
       const rows = await q(
-        participantSessionsSql(" AND s.id = ANY($2::text[])", LIST_COLUMNS) + " ORDER BY s.created_at, s.id",
-        [rosterIds(principalId), ids],
+        participantSessionsSql(" AND s.id = ANY($2::text[])", LIST_COLUMNS, "$3") + " ORDER BY s.created_at, s.id",
+        [rosterIds(principalId), ids, personalScope(principalId)],
       );
       return rows.map(rowToParticipantSession);
     },
 
     async sameScopeAncestors(threadRefs) {
       const rows = await q(
-        `WITH RECURSIVE up(leaf_scope, id, scope_id, parent_id, depth, path) AS (
-           SELECT l.scope_id, p.id, p.scope_id, p.parent_session_id, 1, ARRAY[l.id, p.id]
-             FROM sessions l JOIN sessions p ON p.id = l.parent_session_id AND p.id <> l.id WHERE l.thread_ref = ANY($1::text[])
+        `WITH RECURSIVE up(leaf_scope, tenant_id, id, scope_id, parent_id, depth, path) AS (
+           SELECT l.scope_id, p.tenant_id, p.id, p.scope_id, p.parent_session_id, 1, ARRAY[l.id, p.id]
+             FROM sessions l JOIN sessions p ON p.tenant_id = l.tenant_id AND p.id = l.parent_session_id AND p.id <> l.id WHERE l.thread_ref = ANY($1::text[])
            UNION ALL
-           SELECT u.leaf_scope, p.id, p.scope_id, p.parent_session_id, u.depth + 1, u.path || p.id FROM up u
-             CROSS JOIN LATERAL (SELECT * FROM sessions WHERE id = u.parent_id OFFSET 0) p WHERE NOT p.id = ANY(u.path)
-         ), hits AS (SELECT id, min(depth) AS depth FROM up WHERE scope_id = leaf_scope GROUP BY id)
-         SELECT s.* FROM hits JOIN sessions s ON s.id = hits.id ORDER BY hits.depth, s.id`,
+           SELECT u.leaf_scope, p.tenant_id, p.id, p.scope_id, p.parent_session_id, u.depth + 1, u.path || p.id FROM up u
+             CROSS JOIN LATERAL (SELECT * FROM sessions WHERE tenant_id = u.tenant_id AND id = u.parent_id OFFSET 0) p WHERE NOT p.id = ANY(u.path)
+         ), hits AS (SELECT tenant_id, id, min(depth) AS depth FROM up WHERE scope_id = leaf_scope GROUP BY tenant_id, id)
+         SELECT s.* FROM hits JOIN sessions s ON s.tenant_id = hits.tenant_id AND s.id = hits.id ORDER BY hits.depth, s.id`,
         [[...threadRefs]],
       );
       return rows.map(rowToSession);
@@ -434,9 +550,11 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       return res.length > 0;
     },
 
-    async listByScope(scope): Promise<Session[]> {
+    async listByScope(scope, opts): Promise<Session[]> {
       const rows = await q(
-        "SELECT * FROM sessions WHERE scope_id = $1 AND NOT ephemeral ORDER BY created_at DESC, id DESC",
+        opts?.includeEphemeral
+          ? "SELECT * FROM sessions WHERE scope_id = $1 ORDER BY created_at DESC, id DESC"
+          : "SELECT * FROM sessions WHERE scope_id = $1 AND NOT ephemeral ORDER BY created_at DESC, id DESC",
         [scope],
       );
       return rows.map(rowToSession);
@@ -460,9 +578,12 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
 
     async personHasSentWebMessage(tenant, principalIds): Promise<boolean> {
       const rows = await db.forTenant(tenant).q(
-        `SELECT EXISTS(SELECT 1 FROM items i JOIN sessions s ON s.id = i.session_id AND s.surface = 'web'
-                        WHERE i.tenant_id = $1 AND i.author = ANY($2) AND ${authoredUserTurn("i")}
-                          AND i.hidden IS DISTINCT FROM true AND i.body->>'speakerId' = i.author) AS present`,
+        `SELECT EXISTS(SELECT 1 FROM participants p JOIN sessions s ON s.id = p.session_id AND s.surface = 'web'
+                        CROSS JOIN LATERAL (SELECT 1 FROM items i
+                          WHERE i.tenant_id = $1 AND i.session_id = p.session_id AND i.body->>'speakerId' = ANY($2)
+                            AND ${authoredUserTurn("i")} AND i.hidden IS DISTINCT FROM true
+                            AND i.body->>'speakerId' = i.author LIMIT 1) typed
+                        WHERE p.principal_id = ANY($2)) AS present`,
         [tenant.id, principalIds],
       );
       return Boolean(rows[0]?.present);
@@ -493,7 +614,7 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
     ...createSessionSearch(q),
     ...createLlmCaptures({ db, now }),
     ...createSessionItems({ db, now }),
-    ...createSessionParticipants(q),
+    ...participants,
     ...createSessionAdminReads(q),
     ...createSessionSpend({ db, now }),
     ...createSessionMeetings(db),

@@ -22,7 +22,7 @@ import {
 } from "../sessions/items.ts";
 import { deliveryNote } from "../core/attachments.ts";
 import { goalCancelledNote } from "./goal.ts";
-import { messageRevision, renderMessageRevision } from "../slack/message-revisions.ts";
+import { messageRevision, renderMessageRevision } from "../sessions/message-revisions.ts";
 import { contextSummaryHeader, INTERRUPTED_TOOL_RESULT, unrecordedToolResult } from "./context-compaction.ts";
 import { contextSummary } from "../sessions/session-store.ts";
 import { isoFromTs, messageTag, speakerAttrs } from "../util/message-tag.ts";
@@ -195,6 +195,12 @@ export type ToolResultWire = Partial<Pick<ToolResultMessage, "isError">> & { con
 export const AGENT_OPENED_TEXT = "[The agent opened this conversation.]";
 
 export const OMITTED_IMAGE_TEXT = "[image omitted from replay]";
+
+export const replayText = Symbol("replayText");
+
+export function toolReplayText(result: object): string | undefined {
+  return replayText in result && typeof result[replayText] === "string" ? result[replayText] : undefined;
+}
 
 export function userPromptText(payload: {
   text?: unknown;

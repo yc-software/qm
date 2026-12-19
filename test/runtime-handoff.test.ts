@@ -36,7 +36,7 @@ test("runtime handoff continues once with saved results under the original run a
       return { reply: "continued", modelCalls: 1 };
     },
   };
-  const { orch, sessions } = buildOrchestrator(agent, undefined, 60000);
+  const { orch, sessions } = buildOrchestrator(agent, undefined, { defaultTurnWallClockMs: 60000 });
   await orch.handleTurn({ ...turn("switch then finish"), runId: "runtime-run", surfaceTools: false });
   assert.equal(seen.length, 2);
   const session = await sessions.getByThread(conv.threadRef);
@@ -44,6 +44,18 @@ test("runtime handoff continues once with saved results under the original run a
   assert.deepEqual(
     entries.filter((e) => e.kind === "AgentMessage").map((e) => e.text),
     ["continued"],
+  );
+});
+
+test("an interruption between runtime segments leaves the turn stopped", async () => {
+  const cancel = new AbortController();
+  const { orch } = buildOrchestrator({
+    ...createMockAgent(),
+    runTurn: async () => (cancel.abort(), { reply: "", runtimeHandoff: { context: "recent" }, modelCalls: 1 }),
+  });
+  assert.equal(
+    (await orch.handleTurn({ ...turn("switch"), cancel: cancel.signal, surfaceTools: false })).stopped,
+    true,
   );
 });
 
@@ -292,7 +304,7 @@ test("verified swarm workers resolve their own defaults instead of copying the r
         throw new Error("no compaction in this test");
       },
     );
-    const built = buildOrchestrator(router, undefined, undefined, f);
+    const built = buildOrchestrator(router, undefined, { swarm: f });
     if (configured) await built.config.setPurposeRuntime("subagent", category);
     const result = await built.orch.handleTurn({ ...run.request, runId: run.id });
     assert.equal(result.status, "ok");
@@ -314,6 +326,8 @@ test("a teamed owner's swarm worker can start its default computer mid-turn", as
     forTurn: async () => [team],
     isMember: async (_tenant, id) => id === "alice",
     memberTeams: async (_tenant, id, ids) => new Set(id === "alice" ? ids : []),
+    memberPrincipalIds: async () => ["alice"],
+    namesByIds: async () => new Map([["eng", "Engineering"]]),
     apply: async () => {},
   };
   const base = createMockAgent();
@@ -324,7 +338,7 @@ test("a teamed owner's swarm worker can start its default computer mid-turn", as
       return { reply: `exit ${result.code}` };
     },
   };
-  const built = buildOrchestrator(agent, undefined, undefined, f, teams);
+  const built = buildOrchestrator(agent, undefined, { swarm: f, teams });
   const result = await built.orch.handleTurn({ ...run.request, runId: run.id });
   assert.equal(result.status, "ok", JSON.stringify(result));
   assert.equal(result.reply, "exit 0");
@@ -380,7 +394,7 @@ test("swarm workers keep the runtime chosen at spawn over the category and scope
           throw new Error("no compaction in this test");
         },
       );
-      const built = buildOrchestrator(router, undefined, undefined, f);
+      const built = buildOrchestrator(router, undefined, { swarm: f });
       if (configured) await built.config.setPurposeRuntime("subagent", category);
       assert.equal((await built.orch.handleTurn({ ...run.request, runId: run.id })).status, "ok");
     }

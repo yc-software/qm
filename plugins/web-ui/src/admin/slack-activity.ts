@@ -1,6 +1,6 @@
 import { html, nothing, render } from "lit";
 import { relTime } from "../ui.ts";
-import { badge, denseList, empty, pageHeader, type Header } from "./shared.ts";
+import { badge, denseList, empty, pageHeader, skeleton, skeletonCard, skeletonList, type Header } from "./shared.ts";
 import type { AdminPage } from "./sections.ts";
 
 type Row = Record<string, any>;
@@ -49,7 +49,13 @@ export async function mount(page: AdminPage) {
   const paint = (header: Header, body: unknown) =>
     page.current() && render(html`${pageHeader(header)}${body}`, page.host);
   const title = ack ? "Ack emoji" : "Judgments";
-  paint({}, html`<div class="loadingline">${ack ? "Loading ack-emoji picks…" : "Loading judgments…"}</div>`);
+  paint(
+    {},
+    skeleton(
+      ack ? "Loading ack-emoji picks…" : "Loading judgments…",
+      page.params.get("jid") ? skeletonCard() : skeletonList(14),
+    ),
+  );
   containers ??= page.api("GET", "/api/slack-mirror").then((r) => (known = (r.ok && r.data?.containers) || []));
   await containers;
   const p = (key: string) => page.params.get(key);

@@ -2,7 +2,7 @@ import { request as httpRequest } from "node:http";
 import { text } from "node:stream/consumers";
 import { createHmac } from "node:crypto";
 import { assert, type Actor, type Env, type Scenario } from "./harness.ts";
-import { sleep, type SlackMessage } from "./slack.ts";
+import { sleep, slackSignatureHeaders, type SlackMessage } from "./slack.ts";
 import { signedRequestHeaders } from "../../plugins/chassis/src/source-auth-sign.ts";
 import { mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../../src/auth/portal-identity.ts";
 import { orgId } from "../../src/config.ts";
@@ -107,13 +107,12 @@ async function click(env: Env, clicker: Actor, channel: string, card: SlackMessa
     message: { type: "message", ts: card.ts, text: card.text, user: env.botUserId },
     actions: [{ ...action, type: "button", action_ts: `${Date.now() / 1000}` }],
   });
-  const ts = String(Math.floor(Date.now() / 1000));
-  const signature = `v0=${createHmac("sha256", process.env.SLACK_SIGNING_SECRET ?? "")
-    .update(`v0:${ts}:${body}`)
-    .digest("hex")}`;
   const res = await fetch(EVENTS_URL(), {
     method: "POST",
-    headers: { "Content-Type": "application/json", "X-Slack-Request-Timestamp": ts, "X-Slack-Signature": signature },
+    headers: {
+      "Content-Type": "application/json",
+      ...slackSignatureHeaders(process.env.SLACK_SIGNING_SECRET ?? "", body),
+    },
     body,
     signal: AbortSignal.timeout(15_000),
   });

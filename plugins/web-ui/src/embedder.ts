@@ -11,6 +11,8 @@ export function tellEmbedder(message: Record<string, unknown>): void {
   if (embedderOrigin) window.parent.postMessage(message, embedderOrigin);
 }
 
+export const showAppShare = (): void => tellEmbedder({ type: "qm:app-share-ready" });
+
 export function answerEmbedder(request: string, answer: () => void): void {
   window.addEventListener("message", (event) => {
     if (window.parent === window || event.source !== window.parent || event.origin === "null") return;

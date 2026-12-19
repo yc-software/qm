@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { discordSettingsSchema } from "../surfaces/discord/settings.ts";
 import type { PgPool } from "../persistence/pg-pool.ts";
 import { loadTenant, perTenant } from "./cache.ts";
 import { boundTenant } from "./context.ts";
@@ -21,6 +22,15 @@ const emailOrDomain = z
 
 export const tenantSettingsSchema = z
   .object({
+    discord: discordSettingsSchema,
+    ando: z
+      .object({
+        workspaceId: text,
+        apiKey: text,
+        senderKey: z.string().min(16, "expected a sender key of 16 or more characters"),
+      })
+      .strict(),
+    teams: z.object({ tenantId: z.uuid(), appId: z.uuid(), appSecret: text }).strict(),
     oidcClient: z.object({ clientId: text, clientSecret: text.optional() }).strict(),
     allowedEmails: z.array(emailOrDomain),
     brandName: z.string().trim().min(1),
@@ -50,19 +60,15 @@ export const TENANT_SETTING_KEYS = Object.keys(tenantSettingsSchema.shape) as (k
 
 export const TENANT_SETTINGS_REFRESH_MS = 30_000;
 
-const loaded = perTenant<{ settings?: TenantSettings; handle?: string }>(() => ({}));
+const loaded = perTenant<{ settings?: TenantSettings }>(() => ({}));
 
 export async function loadTenantSettings(db: Pick<PgPool, "q">): Promise<void> {
-  const rows = await db.q(
-    `SELECT settings, qm_tenant_handle(settings) AS handle FROM tenants WHERE id = qm_bound_tenant()`,
-  );
-  const state = loaded();
-  state.settings = tenantSettingsSchema.parse(rows[0]?.settings ?? {});
-  state.handle = typeof rows[0]?.handle === "string" ? rows[0].handle : undefined;
+  const rows = await db.q(`SELECT settings FROM tenants WHERE id = qm_bound_tenant()`);
+  loaded().settings = tenantSettingsSchema.parse(rows[0]?.settings ?? {});
 }
 
 export function tenantAppHandle(): string | undefined {
-  return boundTenant() === undefined ? undefined : loaded().handle;
+  return boundTenant() === undefined ? undefined : loaded().settings?.handle;
 }
 
 export function assertAppLabelFits(ref: string): void {
@@ -71,7 +77,8 @@ export function assertAppLabelFits(ref: string): void {
 }
 
 export function noteTenantAppHandle(handle: string): void {
-  loaded().handle = handle;
+  const state = loaded();
+  state.settings = { ...state.settings, handle };
 }
 
 export function tenantSettings(): TenantSettings {

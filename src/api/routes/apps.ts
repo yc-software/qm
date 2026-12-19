@@ -32,9 +32,11 @@ import { FRAME_SESSION_COOKIE, portalSession, portalSessionFrom } from "../../de
 import { appNameFromLabel, labelOfAppHost } from "../../tenants/app-handle.ts";
 import { isDnsLabel } from "../../../plugins/chassis/src/dns-label.ts";
 import { tenantAppHandle } from "../../tenants/settings.ts";
-import { appSubdomainUrlOf } from "../../deploy/deploy-store.ts";
+import { appSubdomainUrlOf, isPublicApp, type PublishedApp } from "../../deploy/deploy-store.ts";
+import type { AppGitCaller } from "../app-types.ts";
 import { canonicalPerson } from "../../directory/person.ts";
-import { PROJECT_ICON_HINT, validProjectIcon } from "../../projects/project-store.ts";
+import { asOrgAdmin } from "../../auth/capability-token.ts";
+import { ICON_HINT, validIcon } from "../../util/icon.ts";
 import { EMBED_ANCESTORS_HINT, parseEmbedAncestors } from "../../deploy/embed-ancestors.ts";
 import { proxyHeaders } from "../../util/http-proxy.ts";
 import { relayWebSocket } from "../../../plugins/chassis/src/websocket-relay.ts";
@@ -74,7 +76,7 @@ function isDeployInput(b: unknown): b is DeployInput {
 }
 
 async function proxyApp(ctx: BaseCtx): Promise<void> {
-  const { req, res, app, deps, secret, auth, url, pathname, method } = ctx;
+  const { req, res, app, deps, auth, url, pathname, method } = ctx;
   const rest = pathname.slice("/d/".length);
   const slash = rest.indexOf("/");
   const id = decodeURIComponent(slash === -1 ? rest : rest.slice(0, slash));
@@ -84,7 +86,7 @@ async function proxyApp(ctx: BaseCtx): Promise<void> {
     !(await verifyOrReject(
       req,
       res,
-      secret,
+      ctx.signingKeys,
       auth,
       canonicalPayload(method, pathname + url.search, principal),
       false,
@@ -93,7 +95,7 @@ async function proxyApp(ctx: BaseCtx): Promise<void> {
   )
     return;
   if (deps.requireSignedPortalIdentity || deps.production) {
-    const psecret = deps.portalIdentitySecret ?? secret;
+    const psecret = deps.portalIdentitySecret ?? deps.signingSecret;
     const rawTok = req.headers[PORTAL_IDENTITY_HEADER];
     const tok = Array.isArray(rawTok) ? rawTok[0] : rawTok;
     const actor = psecret && tok ? await verifyPortalIdentity(tok, psecret, Date.now()) : null;
@@ -142,7 +144,7 @@ function adminAppProxyParts(pathname: string): { id: string; subPath: string } |
 }
 
 async function proxyAdminApp(ctx: BaseCtx): Promise<void> {
-  const { req, res, app, deps, secret, auth, url, pathname, method } = ctx;
+  const { req, res, app, deps, auth, url, pathname, method } = ctx;
   const parts = adminAppProxyParts(pathname);
   if (!parts) return sendJson(res, 404, { error: "not_found" });
   const actorHeader = (req.headers["x-admin-actor"] as string) ?? "";
@@ -150,7 +152,7 @@ async function proxyAdminApp(ctx: BaseCtx): Promise<void> {
     !(await verifyOrReject(
       req,
       res,
-      secret,
+      ctx.signingKeys,
       auth,
       canonicalPayload(method, pathname + url.search, actorHeader),
       false,
@@ -259,6 +261,7 @@ function gatewaySafeResponseHeaders(
   }
   delete out["clear-site-data"];
   if (sandbox) {
+    delete out["service-worker-allowed"];
     const existing = out["content-security-policy"];
     out["content-security-policy"] = existing
       ? [...(Array.isArray(existing) ? existing : [existing]), UNTRUSTED_CONTENT_SANDBOX_CSP]
@@ -554,10 +557,10 @@ async function proxyReach(
     ...reach.endpoint.proxyHeaders,
   };
 
-  if (viewer && ctx.secret) {
+  if (viewer && ctx.deps.signingSecret) {
     headers[PORTAL_IDENTITY_HEADER] = await mintPortalIdentity(
       { p: viewer, exp: Date.now() + 60_000 },
-      viewerIdentityKey(ctx.secret, reach.id),
+      viewerIdentityKey(ctx.deps.signingSecret, reach.id),
     );
   }
   if (ctx.upgrade) {
@@ -862,7 +865,7 @@ export async function proxyAppSubdomain(ctx: BaseCtx): Promise<boolean> {
   const externalAllowed = publishedApp
     ? await externalAppSharingAllowed(deps.featureFlags, publishedApp.ownerScopeId)
     : false;
-  const isPublic = publishedApp?.public === true && externalAllowed;
+  const isPublic = isPublicApp(publishedApp) && externalAllowed;
   const sessionSecret = deps.deployAppsSessionSecret;
   const loginUrl = deps.deployAppsLoginUrl;
   const wantsHtml = ctx.method === "GET" && String(req.headers.accept ?? "").includes("text/html");
@@ -903,9 +906,10 @@ export async function proxyAppSubdomain(ctx: BaseCtx): Promise<boolean> {
   if (!sub && !isPublic) {
     const qs = url.searchParams.toString();
     const returnTo = `https://${rawHost}${safePathname}?${qs ? `${qs}&` : ""}dpl_signin=1`;
-    const signIn = handle
-      ? `${loginUrl}/auth/host?to=${encodeURIComponent(returnTo)}`
-      : `${loginUrl}${deps.deployAppsLoginPath ?? "/auth/login"}?returnTo=${encodeURIComponent(returnTo)}`;
+    const signIn =
+      handle || !ctx.bootTenant
+        ? `${loginUrl}/auth/host?to=${encodeURIComponent(returnTo)}`
+        : `${loginUrl}${deps.deployAppsLoginPath ?? "/auth/login"}?returnTo=${encodeURIComponent(returnTo)}`;
     if (!wantsHtml) {
       sendJson(res, 401, { error: "unauthorized", message: "sign-in required", loginUrl: signIn });
     } else if (signInAttempted) {
@@ -971,16 +975,15 @@ export async function proxyAppSubdomain(ctx: BaseCtx): Promise<boolean> {
     }
     if (isShellRequest) {
       if (pathname === "/__claw__/version" && publishedApp) {
-        const [draft, grantees, canEdit] = await Promise.all([
+        const [draft, grantees] = await Promise.all([
           app.appLiveEdit(publishedApp.id).then((edit) => edit?.draft),
           app.appGrantees(publishedApp.id),
-          app.canManageArtifactHome(publishedApp.ownerScopeId, publishedApp.createdBy, sub!),
         ]);
         const orgName = (deps.config.getBranding(orgScope(deps)) ?? deps.brandingDefault)?.orgName;
         const { ownerScopeId } = publishedApp;
         sendJson(res, 200, {
           ...servedBy(publishedApp, draft),
-          access: appAccess({ ownerScopeId, public: isPublic, grantees, canEdit, orgName }),
+          access: appAccess({ ownerScopeId, public: isPublic, grantees, canEdit: canManage, orgName }),
         });
       } else sendJson(res, 404, { error: "not_found" });
       return true;
@@ -1140,9 +1143,23 @@ function gitTokenFrom(ctx: BaseCtx): string | null {
   return ctx.url.searchParams.get("token") ?? ctx.url.searchParams.get("access_token");
 }
 
+function gitAuthError(message = "app git token required") {
+  const body = Buffer.from(JSON.stringify({ error: "unauthorized", message }));
+  return {
+    status: 401,
+    headers: {
+      "content-type": "application/json",
+      "www-authenticate": 'Basic realm="app git"',
+      "content-length": String(body.length),
+    },
+    body,
+  };
+}
+
 function rejectGitAuth(res: BaseCtx["res"], message = "app git token required"): void {
-  res.writeHead(401, { "content-type": "application/json", "www-authenticate": 'Basic realm="app git"' });
-  res.end(JSON.stringify({ error: "unauthorized", message }));
+  const r = gitAuthError(message);
+  res.writeHead(r.status, r.headers);
+  res.end(r.body);
 }
 
 async function readRequestBytes(req: BaseCtx["req"]): Promise<Buffer> {
@@ -1230,12 +1247,12 @@ async function serveAppGit(ctx: BaseCtx): Promise<void> {
   const service = gitServiceOf(parts.tail, ctx.url);
   if (!service) return sendJson(ctx.res, 403, { error: "forbidden", message: "unsupported app git service" });
   const isPush = service === "git-receive-pack";
-  if (isPush && !ctx.secret)
+  if (isPush && !ctx.deps.signingSecret)
     return sendJson(ctx.res, 503, { error: "unavailable", message: "app git push requires core signing" });
   let access: Awaited<ReturnType<typeof verifyDeployGitAccess>> = null;
-  if (ctx.secret) {
+  if (ctx.signingKeys) {
     const token = gitTokenFrom(ctx);
-    access = token ? await verifyDeployGitAccess(ctx.secret, token) : null;
+    access = token ? await verifyDeployGitAccess(ctx.signingKeys, token) : null;
     if (!access) return rejectGitAuth(ctx.res);
     if (access.deploymentId !== parts.id)
       return sendJson(ctx.res, 403, { error: "forbidden", message: "token is for a different app" });
@@ -1243,7 +1260,7 @@ async function serveAppGit(ctx: BaseCtx): Promise<void> {
       return sendJson(ctx.res, 403, { error: "forbidden", message: "app git token is read-only" });
     if (
       access.principalId &&
-      !(await ctx.app.authorizesAppGitAccess(parts.id, access.principalId, access.permission))
+      !(await ctx.app.authorizesAppGitAccess(parts.id, access.principalId, access.permission, access))
     ) {
       return sendJson(ctx.res, 403, { error: "forbidden", message: "app git access has been revoked" });
     }
@@ -1264,25 +1281,46 @@ async function serveAppGit(ctx: BaseCtx): Promise<void> {
         contentType: typeof ctx.req.headers["content-type"] === "string" ? ctx.req.headers["content-type"] : undefined,
         body,
       });
-    const result = isPush
-      ? await ctx.app.runAppGitPush(parts.id, access?.principalId, async () => {
-          if (access?.principalId && !(await ctx.app.authorizesAppGitAccess(parts.id, access.principalId, "write"))) {
-            const body = Buffer.from(
-              JSON.stringify({ error: "forbidden", message: "app git write access has been revoked" }),
-            );
-            return {
-              result: {
-                status: 403,
-                headers: { "content-type": "application/json", "content-length": String(body.length) },
-                body,
-              },
-              ok: false,
-            };
-          }
+    const recheckAccess = async (permission: "read" | "write") => {
+      if (!access) return null;
+      if (Date.now() >= access.exp) return gitAuthError("app git token expired");
+      if (
+        access.principalId &&
+        !(await ctx.app.authorizesAppGitAccess(parts.id, access.principalId, permission, access))
+      ) {
+        const message =
+          permission === "write" ? "app git write access has been revoked" : "app git access has been revoked";
+        const body = Buffer.from(JSON.stringify({ error: "forbidden", message }));
+        return {
+          status: 403,
+          headers: { "content-type": "application/json", "content-length": String(body.length) },
+          body,
+        };
+      }
+      return Date.now() >= access.exp ? gitAuthError("app git token expired") : null;
+    };
+    const isPushPost = parts.tail === "git-receive-pack";
+    let result: Awaited<ReturnType<typeof runBackend>> | null;
+    if (isPushPost) {
+      result = await ctx.app.runAppGitPush(
+        parts.id,
+        access?.principalId,
+        async () => {
+          const denied = await recheckAccess("write");
+          if (denied) return { result: denied, ok: false };
           const r = await runBackend();
           return { result: r, ok: r.status >= 200 && r.status < 300 };
-        })
-      : await runBackend();
+        },
+        access ?? undefined,
+      );
+    } else {
+      let denied: Awaited<ReturnType<typeof runBackend>> | null = null;
+      if (ctx.method === "POST") denied = await recheckAccess(access?.permission ?? "read");
+      else if (access && Date.now() >= access.exp) denied = gitAuthError("app git token expired");
+      result = denied ?? (await runBackend());
+    }
+    if (!result)
+      return sendJson(ctx.res, 403, { error: "forbidden", message: "app git write access has been revoked" });
     ctx.res.writeHead(result.status, result.headers);
     ctx.res.end(result.body);
   } catch (e) {
@@ -1307,9 +1345,10 @@ async function appGitUrl(ctx: ApiCtx): Promise<void> {
   const { res, app, params, capability } = ctx;
   if (!capability)
     return sendJson(res, 403, { error: "forbidden", message: "a git URL requires an agent capability token" });
-  if (!ctx.secret) return sendJson(res, 503, { error: "unavailable", message: "core signing secret not configured" });
+  if (!ctx.deps.signingSecret)
+    return sendJson(res, 503, { error: "unavailable", message: "core signing secret not configured" });
   const result = await app.appGitUrlFor(params.id!, capability, {
-    secret: ctx.secret,
+    secret: ctx.deps.signingSecret,
     baseUrl: gitUrlBase(ctx),
   });
   if (!result) return sendJson(res, 403, { error: "forbidden", message: "no access to this app" });
@@ -1334,43 +1373,43 @@ async function createPublishedApp(ctx: ApiCtx): Promise<void> {
   }
 }
 
-async function listApps(ctx: ApiCtx): Promise<void> {
-  const { res, app, url, secret, capability, actor } = ctx;
-  const principalId = capability?.actorId ?? actor?.p ?? url.searchParams.get("principalId");
-  if (!principalId) return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
-  const viewer = capability ?? { actorId: principalId };
-  const visible = await app.listAppsForViewer(tenantOf(ctx), viewer);
-  const baseUrl = gitUrlBase(ctx);
+async function withViewerContext<T extends { ownerScopeId?: string; createdBy: string; canShare: boolean }>(
+  ctx: ApiCtx,
+  apps: readonly T[],
+) {
   const ownerOf = (d: { ownerScopeId?: string }) => {
     const { kind, ref } = parseScopeId(d.ownerScopeId ?? "");
     return kind === "personal" ? ref : undefined;
   };
   const names = await createPersonNames({ users: ctx.deps.users, directory: ctx.deps.directory }).labels(
-    visible.flatMap((d) => [ownerOf(d), d.createdBy].filter((id): id is string => !!id)),
+    apps.flatMap((d) => [ownerOf(d), d.createdBy].filter((id): id is string => !!id)),
   );
-  const managed = new Map<string, Promise<boolean>>();
-  const canShareFor = (ownerScopeId: string, createdBy: string) => {
-    const key = `${ownerScopeId}\n${createdBy}`;
-    if (!managed.has(key)) managed.set(key, app.canManageArtifactHome(ownerScopeId, createdBy, principalId));
-    return managed.get(key)!;
-  };
-  const publishedApps = await Promise.all(
-    visible.map(async (d) => {
-      const owner = ownerOf(d);
-      const canShare = !!d.ownerScopeId && (await canShareFor(d.ownerScopeId, d.createdBy));
-      const named = {
-        ...d,
-        canShare,
-        ...(owner ? { ownerName: names.get(owner)! } : {}),
-        ...(d.createdBy ? { createdByName: names.get(d.createdBy)! } : {}),
-        ...(d.createdBy && d.ownerScopeId === personalScope(d.createdBy) ? { ownedByCreator: true } : {}),
-      };
-      if (!secret) return named;
-      const git = await app.appGitUrlFor(d.id, viewer, { secret, baseUrl });
-      return git ? { ...named, gitUrl: git.url } : named;
-    }),
+  return apps.map((d) => {
+    const owner = ownerOf(d);
+    return {
+      ...d,
+      ...(owner ? { ownerName: names.get(owner)! } : {}),
+      ...(d.createdBy ? { createdByName: names.get(d.createdBy)! } : {}),
+      ...(d.createdBy && d.ownerScopeId === personalScope(d.createdBy) ? { ownedByCreator: true } : {}),
+    };
+  });
+}
+
+async function listApps(ctx: ApiCtx): Promise<void> {
+  const { res, app, url, capability, actor } = ctx;
+  const secret = ctx.deps.signingSecret;
+  const principalId = capability?.actorId ?? actor?.p ?? url.searchParams.get("principalId");
+  if (!principalId) return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
+  const viewer = capability ?? { actorId: principalId };
+  const visible = await app.listAppsForViewer(
+    tenantOf(ctx),
+    viewer,
+    secret ? { secret, baseUrl: gitUrlBase(ctx) } : undefined,
   );
-  return sendJson(res, 200, { apps: publishedApps });
+  const admin =
+    visible.some((d) => d.permission !== "write") && (await asOrgAdmin(app, capability ?? { actorId: principalId }));
+  const rows = visible.map((d) => ({ ...d, canShare: d.permission === "write" || admin }));
+  return sendJson(res, 200, { apps: await withViewerContext(ctx, rows) });
 }
 
 function textContentType(contentType: string): boolean {
@@ -1450,7 +1489,7 @@ function servedBy(
 }
 
 export async function getApp(ctx: ApiCtx): Promise<void> {
-  const { res, app, url, secret, capability, actor, params } = ctx;
+  const { res, app, url, capability, actor, params } = ctx;
   const principalId = capability?.actorId ?? actor?.p ?? url.searchParams.get("principalId");
   if (!principalId) return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
   const stored = await app.getApp(params.id!);
@@ -1458,10 +1497,23 @@ export async function getApp(ctx: ApiCtx): Promise<void> {
   const permission = stored ? await app.appGitPermissionFor(stored.id, viewer) : null;
   if (!stored || !permission) return sendJson(res, 404, { error: "not_found" });
   const manage = await app.canManageApp(stored.id, viewer, capability?.scopeId);
+  return sendAppDetail(ctx, stored, viewer, permission, manage);
+}
+
+async function sendAppDetail(
+  ctx: ApiCtx,
+  stored: PublishedApp,
+  viewer: AppGitCaller,
+  permission: Permission,
+  manage: boolean,
+): Promise<void> {
+  const { app, res } = ctx;
+  const secret = ctx.deps.signingSecret;
+  const [view] = await withViewerContext(ctx, [{ ...appView(stored), canShare: manage }]);
   const draft = permission === "write" || manage ? (await app.appLiveEdit(stored.id))?.draft : null;
   const webUrl = app.appUrl(stored);
   const publishedApp = {
-    ...appView(stored),
+    ...view!,
     permission,
     manage,
     ...(webUrl ? { webUrl } : {}),
@@ -1469,6 +1521,7 @@ export async function getApp(ctx: ApiCtx): Promise<void> {
     ...(draft
       ? {
           savedEdits: {
+            commit: draft.commit,
             savedAt: draft.savedAt,
             ...(draft.publishAt ? { publishAt: draft.publishAt } : {}),
             ...(draft.failure ? { publishFailure: draft.failure } : {}),
@@ -1518,11 +1571,13 @@ async function redeployApp(ctx: ApiCtx): Promise<void> {
   }
 }
 
+async function appManager(ctx: ApiCtx, id: string): Promise<AppGitCaller | null> {
+  const viewer = ctx.capability ?? (ctx.actor && { actorId: ctx.actor.p });
+  return viewer?.actorId && (await ctx.app.canManageApp(id, viewer, ctx.capability?.scopeId)) ? viewer : null;
+}
+
 async function callerMayManageApp(ctx: ApiCtx, id: string): Promise<boolean> {
-  const principalId = ctx.capability?.actorId ?? ctx.actor?.p;
-  return principalId
-    ? ctx.app.canManageApp(id, ctx.capability ?? { actorId: principalId }, ctx.capability?.scopeId)
-    : false;
+  return (await appManager(ctx, id)) !== null;
 }
 
 export async function archiveApp(ctx: ApiCtx): Promise<void> {
@@ -1557,36 +1612,29 @@ export async function restoreApp(ctx: ApiCtx): Promise<void> {
   }
 }
 
-export async function renameApp(ctx: ApiCtx): Promise<void> {
-  const { res, app, params, body } = ctx;
-  const id = await appId(app, params.id!);
-  if (!id) return sendJson(res, 404, { error: "not_found" });
-  if (!(await callerMayManageApp(ctx, id)))
-    return sendJson(res, 403, { error: "forbidden", message: "only someone who manages this app can rename it" });
-  const b = body as { name?: unknown };
-  if (typeof b.name !== "string")
-    return sendJson(res, 400, { error: "bad_request", message: "name (string) required" });
-  try {
-    return sendJson(res, 200, { app: await app.renameApp(id, b.name) });
-  } catch (e) {
-    return sendJson(res, 400, { error: "rename_failed", message: errMessage(e) });
-  }
-}
+export const renameApp = (ctx: ApiCtx) => updateAppName(ctx, "name");
+export const setAppDisplayName = (ctx: ApiCtx) => updateAppName(ctx, "displayName");
 
-export async function setAppDisplayName(ctx: ApiCtx): Promise<void> {
+async function updateAppName(ctx: ApiCtx, field: "name" | "displayName"): Promise<void> {
   const { res, app, params, body } = ctx;
   const id = await appId(app, params.id!);
   if (!id) return sendJson(res, 404, { error: "not_found" });
-  if (!(await callerMayManageApp(ctx, id)))
+  const viewer = await appManager(ctx, id);
+  if (!viewer)
     return sendJson(res, 403, { error: "forbidden", message: "only someone who manages this app can rename it" });
-  const b = body as { displayName?: unknown };
-  if (typeof b.displayName !== "string")
-    return sendJson(res, 400, { error: "bad_request", message: "displayName (string) required" });
+  const permission = await app.appGitPermissionFor(id, viewer);
+  if (!permission) return sendJson(res, 404, { error: "not_found" });
+  const value = isObj(body) && body[field];
+  if (typeof value !== "string")
+    return sendJson(res, 400, { error: "bad_request", message: `${field} (string) required` });
+  let updated: PublishedApp;
   try {
-    return sendJson(res, 200, { app: await app.setAppDisplayName(id, b.displayName) });
+    updated = field === "name" ? await app.renameApp(id, value) : await app.setAppDisplayName(id, value);
   } catch (e) {
-    return sendJson(res, 400, { error: "display_name_failed", message: errMessage(e) });
+    const error = field === "name" ? "rename_failed" : "display_name_failed";
+    return sendJson(res, 400, { error, message: errMessage(e) });
   }
+  return sendAppDetail(ctx, updated, viewer, permission, true);
 }
 
 async function setAppIcon(ctx: ApiCtx): Promise<void> {
@@ -1599,8 +1647,7 @@ async function setAppIcon(ctx: ApiCtx): Promise<void> {
       message: "only someone who manages this app can change its icon",
     });
   const icon = isObj(body) ? body.icon : undefined;
-  if (icon === undefined || !validProjectIcon(icon))
-    return sendJson(res, 400, { error: "invalid_icon", message: PROJECT_ICON_HINT });
+  if (icon === undefined || !validIcon(icon)) return sendJson(res, 400, { error: "invalid_icon", message: ICON_HINT });
   const actor = ctx.capability?.actorId ?? ctx.actor?.p;
   return sendJson(res, 200, { app: appView(await app.setAppIcon(id, icon, actor)) });
 }

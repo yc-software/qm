@@ -543,21 +543,31 @@ export function createFloorCapPolicy(opts: {
 }) {
   const now = opts.now ?? Date.now;
   let floorSatisfiedAt: number | undefined;
-  const remainingCapMs = (): number => {
+  const deadlineAt = (t: number): number | undefined => {
     const goal = opts.goal();
-    const t = now();
     if (goal && goalFloorApplies(goal)) {
       if (goalFloorUnmet(goal, opts.meter, t)) {
         floorSatisfiedAt = undefined;
-        return GOAL_FLOOR_RECHECK_MS;
+        return undefined;
       } else {
         floorSatisfiedAt ??= Math.min(Math.max(goalFloorEndsAt(goal, opts.meter.startedAt) ?? t, opts.promptStart), t);
       }
     }
-    return (floorSatisfiedAt ?? opts.promptStart) + opts.turnWallClockMs - t;
+    return (floorSatisfiedAt ?? opts.promptStart) + opts.turnWallClockMs;
+  };
+  const remainingCapMs = (): number => {
+    const t = now();
+    const at = deadlineAt(t);
+    return at === undefined ? GOAL_FLOOR_RECHECK_MS : at - t;
   };
   return {
     remainingCapMs,
+    timeLeftMs: (): number | undefined => {
+      if (opts.turnWallClockMs <= 0) return undefined;
+      const t = now();
+      const at = deadlineAt(t);
+      return at === undefined ? undefined : Math.max(0, at - t);
+    },
     raceCapMs: () => (opts.turnWallClockMs > 0 ? Math.max(remainingCapMs(), 1) : opts.turnWallClockMs),
     extendMs: () => Math.max(remainingCapMs(), 0),
   };

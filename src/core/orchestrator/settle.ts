@@ -1,7 +1,9 @@
 import type { Tenant } from "../../tenants/context.ts";
 import type { AgentTurnResult } from "../../agent/agent.ts";
 import type { MemoryPolicy } from "../../memory/policy.ts";
-import type { MemoryStrategy } from "../../memory/strategy.ts";
+import type { OverheardEntryPayload } from "../../agent/replay.ts";
+import type { MemoryChannelMessage, MemoryStrategy } from "../../memory/strategy.ts";
+import { resolveMentions } from "../../slack/mrkdwn.ts";
 import { isAgentReply, type Item } from "../../sessions/items.ts";
 import type { createSurfaceToolDeps, SpineState } from "../../surfaces/surface-tools.ts";
 import type { PendingApproval, PendingApprovalRecord, ScopeId, Session, TurnResult } from "../../types.ts";
@@ -13,6 +15,16 @@ import type { createApprovalLedger } from "./approvals.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
 
 type QuarantineReleaseApproval = Awaited<ReturnType<typeof createApprovalLedger>>["quarantineReleaseApprovals"][number];
+
+function humanOverheard(overheard: readonly OverheardEntryPayload[] | undefined): MemoryChannelMessage[] {
+  if (!overheard?.length) return [];
+  return overheard
+    .filter((entry) => !entry.sourceRole && entry.text.trim().length > 0)
+    .map((entry) => ({
+      author: entry.name || entry.speakerId || "someone",
+      text: entry.mentions ? resolveMentions(entry.text, new Map(Object.entries(entry.mentions))) : entry.text,
+    }));
+}
 
 export function startMemoryCapture(turn: {
   tenant: Tenant;
@@ -33,6 +45,7 @@ export function startMemoryCapture(turn: {
   useMemory: boolean;
   turnInput: string;
   reply: string;
+  overheard?: readonly OverheardEntryPayload[];
   spine: SpineState;
 }): void {
   const {
@@ -54,6 +67,7 @@ export function startMemoryCapture(turn: {
     useMemory,
     turnInput,
     reply,
+    overheard,
     spine,
   } = turn;
   if (
@@ -65,6 +79,7 @@ export function startMemoryCapture(turn: {
     onTurnEnd
   ) {
     const sources = shownRoomSources?.size ? [...shownRoomSources] : undefined;
+    const capturedOverheard = humanOverheard(overheard);
     const prior = pendingCaptures.get(memoryScopeId);
     const capture = (async () => {
       if (prior) await prior.catch(swallowAs("prior memory capture", undefined));
@@ -76,6 +91,7 @@ export function startMemoryCapture(turn: {
           ...(audienceScopeId ? { audienceScopeId } : {}),
           input: turnInput,
           reply,
+          ...(capturedOverheard.length ? { overheard: capturedOverheard } : {}),
           actorId: actor.id,
           sessionId: session.id,
           idempotencyKey: input.runId ?? `${session.id}:${spine.turnUserEntrySeq ?? "turn"}`,
@@ -119,10 +135,9 @@ export async function selectTurnResult(turn: {
   turnUserSeq: number | undefined;
   emittedEntries: Item[];
   approvalSummary: (scopeId: ScopeId, command: string, reason: string, purpose?: string) => Promise<string | undefined>;
-  issueApproval: (
-    requestId: string,
-    fields: Omit<PendingApprovalRecord, "createdAt" | "request" | "homeChannel">,
-  ) => Promise<PendingApproval>;
+  issueApprovals: (
+    issued: Map<string, Omit<PendingApprovalRecord, "createdAt" | "request">>,
+  ) => Promise<PendingApproval[]>;
   refuseApproval?: (command: string, reason: string) => TurnResult;
   withManagedRosterVersion: <T>(work: () => Promise<T>) => Promise<T>;
 }): Promise<TurnResult> {
@@ -144,7 +159,7 @@ export async function selectTurnResult(turn: {
     turnUserSeq,
     emittedEntries,
     approvalSummary,
-    issueApproval,
+    issueApprovals,
     refuseApproval,
     withManagedRosterVersion,
   } = turn;
@@ -168,7 +183,8 @@ export async function selectTurnResult(turn: {
   } else if (refuseApproval && blockedStep) {
     finalResult = refuseApproval(blockedStep.command, blockedStep.reason);
   } else if (result.pendingApprovals?.length || quarantineReleaseApprovals.length) {
-    const issued: Array<[string, Omit<PendingApprovalRecord, "createdAt" | "request">]> = [];
+    type Fields = Omit<PendingApprovalRecord, "createdAt" | "request">;
+    const issued = new Map<string, Fields>();
     const turnApprovals: Array<
       NonNullable<AgentTurnResult["pendingApprovals"]>[number] & {
         summary?: string;
@@ -186,30 +202,32 @@ export async function selectTurnResult(turn: {
         pa.approvalKey,
         input.runId,
       );
-      issued.push([
-        requestId,
-        {
-          sessionId: session.id,
-          command: pa.command,
-          reason: pa.reason,
-          blocksInput: approvalBlocksInput(pa.kind, outcome),
-          grantModes: pa.grantModes,
-          matched: pa.matched,
-          purpose: pa.purpose,
-          summary: pa.summary ?? (await approvalSummary(scopeId, pa.command, pa.reason, pa.purpose)),
-          summaryDetail: pa.summaryDetail,
-          screenedOutput: pa.screenedOutput,
-          approvalKey: pa.approvalKey,
-          kind: pa.kind,
-          call: pa.call,
-        },
-      ]);
+      issued.set(requestId, {
+        sessionId: session.id,
+        command: pa.command,
+        reason: pa.reason,
+        blocksInput: approvalBlocksInput(pa.kind, outcome),
+        grantModes: pa.grantModes,
+        matched: pa.matched,
+        purpose: pa.purpose,
+        summary: pa.summary ?? (await approvalSummary(scopeId, pa.command, pa.reason, pa.purpose)),
+        summaryDetail: pa.summaryDetail,
+        screenedOutput: pa.screenedOutput,
+        approvalKey: pa.approvalKey,
+        kind: pa.kind,
+        call: pa.call,
+        grant: pa.grant,
+      });
     }
-    const approvals = await withManagedRosterVersion(async () => {
-      const issuedApprovals: PendingApproval[] = [];
-      for (const [requestId, fields] of issued) issuedApprovals.push(await issueApproval(requestId, fields));
-      return issuedApprovals;
-    });
+    const sameTool = Map.groupBy(issued, ([, r]) => (r.kind === "approval" && r.call ? r.grant?.key : undefined));
+    sameTool.delete(undefined);
+    for (const group of sameTool.values()) {
+      if (group.length < 2) continue;
+      const members = group.map(([id]) => id);
+      const leader = members.at(-1)!;
+      for (const [id, record] of group) record.cardBatch = id === leader ? { leader, members } : { leader };
+    }
+    const approvals = await withManagedRosterVersion(() => issueApprovals(issued));
     finalResult = turnCompleted
       ? {
           status: "ok",

@@ -1,4 +1,5 @@
-import type { Item, ItemColumns, ItemKind } from "../src/items.ts";
+import type { Api, Model } from "@earendil-works/pi-ai";
+import { activityItems, type Item, type ItemColumns, type ItemKind, type RunActivityEntry } from "../src/items.ts";
 
 type ItemFields = Partial<ItemColumns> & { seq?: number; createdAt?: number; sessionId?: string; truncated?: true };
 
@@ -22,9 +23,15 @@ export function item(kind: ItemKind, fields: ItemFields = {}): Item {
     hidden: null,
     externalId: null,
     throughSeq: null,
+    targetSeq: null,
     approved: null,
     blobSha: null,
     body: {},
     ...fields,
   } as Item;
 }
+
+export const MODEL = { id: "m", api: "anthropic", provider: "anthropic" } as unknown as Model<Api>;
+
+export const kinds = (work: { activity: RunActivityEntry[] } | undefined) =>
+  activityItems(work?.activity ?? []).map((a) => (a.variant ? `${a.kind}:${a.variant}` : a.kind));

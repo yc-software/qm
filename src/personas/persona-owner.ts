@@ -36,10 +36,7 @@ async function personaHome(
     return {
       ok: false,
       code: "forbidden",
-      message:
-        listed?.status === "disabled"
-          ? `personas are not enabled for you, so a persona can't own this ${what}`
-          : `couldn't look up your personas (${listed?.status ?? "personas unavailable"})`,
+      message: `couldn't look up your personas (${listed?.status ?? "personas unavailable"})`,
     };
   const named = listed.value.filter((p) => p.name.trim().toLowerCase() === ref.trim().toLowerCase());
   const persona =

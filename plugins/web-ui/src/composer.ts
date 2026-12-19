@@ -1,7 +1,10 @@
 import { sideChatExcerpt } from "./side-chat-excerpt";
 import { emojiCompletion } from "./emoji-completion";
-import { composerInput, imeComposing, onModifierHeld, resizeComposerInput } from "./composer-input";
-import { slackComposerForm, type SlackSkin } from "./composer-slack";
+import { customEmojiRows } from "./project-icon";
+import { composerInput, imeComposing, modKey, onModifierHeld, resizeComposerInput } from "./composer-input";
+import { composerVoice } from "./composer-voice";
+import { createVoiceCall } from "./voice/call";
+import { slackHint, slackInput, type SlackSkin } from "./composer-slack";
 import { reportHandledError } from "./browser-errors.ts";
 import { appEditSlug } from "../../chassis/src/app-edit";
 import { runtimeConfigKey, loadRuntimeConfig, saveRuntimeConfig, subscribeRuntimeConfig } from "./runtime-config-store";
@@ -9,7 +12,7 @@ import { getRuntimeConfig, type RuntimeConfig } from "./runtime-config-cache.ts"
 import type { Agent, AgentMessage } from "@earendil-works/pi-agent-core";
 import { createFileDragState } from "./file-drag";
 import type { Attachment } from "@earendil-works/pi-web-ui";
-import { FolderDropError, folderToZipFile, isFolderReadError, splitDropItems, type DropEntryLike } from "./folder-drop";
+import { carriesFiles, dropContents, folderDropMessage, folderToZipFile, type DropEntryLike } from "./folder-drop";
 import { html, nothing, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
@@ -27,8 +30,6 @@ import {
   type IconNode,
 } from "lucide";
 import {
-  api,
-  ApiError,
   editQueuedRun,
   MAX_ATTACHMENT_BYTES,
   MAX_FILES_PER_MESSAGE,
@@ -44,13 +45,14 @@ import {
   type ApprovalDecision,
   type AssistantWork,
   type CoreAttachment,
+  type CoreSession,
   type PendingApproval,
   type QueuedRun,
   alwaysSteer,
-  botRouting,
   switchedDefault,
 } from "./core-bridge";
-import { approvalCall, approvalHeading } from "./approval-call";
+import { api, ApiError } from "./core-fetch";
+import { approvalCall, approvalHeading, approveLabel, offeredScopes, type GrantScope } from "./approval-call";
 import { approvalCard, approvalReceipt, type ApprovalReceipt } from "./approval-card";
 import { errMessage } from "../../chassis/src/errors";
 import { fieldSelect } from "./ui";
@@ -66,11 +68,19 @@ import {
 } from "./model-options";
 import { modelSupportsFastMode } from "./pi-models";
 import type { ComposerSurface, ConvCtx, SteeringRun } from "./conv-types";
-import { bumpSessionActivity, dropPendingSession, renderList } from "./sessions";
+import { isLinkedRootConversation } from "./session-list.ts";
+import { bumpSessionActivity, dropPendingSession, refreshSessions, renderList } from "./sessions";
 import { appState, freshThreadRef, personasState } from "./shell-state";
-import { base64ToBytes, base64ToText, bytesToBase64, insertIntoDraft, pasteChipLabel } from "./paste-text";
+import {
+  base64ToBytes,
+  base64ToText,
+  bytesToBase64,
+  insertIntoDraft,
+  insertSpoken,
+  pasteChipLabel,
+} from "./paste-text";
 import { dataUrl, mediaKind, openMediaViewer, videoThumb, type MediaItem } from "./media";
-import { clearDraft, newChatDraftKey, saveDraft } from "./drafts";
+import { clearDraft, draftAhead, newChatDraftKey, saveDraft } from "./drafts";
 import { canFire, FIRE_AND_FORGET, nextPaint, sentFrom } from "./fire-and-forget";
 import { tip } from "./tooltip";
 import { isCompactLayout } from "./viewport";
@@ -83,11 +93,15 @@ import {
   reconcileLoadout,
   upsertLoadout,
   effortLevelsForModel,
+  offeredEffort,
   modelLoadoutOptions,
   type LoadoutEntry,
 } from "./composer-loadout";
 
 import { createModelPicker } from "./model-picker";
+import { createMentionAdds } from "./mention-add";
+import { addToChat, peopleNames, type ChatMember } from "./members";
+import { sendInStartedChat } from "./new-chat";
 import { nextPromptSuggestion } from "./next-prompt";
 import { createBotRoute } from "./bot-route";
 import { sendToNewChat } from "./bot-chat";
@@ -109,8 +123,8 @@ function loadThreadPicks(): Map<string, ModelOptionValue> {
         persistPreference(THREAD_PICKS_STORAGE_KEY, JSON.stringify(migrated));
       return new Map(migrated.slice(-THREAD_PICKS_CAP));
     }
-  } catch {
-    void 0;
+  } catch (error) {
+    reportHandledError("web:thread_picks", error);
   }
   return new Map();
 }
@@ -212,7 +226,7 @@ export interface ComposerSubmission {
 }
 
 export interface ComposerOptions {
-  prepareSubmit?: () => (text: string, options: ComposerSubmission) => Promise<void>;
+  prepareSubmit?: () => (text: string, options: ComposerSubmission, staged: Attachment[]) => Promise<void>;
   includeSideChatExcerpt?: () => boolean;
   placeholder?: string;
   preferenceKey?: string;
@@ -268,23 +282,50 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     return Boolean(options.fire) || fireArmed();
   }
 
-  const botRoute = createBotRoute(() => {
-    const agent = ctx.chat.state.agent;
-    if (agent) ctx.chat.drawActiveChat(agent);
-  });
+  const botRoute = createBotRoute(
+    () => {
+      const agent = ctx.chat.state.agent;
+      if (agent) ctx.chat.drawActiveChat(agent);
+    },
+    () => closeMenus(),
+  );
 
-  function canRouteToBot(): boolean {
+  function canPickBot(): boolean {
     return (
       personasState.list.length > 0 &&
-      botRouting() &&
       isUnsentNewChat() &&
       !ctx.chat.state.forkSession &&
-      isPlainPersonalChat()
+      isPlainPersonalChat() &&
+      !willFire()
     );
   }
 
   function fireArmed(): boolean {
     return ctx.chat.state.fireAndForget && canFireAndForget();
+  }
+
+  const mentionAdds = createMentionAdds(
+    () => ctx.chat.state,
+    () => focusComposerEnd(),
+  );
+
+  function mentionsOn(): boolean {
+    return (
+      !options.slack &&
+      !options.prepareSubmit &&
+      !ctx.chat.state.ephemeral &&
+      !ctx.chat.state.forkSession?.sideChat &&
+      !fireArmed() &&
+      !appEditSlug(ctx.chat.state.threadRef, appState.me?.user)
+    );
+  }
+
+  function wired(text: string): string {
+    return mentionsOn() ? mentionAdds.wire(text) : text;
+  }
+
+  function pendingAdds(): ChatMember[] {
+    return mentionsOn() ? mentionAdds.pending(composerState.draft) : [];
   }
 
   function persistDraft(): void {
@@ -316,8 +357,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
         (restoredLoadout?.value === selected?.value ? restoredLoadout?.effort : undefined) ??
         (defaultRuntime()?.effortLevel as EffortLevel | undefined) ??
         defaultEffortForModel(selected?.model);
-      const levels = effortLevelsForModel(selected?.model);
-      return levels.some((level) => level.value === effort) ? effort : levels[0]!.value;
+      return offeredEffort(selected?.model, effort);
     },
     set effortLevel(value: EffortLevel) {
       ++effortSelectionRevision;
@@ -340,15 +380,20 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   const pastedTextIds = new Set<string>();
 
-  const queuedRuns = new Map<string, QueuedRun[]>();
+  const queuedRuns = new Map<string, SteeringRun[]>();
   let queuedEdit: { runId: string; threadRef: string; original: string; text: string; saving: boolean } | null = null;
 
-  function queuedRunsFor(threadRef: string | null): QueuedRun[] {
+  function queuedRunsFor(threadRef: string | null): SteeringRun[] {
     return (threadRef ? queuedRuns.get(threadRef) : undefined) ?? [];
   }
 
-  function setQueuedRuns(threadRef: string, runs: QueuedRun[]): void {
-    if (runs.length) queuedRuns.set(threadRef, runs);
+  function setQueuedRuns(threadRef: string, runs: SteeringRun[]): void {
+    const staged = new Map(queuedRunsFor(threadRef).map((run) => [run.runId, run.attachments]));
+    const kept = runs.map((run) => {
+      const attachments = run.attachments ?? staged.get(run.runId);
+      return attachments ? { ...run, attachments } : run;
+    });
+    if (kept.length) queuedRuns.set(threadRef, kept);
     else queuedRuns.delete(threadRef);
   }
 
@@ -386,6 +431,48 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   function effectiveFastMode(): boolean {
     return composerState.fastMode === true;
   }
+
+  const composerTextarea = () => ctx.chat.state.host?.querySelector<HTMLTextAreaElement>(".composer-input");
+
+  function focusComposerAt(cursor?: number): void {
+    requestAnimationFrame(() => {
+      const input = composerTextarea();
+      input?.focus({ preventScroll: true });
+      if (cursor !== undefined) input?.setSelectionRange(cursor, cursor);
+    });
+  }
+
+  function insertDictation(text: string): void {
+    const input = composerTextarea();
+    const { draft, cursor } = insertSpoken(composerState.draft, text, input ? input.selectionStart : null);
+    composerState.draft = draft;
+    persistDraft();
+    ctx.chat.drawActiveChat();
+    resizeComposer();
+    focusComposerAt(cursor);
+  }
+
+  const voice = composerVoice({
+    redraw: () => ctx.chat.drawActiveChat(),
+    insert: insertDictation,
+    focus: () => focusComposerAt(),
+    restingHeight: () => {
+      const rows = [".composer-input", ".composer-toolbar"].flatMap((part) => {
+        const row = ctx.chat.state.host?.querySelector(part)?.getBoundingClientRect();
+        return row ? [row] : [];
+      });
+      if (!rows.length) return 0;
+      return Math.max(...rows.map((row) => row.bottom)) - Math.min(...rows.map((row) => row.top));
+    },
+    talkable: () => !options.prepareSubmit && !ctx.chat.state.ephemeral && Boolean(ctx.chat.state.threadRef),
+    call: (onChange) =>
+      createVoiceCall({
+        threadRef: ctx.chat.state.threadRef!,
+        scopeId: ctx.chat.state.scopeId,
+        sessionId: () => ctx.chat.state.sessionId,
+        onChange,
+      }),
+  });
 
   function resetComposer(): void {
     composerState.draft = "";
@@ -620,27 +707,15 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       : nothing;
   }
 
-  function slackForm(agent: Agent, slack: NonNullable<ComposerOptions["slack"]>): TemplateResult {
-    return slackComposerForm({
-      ...slack,
-      draft: composerState.draft,
-      status: composerState.processingFiles ? "Preparing files..." : "",
-      error: composerState.error,
-      attachments: attachmentStrip(agent),
-      send: sendButton("Send to Slack"),
-      pasteView: pasteViewDialog(agent),
-      onSubmit: (e) => submitComposer(e, agent),
-      onInput: (e) => onDraftInput(e, agent),
-      onKeydown: (e) => onComposerKeydown(e, agent),
-      onPaste: (e) => void onComposerPaste(e, agent),
-    });
+  function allowsFileAttachments(): boolean {
+    return !isLinkedRootConversation(ctx.chat.state.forkSession);
   }
 
   function composerForm(agent: Agent, header: TemplateResult | typeof nothing = nothing): TemplateResult {
-    if (options.slack) return slackForm(agent, options.slack);
+    const slack = options.slack;
     const activeRuntimeConfig = getRuntimeConfig(scopeKey());
     const selectedModel = currentModelOption();
-    if (!selectedModel) {
+    if (!selectedModel && !slack) {
       const pausedApprovals = ctx.chat.activePendingApprovals();
       const selected =
         (ctx.chat.state.threadRef ? threadModelPicks.get(ctx.chat.state.threadRef) : undefined) ?? defaultModelId();
@@ -672,18 +747,17 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     }
     const approvalPauses = ctx.chat.activePendingApprovals().filter((a) => !settling.has(a.requestId));
     const docked = dockedApprovals(agent);
-    const runtimePending = activeRuntimeConfig === null;
+    const runtimePending = !slack && activeRuntimeConfig === null;
     const inputBlocked = runtimePending || ctx.chat.state.resolvingApprovals.size > 0;
     const attachingDisabled = inputBlocked;
     let placeholder =
       options.placeholder ??
       (appEditSlug(ctx.chat.state.threadRef, appState.me?.user) ? "Describe a change…" : "Ask anything");
     if (inputBlocked) placeholder = runtimePending ? "Loading runtime…" : "Sending your decision…";
-    else if (docked.length) placeholder = "Or say what to change";
-    else if (agent.state.isStreaming) placeholder = "Queue a message for after this turn…";
+    else if (declinedByReply(docked).length) placeholder = "Or say what to change";
+    else if (agent.state.isStreaming) placeholder = workingPlaceholder(agent);
     suggestedNext = inputBlocked || docked.length ? null : nextPromptFor(agent);
     if (suggestedNext) placeholder = suggestedNext;
-    botRoute.consider(composerState.draft, canRouteToBot());
     let composerNotice: TemplateResult | typeof nothing = nothing;
     if (composerState.processingFiles) {
       composerNotice = html`<div class="composer-note">Preparing files...</div>`;
@@ -703,19 +777,22 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     }
 
     const compact = Boolean(ctx.pane) || isCompactLayout();
-    const turnRuntime = ctx.chat.turnRuntime();
-    const routed =
-      turnRuntime?.change && !switchedDefault(turnRuntime) && turnRuntime.modelId !== selectedModel.model.id
-        ? turnRuntime
-        : undefined;
-    const runtimeControls = modelPicker.render(agent, selectedModel, inputBlocked, routed);
+    let runtimeControls: TemplateResult | typeof nothing = nothing;
+    if (selectedModel && !slack) {
+      const turnRuntime = ctx.chat.turnRuntime();
+      const routed =
+        turnRuntime?.change && !switchedDefault(turnRuntime) && turnRuntime.modelId !== selectedModel.model.id
+          ? turnRuntime
+          : undefined;
+      runtimeControls = modelPicker.render(agent, selectedModel, inputBlocked, routed);
+    }
     return html`
       <form
-        class="composer-wrap ${compact ? "compact" : ""} ${docked.length ? "has-approval" : ""}"
+        class="composer-wrap ${compact ? "compact" : ""} ${docked.length ? "has-approval" : ""} ${voice.active() ? "voice-active" : ""}"
         @submit=${(e: Event) => submitComposer(e, agent)}
         @keydown=${(e: KeyboardEvent) => composerShortcut(e, agent, inputBlocked)}
       >
-        ${header} ${slashMenu(agent)}
+        ${header} ${slack ? slackHint(slack) : nothing} ${slashMenu(agent)}
         ${
           !options.prepareSubmit && activeRuntimeConfig?.upgradeAvailable
             ? html`<div class="runtime-upgrade">
@@ -737,41 +814,48 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
             : nothing
         }
         ${attachmentStrip(agent)}
-        ${approvalPauses.length ? composerApprovalPanel(approvalPauses, ctx.chat.resolveCommandApproval, docked.length > 0) : nothing}
+        ${approvalPauses.length ? composerApprovalPanel(approvalPauses, docked.length > 0) : nothing}
         ${!approvalPauses.length && receipt ? approvalReceipt(receipt) : nothing}
         ${composerInput({
           value: composerState.draft,
           placeholder,
           disabled: inputBlocked,
+          ...(slack ? slackInput(slack) : { mentions: mentionsOn() ? mentionAdds.source : undefined }),
           onInput: (e) => onDraftInput(e, agent),
           onKeydown: (e) => onComposerKeydown(e, agent),
           onPaste: (e) => void onComposerPaste(e, agent),
         })}
         <div class="composer-toolbar">
           <div class="composer-left">
-            <input
-              class="file-input"
-              type="file"
-              multiple
-              hidden
-              ?disabled=${attachingDisabled}
-              @change=${(e: Event) => void onFilesSelected(e, agent)}
-            />
-            <button
-              class="icon-btn composer-attach"
-              type="button"
-              aria-label="Attach files"
-              ${tip("Attach files")}
-              ?disabled=${attachingDisabled}
-              @click=${() => pickFiles()}
-            >
-              ${icon(Paperclip, 18)}
-            </button>
+            ${
+              allowsFileAttachments()
+                ? html`
+                    <input
+                      class="file-input"
+                      type="file"
+                      multiple
+                      hidden
+                      ?disabled=${attachingDisabled}
+                      @change=${(e: Event) => void onFilesSelected(e, agent)}
+                    />
+                    <button
+                      class="icon-btn composer-attach"
+                      type="button"
+                      aria-label="Attach files"
+                      ${tip("Attach files")}
+                      ?disabled=${attachingDisabled}
+                      @click=${() => pickFiles()}
+                    >
+                      ${icon(Paperclip, 18)}
+                    </button>
+                  `
+                : nothing
+            }
             ${runtimeControls}
           </div>
-          <div class="composer-right">${sendControls(agent)}</div>
+          <div class="composer-right">${voice.buttons(inputBlocked)}${sendControls(agent)}</div>
         </div>
-        ${composerNotice} ${botRoute.notice()}
+        ${voice.panel()} ${composerNotice} ${voice.notice()} ${canPickBot() ? botRoute.notice() : nothing}
       </form>
       ${pasteViewDialog(agent)}
     `;
@@ -848,19 +932,14 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   function insertPasteIntoDraft(agent: Agent): void {
     const view = composerState.pasteView;
     if (!view) return;
-    const ta = ctx.chat.state.host?.querySelector<HTMLTextAreaElement>(".composer-input");
+    const ta = composerTextarea();
     const { draft, cursor } = insertIntoDraft(composerState.draft, view.text, ta ? ta.selectionStart : null);
     composerState.draft = draft;
     persistDraft();
     composerState.pasteView = null;
     removeAttachment(view.id, agent);
     resizeComposer();
-    requestAnimationFrame(() => {
-      const input = ctx.chat.state.host?.querySelector<HTMLTextAreaElement>(".composer-input");
-      if (!input) return;
-      input.focus();
-      input.setSelectionRange(cursor, cursor);
-    });
+    focusComposerAt(cursor);
   }
 
   function sendButton(label: string, glyph: IconNode = ctx.chat.state.ephemeral ? Ghost : ArrowUp): TemplateResult {
@@ -870,7 +949,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       type="submit"
       aria-label=${label}
       ${tip(label)}
-      ?disabled=${!composerCanSend()}
+      ?disabled=${live(!composerCanSend())}
     >
       ${icon(glyph, 16)}
     </button>`;
@@ -890,16 +969,15 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   function sendControls(agent: Agent): TemplateResult {
     const docked = dockedApprovals(agent);
-    if (docked.length && !composerState.draft.trim() && !composerState.attachments.length)
-      return html`<button
-        class="send-btn ac-confirm"
-        type="submit"
-        ?disabled=${!readyToSend()}
-        aria-label=${docked.length > 1 ? `Approve all ${docked.length}` : "Approve"}
-      >
-        <span>${docked.length > 1 ? `Approve all ${docked.length}` : "Approve"}</span
+    if (docked.length && !composerState.draft.trim() && !composerState.attachments.length) {
+      const scope = scopeFor(docked);
+      const label = approveLabel(docked.length, scope);
+      return html`<button class="send-btn ac-confirm" type="submit" ?disabled=${!readyToSend()} aria-label=${label}>
+        <span class="ac-confirm-full">${label}</span
+        ><span class="ac-confirm-short">${approveLabel(docked.length, scope, true)}</span
         ><kbd aria-hidden="true">${approveKey}</kbd>
       </button>`;
+    }
     const declining = declinedByReply(docked);
     if (declining.length)
       return html`<button class="send-btn ac-confirm ac-decline" type="submit" ?disabled=${!composerCanSend()}>
@@ -907,8 +985,10 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
         ><kbd aria-hidden="true">↵</kbd>
       </button>`;
     if (!agent.state.isStreaming) {
-      const bot = willFire() ? null : botRoute.target();
-      return html`${bot ? botRoute.button() : nothing}${sendButton(bot ? `Send to ${bot.name}` : "Send")}`;
+      const picking = canPickBot();
+      const bot = picking ? botRoute.target() : null;
+      const send = options.slack ? "Send to Slack" : "Send";
+      return html`${picking ? botRoute.button() : nothing}${sendButton(bot ? `Send to ${bot.name}` : send)}`;
     }
     if (ctx.chat.isStopping())
       return html`
@@ -928,13 +1008,23 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     return alwaysSteer() !== flip && canSteer(agent);
   }
 
-  const modKey = ["Mac", "iPhone", "iPad", "iPod"].some((p) => navigator.platform.startsWith(p)) ? "⌘" : "Ctrl+";
   const approveKey = `${modKey}↵`;
 
   function sendWhileWorkingLabel(agent: Agent, steer: boolean): string {
     const action = steer ? "Steer the running task" : "Queue for after this turn";
     if (!canSteer(agent) || flipHeld) return action;
-    return `${action} (${modKey}↵ to ${steer ? "queue" : "steer"})`;
+    return `${action} ${flipHint(steer)}`;
+  }
+
+  function flipHint(steer: boolean): string {
+    return `(${modKey}↵ to ${steer ? "queue" : "steer"})`;
+  }
+
+  function workingPlaceholder(agent: Agent): string {
+    if (!canSteer(agent)) return "Queue a message for after this turn…";
+    const steer = willSteer(agent, flipHeld);
+    const action = steer ? "Steer the running task…" : "Queue a message for after this turn…";
+    return flipHeld ? action : `${action} ${flipHint(steer)}`;
   }
 
   let flipHeld = false;
@@ -945,7 +1035,12 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   });
 
   function canSteer(agent: Agent): boolean {
-    return agent.state.isStreaming && !ctx.chat.isStopping() && ctx.chat.hasLiveRun();
+    return (
+      !isLinkedRootConversation(ctx.chat.state.forkSession) &&
+      agent.state.isStreaming &&
+      !ctx.chat.isStopping() &&
+      ctx.chat.hasLiveRun()
+    );
   }
 
   function queuedStrip(agent: Agent): TemplateResult | typeof nothing {
@@ -966,7 +1061,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
             ? html` <div class="queued-chip queued-editing" role="listitem">
                 <textarea
                   class="queued-edit-input"
-                  ${emojiCompletion(queuedEdit.text)}
+                  ${emojiCompletion(queuedEdit.text, undefined, customEmojiRows)}
                   aria-label="Edit queued message"
                   rows="3"
                   .value=${live(queuedEdit.text)}
@@ -1011,15 +1106,19 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
                   <span class="queued-text" dir="auto" ${tip(q.text || "Files, no text")}
                     >${q.text || (q.hasAttachments ? "(files)" : "")}</span
                   >
-                  <button
-                    type="button"
-                    class="queued-steer"
-                    ?disabled=${!steerable}
-                    ${tip(steerTip())}
-                    @click=${() => void steerQueued(agent, q)}
-                  >
-                    ${icon(CornerDownRight, 13)}<span>Steer</span>
-                  </button>
+                  ${
+                    isLinkedRootConversation(ctx.chat.state.forkSession)
+                      ? nothing
+                      : html`<button
+                          type="button"
+                          class="queued-steer"
+                          ?disabled=${!steerable}
+                          ${tip(steerTip())}
+                          @click=${() => void steerQueued(agent, q)}
+                        >
+                          ${icon(CornerDownRight, 13)}<span>Steer</span>
+                        </button>`
+                  }
                   <button
                     type="button"
                     class="queued-steer"
@@ -1068,11 +1167,23 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   let receiptTimer: ReturnType<typeof setTimeout> | undefined;
   const settling = new Set<string>();
 
-  function showReceipt(verdict: ApprovalReceipt["verdict"], approvals: PendingApproval[]): void {
+  const widened = new Map<string, GrantScope>();
+  const cardKey = (approvals: PendingApproval[]): string => approvals.map((a) => a.requestId).join(" ");
+
+  function scopeFor(approvals: PendingApproval[]): GrantScope {
+    const scope = widened.get(cardKey(approvals));
+    return scope && offeredScopes(approvals).includes(scope) ? scope : "once";
+  }
+
+  function showReceipt(
+    verdict: ApprovalReceipt["verdict"],
+    approvals: PendingApproval[],
+    scope: GrantScope = "once",
+  ): void {
     const first = approvals[0];
     const text =
       approvals.length === 1 && first ? approvalHeading(first, approvalCall(first)) : `${approvals.length} calls`;
-    receipt = { key: Date.now(), verdict, text };
+    receipt = { key: Date.now(), verdict, scope, text };
     clearTimeout(receiptTimer);
     receiptTimer = setTimeout(() => {
       receipt = null;
@@ -1088,21 +1199,23 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   async function decideEach(
     approvals: PendingApproval[],
     approved: boolean,
-    resolve: (decision: ApprovalDecision) => void | Promise<void>,
+    scope: GrantScope = "once",
   ): Promise<void> {
     const resolving = ctx.chat.state.resolvingApprovals;
+    widened.delete(cardKey(approvals));
     for (const a of approvals) settling.add(a.requestId);
+    composerState.error = "";
     try {
-      let left = [...approvals];
+      let left = [...approvals.filter((a) => a.subagent), ...approvals.filter((a) => !a.subagent)];
       for (let first = left.shift(); first; first = left.shift()) {
         if (resolving.has(first.requestId)) continue;
         const together = ctx.chat.decidedTogether;
         const also = together(first) ? left.filter(together).map((a) => a.requestId) : [];
         left = left.filter((a) => !also.includes(a.requestId));
-        const submitted = resolve({
+        const submitted = ctx.chat.resolveCommandApproval({
           requestId: first.requestId,
           approved,
-          ...(approved ? { scope: "once" as const } : {}),
+          ...(approved ? { scope } : {}),
           ...(also.length ? { also } : {}),
         });
         for (const id of [first.requestId, ...also]) settling.delete(id);
@@ -1114,32 +1227,36 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     }
   }
 
-  function composerApprovalPanel(
-    approvals: PendingApproval[],
-    resolve: (decision: ApprovalDecision) => void | Promise<void> = ctx.chat.resolveCommandApproval,
-    docked = false,
-  ): TemplateResult {
+  function composerApprovalPanel(approvals: PendingApproval[], docked = false): TemplateResult {
     const resolving = ctx.chat.state.resolvingApprovals;
     const busy = resolving.size > 0;
     const decide = (decision: ApprovalDecision): void => {
       if (resolving.has(decision.requestId)) return;
+      widened.delete(cardKey(approvals));
       const target = approvals.filter((a) => a.requestId === decision.requestId);
       if (docked && approvals.length === 1) showReceipt(decision.approved ? "approved" : "declined", target);
-      void resolve(decision);
+      composerState.error = "";
+      void ctx.chat.resolveCommandApproval(decision);
     };
+    const scope = scopeFor(approvals);
     return html`<div class="composer-approval-panel ${docked ? "docked" : ""}">
       ${approvalCard(approvals, {
         docked,
         typing: docked && !!composerState.draft.trim() && declinedByReply(approvals).length > 0,
         busy,
+        scope,
+        setScope: (next) => {
+          widened.set(cardKey(approvals), next);
+          ctx.chat.drawActiveChat();
+        },
         decide,
         approveAll: () => {
-          if (docked) showReceipt("approved", approvals);
-          void decideEach(approvals, true, resolve);
+          if (docked) showReceipt("approved", approvals, scope);
+          void decideEach(approvals, true, scope);
         },
         declineAll: () => {
           if (docked) showReceipt("declined", approvals);
-          void decideEach(approvals, false, resolve);
+          void decideEach(approvals, false);
         },
       })}
     </div>`;
@@ -1150,8 +1267,9 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   }
 
   function approveDocked(approvals: PendingApproval[]): void {
-    showReceipt("approved", approvals);
-    void decideEach(approvals, true, ctx.chat.resolveCommandApproval);
+    const scope = scopeFor(approvals);
+    showReceipt("approved", approvals, scope);
+    void decideEach(approvals, true, scope);
   }
 
   function declineOnSend(agent: Agent, approvals: PendingApproval[]): void {
@@ -1199,12 +1317,9 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   }
 
   function normalizeLoadoutEntry(entry: LoadoutEntry, option: ModelOption): LoadoutEntry {
-    const levels = effortLevelsForModel(option.model);
-    const defaultEffort = defaultEffortForModel(option.model);
-    const fallbackEffort = levels.some((level) => level.value === defaultEffort) ? defaultEffort : levels[0]!.value;
     return {
       value: option.value,
-      effort: levels.some((level) => level.value === entry.effort) ? entry.effort : fallbackEffort,
+      effort: offeredEffort(option.model, entry.effort, defaultEffortForModel(option.model)),
       fast: entry.fast && modelSupportsFastMode(scopeKey(), option.model.id),
     };
   }
@@ -1292,8 +1407,8 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     try {
       const r = await api<{ skills: SkillItem[] }>("/api/skills");
       skillsCache = r.skills ?? [];
-    } catch {
-      skillsCache = null;
+    } catch (error) {
+      reportHandledError("web:skills_fetch", error);
     } finally {
       skillsLoading = false;
       if (agent === ctx.chat.state.agent) ctx.chat.drawActiveChat(agent);
@@ -1343,7 +1458,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   function focusComposerEnd(): void {
     const focus = () => {
-      const ta = ctx.chat.state.host?.querySelector<HTMLTextAreaElement>(".composer-input");
+      const ta = composerTextarea();
       if (!ta) return false;
       if (ta.disabled) {
         pendingComposerFocus = true;
@@ -1427,7 +1542,6 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     if (armed && skillsCache === null && !skillsLoading) void loadSkills(agent);
     const popoverShown = Boolean(ctx.chat.state.host?.querySelector(".slash-popover"));
     if (
-      botRoute.consider(composerState.draft, canRouteToBot()) ||
       armed ||
       popoverShown ||
       hadError ||
@@ -1467,7 +1581,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   function clearComposerDom(agent: Agent): void {
     if (!ctx.chat.state.host || agent !== ctx.chat.state.agent) return;
-    const input = ctx.chat.state.host.querySelector<HTMLTextAreaElement>(".composer-input");
+    const input = composerTextarea();
     if (input) {
       input.value = "";
       input.style.height = "auto";
@@ -1518,7 +1632,8 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   function stopStreaming(agent: Agent): void {
     composerState.error = "";
-    void ctx.chat.stopLiveRun().catch(() => {
+    void ctx.chat.stopLiveRun().catch((error: unknown) => {
+      reportHandledError("web:stop_run", error);
       if (agent !== ctx.chat.state.agent) return;
       composerState.error = "Could not request stop. Try again.";
       ctx.chat.drawActiveChat(agent);
@@ -1542,7 +1657,8 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   async function queueDraft(agent: Agent, flipSteer = false): Promise<void> {
     const threadRef = ctx.chat.state.threadRef;
-    const text = composerState.draft.trim();
+    const typed = composerState.draft.trim();
+    const text = wired(typed);
     const staged = composerState.attachments;
     if ((!text && !staged.length) || !threadRef) return;
     clearActiveDraft();
@@ -1558,19 +1674,25 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     const transientIds = new Set(skipped.filter((s) => !s.permanent).flatMap((s) => (s.id ? [s.id] : [])));
     const sendable = staged.filter((a) => !droppedIds.has(a.id));
     if ((!text && !uploaded.length) || transientIds.size) {
-      if (stillHere()) restoreStagedOnFailure(text, sendable, composerState.error || "Could not queue the files.");
+      if (stillHere()) restoreStagedOnFailure(typed, sendable, composerState.error || "Could not queue the files.");
       return ctx.chat.drawActiveChat(agent);
     }
     const steer = willSteer(agent, flipSteer);
     if (!(await enqueueTurn(agent, threadRef, text, uploaded, queuedFilesKey(sendable), steer, sendable))) {
-      if (stillHere()) restoreStagedOnFailure(text, sendable, composerState.error);
+      if (stillHere()) restoreStagedOnFailure(typed, sendable, composerState.error);
     }
     ctx.chat.drawActiveChat(agent);
   }
 
+  function restoreDraft(text: string, staged: Attachment[]): void {
+    restoreStagedOnFailure(text, staged, "");
+    persistDraft();
+    ctx.chat.drawActiveChat();
+    focusComposerEnd();
+  }
+
   function restoreStagedOnFailure(text: string, staged: Attachment[], note: string): void {
-    const typedSince = composerState.draft.trim();
-    composerState.draft = !typedSince || typedSince === text ? text : `${text}\n${composerState.draft}`;
+    composerState.draft = draftAhead(text, composerState.draft);
     const { kept, note: capNote } = mergeStagedAttachments(staged, composerState.attachments);
     composerState.attachments = kept;
     composerState.error = combineNote(note, capNote);
@@ -1598,9 +1720,9 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       );
       failedQueueSend = null;
       bumpSessionActivity(threadRef);
-      if (steerTs)
-        markSteering(threadRef, { ...queued, ts: steerTs, ...(staged.length ? { attachments: staged } : {}) });
-      else if (!steered) addQueuedRun(threadRef, queued);
+      const local = { ...queued, ...(staged.length ? { attachments: staged } : {}) };
+      if (steerTs) markSteering(threadRef, { ...local, ts: steerTs });
+      else if (!steered) addQueuedRun(threadRef, local);
       return true;
     } catch (err) {
       failedQueueSend = { threadRef, text, filesKey, idempotencyKey };
@@ -1664,7 +1786,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   const pendingSteers = new Set<string>();
 
-  function addQueuedRun(threadRef: string, queued: QueuedRun): void {
+  function addQueuedRun(threadRef: string, queued: SteeringRun): void {
     setQueuedRuns(threadRef, [...queuedRunsFor(threadRef).filter((r) => r.runId !== queued.runId), queued]);
   }
 
@@ -1681,7 +1803,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     else steeringRuns.delete(threadRef);
   }
 
-  async function steerQueued(agent: Agent, queued: QueuedRun): Promise<void> {
+  async function steerQueued(agent: Agent, queued: SteeringRun): Promise<void> {
     const threadRef = ctx.chat.state.threadRef;
     if (!threadRef || !ctx.chat.hasLiveRun() || pendingSteers.has(queued.runId)) return;
     pendingSteers.add(queued.runId);
@@ -1703,7 +1825,9 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
           threadRef === ctx.chat.state.threadRef
         ) {
           agent.state.messages.push({
-            role: "user",
+            ...(queued.attachments?.length
+              ? { role: "user-with-attachments", attachments: queued.attachments }
+              : { role: "user" }),
             content: queued.text,
             timestamp: Date.now(),
           } as unknown as AgentMessage);
@@ -1761,6 +1885,10 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   async function sendPromptNow(agent: Agent, flipSteer = false, fromKey = false): Promise<void> {
     if (!composerCanSend()) return;
+    const adds = pendingAdds();
+    const adding = adds.length ? await mentionAdds.confirm(adds) : "skip";
+    if (adding === "cancel") return;
+    if (adding === "add") return addThenSend(agent, adds, flipSteer, fromKey);
     if (composerState.pasteView) closePasteView(agent);
     if (agent.state.isStreaming) return queueDraft(agent, flipSteer);
     const draft = composerState.draft.trim();
@@ -1772,23 +1900,23 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     const declining = declinedByReply(docked);
     if (declining.length) declineOnSend(agent, declining);
     if (fireArmed()) return fireAway(agent, draft);
-    const bot = canRouteToBot() ? botRoute.target() : null;
-    if (bot) return sendToBot(agent, bot, draft);
+    const bot = canPickBot() ? botRoute.target() : null;
+    if (bot) return sendToBot(agent, bot, wired(draft));
     const sideChat = ctx.chat.state.forkSession?.sideChat;
     const text =
       sideChat?.quote &&
       !sideChat.expanded &&
       !agent.state.messages.length &&
       (options.includeSideChatExcerpt?.() ?? true)
-        ? sideChatExcerpt(sideChat.quote) + draft
-        : draft;
+        ? sideChatExcerpt(sideChat.quote) + wired(draft)
+        : wired(draft);
     const submit = options.prepareSubmit?.();
     if (submit) {
       const selection = submission();
       submitting = true;
       try {
-        await sendStaged(agent, draft, (uploaded) =>
-          submit(text, { ...selection, ...(uploaded.length ? { attachments: uploaded } : {}) }),
+        await sendStaged(agent, draft, (uploaded, staged) =>
+          submit(text, { ...selection, ...(uploaded.length ? { attachments: uploaded } : {}) }, staged),
         );
       } finally {
         submitting = false;
@@ -1809,6 +1937,32 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     }
   }
 
+  async function addThenSend(agent: Agent, people: ChatMember[], flipSteer: boolean, fromKey: boolean): Promise<void> {
+    const draft = wired(composerState.draft);
+    const attachments = [...composerState.attachments];
+    let started: CoreSession | null;
+    submitting = true;
+    composerState.error = "";
+    composerState.note = `Adding ${peopleNames(people)}…`;
+    ctx.chat.drawActiveChat(agent);
+    try {
+      started = await addToChat(ctx.chat.state.sessionId, people);
+    } catch (error) {
+      reportHandledError("web:mention_add", error);
+      composerState.error = errMessage(error, `Couldn't add ${peopleNames(people)}.`);
+      return;
+    } finally {
+      submitting = false;
+      composerState.note = "";
+      ctx.chat.drawActiveChat();
+    }
+    mentionAdds.forget();
+    if (!started) return sendPromptNow(agent, flipSteer, fromKey);
+    clearActiveDraft();
+    void refreshSessions();
+    await sendInStartedChat(started, draft, attachments);
+  }
+
   function submission(): ComposerSubmission {
     const selected = currentModelOption();
     if (!selected) return { model: "" };
@@ -1822,7 +1976,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   async function sendStaged(
     agent: Agent,
     draft: string,
-    send: (uploaded: CoreAttachment[]) => Promise<void>,
+    send: (uploaded: CoreAttachment[], staged: Attachment[]) => Promise<void>,
   ): Promise<void> {
     const attachments = [...composerState.attachments];
     clearActiveDraft();
@@ -1831,7 +1985,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     try {
       const { uploaded, skipped } = await uploadAttachments(attachments);
       if (skipped.length) throw new Error(skipped.map((file) => file.note).join(" "));
-      await send(uploaded);
+      await send(uploaded, attachments);
     } catch (error) {
       restoreStagedOnFailure(draft, attachments, errMessage(error, "Could not send message."));
       persistDraft();
@@ -1840,6 +1994,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   async function sendToBot(agent: Agent, bot: { id: string; name: string }, draft: string): Promise<void> {
     const attachments = [...composerState.attachments];
+    const choice = botRoute.choice();
     clearActiveDraft();
     resetComposer();
     ctx.chat.drawActiveChat(agent);
@@ -1848,7 +2003,9 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     } catch (error) {
       restoreStagedOnFailure(draft, attachments, errMessage(error, `Couldn't start a chat with ${bot.name}.`));
       persistDraft();
-      if (agent === ctx.chat.state.agent) ctx.chat.drawActiveChat(agent);
+      if (agent !== ctx.chat.state.agent) return;
+      botRoute.restore(choice);
+      ctx.chat.drawActiveChat(agent);
     }
   }
 
@@ -1935,7 +2092,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     const messages = agent.state.messages;
     const last = messages[messages.length - 1] as
       { role?: string; sendBlocked?: string; errorMessage?: string } | undefined;
-    if (last?.role !== "assistant" || last.sendBlocked !== "pending_approval") return;
+    if (last?.role !== "assistant" || !last.sendBlocked) return;
     if (agent !== ctx.chat.state.agent) {
       if (sentFromThread && !ctx.chat.state.ephemeral) saveDraft(sentFromThread, text);
       return;
@@ -1947,8 +2104,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     ctx.chat.state.pendingSend = null;
     if (ctx.chat.state.threadRef && ctx.chat.state.sessionId === null) dropPendingSession(ctx.chat.state.threadRef);
     renderList();
-    const typedSince = composerState.draft.trim();
-    composerState.draft = !typedSince || typedSince === text ? text : `${text}\n${composerState.draft}`;
+    composerState.draft = draftAhead(text, composerState.draft);
     const { kept, note } = mergeStagedAttachments(attachments, composerState.attachments);
     composerState.attachments = kept;
     composerState.error = combineNote(last.errorMessage || PENDING_APPROVAL_REASON, note);
@@ -1960,7 +2116,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   async function onComposerPaste(e: ClipboardEvent, agent: Agent): Promise<void> {
     const data = e.clipboardData;
-    if (!data) return;
+    if (!data || !allowsFileAttachments()) return;
     const files = Array.from(data.items)
       .filter((item) => item.kind === "file")
       .map((item) => item.getAsFile())
@@ -2000,22 +2156,19 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     await addFiles(files, agent);
   }
 
-  async function fileToBase64(file: File): Promise<string> {
-    return bytesToBase64(new Uint8Array(await file.arrayBuffer()));
-  }
-
   async function loadAnyAttachment(file: File): Promise<Attachment> {
     try {
       const { loadAttachment } = await import("@earendil-works/pi-web-ui");
       return await loadAttachment(file);
-    } catch {
+    } catch (error) {
+      reportHandledError("web:load_attachment", new Error(file.name, { cause: error }));
       return {
         id: `${file.name}_${Date.now()}_${Math.random()}`,
         type: "document",
         fileName: file.name,
         mimeType: file.type || "application/octet-stream",
         size: file.size,
-        content: await fileToBase64(file),
+        content: bytesToBase64(new Uint8Array(await file.arrayBuffer())),
       };
     }
   }
@@ -2072,7 +2225,8 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   }
 
   async function addFiles(files: File[], agent: Agent, folders: DropEntryLike[] = []): Promise<void> {
-    if ((!files.length && !folders.length) || ctx.chat.state.resolvingApprovals.size > 0) return;
+    if (!allowsFileAttachments() || (!files.length && !folders.length) || ctx.chat.state.resolvingApprovals.size > 0)
+      return;
     if (composerState.processingFiles) {
       composerState.error = "Still preparing the previous drop. Try again in a moment.";
       ctx.chat.drawActiveChat(agent);
@@ -2089,33 +2243,24 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       composerState.attachments = [...composerState.attachments, ...loaded];
       if (plan.note) composerState.error = plan.note;
     } catch (err) {
-      let message: string;
-      if (err instanceof FolderDropError) message = err.message;
-      else if (isFolderReadError(err))
-        message = "That drop included a folder this browser can't read. Zip it and drop the archive instead.";
-      else message = errMessage(err, "Could not attach that file.");
-      composerState.error = combineNote(plan.note ?? "", message);
+      reportHandledError("web:add_files", err);
+      composerState.error = combineNote(plan.note ?? "", folderDropMessage(err, "Could not attach that file."));
     } finally {
       composerState.processingFiles = false;
       ctx.chat.drawActiveChat(agent);
     }
   }
 
-  function dragHasFiles(e: DragEvent): boolean {
-    const types = e.dataTransfer?.types;
-    return types ? Array.from(types).includes("Files") : false;
-  }
-
   function onDragEnter(e: DragEvent): void {
-    if (!dragHasFiles(e)) return;
+    if (!carriesFiles(e.dataTransfer)) return;
     e.preventDefault();
-    fileDrag.enter(e);
+    if (allowsFileAttachments()) fileDrag.enter(e);
   }
 
   function onDragOver(e: DragEvent): void {
-    if (!dragHasFiles(e)) return;
+    if (!carriesFiles(e.dataTransfer)) return;
     e.preventDefault();
-    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    if (e.dataTransfer) e.dataTransfer.dropEffect = allowsFileAttachments() ? "copy" : "none";
   }
 
   function onDragLeave(e: DragEvent): void {
@@ -2123,11 +2268,10 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   }
 
   async function onDrop(e: DragEvent, agent: Agent): Promise<void> {
-    if (!dragHasFiles(e)) return;
+    if (!carriesFiles(e.dataTransfer)) return;
     e.preventDefault();
     fileDrag.reset();
-    const { files, folders } = splitDropItems(Array.from(e.dataTransfer?.items ?? []));
-    if (!files.length && !folders.length) files.push(...Array.from(e.dataTransfer?.files ?? []));
+    const { files, folders } = dropContents(e.dataTransfer);
     ctx.chat.drawActiveChat(agent);
     await addFiles(files, agent, folders);
   }
@@ -2255,7 +2399,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   function resizeComposer(): void {
     requestAnimationFrame(() => {
-      const ta = ctx.chat.state.host?.querySelector<HTMLTextAreaElement>(".composer-input");
+      const ta = composerTextarea();
       if (!ta) return;
       if (autosizedTa !== ta && typeof ResizeObserver !== "undefined") {
         autosizeObserver ??= new ResizeObserver(() => {
@@ -2270,7 +2414,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       if (ta.value === autosizedValue) return;
       autosizedValue = ta.value;
       const minHeight = ctx.pane ? 0 : 48;
-      resizeComposerInput(ta, options.slack ? 32 : minHeight);
+      resizeComposerInput(ta, minHeight);
     });
   }
 
@@ -2296,6 +2440,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     document.removeEventListener("visibilitychange", revalidateRuntime);
     window.removeEventListener("online", revalidateRuntime);
     modelPicker.dispose();
+    voice.dispose();
     unsubscribeRuntime?.();
     ++runtimeRequest;
     fileDrag.dispose();
@@ -2304,8 +2449,22 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     autosizedTa = null;
   }
 
+  function keyboardApproval(): (() => void) | null {
+    const docked = dockedApprovals();
+    if (
+      !ctx.visible() ||
+      !docked.length ||
+      composerState.draft.trim() ||
+      composerState.attachments.length ||
+      !readyToSend()
+    )
+      return null;
+    return () => approveDocked(docked);
+  }
+
   return {
     state: composerState,
+    keyboardApproval,
     submit: async (instruction = "") => {
       if (submitting || !getRuntimeConfig(scopeKey())) return;
       const agent = ctx.chat.state.agent;
@@ -2318,13 +2477,17 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       await sendPrompt(agent);
     },
     restageAttachments,
+    restoreDraft,
     composerForm,
     composerApprovalPanel,
     queuedStrip,
     waitingSteers: (agent: Agent) => steeringRunsFor(ctx.chat.state.threadRef, agent),
     queuedRunsFor,
     setQueuedRuns,
-    resetComposer,
+    resetComposer: () => {
+      voice.reset();
+      resetComposer();
+    },
     focusComposerEnd,
     canFireAndForget,
     fillSuggestedPrompt,

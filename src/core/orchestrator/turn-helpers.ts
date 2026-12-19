@@ -8,6 +8,8 @@ import type {
   TurnRequest,
   ActorAssertion,
 } from "../../types.ts";
+import { candidateDestination, wornOn, wornPersona } from "../../types.ts";
+import { accountOf } from "../../surfaces/contract.ts";
 import { isAgentReply, isHidden, isOverheard, isUserItem, type Item, proseText } from "../../sessions/items.ts";
 import type { DeliveryStore } from "../../delivery/delivery-store.ts";
 import type { SkillBundle, SkillBundleStore } from "../../skills/skill-bundle-store.ts";
@@ -18,6 +20,7 @@ import { hashId } from "../../util/crypto.ts";
 import type { PersonaForTurn } from "../../personas/persona-service.ts";
 import { deliveryMenu } from "./prompt-blocks.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
+import { surfaceClient } from "../../../plugins/chassis/src/client-surface.ts";
 
 export const MAX_AUTO_ATTACHMENT_SCREEN_BYTES = 12_000;
 
@@ -42,27 +45,31 @@ export function stripAckPrefix(text: string, ack: string | undefined): string {
   return lead.slice(ack.length).trimStart();
 }
 
-const CONNECTOR_SKILLS: Readonly<Record<string, { provider: string; appConnection?: true }>> = {
+const GATED_SKILLS: Readonly<Record<string, { provider: string; appConnection?: true } | "review-gate">> = {
   dropbox: { provider: "dropbox", appConnection: true },
   "email-draft-in-voice": { provider: "google" },
   "email-voice-profile": { provider: "google" },
   "google-drive-sheets": { provider: "google", appConnection: true },
   "google-workspace": { provider: "google", appConnection: true },
   linear: { provider: "linear", appConnection: true },
+  "microsoft-365": { provider: "microsoft" },
   "morning-digest": { provider: "x" },
+  "auto-pilot": "review-gate",
   "slack-drafts": { provider: "slack" },
   x: { provider: "x" },
   zoom: { provider: "zoom", appConnection: true },
 };
 
-export function filterConnectorSkills(
+export function filterAvailableSkills(
   resolved: SkillResolution[],
   availableProviders: readonly string[],
   appConnections: boolean,
+  reviewGate: boolean,
 ): SkillResolution[] {
   const available = new Set(availableProviders);
   return resolved.filter((entry) => {
-    const skill = CONNECTOR_SKILLS[entry.skill?.manifest.name ?? ""];
+    const skill = GATED_SKILLS[entry.skill?.manifest.name ?? ""];
+    if (skill === "review-gate") return reviewGate;
     return !skill || available.has(skill.provider) || (appConnections && skill.appConnection === true);
   });
 }
@@ -195,8 +202,9 @@ function principalAssertion(p: Principal): ActorAssertion {
 export function replayableRequest(input: OrchestratorInput): TurnRequest {
   const c = input.conversation;
   return {
-    surface: input.surface ?? "unknown",
+    ...surfaceClient(input.surface ?? "unknown", input.clientSurface),
     ...(input.surfaceOrigin ? { surfaceOrigin: input.surfaceOrigin } : {}),
+    ...(input.typedOn ? { typedOn: input.typedOn } : {}),
     ...(input.personaId ? { personaId: input.personaId } : {}),
     ...(input.sessionSenderId ? { sessionSenderId: input.sessionSenderId } : {}),
     ...(input.delegatingRunId ? { delegatingRunId: input.delegatingRunId } : {}),
@@ -245,9 +253,9 @@ export function replayableRequest(input: OrchestratorInput): TurnRequest {
 }
 
 export function approvalGrantId(
-  grant: Pick<CommandApprovalGrant, "actorId" | "command" | "scope" | "sessionId" | "approvalKey">,
+  grant: Pick<CommandApprovalGrant, "actorId" | "scope" | "sessionId" | "approvalKey">,
 ): string {
-  return hashId([grant.actorId, grant.scope, grant.sessionId ?? "*", grant.approvalKey ?? grant.command], 24);
+  return hashId([grant.actorId, grant.scope, grant.sessionId ?? "*", grant.approvalKey], 24);
 }
 
 function candidateKey(target: string, audienceScopeId: ScopeId): string {
@@ -256,8 +264,15 @@ function candidateKey(target: string, audienceScopeId: ScopeId): string {
 
 const SURFACE_ENQUEUE_ACTIONS = new Set(["post", "reach", "react", "edit", "delete"]);
 
-export function completedSurfaceEnqueues(items: readonly Item[], sinceSeq: number, surfaceTool: string): number {
-  const calls: Array<{ enqueues: boolean; callId: string | null; done: boolean }> = [];
+export function surfaceEnqueues(
+  items: readonly Item[],
+  sinceSeq: number,
+  surfaceTool: string,
+  unsentIds?: ReadonlySet<string>,
+): { completed: number; succeeded: number; settledIds: Set<string>; interruptedIds: Set<string> } {
+  const calls: Array<{ enqueues: boolean; callId: string | null; done: boolean; succeeded: boolean }> = [];
+  const settledIds = new Set<string>();
+  const interruptedIds = new Set<string>();
   for (const e of items) {
     if (e.seq <= sinceSeq) continue;
     if (e.kind === "ToolCall") {
@@ -265,40 +280,65 @@ export function completedSurfaceEnqueues(items: readonly Item[], sinceSeq: numbe
         enqueues: e.tool === surfaceTool && SURFACE_ENQUEUE_ACTIONS.has(String(e.body.action)),
         callId: e.callId,
         done: false,
+        succeeded: false,
       });
     } else if (e.kind === "ToolResult") {
-      if (e.body.interrupted === true) continue;
       const cid = e.callId;
       const call = cid ? calls.find((c) => c.callId === cid && !c.done) : calls.findLast((c) => !c.done);
-      if (call) call.done = true;
+      if (!call) continue;
+      if (e.body.interrupted === true) {
+        if (call.enqueues && typeof e.body.deliveryId === "string") interruptedIds.add(e.body.deliveryId);
+        continue;
+      }
+      if (call.enqueues && typeof e.body.deliveryId === "string") settledIds.add(e.body.deliveryId);
+      call.done = true;
+      call.succeeded =
+        !e.isError &&
+        e.body.ok !== false &&
+        !(typeof e.body.deliveryId === "string" && unsentIds?.has(e.body.deliveryId));
     }
   }
-  return calls.filter((c) => c.enqueues && c.done).length;
+  return {
+    completed: calls.filter((c) => c.enqueues && c.done).length,
+    succeeded: calls.filter((c) => c.enqueues && c.succeeded).length,
+    settledIds,
+    interruptedIds,
+  };
+}
+
+export function itemsForRun(items: readonly Item[], runId: string | undefined): Item[] {
+  return runId ? items.filter((item) => item.turnId === null || item.turnId === runId) : [...items];
 }
 
 export interface TurnPostKeys {
   seed(completed: number): void;
   take(): number;
   key(destination: Destination, seq: number): string;
+  isFinalPostKey(key: string): boolean;
+  readonly postPrefix: string;
   readonly ackKey: string;
 }
 
 export function turnPostKeys(turnKey: string): TurnPostKeys {
   let next = 0;
+  const postPrefix = `post:${turnKey}:`;
   return {
+    postPrefix,
     ackKey: `ack:${turnKey}`,
     seed(completed) {
       next = completed;
     },
     take: () => next++,
-    key: (destination, seq) => `post:${turnKey}:${destination.type}:${destination.target}:${seq}`,
+    key(destination, seq) {
+      return `${postPrefix}${destination.type}:${destination.target}:${seq}`;
+    },
+    isFinalPostKey(key) {
+      if (!key.startsWith(postPrefix)) return false;
+      const slot = key.slice(key.lastIndexOf(":") + 1);
+      const n = Number(slot);
+      return slot.length > 0 && Number.isInteger(n) && n >= 0 && String(n) === slot;
+    },
   };
-}
-
-export function replaceThreadSegment(target: string, threadTs: string): string {
-  const i = target.lastIndexOf(":");
-  const channel = i < 0 ? target : target.slice(0, i);
-  return `${channel}:${threadTs}`;
 }
 
 export function deliveryCandidatesFor(
@@ -330,38 +370,29 @@ export function deliveryCandidatesFor(
 
 export function resolveTurnDelivery(turn: {
   deps: Pick<OrchestratorDeps, "signingSecret" | "apiBaseUrl">;
-  input: OrchestratorInput;
+  input: Pick<
+    OrchestratorInput,
+    "surface" | "deliveryTarget" | "deliveryCandidates" | "surfaceOrigin" | "surfaceTools" | "origin"
+  >;
   scopeId: ScopeId;
   persona: PersonaForTurn | null;
 }) {
   const { deps, input, scopeId, persona } = turn;
   const delivery = deliveryCandidatesFor(input, scopeId);
   if (input.surfaceOrigin)
-    for (const candidate of delivery.candidates)
-      candidate.account = { id: input.surfaceOrigin.author.account, workspace: input.surfaceOrigin.workspace };
+    for (const candidate of delivery.candidates) candidate.account = accountOf(input.surfaceOrigin);
   const defaultCandidate = delivery.candidates.find((c) => c.key === delivery.defaultKey);
   let defaultDestination: Destination | undefined;
   if (input.surfaceTools && input.origin.kind === "automation" && input.origin.destination) {
     defaultDestination = input.origin.destination;
   } else if (defaultCandidate) {
-    defaultDestination = {
-      type: defaultCandidate.type,
-      target: defaultCandidate.target,
-      ...(defaultCandidate.account ? { account: defaultCandidate.account } : {}),
-      ...(defaultCandidate.audienceScopeId ? { audienceScopeId: defaultCandidate.audienceScopeId } : {}),
-    };
+    defaultDestination = candidateDestination(defaultCandidate);
   }
-  const wornPersona = persona
-    ? {
-        id: persona.persona.id,
-        name: persona.persona.name,
-        ...(persona.persona.icon ? { icon: persona.persona.icon } : {}),
-      }
-    : undefined;
-  if (defaultDestination && wornPersona) defaultDestination = { ...defaultDestination, persona: wornPersona };
+  const worn = persona ? wornPersona(persona.persona, persona.app) : undefined;
+  if (defaultDestination && worn) defaultDestination = wornOn(defaultDestination, worn);
   const cronBlock =
     delivery.candidates.length > 1 && deps.signingSecret && deps.apiBaseUrl
       ? `\n\n${deliveryMenu(delivery.candidates, delivery.defaultKey)}`
       : "";
-  return { delivery, defaultDestination, wornPersona, cronBlock };
+  return { delivery, defaultDestination, wornPersona: worn, cronBlock };
 }

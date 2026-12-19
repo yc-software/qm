@@ -4,8 +4,12 @@ import { memoryRecallQuery, RECALL_LIMIT } from "../memory/semantic-recall.ts";
 import { samePerson } from "../directory/person.ts";
 import type { SurfaceCache } from "../surface-cache/types.ts";
 import type { DirectoryStore } from "../directory/directory-store.ts";
-import type { ProjectStore } from "../projects/project-store.ts";
-import { disclosedMemory, type MemoryDisclosure } from "../memory/disclosure.ts";
+import {
+  boundSourceEvidence,
+  disclosedMemory,
+  withBoundSourceEvidence,
+  type MemoryDisclosure,
+} from "../memory/disclosure.ts";
 import {
   notebookSearchLimit,
   readNotebook,
@@ -22,11 +26,12 @@ import { parseRef } from "../acl/resource-ref.ts";
 import { entitledScopes, loadsScopeContext } from "./context-filter.ts";
 import { swallowAs } from "../util/errors.ts";
 import { tracePhase } from "../../plugins/chassis/src/error-reporting.ts";
-import { readContextFile } from "./context-files.ts";
+import { createSharedFileAccess } from "./context-files.ts";
 import type { FileArtifactStore } from "../files/file-artifact-store.ts";
 import type { AuditLog } from "../audit/audit-log.ts";
 import {
   brainActsAsPerson,
+  changesNotebookOnly,
   turnAuthority,
   type BoundBrain,
   type MemoryRecallContext,
@@ -37,11 +42,20 @@ import type { MemoryFact } from "../memory/facts.ts";
 import { recallMemoryScopes, type MemoryPolicy } from "../memory/policy.ts";
 import type { SkillStore, GrantedSkillRef } from "../skills/skill-store.ts";
 import type { PersonaService } from "../personas/persona-service.ts";
-import { isSharedScope, parseScopeId, scopeId, type Resolution, type ScopeId, type Principal } from "../types.ts";
+import {
+  isRecallRoom,
+  isSharedScope,
+  parseScopeId,
+  scopeId,
+  type Resolution,
+  type ScopeId,
+  type Principal,
+} from "../types.ts";
 import { carriedFileHandles, sharingSourcesForTurn } from "./sharing-access.ts";
 
-import type { CurrentScopeMembers } from "./scope-membership.ts";
+import { createMembershipControlsScope, type CurrentScopeMembers } from "./scope-membership.ts";
 import type { Tenant } from "../tenants/context.ts";
+import type { TeamStore } from "../teams/teams.ts";
 
 type ContextInput = Omit<Parameters<typeof sharingSourcesForTurn>[0], "posture"> & {
   tenant: Tenant;
@@ -49,43 +63,49 @@ type ContextInput = Omit<Parameters<typeof sharingSourcesForTurn>[0], "posture">
   audienceScopeId?: ScopeId;
   external?: boolean;
   audience: Principal[];
+  publishMembers?: Principal[];
+  teams?: TeamStore;
   sessionParticipantIds?: readonly string[];
-  acl: Pick<AclStore, "sharedOfKindForAudience">;
+  acl: Pick<AclStore, "sharedOfKindForAudience" | "find">;
   memoryPolicy: MemoryPolicy;
   useMemory: boolean;
   ownScopeBotWork: boolean;
   notebookOnly?: boolean;
-  personas?: Pick<PersonaService, "summaries">;
+  personas?: Pick<PersonaService, "summaries" | "forTurn">;
+  personaConsultation?: () => Promise<{ tenant: Tenant; via: readonly string[]; scopes: readonly ScopeId[] }>;
   sharedNotebook?: ScopeId;
   memory: MemoryService;
   files: FileArtifactStore;
   skills?: SkillStore;
   auditLog?: AuditLog;
+  liveSharedScopeMember?: ContextInput["isCurrentSharedScopeMember"];
   currentScopeMembers?: CurrentScopeMembers;
   directory?: DirectoryStore;
   surfaceCache?: Pick<SurfaceCache, "recallRoomMessages">;
-  projects?: Pick<ProjectStore, "recognizes" | "name">;
 };
 
 const BRAIN_ABOUT =
   "The person's brains here are read as them: check them before saying you don't know someone or something.";
+const ROOM_BRAIN_ABOUT =
+  "Read as this room, never as one person: check them before saying you don't know someone or something.";
 
 export function withBrainTools(
   connectors: McpToolDescriptor[] | undefined,
-  brains: readonly Pick<BoundBrain, "id" | "label" | "tools">[],
+  brains: readonly Pick<BoundBrain, "id" | "label" | "tools" | "scope" | "sourceId" | "endpoint">[],
 ): McpToolDescriptor[] | undefined {
   const listed = brains.filter((brain) => brain.tools.length > 0);
   if (!listed.length) return connectors;
   return uniqueTools([
     ...(connectors ?? []),
-    ...listed.flatMap((brain, index) =>
-      brain.tools.map((tool) => ({
+    ...listed.flatMap(({ id, label, tools, scope, sourceId, endpoint }, index) =>
+      tools.map((tool) => ({
         ...connectorTool(
-          { id: `brain.${brain.id}`, name: recallLabel(brain.label), readOnly: true },
-          index === 0 ? { about: BRAIN_ABOUT } : {},
+          { id: sourceId ? `brain.${id}.${sourceId}` : `brain.${id}`, name: recallLabel(label), readOnly: true },
+          index === 0 ? { about: sourceId ? ROOM_BRAIN_ABOUT : BRAIN_ABOUT } : {},
           tool,
         ),
-        brain: brain.id,
+        brain: id,
+        ...(sourceId ? { shared: { scope, sourceId, endpoint } } : {}),
       })),
     ),
   ]);
@@ -124,14 +144,22 @@ export async function resolveTurnContext(input: ContextInput) {
   let roomSessionId: string | undefined;
   const freshRooms = async (): Promise<RecallRooms> =>
     ownDm && input.directory?.memberRecallRooms
-      ? await input.directory.memberRecallRooms(input.tenant, input.actor.id, roomSessionId)
+      ? await input.directory.memberRecallRooms(
+          input.tenant,
+          input.actor.id,
+          roomSessionId,
+          undefined,
+          await input.personas
+            ?.summaries(input.tenant, input.actor.id, input.targetScope)
+            .catch(swallowAs("DM recall: readable Bots", [])),
+        )
       : new Map();
   let snapshotRooms: Promise<RecallRooms> | undefined;
   const turnRooms = () => (snapshotRooms ??= freshRooms().catch(swallowAs("DM room membership", new Map())));
   const shownRoomSources = new Set<ScopeId>();
   const remember = (scope: ScopeId, sources: readonly ScopeId[] = []) => {
     if (!ownDm) return;
-    for (const source of [scope, ...sources]) if (isSharedScope(source)) shownRoomSources.add(source);
+    for (const source of [scope, ...sources]) if (isRecallRoom(source)) shownRoomSources.add(source);
   };
   const recordRead = (scope: ScopeId, resource: string) => {
     input.auditLog?.record(input.tenant, {
@@ -149,6 +177,14 @@ export async function resolveTurnContext(input: ContextInput) {
     nativeScopes: read,
     audience: input.audience,
     open: resolution.sharingPosture === "open" && input.personAuthority,
+    sharedRead:
+      input.personAuthority && !input.external && input.publishMembers
+        ? {
+            members: input.publishMembers,
+            membershipControlsScope: createMembershipControlsScope({ directory: input.directory }),
+            teams: (ids) => input.teams?.forTurn(input.tenant, input.targetScope, ids),
+          }
+        : undefined,
     ...(input.notebookOnly ? { notebookOnly: true } : {}),
     config: input.config,
     isCurrentSharedScopeMember: input.isCurrentSharedScopeMember,
@@ -167,12 +203,18 @@ export async function resolveTurnContext(input: ContextInput) {
   };
   const brainAuthority = (personAuthority: boolean) => {
     const by = turnAuthority(input.actor.id, memoryAccess, personAuthority);
-    return read.includes(memoryScopeId) && brainActsAsPerson(by, memoryScopeId, input.audienceScopeId) ? by : undefined;
+    if (read.includes(memoryScopeId) && brainActsAsPerson(by, memoryScopeId, input.audienceScopeId))
+      return { by, scopes: [memoryScopeId] };
+    return by.personAuthority && !changesNotebookOnly(by) && disclosure.sharedRead && isSharedScope(input.targetScope)
+      ? { by, scopes: read }
+      : undefined;
   };
-  const listBrains = async () =>
-    (await memory.brains?.(memoryScopeId, reader).catch(swallowAs("turn context: brains", []))) ?? [];
+  const turnStartEvidence = boundSourceEvidence();
+  const atTurnStart = <T>(read: () => Promise<T>) => withBoundSourceEvidence(read, turnStartEvidence);
+  const listBrains = (scopes: readonly ScopeId[]) =>
+    atTurnStart(async () => (await memory.brains?.(scopes, reader).catch(swallowAs("turn context: brains", []))) ?? []);
   let listedBrains: Promise<BoundBrain[]> | undefined;
-  const boundBrains = () => (listedBrains ??= listBrains());
+  const boundBrains = (scopes: readonly ScopeId[]) => (listedBrains ??= listBrains(scopes));
   let heldPersonas: Promise<ScopeId[]> | undefined;
   const personaSkillScopes = () =>
     (heldPersonas ??=
@@ -181,9 +223,14 @@ export async function resolveTurnContext(input: ContextInput) {
         : input.personas
             .summaries(input.tenant, input.actor.id, input.targetScope)
             .then((held) => held.map((persona) => scopeId("persona", persona.id))));
-  const carried = resolution.personaScopeId ? [...sharingSources, resolution.personaScopeId] : sharingSources;
-  const handles = [...resolution.grantedHandles, ...(await carriedFileHandles(carried, input.files))];
-  const memoryLabels = await memoryRecallLabels(read, input.directory, input.projects);
+  const [openHandles, personaHandles] = await Promise.all([
+    carriedFileHandles(sharingSources, input.files, "open_posture"),
+    resolution.personaScopeId
+      ? carriedFileHandles([resolution.personaScopeId], input.files, "persona")
+      : Promise.resolve([]),
+  ]);
+  const handles = [...resolution.grantedHandles, ...openHandles, ...personaHandles];
+  const memoryLabels = await memoryRecallLabels(read, input.directory);
   return {
     sharingSources,
     memoryScopeId,
@@ -195,7 +242,8 @@ export async function resolveTurnContext(input: ContextInput) {
     shownRoomSources,
     remember,
     mcpTools: async (personAuthority: boolean, connectors: Promise<McpToolDescriptor[]> | undefined) => {
-      const [listed, bound] = await Promise.all([connectors, brainAuthority(personAuthority) ? boundBrains() : []]);
+      const access = brainAuthority(personAuthority);
+      const [listed, bound] = await Promise.all([connectors, access ? boundBrains(access.scopes) : []]);
       return withBrainTools(listed, bound);
     },
     memorySnapshot: async (sessionId?: string) => {
@@ -227,7 +275,7 @@ export async function resolveTurnContext(input: ContextInput) {
         async () => {
           const context = {
             query,
-            ...(text ? { input: text } : {}),
+            ...(text !== undefined ? { input: text } : {}),
             ...reader,
             maxChars: RECALL_MAX_CHARS,
             ...(disclosedFacts ? { disclosedFacts } : {}),
@@ -249,15 +297,17 @@ export async function resolveTurnContext(input: ContextInput) {
             heldMessages,
             limit: RECALL_LIMIT,
           });
-          return recallAcrossScopes(
-            turnMemory,
-            read,
-            context,
-            memoryLabels,
-            roomRows.then((rows) => {
-              for (const { scope } of rows) memoryLabels.set(scope, rooms.get(scope)!.label);
-              return rows;
-            }),
+          return atTurnStart(() =>
+            recallAcrossScopes(
+              turnMemory,
+              read,
+              context,
+              memoryLabels,
+              roomRows.then((rows) => {
+                for (const { scope } of rows) memoryLabels.set(scope, rooms.get(scope)!.label);
+                return rows;
+              }),
+            ),
           );
         },
         { attributes: (recalled) => ({ "qm.recalled": recalled.length }) },
@@ -268,18 +318,20 @@ export async function resolveTurnContext(input: ContextInput) {
       history: readonly Item[],
       startedAt: number,
     ) => {
-      const by = brainAuthority(personAuthority);
-      if (!by || !text || memoryPolicy.card === "off") return [];
-      return brainCards({
-        memory,
-        brains: await boundBrains(),
-        scopeId: memoryScopeId,
-        message: text,
-        delivered: deliveredCards(history),
-        directory: input.directory,
-        by,
-        context: { ...(input.audienceScopeId ? { audienceScopeId: input.audienceScopeId } : {}), startedAt },
-      });
+      const access = brainAuthority(personAuthority);
+      if (!access || !text || memoryPolicy.card === "off") return [];
+      const brains = await boundBrains(access.scopes);
+      return atTurnStart(() =>
+        brainCards({
+          memory,
+          brains,
+          message: text,
+          delivered: deliveredCards(history),
+          directory: input.directory,
+          by: access.by,
+          context: { ...(input.audienceScopeId ? { audienceScopeId: input.audienceScopeId } : {}), startedAt },
+        }),
+      );
     },
     searchMemory: async (
       query: string,
@@ -287,7 +339,7 @@ export async function resolveTurnContext(input: ContextInput) {
       scope?: ScopeId,
       report?: MemoryRecallContext["report"],
       sessionId?: string,
-    ): Promise<string[] | null> => {
+    ) => {
       const rooms = await freshRooms();
       if (scope !== undefined && !read.includes(scope) && !rooms.has(scope)) return null;
       const context = {
@@ -319,13 +371,15 @@ export async function resolveTurnContext(input: ContextInput) {
           tool: "search",
         }),
       ]);
-      const hits = base ?? [];
+      const hits = base?.hits ?? [];
       for (const row of roomHits.slice(0, count - hits.length)) {
         remember(row.scope, row.sources);
-        hits.push(`[${row.scope}] ${row.text}`);
+        const line = `[${row.scope}] ${row.text}`;
+        hits.push(line);
+        base?.replayHits?.push(line);
       }
       if (scope && hits.length && (rooms.has(scope) || sharingSources.includes(scope))) recordRead(scope, "memory");
-      return hits.length || read.length || rooms.size ? hits : null;
+      return hits.length || read.length || rooms.size ? (base ?? { hits }) : null;
     },
     readMemory: async (scope: ScopeId): Promise<string | null> => {
       const rooms = await freshRooms();
@@ -351,6 +405,25 @@ export async function resolveTurnContext(input: ContextInput) {
       );
     },
     listFiles: () => handles,
+    ...createSharedFileAccess({
+      tenant: input.tenant,
+      external: Boolean(input.external),
+      actor: input.actor,
+      audience: input.audience,
+      targetScope: input.targetScope,
+      orgScopeId: resolution.orgScopeId,
+      personAuthority: input.personAuthority,
+      ownScopeBotWork: input.ownScopeBotWork,
+      handles,
+      acl: input.acl,
+      files: input.files,
+      config: input.config,
+      isCurrentSharedScopeMember: input.liveSharedScopeMember ?? input.isCurrentSharedScopeMember,
+      personas: input.personas,
+      personaConsultation: input.personaConsultation,
+      auditLog: input.auditLog,
+      onCarriedRead: recordRead,
+    }),
     personaSkillScopes,
     listSkills: async (sources?: readonly string[]) => {
       const sharingSources = input.external
@@ -391,10 +464,6 @@ export async function resolveTurnContext(input: ContextInput) {
         skillSources: [...new Set([...skillScopes, ...grantedSkills.map((grant) => grant.ownerScopeId)])],
       };
     },
-    readFile: (path: string) =>
-      readContextFile(path, handles, input.files, (grant) => {
-        if (grant.carried) recordRead(grant.ownerScopeId, grant.fileId);
-      }),
   };
 }
 

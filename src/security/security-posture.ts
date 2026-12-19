@@ -70,6 +70,7 @@ export interface SecurityScreenVerdict {
 export type ToolResultProvenance = "internal" | "workspace" | "external";
 
 export interface ToolResultScreenInput {
+  turnLocal?: true;
   tool: string;
   result: string;
   unscreenable: boolean;

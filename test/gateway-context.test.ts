@@ -41,8 +41,8 @@ test("gateway only (no surface-provided context) still names the gateway", () =>
 });
 
 test("web gateway keeps scheduled deliveries in the web conversation by default", () => {
-  const out = renderGatewayContext("web", undefined, "ada");
-  assert.match(out, /^Web DM with ada\.$/m);
+  const out = renderGatewayContext("web", undefined, "ada", "QM app");
+  assert.match(out, /^QM app DM with ada\.$/m);
   assert.match(out, /post back here/);
 });
 
@@ -115,10 +115,10 @@ test("a DM names the person by the name stored at sign-in, then by email, never 
   };
   await users.setDisplayName("oidc:issuer:ada", "Ada Founder");
   const named = await dmWith("oidc:issuer:ada");
-  assert.match(named, /^Web DM with Ada Founder\.$/m);
+  assert.match(named, /^QM app DM with Ada Founder\.$/m);
   assert.doesNotMatch(named, /oidc:issuer:ada\./);
-  assert.match(await dmWith("grace@example.com"), /^Web DM with grace@example\.com\.$/m);
-  assert.match(await dmWith("oidc:issuer:nobody"), /^Web DM with Unknown person\.$/m);
+  assert.match(await dmWith("grace@example.com"), /^QM app DM with grace@example\.com\.$/m);
+  assert.match(await dmWith("oidc:issuer:nobody"), /^QM app DM with Unknown person\.$/m);
 });
 
 test("web prompt tells cron creators to use a real notification destination", async () => {

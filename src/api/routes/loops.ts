@@ -14,7 +14,7 @@ import type { LoopOutputStore } from "../../loops/output-store.ts";
 import type { ShipGrantStore } from "../../loops/ship-grant-store.ts";
 import type { LoopFireService } from "../../loops/loop-fire.ts";
 import { collectVitals } from "../../loops/governor.ts";
-import { buildShipGrant } from "../../loops/ship-gate.ts";
+import { buildShipGrant, graduationAllowed, SHIP_GRANTS_DISABLED } from "../../loops/ship-gate.ts";
 import { agentSourcePayload, consolidates, sortLedgerItems } from "../../loops/ledger-view.ts";
 import { settleGroup } from "../../loops/triage.ts";
 import type { CronStore } from "../../cron/cron-store.ts";
@@ -26,7 +26,7 @@ import { isObj, resolveCapabilityDestination } from "./shared.ts";
 import { withActor, type ApiCtx, type Route } from "./route.ts";
 
 export interface LoopServiceDeps {
-  lock?: AdvisoryLock;
+  lock: AdvisoryLock;
   store: LoopStore;
   items: LoopItemLedger;
   outputs: LoopOutputStore;
@@ -128,49 +128,49 @@ function shipActionsFromBody(value: unknown): Loop["shipActions"] | null {
   return out;
 }
 
-type NumericBody<T> = { value?: T; invalidField?: string };
+type ParsedBody<T> = { value?: T; invalid?: string };
 
-function governorFromBody(value: unknown): NumericBody<Loop["governor"]> {
+function positiveIntegers<K extends string>(
+  value: Record<string, unknown>,
+  keys: readonly K[],
+  out: Partial<Record<K, number>>,
+): K | undefined {
+  for (const key of keys) {
+    const raw = value[key];
+    if (raw === undefined) continue;
+    if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 1) return key;
+    out[key] = raw;
+  }
+  return undefined;
+}
+
+function governorFromBody(value: unknown): ParsedBody<Loop["governor"]> {
+  const invalid = (field: string) => ({ invalid: `${field} has an invalid operational value` });
   if (value === undefined) return {};
-  if (!isObj(value)) return { invalidField: "governor" };
-  const counts = ["maxConsecutiveFailedFires", "returnRateMinDecisions", "maxQueueDepth"] as const;
+  if (!isObj(value)) return invalid("governor");
   const governor: NonNullable<Loop["governor"]> = {};
-  for (const key of counts) {
-    const raw = value[key];
-    if (raw === undefined) continue;
-    if (typeof raw !== "number" || !Number.isFinite(raw) || !Number.isInteger(raw) || raw < 1)
-      return { invalidField: key };
-    governor[key] = raw;
-  }
-  for (const key of ["maxQueueAgeMs", "staleFireMs"] as const) {
-    const raw = value[key];
-    if (raw === undefined) continue;
-    if (typeof raw !== "number" || !Number.isFinite(raw) || !Number.isInteger(raw) || raw < 1)
-      return { invalidField: key };
-    governor[key] = raw;
-  }
+  const invalidField = positiveIntegers(
+    value,
+    ["maxConsecutiveFailedFires", "returnRateMinDecisions", "maxQueueDepth", "maxQueueAgeMs", "staleFireMs"],
+    governor,
+  );
+  if (invalidField) return invalid(invalidField);
   const maxReturnRate = value.maxReturnRate;
   if (maxReturnRate !== undefined) {
     if (typeof maxReturnRate !== "number" || !Number.isFinite(maxReturnRate) || maxReturnRate <= 0 || maxReturnRate > 1)
-      return { invalidField: "maxReturnRate" };
+      return invalid("maxReturnRate");
     governor.maxReturnRate = maxReturnRate;
   }
   return { value: governor };
 }
 
-function capsFromBody(value: unknown): NumericBody<Loop["caps"]> {
+function capsFromBody(value: unknown): ParsedBody<Loop["caps"]> {
   if (value === undefined) return {};
-  if (!isObj(value)) return { invalidField: "caps" };
-  const numbers = ["maxItemsPerFire", "maxConcurrentItems", "maxOpenOutputs", "maxItemAttempts"] as const;
   const caps: NonNullable<Loop["caps"]> = {};
-  for (const key of numbers) {
-    const raw = value[key];
-    if (raw === undefined) continue;
-    if (typeof raw !== "number" || !Number.isFinite(raw) || !Number.isInteger(raw) || raw < 1)
-      return { invalidField: key };
-    caps[key] = raw;
-  }
-  return { value: caps };
+  const invalidField = !isObj(value)
+    ? "caps"
+    : positiveIntegers(value, ["maxItemsPerFire", "maxConcurrentItems", "maxOpenOutputs", "maxItemAttempts"], caps);
+  return invalidField ? { invalid: `${invalidField} must be a finite positive integer` } : { value: caps };
 }
 
 const TRIAGE_INSTRUCTIONS_MAX = 4000;
@@ -218,20 +218,10 @@ async function createLoop(ctx: ApiCtx): Promise<void> {
     !(await requireSignOff(ctx, "Create a loop that ships without holding for review"))
   )
     return;
-  const capsResult = capsFromBody(b.caps);
-  if (capsResult.invalidField)
-    return sendJson(ctx.res, 400, {
-      error: "bad_request",
-      message: `${capsResult.invalidField} must be a finite positive integer`,
-    });
-  const caps = capsResult.value;
-  const governorResult = governorFromBody(b.governor);
-  if (governorResult.invalidField)
-    return sendJson(ctx.res, 400, {
-      error: "bad_request",
-      message: `${governorResult.invalidField} has an invalid operational value`,
-    });
-  const governor = governorResult.value;
+  const { value: caps, invalid: invalidCaps } = capsFromBody(b.caps);
+  const { value: governor, invalid: invalidGovernor } = governorFromBody(b.governor);
+  const invalid = invalidCaps ?? invalidGovernor;
+  if (invalid) return sendJson(ctx.res, 400, { error: "bad_request", message: invalid });
   let schedule;
   if (b.schedule !== undefined) {
     const defaultTimezone =
@@ -409,14 +399,9 @@ async function patchLoop(ctx: ApiCtx): Promise<void> {
       ? { successChecks: b.successChecks.filter((c): c is string => typeof c === "string") }
       : {}),
   });
-  const governorResult = governorFromBody(b.governor);
-  if (governorResult.invalidField)
-    return sendJson(ctx.res, 400, {
-      error: "bad_request",
-      message: `${governorResult.invalidField} has an invalid operational value`,
-    });
-  const governorPatch = governorResult.value;
-  if (governorPatch !== undefined) patch.governor = governorPatch;
+  const { value: governor, invalid: invalidGovernor } = governorFromBody(b.governor);
+  if (invalidGovernor) return sendJson(ctx.res, 400, { error: "bad_request", message: invalidGovernor });
+  if (governor !== undefined) patch.governor = governor;
   const shipActions = b.shipActions === undefined ? [] : shipActionsFromBody(b.shipActions);
   if (shipActions === null)
     return sendJson(ctx.res, 400, {
@@ -430,13 +415,8 @@ async function patchLoop(ctx: ApiCtx): Promise<void> {
   )
     return;
   if (b.shipActions !== undefined) patch.shipActions = shipActions;
-  const capsResult = capsFromBody(b.caps);
-  if (capsResult.invalidField)
-    return sendJson(ctx.res, 400, {
-      error: "bad_request",
-      message: `${capsResult.invalidField} must be a finite positive integer`,
-    });
-  const caps = capsResult.value;
+  const { value: caps, invalid: invalidCaps } = capsFromBody(b.caps);
+  if (invalidCaps) return sendJson(ctx.res, 400, { error: "bad_request", message: invalidCaps });
   if (caps !== undefined) patch.caps = caps;
   const triage = triageFromBody(b.triage);
   if (triage === null)
@@ -497,8 +477,7 @@ async function deleteLoop(ctx: ApiCtx): Promise<void> {
   const loaded = await loadAdministrable(ctx);
   if (!loaded) return;
   const { deps, loop } = loaded;
-  if (loop.cronId && deps.crons)
-    await deps.crons.delete(loop.cronId).catch((e: unknown) => swallow("loop cron delete", e));
+  if (loop.cronId && deps.crons) await deps.crons.delete(loop.cronId);
   await deps.grants.deleteByLoop(loop.id);
   await deps.items.deleteByLoop(loop.id);
   await deps.outputs.deleteByLoop(loop.id);
@@ -544,14 +523,14 @@ async function fireLoopNow(ctx: ApiCtx): Promise<void> {
   return sendJson(ctx.res, 200, { ok: true, fireKey });
 }
 
-async function decideOutput(ctx: ApiCtx): Promise<void> {
-  const lock = ctx.deps.loops.lock;
-  if (lock && !ctx.capability)
-    return lock.withLock(`loop-lifecycle:${ctx.params.id ?? ""}`, () => decideOutputLocked(ctx));
-  return decideOutputLocked(ctx);
+export function underLoopLifecycleLock(handler: (ctx: ApiCtx) => Promise<void>): (ctx: ApiCtx) => Promise<void> {
+  return (ctx) =>
+    ctx.capability
+      ? handler(ctx)
+      : ctx.deps.loops.lock.withLock(`loop-lifecycle:${ctx.params.id ?? ""}`, () => handler(ctx));
 }
 
-async function decideOutputLocked(ctx: ApiCtx): Promise<void> {
+async function decideOutput(ctx: ApiCtx): Promise<void> {
   const loaded = await loadAdministrable(ctx);
   if (!loaded) return;
   const { deps, loop, acting } = loaded;
@@ -600,22 +579,20 @@ async function graduateShipAction(ctx: ApiCtx): Promise<void> {
     return sendJson(ctx.res, 400, { error: "bad_request", message: "shipAction required" });
   if (!loop.shipActions.some((policy) => policy.action === b.shipAction))
     return sendJson(ctx.res, 400, { error: "bad_request", message: "shipAction is not declared by this loop" });
-  try {
-    const modes = await deps.config.getApprovalGrantModesDurable(loop.ownerScopeId);
-    const grant = await deps.grants.put(
-      buildShipGrant({
-        loopId: loop.id,
-        shipAction: b.shipAction.trim(),
-        actorId: acting.actorId,
-        policyVersion: loop.policyVersion ?? 1,
-        modes,
-        ...(typeof b.label === "string" && b.label.trim() ? { label: b.label.trim() } : {}),
-      }),
-    );
-    return sendJson(ctx.res, 200, { grant });
-  } catch (e) {
-    return sendJson(ctx.res, 403, { error: "grant_refused", message: errMessage(e) });
-  }
+  const modes = await deps.config.getApprovalGrantModesDurable(loop.ownerScopeId);
+  if (!graduationAllowed(modes))
+    return sendJson(ctx.res, 403, { error: "grant_refused", message: SHIP_GRANTS_DISABLED });
+  const grant = await deps.grants.put(
+    buildShipGrant({
+      loopId: loop.id,
+      shipAction: b.shipAction.trim(),
+      actorId: acting.actorId,
+      policyVersion: loop.policyVersion ?? 1,
+      modes,
+      ...(typeof b.label === "string" && b.label.trim() ? { label: b.label.trim() } : {}),
+    }),
+  );
+  return sendJson(ctx.res, 200, { grant });
 }
 
 async function setAutopilot(ctx: ApiCtx): Promise<void> {
@@ -633,34 +610,31 @@ async function setAutopilot(ctx: ApiCtx): Promise<void> {
         error: "conflict",
         message: `cannot enable autopilot while loop is ${loop.state}`,
       });
-    try {
-      const modes = await deps.config.getApprovalGrantModesDurable(loop.ownerScopeId);
-      const gatesChange = loop.shipActions.some((policy) => policy.gate !== "auto");
-      const policyVersion = (loop.policyVersion ?? 1) + (gatesChange ? 1 : 0);
-      const desiredGrants = loop.shipActions.map((policy) =>
-        buildShipGrant({
-          loopId: loop.id,
-          shipAction: policy.action,
-          actorId: acting.actorId,
-          policyVersion,
-          modes,
-        }),
-      );
-
-      const existing = await deps.grants.byLoop(loop.id);
-      for (const grant of desiredGrants) {
-        if (!existing.some((candidate) => candidate.id === grant.id && candidate.revokedAt === undefined))
-          await deps.grants.put(grant);
-      }
-      const updated = !gatesChange
-        ? loop
-        : ((await deps.store.update(loop.id, {
-            shipActions: loop.shipActions.map((policy) => ({ ...policy, gate: "auto" })),
-          })) ?? loop);
-      return sendJson(ctx.res, 200, { loop: updated, grants: await deps.grants.byLoop(loop.id) });
-    } catch (e) {
-      return sendJson(ctx.res, 403, { error: "grant_refused", message: errMessage(e) });
+    const modes = await deps.config.getApprovalGrantModesDurable(loop.ownerScopeId);
+    if (!graduationAllowed(modes))
+      return sendJson(ctx.res, 403, { error: "grant_refused", message: SHIP_GRANTS_DISABLED });
+    const gatesChange = loop.shipActions.some((policy) => policy.gate !== "auto");
+    const policyVersion = (loop.policyVersion ?? 1) + (gatesChange ? 1 : 0);
+    const desiredGrants = loop.shipActions.map((policy) =>
+      buildShipGrant({
+        loopId: loop.id,
+        shipAction: policy.action,
+        actorId: acting.actorId,
+        policyVersion,
+        modes,
+      }),
+    );
+    const existing = await deps.grants.byLoop(loop.id);
+    for (const grant of desiredGrants) {
+      if (!existing.some((candidate) => candidate.id === grant.id && candidate.revokedAt === undefined))
+        await deps.grants.put(grant);
     }
+    const updated = !gatesChange
+      ? loop
+      : ((await deps.store.update(loop.id, {
+          shipActions: loop.shipActions.map((policy) => ({ ...policy, gate: "auto" })),
+        })) ?? loop);
+    return sendJson(ctx.res, 200, { loop: updated, grants: await deps.grants.byLoop(loop.id) });
   }
   const updated = loop.shipActions.every((policy) => policy.gate === "hold")
     ? loop
@@ -696,7 +670,12 @@ export const loopRoutes: ReadonlyArray<Route<ApiCtx>> = withActor("query.princip
     { method: "PATCH", path: "/v1/loops/:id", auth: "either", handle: patchLoop },
     { method: "DELETE", path: "/v1/loops/:id", auth: "either", handle: deleteLoop },
     { method: "POST", path: "/v1/loops/:id/fire", auth: "either", handle: fireLoopNow },
-    { method: "POST", path: "/v1/loops/:id/outputs/:outputId/decide", auth: "either", handle: decideOutput },
+    {
+      method: "POST",
+      path: "/v1/loops/:id/outputs/:outputId/decide",
+      auth: "either",
+      handle: underLoopLifecycleLock(decideOutput),
+    },
     { method: "POST", path: "/v1/loops/:id/grants", auth: "either", handle: graduateShipAction },
     { method: "POST", path: "/v1/loops/:id/autopilot", auth: "either", handle: setAutopilot },
   ]),

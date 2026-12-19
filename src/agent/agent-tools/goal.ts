@@ -37,7 +37,11 @@ export function goalTools(kit: ToolKit) {
     for (const path of (paths ?? []).slice(0, GOAL_EVIDENCE_FILES)) {
       const content = tc
         ? await tc.read(path, signal, sandboxId).then(
-            (r) => r.content ?? (r.outsideWorkspace ? outsideWorkspace(path) : "[missing: no such file]"),
+            (r) => {
+              if (r.content !== null) return r.content;
+              if (r.error) return `[unreadable: ${r.error}]`;
+              return r.outsideWorkspace ? outsideWorkspace(path) : "[missing: no such file]";
+            },
             (e: unknown) => `[unreadable: ${errMessage(e)}]`,
           )
         : "[missing: no such file]";
@@ -147,12 +151,12 @@ export function goalTools(kit: ToolKit) {
     }),
     async execute(callId, params) {
       const p = params as {
-        status?: "complete" | "resume" | "cancel" | "wait";
+        status: "complete" | "resume" | "cancel" | "wait";
         note: string;
         files?: string[];
         sandbox_id?: string;
       };
-      const status = p.status ?? "complete";
+      const { status } = p;
       await recordCall(callId, {
         tool: "goal",
         action: "update",

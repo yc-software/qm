@@ -528,8 +528,9 @@ test("memoryRead authorizes dynamic rooms via context while retaining write-only
   const context = {
     memory,
     shownRoomSources,
+    liveFiles: async () => [],
     readFile: async () => null,
-    searchMemory: async () => [],
+    searchMemory: async () => ({ hits: [] }),
     readMemory: async (scope: ScopeId) => {
       if (scope === "channel:eng" && allowRoom) {
         shownRoomSources.add("channel:eng");

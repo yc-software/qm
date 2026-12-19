@@ -8,6 +8,7 @@ import { isObj, authorizeAdmin, orgScope, audit, activePrincipal } from "./share
 import { tenantOf, type ApiCtx, type Route } from "./route.ts";
 import { inTenant } from "../../tenants/claim.ts";
 import { isTenantId, withTenant } from "../../tenants/context.ts";
+import type { TenantKey } from "../../tenants/lookup.ts";
 import { tenantAllowsEmail } from "../../tenants/settings.ts";
 import { bootTenant } from "../../tenants/boot.ts";
 import { labelOfAppHost } from "../../tenants/app-handle.ts";
@@ -145,6 +146,22 @@ async function principalTenants(ctx: ApiCtx): Promise<void> {
   });
 }
 
+async function orgTenant(ctx: ApiCtx): Promise<void> {
+  const [issuer, org, principal] = ["issuer", "org", "principal"].map((key) =>
+    (ctx.url.searchParams.get(key) ?? "").trim(),
+  );
+  if (!issuer || !org || !principal)
+    return sendJson(ctx.res, 400, { error: "bad_request", message: "issuer, org and principal required" });
+  const email = (ctx.url.searchParams.get("email") ?? "").trim().toLowerCase();
+  const tenant = await ctx.deps.sessions.tenantLookup.externalOrgTenant(issuer, org);
+  const memberships = async () => [
+    ...((await ctx.deps.directory.tenantsForPrincipal?.(principal)) ?? []),
+    ...(email ? ((await ctx.deps.directory.tenantsForEmail?.(email)) ?? []) : []),
+  ];
+  const member = tenant !== undefined && (await memberships()).some(({ id }) => id === tenant);
+  return sendJson(ctx.res, 200, { tenant: member ? tenant : null });
+}
+
 async function appHostTenant(ctx: ApiCtx, host: string): Promise<string | undefined> {
   const label = labelOfAppHost(host, ctx.deps.deployAppsDomain);
   return label && !label.includes(".") ? ctx.deps.directory.tenantForAppHost?.(label) : undefined;
@@ -155,6 +172,15 @@ async function hostTenant(ctx: ApiCtx): Promise<void> {
   if (!host || host.length > 253) return sendJson(ctx.res, 400, { error: "bad_request", message: "host required" });
   const app = await appHostTenant(ctx, host);
   return sendJson(ctx.res, 200, app ? { tenant: app, app: true } : { tenant: null });
+}
+
+const LINK_KEYS: ReadonlyArray<TenantKey> = ["secret_drop", "consent_link", "oauth_flow"];
+
+async function linkTenant(ctx: ApiCtx): Promise<void> {
+  const key = LINK_KEYS.find((k) => k === ctx.url.searchParams.get("kind"));
+  const id = (ctx.url.searchParams.get("id") ?? "").trim();
+  if (!key || !id) return sendJson(ctx.res, 400, { error: "bad_request", message: "kind and id required" });
+  return sendJson(ctx.res, 200, { tenant: (await ctx.app.tenantFor(key, id)) ?? null });
 }
 
 async function brokerSession(ctx: ApiCtx): Promise<void> {
@@ -233,7 +259,7 @@ interface TrustedAssertion extends Record<string, unknown> {
 
 function trustedAssertionSecret(ctx: ApiCtx): string | undefined {
   const secret = ctx.deps.portalIdentitySecret;
-  return secret && secret.length >= 32 && secret !== ctx.secret ? secret : undefined;
+  return secret && secret.length >= 32 && secret !== ctx.deps.signingSecret ? secret : undefined;
 }
 
 async function trustedAssertion(ctx: ApiCtx, purpose: string): Promise<TrustedAssertion | null> {
@@ -429,5 +455,7 @@ export const authBrokerRoutes: ReadonlyArray<Route<ApiCtx>> = [
     tenant: "none",
     handle: principalTenants,
   },
+  { method: "GET", path: "/v1/auth/broker/org-tenant", auth: "source", tenant: "none", handle: orgTenant },
   { method: "GET", path: "/v1/auth/broker/host-tenant", auth: "source", tenant: "none", handle: hostTenant },
+  { method: "GET", path: "/v1/auth/broker/link-tenant", auth: "source", tenant: "none", handle: linkTenant },
 ];

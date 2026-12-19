@@ -21,7 +21,7 @@ threading, acknowledgments, tool execution, and file delivery.
   clients (transcripts via `/v1/admin/sessions`, crons via `/v1/admin/crons`).
 
 A bot reply is accepted after it has stopped changing for 5s and satisfies the
-scenario's content or attachment assertion. Legacy status text is ignored.
+scenario's content or attachment assertion.
 The long-task scenario requires a bot reaction or an acknowledgment before the
 substantive answer. The audience scenario accepts an answer at the channel top
 level or in the original thread; the threading scenario still requires a thread reply.
@@ -62,7 +62,7 @@ an **event pump** (`arga.ts:startEventPump`) that polls the twin's `/admin/event
 delivers each recorded event — signed, per-channel FIFO — to the instance's receiver. The
 pump also papers over two twin fidelity gaps: it stamps the missing `channel_type` and
 synthesizes the `app_mention` twin of a bot-mentioning `message` event (real Slack sends
-both; the plugin only dispatches channel mentions from `app_mention`). The twin is a stand-in, not real Slack: QA a Slack-facing change on a pool app in a real development Slack workspace ("## Run locally") before merge.
+both; the plugin only dispatches channel mentions from `app_mention`). A twin run counts as Prod-like QA for a Slack-facing change; a change that depends on something the twin does not reproduce still needs a pool app in a real development Slack workspace ("## Run locally").
 
 Run locally (Free-tier keys cap the twin at 10 minutes — enough for `@smoke`):
 
@@ -165,8 +165,8 @@ dropped and its scenarios skip, so you never get a mysterious empty-directory mi
 2. **User tokens** — reuse the "QA Driver" app manifest (same user scopes as the QA Human
    above) and **install it once per account** while signed in as that account; each install
    yields that member's `xoxp` token.
-3. **Configure** — either `LIVE_E2E_ACTOR_TOKENS='{"alice":"xoxp-…","bob":"xoxp-…",…}'`
-   or one var per actor: `LIVE_E2E_ACTOR_TOKEN_ALICE=xoxp-…`. Names are lowercased.
+3. **Configure** — `LIVE_E2E_ACTOR_TOKENS='{"alice":"xoxp-…","bob":"xoxp-…",…}'`.
+   Names are lowercased.
 4. **Verify** before a run: `node test/live-slack/actors-verify.ts` prints each actor's
    handle + user id, or the auth error.
 
@@ -191,8 +191,7 @@ npm run gallery:shots         # headless sweep → out/shots/*.png, folds them i
 **Start with `out/gallery.html`** — one self-contained page (opens offline) that reconstructs
 what happened in Slack for _every_ scenario, pass or fail, so you can verify by eye instead of
 trusting the LLM judge. Each card shows the driver's messages, the bot's reply, its **full
-streaming edit history** (the `⚙ Working…` ticker → `▌` cursor → final text, collapsed under
-"N streaming edits"), and a **↗ slack** permalink into the real thread for pixel-true
+streaming edit history** (earlier versions collapsed under "N streaming edits"), and a **↗ slack** permalink into the real thread for pixel-true
 inspection. Failures sort to the top with their error and core turn errors inline. This is the
 primary artifact for the on-demand / feature-push use case.
 
@@ -219,6 +218,9 @@ required tests. Empty, unknown, and duplicate provider names are rejected.
 
 Each check creates an isolated sandbox, makes it the default only for its fresh
 test channel, and asks the agent to execute a nonce command on its explicit ID.
+The command first has git print a hooks path it is given through the review
+gate's `GIT_CONFIG_COUNT` variables, so a provider image whose git ignores them
+(older than 2.31) fails qualification before the gate would refuse to install there.
 The assertion requires a correlated tool call and result with exit code zero,
 no timeout, and exact stdout. Agent reply text cannot satisfy it. Cleanup clears
 the test channel default and retires its named test resources, including failed

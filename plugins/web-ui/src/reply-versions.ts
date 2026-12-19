@@ -6,13 +6,11 @@ import { messageText, type AssistantWork } from "./core-bridge.ts";
 import { activityItems, isNarration } from "./items.ts";
 import { markdown } from "./message-markdown.ts";
 import { formatMessageTime } from "./message-time.ts";
-import { workSeconds } from "./work-duration.ts";
 
 interface ReplyVersions {
   earlier: Map<AgentMessage, AssistantWork[]>;
   superseded: Map<AgentMessage, number>;
   absorbed: Set<AgentMessage>;
-  folded: Map<AgentMessage, AssistantWork>;
   inlined: Set<number>;
 }
 
@@ -33,10 +31,10 @@ export function replyVersions(messages: readonly AgentMessage[]): ReplyVersions 
   const earlier = new Map<AgentMessage, AssistantWork[]>();
   const superseded = new Map<AgentMessage, number>();
   const absorbed = new Set<AgentMessage>();
-  const folded = new Map<AgentMessage, AssistantWork>();
   const inlined = new Set<number>();
-  const marked = (message: AgentMessage) => !!(message as AssistantWork).supersedes?.length;
-  if (!messages.some(marked)) return { earlier, superseded, absorbed, folded, inlined };
+  const marked = (message: AgentMessage) =>
+    !!((message as AssistantWork).supersedes?.length || (message as AssistantWork).edits?.length);
+  if (!messages.some(marked)) return { earlier, superseded, absorbed, inlined };
   const narration = new Set(
     messages.flatMap((message) =>
       activityItems((message as AssistantWork).work?.activity ?? []).flatMap((item) =>
@@ -61,31 +59,18 @@ export function replyVersions(messages: readonly AgentMessage[]): ReplyVersions 
     }
     for (const seq of reply.entrySeqs ?? []) replies.set(seq, reply);
   }
-  for (const latest of earlier.keys()) {
+  const chains = [...earlier.keys()];
+  for (const message of messages) {
+    const edits = (message as AssistantWork).edits;
+    if (edits?.length) earlier.set(message, [...(earlier.get(message) ?? []), ...edits]);
+  }
+  for (const latest of chains) {
     const end = messages.indexOf(latest);
     let start = end;
     while (start > 0 && foldable(messages[start - 1]!, superseded)) start--;
-    const span = messages.slice(start, end);
-    for (const row of span) absorbed.add(row);
-    const works = [...span, latest].flatMap((row) => {
-      const work = (row as AssistantWork).role === "assistant" ? (row as AssistantWork).work : undefined;
-      return work ? [work] : [];
-    });
-    const last = works.at(-1);
-    if (!last) continue;
-    const before = works.slice(0, -1).reduce((sum, work) => sum + workSeconds(work), 0) * 1000;
-    const started = last.startedAt ?? works[0]!.startedAt;
-    folded.set(latest, {
-      ...(latest as AssistantWork),
-      work: {
-        ...last,
-        activity: works.flatMap((work) => work.activity),
-        reasoning: works.flatMap((work) => work.reasoning ?? []),
-        startedAt: started === undefined ? undefined : started - before,
-      },
-    });
+    for (const row of messages.slice(start, end)) absorbed.add(row);
   }
-  return { earlier, superseded, absorbed, folded, inlined };
+  return { earlier, superseded, absorbed, inlined };
 }
 
 export function rowEntrySeqs(versions: ReplyVersions, message: AgentMessage, seqs: number[]): string {

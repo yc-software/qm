@@ -26,7 +26,7 @@ import { mintSignedPayload } from "../src/auth/signed-token.ts";
 import { testAdvisoryLock, testMap, testDatabaseUrl } from "./support/test-database.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
-import { signOffs } from "./support/signed-off-action.ts";
+import { sendApproved, signOffs } from "./support/signed-off-action.ts";
 import { liveRunClaims, liveRunStore } from "./support/live-run.ts";
 
 const SECRET = "agent-admin-test-secret".repeat(3);
@@ -76,7 +76,15 @@ const signedBy = (
   s: Awaited<ReturnType<typeof start>>,
   actorId: string,
   action: { method: string; path: string; body?: unknown },
-) => s.signOff.approve({ actorId, sessionId: SESSION, runId: liveRunClaims(actorId).runId }, action);
+  token: string,
+  sent = action,
+) =>
+  sendApproved(
+    s.built.inProcessApi,
+    token,
+    sent,
+    s.signOff.approve({ actorId, sessionId: SESSION, runId: liveRunClaims(actorId).runId }, action),
+  ).then((res) => res.status);
 
 const capFor = async (
   actorId: string,
@@ -338,15 +346,16 @@ test("an aud-less token never opens the admin door", async () => {
   }
 });
 
-test("a role change through the agent runs only once the admin approves that exact request", async () => {
+test("a role change or credential grant through the agent runs only once the admin approves that exact request", async () => {
   const s = await start();
   try {
-    const headers = { "x-agent-capability": await capFor("admin-alice"), "content-type": "application/json" };
-    const call = async (method: string, path: string, body?: object, signed = {}) =>
+    const token = await capFor("admin-alice");
+    const headers = { "x-agent-capability": token, "content-type": "application/json" };
+    const call = async (method: string, path: string, body?: object) =>
       (
         await fetch(`${s.base}${path}`, {
           method,
-          headers: { ...headers, ...signed },
+          headers,
           ...(body ? { body: JSON.stringify(body) } : {}),
         })
       ).status;
@@ -354,23 +363,28 @@ test("a role change through the agent runs only once the admin approves that exa
       (await s.built.admin.listGrants(tenant)).filter((g) => g.principalId === who).map((g) => g.role);
     const grants = "/v1/admin/grants";
     const change = { principalId: "admin-bob", role: "developer" };
-    const signed = (body: object) => signedBy(s, "admin-alice", { method: "POST", path: grants, body });
+    const signed = (body: object, path = grants, sent = body) =>
+      signedBy(s, "admin-alice", { method: "POST", path, body }, token, { method: "POST", path, body: sent });
     const revokePath = `${grants}/admin-bob?role=owner`;
 
     assert.equal(await call("POST", grants, { principalId: "U9", role: "admin" }), 400, "refused with no card");
     assert.equal(await call("POST", grants, change), 202);
-    assert.equal(await call("POST", grants, change, signed({ ...change, principalId: "U8" })), 403);
+    assert.equal(await signed({ ...change, principalId: "U8" }, grants, change), 403);
     assert.deepEqual(await held("admin-bob"), ["org_admin"]);
 
-    assert.equal(await call("POST", grants, change, signed(change)), 200);
+    assert.equal(await signed(change), 200);
     assert.deepEqual(await held("admin-bob"), ["developer"], "one approval moves the role");
     assert.equal(await call("POST", grants, { principalId: "admin-alice", role: "owner" }), 400, "last org admin");
 
     assert.equal(await call("DELETE", revokePath), 202);
-    const revoke = signedBy(s, "admin-alice", { method: "DELETE", path: revokePath, body: {} });
-    assert.equal(await call("DELETE", revokePath, undefined, revoke), 200);
+    const revoke = { method: "DELETE", path: revokePath };
+    assert.equal(await signedBy(s, "admin-alice", { ...revoke, body: {} }, token, revoke), 200);
     assert.deepEqual(await held("admin-bob"), []);
     assert.equal(await call("DELETE", revokePath), 200, "nothing left to revoke, so no card");
+    const lend = { credentialId: (await s.keychain.save({ ownerId: "U1", service: "github", secret: "s" })).id };
+    assert.equal(await call("POST", "/v1/admin/keychain/grants", lend), 202);
+    assert.equal(await signed(lend, "/v1/admin/keychain/grants"), 200);
+    assert.equal((await s.keychain.listGrants({ ownerId: "U1" })).length, 1);
   } finally {
     await s.close();
   }
@@ -580,12 +594,7 @@ for (const personAuthority of [false, true]) {
       });
       assert.equal(unsigned.status, personAuthority ? 202 : 403);
       if (!personAuthority) return;
-      const write = await fetch(`${s.base}${path}`, {
-        method: "PUT",
-        headers: { ...headers, ...signedBy(s, "admin-alice", { method: "PUT", path, body: { posture: "auto" } }) },
-        body: JSON.stringify({ posture: "auto" }),
-      });
-      assert.equal(write.status, 200);
+      assert.equal(await signedBy(s, "admin-alice", { method: "PUT", path, body: { posture: "auto" } }, cap), 200);
       const read = await fetch(`${s.base}/v1/admin/scopes/${ORG}`, { headers });
       assert.equal(read.status, 200);
       assert.equal(((await read.json()) as { securityPosture: string }).securityPosture, "auto");
@@ -604,19 +613,7 @@ for (const personAuthority of [false, true]) {
         403,
       );
       await s.built.admin.revokeGrant(tenant, { id: "admin-bob", type: "internal" }, "admin-alice", ORG, "org_admin");
-      assert.equal(
-        (
-          await fetch(`${s.base}${path}`, {
-            method: "PUT",
-            headers: {
-              ...headers,
-              ...signedBy(s, "admin-alice", { method: "PUT", path, body: { posture: "strict" } }),
-            },
-            body: JSON.stringify({ posture: "strict" }),
-          })
-        ).status,
-        403,
-      );
+      assert.equal(await signedBy(s, "admin-alice", { method: "PUT", path, body: { posture: "strict" } }, cap), 403);
     } finally {
       await s.close();
     }
@@ -700,17 +697,8 @@ for (const room of [scopeId("channel", "C1"), scopeId("group", "G1")]) {
       }
       const soul = { content: "Open admin configuration sentinel" };
       const soulPath = `/v1/admin/scopes/${target}/soul`;
-      const write = (token = cap) =>
-        fetch(`${s.base}${soulPath}`, {
-          method: "PUT",
-          headers: {
-            ...headers,
-            "x-agent-capability": token,
-            ...signedBy(s, "admin-alice", { method: "PUT", path: soulPath, body: soul }),
-          },
-          body: JSON.stringify(soul),
-        });
-      assert.equal((await write()).status, 200);
+      const write = (token = cap) => signedBy(s, "admin-alice", { method: "PUT", path: soulPath, body: soul }, token);
+      assert.equal(await write(), 200);
       assert.equal(await s.built.config.getSoul(target), "Open admin configuration sentinel");
       const writes = (await s.built.auditLog.events(tenant)).filter((e) => e.action === "soul.update");
       assert.equal(writes.length, 1);
@@ -729,7 +717,7 @@ for (const room of [scopeId("channel", "C1"), scopeId("group", "G1")]) {
           personAuthority ? 200 : 403,
           "only a person's authority may use Open",
         );
-        assert.equal((await write(token)).status, personAuthority ? 200 : 403);
+        assert.equal(await write(token), personAuthority ? 200 : 403);
         const grant = await fetch(`${s.base}/v1/admin/grants`, {
           method: "POST",
           headers: { ...headers, "x-agent-capability": token },
@@ -752,10 +740,10 @@ for (const room of [scopeId("channel", "C1"), scopeId("group", "G1")]) {
         403,
         "Open and a spoofed header cannot grant admin authority",
       );
-      assert.equal((await write(nonAdmin)).status, 403, "Open does not give members admin write access");
+      assert.equal(await write(nonAdmin), 403, "Open does not give members admin write access");
       await s.built.admin.revokeGrant(tenant, { id: "admin-bob", type: "internal" }, "admin-alice", ORG, "org_admin");
       assert.equal((await read()).status, 403, "revocation applies to an existing Open token");
-      assert.equal((await write()).status, 403, "revocation also stops writes on an existing Open token");
+      assert.equal(await write(), 403, "revocation also stops writes on an existing Open token");
     } finally {
       await s.close();
     }
@@ -938,7 +926,6 @@ test("org admin can set and clear another user's session persona", async () => {
   const s = await start();
   try {
     const [adminCap, memberCap] = await Promise.all([capFor("admin-alice"), capFor("U1")]);
-    await s.built.featureFlags.setEnabled("personas", ORG, true, "admin-alice");
     const created = await s.built.app.personas!.create("admin-alice", { name: "Helper" });
     assert.equal(created.status, "ok");
     const session = await s.built.sessions.getOrCreateByThread(

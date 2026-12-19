@@ -60,6 +60,20 @@ function tenantLinks(): UserLinkStore {
       own().delete(aliasId);
       return row;
     },
+    async linksFor(_tenant, aliasIds) {
+      return aliasIds.flatMap((id) => own().get(id) ?? []);
+    },
+    async linksWithOrigin(_tenant, origin) {
+      return [...own().values()].filter((row) => row.origin === origin);
+    },
+    async relink(_tenant, unlink, links) {
+      for (const id of unlink) own().delete(id);
+      return links.map((link) => {
+        const row = { ...link, userId: randomUUID() };
+        own().set(link.principalId, row);
+        return row;
+      });
+    },
   };
 }
 
@@ -439,9 +453,9 @@ test("Slack mention names stay with their tenant; the env bot identity is proces
     "hi <@UB>",
   );
   setDefaultBotIdentity({ username: "Bot" });
-  assert.deepEqual(botIdentityArgs(), { username: "Bot" });
+  assert.deepEqual(botIdentityArgs(undefined, undefined), { username: "Bot" });
   assert.deepEqual(
-    withTenant(B, () => botIdentityArgs()),
+    withTenant(B, () => botIdentityArgs(undefined, undefined)),
     { username: "Bot" },
   );
   setDefaultBotIdentity(undefined);

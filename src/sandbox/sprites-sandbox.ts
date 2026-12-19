@@ -7,6 +7,7 @@ import { retryAfterMs, retryOperation, withTimeout } from "../util/async.ts";
 import { swallow, errMessage } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
 import { createExecProcessSessions, processSessionDir, type ExecProcessIo } from "./exec-process-session.ts";
+import { execDetached } from "./exec-detached.ts";
 import {
   createBackendBlobStaging,
   createExecExport,
@@ -25,6 +26,7 @@ import {
   attemptSnapshot,
   createHomeSnapshotOps,
   HOME_SNAPSHOT_PRUNE,
+  homeRestoreFor,
   snapshotDue,
   type HomeSnapshotStore,
   type SnapshotBookkeeping,
@@ -100,6 +102,7 @@ export function processKeepaliveScript(processId: string): string {
 
 export interface StoredSprite extends SnapshotBookkeeping {
   pending?: boolean;
+  hydrationPending?: boolean;
 }
 
 export interface SpritesSandboxOptions extends BlobStagingOptions {
@@ -119,6 +122,8 @@ export interface SpritesSandboxOptions extends BlobStagingOptions {
   layerToolFiles?: () => readonly LayerInstallFile[];
   onError?: (e: { category: string; code: string; message: string; scopeLabel?: string }) => void;
 }
+
+class SpriteSubmissionUnconfirmed extends Error {}
 
 interface RawExec {
   rc: number;
@@ -155,6 +160,7 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
   const checkpointIntervalMs = opts.checkpointIntervalMs ?? CHECKPOINT_INTERVAL_MS;
 
   const ensured = new Set<string>();
+  const sizeByName = new Map<string, number>();
   const appliedSize = new Map<string, number>();
   const egressPolicyByName = new Map<string, string>();
 
@@ -187,7 +193,8 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
     const exited = new Promise<number>((resolve, reject) => {
       const fail = (detail: string): void => {
         const phase = submissionStarted ? "script submission started; execution unknown" : "script not submitted";
-        reject(new Error(`sprites exec: WebSocket error (${phase}): ${detail}`));
+        const Failure = submissionStarted ? SpriteSubmissionUnconfirmed : Error;
+        reject(new Failure(`sprites exec: WebSocket error (${phase}): ${detail}`));
       };
       cmd.on("error", (e) => fail(withoutSdkUrl(e.message)));
       cmd.once("exit", (code) => {
@@ -305,7 +312,8 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
     egressPolicyByName.set(name, want);
   }
 
-  async function applyResources(name: string, memoryGb?: number): Promise<void> {
+  async function applyResources(name: string): Promise<void> {
+    const memoryGb = sizeByName.get(name);
     if (memoryGb === undefined || appliedSize.get(name) === memoryGb) return;
     await attempt(`resources policy ${name}`, () =>
       sprite(name).updateResourcesPolicy({ memory: { limitMB: memoryGb * 1024 } }),
@@ -323,12 +331,16 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
     }
   }
 
-  async function deleteSprite(name: string): Promise<void> {
+  async function deleteInstance(name: string): Promise<void> {
     try {
       await retrySpritesControl(() => client.deleteSprite(name));
     } catch (e) {
       if (!isMissing(e)) throw new Error(`sprites delete ${name}: ${spritesErrorDetail(e)}`, { cause: e });
     }
+  }
+
+  async function deleteSprite(name: string): Promise<void> {
+    await deleteInstance(name);
     await initializationStore.delete(name);
   }
 
@@ -337,6 +349,7 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
         label: "sprites",
         homeDir: HOME_DIR,
         homeTarPath: HOME_TAR,
+        network: opts,
         prunePaths: [
           ...HOME_SNAPSHOT_PRUNE,
           ...ephemeralCredLinkPaths(opts.credentialPaths ?? []).map(({ rel }) => `./${rel}`),
@@ -344,7 +357,22 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
         store: opts.snapshots,
         io: {
           runCommand: async (name, script, timeoutMs) => {
-            const r = await execRaw(name, script, Math.ceil(timeoutMs / 1000));
+            const seconds = Math.ceil(timeoutMs / 1000);
+            const r =
+              seconds <= KEEPALIVE_RENEW_SEC
+                ? await execRaw(name, script, seconds)
+                : await execDetached(
+                    "sprites",
+                    execRaw,
+                    "/tmp",
+                    name,
+                    `mask=$(umask); umask 077; (umask "$mask"; exec setsid timeout -k 5 ${seconds} sh -c ${shq(script)})`,
+                    seconds,
+                    {
+                      atomicCompletion: true,
+                      lostLaunchReply: (error) => error instanceof SpriteSubmissionUnconfirmed,
+                    },
+                  );
             return { exitCode: r.code, stdout: r.stdout, stderr: r.stderr };
           },
           readFileBytes: readAbsBytes,
@@ -427,30 +455,37 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
     exec: execRaw,
     writeAbsBytes,
     readAbsBytes,
-    ensureResident(name, onStatus, memoryGb) {
+    ensureResident(name, onStatus) {
       return withLifecycle(name, async () => {
-        const pending = (await initializationStore.get(name))?.pending;
+        const stored = await initializationStore.get(name);
+        const pending = stored?.pending;
         if (ensured.has(name) && !pending) return { coldStart: false };
-        const exists = await spriteExists(name);
-        if (exists && !pending) {
-          await applyResources(name, memoryGb);
-          ensured.add(name);
-          return { coldStart: false };
-        }
-        await initializationStore.put(name, { pending: true });
-        onStatus?.("Preparing the sandbox…");
         const scope = base.scopeFor(name);
+        const exists = await spriteExists(name);
+        const restore = homeRestoreFor(scope, homeSnapshots, stored?.hydrationPending, exists && pending);
+        if (exists && (!pending || !restore)) {
+          await applyResources(name);
+          if (pending) await initializationStore.delete(name);
+          ensured.add(name);
+          return { coldStart: !!pending };
+        }
+        if (exists) {
+          forget(name);
+          await deleteInstance(name);
+        }
+        await initializationStore.put(name, { pending: true, hydrationPending: !!restore });
+        onStatus?.("Preparing the sandbox…");
         try {
-          if (!exists) await attempt(`create ${name}`, () => client.createSprite(name, { waitForCapacity: true }));
-          await applyResources(name, memoryGb);
-          const hydrated = homeSnapshots && scope ? await homeSnapshots.hydrateHome(scope, name) : false;
+          await attempt(`create ${name}`, () => client.createSprite(name, { waitForCapacity: true }));
+          await applyResources(name);
+          const hydrated = restore ? await restore(name) : false;
           await initializationStore.delete(name);
           ensured.add(name);
           return { coldStart: !hydrated };
         } catch (e) {
           forget(name);
           reportError("sandbox_hydrate", "hydrate_failed", errMessage(e), scope);
-          await deleteSprite(name).catch((deleteErr) =>
+          await deleteInstance(name).catch((deleteErr) =>
             swallow("sprites-sandbox: delete after failed hydrate", deleteErr),
           );
           throw e;
@@ -461,6 +496,7 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
     async recreateScratch(name) {
       if (await spriteExists(name)) await deleteSprite(name);
       await attempt(`create ${name}`, () => client.createSprite(name, { waitForCapacity: true }));
+      await applyResources(name);
       ensured.add(name);
     },
     deleteInstance: deleteSprite,
@@ -543,7 +579,14 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
     listProcesses: procSessions.listProcesses,
     ...execFileOps,
     ...blobStaging,
-    provision: base.provision,
+    async provision(scope, provOpts) {
+      if (!provOpts?.scratch) {
+        const name = nameFor(scope);
+        if (provOpts?.memoryGb) sizeByName.set(name, provOpts.memoryGb);
+        else sizeByName.delete(name);
+      }
+      return base.provision(scope, provOpts);
+    },
     run: base.run,
     writeFileBytes: base.writeFileBytes,
     writeFile: base.writeFile,
@@ -622,8 +665,16 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
         withLifecycle(name, async () => {
           await requireInitialized(name);
           if (memoryGb !== undefined) {
+            const previous = sizeByName.get(name);
+            sizeByName.set(name, memoryGb);
             appliedSize.delete(name);
-            await applyResources(name, memoryGb);
+            try {
+              await applyResources(name);
+            } catch (error) {
+              if (previous === undefined) sizeByName.delete(name);
+              else sizeByName.set(name, previous);
+              throw error;
+            }
           }
           forget(name);
           const s = sprite(name);

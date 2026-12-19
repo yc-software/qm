@@ -282,6 +282,7 @@ describe("ui canvas and ui observe", () => {
     assert.match(script.headers.get("content-type") ?? "", /^application\/javascript/);
     assert.equal(script.headers.get("x-content-type-options"), "nosniff");
     assert.equal(script.headers.get("cache-control"), "no-store");
+    assert.equal(script.headers.get("service-worker-allowed"), null);
     assert.equal(
       await script.text(),
       `((canvas) => {\ncanvas.send('hi')\n})(window.qmUiCanvasTake?.(${JSON.stringify(sessionId)}, ${rev}));\n`,
@@ -292,6 +293,15 @@ describe("ui canvas and ui observe", () => {
       });
       assert.equal(included.status, 403, site);
     }
+    for (const h of [{ "service-worker": "script" }, { "sec-fetch-dest": "serviceworker" }] as Record<string, string>[])
+      assert.equal(
+        (
+          await fetch(`${browserBase}/api/ui-canvas/${sessionId}/script.js?rev=${rev}`, {
+            headers: { cookie: owner, "sec-fetch-site": "same-origin", ...h },
+          })
+        ).status,
+        403,
+      );
     const stale = await browser(owner, "GET", `/api/ui-canvas/${sessionId}/script.js?rev=${rev - 1}`);
     assert.deepEqual([stale.status, await body(stale)], [409, { error: "stale_revision" }]);
     assert.equal((await browser(browserSessionCookie("U2"), "GET", `/api/ui-canvas/${sessionId}`)).status, 404);

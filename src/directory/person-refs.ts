@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { foldPrincipalId } from "../../plugins/chassis/src/principal-id.ts";
 
 export interface PrincipalLinkResolver {
   canonical(key: string): string | undefined;
@@ -19,10 +20,7 @@ export function principalLinks(): PrincipalLinkResolver | null {
   return links;
 }
 
-export function foldPrincipalId(id: string | null | undefined): string {
-  const s = (id ?? "").trim();
-  return s.includes("@") ? s.toLowerCase() : s;
-}
+export { foldPrincipalId };
 
 const HEX = "0123456789abcdef";
 

@@ -1,0 +1,133 @@
+.layout {
+  --bot-details-w: 300px;
+}
+.bot-details {
+  --details-amber: var(--awaiting-dot, var(--warning));
+  flex: 0 0 var(--bot-details-w);
+  box-sizing: border-box;
+  min-height: 0;
+  padding: 12px 14px 20px;
+  overflow-y: auto;
+  border-left: 1px solid var(--border);
+  background: var(--background);
+}
+.bot-details[hidden] {
+  display: none;
+}
+.bot-details-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.bot-details-actions {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+}
+.bot-details-actions .session-menu-btn {
+  flex: none;
+  opacity: 1;
+}
+.bot-details h2 {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--font-15);
+  font-weight: 650;
+  line-height: 1.3;
+}
+.bot-details-name,
+.bot-details-role {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bot-details-role {
+  color: var(--muted-foreground);
+  font-size: var(--font-13);
+  font-weight: 400;
+}
+.bot-details-role svg {
+  display: inline-block;
+  margin-right: 4px;
+  vertical-align: -1px;
+}
+.bot-details-attention {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 10px 0 0;
+  color: var(--details-amber);
+  font-size: var(--font-13);
+  font-weight: 650;
+}
+.bot-details-attention > span {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.bot-details-section {
+  margin-top: 16px;
+}
+.bot-details-section h3 {
+  margin: 0 0 3px;
+  color: var(--muted-foreground);
+  font-size: var(--font-13);
+  font-weight: 500;
+}
+.bot-main-chat {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  box-sizing: border-box;
+  width: 100%;
+  height: 36px;
+  margin-top: 12px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: none;
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(--font-14);
+  font-weight: 550;
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+.bot-main-chat > svg {
+  flex: none;
+  color: var(--muted-foreground);
+}
+.bot-main-chat > span:first-of-type {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+}
+.bot-main-chat:hover {
+  background: var(--row-hover);
+}
+.bot-main-chat.current {
+  border-color: transparent;
+  background: var(--row-active);
+}
+.bot-details .session-row {
+  margin: 0 -8px;
+}
+.bot-details button.session {
+  border: 0;
+  font: inherit;
+  font-size: var(--session-title-size);
+  line-height: 1.4;
+  text-align: left;
+}
+@media (max-width: 1180px) {
+  .layout {
+    --bot-details-w: 24vw;
+  }
+  .layout.bot-rail-shown .bot-rail {
+    width: var(--bot-rail-w, var(--bot-details-w));
+  }
+}

@@ -167,6 +167,7 @@ test("every helper call keeps its work's context and names its own purpose", asy
         session,
         message: "anyone around?",
         recentContext: "",
+        assistant: "QM",
         systemPrompt: "",
         history: [],
         recordModelCall: () => {},

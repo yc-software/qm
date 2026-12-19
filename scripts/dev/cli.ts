@@ -130,7 +130,6 @@ if (opts.surface && opts["no-slack"] && opts.surface !== "web") {
 }
 let withSlack = requestedSurface === "slack" || requestedSurface === "both";
 let withWeb = requestedSurface !== "slack";
-const devCallerEnv = (): Record<string, string> => ({ ...callerEnvSnapshot(), DEV_INSTANCE_ORG_ID: orgId });
 
 async function legacyTeardown(lease: LeaseInfo): Promise<void> {
   for (const name of ["portal", "web", "web-build", "slack", "core", "tunnel", "supervisor"]) {
@@ -238,7 +237,7 @@ async function bootOnSlot(slot: string, worktree: string, branch: string): Promi
     if (swept.swept.length) out(`swept ${swept.swept.length} orphaned process(es) holding ${slot}'s Slack app token`);
   }
 
-  const callerEnv = devCallerEnv();
+  const callerEnv = callerEnvSnapshot(orgId);
   const canaryChannel = (tokens?.canaryChannel ?? "") || callerEnv.DEV_INSTANCE_CANARY_CHANNEL || "";
   writeFileSync(
     join(lock, "boot-spec.json"),
@@ -348,7 +347,7 @@ async function cmdUp(): Promise<number> {
           sock,
           "POST",
           "/reload",
-          { callerEnv: devCallerEnv(), force: opts.force },
+          { callerEnv: callerEnvSnapshot(orgId), force: opts.force },
           300_000,
         );
         emitJson(res.body);
