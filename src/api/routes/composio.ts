@@ -154,7 +154,7 @@ export interface ComposioAccountRecord {
   status?: unknown;
   is_disabled?: unknown;
   toolkit?: { slug?: unknown };
-  state?: { val?: { displayName?: unknown } };
+  state?: { val?: { displayName?: unknown; scope?: unknown } };
 }
 
 export function accountLabel(item: ComposioAccountRecord): { displayName?: string } {
@@ -373,17 +373,30 @@ function scopeName(scope: string): string {
   return scope.slice(scope.lastIndexOf("/") + 1) || scope;
 }
 
-async function missingScopes(
+async function scopeReport(
   ctx: ApiCtx,
   key: string,
-  account: { id: string; created_at?: unknown },
+  account: ComposioAccountRecord & { id: string; created_at?: unknown },
   config: Scopes,
-): Promise<string[]> {
-  if (!config.scopes.length || config.updatedAt <= Date.parse(String(account.created_at))) return [];
-  const asked = await scopesOf(ctx, key, "connected_accounts", account.id, (body) => body.requested_scopes);
-  if (!asked.scopes.length) return [];
-  const names = new Set(asked.scopes.map(scopeName));
-  return config.scopes.filter((scope) => !names.has(scopeName(scope)));
+): Promise<{ missingScopes: string[]; grantReported?: boolean }> {
+  const gmail = account.toolkit?.slug === "gmail";
+  const grant = gmail ? account.state?.val?.scope : undefined;
+  const parts = Array.isArray(grant) ? grant : [grant];
+  const reported = parts.every((part) => typeof part === "string") ? parts.join(" ").trim() : "";
+  const grantReported = gmail ? Boolean(reported) : undefined;
+  const empty = { missingScopes: [], grantReported };
+  if (!config.scopes.length) return empty;
+  let scopes: string[];
+  if (reported) {
+    scopes = reported.split(" ").filter(Boolean);
+  } else {
+    if (config.updatedAt <= Date.parse(String(account.created_at))) return empty;
+    const asked = await scopesOf(ctx, key, "connected_accounts", account.id, (body) => body.requested_scopes);
+    scopes = asked.scopes;
+  }
+  if (!scopes.length) return empty;
+  const names = new Set(scopes.map(scopeName));
+  return { missingScopes: config.scopes.filter((scope) => !names.has(scopeName(scope))), grantReported };
 }
 
 async function connections(ctx: ApiCtx): Promise<void> {
@@ -435,7 +448,7 @@ async function connections(ctx: ApiCtx): Promise<void> {
           toolkit: item.toolkit.slug,
           userId: item.user_id,
           ...accountLabel(item),
-          missingScopes: await missingScopes(ctx, access.key!, item, configs.get(item.auth_config?.id) ?? NO_SCOPES),
+          ...(await scopeReport(ctx, access.key!, item, configs.get(item.auth_config?.id) ?? NO_SCOPES)),
         })),
       )),
       ...external

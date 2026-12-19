@@ -17,6 +17,9 @@ test("with several accounts for one app, each is reconnected from its own row", 
   });
   try {
     await h.boot();
+    const picker = connectWidget({ toolkit: "" });
+    await settle(() => picker.querySelectorAll(".connection-connected > li").length === 2);
+    assert.ok(picker.querySelector('[aria-label="Gmail needs new permissions. Add another account"]'));
     const widget = connectWidget();
     const rows = () => [...widget.querySelectorAll<HTMLElement>(".connection-connected > li")];
     await settle(() => rows().length === 2);
