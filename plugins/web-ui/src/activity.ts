@@ -2,6 +2,7 @@ import "./activity.css";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { errMessage } from "../../chassis/src/errors";
 import {
+  askedOnce,
   asksViewer,
   botsOf,
   loadPersonalRoutines,
@@ -43,6 +44,7 @@ import {
   sessionTitle,
   showsUnread,
   shownSessions,
+  watchAskingTrees,
 } from "./sessions";
 import { appState, botRailLayout } from "./shell-state";
 import { renderSidebarTop, replacePanePreservingFocus, switchView } from "./shell";
@@ -124,8 +126,10 @@ function avatar(bot: RailBot, size: number, state: BotState = "resting"): Templa
 }
 
 function sessionsNeedingYou(live: ReadonlySet<string>): CoreSession[] {
-  return needsYou(shownSessions(), live)
-    .filter((session) => asksViewer(session) || (showsUnread(session) && !!session.mentions))
+  const open = needsYou(shownSessions(), live);
+  const asked = new Set(askedOnce(open.filter(asksViewer)));
+  return open
+    .filter((session) => asked.has(session) || (showsUnread(session) && !!session.mentions))
     .sort((a, b) => activityOf(b) - activityOf(a));
 }
 
@@ -323,6 +327,11 @@ function drawActivity(needs: readonly CoreSession[], live: ReadonlySet<string>):
 export function syncActivity(): void {
   if (!botRailLayout()) return;
   const live = liveThreads();
+  watchAskingTrees(
+    shownSessions().flatMap((row) =>
+      row.type !== "dm" && !row.parentSessionId && row.subagents?.asking ? [row.id] : [],
+    ),
+  );
   const needs = sessionsNeedingYou(live);
   if (needs.length !== badge) {
     badge = needs.length;

@@ -16,9 +16,9 @@ export function attributeAuthors(
 ): void {
   for (const message of messages) {
     const sent = message as { role?: string; speakerId?: string; authorId?: string; speaker?: string };
-    if ((sent.role !== "user" && sent.role !== "user-with-attachments") || !sent.authorId) continue;
+    if (sent.role !== "user" && sent.role !== "user-with-attachments") continue;
     sent.speakerId ??= sent.authorId;
-    sent.speaker ??= nameOf(sent.authorId);
+    if (sent.speakerId) sent.speaker ??= nameOf(sent.speakerId);
   }
 }
 

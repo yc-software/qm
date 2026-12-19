@@ -75,6 +75,30 @@ export function asksViewer(session: CoreSession): boolean {
   return session.type === "dm" || Boolean(session.approvals?.pending || session.subagents?.asking);
 }
 
+export function askedOnce(asking: readonly CoreSession[]): CoreSession[] {
+  const parents = new Map(sessionsState.list.map((row) => [row.id, row.parentSessionId]));
+  const above = new Map(
+    asking.map((session) => {
+      const ids = new Set<string>();
+      for (let at = session.parentSessionId; at && at !== session.id && !ids.has(at); at = parents.get(at)) ids.add(at);
+      return [session, ids] as const;
+    }),
+  );
+  const asked = new Set(asking.map((session) => session.id));
+  const listedBelow = new Map<string, number>();
+  for (const session of asking)
+    if (session.type !== "dm" && session.approvals?.pending)
+      for (const id of above.get(session)!) listedBelow.set(id, (listedBelow.get(id) ?? 0) + 1);
+  return asking.filter((session) => {
+    if (session.type === "dm") return ![...above.get(session)!].some((id) => asked.has(id));
+    return Boolean(session.approvals?.pending) || (session.subagents?.asking ?? 0) > (listedBelow.get(session.id) ?? 0);
+  });
+}
+
+export function askingSessions(sessions: readonly CoreSession[], live: ReadonlySet<string>): CoreSession[] {
+  return askedOnce(waitingSessions(sessions, live).filter(asksViewer));
+}
+
 export function railPresence(bot: RailBot, sessions: readonly CoreSession[], live: ReadonlySet<string>): BotState {
   return botState(
     sessions.some((session) => rowIndicators(session, live).working || session.subagents?.running),
@@ -114,7 +138,7 @@ export function botsOf(sessions: readonly CoreSession[], live: ReadonlySet<strin
       const waiting = waitingSessions(group, live);
       const lead =
         group.find((session) => rowIndicators(session, live).working) ??
-        waiting.find(asksViewer) ??
+        askedOnce(waiting.filter(asksViewer))[0] ??
         waiting[0] ??
         group[0]!;
       return { bot, state: railPresence(bot, group, live), sessions: group, lead };
@@ -416,7 +440,7 @@ export function showBotDetails(open: boolean): void {
 
 function detailsTpl(bot: RailBot, sessions: readonly CoreSession[], live: ReadonlySet<string>): TemplateResult {
   const persona = bot.persona;
-  const waiting = waitingSessions(sessions, live).filter(asksViewer);
+  const waiting = askingSessions(sessions, live);
   const main = mainChatOf(bot.key, sessions);
   const listed = sessions.filter(
     (session) =>

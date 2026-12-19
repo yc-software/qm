@@ -1043,7 +1043,10 @@ test("run snapshots expose authorized durable web input with safe attachment met
     },
   });
   const fromSession = (await built.app.getRun(sent.run.id, run.request.actor.id))?.input;
-  assert.deepEqual([fromSession?.speakerId, fromSession?.speaker], [undefined, "Pat Lee"]);
+  assert.deepEqual(
+    [fromSession?.speakerId, fromSession?.authorId, fromSession?.speaker],
+    [undefined, run.request.actor.id, "Pat Lee"],
+  );
   for (const text of ["", "   "]) {
     const opener = await built.runs.enqueue({
       sessionId: run.sessionId,

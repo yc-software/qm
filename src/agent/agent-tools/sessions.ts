@@ -400,14 +400,20 @@ export function sessionTools(kit: ToolKit) {
         if (result.refused) outcome = `, but your message was refused there: ${result.refused}`;
         else if (p.text) outcome = " and is working on the message you gave it";
         let where = "in the sidebar";
-        if (result.besideChat) where = "beside this conversation for everyone in it";
-        else if (result.onlyRequester)
-          where = "only in the sidebar of the person who asked: nobody else in this conversation can open it";
+        let audience = "";
+        if (result.besideChat) {
+          where = "beside this conversation";
+          audience =
+            ' Everyone in this chat can read and continue it: say "everyone in this chat" rather than listing names.';
+        } else if (result.onlyRequester) {
+          where = "in the sidebar of the person who asked";
+          audience = " Nobody else in this conversation can open it.";
+        }
         return recordResult(
           callId,
           { tool: "sessions", action: p.action, sessionId: result.sessionId, title: result.title },
           text(
-            `${p.action === "fork" ? "Forked this conversation into" : "Started"} session "${result.title}" (sessionId ${result.sessionId}). It appears ${where}${outcome}.`,
+            `${p.action === "fork" ? "Forked this conversation into" : "Started"} session "${result.title}" (sessionId ${result.sessionId}). It appears ${where}${outcome}.${audience}`,
           ),
         );
       }

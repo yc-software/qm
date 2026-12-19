@@ -79,7 +79,8 @@ function multiplayer(session: CoreSession, path = "/", older = false, sent: stri
       if (saved) return Response.json({ session: { ...saved, ...JSON.parse(String(init.body)) } });
       const read = all.find((candidate) => request.startsWith(`/api/sessions/${candidate.id}?`));
       const asked = item("UserMessage", { seq: 1, text: "Check the flags.", author: "ada" });
-      if (read) return Response.json({ session: read, items: read === check ? [asked] : [] });
+      const stored = { ...read, awaitingInput: undefined, approvals: undefined, subagents: undefined };
+      if (read) return Response.json({ session: stored, items: read === check ? [asked] : [] });
       if (request === "/api/sessions/check/participants")
         return Response.json({ chat: { members: [{ principalId: "ada", displayName: "Ada Reyes" }] } });
       const paged = request.startsWith("/api/sessions?") ? new URL(request, "http://test").searchParams : null;
@@ -100,6 +101,7 @@ function multiplayer(session: CoreSession, path = "/", older = false, sent: stri
 }
 
 const texts = (selector: string) => [...document.querySelectorAll(selector)].map((el) => el.textContent?.trim());
+const activityLabel = () => document.querySelector('#sidebar-top [data-view="activity"]')?.getAttribute("aria-label");
 
 test("the bots column lists channels with their busy bots, and a channel opens with its own details", async () => {
   const sent: string[] = [];
@@ -180,10 +182,36 @@ test("a session started from a shared chat opens beside it", async () => {
     assert.deepEqual(texts("#main .split-pane-title-text").sort(), ["check", "huddle"]);
     assert.equal(panel.querySelector(".bot-details-name")?.textContent, "huddle");
     assert.equal(panel.querySelector(".bot-details-attention")?.textContent?.trim(), "1 thing needs you");
+    assert.equal(activityLabel(), "Activity, 2 waiting on you");
     await settle(() => texts("#main .others-row .speaker-label").includes("Ada Reyes"));
     document.querySelector<HTMLButtonElement>('#bot-rail [aria-label^="Open QM"]')!.click();
     await settle(() => panel.querySelector(".bot-main-chat.current") !== null);
     assert.deepEqual(texts("#main .split-pane-title-text"), []);
+  } finally {
+    Object.assign(check, { awaitingInput: undefined, approvals: undefined });
+    Object.assign(huddle, { subagents: undefined });
+    await h.close();
+  }
+});
+
+test("an approval in a session a shared chat started is listed once, under that session", async () => {
+  Object.assign(check, { awaitingInput: true, approvals: { pending: 1, latestAt: now } });
+  Object.assign(huddle, { subagents: { running: 0, waiting: 1, asking: 1 } });
+  const h = await multiplayer(check, "/s/check", true);
+  try {
+    h.releaseSessions();
+    await h.boot();
+    await h.sessionsReady();
+    await settle(() => activityLabel() === "Activity, 2 waiting on you");
+    document.querySelector<HTMLAnchorElement>('#sidebar-top [data-view="activity"]')!.click();
+    const named = () => texts('#main [aria-label="Needs you"] .activity-line > span');
+    await settle(() => named().some((line) => line.startsWith("check")));
+    assert.deepEqual(
+      named()
+        .map((line) => line.split(" ")[0])
+        .sort(),
+      ["check", "post"],
+    );
   } finally {
     Object.assign(check, { awaitingInput: undefined, approvals: undefined });
     Object.assign(huddle, { subagents: undefined });
@@ -210,10 +238,7 @@ test("Activity groups what needs the person, working bots, routines and today's 
     assert.deepEqual(texts('#main [aria-label="Needs you"] .activity-preview'), ["Schedule the post"]);
     assert.deepEqual(texts("#main .activity-card .activity-text > b"), ["QM"]);
     assert.deepEqual(texts('#main [aria-label="Routines coming up"] .activity-line > b'), ["Monday sweep"]);
-    assert.equal(
-      document.querySelector('#sidebar-top [data-view="activity"]')?.getAttribute("aria-label"),
-      "Activity, 1 waiting on you",
-    );
+    assert.equal(activityLabel(), "Activity, 1 waiting on you");
     const tab = (label: string) =>
       [...document.querySelectorAll<HTMLButtonElement>('#main [role="tab"]')].find((el) =>
         el.textContent?.includes(label),

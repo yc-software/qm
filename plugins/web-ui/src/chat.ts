@@ -444,12 +444,13 @@ export function createChatSurface(
 
   function updateSpeakerLabels(messages: AgentMessage[]): void {
     const open = chatState.forkSession;
-    if (open && open.type !== "dm" && open.id === chatState.sessionId)
-      attributeAuthors(
-        messages,
-        (id) =>
-          chatRoom(open.scopeId, open.id)?.members.find((member) => samePrincipal(member.principalId, id))?.displayName,
-      );
+    if (open && open.type !== "dm" && open.id === chatState.sessionId) {
+      let members: NonNullable<ReturnType<typeof chatRoom>>["members"] | undefined;
+      attributeAuthors(messages, (id) => {
+        members ??= chatRoom(open.scopeId, open.id)?.members ?? [];
+        return members.find((member) => samePrincipal(member.principalId, id))?.displayName;
+      });
+    }
     Object.assign(
       chatState,
       speakerLayout(messages, appState.me, {

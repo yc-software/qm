@@ -30,6 +30,10 @@ test("a shared chat names everyone but the viewer and notes who was added and wh
     path: `/s/${session.id}`,
     session,
     listSessions: [session],
+    api: (request) =>
+      request === `/api/sessions/${session.id}/participants`
+        ? Response.json({ chat: { members: [maya, daniel].map((m) => ({ principalId: m.id, displayName: m.name })) } })
+        : undefined,
     items: [
       said(0, tess, "Mine"),
       item("AgentMessage", { seq: 1, createdAt: 1001, text: "First reply." }),
@@ -87,6 +91,17 @@ test("a shared chat names everyone but the viewer and notes who was added and wh
     }).messages;
     conversation.drawActiveChat();
     assert.deepEqual(rows().at(-1), [true, "Daniel Okafor", "DO"]);
+    const unnamed = [
+      [{ speakerId: maya.id }, [true, "Maya Chen", "MC"]],
+      [{ authorId: daniel.id }, [true, "Daniel Okafor", "DO"]],
+    ] as const;
+    for (const [sender, shown] of unnamed) {
+      const live = { runId: `run-${shown[2]}`, seq: null, text: "No name sent", createdAt: 2001, ...sender };
+      agent.state.messages = continuableMessages(agent.state.messages, live).messages;
+      conversation.drawActiveChat();
+      await settle(() => rows().at(-1)?.[1] === shown[1]);
+      assert.deepEqual(rows().at(-1), shown);
+    }
   } finally {
     await h.close();
   }

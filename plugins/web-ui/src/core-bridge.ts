@@ -614,6 +614,7 @@ export interface RunPoll {
     seq: number | null;
     text: string;
     createdAt: number;
+    authorId?: string;
     speakerId?: string;
     speaker?: string;
     attachments?: Array<{ name: string; mimetype: string; sizeBytes: number }>;
@@ -716,6 +717,7 @@ export function continuableMessages(
       content: input.text,
       timestamp: input.createdAt,
       ...(input.speakerId ? { speakerId: input.speakerId } : {}),
+      ...(!input.speakerId && input.authorId ? { authorId: input.authorId } : {}),
       ...(input.speaker ? { speaker: input.speaker } : {}),
       ...(input.attachments?.length ? { attachments: historyAttachments(input.attachments, input.runId) } : {}),
     };

@@ -4,7 +4,7 @@ import { FileText, Lock, MessagesSquare, Plus, Rocket, Settings2, Users } from "
 import { errMessage } from "../../chassis/src/errors";
 import { openPersonaChat } from "./bot-chat";
 import {
-  asksViewer,
+  askingSessions,
   attentionTpl,
   botDetailsShown,
   detailsToggleTpl,
@@ -13,7 +13,6 @@ import {
   routineRowsTpl,
   sessionRows,
   showBotDetails,
-  waitingSessions,
   type BotWork,
   type RailBot,
 } from "./bot-details";
@@ -30,7 +29,6 @@ import {
   openContextDetail,
   type ScopeResourcesView,
 } from "./contexts";
-import type { CoreSession } from "./core-bridge";
 import { fileContentUrl } from "./core-fetch";
 import { UI_BASE } from "./deep-link";
 import { previewFile } from "./file-open.ts";
@@ -109,15 +107,6 @@ function load(channel: Channel): void {
       if (loadedScope === scope) renderList();
     })
     .catch(failed(scope, "web:channel_bots", "Couldn't load every bot here."));
-}
-
-function askingCount(work: readonly CoreSession[], live: ReadonlySet<string>): number {
-  const asking = waitingSessions(work, live).filter(asksViewer);
-  return asking.filter((session) => {
-    if (session.type === "dm" || session.approvals?.pending) return true;
-    const listed = asking.filter((child) => child.parentSessionId === session.id).length;
-    return (session.subagents?.asking ?? 0) > listed;
-  }).length;
 }
 
 function failed(scope: string, source: string, fallback: string): (error: unknown) => void {
@@ -425,7 +414,7 @@ function detailsTpl(channel: Channel, live: ReadonlySet<string>): TemplateResult
           </button>`
         : nothing
     }
-    ${attentionTpl(askingCount(channel.work, live))} ${botsTpl(channel, found, people, live)}
+    ${attentionTpl(askingSessions(channel.work, live).length)} ${botsTpl(channel, found, people, live)}
     <section class="bot-details-section">
       <h3>
         Sessions${

@@ -879,7 +879,7 @@ export function createTurnMethods(
                 createdAt: run.createdAt,
                 ...(personSpokeTurn(run.request, run.request.conversation.kind)
                   ? { speakerId: run.request.actor.id }
-                  : {}),
+                  : { authorId: run.request.actor.id }),
                 ...(run.request.actor.displayName?.trim() ? { speaker: run.request.actor.displayName.trim() } : {}),
                 ...(run.request.attachments?.length
                   ? {

@@ -2302,10 +2302,22 @@ type TreeRefresh = {
   timer: ReturnType<typeof setTimeout> | null;
   running: boolean;
   again: boolean;
+  once: boolean;
   fetches: number;
   applied: number;
 };
 const treeRefreshes = new Map<string, TreeRefresh>();
+let askingTrees: ReadonlySet<string> = new Set();
+
+export function watchAskingTrees(roots: readonly string[]): void {
+  const next = new Set(roots);
+  const changed = [...new Set([...next, ...askingTrees])].filter((id) => next.has(id) !== askingTrees.has(id));
+  askingTrees = next;
+  for (const id of changed) {
+    treeRefresh(id).once = true;
+    refreshTree(id);
+  }
+}
 
 export function refreshTreesFor(threadRef: string): void {
   const row = sessionsState.list.find((s) => s.threadRef === threadRef);
@@ -2338,7 +2350,11 @@ function refreshTreesFrom(id: string): void {
 
 function treeRefresh(rootId: string): TreeRefresh {
   let t = treeRefreshes.get(rootId);
-  if (!t) treeRefreshes.set(rootId, (t = { at: 0, timer: null, running: false, again: false, fetches: 0, applied: 0 }));
+  if (!t)
+    treeRefreshes.set(
+      rootId,
+      (t = { at: 0, timer: null, running: false, again: false, once: false, fetches: 0, applied: 0 }),
+    );
   return t;
 }
 
@@ -2351,20 +2367,29 @@ export function refreshTree(rootId: string): void {
 
 function visibleTree(rootId: string): boolean {
   const panel = appState.botDetailsEl;
-  return openConversationIds().includes(rootId) || (!!panel && !panel.hidden && panel.dataset.root === rootId);
+  return (
+    askingTrees.has(rootId) ||
+    openConversationIds().includes(rootId) ||
+    (!!panel && !panel.hidden && panel.dataset.root === rootId)
+  );
 }
 
 async function runTreeRefresh(rootId: string, t: TreeRefresh): Promise<void> {
   t.timer = null;
-  if (!visibleTree(rootId)) return;
+  const wanted = t.once;
+  t.once = false;
+  if (!wanted && !visibleTree(rootId)) return;
   t.running = true;
   t.at = Date.now();
   const epoch = sessionPatchEpoch;
   const request = ++t.fetches;
   try {
     const children = await fetchSessionChildren(rootId).catch(swallowAs("web-ui: load subagents", null));
-    if (epoch !== sessionPatchEpoch) t.again = true;
-    if (!children || request < t.applied || epoch !== sessionPatchEpoch || !visibleTree(rootId)) return;
+    if (epoch !== sessionPatchEpoch) {
+      t.again = true;
+      t.once ||= wanted;
+    }
+    if (!children || request < t.applied || epoch !== sessionPatchEpoch || !(wanted || visibleTree(rootId))) return;
     t.applied = request;
     sessionsState.list = mergeChildren(sessionsState.list, rootId, children);
     renderList();
@@ -2398,15 +2423,17 @@ async function loadSessionNeighbors(s: CoreSession): Promise<void> {
   const needsParent = Boolean(parentId) && !sessionsState.list.some((row) => row.id === parentId);
   const tree = treeRefresh(s.id);
   const request = ++tree.fetches;
-  const [children, parent] = await Promise.all([
+  const listed = sessionsState.list.some((row) => row.id === s.id);
+  const [children, parent, row] = await Promise.all([
     fetchSessionChildren(s.id).catch(swallowAs("web-ui: load subagents", null)),
     needsParent && parentId
       ? fetchSessionRow({ id: parentId }).catch(swallowAs("web-ui: load parent chat", null))
       : Promise.resolve(null),
+    listed || !s.id ? null : fetchSessionRow({ id: s.id }).catch(swallowAs("web-ui: load opened chat", null)),
   ]);
   let list = sessionsState.list.some((row) => row.id === s.id)
     ? sessionsState.list
-    : upsertSessions(sessionsState.list, [s]);
+    : upsertSessions(sessionsState.list, [row ?? s]);
   if (children && request > tree.applied) {
     tree.applied = request;
     list = mergeChildren(list, s.id, children);
