@@ -2,6 +2,7 @@ import "./activity.css";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { errMessage } from "../../chassis/src/errors";
 import {
+  asksViewer,
   botsOf,
   loadPersonalRoutines,
   openBot,
@@ -17,7 +18,6 @@ import {
 import { approvalAsk } from "./approval-call";
 import { BOT_STATE_LABELS, botStatus, type BotCron, type BotState } from "./bot-presence";
 import { reportHandledError } from "./browser-errors";
-import { asksViewer } from "./channel-details";
 import { channelBotAvatar } from "./channels";
 import { liveTimer, plainText, syncLiveTimers, whenLabel } from "./chat-row";
 import { ensureContexts, scopeCrumb } from "./contexts";

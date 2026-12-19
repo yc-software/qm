@@ -217,7 +217,7 @@ export function ensureDeliveryStream(): void {
         sessionsState.list = list;
         renderList();
         const parentId = list.find((session) => session.threadRef === event.threadRef)?.parentSessionId;
-        if (event.state === "idle" || parentId) scheduleSessionsRefresh();
+        if (event.state !== "working" || parentId) scheduleSessionsRefresh();
         if (parentId) for (const conv of live) if (conv.state.sessionId === parentId) conv.redraw();
         refreshTreesFor(event.threadRef);
       } else {

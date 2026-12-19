@@ -71,10 +71,14 @@ export function routinesOf(bot: RailBot): readonly BotCron[] {
   return (bot.key === PERSONAL_BOT ? personalRoutines : bot.persona?.crons) ?? [];
 }
 
+export function asksViewer(session: CoreSession): boolean {
+  return session.type === "dm" || Boolean(session.approvals?.pending || session.subagents?.asking);
+}
+
 export function railPresence(bot: RailBot, sessions: readonly CoreSession[], live: ReadonlySet<string>): BotState {
   return botState(
     sessions.some((session) => rowIndicators(session, live).working || session.subagents?.running),
-    waitingSessions(sessions, live).length > 0,
+    waitingSessions(sessions, live).some(asksViewer),
     routinesOf(bot).some((cron) => cronNextFire(cron) !== null),
   );
 }
@@ -107,8 +111,12 @@ export function botsOf(sessions: readonly CoreSession[], live: ReadonlySet<strin
   return [...grouped]
     .map(([key, group]) => {
       const bot = railBotOf(key, bots);
+      const waiting = waitingSessions(group, live);
       const lead =
-        group.find((session) => rowIndicators(session, live).working) ?? waitingSessions(group, live)[0] ?? group[0]!;
+        group.find((session) => rowIndicators(session, live).working) ??
+        waiting.find(asksViewer) ??
+        waiting[0] ??
+        group[0]!;
       return { bot, state: railPresence(bot, group, live), sessions: group, lead };
     })
     .sort((a, b) => STATE_RANK[a.state] - STATE_RANK[b.state] || a.bot.name.localeCompare(b.bot.name));
@@ -408,7 +416,7 @@ export function showBotDetails(open: boolean): void {
 
 function detailsTpl(bot: RailBot, sessions: readonly CoreSession[], live: ReadonlySet<string>): TemplateResult {
   const persona = bot.persona;
-  const waiting = waitingSessions(sessions, live);
+  const waiting = waitingSessions(sessions, live).filter(asksViewer);
   const main = mainChatOf(bot.key, sessions);
   const listed = sessions.filter(
     (session) =>

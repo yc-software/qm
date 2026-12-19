@@ -166,7 +166,7 @@ export interface CoreSession {
   sideChat?: { entrySeq: number; quote: string; occurrence: number; expanded: boolean };
   parentSessionId?: string;
   surface?: string;
-  subagents?: { running: number; waiting: number };
+  subagents?: { running: number; waiting: number; asking?: number };
   workingSince?: number;
   workingRun?: string;
   purpose?: string;

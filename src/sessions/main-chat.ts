@@ -14,19 +14,26 @@ const reportsBack = (senderId: string): string =>
   `\n\nThis session was started from another conversation (session ${senderId}). Do the work and answer here as usual. When a turn that conversation asked for ends, your reply is passed back to it automatically, so don't message it yourself.`;
 
 const SHARED_START =
-  "\n\nThis is a shared conversation. A session you start here with sessions new opens beside it for everyone in it to read and continue, keeps its bot and reports back here. Tell the person who will see it before you start one. For work only they should see, use sessions fork, which stays private to them.";
+  "This is a shared conversation. A session you start here with sessions new opens beside it for everyone in it to read and continue, keeps its bot and reports back here. Tell the person who will see it before you start one. For work only they should see, use sessions fork, which stays private to them.";
 
 export const startsSharedSessions = (session: Pick<Session, "scopeId" | "threadRef">): boolean =>
   isSharedChatScope(session.scopeId) && isWebThread(session.threadRef);
 
+export async function sharedStartNote(
+  flags: Pick<FeatureFlagStore, "enabled"> | undefined,
+  principalId: string,
+  session: Pick<Session, "scopeId" | "threadRef">,
+): Promise<string> {
+  return startsSharedSessions(session) && (await botFirstEnabled(flags, principalId)) ? SHARED_START : "";
+}
+
 export async function mainChatTurnFrame(
   flags: Pick<FeatureFlagStore, "enabled"> | undefined,
   principalId: string,
-  turn: { mainChat: boolean; sharedChat: boolean; reportTo?: string; sessionLink?: string },
+  turn: { mainChat: boolean; reportTo?: string; sessionLink?: string },
 ): Promise<string> {
   if (turn.mainChat) return mainChatFrame(turn.sessionLink);
-  if (!(turn.reportTo || turn.sharedChat) || !(await botFirstEnabled(flags, principalId))) return "";
-  return `${turn.reportTo ? reportsBack(turn.reportTo) : ""}${turn.sharedChat ? SHARED_START : ""}`;
+  return turn.reportTo && (await botFirstEnabled(flags, principalId)) ? reportsBack(turn.reportTo) : "";
 }
 
 export function reportContext(

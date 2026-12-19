@@ -4,6 +4,7 @@ import { FileText, Lock, MessagesSquare, Plus, Rocket, Settings2, Users } from "
 import { errMessage } from "../../chassis/src/errors";
 import { openPersonaChat } from "./bot-chat";
 import {
+  asksViewer,
   attentionTpl,
   botDetailsShown,
   detailsToggleTpl,
@@ -29,7 +30,6 @@ import {
   openContextDetail,
   type ScopeResourcesView,
 } from "./contexts";
-import type { CoreSession } from "./core-bridge";
 import { fileContentUrl } from "./core-fetch";
 import { UI_BASE } from "./deep-link";
 import { previewFile } from "./file-open.ts";
@@ -47,6 +47,7 @@ import {
 import { fetchPersona } from "./personas";
 import { loadScopeBots, openSession, renderList, scopeSessionFooter, sessionTitle, startNewChat } from "./sessions";
 import { appState, personasState } from "./shell-state";
+import { rowIndicators } from "./session-list";
 import { samePrincipal } from "./speaker-layout";
 import { tip } from "./tooltip";
 
@@ -76,10 +77,6 @@ export function channelResources(scopeId: string): ScopeResourcesView | undefine
 
 export function channelLoadError(scopeId: string): string {
   return loadedScope === scopeId ? loadError : "";
-}
-
-export function asksViewer(session: CoreSession): boolean {
-  return session.type === "dm" || Boolean(session.approvals?.pending);
 }
 
 export function browsedScope(): string | null {
@@ -199,10 +196,11 @@ function visibility(channel: Channel): string {
   return channel.isPrivate ? "Private channel" : "Public channel";
 }
 
-function botLine(entry: BotWork, people: readonly ChatMember[]): TemplateResult {
-  const idle = entry.state === "resting" || entry.state === "scheduled";
-  const label =
-    entry.state === "waiting" && !asksViewer(entry.lead) ? "Waiting on someone" : BOT_STATE_LABELS[entry.state];
+function botLine(entry: BotWork, people: readonly ChatMember[], live: ReadonlySet<string>): TemplateResult {
+  const quiet = entry.state === "resting" || entry.state === "scheduled";
+  const blocked = quiet && rowIndicators(entry.lead, live).awaiting;
+  const idle = quiet && !blocked;
+  const label = blocked ? "Waiting on someone" : BOT_STATE_LABELS[entry.state];
   return html`<button
     class="channel-line"
     type="button"
@@ -341,7 +339,12 @@ function addBotTpl(scope: string, choices: readonly RailBot[]): TemplateResult |
   )}`;
 }
 
-function botsTpl(channel: Channel, found: ScopeResourcesView | undefined, people: readonly ChatMember[]) {
+function botsTpl(
+  channel: Channel,
+  found: ScopeResourcesView | undefined,
+  people: readonly ChatMember[],
+  live: ReadonlySet<string>,
+) {
   const shared = sharedBots(channel, found);
   const here = new Set(found?.bots.map((bot) => bot.id));
   const choices =
@@ -371,7 +374,7 @@ function botsTpl(channel: Channel, found: ScopeResourcesView | undefined, people
           : nothing
       }
     </h3>
-    ${addBotTpl(channel.scopeId, choices)} ${channel.bots.map((entry) => botLine(entry, people))}
+    ${addBotTpl(channel.scopeId, choices)} ${channel.bots.map((entry) => botLine(entry, people, live))}
     ${shared.map((bot) => sharedBotLine(channel, bot, people))}
   </section>`;
 }
@@ -412,7 +415,8 @@ function detailsTpl(channel: Channel, live: ReadonlySet<string>): TemplateResult
           </button>`
         : nothing
     }
-    ${attentionTpl(waitingSessions(channel.work, live).filter(asksViewer).length)} ${botsTpl(channel, found, people)}
+    ${attentionTpl(waitingSessions(channel.work, live).filter(asksViewer).length)}
+    ${botsTpl(channel, found, people, live)}
     <section class="bot-details-section">
       <h3>
         Sessions${

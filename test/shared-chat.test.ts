@@ -233,6 +233,8 @@ test("a subagent's pending approval moves with the chat, and sessions started fr
     [fork?.session.type, fork?.session.scopeId, spawned?.session.type, spawned?.session.scopeId],
     ["dm", personalScope("owner"), "dm", personalScope("member")],
   );
+  const asks = async (who: string) => (await built.app.sessionRow(who, { id: session.id }))?.subagents?.asking;
+  assert.deepEqual([await asks("owner"), await asks("member")], [1, undefined]);
   await built.approvals.put("OWN", { ...(await built.approvals.get("HELD"))!, sessionId: session.id });
   const waits = async (who: string) => (await built.app.sessionRow(who, { id: session.id }))?.approvals?.pending;
   assert.deepEqual([await waits("owner"), await waits("member")], [1, undefined]);
@@ -247,7 +249,7 @@ test("a session the chat's bot starts stays in the chat, wears its bot, opens fo
     async runTurn(turn) {
       ran.push(turn.session.id);
       const asked = turn.input.includes("split it off");
-      if (asked) told.push(`${turn.systemPrompt}${turn.input}`.includes("for everyone in it to read"));
+      if (asked) told.push(Boolean(turn.environment?.includes("for everyone in it to read")));
       const opened = asked
         ? await turn.tools.sessionSyscalls!.start!({ text: "do the work", title: "Work", fork: false })
         : undefined;
@@ -279,7 +281,7 @@ test("a session the chat's bot starts stays in the chat, wears its bot, opens fo
   const own = (await built.sessions.get(started))!;
   assert.deepEqual([own.type, own.scopeId, own.parentSessionId], ["dm", personalScope("member"), undefined]);
   assert.equal(await built.app.getSessionForViewer(own.id, { actorId: "owner" }), null);
-  assert.deepEqual(told, [true, true, false]);
+  assert.deepEqual(told, [true, false, false]);
   const mine = { scopeId: personalScope("owner") };
   const dm = (await built.app.spawnSession("owner", mine))!.session;
   assert.equal(await built.app.spawnSession("owner", { ...mine, parentSessionId: dm.id }), null);

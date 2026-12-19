@@ -1,6 +1,6 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { html, nothing, type TemplateResult } from "lit";
-import { botKeyIn, railBotOf, type RailBot } from "./bot-details";
+import { asksViewer, botKeyIn, railBotOf, type RailBot } from "./bot-details";
 import { BOT_STATE_LABELS } from "./bot-presence";
 import { channelBotAvatar } from "./channels";
 import { projectIconUrl } from "./project-icon";
@@ -17,7 +17,7 @@ function openSession(sessionId: string | null, personaId: string | undefined): N
   if (resolved?.key.every((part, i) => part === key[i])) return resolved;
   const session = sessionsState.list.find((row) => row.id === sessionId);
   const bot = personaId ?? (session && botKeyIn(session));
-  resolved = { key, bot: bot ? railBotOf(bot) : undefined, asks: Boolean(session?.approvals?.pending) };
+  resolved = { key, bot: bot ? railBotOf(bot) : undefined, asks: !session || asksViewer(session) };
   return resolved;
 }
 

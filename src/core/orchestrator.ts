@@ -45,7 +45,7 @@ import {
   storedContext,
   hiddenFromBotWork,
 } from "../sessions/session-syscalls.ts";
-import { isMainChat, mainChatTurnFrame, reportContext, startsSharedSessions } from "../sessions/main-chat.ts";
+import { isMainChat, mainChatTurnFrame, reportContext, sharedStartNote } from "../sessions/main-chat.ts";
 import { webUiUrl } from "../util/conversation-links.ts";
 import {
   type DocumentInput,
@@ -1212,7 +1212,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       let modeFrame = applyPromptVars(frameMd, frameVars);
       modeFrame += await mainChatTurnFrame(deps.featureFlags, actor.id, {
         mainChat,
-        sharedChat: !!sessionSyscalls && !!storedSession && startsSharedSessions(storedSession),
         reportTo: report.reportTo,
         sessionLink: webUiUrl(deps.publicWebUrl, "/s/"),
       });
@@ -1244,6 +1243,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const turnEvents: string[] = [];
       if (spendLimit) turnEvents.push(spendLimitNote(spendLimit));
       if (personaNote) turnEvents.push(personaNote);
+      const startNote =
+        sessionSyscalls && storedSession && !strictReadOnly && !input.botActor && !input.swarm
+          ? await sharedStartNote(deps.featureFlags, actor.id, storedSession)
+          : "";
+      if (startNote) turnEvents.push(startNote);
       if (input.privateSessionMessage)
         turnEvents.push(
           "This is a private message from another session. You may read context and reply using session.write with the sender session ID. Replies remain private and read-only. Do not open children or interrupt work. Reply only when there is useful information to send; reply chains are bounded.",

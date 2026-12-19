@@ -122,12 +122,12 @@ test("the bots column lists channels with their busy bots, and a channel opens w
     await settle(() => texts("#bot-details .channel-line .tl").includes("Design Critic"));
     assert.equal(panel.querySelector(".bot-details-name")?.textContent, "launch");
     assert.equal(panel.querySelector(".bot-details-attention")?.textContent?.trim(), "1 thing needs you");
-    assert.deepEqual(texts("#bot-details .channel-line .tl"), ["QM", "Design Critic", "Launch Desk"]);
+    assert.deepEqual(texts("#bot-details .channel-line .tl"), ["QM", "Launch Desk", "Design Critic"]);
     assert.deepEqual(texts("#bot-details .session-row[data-session-id] .tl"), ["post", "review", "draft"]);
     assert.deepEqual(texts("#bot-details .channel-line .channel-line-sub"), [
       "Working · draft",
-      "Waiting on someone · review",
       "Needs you · post",
+      "Waiting on someone · review",
     ]);
     await settle(() => panel.textContent?.includes("Monday sweep") === true);
     assert.ok(launch.isConnected && rail.querySelector(".channel-row.active"));

@@ -682,12 +682,13 @@ export function createSessionMethods(
         return [id, { ...ownRunState(run), ...(purpose ? { purpose } : {}) }];
       }),
     );
-    const subagents = new Map<string, { running: number; waiting: number }>();
+    const subagents = new Map<string, NonNullable<Session["subagents"]>>();
     for (const d of descendants) {
       const isWaiting = waiting.has(d.id);
       if (!isWaiting && !workingThreadRefs.has(d.threadRef)) continue;
       const counts = subagents.get(d.rootId) ?? { running: 0, waiting: 0 };
       counts[isWaiting ? "waiting" : "running"]++;
+      if (isWaiting && asked.has(d.id)) counts.asking = (counts.asking ?? 0) + 1;
       subagents.set(d.rootId, counts);
     }
     if (

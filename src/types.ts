@@ -249,7 +249,7 @@ export interface Session {
   watches?: number;
   crons?: number;
   goal?: { objective: string; activeMs: number; runningSince?: number; floor?: Record<string, number> };
-  subagents?: { running: number; waiting: number };
+  subagents?: { running: number; waiting: number; asking?: number };
   workingSince?: number;
   workingRun?: string;
   purpose?: string;
