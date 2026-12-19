@@ -23,6 +23,7 @@ const MAX = 50000;
 const COMPACT_KEY_BYTES = 2000;
 const PROBE_ROWS = 100;
 const PROBED_KEYS = 20;
+const LISTED_KEYS = 5000;
 const KEY_BYTES = "octet_length(action) + octet_length(resource)";
 const COMPACT = `${KEY_BYTES} <= ${COMPACT_KEY_BYTES}`;
 
@@ -129,7 +130,7 @@ export function createPostgresAuditLog(connectionString: string): AuditLog {
           const lookup: unknown[] = [tenant.id, only];
           const found = (
             await run(
-              `SELECT DISTINCT resource FROM audit_resources WHERE tenant_id = $1 AND action = $2 AND ${like(lookup)} LIMIT $${lookup.push(PROBED_KEYS + 1)}`,
+              `SELECT DISTINCT resource FROM audit_resources WHERE tenant_id = $1 AND action = $2 AND ${like(lookup)} LIMIT $${lookup.push(LISTED_KEYS + 1)}`,
               lookup,
             )
           ).map((r) => r.resource as string);
@@ -170,15 +171,34 @@ export function createPostgresAuditLog(connectionString: string): AuditLog {
             }
             return from((await newest(limit)).lo);
           };
+          const sparse = async () => {
+            const sample = Array.from(
+              { length: Math.min(found.length, PROBED_KEYS) },
+              (_, i) => found[Math.floor((i * found.length) / Math.min(found.length, PROBED_KEYS))],
+            );
+            const [row] = await run(
+              `SELECT count(*) AS n FROM unnest($3::text[]) k(key) CROSS JOIN LATERAL (
+                SELECT FROM audit_log WHERE tenant_id = $1 AND action = $2 AND resource = k.key AND ${COMPACT} LIMIT 2
+              ) top`,
+              [tenant.id, only, sample],
+            );
+            return Number(row!.n) < sample.length * 1.5;
+          };
           if (!found.length) return [];
-          if (
-            found.length > PROBED_KEYS ||
-            found.some((key) => Buffer.byteLength(only) + Buffer.byteLength(key) > COMPACT_KEY_BYTES)
-          )
-            return windowed(like, (params, page) => {
-              const where = `${filter(params)} AND ${like(params)}`;
+          const long = found.some((key) => Buffer.byteLength(only) + Buffer.byteLength(key) > COMPACT_KEY_BYTES);
+          const byKey =
+            !long &&
+            (found.length <= PROBED_KEYS ||
+              (scopeLabel === undefined && found.length <= LISTED_KEYS && (await sparse())));
+          if (!byKey) {
+            const match = long
+              ? like
+              : (params: unknown[]) => `strpos(resource, $${params.push(resourceContains)}) > 0`;
+            return windowed(match, (params, page) => {
+              const where = `${filter(params)} AND ${match(params)}`;
               return `SELECT at, id FROM audit_log WHERE ${where} ${order} LIMIT ${page}`;
             });
+          }
           return windowed(
             (params) => `resource = ANY($${params.push(found)}::text[]) AND ${COMPACT}`,
             (params, page) => {

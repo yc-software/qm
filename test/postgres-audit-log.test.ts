@@ -140,7 +140,7 @@ test("pg audit log: broad and sparse filters preserve ties, repeated keys and ot
 });
 
 test("pg audit log: busy keys page exactly whether the recent rate predicts the page or not", { skip }, async () => {
-  for (const keys of [2, 30]) {
+  for (const keys of [2, 30, 350]) {
     await reset();
     const log = createPostgresAuditLog(URL!);
     const ats = [
@@ -148,7 +148,7 @@ test("pg audit log: busy keys page exactly whether the recent rate predicts the 
       ...Array.from({ length: 150 }, (_, i) => 5000 + (i >> 1)),
     ];
     const events = ats.map((at, i) => ({
-      ...ev(at, "use"),
+      ...ev(at, "use", scopeId("personal", i % 3 ? "U1" : "U2")),
       principalId: i % 4 ? "U1" : "U2",
       resource: `key-${i % keys}`,
       detail: String(i),
@@ -156,12 +156,29 @@ test("pg audit log: busy keys page exactly whether the recent rate predicts the 
     log.recordMany!(testTenant, events);
     log.record(testTenant, { ...ev(6000, "other"), resource: "key-1" });
     const expected = events.map((e, i) => ({ e, i })).sort((a, b) => b.e.at - a.e.at || b.i - a.i);
-    for (const [limit, principalId] of [[120], [250], [400], [500], [120, "U2"]] as const) {
-      const page = await log.tail(testTenant, { action: "use", resourceContains: "key-", limit, principalId });
+    const s2 = scopeId("personal", "U2");
+    for (const [limit, principalId, scopeLabel, resourceContains = "key-"] of [
+      [120],
+      [250],
+      [400],
+      [500],
+      [120, "U2"],
+      [60, undefined, s2],
+      [60, undefined, s2, "key-7"],
+    ] as const) {
+      const page = await log.tail(testTenant, {
+        action: "use",
+        resourceContains,
+        limit,
+        principalId,
+        scopeLabel,
+      });
       assert.deepEqual(
         page.map((e) => e.detail),
         expected
           .filter(({ e }) => principalId === undefined || e.principalId === principalId)
+          .filter(({ e }) => scopeLabel === undefined || e.scopeLabel === scopeLabel)
+          .filter(({ e }) => e.resource.includes(resourceContains))
           .slice(0, limit)
           .map(({ e }) => e.detail),
       );
