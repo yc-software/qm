@@ -775,6 +775,7 @@ html:not([data-brand-mark]) .layout.bot-layout.sidebar-closed .brand-mark {
   }
   html[data-qm-desktop="darwin"] .layout.bot-layout.bot-rail-shown:not(.bannered) .bot-inbox-top {
     margin-left: 84px;
+    box-shadow: -84px 0 0 var(--list-bg);
     -webkit-app-region: drag;
     user-select: none;
   }
