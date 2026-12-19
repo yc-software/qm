@@ -36,8 +36,16 @@ const sweep = {
   nextFireAt: now + 3_600_000,
 };
 const desk = { id: "desk", name: "Launch Desk", role: "owner", description: "", crons: [sweep] };
+const critic = { id: "critic", name: "Design Critic", role: "read", description: "", crons: [] };
+const budget = row("budget", {
+  type: "group",
+  scopeId: "group:web:tester:budget",
+  personaId: "desk",
+  lastActivityAt: now - 2000,
+});
+const review = row("review", { ...inLaunch, threadRef: "ch:C1:3", personaId: "critic", lastActivityAt: now - 9000 });
 
-function multiplayer(session: CoreSession, path = "/") {
+function multiplayer(session: CoreSession, path = "/", older = false) {
   return harness({
     path,
     permissions: ["bot-first"],
@@ -49,7 +57,13 @@ function multiplayer(session: CoreSession, path = "/") {
       if (saved) return Response.json({ session: { ...saved, ...JSON.parse(String(init.body)) } });
       const read = all.find((candidate) => request.startsWith(`/api/sessions/${candidate.id}?`));
       if (read) return Response.json({ session: read, items: [] });
-      if (request === "/api/personas") return Response.json({ personas: [desk] });
+      const paged = request.startsWith("/api/sessions?") ? new URL(request, "http://test").searchParams : null;
+      if (paged?.get("shared")) return Response.json({ sessions: [budget], nextCursor: null });
+      if (paged?.get("bot") === "overview" && paged.get("scope") === inLaunch.scopeId)
+        return Response.json({ sessions: [review], nextCursor: null });
+      if (older && paged && !paged.has("bot") && !paged.has("scope") && !paged.has("before"))
+        return Response.json({ sessions: all.filter((chat) => !chat.parentSessionId), nextCursor: "1.older" });
+      if (request === "/api/personas") return Response.json({ personas: [desk, critic] });
       if (request === "/api/crons") return Response.json({ crons: [sweep], visible: [] });
       if (request.startsWith("/api/scope-resources"))
         return Response.json({ files: [], crons: [sweep], webhooks: [], apps: [], skills: [], manageable: true });
@@ -63,7 +77,7 @@ function multiplayer(session: CoreSession, path = "/") {
 const texts = (selector: string) => [...document.querySelectorAll(selector)].map((el) => el.textContent?.trim());
 
 test("the bots column lists channels with their busy bots, and a channel opens with its own details", async () => {
-  const h = await multiplayer(draft);
+  const h = await multiplayer(draft, "/", true);
   try {
     h.releaseSessions();
     await h.boot();
@@ -71,8 +85,10 @@ test("the bots column lists channels with their busy bots, and a channel opens w
     const rail = document.querySelector<HTMLElement>("#bot-rail")!;
     const panel = document.querySelector<HTMLElement>("#bot-details")!;
     await settle(() => rail.querySelector('[aria-label="Channels"] .channel-row') !== null);
+    const chats = () => texts('#bot-rail [aria-label="Direct messages"] .channel-row-name');
+    await settle(() => chats().length === 2);
     assert.deepEqual(texts('#bot-rail [aria-label="Channels"] .channel-row-name'), ["launch"]);
-    assert.deepEqual(texts('#bot-rail [aria-label="Direct messages"] .channel-row-name'), ["huddle"]);
+    assert.deepEqual(chats(), ["huddle", "budget"]);
     const launch = rail.querySelector<HTMLButtonElement>('[aria-label^="Open channel launch"]')!;
     assert.equal(launch.getAttribute("aria-label"), "Open channel launch, 1 unread");
     assert.deepEqual([...launch.querySelectorAll(".bot-avatar")].map((el) => el.getAttribute("data-state")).sort(), [
@@ -81,15 +97,21 @@ test("the bots column lists channels with their busy bots, and a channel opens w
     ]);
     launch.click();
     await settle(() => h.visibleConversation().state.sessionId === "draft");
+    await settle(() => texts("#bot-details .channel-line .tl").includes("Design Critic"));
     assert.equal(panel.querySelector(".bot-details-name")?.textContent, "launch");
     assert.equal(panel.querySelector(".bot-details-attention")?.textContent?.trim(), "1 thing needs you");
-    assert.deepEqual(texts("#bot-details .session-row[data-session-id] .tl"), ["post", "draft"]);
-    assert.deepEqual(texts("#bot-details .channel-line .channel-line-sub"), ["Working · draft", "Needs you · post"]);
+    assert.deepEqual(texts("#bot-details .channel-line .tl"), ["QM", "Launch Desk", "Design Critic"]);
+    assert.deepEqual(texts("#bot-details .session-row[data-session-id] .tl"), ["post", "draft", "review"]);
+    assert.deepEqual(texts("#bot-details .channel-line .channel-line-sub"), [
+      "Working · draft",
+      "Needs you · post",
+      "review",
+    ]);
     await settle(() => panel.textContent?.includes("Monday sweep") === true);
     assert.ok(launch.isConnected && rail.querySelector(".channel-row.active"));
     assert.equal(rail.querySelector(".bot-contact-head.active"), null);
     assert.equal(document.querySelector("#main .pane-bot .pane-bot-name")?.textContent?.trim(), "launch");
-    assert.ok(document.querySelector("#main .pane-bot")?.textContent?.includes("2 bots"));
+    assert.ok(document.querySelector("#main .pane-bot")?.textContent?.includes("3 bots"));
     rail.querySelector<HTMLButtonElement>('[aria-label^="Open QM"]')!.click();
     await settle(() => panel.querySelector(".bot-main-chat.current") !== null);
     assert.equal(rail.querySelector(".channel-row.active"), null);
@@ -122,7 +144,7 @@ test("a session started from a shared chat opens beside it", async () => {
 });
 
 test("Activity groups what needs the person, working bots, routines and today's memories by bot", async () => {
-  const h = await multiplayer(draft, "/activity");
+  const h = await multiplayer(draft, "/activity", true);
   try {
     h.releaseSessions();
     await h.boot();
@@ -141,6 +163,16 @@ test("Activity groups what needs the person, working bots, routines and today's 
       document.querySelector('#sidebar-top [data-view="activity"]')?.getAttribute("aria-label"),
       "Activity, 1 waiting on you",
     );
+    const tab = (label: string) =>
+      [...document.querySelectorAll<HTMLButtonElement>('#main [role="tab"]')].find((el) =>
+        el.textContent?.includes(label),
+      )!;
+    const older = () => texts("#main .archived-toggle").includes("Show more conversations");
+    assert.equal(older(), true);
+    tab("Memory").click();
+    assert.deepEqual(texts("#main .list-group h2"), ["Earlier today"]);
+    assert.equal(older(), false);
+    tab("All").click();
     document.querySelector<HTMLButtonElement>("#main .activity-card button")!.click();
     await settle(() => h.visibleConversation().state.sessionId === "draft");
     assert.equal(h.appState.currentView, "chats");

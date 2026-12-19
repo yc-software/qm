@@ -1146,7 +1146,7 @@ interface SessionPageQuery {
   scopeId?: ScopeId;
   titleQuery?: string;
   bot?: string;
-  shared?: boolean;
+  sharedChats?: boolean;
 }
 
 export type SessionPageStatus = "active" | "archived" | "waiting";

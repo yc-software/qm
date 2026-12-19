@@ -254,11 +254,11 @@ function detailsTpl(channel: Channel, live: ReadonlySet<string>): TemplateResult
 }
 
 export function drawChannelDetails(host: HTMLElement, channel: Channel, live: ReadonlySet<string>): void {
+  load(channel);
   if (!botDetailsShown()) {
     host.hidden = true;
     return;
   }
-  load(channel);
   host.dataset.root = "";
   host.hidden = false;
   render(detailsTpl(channel, live), host);

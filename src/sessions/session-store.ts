@@ -213,7 +213,7 @@ export interface ParticipantPageQuery {
   titleQuery?: string;
   sessionIds?: readonly string[];
   bot?: string;
-  shared?: boolean;
+  sharedChats?: boolean;
 }
 
 export interface ParticipantPage {

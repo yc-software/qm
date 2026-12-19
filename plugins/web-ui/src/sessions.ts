@@ -2383,8 +2383,14 @@ export function loadScopeSessions(scopeId: string): Promise<void> {
 }
 
 export async function loadScopeBots(scopeId: string): Promise<void> {
-  const page = await fetchSessionPage({ limit: SESSION_BATCH_SIZE, bot: BOT_OVERVIEW, scope: scopeId });
-  sessionsState.list = upsertSessions(sessionsState.list, page.sessions);
+  const epoch = sessionPatchEpoch;
+  const page = await fetchSessionPage({
+    limit: SESSION_BATCH_SIZE,
+    bot: BOT_OVERVIEW,
+    scope: scopeId,
+    ...(sessionsState.webOnly ? { surface: "web" } : {}),
+  });
+  if (epoch === sessionPatchEpoch) sessionsState.list = upsertSessions(sessionsState.list, page.sessions);
 }
 
 async function loadSessionNeighbors(s: CoreSession): Promise<void> {

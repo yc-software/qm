@@ -645,7 +645,7 @@ async function listSessions(ctx: ApiCtx): Promise<void> {
     ...(url.searchParams.get("scope") ? { scopeId: url.searchParams.get("scope")! } : {}),
     ...(url.searchParams.get("q")?.trim() ? { titleQuery: url.searchParams.get("q")!.trim() } : {}),
     ...(url.searchParams.get("bot") ? { bot: url.searchParams.get("bot")! } : {}),
-    ...(url.searchParams.get("shared") === "1" ? { shared: true } : {}),
+    ...(url.searchParams.get("shared") === "1" ? { sharedChats: true } : {}),
   });
   const decisions = new Map<string, Promise<boolean>>();
   const decorate = (sessions: Session[]) =>
@@ -668,7 +668,7 @@ async function listBotOverview(ctx: ApiCtx, principalId: string): Promise<void> 
   const scope = ctx.url.searchParams.get("scope");
   const rows = await ctx.app.botOverview(tenantOf(ctx), principalId, {
     ...(surface ? { surface } : {}),
-    ...(scope ? { scopeId: scope as ScopeId } : {}),
+    ...(scope ? { scopeId: scope } : {}),
   });
   const decisions = new Map<string, Promise<boolean>>();
   const sessions = ctx.deps.linkedWebContinuation

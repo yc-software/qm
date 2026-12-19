@@ -42,6 +42,14 @@ import { brandName } from "./ui";
 
 type Filter = "all" | "needs" | "working" | "routines" | "memory";
 
+const EMPTY: Record<Filter, string> = {
+  all: "Nothing needs you, and no bot is working.",
+  needs: "Nothing needs you.",
+  working: "No bot is working.",
+  routines: "No routines are coming up.",
+  memory: "Nothing remembered today.",
+};
+
 interface BotRoutines {
   bot: RailBot;
   next: BotCron;
@@ -116,22 +124,22 @@ function needsRow(session: CoreSession): TemplateResult {
 }
 
 function workCard(entry: BotWork, live: ReadonlySet<string>): TemplateResult {
-  const { state, lead } = entry;
+  const { lead } = entry;
   const busy = new Set([
     ...entry.sessions.filter((session) => rowIndicators(session, live).working),
     ...waitingSessions(entry.sessions, live),
   ]);
-  return html`<article class="activity-card" data-state=${state}>
+  return html`<article class="activity-card">
     <div class="activity-card-top">
-      ${avatar(entry.bot, 40, state)}
+      ${avatar(entry.bot, 40, "working")}
       <span class="activity-text">
         <b dir="auto">${entry.bot.name}</b>
         <span class="activity-line"
-          ><span class="activity-state" data-state=${state}>${BOT_STATE_LABELS[state]}</span
+          ><span class="activity-state">${BOT_STATE_LABELS.working}</span
           ><span dir="auto">${sessionTitle(lead)}</span></span
         >
       </span>
-      ${state === "working" ? liveTimer(true, lead.workingSince ?? activityOf(lead)) : nothing}
+      ${liveTimer(true, lead.workingSince ?? activityOf(lead))}
     </div>
     <p class="activity-where" dir="auto">
       ${placeOf(lead)}${busy.size > 1 ? ` · ${busy.size - 1} more ${busy.size === 2 ? "session" : "sessions"}` : ""}
@@ -240,12 +248,8 @@ function drawActivity(needs: readonly CoreSession[], live: ReadonlySet<string>):
         )}
       </div>
       ${notice ? html`<div class="status" role="alert">${notice}</div>` : nothing}
-      ${
-        groups.length
-          ? listGroupsTpl(groups)
-          : html`<div class="empty compact">Nothing needs you, and no bot is working.</div>`
-      }
-      ${shows("needs") || shows("working") ? moreConversations() : nothing}`,
+      ${groups.length ? listGroupsTpl(groups) : html`<div class="empty compact">${EMPTY[filter]}</div>`}
+      ${shows("needs") ? moreConversations() : nothing}`,
     host,
   );
   syncLiveTimers();

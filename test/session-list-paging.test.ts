@@ -108,19 +108,19 @@ test("the session list pages top-level chats newest first and keeps pinned, arch
   });
 });
 
-test("bot= lists only the personal or one persona's chats, and shared=1 every shared chat", async () => {
+test("bot= lists only the personal or one persona's chats, and shared=1 the shared chats of any bot", async () => {
   await withServer(async (built, get) => {
     const [personal, persona] = [await chat(built, "web:U1:me", "Me"), await chat(built, "web:U1:p", "P")];
     await built.sessions.setPersona(persona.id, "p-1");
     const shared = await built.sessions.getOrCreateByThread("web:U1:g", "group", personalScope("U1"), undefined, "web");
     await built.sessions.addParticipant(shared.id, "U1", "Shared");
-    const led = await built.sessions.getOrCreateByThread("web:U1:led", "group", personalScope("U1"), undefined, "web");
+    const led = await built.sessions.getOrCreateByThread("web:U1:led", "group", "group:web:U1:led", undefined, "web");
     await built.sessions.addParticipant(led.id, "U1", "Led");
     await built.sessions.setPersona(led.id, "p-1");
     for (const [filter, want] of [
       ["bot=personal", [personal]],
       ["bot=p-1", [led, persona]],
-      ["shared=1", [led, shared]],
+      ["shared=1", [led]],
     ] as const)
       assert.deepEqual(
         ((await get(`/v1/sessions?principalId=U1&${filter}`)).body as Page).sessions.map((s) => s.id),

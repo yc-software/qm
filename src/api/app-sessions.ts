@@ -1041,7 +1041,7 @@ export function createSessionMethods(
         ...(query.scopeId ? { scopeId: query.scopeId } : {}),
         ...(query.titleQuery ? { titleQuery: query.titleQuery } : {}),
         ...(query.bot ? { bot: query.bot } : {}),
-        ...(query.shared ? { shared: true } : {}),
+        ...(query.sharedChats ? { sharedChats: true } : {}),
       };
       if (query.status === "waiting") {
         const pending = ((await deps.approvals?.all()) ?? []).filter((record) => record.blocksInput !== false);
