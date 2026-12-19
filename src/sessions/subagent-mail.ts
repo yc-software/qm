@@ -522,7 +522,8 @@ async function askedByMainChat(
 
 type RelayDeps = SubagentMailDeps & { featureFlags?: Pick<FeatureFlagStore, "enabled"> };
 
-const relayId = (run: Run) => `main-chat-relay-${run.id}`;
+const RELAY_MAIL = "main-chat-relay-";
+const relayId = (run: Run) => `${RELAY_MAIL}${run.id}`;
 
 const mayRelay = (run: Run): boolean =>
   !!run.request.sessionSenderId &&
@@ -545,7 +546,7 @@ export async function relayToMainChat(deps: RelayDeps, run: Run, known?: Session
   if (lead === undefined) return;
   const id = relayId(run);
   const sent = await deps.mailbox.sentSince(session.id, mainId, run.startedAt ?? run.createdAt);
-  if (sent.some((message) => message.id !== id)) return;
+  if (sent.some((message) => !message.id.startsWith(RELAY_MAIL))) return;
   const title = session.title?.trim() || session.id;
   const mail = { id, text: renderSubagentMessage({ title, sessionId: session.id }, lead + body) };
   const peerDepth = (run.request.sessionMessageDepth ?? 0) + 1;
