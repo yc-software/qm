@@ -469,7 +469,9 @@ test("runTrigger: silent markers never silence a notification-shaped fire (keych
   assert.equal((await deliveries.pending("slack")).length, 1, "the sentinel is poll-only; an ask notice must deliver");
 });
 
-test("fireAskResolution: a turn that fires but doesn't land falls back to a plain delivery (once)", async () => {
+test("fireAskResolution: a turn that fires but doesn't land falls back to a plain delivery (once)", async (t) => {
+  const warned: string[] = [];
+  t.mock.method(console, "warn", (...args: unknown[]) => void warned.push(args.join(" ")));
   const ask: KeychainAsk = {
     id: "fa11bacc0000",
     credentialId: "c1",
@@ -505,6 +507,7 @@ test("fireAskResolution: a turn that fires but doesn't land falls back to a plai
   await fireAskResolution(refused, ask);
   await fireAskResolution(refused, ask);
   assert.deepEqual(await texts(refused), [fallback], "fallback is plain and at-most-once");
+  assert.match(warned.join("\n"), /ask fa11bacc0000 \(thread none\).*refused: rate limit exceeded/);
   for (const status of ["declined", "expired"] as const) {
     const other = { ...ask, id: `fa11bacc${status}`, status };
     const deps = mkDeps(async () => ({ status: "refused" }) as TurnResult, other);
@@ -576,7 +579,10 @@ test("fireAskResolution: a turn that fires but doesn't land falls back to a plai
       ...mkDeps(async (req) => (seen.push(req), { status: "ok", reply: "ok" }), subagent),
       sessionTree: tree(chain),
     };
+    warned.length = 0;
     await fireAskResolution(deps, subagent);
+    const logged = warned.filter((line) => /agent:main:subagent:x.*no ancestor in its scope/.test(line));
+    assert.equal(logged.length, reached ? 0 : 1, "a wake with nobody to tell leaves its reason in the log");
     assert.deepEqual(
       seen.map((req) => req.conversation.threadRef),
       reached ? [root.threadRef] : [],

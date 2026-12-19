@@ -32,6 +32,11 @@ const UNREACHABLE: TriggerOutcome = {
   note: "the requesting subagent has no ancestor in its scope to tell",
 };
 
+function unheard(what: string, threadRef: string | undefined, outcome: TriggerOutcome): TriggerOutcome {
+  if (outcome.note) swallow(`${what} (thread ${threadRef ?? "none"}): decision wake did not land`, outcome.note);
+  return outcome;
+}
+
 const NOTIFICATION =
   "This is a notification, not an order to resume or repeat anything. Act on the conversation as it stands now: if anyone has since told you to stop, hold or change course, follow that.";
 
@@ -98,11 +103,11 @@ export async function fireAskResolution(
       cron.ownerScopeId !== ask.requesterScopeId ||
       !samePerson(cron.owner, ask.requesterId))
   ) {
-    return {
+    return unheard(`keychain: ask ${ask.id}`, ask.requesterThreadRef, {
       ran: false,
       authzFailed: true,
       note: "the originating cron is unavailable or no longer authorizes this request",
-    };
+    });
   }
   const destination = cron ? cron.destination : ask.requesterDestination;
   const outcome = !recipient
@@ -124,6 +129,7 @@ export async function fireAskResolution(
       });
   if (outcome.inFlight) throw new Error("the credential decision wake is already running for this request");
   if (outcome.ran && (outcome.status === "ok" || outcome.status === "pending_approval")) return outcome;
+  unheard(`keychain: ask ${ask.id}`, ask.requesterThreadRef, outcome);
   if (cronId && (!outcome.ran || outcome.status === "refused")) return outcome;
   if (!outcome.ran && !outcome.authzFailed) {
     const cur = await deps.getAsk?.(ask.id);
@@ -198,6 +204,7 @@ export async function fireDropResolution(
       });
   if (outcome.inFlight) return outcome;
   if (outcome.ran && (outcome.status === "ok" || outcome.status === "pending_approval")) return outcome;
+  unheard(`secret-drop: drop ${drop.id}`, drop.threadRef, outcome);
   if (drop.destination && (await destinationVisible(deps, drop.ownerId, drop.destination))) {
     await deps.deliveries.enqueue({
       destination: withWebTranscriptText(drop.destination),
