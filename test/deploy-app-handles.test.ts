@@ -31,7 +31,7 @@ const SESSION_SECRET = "portal-session-secret";
 const LOGIN_URL = "https://portal.example.com";
 const auditLog = { record() {}, events: async () => [], tail: async () => [] };
 
-function portalSession(claims: { t?: string }): string {
+function portalSession(claims: { t?: string; host?: string }): string {
   const key = createHmac("sha256", SESSION_SECRET).update("portal.session.v1").digest();
   const now = Math.floor(Date.now() / 1000);
   const body = Buffer.from(
@@ -133,6 +133,8 @@ test("a <handle>-<app> host serves the handle's own app, refuses other companies
     const own = await get(port, host, "/reports", portalSession({ t: TEST_TENANT }));
     assert.equal(own.status, 200);
     assert.equal(own.body, "UPSTREAM OK");
+    assert.equal((await get(port, host, "/reports", portalSession({ t: TEST_TENANT, host }))).status, 200);
+    assert.equal((await get(port, host, "/", portalSession({ t: TEST_TENANT, host: "x" }))).status, 302);
     assert.equal(
       (await get(port, host, "/reports", `${portalSession({ t: randomUUID() })}; ${portalSession({ t: TEST_TENANT })}`))
         .status,
