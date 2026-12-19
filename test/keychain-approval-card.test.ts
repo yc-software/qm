@@ -1,11 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createKeychain, type KeychainAsk, type KeychainGrant } from "../src/credentials/keychain.ts";
-import { approvalCardDestination, createKeychainApprovals } from "../src/credentials/keychain-approval.ts";
+import {
+  approvalCardDestination,
+  approvalWaitingDestination,
+  createKeychainApprovals,
+} from "../src/credentials/keychain-approval.ts";
 import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import {
   keychainApprovalMessage,
+  keychainWaitingMessage,
   deliverKeychainCard,
   registerKeychainApprovalActions,
 } from "../src/slack/keychain-approvals.ts";
@@ -308,10 +313,26 @@ test("approval labels use the owner's session title without exposing inaccessibl
   assert.equal(hidden.sessionId, undefined);
 });
 
-test("the card goes where the request came from, never to someone else's DM", () => {
+test("the card reaches only the owner; a shared Slack conversation gets a buttonless waiting line", () => {
   const ask = { id: "a1", ownerId: "alice", requesterId: "bob", requesterScopeId: "channel:C1" } as KeychainAsk;
   const slack = { type: "slack", target: "C1:1.2", audienceScopeId: "channel:C1" } as const;
-  assert.deepEqual(approvalCardDestination({ ...ask, requesterDestination: slack }), { ...slack, keychainAskId: "a1" });
+  const inChannel = { ...ask, requesterDestination: slack };
+  assert.equal(approvalCardDestination(inChannel)!.target, "alice", "a channel ask is decided in the owner's DM");
+  assert.deepEqual(approvalWaitingDestination(inChannel), { ...slack, keychainAskId: "a1" });
+  const group = { type: "group", target: "G1:1.2", audienceScopeId: "group:G1" };
+  const inGroup = { ...ask, requesterScopeId: "group:G1", requesterDestination: group } as KeychainAsk;
+  assert.equal(approvalCardDestination(inGroup)!.target, "alice");
+  assert.equal(approvalWaitingDestination(inGroup)!.target, "G1:1.2");
+  const dm = { type: "slack", target: "D1:1.2", audienceScopeId: personalScope("alice") };
+  const inDm = { ...ask, requesterId: "alice", requesterScopeId: personalScope("alice"), requesterDestination: dm };
+  assert.deepEqual(approvalCardDestination(inDm), { ...dm, keychainAskId: "a1" }, "the owner's own DM keeps it");
+  assert.equal(approvalWaitingDestination(inDm), null);
+  const bookface = {
+    ...ask,
+    requesterDestination: { type: "generic-chat", target: "g", audienceScopeId: "channel:C1" },
+  };
+  assert.equal(approvalCardDestination(bookface)!.target, "g", "hosts that hide others' buttons keep it in place");
+  assert.equal(approvalWaitingDestination(bookface), null);
   const web = { type: "web", target: "web:x" };
   assert.equal(approvalCardDestination({ ...ask, requesterId: "alice", requesterDestination: web }), null);
   assert.equal(
@@ -388,6 +409,56 @@ test("a sub-agent request shows in both sessions, and deciding anywhere syncs th
   const core = { keychainApprovals: f.approvals } as unknown as SlackCoreClient;
   await deliverKeychainCard(core, client, { ...sync!, destination: sync!.destination }, "D1", "9.9", undefined);
   assert.deepEqual(calls, [{ method: "update", ts: "5.5" }], "the original card is updated in place, not reposted");
+});
+
+test("a channel ask shows the channel a waiting line without buttons and settles it on decision", async () => {
+  const f = await fixture();
+  const channel = { type: "slack", target: "C1:7.7", audienceScopeId: "channel:C1" } as const;
+  const { ask } = await f.keychain.createAsk({
+    credentialId: f.ask.credentialId,
+    requesterId: "bob@example.com",
+    requesterScopeId: "channel:C1",
+    requesterDestination: channel,
+    purpose: "Audit the doc",
+  });
+  const [posts, updates]: any[][] = [[], []];
+  const key = `ask:${ask.id}:waiting`;
+  const client = {
+    conversations: {
+      replies: async () => ({
+        messages: posts.length
+          ? [{ ts: "8.8", metadata: { event_type: "qm_delivery", event_payload: { idempotency_key: key } } }]
+          : [],
+      }),
+    },
+    chat: {
+      postMessage: async (a: any) => (posts.push(a), { ts: "8.8" }),
+      update: async (a: any) => updates.push(a),
+    },
+  };
+  const core = { keychainApprovals: f.approvals } as unknown as SlackCoreClient;
+  const waiting = { idempotencyKey: key, destination: approvalWaitingDestination(ask)! };
+  await deliverKeychainCard(core, client, waiting, "C1", "7.7", undefined);
+  assert.equal(posts.length, 1);
+  assert.deepEqual(
+    posts[0].blocks.map((b: any) => [b.type, b.elements[0].text]),
+    [["context", "⏳ Waiting on the credential owner to allow their aws credential here."]],
+  );
+  const view = (await f.approvals.card(ask.id))!;
+  assert.match(keychainWaitingMessage({ ...view, ownerName: "Alice" }).text, /Waiting on Alice/);
+
+  await f.approvals.decide(ask.id, { externalId: "alice@example.com" }, "once");
+  const synced = f.enqueued.filter((d) => d.idempotencyKey?.startsWith(`ask:${ask.id}:`));
+  assert.deepEqual(
+    synced.map((d) => [d.idempotencyKey, d.destination.target]),
+    [
+      [`ask:${ask.id}:resolved`, "alice@example.com"],
+      [`ask:${ask.id}:waiting:resolved`, "C1:7.7"],
+    ],
+  );
+  await deliverKeychainCard(core, client, synced[1]!, "C1", "7.7", undefined);
+  assert.equal(updates[0]?.ts, "8.8", "the waiting line settles in place");
+  assert.match(JSON.stringify(updates[0]!.blocks), /Allowed/);
 });
 
 test("the card is posted without a preview of the conversation it links", async () => {

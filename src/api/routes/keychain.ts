@@ -14,7 +14,11 @@ import { parseScopeId, wornOn } from "../../types.ts";
 import { personaWornBy } from "../../personas/persona-service.ts";
 import { actionApproved } from "../action-approval.ts";
 import { personKey, samePerson } from "../../directory/person.ts";
-import { approvalCardDestination } from "../../credentials/keychain-approval.ts";
+import {
+  approvalCardDestination,
+  approvalWaitingDestination,
+  KEYCHAIN_WAITING_KEY,
+} from "../../credentials/keychain-approval.ts";
 import { sendJson } from "../http.ts";
 import { normalizeInboundExpiresAt } from "../expiry.ts";
 import type { ApiCtx, Route } from "./route.ts";
@@ -451,6 +455,13 @@ const createAsk = keychainRoute(async (ctx, kc, capability) => {
       destination: cardDestination,
       text: notice,
       idempotencyKey: `ask:${ask.id}:notice`,
+    });
+  const waiting = approvalWaitingDestination(ask);
+  if (waiting)
+    await deps.deliveries.enqueue({
+      destination: waiting,
+      text: "Waiting on the credential owner.",
+      idempotencyKey: `ask:${ask.id}:${KEYCHAIN_WAITING_KEY}`,
     });
   if (!existing) {
     audit(ctx, {
