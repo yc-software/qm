@@ -792,14 +792,14 @@ CREATE FUNCTION public.claim_pending_returns(lim integer, after_id text, now big
            AND session_id LIKE 'agent:main:subagent:%' AND id > $2
            UNION
            SELECT * FROM runs WHERE status IN ('done','failed') AND returned_at IS NULL
-           AND report_to IS NOT NULL AND id > $2
+           AND (request::jsonb ->> 'reportTo') IS NOT NULL AND id > $2
            UNION
            SELECT child.* FROM runs wake JOIN runs child
            ON child.tenant_id = wake.tenant_id AND child.id = substring(wake.idempotency_key FROM length('subagent-return:') + 1)
            WHERE wake.status = 'pending' AND wake.attempts = 0 AND wake.turn_user_seq IS NULL
            AND wake.idempotency_key LIKE 'subagent-return:%'
            AND child.status IN ('done','failed')
-           AND (child.session_id LIKE 'agent:main:subagent:%' OR child.report_to IS NOT NULL)
+           AND (child.session_id LIKE 'agent:main:subagent:%' OR (child.request::jsonb ->> 'reportTo') IS NOT NULL)
            AND child.id > $2
          ) pending) due WHERE retry_after <= $3 AND due.tenant_id IN (SELECT qm_serving_tenants()) ORDER BY id LIMIT $1 $_$;
 
@@ -3321,8 +3321,7 @@ CREATE TABLE public.runs (
     preemptions integer DEFAULT 0 NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
     handbacks integer DEFAULT 0 NOT NULL,
-    bot_limited boolean DEFAULT false NOT NULL,
-    report_to text
+    bot_limited boolean DEFAULT false NOT NULL
 );
 
 CREATE SEQUENCE public.runs_seq_seq
@@ -4459,7 +4458,7 @@ CREATE INDEX idx_runs_pending_child_returns ON public.runs USING btree (id) WHER
 
 CREATE INDEX idx_runs_pending_priority ON public.runs USING btree (claim_priority, created_at, seq) WHERE (status = 'pending'::text);
 
-CREATE INDEX idx_runs_pending_reports ON public.runs USING btree (id) WHERE ((status = ANY (ARRAY['done'::text, 'failed'::text])) AND (returned_at IS NULL) AND (report_to IS NOT NULL));
+CREATE INDEX idx_runs_pending_reports ON public.runs USING btree (id) WHERE ((status = ANY (ARRAY['done'::text, 'failed'::text])) AND (returned_at IS NULL) AND (((request)::jsonb ->> 'reportTo'::text) IS NOT NULL));
 
 CREATE INDEX idx_runs_session_active_created ON public.runs USING btree (session_id, created_at DESC) WHERE (status = ANY (ARRAY['pending'::text, 'running'::text]));
 
@@ -5960,4 +5959,5 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0058-u
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0059-ando-workspace', 'd7c6fdfa2c6ff3adb7ba11b8d4e91b80926a801b0a05b8dd69585e7869955be9');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0060-teams-tenant', 'c7d5347780196c2e8e2d87d04d42c11fa9e128cf93caf4a2b0e2f524c9e58dc4');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0061-title-main-chats', 'aaf12c6d5a500cf4915a12e59780b09bdb38cc98302e623b4ddb3a47171de0b4');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0062-run-report-to', 'ee9d0fc5cd0c16c01cf6347db16bfa001598df4014f2b7508ec576d9a6920896');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0062-claim-pending-reports', 'e8b670c3216c1be84605cb65eecab8a757f5d52f8e41e9d41e52eca5eb5535ff');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0063-run-pending-reports-index', 'e82612378799481bd2367c4ab2bb61af75b1c7f7e6a6765bc6c78ca8720bbc9d');

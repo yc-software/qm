@@ -90,7 +90,7 @@ export interface SubagentMailDeps {
   featureFlags?: Pick<FeatureFlagStore, "enabled">;
 }
 
-type ParentMailDeps = Pick<SubagentMailDeps, "mailbox" | "runs" | "maxAttempts" | "prepareRequest">;
+type ParentMailDeps = Pick<SubagentMailDeps, "mailbox" | "runs" | "maxAttempts" | "prepareRequest" | "featureFlags">;
 
 interface ParentSource {
   actor: Principal;
@@ -245,7 +245,9 @@ async function parentTurn(
   if (!originalParent) request.addressed = false;
   if (peer) request.sessionMessageDepth = source.peerDepth;
   const reportTo = peer
-    ? parent.spawnMeta?.reportTo === child.id && child.id
+    ? parent.spawnMeta?.reportTo === child.id &&
+      (await botFirstEnabled(deps.featureFlags, parent.spawnMeta.actor.id)) &&
+      child.id
     : originalParent && initiatingRun?.request.reportTo;
   delete request.reportTo;
   if (reportTo) request.reportTo = reportTo;
@@ -517,7 +519,12 @@ async function deliverReport(deps: SubagentMailDeps, run: Run, quiet: boolean): 
   const main = await deps.sessions.get(mainId);
   if (!main) return true;
   const failed = run.status === "failed" || run.result?.status === "failed";
-  const { kind, body } = mailOf(run, failed, undefined, failed ? 0 : await pendingWork(deps, session));
+  const { kind, body } = mailOf(
+    run,
+    failed,
+    undefined,
+    failed ? 0 : await pendingWork({ ...deps, monitors: undefined }, session),
+  );
   const lead = REPORTED[kind];
   if (lead === undefined) return true;
   const title = session.title?.trim() || session.id;

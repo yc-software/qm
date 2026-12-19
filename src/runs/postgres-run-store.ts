@@ -161,8 +161,8 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
           `WITH _lock AS MATERIALIZED (
              SELECT pg_advisory_xact_lock(hashtextextended(public.qm_bound_tenant()::text || ':' || $2, 1))
            )
-           INSERT INTO runs(id, session_id, status, request, idempotency_key, attempts, max_attempts, created_at, claim_priority, report_to)
-           SELECT $1,$2,'pending',$3,$4,0,$5,$6,$7,$8 FROM _lock
+           INSERT INTO runs(id, session_id, status, request, idempotency_key, attempts, max_attempts, created_at, claim_priority)
+           SELECT $1,$2,'pending',$3,$4,0,$5,$6,$7 FROM _lock
            ON CONFLICT (tenant_id, idempotency_key) DO NOTHING
            RETURNING *, ${NOTIFY_SESSION_AVAILABLE}`,
           [
@@ -173,7 +173,6 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
             maxAttempts,
             Date.now(),
             priority,
-            request.reportTo ?? null,
           ],
         );
         if (rows[0]) return { run: rowToRun(rows[0]), deduped: false };
