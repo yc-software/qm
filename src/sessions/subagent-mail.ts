@@ -27,7 +27,6 @@ import {
   treeSessions,
 } from "./session-syscalls.ts";
 import { snippet } from "../util/text.ts";
-import { mainChatBot } from "../../plugins/chassis/src/main-chat.ts";
 
 const MAIL_ERROR_CAP = 1_000;
 const COMPLETION_WAKE =
@@ -38,16 +37,6 @@ const MESSAGE_DISPLAY = "Subagent sent a message";
 const PEER_WAKE =
   "Another conversation handed you a task. Read it with subagents wait (timeoutMs: 0), then do it, or decline it and tell the sender with sessions send_message and wake:false.";
 const PEER_DISPLAY = "Another conversation handed over a task";
-const REPORT_WAKE =
-  "A session sent this main chat a message. Read it with subagents wait (timeoutMs: 0), then tell the person what they need from it in a line or two, or end without posting when it needs nothing from them.";
-const REPORT_DISPLAY = "A session reported back";
-const FOLLOWUP_WAKE =
-  "The person's main chat sent this session a follow-up. Read it with subagents wait (timeoutMs: 0) and do it here, then tell the main chat the result in a line or two with sessions send_message and wake true.";
-const FOLLOWUP_DISPLAY = "The main chat sent a follow-up";
-export const mainChatSide = (sender: Session, recipient: Session, user: string): "report" | "followup" | undefined => {
-  if (mainChatBot(recipient.threadRef, user)) return "report";
-  return mainChatBot(sender.threadRef, user) ? "followup" : undefined;
-};
 const RESULT_MAIL = "subagent-mail-";
 const returnWakeKey = (runId: string) => `subagent-return:${runId}`;
 
@@ -117,12 +106,11 @@ type ParentMail = Pick<
   "id" | "text" | "wake" | "senderRunId" | "delegatingRunId" | "resultOf" | "peerDepth"
 >;
 
-const messageWake = (id: string, peer = false, side?: "report" | "followup"): ParentWake => {
-  const dedupKey = `subagent-followup:${id}`;
-  if (side === "report") return { dedupKey, text: REPORT_WAKE, displayText: REPORT_DISPLAY };
-  if (side === "followup") return { dedupKey, text: FOLLOWUP_WAKE, displayText: FOLLOWUP_DISPLAY };
-  return { dedupKey, text: peer ? PEER_WAKE : MESSAGE_WAKE, displayText: peer ? PEER_DISPLAY : MESSAGE_DISPLAY };
-};
+const messageWake = (id: string, peer = false): ParentWake => ({
+  dedupKey: `subagent-followup:${id}`,
+  text: peer ? PEER_WAKE : MESSAGE_WAKE,
+  displayText: peer ? PEER_DISPLAY : MESSAGE_DISPLAY,
+});
 
 export const isPeerMessage = (sender: Session, recipient: Session): boolean =>
   sender.id !== recipient.id &&
@@ -334,15 +322,14 @@ export async function wakePeer(
   mail: Pick<SessionMessage, "id" | "text">,
 ): Promise<"woken" | "busy" | "settled" | undefined> {
   if (!isPeerMessage(sender, recipient)) return undefined;
-  const wake = messageWake(mail.id, true, mainChatSide(sender, recipient, source.actor.id));
-  const turn = await parentTurn(deps, sender, recipient, source, mail.text, wake.displayText);
+  const turn = await parentTurn(deps, sender, recipient, source, mail.text, PEER_DISPLAY);
   const marked: ParentMail = {
     ...mail,
     wake: true,
     peerDepth: source.peerDepth,
     ...(source.runId ? { senderRunId: source.runId } : {}),
   };
-  return mailParent(deps, sender, recipient, turn, marked, wake);
+  return mailParent(deps, sender, recipient, turn, marked, messageWake(mail.id, true));
 }
 
 type UnreadMailDeps = ParentMailDeps & {
@@ -382,7 +369,7 @@ async function wakeParentForMail(
   for (const message of await deps.mailbox.wakesFor(parent.id)) {
     const child = await deps.sessions.get(message.senderId);
     const peer = !!child && isPeerMessage(child, parent);
-    const wake = messageWake(message.id, peer, peer ? mainChatSide(child, parent, message.actor.id) : undefined);
+    const wake = messageWake(message.id, peer);
     const existing = await deps.runs.getByDedupKey(wake.dedupKey);
     const outcome =
       existing?.status === "done" ||

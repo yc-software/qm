@@ -366,7 +366,11 @@ export function sessionTools(kit: ToolKit) {
         return recordResult(
           callId,
           { tool: "sessions", action: "list", count: result.sessions.length, ...(p.scope ? { scope: p.scope } : {}) },
-          text(lines.length ? lines.join("\n") : empty),
+          text(
+            lines.length
+              ? [...lines, ...(result.omitted ? [`[${result.omitted} older sessions not shown]`] : [])].join("\n")
+              : empty,
+          ),
         );
       }
       if (p.action === "pin" || p.action === "unpin") {

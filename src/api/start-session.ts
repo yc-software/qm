@@ -24,9 +24,16 @@ export async function startSession(
     : await app.spawnSession(actorId, { scopeId: input.scopeId, ...(input.title ? { title: input.title } : {}) });
   if (!out) return { error: "cannot start a session in this context" };
   if (input.forkOf && input.title) await sessions.updateTitle(out.session.id, input.title);
-  if (input.personaId && (await app.personas?.assign(actorId, out.session, input.personaId))?.status !== "ok") {
-    await app.discardSession(out.session.id, actorId);
-    return { error: "cannot start a session with that bot" };
+  if (input.personaId) {
+    const assigned = app.personas
+      ? await app.personas.assign(actorId, out.session, input.personaId)
+      : { status: "bots unavailable on this deployment" };
+    if (assigned.status !== "ok") {
+      await app.discardSession(out.session.id, actorId);
+      return {
+        error: `cannot start a session with bot ${input.personaId}: ${"message" in assigned ? assigned.message : assigned.status.replace("_", " ")}`,
+      };
+    }
   }
   const current = async () => (await sessions.get(out.session.id)) ?? out.session;
   if (!input.text) return { session: await current() };

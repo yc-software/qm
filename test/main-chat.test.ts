@@ -11,28 +11,33 @@ import { buildApp, testCore } from "./support/build-app.ts";
 import { settle } from "./support/settle.ts";
 import { testConfig } from "./support/test-config.ts";
 
-test("each bot's main chat opens once titled, wears its bot, sees its other sessions and hands work to sessions that report back", async (t) => {
+test("each bot's main chat opens once titled, wears its bot, lists only its own sessions and hands work to sessions that report back", async (t) => {
   const turns: Array<{ id: string; delegateWork?: boolean }> = [];
   const started: string[] = [];
   const starters = new Set<string>();
   const asked: string[] = [];
   const seen: unknown[] = [];
-  const sides = new Map<string, unknown>();
-  const notes = new Map<string, string>();
+  const mail: Array<[string, string, boolean]> = [];
+  const listed = new Map<string, string[]>();
+  let mainId = "";
   const recalled = new Map<string, string[]>();
   const agent: Agent = {
     async runTurn(turn) {
       const calls = turn.tools.sessionSyscalls!;
-      for (const mail of (await calls.receive?.()) ?? []) sides.set(mail.id, mail.mainChat);
+      for (const got of (await calls.receive?.()) ?? [])
+        mail.push([turn.session.id, got.senderId, got.peerDepth !== undefined]);
       if (started.includes(turn.session.id)) {
         asked.push(turn.input);
-        const mainId = /target (\S+), wake true/.exec(turn.input)?.[1];
-        if (mainId && turn.session.id === started[0])
+        if (asked.length === 1)
           seen.push((await calls.write({ peer: true, wake: true, target: mainId, text: "deployed" })).ok);
         return { reply: "checked", modelCalls: 1 };
       }
       turns.push({ id: turn.session.id, delegateWork: turn.delegateWork });
-      notes.set(turn.session.id, turn.environment ?? "");
+      if (turn.mainChat)
+        listed.set(
+          turn.session.id,
+          ((await calls.list!()) as { sessions: Array<{ sessionId: string }> }).sessions.map((s) => s.sessionId),
+        );
       recalled.set(
         turn.session.id,
         turn.history.flatMap((item) => (item.kind === "AgentMessage" ? [item.text ?? ""] : [])),
@@ -100,6 +105,7 @@ test("each bot's main chat opens once titled, wears its bot, sees its other sess
     ],
   );
   assert.equal(main.title, "Main chat");
+  mainId = main.id;
   const bot = (await open(persona.value.id)).session!;
   assert.equal(bot.personaId, persona.value.id);
   assert.equal(bot.canContinue, true);
@@ -114,12 +120,11 @@ test("each bot's main chat opens once titled, wears its bot, sees its other sess
   assert.deepEqual([reopened.id, reopened.archived ?? false, reopened.title], [main.id, false, "Mine"]);
 
   turns.length = 0;
-  await built.sessions.append({ sessionId: plain }, { kind: "AgentMessage", text: "deployed" });
   await web(main.threadRef);
   await settle(async () => turns.length >= 2);
-  assert.match(notes.get(main.id)!, new RegExp(`- check the deploy \\(${plain}\\) — replied, unread`));
   await web(bot.threadRef);
-  assert.doesNotMatch(notes.get(bot.id)!, /check the deploy/);
+  assert.ok(listed.get(main.id)!.includes(plain) && !listed.get(main.id)!.includes(bot.id));
+  assert.ok(!listed.get(bot.id)!.includes(plain));
   await built.sessions.setPersona(bot.id, null);
   await web(bot.threadRef);
   await web("web:U1:plain");
@@ -131,9 +136,11 @@ test("each bot's main chat opens once titled, wears its bot, sees its other sess
     { id: plain, delegateWork: false },
   ]);
   assert.deepEqual(seen, [true, "queued_turn"]);
-  assert.deepEqual([...sides.values()].sort(), ["followup", "report"]);
-  assert.match(asked[1]!, /main chat sent this session a follow-up/);
   const [first, second] = await Promise.all(started.map((id) => built.sessions.get(id)));
+  assert.deepEqual(mail, [
+    [main.id, first!.id, true],
+    [first!.id, main.id, true],
+  ]);
   const opening = (await built.runs.list()).find(
     (run) => run.sessionId === first?.threadRef && run.request.origin.kind === "direct",
   );

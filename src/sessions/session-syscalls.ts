@@ -45,9 +45,9 @@ import {
 import type { SessionStore } from "./session-store.ts";
 import type { SwarmService } from "../swarms/swarm-service.ts";
 import type { Tenant } from "../tenants/context.ts";
-import { botSessionsNote, reportToMainChat } from "./main-chat.ts";
+import { reportToMainChat } from "./main-chat.ts";
 import { xmlAttrEscape, xmlEscape } from "../util/message-tag.ts";
-import { isPeerMessage, mainChatSide, wakeOwnParent, wakePeer } from "./subagent-mail.ts";
+import { isPeerMessage, wakeOwnParent, wakePeer } from "./subagent-mail.ts";
 import {
   liveSubagentsNote,
   openChildren,
@@ -319,7 +319,7 @@ interface SessionSummary {
   pinned?: boolean;
 }
 
-type SessionListResult = { ok: true; sessions: SessionSummary[] } | { ok: false; message: string };
+type SessionListResult = { ok: true; sessions: SessionSummary[]; omitted?: number } | { ok: false; message: string };
 
 type SessionPinActionResult =
   { ok: true; scopeId: ScopeId; sessionId: string; pinned: boolean } | { ok: false; message: string };
@@ -381,7 +381,7 @@ export interface SessionSyscalls {
   open(input: SessionOpenInput): Promise<SessionOpenResult>;
   write(input: SessionWriteInput): Promise<SessionWriteResult>;
   read(input: SessionReadInput): Promise<SessionReadResult>;
-  liveSubagents?(mainChatBot?: string): Promise<string>;
+  liveSubagents?(): Promise<string>;
   search?(input: { query: string; limit?: number }): ReturnType<CoreSearch["search"]>;
   list?(input?: { scope?: ScopeId }): Promise<SessionListResult>;
   start?(input: SessionStartInput): Promise<SessionStartResult>;
@@ -433,10 +433,6 @@ export interface SessionSyscallDeps {
   conversations?: {
     search?: CoreSearch["search"];
     list(viewer: CapabilityClaims): Promise<Session[]>;
-    listPage?(
-      principalId: string,
-      query: { limit: number; bot: string },
-    ): Promise<{ sessions: Session[]; pinned?: Session[] }>;
     canReadRoomSession(session: Session, capability: CapabilityClaims, members: readonly Principal[]): Promise<boolean>;
     start(
       actorId: string,
@@ -1063,10 +1059,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                 senderAllowed.set(message.senderId, ok);
               }
               if (!ok) continue;
-              const sender = senderById.get(message.senderId);
-              const side =
-                message.peerDepth !== undefined && sender ? mainChatSide(sender, current, caller.actor.id) : undefined;
-              visible.push(side ? { ...message, mainChat: side } : message);
+              visible.push(message);
               if (visible.length >= 4) break;
             }
             if (visible.length || Date.now() >= deadline || signal?.aborted) return visible;
@@ -1494,28 +1487,14 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
             rendered: rendered || "[no readable entries yet]",
           };
         },
-        async liveSubagents(mainChatBot) {
+        async liveSubagents() {
           const children = await deps.sessions.childrenOf(binding.session.id);
-          if (!children.length && mainChatBot === undefined) return "";
+          if (!children.length) return "";
           const caller = await resolveCaller().catch(swallowAs("session-syscalls: liveSubagents caller check", null));
           if (!caller) return "";
-          const subagents = async () => {
-            const permitted = children.length ? await filterVisibleChildren(caller.current, children) : [];
-            return permitted.length
-              ? liveSubagentsNote(await openChildren(deps, binding, permitted), visibleTitle)
-              : "";
-          };
-          const others = async () => {
-            if (mainChatBot === undefined) return "";
-            const page = await deps.conversations?.listPage?.(binding.request.actor.id, {
-              limit: SESSION_LIST_LIMIT,
-              bot: mainChatBot,
-            });
-            return botSessionsNote(
-              [...(page?.pinned ?? []), ...(page?.sessions ?? [])].filter((s) => s.id !== binding.session.id),
-            );
-          };
-          return (await Promise.all([subagents(), others()])).filter(Boolean).join("\n");
+          const permitted = await filterVisibleChildren(caller.current, children);
+          if (!permitted.length) return "";
+          return liveSubagentsNote(await openChildren(deps, binding, permitted), visibleTitle);
         },
         async search(input) {
           const caller = await currentCaller();
@@ -1595,7 +1574,11 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           ]);
           const pinnedIds = new Set(pinViews.flatMap((view) => view?.sessions.map((s) => s.id) ?? []));
           const candidates = allListed.filter(
-            (s) => s.scopeId === binding.scopeId && isSidebarSession(s) && !s.archived,
+            (s) =>
+              s.scopeId === binding.scopeId &&
+              isSidebarSession(s) &&
+              !s.archived &&
+              (!binding.mainChat || s.personaId === binding.request.personaId),
           );
           const visible = await filterByParticipants(candidates, audience.members);
           const recent = visible
@@ -1609,7 +1592,8 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
             current: session.id === binding.session.id,
             ...(pinnedIds.has(session.id) ? { pinned: true } : {}),
           }));
-          return { ok: true, sessions };
+          const omitted = visible.length - recent.length;
+          return { ok: true, sessions, ...(omitted > 0 ? { omitted } : {}) };
         },
         async pin(input) {
           return mutatePin("pin", input);
@@ -1642,9 +1626,8 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
               sessionSenderId: binding.session.id,
               ...(binding.request.runId ? { delegatingRunId: binding.request.runId } : {}),
               ...(input.fork ? { forkOf: binding.session.id } : {}),
-              ...(text && coordinated
-                ? { text: text + reportToMainChat(binding.session.id), displayText: text }
-                : { text }),
+              ...(text ? { text: coordinated ? text + reportToMainChat(binding.session.id) : text } : {}),
+              ...(text && coordinated ? { displayText: text } : {}),
               ...(input.title?.trim() ? { title: input.title.trim() } : {}),
               ...(coordinated && binding.request.personaId ? { personaId: binding.request.personaId } : {}),
             })

@@ -46,7 +46,6 @@ import {
   hiddenFromBotWork,
 } from "../sessions/session-syscalls.ts";
 import { isMainChat, mainChatFrame } from "../sessions/main-chat.ts";
-import { PERSONAL_BOT } from "../../plugins/chassis/src/main-chat.ts";
 import { webUiUrl } from "../util/conversation-links.ts";
 import {
   type DocumentInput,
@@ -1372,7 +1371,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         {
           ...(input.surfaceOrigin ? { surfaceBinding: input.surfaceOrigin } : {}),
           ...((ownsSessionContext(conversation.threadRef, input) && !isResumedRootSession) ||
-          (sessionTurn && isResumedRootSession && !storedSession!.spawnMeta && !storedSession!.parentSessionId)
+          (sessionTurn &&
+            isResumedRootSession &&
+            !storedSessionContext &&
+            !storedSession!.spawnMeta &&
+            !storedSession!.parentSessionId)
             ? { context: sessionContextOf({ ...input, botActor: botRequest }) }
             : {}),
           ...sessionMode,
@@ -2068,9 +2071,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           switchedRuntime: () => switchedRuntime,
         });
         const liveNote = async () =>
-          (await turnSessionSyscalls
-            ?.liveSubagents?.(mainChat ? (persona?.persona.id ?? PERSONAL_BOT) : undefined)
-            .catch(swallowAs("live note", ""))) ?? "";
+          (await turnSessionSyscalls?.liveSubagents?.().catch(swallowAs("live note", ""))) ?? "";
         const personAuthority = carriesPersonAuthority(runtimeClaims);
         const turnMcpTools = connectorTurn ? context.mcpTools(personAuthority, mcpToolsReady) : undefined;
         const baseTools = createToolContext({
@@ -2505,8 +2506,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           return { promptSnapshot, promptDelta, promptDeltaAdded };
         };
         let currentPromptState = await resolvePromptState(history, visibleHistory);
-        const initialLiveNote =
-          mainChat || sessionTurn || automatedTurn || compactedSinceLastTurn(history) ? await liveNote() : "";
+        const initialLiveNote = sessionTurn || automatedTurn || compactedSinceLastTurn(history) ? await liveNote() : "";
         const askNotice =
           preScreenedAskNotice ??
           (enforceScreen

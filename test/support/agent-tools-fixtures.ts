@@ -338,10 +338,7 @@ export const unusedSessionSyscalls = () => ({
   write: async () => ({ ok: false as const, message: "unused" }),
   read: async () => ({ ok: false as const, message: "unused" }),
 });
-export const childMail = (
-  text: string,
-  extra: { id?: string; peerDepth?: number; mainChat?: "report" | "followup" } = {},
-) => ({
+export const childMail = (text: string, extra: { id?: string; peerDepth?: number } = {}) => ({
   id: "mail",
   senderId: "child",
   recipientId: "parent",
