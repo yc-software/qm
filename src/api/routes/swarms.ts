@@ -9,7 +9,7 @@ const ACTION_FIELDS: Record<string, string[]> = { context: ["context"], control:
 
 async function swarmRequest(ctx: ApiCtx): Promise<void> {
   const { app, res, body, capability, actor, params, method, url } = ctx;
-  if (!app.swarms) return sendJson(res, 503, { error: "swarm service unavailable" });
+  if (!app.swarms) return sendJson(res, 404, { error: "swarms are disabled" });
   let caller: SwarmCaller;
   if (capability && !params.id) caller = { kind: "agent", claims: capability };
   else if (actor && params.id && !capability) {
