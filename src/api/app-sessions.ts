@@ -9,7 +9,6 @@ import { appShareScope } from "../deploy/email-access.ts";
 import { DeployAccessError } from "../deploy/deploy-service.ts";
 import { isSubagentThreadRef, LAST_SAID_SCAN, workingSessionThreadRefs } from "../sessions/session-syscalls.ts";
 import { MAIN_CHAT_CLEARED, ownsMainChat, sinceCleared } from "../sessions/main-chat.ts";
-import { compactionScreeningCarry } from "../core/orchestrator/prompt-blocks.ts";
 import { latestShownReply } from "../sessions/message-revisions.ts";
 import { isSharedChatScope } from "../sessions/shared-chat.ts";
 import { sessionVisibleTo } from "../sessions/session-rows.ts";
@@ -20,7 +19,7 @@ import { isUserItem, type Item, messageTs, placedSeq, proseText } from "../sessi
 import { orgId as orgIdOf } from "../config.ts";
 import { actsAsScope, canonicalScopeId, isSystemActor, parseScopeId, personalScope, scopeId } from "../types.ts";
 import { accountOf } from "../surfaces/contract.ts";
-import type { Tenant } from "../tenants/context.ts";
+import { ambientTenant, type Tenant } from "../tenants/context.ts";
 import { uuidSchema } from "../util/ids.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { reportFailure } from "../util/errors.ts";
@@ -1433,25 +1432,27 @@ export function createSessionMethods(
     async clearMainChat(sessionId, principalId) {
       const session = await sessionForViewer(sessionId, principalId);
       if (!session || !ownsMainChat(principalId, session, session.personaId)) return null;
-      const { items } = await deps.sessions.getContextWindow(session.id);
-      const [runs, approvals, goals] = await Promise.all([
-        deps.runs.inFlightForThread(session.threadRef),
-        deps.approvals?.selectEntries({ where: { field: "sessionId", anyOfFold: [session.id] } }),
-        deps.sessions.goals([session.id]),
-      ]);
-      if (runs.length || approvals?.length || openGoal(goals.get(session.id))) return { cleared: false };
-      const last = sinceCleared(items).at(-1);
-      if (!last) return { cleared: true };
-      const cleared = await deps.sessions.appendClear(
+      const tenant = ambientTenant();
+      const busy = async () => {
+        const [runs, approvals, goals] = await Promise.all([
+          deps.runs.inFlightForThread(session.threadRef),
+          deps.approvals?.selectEntries({ where: { field: "sessionId", anyOfFold: [session.id] } }),
+          deps.sessions.goals([session.id]),
+        ]);
+        return Boolean(runs.length || approvals?.length || openGoal(goals.get(session.id)));
+      };
+      const carry = async () => {
+        const { speakers, credentials, lastUserAt } = await deps.sessions.screeningState(tenant, session.id, true);
+        return {
+          ...(speakers.length || credentials.length ? { environmentLabels: { speakers, credentials } } : {}),
+          ...(lastUserAt !== undefined ? { lastUserAt } : {}),
+        };
+      };
+      const result = await deps.sessions.appendClear(
         { sessionId: session.id },
-        {
-          kind: "ContextCompaction",
-          text: MAIN_CHAT_CLEARED,
-          throughSeq: last.seq,
-          body: { mode: "cleared", ...compactionScreeningCarry(items) },
-        },
+        { text: MAIN_CHAT_CLEARED, busy, carry },
       );
-      return { cleared };
+      return { cleared: result === "cleared" };
     },
 
     async cancelSessionGoal(sessionId, principalId) {

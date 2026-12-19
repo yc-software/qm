@@ -66,6 +66,9 @@ const ITEM_FROM = "items i";
 const RETAINED_FROM = `coalesce((SELECT c.through_seq + 1 FROM items c
   WHERE c.tenant_id = ${TENANT} AND c.session_id = $1 AND c.kind = 'ContextCompaction'
     AND c.through_seq IS NOT NULL AND c.text IS NOT NULL ORDER BY c.seq DESC LIMIT 1), 0)`;
+const CLEARED = { mode: "cleared" };
+const LAST_CLEAR = `SELECT MAX(c.seq) FROM items c WHERE c.tenant_id = ${TENANT} AND c.session_id = $1
+  AND c.kind = 'ContextCompaction' AND c.body @> '${JSON.stringify(CLEARED)}'`;
 const tsOf = (ms: string): string => `to_timestamp((${ms})::double precision / 1000)`;
 
 const LAST_ACTIVITY_DEBOUNCE_MS = 60_000;
@@ -133,9 +136,7 @@ export function createSessionItems(deps: {
       params.push(rosterIds(principalId));
       sql += ` AND EXISTS (SELECT 1 FROM participants p WHERE p.session_id = i.session_id AND p.principal_id = ANY($${params.length}::text[]))`;
     }
-    if (opts?.sinceClear)
-      sql += ` AND i.seq >= (SELECT COALESCE(MAX(seq), 0) FROM items
-        WHERE tenant_id = ${TENANT} AND session_id = $1 AND kind = 'ContextCompaction' AND body @> '{"mode":"cleared"}')`;
+    if (opts?.sinceClear) sql += ` AND i.seq >= COALESCE((${LAST_CLEAR}), 0)`;
     if (opts?.seqs) {
       if (!opts.seqs.length) return [];
       params.push(opts.seqs);
@@ -304,11 +305,26 @@ export function createSessionItems(deps: {
       });
     },
 
-    async appendClear(writer, marker) {
+    async appendClear(writer, clear) {
       return withSessionLock(writer, async (client) => {
-        if ((await nextSeq(client, writer.sessionId)) - 1 !== marker.throughSeq) return false;
-        await insertItems(client, writer.sessionId, [marker], writer.turnId);
-        return true;
+        const [busy, seqs, carry] = await Promise.all([
+          clear.busy(),
+          client.query(
+            `SELECT (SELECT MAX(seq) FROM items WHERE tenant_id = ${TENANT} AND session_id = $1) AS last, (${LAST_CLEAR}) AS cleared`,
+            [writer.sessionId],
+          ),
+          clear.carry(),
+        ]);
+        if (busy) return "busy";
+        const { last, cleared } = seqs.rows[0] ?? {};
+        if (last == null || last === cleared) return "cleared";
+        await insertItems(
+          client,
+          writer.sessionId,
+          [{ kind: "ContextCompaction", text: clear.text, throughSeq: Number(last), body: { ...CLEARED, ...carry } }],
+          writer.turnId,
+        );
+        return "cleared";
       });
     },
 
