@@ -1,37 +1,35 @@
 import { SHARED_BOT } from "../../chassis/src/main-chat";
 import { html, nothing, render, type TemplateResult } from "lit";
-import { live as liveValue } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
-import { ChevronDown, ChevronRight, EllipsisVertical, Lock, Plus, Search } from "lucide";
+import { ChevronDown, ChevronRight, EllipsisVertical, Lock, Plus } from "lucide";
 import {
-  botAbout,
   botKeyOf,
   botOpenError,
   mainChatOf,
   openBot,
   PERSONAL_BOT,
+  privateNote,
   railAvatar,
   railBots,
   railPresence,
   subagentsByBot,
   syncBotDetails,
-  waitingSessions,
   type RailBot,
 } from "./bot-details";
-import { BOT_STATE_LABELS, botTintStyle, type BotState } from "./bot-presence";
+import { botDropHandlers, SESSION_DRAG_TYPE } from "./bot-drop";
+import { BOT_STATE_LABELS, type BotState } from "./bot-presence";
 import type { CoreSession } from "./core-bridge";
 import { icon } from "./icons";
 import { plainText, whenLabel } from "./chat-row";
-import { activityOf, rowIndicators } from "./session-list";
+import { activityOf } from "./session-list";
 import {
   botSessionFooter,
   liveThreads,
-  mainPreviews,
   personaMenuPopover,
   renderList,
+  replyPreviews,
   sessionRow,
   sessionsState,
-  sessionTitle,
   showsUnread,
   toggleSessionMenu,
 } from "./sessions";
@@ -39,48 +37,31 @@ import { switchView } from "./shell";
 import { personasState } from "./shell-state";
 import { tip } from "./tooltip";
 
-const AVATAR_SIZE = 40;
+const AVATAR_SIZE = 32;
 const WEEK_MS = 7 * 86_400_000;
 
 interface Contact {
   bot: RailBot;
-  main: CoreSession | null;
-  working: CoreSession | null;
-  waiting: CoreSession | null;
+  said: string;
+  unread: boolean;
   at: number;
   presence: BotState;
-  unread: boolean;
 }
 
-let query = "";
 let quietOpen = false;
 let sharedOpen = false;
 
 function contactOf(bot: RailBot, sessions: readonly CoreSession[], live: ReadonlySet<string>): Contact {
   const recent = [...sessions].sort((a, b) => activityOf(b) - activityOf(a));
-  const [waiting] = waitingSessions(sessions, live);
-  const presence = railPresence(bot, sessions, live);
-  const main = mainChatOf(bot.key, sessions) ?? null;
+  const main = mainChatOf(bot.key, sessions);
+  const spoken = recent.find((session) => session !== main || replyPreviews.has(session.id));
   return {
     bot,
-    main,
-    working:
-      recent.find((session) => session.parentSessionId && rowIndicators(session, live).working) ??
-      recent.find((session) => rowIndicators(session, live).working || session.subagents?.running) ??
-      null,
-    waiting: waiting ?? null,
-    at: recent[0] ? activityOf(recent[0]) : 0,
-    presence,
-    unread: sessions.some(showsUnread),
+    said: [main, ...recent].map((session) => session && replyPreviews.get(session.id)).find(Boolean) ?? "",
+    unread: recent.some(showsUnread),
+    at: spoken ? activityOf(spoken) : 0,
+    presence: railPresence(bot, sessions, live),
   };
-}
-
-function previewTpl(contact: Contact): TemplateResult {
-  const { main, working, waiting } = contact;
-  if (waiting) return html`<b class="bot-contact-lead needs-you">Needs you</b> · ${sessionTitle(waiting)}`;
-  if (working) return html`<b class="bot-contact-lead">Working</b> · ${sessionTitle(working)}`;
-  const update = main && mainPreviews.get(main.id);
-  return html`${update ? plainText(update) : botAbout(contact.bot) || "No messages yet."}`;
 }
 
 function contactRow(contact: Contact, active: boolean): TemplateResult {
@@ -89,11 +70,17 @@ function contactRow(contact: Contact, active: boolean): TemplateResult {
   const menuKey = `bot:${bot.key}`;
   const menuOpen = sessionsState.openMenuId === menuKey;
   const state = [active ? "active" : "", menuOpen ? "menu-open" : "", contact.unread ? "unread" : ""];
+  const drop = persona
+    ? botDropHandlers(persona.id)
+    : botDropHandlers(null, (s) => Boolean(s.personaId) && s.type === "dm");
   return html`
     <div
       class="bot-contact-head ${state.join(" ")}"
-      style=${bot.persona ? botTintStyle(bot.persona) : nothing}
       data-glide=${menuKey}
+      @dragenter=${drop.dragenter}
+      @dragover=${drop.dragover}
+      @dragleave=${drop.dragleave}
+      @drop=${drop.drop}
     >
       <button
         class="bot-contact-open"
@@ -102,21 +89,30 @@ function contactRow(contact: Contact, active: boolean): TemplateResult {
         aria-current=${active ? "page" : nothing}
         @click=${() => void openBot(bot)}
       >
-        ${railAvatar(bot, AVATAR_SIZE, contact.presence)}
+        ${railAvatar(bot, AVATAR_SIZE)}
         <span class="bot-contact-text">
           <span class="bot-contact-top">
             <span class="bot-contact-name" dir="auto"
               >${bot.name}${
                 bot.key === PERSONAL_BOT
-                  ? html`<span class="bot-contact-private" aria-label="Private to you" ${tip("Private to you")}
+                  ? html`<span class="bot-contact-private" aria-label="Private to you" ${tip(privateNote())}
                       >${icon(Lock, 11)}</span
                     >`
                   : nothing
               }</span
             >
+            ${
+              contact.unread
+                ? html`<span class="row-lead"><span class="unread-dot" role="img" aria-label="Unread"></span></span>`
+                : nothing
+            }
             <time class="bot-contact-when">${contact.at ? whenLabel(contact.at) : nothing}</time>
           </span>
-          <span class="bot-contact-preview" dir="auto">${previewTpl(contact)}</span>
+          ${
+            contact.said
+              ? html`<span class="bot-contact-preview" dir="auto">${plainText(contact.said)}</span>`
+              : nothing
+          }
         </span>
       </button>
       ${
@@ -142,11 +138,6 @@ function contactRow(contact: Contact, active: boolean): TemplateResult {
   `;
 }
 
-function onSearch(event: Event): void {
-  query = (event.currentTarget as HTMLInputElement).value;
-  renderList();
-}
-
 function toggleShared(): void {
   sharedOpen = !sharedOpen;
   renderList();
@@ -155,6 +146,10 @@ function toggleShared(): void {
 function toggleQuiet(): void {
   quietOpen = !quietOpen;
   renderList();
+}
+
+function revealQuiet(e: DragEvent): void {
+  if (!quietOpen && e.dataTransfer?.types.includes(SESSION_DRAG_TYPE)) toggleQuiet();
 }
 
 export function drawBotSidebar(host: HTMLElement, sessions: readonly CoreSession[], notice: string): void {
@@ -174,9 +169,8 @@ export function drawBotSidebar(host: HTMLElement, sessions: readonly CoreSession
   const shared = sessions.filter((session) => !botKeyOf(session, known)).sort((a, b) => activityOf(b) - activityOf(a));
   const shown = syncBotDetails(bots, sessionsOf);
   const problem = botOpenError() || notice;
-  const term = query.trim().toLowerCase();
+  const unbot = botDropHandlers(null, (s) => s.type !== "dm" && known.has(s.personaId ?? ""));
   const contacts = bots
-    .filter((bot) => !term || bot.name.toLowerCase().includes(term))
     .map((bot) => contactOf(bot, sessionsOf(bot.key), live))
     .sort(
       (a, b) =>
@@ -186,7 +180,6 @@ export function drawBotSidebar(host: HTMLElement, sessions: readonly CoreSession
     );
   const weekAgo = Date.now() - WEEK_MS;
   const current = (contact: Contact): boolean =>
-    Boolean(term) ||
     contact.at >= weekAgo ||
     contact.unread ||
     contact.presence === "working" ||
@@ -204,20 +197,16 @@ export function drawBotSidebar(host: HTMLElement, sessions: readonly CoreSession
     html`
       <div class="bot-inbox-top">
         <h2>Bots</h2>
-        <button class="btn" type="button" @click=${() => switchView("personas")}>
-          ${icon(Plus, 14)}<span>New bot</span>
+        <button
+          class="icon-btn"
+          type="button"
+          aria-label="New bot"
+          ${tip("New bot")}
+          @click=${() => switchView("personas")}
+        >
+          ${icon(Plus, 16)}
         </button>
       </div>
-      <label class="list-search">
-        ${icon(Search, 15)}
-        <input
-          type="search"
-          aria-label="Search bots"
-          placeholder="Search bots"
-          .value=${liveValue(query)}
-          @input=${onSearch}
-        />
-      </label>
       <div class="bot-contacts">${rows(contacts.filter(current))}</div>
       ${
         quiet.length
@@ -226,6 +215,7 @@ export function drawBotSidebar(host: HTMLElement, sessions: readonly CoreSession
                 type="button"
                 aria-expanded=${quietOpen ? "true" : "false"}
                 @click=${toggleQuiet}
+                @dragenter=${revealQuiet}
               >
                 ${icon(quietOpen ? ChevronDown : ChevronRight, 14)}
                 <span>${quiet.length} more ${quiet.length === 1 ? "bot" : "bots"} with no updates this week</span>
@@ -238,6 +228,10 @@ export function drawBotSidebar(host: HTMLElement, sessions: readonly CoreSession
         type="button"
         aria-expanded=${sharedOpen ? "true" : "false"}
         @click=${toggleShared}
+        @dragenter=${unbot.dragenter}
+        @dragover=${unbot.dragover}
+        @dragleave=${unbot.dragleave}
+        @drop=${unbot.drop}
       >
         ${icon(sharedOpen ? ChevronDown : ChevronRight, 14)}
         <span>Shared chats without a bot</span>

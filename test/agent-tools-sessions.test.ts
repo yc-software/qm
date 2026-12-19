@@ -1,5 +1,5 @@
 import { test } from "node:test";
-import { PEER_TASK_BANNER } from "../src/sessions/session-mailbox.ts";
+import { MAIN_CHAT_BANNERS, PEER_TASK_BANNER } from "../src/sessions/session-mailbox.ts";
 import assert from "node:assert/strict";
 import { Check } from "typebox/value";
 import { fromJSONSchema, z, type ZodObject } from "zod";
@@ -58,6 +58,7 @@ test("a peer task arrives mid-turn as handed-off work while other mail keeps the
   const tc = fakeToolContext();
   let pending = [
     childMail("please migrate the table", { id: "task", peerDepth: 1 }),
+    childMail("and staging", { id: "more", peerDepth: 1, mainChat: "followup" }),
     childMail("build is green", { id: "fyi" }),
   ];
   tc.sessionSyscalls = {
@@ -79,6 +80,7 @@ test("a peer task arrives mid-turn as handed-off work while other mail keeps the
   const result = (await call(read, { action: "read", path: "a.txt" })) as { content: Array<{ text?: string }> };
   const out = result.content.map((part) => part.text ?? "").join("\n");
   assert.ok(out.includes(`${PEER_TASK_BANNER}\nplease migrate the table`));
+  assert.ok(out.includes(`${MAIN_CHAT_BANNERS.followup}\nand staging`));
   assert.ok(out.includes("do not acknowledge routine completions):\nbuild is green"));
   assert.ok(!out.includes("do not acknowledge routine completions):\nplease migrate the table"));
 });

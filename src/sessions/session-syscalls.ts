@@ -45,8 +45,9 @@ import {
 import type { SessionStore } from "./session-store.ts";
 import type { SwarmService } from "../swarms/swarm-service.ts";
 import type { Tenant } from "../tenants/context.ts";
+import { botSessionsNote, reportToMainChat } from "./main-chat.ts";
 import { xmlAttrEscape, xmlEscape } from "../util/message-tag.ts";
-import { isPeerMessage, wakeOwnParent, wakePeer } from "./subagent-mail.ts";
+import { isPeerMessage, mainChatSide, wakeOwnParent, wakePeer } from "./subagent-mail.ts";
 import {
   liveSubagentsNote,
   openChildren,
@@ -380,7 +381,7 @@ export interface SessionSyscalls {
   open(input: SessionOpenInput): Promise<SessionOpenResult>;
   write(input: SessionWriteInput): Promise<SessionWriteResult>;
   read(input: SessionReadInput): Promise<SessionReadResult>;
-  liveSubagents?(): Promise<string>;
+  liveSubagents?(mainChatBot?: string): Promise<string>;
   search?(input: { query: string; limit?: number }): ReturnType<CoreSearch["search"]>;
   list?(input?: { scope?: ScopeId }): Promise<SessionListResult>;
   start?(input: SessionStartInput): Promise<SessionStartResult>;
@@ -432,6 +433,10 @@ export interface SessionSyscallDeps {
   conversations?: {
     search?: CoreSearch["search"];
     list(viewer: CapabilityClaims): Promise<Session[]>;
+    listPage?(
+      principalId: string,
+      query: { limit: number; bot: string },
+    ): Promise<{ sessions: Session[]; pinned?: Session[] }>;
     canReadRoomSession(session: Session, capability: CapabilityClaims, members: readonly Principal[]): Promise<boolean>;
     start(
       actorId: string,
@@ -439,10 +444,12 @@ export interface SessionSyscallDeps {
         scopeId: ScopeId;
         forkOf?: string;
         text?: string;
+        displayText?: string;
         title?: string;
         origin?: OrchestratorInput["origin"];
         sessionSenderId?: string;
         delegatingRunId?: string;
+        personaId?: string;
       },
     ): Promise<{ session: Session; refused?: string } | { error: string }>;
     listPins?(
@@ -1056,7 +1063,10 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                 senderAllowed.set(message.senderId, ok);
               }
               if (!ok) continue;
-              visible.push(message);
+              const sender = senderById.get(message.senderId);
+              const side =
+                message.peerDepth !== undefined && sender ? mainChatSide(sender, current, caller.actor.id) : undefined;
+              visible.push(side ? { ...message, mainChat: side } : message);
               if (visible.length >= 4) break;
             }
             if (visible.length || Date.now() >= deadline || signal?.aborted) return visible;
@@ -1164,7 +1174,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                 personaVia: via,
                 ...(binding.request.surfaceOrigin ? { surfaceOrigin: binding.request.surfaceOrigin } : {}),
                 ...(isolation ? { isolation } : {}),
-                ...(binding.mainChat || input.persistent ? { persistent: true } : {}),
+                ...(input.persistent ? { persistent: true } : {}),
               };
               if (!existing?.spawnMeta) {
                 await deps.sessions.setParentSession(child.id, binding.session.id);
@@ -1484,14 +1494,28 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
             rendered: rendered || "[no readable entries yet]",
           };
         },
-        async liveSubagents() {
+        async liveSubagents(mainChatBot) {
           const children = await deps.sessions.childrenOf(binding.session.id);
-          if (!children.length) return "";
+          if (!children.length && mainChatBot === undefined) return "";
           const caller = await resolveCaller().catch(swallowAs("session-syscalls: liveSubagents caller check", null));
           if (!caller) return "";
-          const permitted = await filterVisibleChildren(caller.current, children);
-          if (!permitted.length) return "";
-          return liveSubagentsNote(await openChildren(deps, binding, permitted), visibleTitle);
+          const subagents = async () => {
+            const permitted = children.length ? await filterVisibleChildren(caller.current, children) : [];
+            return permitted.length
+              ? liveSubagentsNote(await openChildren(deps, binding, permitted), visibleTitle)
+              : "";
+          };
+          const others = async () => {
+            if (mainChatBot === undefined) return "";
+            const page = await deps.conversations?.listPage?.(binding.request.actor.id, {
+              limit: SESSION_LIST_LIMIT,
+              bot: mainChatBot,
+            });
+            return botSessionsNote(
+              [...(page?.pinned ?? []), ...(page?.sessions ?? [])].filter((s) => s.id !== binding.session.id),
+            );
+          };
+          return (await Promise.all([subagents(), others()])).filter(Boolean).join("\n");
         },
         async search(input) {
           const caller = await currentCaller();
@@ -1610,6 +1634,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           if (!input.fork && !text)
             return { ok: false, message: "new requires `text`: the new session's first message." };
           if (text && text.length > 16_000) return { ok: false, message: "text exceeds 16000 characters" };
+          const coordinated = binding.mainChat === true && !input.fork;
           const out = await conversations
             .start(binding.request.actor.id, {
               scopeId: binding.scopeId,
@@ -1617,8 +1642,11 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
               sessionSenderId: binding.session.id,
               ...(binding.request.runId ? { delegatingRunId: binding.request.runId } : {}),
               ...(input.fork ? { forkOf: binding.session.id } : {}),
-              ...(text ? { text } : {}),
+              ...(text && coordinated
+                ? { text: text + reportToMainChat(binding.session.id), displayText: text }
+                : { text }),
               ...(input.title?.trim() ? { title: input.title.trim() } : {}),
+              ...(coordinated && binding.request.personaId ? { personaId: binding.request.personaId } : {}),
             })
             .catch((error: unknown) => ({ error: errMessage(error) }));
           if ("error" in out) return { ok: false, message: out.error };

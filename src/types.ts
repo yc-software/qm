@@ -236,7 +236,7 @@ export interface Session {
   runtime?: TurnRuntime;
   personaId?: string;
   meetingId?: string;
-  mainChatPreview?: string;
+  replyPreview?: string;
   lastActivityAt?: number;
   hasEntries?: boolean;
   working?: boolean;

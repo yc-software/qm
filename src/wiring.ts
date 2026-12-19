@@ -2279,6 +2279,7 @@ export function buildApp(
     conversations: {
       search: (input) => app.searchConversations(input),
       list: (viewer) => app.listSessions(viewer),
+      listPage: (principalId, query) => app.listSessionPage(principalId, query),
       canReadRoomSession: (session, capability, members) => app.canReadRoomSession(session, capability, members),
       start: (actorId, input) => startSession(app, sessions, actorId, input),
       listPins: (tenant, scope, viewer, opts) => app.listScopePins(tenant, scope, viewer, opts),

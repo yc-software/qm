@@ -4,17 +4,19 @@ import type { SessionStore } from "../sessions/session-store.ts";
 import { parseScopeId, type ScopeId, type Session, type TurnOrigin } from "../types.ts";
 
 export async function startSession(
-  app: Pick<App, "turn" | "forkSession" | "spawnSession" | "discardSession">,
+  app: Pick<App, "turn" | "forkSession" | "spawnSession" | "discardSession" | "personas">,
   sessions: Pick<SessionStore, "get" | "updateTitle">,
   actorId: string,
   input: {
     scopeId: ScopeId;
     forkOf?: string;
     text?: string;
+    displayText?: string;
     title?: string;
     origin?: TurnOrigin;
     sessionSenderId?: string;
     delegatingRunId?: string;
+    personaId?: string;
   },
 ): Promise<{ session: Session; refused?: string } | { error: string }> {
   const out = input.forkOf
@@ -22,6 +24,10 @@ export async function startSession(
     : await app.spawnSession(actorId, { scopeId: input.scopeId, ...(input.title ? { title: input.title } : {}) });
   if (!out) return { error: "cannot start a session in this context" };
   if (input.forkOf && input.title) await sessions.updateTitle(out.session.id, input.title);
+  if (input.personaId && (await app.personas?.assign(actorId, out.session, input.personaId))?.status !== "ok") {
+    await app.discardSession(out.session.id, actorId);
+    return { error: "cannot start a session with that bot" };
+  }
   const current = async () => (await sessions.get(out.session.id)) ?? out.session;
   if (!input.text) return { session: await current() };
   const scope = parseScopeId(out.session.scopeId);
@@ -35,6 +41,7 @@ export async function startSession(
       ...(out.session.channelName ? { channelName: out.session.channelName } : {}),
     },
     text: input.text,
+    ...(input.displayText ? { displayText: input.displayText } : {}),
     ...(input.origin ? { origin: sessionTurnOrigin(input.origin, input.text) } : {}),
     ...(input.sessionSenderId ? { sessionSenderId: input.sessionSenderId } : {}),
     ...(input.delegatingRunId ? { delegatingRunId: input.delegatingRunId } : {}),

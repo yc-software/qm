@@ -4,6 +4,12 @@ import type { OrchestratorInput } from "../core/orchestrator/types.ts";
 
 export const PEER_TASK_BANNER =
   "Task handed to you by another conversation (see from/fromSessionId below). Decide whether to do it now, after your current task, or not at all; if you defer or decline it, tell the sender with sessions send_message and wake:false:";
+export const MAIN_CHAT_BANNERS = {
+  report:
+    "Report from one of the person's sessions with you (see from/fromSessionId below). It is not a task for this chat: tell the person what they need from it in a line or two.",
+  followup:
+    "Follow-up from the person's main chat (see from/fromSessionId below). Do it in this session, then tell the main chat the result in a line or two with sessions send_message and wake true:",
+};
 export interface SessionMessage {
   id: string;
   recipientId: string;
@@ -18,6 +24,7 @@ export interface SessionMessage {
   resultOf?: string;
   delegatingRunId?: string;
   peerDepth?: number;
+  mainChat?: keyof typeof MAIN_CHAT_BANNERS;
 }
 
 export function createSessionMailbox(backing: DurableMap<SessionMessage>) {

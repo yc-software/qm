@@ -8,7 +8,8 @@ import { notifyAppShared } from "../deploy/share-notice.ts";
 import { appShareScope } from "../deploy/email-access.ts";
 import { DeployAccessError } from "../deploy/deploy-service.ts";
 import { isSubagentThreadRef, LAST_SAID_SCAN, workingSessionThreadRefs } from "../sessions/session-syscalls.ts";
-import { ownsMainChat } from "../sessions/main-chat.ts";
+import { MAIN_CHAT_CLEARED, ownsMainChat, sinceCleared } from "../sessions/main-chat.ts";
+import { compactionScreeningCarry } from "../core/orchestrator/prompt-blocks.ts";
 import { latestShownReply } from "../sessions/message-revisions.ts";
 import { isSharedChatScope } from "../sessions/shared-chat.ts";
 import { sessionVisibleTo } from "../sessions/session-rows.ts";
@@ -94,7 +95,12 @@ async function readTailWindow(
 ): Promise<TranscriptRead> {
   let limit = tailWindowLimit(window);
   let current = await read({ limit, beforeSeq: window?.beforeSeq, sinceSeq: window?.sinceSeq });
-  while (limit !== undefined && current.earlier > 0 && current.items.filter(isUserItem).length < window!.tailTurns!) {
+  while (
+    limit !== undefined &&
+    current.earlier > 0 &&
+    current.items.length >= limit &&
+    current.items.filter(isUserItem).length < window!.tailTurns!
+  ) {
     limit *= 2;
     current = await read({ limit, beforeSeq: window?.beforeSeq });
   }
@@ -163,6 +169,7 @@ export function createSessionMethods(
   | "pinScopeSession"
   | "unpinScopeSession"
   | "detachSession"
+  | "clearMainChat"
   | "cancelSessionGoal"
   | "resumeSessionGoal"
   | "regenerateTitle"
@@ -747,10 +754,16 @@ export function createSessionMethods(
       if (!found || !sessionVisibleTo(viewer, found) || isPrivateWebRoomSession(found, audience)) return null;
       if (!audience.inOwnPrivate && found.scopeId !== audience.roomScope) return null;
       if (!(await allowedInRoomAudience(found, audience))) return null;
-      const readTranscript = (opts: { limit?: number; beforeSeq?: number; sinceSeq?: number }) =>
-        participantSession
+      const cleared =
+        window?.beforeSeq === undefined && ownsMainChat(principalId, found, found.personaId)
+          ? await deps.sessions.clearedSeq(sessionId)
+          : -1;
+      const readTranscript = (given: { limit?: number; beforeSeq?: number; sinceSeq?: number }) => {
+        const opts = cleared < 0 ? given : { ...given, sinceSeq: Math.max(given.sinceSeq ?? 0, cleared) };
+        return participantSession
           ? transcripts.forViewer(sessionId, principalId, opts)
           : transcripts.forRender(sessionId, opts);
+      };
       const [read, pinRecords, goals, latestPromptAt, run] = await Promise.all([
         readTailWindow(readTranscript, window),
         deps.sessions.listPins(sessionId),
@@ -1085,15 +1098,14 @@ export function createSessionMethods(
       const sessions = (await decorateSessions(principalId, await viewable(principalId, rows))).filter(
         (s) => overview.has(s.id) || s.working || s.awaitingInput || s.subagents?.running || s.subagents?.waiting,
       );
-      const mains = sessions.filter((s) => ownsMainChat(principalId, s, s.personaId));
       const recent = await deps.sessions.visibleItemsMany(
-        mains.map((s) => s.id),
+        sessions.filter((s) => overview.has(s.id)).map((s) => s.id),
         principalId,
         LAST_SAID_SCAN,
       );
       return sessions.map((s) => {
-        const said = mains.includes(s) ? latestShownReply(recent.get(s.id) ?? []) : undefined;
-        return said ? { ...s, mainChatPreview: snippet(said, 200) } : s;
+        const said = latestShownReply(sinceCleared(recent.get(s.id) ?? []));
+        return said ? { ...s, replyPreview: snippet(said, 200) } : s;
       });
     },
 
@@ -1419,6 +1431,25 @@ export function createSessionMethods(
         return { detached: true as const };
       };
       return deps.advisoryLock.withLock("session-tree-admission", detach);
+    },
+
+    async clearMainChat(sessionId, principalId) {
+      const session = await sessionForViewer(sessionId, principalId);
+      if (!session || !ownsMainChat(principalId, session, session.personaId)) return null;
+      if ((await deps.runs.inFlightForThread(session.threadRef)).length) return { cleared: false as const };
+      const { items } = await deps.sessions.getContextWindow(session.id);
+      const last = sinceCleared(items).at(-1);
+      if (last)
+        await deps.sessions.append(
+          { sessionId: session.id },
+          {
+            kind: "ContextCompaction",
+            text: MAIN_CHAT_CLEARED,
+            throughSeq: last.seq,
+            body: { mode: "cleared", ...compactionScreeningCarry(items) },
+          },
+        );
+      return { cleared: true as const };
     },
 
     async cancelSessionGoal(sessionId, principalId) {

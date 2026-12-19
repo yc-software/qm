@@ -120,6 +120,7 @@ export interface AgentToolsOptions {
   memoryNotebookOnly?: boolean;
   surfaceTools?: boolean;
   delegateWork?: boolean;
+  mainChat?: boolean;
   surfaceName?: string;
   surfacePrompt?: SurfaceToolPrompt;
   clientTools?: readonly ClientToolDeclaration[];
@@ -135,6 +136,7 @@ export type CoreToolOptions = Omit<
   | "surfaceName"
   | "surfacePrompt"
   | "delegateWork"
+  | "mainChat"
   | "clientTools"
 >;
 

@@ -1668,9 +1668,11 @@ export function createChatSurface(
   }
 
   function earlierNotice(): TemplateResult {
+    const first = chatState.loadedPage?.page.items[0];
     return html`<div class="earlier-messages">
       <button
         class="earlier-messages-btn"
+        ?data-manual=${first?.kind === "ContextCompaction" && first.body.mode === "cleared"}
         ?disabled=${chatState.loadingEarlier}
         @click=${() => void loadEarlierMessages()}
       >

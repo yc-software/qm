@@ -151,7 +151,7 @@ function drawReplaceDialog(): void {
               ${pinsState.pins.map(
                 (pin) =>
                   html`<li>
-                    <span class="app-pin-replace-title" dir="auto">${pinGlyph(pin)}${pin.title}</span>
+                    <span class="app-pin-replace-title" dir="auto">${pinGlyph(pin, false)}${pin.title}</span>
                     <button class="btn" type="button" ?disabled=${replaceBusy} @click=${() => void replacePin(pin)}>
                       Replace
                     </button>
@@ -178,7 +178,9 @@ export function appGlyph(chosen: ProjectIcon | undefined, seed: string | null | 
   return projectIconTpl(chosen, 17) ?? icon(SEED_GLYPHS.get(seed ?? "") ?? AppWindow, 17);
 }
 
-function pinGlyph(pin: AppPinRow): TemplateResult {
+function pinGlyph(pin: AppPinRow, collapsed: boolean): TemplateResult {
+  if (collapsed && !pin.app?.icon && !SEED_GLYPHS.has(pin.seed ?? ""))
+    return html`<b class="pin-monogram" aria-hidden="true">${[...pin.title.trim()][0]?.toUpperCase()}</b>`;
   return appGlyph(pin.app?.icon, pin.seed);
 }
 
@@ -288,7 +290,7 @@ export function pinnedRows(opts: { activeId: string | null; collapsed: boolean }
       @keydown=${reorder.keydown}
       ${tip(reason || (opts.collapsed ? pin.title : ""))}
     >
-      ${pinGlyph(pin)}<span class="pinned-app-name" dir="auto">${pin.title}</span>
+      ${pinGlyph(pin, opts.collapsed)}<span class="pinned-app-name" dir="auto">${pin.title}</span>
       ${pinButton(pin.id, pin.title)}
     </a>`;
   })}${pinsState.error ? html`<div class="status pinned-app-error" role="alert">${pinsState.error}</div>` : nothing}`;

@@ -103,6 +103,7 @@ export function createSessionItems(deps: {
   | "countItemsBefore"
   | "latestToolSteps"
   | "latestItemSeq"
+  | "clearedSeq"
   | "goals"
   | "setGoal"
   | "appendDelivery"
@@ -347,6 +348,15 @@ export function createSessionItems(deps: {
     async latestItemSeq(sessionId): Promise<number> {
       const rows = await q(
         `SELECT COALESCE(MAX(seq), -1) AS n FROM items WHERE tenant_id = ${TENANT} AND session_id = $1`,
+        [sessionId],
+      );
+      return Number(rows[0]?.n ?? -1);
+    },
+
+    async clearedSeq(sessionId): Promise<number> {
+      const rows = await q(
+        `SELECT COALESCE(MAX(seq), -1) AS n FROM items
+          WHERE tenant_id = ${TENANT} AND session_id = $1 AND kind = 'ContextCompaction' AND body @> '{"mode":"cleared"}'`,
         [sessionId],
       );
       return Number(rows[0]?.n ?? -1);
