@@ -108,7 +108,7 @@ test("the session list pages top-level chats newest first and keeps pinned, arch
   });
 });
 
-test("bot= lists only the personal, shared or one persona's chats", async () => {
+test("bot= lists only the personal or one persona's chats", async () => {
   await withServer(async (built, get) => {
     const [personal, persona] = [await chat(built, "web:U1:me", "Me"), await chat(built, "web:U1:p", "P")];
     await built.sessions.setPersona(persona.id, "p-1");
@@ -116,7 +116,6 @@ test("bot= lists only the personal, shared or one persona's chats", async () => 
     await built.sessions.addParticipant(shared.id, "U1", "Shared");
     for (const [bot, want] of [
       ["personal", personal],
-      ["shared", shared],
       ["p-1", persona],
     ] as const)
       assert.deepEqual(

@@ -1,14 +1,13 @@
-import { html, nothing, type TemplateResult } from "lit";
-import { repeat } from "lit/directives/repeat.js";
-import { ChevronDown, ChevronRight, Hash, Lock, Search, Users } from "lucide";
-import { PERSONAL_BOT, railAvatar, railBots, showBotDetails, type RailBot } from "./bot-details";
+import type { TemplateResult } from "lit";
+import { errMessage } from "../../chassis/src/errors";
+import { isSharedChatScope } from "../../chassis/src/shared-chat-scope";
+import { PERSONAL_BOT, railAvatar, railBots, railPresence, showBotDetails, type RailBot } from "./bot-details";
 import { botAvatarTpl, botState, type BotState } from "./bot-presence";
 import { reportHandledError } from "./browser-errors";
-import { contextsState } from "./contexts";
-import { sharedContextLabel, type CoreContext, type CoreSession } from "./core-bridge";
-import { groupAvatarStackTpl } from "./group-avatars";
+import { contextsState, scopeGlyph, scopeTitle } from "./contexts";
+import type { CoreContext, CoreSession } from "./core-bridge";
 import { icon } from "./icons";
-import { activityOf, rowIndicators, sidebarSessions } from "./session-list";
+import { activityOf, rowIndicators } from "./session-list";
 import {
   isActiveRow,
   liveThreads,
@@ -17,16 +16,12 @@ import {
   renderList,
   sessionsState,
   sessionTitle,
-  showsUnread,
   startNewChat,
+  visibleSessions,
 } from "./sessions";
-import { switchView } from "./shell";
 import { personasState } from "./shell-state";
 import { focusedPaneSession, singlePaneScopeId } from "./split";
-import { tip } from "./tooltip";
-
-export const WEEK_MS = 7 * 86_400_000;
-const ROW_BOTS = 3;
+import { descendantsOf } from "./subagent-activity";
 
 type Member = NonNullable<CoreContext["groupMembers"]>[number];
 
@@ -40,7 +35,7 @@ export interface Channel {
   scopeId: string;
   kind: "channel" | "group";
   name: string;
-  isPrivate: boolean;
+  isPrivate?: boolean;
   members: readonly Member[];
   sessions: CoreSession[];
   work: CoreSession[];
@@ -49,7 +44,7 @@ export interface Channel {
   at: number;
 }
 
-const quietOpen = new Set<string>();
+let openError = "";
 
 function plainName(label: string): string {
   return label.startsWith("#") ? label.slice(1) : label;
@@ -59,7 +54,18 @@ export function railBotOf(key: string, bots: readonly RailBot[] = railBots()): R
   return bots.find((bot) => bot.key === key) ?? { key, persona: null, name: "Bot" };
 }
 
-function botsOf(work: readonly CoreSession[], live: ReadonlySet<string>, bots: readonly RailBot[]): ChannelBot[] {
+export function shownSessions(): CoreSession[] {
+  return visibleSessions()
+    .filter((root) => !root.archived)
+    .flatMap((root) => [
+      root,
+      ...descendantsOf(sessionsState.list, root.id)
+        .map(({ session }) => session)
+        .filter((session) => !session.archived),
+    ]);
+}
+
+export function botsOf(work: readonly CoreSession[], live: ReadonlySet<string>, bots = railBots()): ChannelBot[] {
   const found = new Map<string, ChannelBot>();
   for (const session of work) {
     const key = session.personaId ?? PERSONAL_BOT;
@@ -70,32 +76,24 @@ function botsOf(work: readonly CoreSession[], live: ReadonlySet<string>, bots: r
     }
     entry.sessions.push(session);
   }
-  for (const entry of found.values()) {
-    const marks = entry.sessions.map((session) => rowIndicators(session, live));
-    entry.state = botState(
-      marks.some((mark) => mark.working),
-      marks.some((mark) => mark.awaiting),
-      false,
-    );
-  }
-  const rank = (state: BotState): number => Number(state === "waiting") * 2 + Number(state === "working");
-  return [...found.values()].sort((a, b) => rank(b.state) - rank(a.state) || a.bot.name.localeCompare(b.bot.name));
+  const rank: Record<BotState, number> = { waiting: 0, working: 1, scheduled: 2, resting: 2 };
+  for (const entry of found.values()) entry.state = railPresence(entry.bot, entry.sessions, live);
+  return [...found.values()].sort((a, b) => rank[a.state] - rank[b.state] || a.bot.name.localeCompare(b.bot.name));
 }
 
 function channelsOf(
   contexts: readonly CoreContext[],
-  sessions: readonly CoreSession[],
+  work: readonly CoreSession[],
   live: ReadonlySet<string>,
 ): Channel[] {
   const found = new Map<string, Channel>();
   for (const context of contexts) {
     if (context.kind === "personal") continue;
-    const people = (context.groupMembers ?? []).map((member) => member.displayName.split(" ")[0]!);
     found.set(context.scopeId, {
       scopeId: context.scopeId,
       kind: context.kind,
-      name: people.length ? people.join(", ") : plainName(sharedContextLabel(context.scopeId, context.name) ?? ""),
-      isPrivate: context.isPrivate === true,
+      name: plainName(scopeTitle(context.scopeId, context.name)),
+      ...(context.isPrivate === undefined ? {} : { isPrivate: context.isPrivate }),
       members: context.groupMembers ?? [],
       sessions: [],
       work: [],
@@ -104,17 +102,16 @@ function channelsOf(
       at: context.lastActivityAt ?? 0,
     });
   }
-  const open = sessions.filter((session) => !session.archived);
-  for (const session of sidebarSessions(open)) {
+  for (const session of work) {
     if (session.type === "dm") continue;
     let channel = found.get(session.scopeId);
     if (!channel) {
       channel = {
         scopeId: session.scopeId,
         kind: session.type,
-        name:
-          session.type === "channel" && session.channelName ? plainName(session.channelName) : sessionTitle(session),
-        isPrivate: false,
+        name: isSharedChatScope(session.scopeId)
+          ? sessionTitle(session)
+          : plainName(scopeTitle(session.scopeId, session.channelName ?? null)),
         members: [],
         sessions: [],
         work: [],
@@ -124,28 +121,15 @@ function channelsOf(
       };
       found.set(session.scopeId, channel);
     }
+    channel.work.push(session);
+    if (session.parentSessionId) continue;
     channel.sessions.push(session);
     channel.at = Math.max(channel.at, activityOf(session));
-  }
-  const children = new Map<string, CoreSession[]>();
-  for (const session of open) {
-    if (!session.parentSessionId) continue;
-    const siblings = children.get(session.parentSessionId);
-    if (siblings) siblings.push(session);
-    else children.set(session.parentSessionId, [session]);
   }
   const bots = railBots();
   for (const channel of found.values()) {
     channel.sessions.sort((a, b) => activityOf(b) - activityOf(a));
     channel.sessionCount = Math.max(channel.sessionCount, channel.sessions.length);
-    const seen = new Set<string>();
-    const queue = [...channel.sessions];
-    for (let session = queue.shift(); session; session = queue.shift()) {
-      if (seen.has(session.id)) continue;
-      seen.add(session.id);
-      channel.work.push(session);
-      queue.push(...(children.get(session.id) ?? []));
-    }
     channel.bots = botsOf(channel.work, live, bots);
   }
   return [...found.values()].sort((a, b) => b.at - a.at);
@@ -157,10 +141,7 @@ export function currentChannels(): Channel[] {
   const live = liveThreads();
   const key = [sessionsState.list, contextsState.list, personasState.list, sessionsState.webOnly, [...live].join("|")];
   if (memo && memo.key.every((part, i) => part === key[i])) return memo.channels;
-  const sessions = sessionsState.webOnly
-    ? sessionsState.list.filter((session) => session.surface === "web")
-    : sessionsState.list;
-  memo = { key, channels: channelsOf(contextsState.list, sessions, live) };
+  memo = { key, channels: channelsOf(contextsState.list, shownSessions(), live) };
   return memo.channels;
 }
 
@@ -177,9 +158,8 @@ export function sessionBotAvatar(session: CoreSession, live: ReadonlySet<string>
   return channelBotAvatar({ bot: railBotOf(session.personaId ?? PERSONAL_BOT), state }, size);
 }
 
-export function channelGlyph(channel: Pick<Channel, "kind" | "isPrivate">, size: number): TemplateResult {
-  if (channel.kind === "group") return icon(Users, size);
-  return icon(channel.isPrivate ? Lock : Hash, size);
+export function channelGlyph(channel: Pick<Channel, "scopeId" | "name">, size: number): TemplateResult {
+  return icon(scopeGlyph(channel.scopeId, channel.name), size);
 }
 
 export function activeChannel(channels: readonly Channel[]): Channel | undefined {
@@ -192,120 +172,25 @@ export function activeChannel(channels: readonly Channel[]): Channel | undefined
   return scope ? channels.find((channel) => channel.scopeId === scope) : undefined;
 }
 
+export function channelOpenError(): string {
+  return openError;
+}
+
 export async function openChannel(channel: Channel): Promise<void> {
+  openError = "";
   showBotDetails(true);
-  try {
-    if (!channel.sessions.length && channel.sessionCount) await loadScopeSessions(channel.scopeId);
-    const latest = sidebarSessions(sessionsState.list)
-      .filter((session) => session.scopeId === channel.scopeId && !session.archived)
-      .sort((a, b) => activityOf(b) - activityOf(a))[0];
-    if (latest) await openSession(latest);
-    else startNewChat(channel.scopeId, channel.name);
-  } catch (error) {
-    reportHandledError("web:open_channel", error);
-    startNewChat(channel.scopeId, channel.name);
-  }
-}
-
-function channelRow(channel: Channel, active: boolean): TemplateResult {
-  const busy = channel.bots.filter((entry) => entry.state !== "resting");
-  const unread = channel.sessions.filter(showsUnread).length;
-  const group = channel.kind === "group";
-  const label = `${group ? "Open" : "Open channel"} ${channel.name}${unread ? `, ${unread} unread` : ""}`;
-  return html`<button
-    class="channel-row ${active ? "active" : ""} ${unread ? "unread" : ""}"
-    type="button"
-    aria-label=${label}
-    aria-current=${active ? "page" : nothing}
-    @click=${() => void openChannel(channel)}
-  >
-    <span class="channel-row-glyph"
-      >${group && channel.members.length ? groupAvatarStackTpl(channel.members) : channelGlyph(channel, 15)}</span
-    >
-    <span class="channel-row-name" dir="auto">${channel.name}</span>
-    <span class="channel-row-tail">
-      ${busy.slice(0, ROW_BOTS).map((entry) => channelBotAvatar(entry, 18))}
-      ${unread ? html`<span class="nav-badge" aria-hidden="true">${unread}</span>` : nothing}
-    </span>
-  </button>`;
-}
-
-function isCurrent(channel: Channel, active: boolean): boolean {
-  return (
-    active ||
-    channel.at >= Date.now() - WEEK_MS ||
-    channel.sessions.some(showsUnread) ||
-    channel.bots.some((entry) => entry.state !== "resting")
-  );
-}
-
-function section(
-  title: string,
-  noun: string,
-  channels: readonly Channel[],
-  shown: string | null,
-  action: TemplateResult | typeof nothing = nothing,
-): TemplateResult | typeof nothing {
-  if (!channels.length) return nothing;
-  const rows = (list: readonly Channel[]): unknown =>
-    repeat(
-      list,
-      (channel) => channel.scopeId,
-      (channel) => channelRow(channel, channel.scopeId === shown),
-    );
-  const quiet = channels.filter((channel) => !isCurrent(channel, channel.scopeId === shown));
-  const current = channels.filter((channel) => !quiet.includes(channel));
-  const open = quietOpen.has(title);
-  return html`<section class="channel-section" aria-label=${title}>
-    <div class="channel-section-head">
-      <h2>${title}</h2>
-      ${action}
-    </div>
-    ${rows(current)}
-    ${
-      quiet.length
-        ? html`<button
-              class="archived-toggle"
-              type="button"
-              aria-expanded=${open ? "true" : "false"}
-              @click=${() => {
-                if (!quietOpen.delete(title)) quietOpen.add(title);
-                renderList();
-              }}
-            >
-              ${icon(open ? ChevronDown : ChevronRight, 14)}
-              <span>${quiet.length} more ${quiet.length === 1 ? noun : `${noun}s`} with no updates this week</span>
-            </button>
-            ${open ? rows(quiet) : nothing}`
-        : nothing
+  let latest: CoreSession | undefined = channel.sessions[0];
+  if (!latest && channel.sessionCount) {
+    try {
+      await loadScopeSessions(channel.scopeId);
+    } catch (error) {
+      reportHandledError("web:open_channel", error);
+      openError = errMessage(error, `Couldn't load the sessions in ${channel.name}.`);
+      renderList();
+      return;
     }
-  </section>`;
-}
-
-export function channelSections(channels: readonly Channel[], shown: string | null): unknown {
-  const used = channels.filter((channel) => channel.sessionCount > 0 || channel.scopeId === shown);
-  const browse = html`<button
-    class="icon-btn"
-    type="button"
-    aria-label="Browse channels"
-    ${tip("Browse channels")}
-    @click=${() => switchView("contexts")}
-  >
-    ${icon(Search, 15)}
-  </button>`;
-  return [
-    section(
-      "Channels",
-      "channel",
-      used.filter((channel) => channel.kind === "channel"),
-      shown,
-      browse,
-    ),
-    section(
-      "Direct messages",
-      "conversation",
-      used.filter((channel) => channel.kind === "group"),
-      shown,
-    ),
-  ];
+    latest = currentChannels().find((candidate) => candidate.scopeId === channel.scopeId)?.sessions[0];
+  }
+  if (latest) await openSession(latest);
+  else startNewChat(channel.scopeId, channel.name);
 }

@@ -6,10 +6,14 @@ import { icon } from "./icons";
 import { appState, replacePanePreservingFocus } from "./shell";
 import { tip } from "./tooltip";
 
-interface Fact {
+export interface Fact {
   id: string;
   text: string;
   createdAt: number;
+}
+
+export async function fetchFacts(): Promise<Fact[]> {
+  return (await api<{ facts?: Fact[] }>("/api/memory")).facts ?? [];
 }
 
 let facts: Fact[] = [];
@@ -153,9 +157,9 @@ export async function renderMemory(): Promise<void> {
   notice = "";
   drawMemory(true);
   try {
-    const r = await api<{ facts?: Fact[] }>("/api/memory");
+    const loaded = await fetchFacts();
     if (seq !== appState.viewRenderSeq || appState.currentView !== "memory") return;
-    facts = r.facts ?? [];
+    facts = loaded;
   } catch (e) {
     if (seq !== appState.viewRenderSeq || appState.currentView !== "memory") return;
     notice = errMessage(e, "Failed to load memory.");

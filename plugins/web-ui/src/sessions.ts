@@ -457,7 +457,7 @@ export function sessionTitle(s: TitledSession): string {
   return s.title && s.title.trim() ? s.title : defaultSessionTitle(s);
 }
 
-function visibleSessions(): CoreSession[] {
+export function visibleSessions(): CoreSession[] {
   const sorted = sidebarSessions(sessionsState.list).sort((a, b) => activityOf(b) - activityOf(a));
   return sessionsState.webOnly ? sorted.filter((s) => surfaceOf(s) === "web") : sorted;
 }

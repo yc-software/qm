@@ -5,9 +5,6 @@
   min-width: 0;
   margin-top: 10px;
 }
-.bot-rail .bot-shared {
-  padding: 0;
-}
 .bot-strays {
   padding: 0 8px;
   contain: inline-size;
@@ -88,6 +85,10 @@
 .channel-row-tail .nav-badge {
   margin-left: 3px;
 }
+.channel-row-more {
+  color: var(--muted-foreground);
+  font-size: var(--font-12);
+}
 .channel-row-tail .bot-presence,
 .split-pane-title > .bot-avatar .bot-presence,
 .pane-channel-chip .bot-presence {
@@ -122,6 +123,7 @@
   justify-content: space-between;
 }
 .channel-link {
+  text-decoration: none;
   display: inline-flex;
   align-items: center;
   padding: 2px 4px;
@@ -164,9 +166,6 @@
 .channel-line:not(.static):hover {
   background: var(--row-hover);
 }
-.channel-line.current {
-  background: var(--row-active);
-}
 .channel-line > .row-lead {
   color: var(--muted-foreground);
 }
@@ -197,7 +196,7 @@
   color: var(--awaiting-dot, var(--warning));
 }
 
-.pane-channel {
+.pane-bot:has(> .pane-channel-glyph) {
   gap: 6px;
   max-width: 420px;
   padding-left: 10px;
@@ -248,4 +247,9 @@
 }
 .split-pane-title > .bot-avatar {
   margin-right: 6px;
+}
+.bot-details > .status {
+  margin: 14px 0 0;
+  color: var(--destructive);
+  font-size: var(--font-12);
 }

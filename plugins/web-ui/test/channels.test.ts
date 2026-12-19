@@ -60,8 +60,7 @@ function multiplayer(session: CoreSession, path = "/") {
   });
 }
 
-const texts = (selector: string) =>
-  [...document.querySelectorAll(selector)].map((el) => el.textContent?.replace(/\s+/g, " ").trim());
+const texts = (selector: string) => [...document.querySelectorAll(selector)].map((el) => el.textContent?.trim());
 
 test("the bots column lists channels with their busy bots, and a channel opens with its own details", async () => {
   const h = await multiplayer(draft);
@@ -84,20 +83,17 @@ test("the bots column lists channels with their busy bots, and a channel opens w
     await settle(() => h.visibleConversation().state.sessionId === "draft");
     assert.equal(panel.querySelector(".bot-details-name")?.textContent, "launch");
     assert.equal(panel.querySelector(".bot-details-attention")?.textContent?.trim(), "1 thing needs you");
-    assert.deepEqual(texts("#bot-details .channel-line[data-session-id] .tl"), ["post", "draft"]);
-    assert.deepEqual(texts("#bot-details .channel-line[data-session-id] .channel-line-sub"), [
-      "Launch Desk · needs you",
-      "QM · working",
-    ]);
+    assert.deepEqual(texts("#bot-details .session-row[data-session-id] .tl"), ["post", "draft"]);
+    assert.deepEqual(texts("#bot-details .channel-line .channel-line-sub"), ["Needs you · post", "Working · draft"]);
     await settle(() => panel.textContent?.includes("Monday sweep") === true);
     assert.ok(launch.isConnected && rail.querySelector(".channel-row.active"));
     assert.equal(rail.querySelector(".bot-contact-head.active"), null);
-    assert.equal(document.querySelector("#main .pane-channel .pane-bot-name")?.textContent?.trim(), "launch");
-    assert.match(document.querySelector("#main .pane-channel")?.textContent ?? "", /2 bots/);
+    assert.equal(document.querySelector("#main .pane-bot .pane-bot-name")?.textContent?.trim(), "launch");
+    assert.ok(document.querySelector("#main .pane-bot")?.textContent?.includes("2 bots"));
     rail.querySelector<HTMLButtonElement>('[aria-label^="Open QM"]')!.click();
     await settle(() => panel.querySelector(".bot-main-chat.current") !== null);
     assert.equal(rail.querySelector(".channel-row.active"), null);
-    assert.equal(document.querySelector("#main .pane-channel"), null);
+    assert.equal(document.querySelector("#main .pane-bot .pane-bot-name")?.textContent?.trim(), "QM");
   } finally {
     await h.close();
   }
@@ -111,7 +107,7 @@ test("a session started from a shared chat opens beside it", async () => {
     await h.sessionsReady();
     const panel = document.querySelector<HTMLElement>("#bot-details")!;
     await h.openSession(huddle);
-    const child = () => panel.querySelector<HTMLButtonElement>('[data-session-id="check"]');
+    const child = () => panel.querySelector<HTMLAnchorElement>('[data-session-id="check"] a.session');
     await settle(() => child() !== null);
     child()!.click();
     await settle(() => texts("#main .split-pane-title-text").includes("check"));
@@ -137,8 +133,11 @@ test("Activity groups what needs the person, working bots, routines and today's 
     ]);
     assert.deepEqual(texts('#main [aria-label="Needs you"] .activity-line > b'), ["Launch Desk needs you"]);
     assert.deepEqual(texts("#main .activity-card .activity-text > b"), ["QM", "Launch Desk"]);
-    assert.match(texts('#main [aria-label="Routines coming up"] .activity-line')[0] ?? "", /Monday sweep.*Launch Desk/);
-    assert.match(document.querySelector("#sidebar-top .activity-nav")?.getAttribute("aria-label") ?? "", /1 waiting/);
+    assert.deepEqual(texts('#main [aria-label="Routines coming up"] .activity-line > b'), ["Monday sweep"]);
+    assert.equal(
+      document.querySelector("#sidebar-top .activity-nav")?.getAttribute("aria-label"),
+      "Activity, 1 waiting on you",
+    );
     document.querySelector<HTMLButtonElement>("#main .activity-card button")!.click();
     await settle(() => h.visibleConversation().state.sessionId === "draft");
     assert.equal(h.appState.currentView, "chats");

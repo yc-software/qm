@@ -143,7 +143,17 @@ import { watchAppPage } from "./app-page";
 import { applyTheme, renderSettings, loadOpenNewChat, watchSystemTheme } from "./settings";
 import { contextsState, ensureContexts, renderContexts, resetContextsState, resolveContextScope } from "./contexts";
 import { resetScopeLabels } from "./scope-labels";
-import { appState, can, canView, isView, personasState, type AuthMode, type Me, type View } from "./shell-state";
+import {
+  appState,
+  botRailLayout,
+  can,
+  canView,
+  isView,
+  personasState,
+  type AuthMode,
+  type Me,
+  type View,
+} from "./shell-state";
 import {
   getStartedKey,
   isWelcomeThread,
@@ -153,7 +163,7 @@ import {
 } from "./welcome-session";
 import { trapDialogFocus } from "./dialog-focus";
 import { activeSessionForDocumentTitle, updateDocumentTitle } from "./document-title";
-export { appState, can, type View } from "./shell-state";
+export { appState, botRailLayout, can, type View } from "./shell-state";
 
 let userMenuOpen = false;
 let footerEl: HTMLElement | null = null;
@@ -767,7 +777,7 @@ export function renderSidebarTop(): void {
           hideTooltip();
           openChatSearch();
         })}
-        ${can("bot-first") ? activityNavRow(highlighted("activity"), !navExpanded()) : nothing}
+        ${botRailLayout() ? activityNavRow(highlighted("activity")) : nothing}
         ${sidebarDestinations().map((d) => navRow(d.view, d.glyph, d.label))}
         ${meetingsNavRow({
           active: highlighted("meetings"),
@@ -1063,10 +1073,6 @@ function showConversationError(unavailable: boolean): void {
   appState.mainEl.querySelector<HTMLElement>("h1")?.focus();
   renderList();
   document.title = `${unavailable ? "Couldn't load conversation" : "Conversation not found"} · ${brandName()}`;
-}
-
-export function botRailLayout(): boolean {
-  return can("bot-first") && !isPhone();
 }
 
 function navExpanded(): boolean {

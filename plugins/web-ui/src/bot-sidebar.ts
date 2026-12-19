@@ -1,6 +1,6 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { repeat } from "lit/directives/repeat.js";
-import { ChevronDown, ChevronRight, EllipsisVertical, Lock, Plus } from "lucide";
+import { ChevronDown, ChevronRight, EllipsisVertical, Lock, Plus, Search } from "lucide";
 import {
   botKeyOf,
   botOpenError,
@@ -20,7 +20,16 @@ import {
 import { botDropHandlers, SESSION_DRAG_TYPE } from "./bot-drop";
 import { BOT_STATE_LABELS, type BotState } from "./bot-presence";
 import { browsedScope, drawChannelDetails } from "./channel-details";
-import { activeChannel, channelSections, currentChannels, WEEK_MS } from "./channels";
+import {
+  activeChannel,
+  channelBotAvatar,
+  channelGlyph,
+  channelOpenError,
+  currentChannels,
+  openChannel,
+  type Channel,
+} from "./channels";
+import { groupAvatarStackTpl } from "./group-avatars";
 import type { CoreSession } from "./core-bridge";
 import { icon } from "./icons";
 import { plainText, whenLabel } from "./chat-row";
@@ -41,6 +50,8 @@ import { appState, personasState } from "./shell-state";
 import { tip } from "./tooltip";
 
 const AVATAR_SIZE = 32;
+const ROW_BOTS = 3;
+const WEEK_MS = 7 * 86_400_000;
 
 interface Contact {
   bot: RailBot;
@@ -50,8 +61,7 @@ interface Contact {
   presence: BotState;
 }
 
-let quietOpen = false;
-let straysOpen = false;
+const foldsOpen = new Set<string>();
 let drawnNeeds = 0;
 
 function contactOf(bot: RailBot, sessions: readonly CoreSession[], live: ReadonlySet<string>): Contact {
@@ -141,18 +151,116 @@ function contactRow(contact: Contact, active: boolean): TemplateResult {
   `;
 }
 
-function toggleStrays(): void {
-  straysOpen = !straysOpen;
-  renderList();
+function foldTpl(key: string, label: string, rows: () => unknown, opensOnDrag = false): TemplateResult {
+  const open = foldsOpen.has(key);
+  const toggle = (): void => {
+    if (!foldsOpen.delete(key)) foldsOpen.add(key);
+    renderList();
+  };
+  const reveal = (e: DragEvent): void => {
+    if (opensOnDrag && !open && e.dataTransfer?.types.includes(SESSION_DRAG_TYPE)) toggle();
+  };
+  return html`<button
+      class="archived-toggle"
+      type="button"
+      aria-expanded=${open ? "true" : "false"}
+      @click=${toggle}
+      @dragenter=${reveal}
+    >
+      ${icon(open ? ChevronDown : ChevronRight, 14)}<span>${label}</span>
+    </button>
+    ${open ? rows() : nothing}`;
 }
 
-function toggleQuiet(): void {
-  quietOpen = !quietOpen;
-  renderList();
+function quietLabel(count: number, noun: string): string {
+  return `${count} more ${count === 1 ? noun : `${noun}s`} with no updates this week`;
 }
 
-function revealQuiet(e: DragEvent): void {
-  if (!quietOpen && e.dataTransfer?.types.includes(SESSION_DRAG_TYPE)) toggleQuiet();
+function channelRow(channel: Channel, active: boolean): TemplateResult {
+  const busy = channel.bots.filter((entry) => entry.state === "working" || entry.state === "waiting");
+  const unread = channel.sessions.filter(showsUnread).length;
+  const group = channel.kind === "group";
+  const label = `${group ? "Open" : "Open channel"} ${channel.name}${unread ? `, ${unread} unread` : ""}`;
+  return html`<button
+    class="channel-row ${active ? "active" : ""} ${unread ? "unread" : ""}"
+    type="button"
+    aria-label=${label}
+    aria-current=${active ? "page" : nothing}
+    @click=${() => void openChannel(channel)}
+  >
+    <span class="channel-row-glyph"
+      >${group && channel.members.length ? groupAvatarStackTpl(channel.members) : channelGlyph(channel, 15)}</span
+    >
+    <span class="channel-row-name" dir="auto">${channel.name}</span>
+    ${channel.isPrivate ? html`<span class="context-lock" ${tip("Private channel")}>${icon(Lock, 12)}</span>` : nothing}
+    <span class="channel-row-tail">
+      ${busy.slice(0, ROW_BOTS).map((entry) => channelBotAvatar(entry, 18))}
+      ${busy.length > ROW_BOTS ? html`<span class="channel-row-more">+${busy.length - ROW_BOTS}</span>` : nothing}
+      ${unread ? html`<span class="nav-badge" aria-hidden="true">${unread}</span>` : nothing}
+    </span>
+  </button>`;
+}
+
+function channelSection(
+  title: string,
+  noun: string,
+  channels: readonly Channel[],
+  shown: string | null,
+  action: TemplateResult | typeof nothing = nothing,
+): TemplateResult | typeof nothing {
+  if (!channels.length) return nothing;
+  const weekAgo = Date.now() - WEEK_MS;
+  const current = (channel: Channel): boolean =>
+    channel.scopeId === shown ||
+    channel.at >= weekAgo ||
+    channel.sessions.some(showsUnread) ||
+    channel.bots.some((entry) => entry.state === "working" || entry.state === "waiting");
+  const quiet = channels.filter((channel) => !current(channel));
+  const rows = (list: readonly Channel[]): unknown =>
+    repeat(
+      list,
+      (channel) => channel.scopeId,
+      (channel) => channelRow(channel, channel.scopeId === shown),
+    );
+  return html`<section class="channel-section" aria-label=${title}>
+    <div class="channel-section-head">
+      <h2>${title}</h2>
+      ${action}
+    </div>
+    ${rows(channels.filter(current))}
+    ${quiet.length ? foldTpl(title, quietLabel(quiet.length, noun), () => rows(quiet)) : nothing}
+  </section>`;
+}
+
+function channelSections(channels: readonly Channel[], shown: string | null): unknown {
+  const used = channels.filter(
+    (channel) =>
+      channel.scopeId === shown || (sessionsState.webOnly ? channel.sessions.length > 0 : channel.sessionCount > 0),
+  );
+  const browse = html`<button
+    class="icon-btn"
+    type="button"
+    aria-label="Browse channels"
+    ${tip("Browse channels")}
+    @click=${() => switchView("contexts")}
+  >
+    ${icon(Search, 15)}
+  </button>`;
+  return [
+    channelSection(
+      "Channels",
+      "channel",
+      used.filter((channel) => channel.kind === "channel"),
+      shown,
+      browse,
+    ),
+    channelSection(
+      "Direct messages",
+      "conversation",
+      used.filter((channel) => channel.kind === "group"),
+      shown,
+    ),
+  ];
 }
 
 export function drawBotSidebar(host: HTMLElement, sessions: readonly CoreSession[], notice: string): void {
@@ -184,7 +292,7 @@ export function drawBotSidebar(host: HTMLElement, sessions: readonly CoreSession
     drawnNeeds = needs;
     renderSidebarTop();
   }
-  const problem = botOpenError() || notice;
+  const problem = botOpenError() || channelOpenError() || notice;
   const unbot = botDropHandlers(null, (s) => s.type !== "dm" && known.has(s.personaId ?? ""));
   const contacts = bots
     .map((bot) => contactOf(bot, sessionsOf(bot.key), live))
@@ -226,17 +334,12 @@ export function drawBotSidebar(host: HTMLElement, sessions: readonly CoreSession
       <div class="bot-contacts">${rows(contacts.filter(current))}</div>
       ${
         quiet.length
-          ? html`<button
-                class="archived-toggle"
-                type="button"
-                aria-expanded=${quietOpen ? "true" : "false"}
-                @click=${toggleQuiet}
-                @dragenter=${revealQuiet}
-              >
-                ${icon(quietOpen ? ChevronDown : ChevronRight, 14)}
-                <span>${quiet.length} more ${quiet.length === 1 ? "bot" : "bots"} with no updates this week</span>
-              </button>
-              ${quietOpen ? html`<div class="bot-contacts">${rows(quiet)}</div>` : nothing}`
+          ? foldTpl(
+              "bots",
+              quietLabel(quiet.length, "bot"),
+              () => html`<div class="bot-contacts">${rows(quiet)}</div>`,
+              true,
+            )
           : nothing
       }
       <div
@@ -250,16 +353,11 @@ export function drawBotSidebar(host: HTMLElement, sessions: readonly CoreSession
       </div>
       ${
         strays.length
-          ? html`<button
-                class="archived-toggle"
-                type="button"
-                aria-expanded=${straysOpen ? "true" : "false"}
-                @click=${toggleStrays}
-              >
-                ${icon(straysOpen ? ChevronDown : ChevronRight, 14)}
-                <span>Chats with other bots</span>
-              </button>
-              ${straysOpen ? html`<div class="bot-strays">${strays.map((session) => sessionRow(session))}</div>` : nothing}`
+          ? foldTpl(
+              "strays",
+              "Chats with other bots",
+              () => html`<div class="bot-strays">${strays.map((session) => sessionRow(session))}</div>`,
+            )
           : nothing
       }
       ${problem ? html`<div class="empty" role="alert" style="padding:16px">${problem}</div>` : nothing}

@@ -2,46 +2,26 @@ import "./activity.css";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { Inbox } from "lucide";
 import { errMessage } from "../../chassis/src/errors";
-import { openBot, PERSONAL_BOT, type RailBot } from "./bot-details";
+import { openBot, PERSONAL_BOT, waitingSessions, type RailBot } from "./bot-details";
 import { BOT_STATE_LABELS, type BotState } from "./bot-presence";
-import { channelBotAvatar, railBotOf } from "./channels";
+import { botsOf, channelBotAvatar, railBotOf, shownSessions, type ChannelBot } from "./channels";
 import { liveTimer, plainText, syncLiveTimers, whenLabel } from "./chat-row";
 import { contextsState, ensureContexts, scopeCrumb } from "./contexts";
 import type { CoreSession } from "./core-bridge";
-import { api } from "./core-fetch";
 import { cronNextFire, describeSchedule, formatCronDateTime } from "./cron-format";
 import { cronTitle, fetchCrons, openCronById, type CronView } from "./crons";
 import { deepLinkPath, UI_BASE } from "./deep-link";
 import { icon } from "./icons";
 import { listGroupsTpl, listPageHeadTpl, listRowsTpl } from "./list-page";
+import { fetchFacts, type Fact } from "./memory";
 import { activityOf, rowIndicators } from "./session-list";
-import {
-  liveThreads,
-  openSession,
-  refreshSessions,
-  replyPreviews,
-  sessionsState,
-  sessionTitle,
-  showsUnread,
-} from "./sessions";
+import { liveThreads, openSession, refreshSessions, replyPreviews, sessionTitle, showsUnread } from "./sessions";
 import { appState, personasState } from "./shell-state";
 import { replacePanePreservingFocus, switchView } from "./shell";
 import { tip } from "./tooltip";
 import { brandName } from "./ui";
 
 type Filter = "all" | "needs" | "working" | "routines" | "memory";
-
-interface Fact {
-  id: string;
-  text: string;
-  createdAt: number;
-}
-
-interface BotWork {
-  bot: RailBot;
-  working: CoreSession[];
-  waiting: CoreSession[];
-}
 
 interface BotRoutines {
   bot: RailBot;
@@ -54,8 +34,10 @@ let filter: Filter = "all";
 let routines: CronView[] = [];
 let facts: Fact[] = [];
 let notice = "";
+let host: HTMLElement | null = null;
 
 export function resetActivity(): void {
+  host = null;
   filter = "all";
   routines = [];
   facts = [];
@@ -66,49 +48,25 @@ function avatar(bot: RailBot, size: number, state: BotState = "resting"): Templa
   return channelBotAvatar({ bot, state }, size);
 }
 
-function liveSessions(): CoreSession[] {
-  return sessionsState.list.filter((session) => session.id && !session.archived);
-}
-
 export function sessionsNeedingYou(live: ReadonlySet<string> = liveThreads()): CoreSession[] {
-  return liveSessions()
-    .filter((session) => {
-      if (showsUnread(session) && session.mentions) return true;
-      return Boolean(session.awaitingInput) && !rowIndicators(session, live).working;
-    })
+  const shown = shownSessions();
+  const waiting = new Set(waitingSessions(shown, live));
+  return shown
+    .filter((session) => waiting.has(session) || (showsUnread(session) && Boolean(session.mentions)))
     .sort((a, b) => activityOf(b) - activityOf(a));
 }
 
-export function activityNavRow(active: boolean, collapsed: boolean): TemplateResult {
+export function activityNavRow(active: boolean): TemplateResult {
   const needs = sessionsNeedingYou().length;
   return html`<a
     class="navrow activity-nav ${active ? "active" : ""}"
     href=${deepLinkPath(UI_BASE, "activity", null)}
     data-view="activity"
     aria-label=${needs ? `Activity, ${needs} waiting on you` : "Activity"}
-    ${tip(collapsed ? "Activity" : "")}
+    ${tip("Activity")}
   >
     ${icon(Inbox, 17)}<span>Activity</span>${needs ? html`<span class="nav-badge">${needs}</span>` : nothing}
   </a>`;
-}
-
-function botWork(live: ReadonlySet<string>): BotWork[] {
-  const found = new Map<string, BotWork>();
-  for (const session of liveSessions()) {
-    const mark = rowIndicators(session, live);
-    const waiting = Boolean(session.awaitingInput) && !mark.working;
-    if (!mark.working && !waiting) continue;
-    const key = session.personaId ?? PERSONAL_BOT;
-    let entry = found.get(key);
-    if (!entry) {
-      entry = { bot: railBotOf(key), working: [], waiting: [] };
-      found.set(key, entry);
-    }
-    (mark.working ? entry.working : entry.waiting).push(session);
-  }
-  return [...found.values()].sort(
-    (a, b) => Number(b.working.length > 0) - Number(a.working.length > 0) || a.bot.name.localeCompare(b.bot.name),
-  );
 }
 
 function botRoutines(): BotRoutines[] {
@@ -163,10 +121,12 @@ function needsRow(session: CoreSession): TemplateResult {
   </button>`;
 }
 
-function workCard(entry: BotWork): TemplateResult {
-  const state: BotState = entry.working.length ? "working" : "waiting";
-  const lead = (entry.working[0] ?? entry.waiting[0])!;
-  const others = entry.working.length + entry.waiting.length - 1;
+function workCard(entry: ChannelBot, live: ReadonlySet<string>): TemplateResult {
+  const { state } = entry;
+  const working = entry.sessions.filter((session) => rowIndicators(session, live).working);
+  const waiting = waitingSessions(entry.sessions, live);
+  const lead = (working[0] ?? waiting[0] ?? entry.sessions[0])!;
+  const others = new Set([...working, ...waiting]).size - 1;
   return html`<article class="activity-card" data-state=${state}>
     <div class="activity-card-top">
       ${avatar(entry.bot, 40, state)}
@@ -234,7 +194,9 @@ export function drawActivity(): void {
   if (appState.currentView !== "activity" || !appState.mainEl) return;
   const live = liveThreads();
   const needs = sessionsNeedingYou(live);
-  const work = botWork(live);
+  const work = botsOf(shownSessions(), live)
+    .filter((entry) => entry.state === "working" || entry.state === "waiting")
+    .sort((a, b) => Number(b.state === "working") - Number(a.state === "working"));
   const upcoming = botRoutines();
   const remembered = todaysFacts();
   const tabs: Array<[Filter, string, number | null]> = [
@@ -248,7 +210,10 @@ export function drawActivity(): void {
   const groups = [
     shows("needs") && needs.length ? { label: "Needs you", body: listRowsTpl(needs.map(needsRow)) } : null,
     shows("working") && work.length
-      ? { label: "Bots working now", body: html`<div class="activity-cards">${work.map(workCard)}</div>` }
+      ? {
+          label: "Bots working now",
+          body: html`<div class="activity-cards">${work.map((entry) => workCard(entry, live))}</div>`,
+        }
       : null,
     shows("routines") && upcoming.length
       ? { label: "Routines coming up", body: listRowsTpl(upcoming.map(routineRow)) }
@@ -257,8 +222,11 @@ export function drawActivity(): void {
       ? { label: "Earlier today", body: listRowsTpl(remembered.map(factRow)) }
       : null,
   ].filter((group) => group !== null);
-  const host = document.createElement("div");
-  host.className = "pane activity-pane";
+  if (!host || host.parentElement !== appState.mainEl) {
+    host = document.createElement("div");
+    host.className = "pane activity-pane";
+    replacePanePreservingFocus(host);
+  }
   render(
     html`${listPageHeadTpl({
         title: "Activity",
@@ -289,7 +257,6 @@ export function drawActivity(): void {
       }`,
     host,
   );
-  replacePanePreservingFocus(host);
   syncLiveTimers();
 }
 
@@ -300,14 +267,16 @@ export async function renderActivity(): Promise<void> {
   drawActivity();
   const [crons, memory] = await Promise.allSettled([
     fetchCrons(),
-    api<{ facts?: Fact[] }>("/api/memory"),
+    fetchFacts(),
     refreshSessions({ silent: true }),
     ensureContexts(),
   ]);
   if (seq !== appState.viewRenderSeq || appState.currentView !== "activity") return;
+  const failures: string[] = [];
   if (crons.status === "fulfilled") routines = [...crons.value.crons, ...(crons.value.visible ?? [])];
-  else notice = errMessage(crons.reason, "Failed to load routines.");
-  if (memory.status === "fulfilled") facts = memory.value.facts ?? [];
-  else notice = errMessage(memory.reason, "Failed to load memory.");
+  else failures.push(errMessage(crons.reason, "Failed to load routines."));
+  if (memory.status === "fulfilled") facts = memory.value;
+  else failures.push(errMessage(memory.reason, "Failed to load memory."));
+  notice = failures.join(" ");
   drawActivity();
 }

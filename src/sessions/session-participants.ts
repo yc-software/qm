@@ -174,7 +174,6 @@ export function createSessionParticipants(
     if (query.surface !== undefined) where.push(`s.surface = ${param(query.surface)}`);
     if (query.scopeId !== undefined) where.push(`s.scope_id = ${param(query.scopeId)}`);
     if (query.bot === PERSONAL_BOT) where.push("s.persona_id IS NULL AND s.type = 'dm'");
-    else if (query.bot === SHARED_BOT) where.push("s.persona_id IS NULL AND s.type <> 'dm'");
     else if (query.bot !== undefined) where.push(`s.persona_id = ${param(query.bot)}`);
     if (query.meeting === true)
       where.push(`EXISTS (SELECT 1 FROM meetings m WHERE m.tenant_id = ${TENANT} AND m.session_id = p.session_id)`);

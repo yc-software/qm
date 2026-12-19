@@ -1,5 +1,6 @@
 import type { PersonaView } from "./bot-types";
 import type { ActivitySeeds, SuggestedActivity } from "../../chassis/src/suggested-activities.ts";
+import { isPhone } from "./viewport";
 
 export type AuthMode = "portal" | "dev";
 
@@ -81,8 +82,12 @@ export function can(key: string): boolean {
 export function canView(view: View): boolean {
   if (view === "loops") return can("loops");
   if (view === "inbox" || view === "calendar") return can("inbox");
-  if (view === "activity") return can("bot-first");
+  if (view === "activity") return botRailLayout();
   return true;
+}
+
+export function botRailLayout(): boolean {
+  return can("bot-first") && !isPhone();
 }
 
 export const personasState = { list: [] as PersonaView[] };

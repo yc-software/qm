@@ -2,6 +2,7 @@ import { openSessionShare } from "./session-share";
 import { preserveTranscriptScroll } from "./transcript-viewport";
 import { swallow, swallowAs } from "../../chassis/src/errors.ts";
 import { html, nothing, render, type TemplateResult } from "lit";
+import { isSharedChatScope } from "../../chassis/src/shared-chat-scope";
 import { ref } from "lit/directives/ref.js";
 import { Archive, ArrowUpLeft, ChevronDown, Columns2, Eraser, Link, Maximize2, Rows2, Shrink, X } from "lucide";
 import {
@@ -1270,7 +1271,8 @@ class PaneTab implements ITabRenderer {
     const sessionId = panelParams(panel).sessionId ?? paneSession(panel)?.id;
     const parent = sessionId ? sessionParent(sessionId) : undefined;
     const shown = headerSession(panel);
-    const named = !(shown && paneBot(panel) && isMainChat(shown)) && paneChannel(panel)?.name !== title;
+    const wholeChannel = shown && paneChannel(panel) && isSharedChatScope(shown.scopeId) && !shown.parentSessionId;
+    const named = !(shown && paneBot(panel) && isMainChat(shown)) && !wholeChannel;
     const sharedPane = shown && shown.type !== "dm" && botRailLayout() && (dockApi?.panels.length ?? 0) > 1;
     render(
       html`

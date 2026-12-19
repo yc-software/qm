@@ -807,8 +807,7 @@ html:not([data-brand-mark]) .layout.bot-layout.sidebar-closed .brand-mark {
   background: var(--row-active);
 }
 .bot-contact-head.session-drop-over,
-.bot-rail .bot-shared.session-drop-over,
-.bot-rail .archived-toggle.session-drop-over {
+.bot-rail .bot-shared.session-drop-over {
   background: color-mix(in srgb, var(--primary) 9%, transparent);
   box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--primary) 40%, transparent);
 }
@@ -904,9 +903,6 @@ html:not([data-brand-mark]) .layout.bot-layout.sidebar-closed .brand-mark {
 }
 .bot-contact-head .session-menu-btn {
   background: var(--row-solid);
-}
-.bot-shared {
-  padding: 0 8px;
 }
 .bot-contact-private {
   display: inline-flex;
