@@ -10,6 +10,18 @@ export function fromSomeoneElse(message: AgentMessage, viewer: string | undefine
   return speakerId ? Boolean(viewer) && !samePrincipal(speakerId, viewer) : Boolean(overheard);
 }
 
+export function attributeAuthors(
+  messages: readonly AgentMessage[],
+  nameOf: (principalId: string) => string | undefined,
+): void {
+  for (const message of messages) {
+    const sent = message as { role?: string; speakerId?: string; authorId?: string; speaker?: string };
+    if ((sent.role !== "user" && sent.role !== "user-with-attachments") || !sent.authorId) continue;
+    sent.speakerId ??= sent.authorId;
+    sent.speaker ??= nameOf(sent.authorId);
+  }
+}
+
 function someoneElseTyped(messages: readonly AgentMessage[], viewer: string | undefined): boolean {
   return messages.some((message) => {
     const { role, overheard } = message as { role?: string; overheard?: boolean };

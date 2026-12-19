@@ -30,6 +30,7 @@ import {
   openContextDetail,
   type ScopeResourcesView,
 } from "./contexts";
+import type { CoreSession } from "./core-bridge";
 import { fileContentUrl } from "./core-fetch";
 import { UI_BASE } from "./deep-link";
 import { previewFile } from "./file-open.ts";
@@ -108,6 +109,15 @@ function load(channel: Channel): void {
       if (loadedScope === scope) renderList();
     })
     .catch(failed(scope, "web:channel_bots", "Couldn't load every bot here."));
+}
+
+function askingCount(work: readonly CoreSession[], live: ReadonlySet<string>): number {
+  const asking = waitingSessions(work, live).filter(asksViewer);
+  return asking.filter((session) => {
+    if (session.type === "dm" || session.approvals?.pending) return true;
+    const listed = asking.filter((child) => child.parentSessionId === session.id).length;
+    return (session.subagents?.asking ?? 0) > listed;
+  }).length;
 }
 
 function failed(scope: string, source: string, fallback: string): (error: unknown) => void {
@@ -415,8 +425,7 @@ function detailsTpl(channel: Channel, live: ReadonlySet<string>): TemplateResult
           </button>`
         : nothing
     }
-    ${attentionTpl(waitingSessions(channel.work, live).filter(asksViewer).length)}
-    ${botsTpl(channel, found, people, live)}
+    ${attentionTpl(askingCount(channel.work, live))} ${botsTpl(channel, found, people, live)}
     <section class="bot-details-section">
       <h3>
         Sessions${
@@ -459,8 +468,19 @@ export function drawChannelDetails(host: HTMLElement, channel: Channel, live: Re
   render(detailsTpl(channel, live), host);
 }
 
+function headerBots(channel: Channel): Array<Pick<BotWork, "bot" | "state">> {
+  const shared = sharedBots(channel, resources.get(channel.scopeId));
+  return [...channel.bots, ...shared.map((bot) => ({ bot, state: "resting" as const }))];
+}
+
+export function channelHeaderKey(channel: Channel): string {
+  return `${channel.name}|${headerBots(channel)
+    .map((entry) => `${entry.bot.key}:${entry.state}`)
+    .join(",")}`;
+}
+
 export function channelHeaderTpl(channel: Channel): TemplateResult {
-  const { bots } = channel;
+  const bots = headerBots(channel);
   return detailsToggleTpl(
     channel.name,
     html`<span class="pane-channel-glyph">${channelGlyph(channel, 15)}</span>`,

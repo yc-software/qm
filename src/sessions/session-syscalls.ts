@@ -312,7 +312,7 @@ interface SessionStartInput {
 }
 
 type SessionStartResult =
-  | { ok: true; sessionId: string; title: string; refused?: string; besideChat?: boolean }
+  | { ok: true; sessionId: string; title: string; refused?: string; besideChat?: boolean; onlyRequester?: boolean }
   | { ok: false; message: string };
 
 interface SessionSummary {
@@ -1625,10 +1625,9 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           if (!input.fork && !text)
             return { ok: false, message: "new requires `text`: the new session's first message." };
           if (text && text.length > 16_000) return { ok: false, message: "text exceeds 16000 characters" };
+          const sharedChat = startsSharedSessions(binding.session);
           const besideChat =
-            !input.fork &&
-            startsSharedSessions(binding.session) &&
-            (await botFirstEnabled(deps.featureFlags, binding.request.actor.id));
+            !input.fork && sharedChat && (await botFirstEnabled(deps.featureFlags, binding.request.actor.id));
           const coordinated = (binding.mainChat === true && !input.fork) || besideChat;
           const out = await conversations
             .start(binding.request.actor.id, {
@@ -1651,6 +1650,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
             title: out.session.title?.trim() || "Untitled",
             ...(out.refused ? { refused: out.refused } : {}),
             ...(besideChat ? { besideChat } : {}),
+            ...(sharedChat && !besideChat ? { onlyRequester: true } : {}),
           };
         },
       };

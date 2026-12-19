@@ -40,14 +40,15 @@ export function askerBefore(
 ): string {
   const at = messages.lastIndexOf(message);
   for (let i = (at < 0 ? messages.length : at) - 1; i >= 0; i--) {
-    const { role, speaker, speakerId, overheard } = messages[i] as {
+    const { role, speaker, speakerId, overheard, entrySeq } = messages[i] as {
       role?: string;
       speaker?: string;
       speakerId?: string;
       overheard?: boolean;
+      entrySeq?: number;
     };
     if ((role !== "user" && role !== "user-with-attachments") || overheard) continue;
-    if (samePrincipal(speakerId, viewer)) return "you";
+    if (samePrincipal(speakerId, viewer) || (!speakerId && entrySeq === undefined)) return "you";
     return speaker?.trim().split(" ")[0] ?? "";
   }
   return "";

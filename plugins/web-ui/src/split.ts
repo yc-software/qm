@@ -41,7 +41,7 @@ import { tip } from "./tooltip";
 import { personaName, sessionPersonaChip } from "./personas";
 import { botDetailsShown, botHeaderTpl, isMainChat, sessionBot, type RailBot } from "./bot-details";
 import { BotChip } from "./bot-header";
-import { channelHeaderTpl } from "./channel-details";
+import { channelHeaderKey, channelHeaderTpl } from "./channel-details";
 import { channelOf, sessionBotAvatar, type Channel } from "./channels";
 import { fireAndForgetMark } from "./fire-and-forget";
 import { icon } from "./icons";
@@ -928,8 +928,7 @@ function paneLead(panel: IDockviewPanel | null): TemplateResult | typeof nothing
 
 function paneLeadKey(panel: IDockviewPanel): string {
   const channel = paneChannel(panel);
-  if (!channel) return paneBot(panel)?.name ?? "";
-  return `${channel.name}|${channel.bots.map((entry) => `${entry.bot.key}:${entry.state}`).join(",")}`;
+  return channel ? channelHeaderKey(channel) : (paneBot(panel)?.name ?? "");
 }
 
 export function singlePaneElement(): HTMLElement | null {

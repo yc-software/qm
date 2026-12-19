@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { CoreContext, CoreSession } from "../src/core-bridge.ts";
 import { harness, SESSION, settle } from "./deep-link-boot-fixture.ts";
+import { item } from "./item-fixture.ts";
 
 const now = Date.now();
 const row = (id: string, extra: Record<string, unknown>) =>
@@ -77,7 +78,10 @@ function multiplayer(session: CoreSession, path = "/", older = false, sent: stri
       const saved = init?.method === "POST" && all.find((candidate) => request === `/api/sessions/${candidate.id}`);
       if (saved) return Response.json({ session: { ...saved, ...JSON.parse(String(init.body)) } });
       const read = all.find((candidate) => request.startsWith(`/api/sessions/${candidate.id}?`));
-      if (read) return Response.json({ session: read, items: [] });
+      const asked = item("UserMessage", { seq: 1, text: "Check the flags.", author: "ada" });
+      if (read) return Response.json({ session: read, items: read === check ? [asked] : [] });
+      if (request === "/api/sessions/check/participants")
+        return Response.json({ chat: { members: [{ principalId: "ada", displayName: "Ada Reyes" }] } });
       const paged = request.startsWith("/api/sessions?") ? new URL(request, "http://test").searchParams : null;
       if (paged?.get("shared")) return Response.json({ sessions: [budget], nextCursor: null });
       if (paged?.get("bot") === "overview" && paged.get("scope") === inLaunch.scopeId)
@@ -159,6 +163,9 @@ test("the bots column lists channels with their busy bots, and a channel opens w
 });
 
 test("a session started from a shared chat opens beside it", async () => {
+  const waiting = { awaitingInput: true, approvals: { pending: 1, latestAt: now } };
+  Object.assign(check, waiting);
+  Object.assign(huddle, { subagents: { running: 0, waiting: 1, asking: 1 } });
   const h = await multiplayer(huddle);
   try {
     h.releaseSessions();
@@ -172,10 +179,14 @@ test("a session started from a shared chat opens beside it", async () => {
     await settle(() => texts("#main .split-pane-title-text").includes("check"));
     assert.deepEqual(texts("#main .split-pane-title-text").sort(), ["check", "huddle"]);
     assert.equal(panel.querySelector(".bot-details-name")?.textContent, "huddle");
+    assert.equal(panel.querySelector(".bot-details-attention")?.textContent?.trim(), "1 thing needs you");
+    await settle(() => texts("#main .others-row .speaker-label").includes("Ada Reyes"));
     document.querySelector<HTMLButtonElement>('#bot-rail [aria-label^="Open QM"]')!.click();
     await settle(() => panel.querySelector(".bot-main-chat.current") !== null);
     assert.deepEqual(texts("#main .split-pane-title-text"), []);
   } finally {
+    Object.assign(check, { awaitingInput: undefined, approvals: undefined });
+    Object.assign(huddle, { subagents: undefined });
     await h.close();
   }
 });

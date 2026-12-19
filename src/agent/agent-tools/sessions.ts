@@ -399,11 +399,15 @@ export function sessionTools(kit: ToolKit) {
         let outcome = "";
         if (result.refused) outcome = `, but your message was refused there: ${result.refused}`;
         else if (p.text) outcome = " and is working on the message you gave it";
+        let where = "in the sidebar";
+        if (result.besideChat) where = "beside this conversation for everyone in it";
+        else if (result.onlyRequester)
+          where = "only in the sidebar of the person who asked: nobody else in this conversation can open it";
         return recordResult(
           callId,
           { tool: "sessions", action: p.action, sessionId: result.sessionId, title: result.title },
           text(
-            `${p.action === "fork" ? "Forked this conversation into" : "Started"} session "${result.title}" (sessionId ${result.sessionId}). It appears ${result.besideChat ? "beside this conversation for everyone in it" : "in the sidebar"}${outcome}.`,
+            `${p.action === "fork" ? "Forked this conversation into" : "Started"} session "${result.title}" (sessionId ${result.sessionId}). It appears ${where}${outcome}.`,
           ),
         );
       }

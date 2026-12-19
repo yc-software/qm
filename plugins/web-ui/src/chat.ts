@@ -176,7 +176,7 @@ import {
   slackRows,
   speakerKey,
 } from "./slack-view";
-import { fromSomeoneElse, samePrincipal, speakerLayout } from "./speaker-layout";
+import { attributeAuthors, fromSomeoneElse, samePrincipal, speakerLayout } from "./speaker-layout";
 import {
   askerBefore,
   asksViewerHere,
@@ -213,7 +213,7 @@ import { freshThreadRef } from "./shell-state";
 import { contextScope, contextsState, scopeCrumb } from "./contexts";
 import { openContextPage, sessionTopbarTpl } from "./session-scope";
 import { setPaneHeaderExtra } from "./pane-header-extras";
-import { membersButtonTpl, membersChangedNoteTpl } from "./members";
+import { chatRoom, membersButtonTpl, membersChangedNoteTpl } from "./members";
 import { mentionName } from "./mention-card";
 import { plainMentions } from "./mention-wire";
 import {
@@ -443,6 +443,13 @@ export function createChatSurface(
   }
 
   function updateSpeakerLabels(messages: AgentMessage[]): void {
+    const open = chatState.forkSession;
+    if (open && open.type !== "dm" && open.id === chatState.sessionId)
+      attributeAuthors(
+        messages,
+        (id) =>
+          chatRoom(open.scopeId, open.id)?.members.find((member) => samePrincipal(member.principalId, id))?.displayName,
+      );
     Object.assign(
       chatState,
       speakerLayout(messages, appState.me, {

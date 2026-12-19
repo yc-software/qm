@@ -246,6 +246,7 @@ test("a session the chat's bot starts stays in the chat, wears its bot, opens fo
   let started = "";
   let refusal = "";
   const told: boolean[] = [];
+  const audiences: unknown[] = [];
   const followed: Array<string | boolean | undefined> = [];
   const agent: Agent = {
     async runTurn(turn) {
@@ -267,8 +268,10 @@ test("a session the chat's bot starts stays in the chat, wears its bot, opens fo
       const opened = asked
         ? await turn.tools.sessionSyscalls!.start!({ text: "do the work", title: "Work", fork: false })
         : undefined;
-      if (opened?.ok) started = opened.sessionId;
-      else if (opened) refusal = opened.message;
+      if (opened?.ok) {
+        started = opened.sessionId;
+        audiences.push(opened.besideChat ? "chat" : opened.onlyRequester && "requester");
+      } else if (opened) refusal = opened.message;
       return { reply: "done", modelCalls: 1 };
     },
   };
@@ -302,6 +305,7 @@ test("a session the chat's bot starts stays in the chat, wears its bot, opens fo
   assert.deepEqual([own.type, own.scopeId, own.parentSessionId], ["dm", personalScope("member"), undefined]);
   assert.equal(await built.app.getSessionForViewer(own.id, { actorId: "owner" }), null);
   assert.deepEqual(told, [true, false, false]);
+  assert.deepEqual(audiences, ["chat", "requester"]);
   const mine = { scopeId: personalScope("owner") };
   const dm = (await built.app.spawnSession("owner", mine))!.session;
   assert.equal(await built.app.spawnSession("owner", { ...mine, parentSessionId: dm.id }), null);
