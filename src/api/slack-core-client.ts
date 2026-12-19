@@ -48,7 +48,7 @@ import type { RuntimeChoice } from "../agent/agent.ts";
 import { modelDisplayName } from "../model/pi-models.ts";
 import type { ConversationEvent } from "../loops/sources/adapter.ts";
 import { slackConversationRef } from "../loops/sources/slack.ts";
-import { ambientTenant } from "../tenants/context.ts";
+import { ambientTenant, type Tenant } from "../tenants/context.ts";
 import type { DeliveryLane, SlackDeliveryJobs } from "../slack/delivery-jobs.ts";
 
 interface StoredApprovalView extends Omit<PendingApproval, "reason"> {
@@ -106,7 +106,7 @@ export interface SlackCoreClient {
   readSurfaceMessages?(container: string, opts?: ReadMessagesOpts): Promise<CachedMessage[]>;
   ingestSurfaceEvents(events: IngestEvent[], self?: { name?: string; mentionId?: string }): Promise<void>;
   holdRoom?(container: string, source: SurfaceSource, left?: string): Promise<void>;
-  submitTurn(body: CoreTurnBody): Promise<TurnResult>;
+  submitTurn(body: CoreTurnBody, tenant?: Tenant): Promise<TurnResult>;
   waitRun(runId: string, hooks?: RunHooks): Promise<TurnResult | null>;
   ackRunDelivery(runId: string): Promise<void>;
   reportRunEditRef(runId: string, editRef: string): Promise<void>;
@@ -301,8 +301,8 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
       return replayableRequest(run.request);
     },
 
-    submitTurn(body) {
-      return deps.app.turn({ ...body, surface: turnSurface(body) });
+    submitTurn(body, tenant) {
+      return deps.app.turn({ ...body, surface: turnSurface(body) }, undefined, undefined, tenant);
     },
 
     waitRun: createRunWaiter({

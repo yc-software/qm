@@ -47,6 +47,8 @@ import {
   withMessageId,
 } from "../core/turn-origin.ts";
 import { isTerminal, leaseLapsed } from "../runs/run-store.ts";
+import type { Tenant } from "../tenants/context.ts";
+import { stopOwner } from "../slack/stop-owner.ts";
 import type { SessionStateEvent } from "../runs/session-state-bus.ts";
 import { turnRuntimePurpose, usesModelPicker } from "../core/turn-options.ts";
 import { turnModelOptions } from "../agent/runtime-choice.ts";
@@ -252,6 +254,7 @@ export function createTurnMethods(
     run: Run | undefined,
     tree: boolean,
     botRunsOnly = false,
+    post?: Awaited<ReturnType<typeof stopOwner>>,
   ): Promise<boolean> {
     if (!deps.signals) return false;
     const stopDeps = { sessions: deps.sessions, runs: deps.runs, signals: deps.signals };
@@ -260,6 +263,7 @@ export function createTurnMethods(
     const stop = async () => {
       const session = await deps.sessions.getByThread(threadRef);
       if (session && tree) {
+        if (post && !(await post.allows(session))) return false;
         const stopped = await stopSessionTree(stopDeps, session, reason, botRunsOnly);
         await deps.settleTreeWakes?.(session, botRunsOnly);
         return stopped;
@@ -284,6 +288,7 @@ export function createTurnMethods(
       req: TurnRequest,
       replay?: { signalDedupKey: string },
       queue?: RunStore["enqueue"],
+      tenant?: Tenant,
     ): Promise<TurnResult> {
       const historicalSlack = Object.keys(deps.externalSlackPolicies ?? {}).length
         ? (await deps.sessions.getByThread(req.conversation.threadRef))?.surface === "slack"
@@ -655,16 +660,23 @@ export function createTurnMethods(
           ...candidate,
           route: routeIncoming(incoming, candidate.turn, prefs),
         }));
+        let post: Awaited<ReturnType<typeof stopOwner>>;
+        if (spineRouted && req.surface === "slack" && stopsLiveWork(incoming, true)) {
+          if (!tenant) throw new Error("Slack stop requires a bound tenant");
+          post = await stopOwner(deps, tenant, conversation, incoming, runsVisibleTo);
+        }
         const live = routes.find(({ route }) => route.kind !== "turn") ?? routes[0];
         const route = live?.route ?? routeIncoming(incoming, null, prefs);
-        if (route.kind === "abort") {
+        if (post || route.kind === "abort") {
           const stopped = await withCurrentRoster(async () => {
+            const posted = post ? await stopThread(post.threadRef, undefined, true, incoming.bot, post) : false;
+            if (route.kind !== "abort") return posted;
             const own = candidates.find(({ run }) => run?.sessionId === conversation.threadRef)?.run;
             let any = await stopThread(conversation.threadRef, own, true, incoming.bot);
             for (const { run } of routes.filter((r) => r.route.kind === "abort"))
               if (run && run.sessionId !== conversation.threadRef)
                 any = (await stopRun(run, true, incoming.bot)) || any;
-            return any;
+            return any || posted;
           });
           if (stopped === null) return rosterChanged();
           if (!stopped)

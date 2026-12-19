@@ -1,4 +1,5 @@
 import { after, afterEach, beforeEach } from "node:test";
+import { testTenant } from "./test-tenant.ts";
 import type { Config } from "../../src/config.ts";
 import type { Agent, ScreenSecurityInput } from "../../src/agent/agent.ts";
 import type { RunSignal, RunSignalStore } from "../../src/runs/run-signal-store.ts";
@@ -122,12 +123,12 @@ export function buildApp(
     return stop();
   };
   const turn = app.app.turn.bind(app.app);
-  app.app.turn = async (req, replay) => {
-    if (req.async) return turn(req, replay);
+  app.app.turn = async (req, replay, queue, tenant = testTenant) => {
+    if (req.async) return turn(req, replay, queue, tenant);
     waiting++;
     if (!stopped) start();
     try {
-      return await turn(req, replay);
+      return await turn(req, replay, queue, tenant);
     } finally {
       waiting--;
     }
