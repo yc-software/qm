@@ -245,9 +245,21 @@ test("a session the chat's bot starts stays in the chat, wears its bot, opens fo
   let started = "";
   let refusal = "";
   const told: boolean[] = [];
+  const followed: Array<string | boolean | undefined> = [];
   const agent: Agent = {
     async runTurn(turn) {
       ran.push(turn.session.id);
+      const mail = (await turn.tools.sessionSyscalls!.receive?.()) ?? [];
+      if (mail.some((got) => got.text.includes("and the tests"))) followed.push(turn.session.id, turn.readOnly);
+      if (turn.input.includes("hand it more")) {
+        const sent = await turn.tools.sessionSyscalls!.write({
+          peer: true,
+          wake: true,
+          target: started,
+          text: "and the tests",
+        });
+        followed.push(sent.ok && sent.delivered);
+      }
       const asked = turn.input.includes("split it off");
       if (asked) told.push(Boolean(turn.environment?.includes("for everyone in it to read")));
       const opened = asked
@@ -274,6 +286,9 @@ test("a session the chat's bot starts stays in the chat, wears its bot, opens fo
   assert.equal((await built.app.getSessionForViewer(child.id, { actorId: "member" }))?.session.id, child.id);
   assert.equal(await built.app.getSessionForViewer(child.id, { actorId: "outsider" }), null);
   await settle(async () => ran.lastIndexOf(session.id) > ran.indexOf(child.id) && ran.includes(child.id));
+  assert.equal((await say("owner", shared, "hand it more")).status, "ok");
+  await settle(async () => followed.length === 3);
+  assert.deepEqual(followed, ["queued_turn", child.id, undefined]);
   const aside = { surface: "web", actor: { externalId: "owner" }, conversation: shared, text: "split it off" };
   await built.app.turn({ ...aside, origin: { kind: "human" }, privateSessionMessage: true });
   assert.deepEqual([started, refusal], [child.id, "a read-only turn cannot create sessions."]);

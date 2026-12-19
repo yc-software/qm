@@ -167,7 +167,7 @@ export function ownsSessionContext(
 }
 
 export const isSidebarSession = (session: Session): boolean =>
-  !session.parentSessionId && !isSubagentThreadRef(session.threadRef) && !session.threadRef.startsWith("swarm:");
+  !isSubagentThreadRef(session.threadRef) && !session.threadRef.startsWith("swarm:");
 
 export function doesBotWork(session: Pick<Session, "spawnMeta"> | null, request: { botActor?: boolean }): boolean {
   return request.botActor === true || session?.spawnMeta?.botActor === true;
