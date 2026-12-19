@@ -5,7 +5,6 @@ import { errMessage, swallow } from "../util/errors.ts";
 import { ELIDED_IMAGE_TEXT } from "./replay-images.ts";
 
 const MAX_CAPTURED_PAYLOAD_CHARS = 2_000_000;
-const LLM_REQUEST_TRIM_SLACK_BYTES = 3_000_000;
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -83,7 +82,7 @@ export function trimPayloadToByteBudget(payload: unknown, maxBytes: number = MAX
       ? { type: "input_text", text }
       : { type: "text", text, ...cache };
   };
-  let toShed = totalBytes - (maxBytes - LLM_REQUEST_TRIM_SLACK_BYTES);
+  let toShed = totalBytes - maxBytes;
   const trimContent = (content: unknown): unknown => {
     if (!Array.isArray(content)) return content;
     let changed = false;
@@ -94,12 +93,40 @@ export function trimPayloadToByteBudget(payload: unknown, maxBytes: number = MAX
         changed = true;
         return placeholder(block);
       }
-      const nested = block as { content?: unknown };
+      const nested = block as { content?: unknown; functionResponse?: unknown };
       if (Array.isArray(nested?.content)) {
         const inner = trimContent(nested.content);
         if (inner !== nested.content) {
           changed = true;
           return { ...(block as Record<string, unknown>), content: inner };
+        }
+      }
+      if (
+        listKey === "contents" &&
+        isRecord(nested?.functionResponse) &&
+        Array.isArray(nested.functionResponse.parts)
+      ) {
+        const kept: unknown[] = [];
+        let dropped = 0;
+        for (const part of nested.functionResponse.parts) {
+          const partChars = inlineImageChars(part);
+          if (partChars > 0 && toShed > 0) {
+            toShed -= partChars - ELIDED_IMAGE_TEXT.length;
+            dropped++;
+          } else {
+            kept.push(part);
+          }
+        }
+        if (dropped > 0) {
+          changed = true;
+          const resp = isRecord(nested.functionResponse.response) ? { ...nested.functionResponse.response } : {};
+          const textKey = typeof resp.error === "string" ? "error" : "output";
+          const note = Array(dropped).fill(ELIDED_IMAGE_TEXT).join("\n");
+          resp[textKey] = typeof resp[textKey] === "string" && resp[textKey] ? `${resp[textKey]}\n${note}` : note;
+          const nextFn: Record<string, unknown> = { ...nested.functionResponse, response: resp };
+          if (kept.length > 0) nextFn.parts = kept;
+          else delete nextFn.parts;
+          return { ...(block as Record<string, unknown>), functionResponse: nextFn };
         }
       }
       return block;
@@ -109,8 +136,10 @@ export function trimPayloadToByteBudget(payload: unknown, maxBytes: number = MAX
 
   const items = (p[listKey] as unknown[]).map((m) => {
     if (toShed <= 0) return m;
-    const msg = m as { content?: unknown; parts?: unknown };
-    const key = listKey === "contents" ? "parts" : "content";
+    const msg = m as { content?: unknown; parts?: unknown; output?: unknown };
+    let key: "parts" | "output" | "content" = "content";
+    if (listKey === "contents") key = "parts";
+    else if (listKey === "input" && Array.isArray(msg?.output)) key = "output";
     if (!Array.isArray(msg?.[key])) return m;
     const content = trimContent(msg[key]);
     return content === msg[key] ? m : { ...(m as Record<string, unknown>), [key]: content };
