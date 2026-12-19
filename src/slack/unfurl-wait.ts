@@ -1,0 +1,82 @@
+import { ACK_CAP_MS } from "./deferred-ack.ts";
+import { sleep } from "../util/async.ts";
+import { isBotAuthored } from "./message-gating.ts";
+
+const UNFURL_WAIT_MS = ACK_CAP_MS - 1_000;
+const EDIT_MEMORY_MS = 10 * ACK_CAP_MS;
+
+type Message = {
+  channel: string;
+  ts: string;
+  bot_id?: string;
+  bot_profile?: unknown;
+  subtype?: string;
+  blocks?: unknown;
+  attachments?: unknown;
+};
+
+function messageLinkKey(url: unknown): string | undefined {
+  if (typeof url !== "string" || !URL.canParse(url)) return undefined;
+  const { hostname, pathname } = new URL(url);
+  const [, archives, channel, ts] = pathname.split("/");
+  if (!hostname.endsWith(".slack.com") || archives !== "archives" || !channel || !ts?.startsWith("p")) return undefined;
+  return `${channel}/${ts}`;
+}
+
+function linkedMessages(node: unknown): string[] {
+  if (Array.isArray(node)) return node.flatMap(linkedMessages);
+  if (!node || typeof node !== "object") return [];
+  const { type, url, elements } = node as Record<string, unknown>;
+  if (type === "rich_text_preformatted") return [];
+  const key = type === "link" || type === "message_mention" ? messageLinkKey(url) : undefined;
+  return [...(key ? [key] : []), ...linkedMessages(elements)];
+}
+
+function unfurledLinks(message: { attachments?: unknown }): Set<string | undefined> {
+  const attachments = Array.isArray(message.attachments) ? (message.attachments as Record<string, unknown>[]) : [];
+  const keys = attachments.flatMap((a) => [messageLinkKey(a?.from_url), messageLinkKey(a?.original_url)]);
+  return new Set(keys.filter(Boolean));
+}
+
+function missingSlackUnfurls(message: { blocks?: unknown; attachments?: unknown }): boolean {
+  const unfurled = unfurledLinks(message);
+  return linkedMessages(message.blocks).some((key) => !unfurled.has(key));
+}
+
+export function createUnfurlWaiter() {
+  const edits = new Map<
+    string,
+    { edit: Promise<Record<string, unknown>>; deliver(m: Record<string, unknown>): void }
+  >();
+  const slot = (key: string) => {
+    let entry = edits.get(key);
+    if (!entry) {
+      let deliver!: (m: Record<string, unknown>) => void;
+      const edit = new Promise<Record<string, unknown>>((resolve) => (deliver = resolve));
+      entry = { edit, deliver };
+      edits.set(key, entry);
+      setTimeout(() => edits.delete(key), EDIT_MEMORY_MS).unref?.();
+    }
+    return entry;
+  };
+
+  return {
+    delivered(channel: string, message: { ts?: string; attachments?: unknown }): void {
+      if (!message.ts || !unfurledLinks(message).size) return;
+      slot(`${channel}:${message.ts}`).deliver(message as Record<string, unknown>);
+    },
+
+    async withUnfurls<T extends Message>(m: T, receivedAt: number): Promise<T> {
+      if (!m.channel || !m.ts || isBotAuthored(m) || !missingSlackUnfurls(m)) return m;
+      const remaining = Math.max(0, receivedAt + UNFURL_WAIT_MS - performance.now());
+      const edited = await Promise.race([slot(`${m.channel}:${m.ts}`).edit, sleep(remaining).then(() => undefined)]);
+      if (!edited) {
+        console.error(
+          `[slack-plugin] no Slack unfurl edit within ${Math.round(remaining)}ms ch=${m.channel} ts=${m.ts}; turn runs without it`,
+        );
+        return m;
+      }
+      return { ...m, attachments: edited.attachments };
+    },
+  };
+}

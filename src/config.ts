@@ -36,6 +36,7 @@ import { parseMemoryProviderConfig, type MemoryProviderConfig } from "./memory/p
 import { parsePrivateNetworkOrigins } from "./util/network.ts";
 import { sanitizeBranding } from "./resolution/branding.ts";
 import type { OrgBranding } from "./resolution/config-store.ts";
+import type { OpenAIFederation } from "./voice/openai-credential.ts";
 import { CORE_SECRET_SPECS, validateCoreSecretEnv } from "./deployment/secret-schema.ts";
 import { DEFAULT_CAPTURE_QUIET_MS } from "./memory/strategies/per-turn.ts";
 import {
@@ -118,20 +119,31 @@ export interface Config extends SandboxSettings, DeploySettings {
   skillSyncPollMs: number;
   monitorHeartbeatMs: number;
   signingSecret?: string;
+  signingSecretPrevious?: string;
   capabilitySecret?: string;
+  capabilitySecretPrevious?: string;
   capabilityTokenCompression?: boolean;
   portalIdentitySecret?: string;
   requireSignedPortalIdentity?: boolean;
   connectorSecretKey?: string;
   slackEventsPort?: number;
-  genericChat?: { url: string; secret: string; issuer: string; label?: string; mark?: string };
+  genericChat?: {
+    url: string;
+    secret: string;
+    issuer: string;
+    label?: string;
+    mark?: string;
+    webContinuation?: boolean;
+  };
   apns?: { keyId: string; teamId: string; privateKey: string };
+  openaiFederation?: OpenAIFederation;
   secretsBackend: "env" | "aws";
   secretsPrefix: string;
   apiBaseUrl?: string;
   publicUrl?: string;
   gmailPubSub?: { topic: string; audience: string; serviceAccount: string };
   publicWebUrl?: string;
+  chatWebUrl?: string;
   slack?: SlackPluginConfig;
   externalSlackPolicies?: ExternalSlackPolicies;
   skillSigningSecret?: string;
@@ -458,6 +470,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
         "AWS_ENDPOINT_URL_S3 must be an HTTP or HTTPS URL without credentials, query parameters, or a fragment",
       );
   }
+  if ((env.CORE_SIGNING_SECRET_PREVIOUS || env.CAPABILITY_SECRET_PREVIOUS) && !env.CAPABILITY_SECRET)
+    throw new Error("rotating with *_PREVIOUS secrets needs a separate CAPABILITY_SECRET");
   const token = env.SPEND_EXPORT_TOKEN;
   if (token) {
     const reused = Object.entries(env).some(([name, value]) => name !== "SPEND_EXPORT_TOKEN" && value === token);
@@ -574,7 +588,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   );
   if (new Set([apnsKeyId, apnsTeamId, apnsPrivateKey].map(Boolean)).size > 1)
     throw new Error("APNS_KEY_ID, APNS_TEAM_ID and APNS_PRIVATE_KEY must be set together");
+  const [openaiIdentityProviderId, openaiServiceAccountId] = [
+    env.OPENAI_IDENTITY_PROVIDER_ID,
+    env.OPENAI_SERVICE_ACCOUNT_ID,
+  ].map((v) => v?.trim());
+  if (Boolean(openaiIdentityProviderId) !== Boolean(openaiServiceAccountId))
+    throw new Error("OPENAI_IDENTITY_PROVIDER_ID and OPENAI_SERVICE_ACCOUNT_ID must be set together");
+  if (openaiIdentityProviderId && env.OPENAI_API_KEY?.trim())
+    throw new Error("OPENAI_IDENTITY_PROVIDER_ID cannot be combined with OPENAI_API_KEY");
   const genericChatMark = env.GENERIC_CHAT_MARK?.trim();
+  const genericChatWebContinuation = boolEnvStrict("GENERIC_CHAT_WEB_CONTINUATION", env.GENERIC_CHAT_WEB_CONTINUATION);
   if (genericChatMark && !isSvgPathData(genericChatMark))
     throw new Error(`GENERIC_CHAT_MARK must be SVG path data of at most ${SVG_PATH_MAX} characters`);
   if (
@@ -587,9 +610,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const memoryProviderConfig = parseMemoryProviderConfig(env.MEMORY_PROVIDER_CONFIG, env);
   return {
     suggestedActivitiesEnabled: boolEnvStrict("SUGGESTED_ACTIVITIES_ENABLED", env.SUGGESTED_ACTIVITIES_ENABLED) ?? true,
-    ...(env.SUGGESTED_ACTIVITIES_CONTEXT
-      ? { suggestedActivitiesContext: env.SUGGESTED_ACTIVITIES_CONTEXT.slice(0, 8000) }
-      : {}),
+    ...(env.SUGGESTED_ACTIVITIES_CONTEXT ? { suggestedActivitiesContext: env.SUGGESTED_ACTIVITIES_CONTEXT } : {}),
     production: env.NODE_ENV === "production",
     allowUnauthenticatedCore: boolEnvStrict("ALLOW_UNAUTHENTICATED_CORE", env.ALLOW_UNAUTHENTICATED_CORE) ?? false,
     port: numEnvStrict("PORT", env.PORT) ?? CONFIG_DEFAULTS.port,
@@ -689,6 +710,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     monitorHeartbeatMs:
       (numEnvStrict("MONITOR_HEARTBEAT_SEC", env.MONITOR_HEARTBEAT_SEC) ?? CONFIG_DEFAULTS.monitorHeartbeatSec) * 1000,
     ...(env.CORE_SIGNING_SECRET ? { signingSecret: env.CORE_SIGNING_SECRET } : {}),
+    ...(env.CORE_SIGNING_SECRET_PREVIOUS ? { signingSecretPrevious: env.CORE_SIGNING_SECRET_PREVIOUS } : {}),
+    ...(env.CAPABILITY_SECRET_PREVIOUS ? { capabilitySecretPrevious: env.CAPABILITY_SECRET_PREVIOUS } : {}),
     ...((env.CAPABILITY_SECRET ?? env.CORE_SIGNING_SECRET)
       ? { capabilitySecret: env.CAPABILITY_SECRET ?? env.CORE_SIGNING_SECRET }
       : {}),
@@ -708,11 +731,17 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
             issuer: env.GENERIC_CHAT_ISSUER.trim(),
             ...(env.GENERIC_CHAT_LABEL?.trim() ? { label: env.GENERIC_CHAT_LABEL.trim() } : {}),
             ...(genericChatMark ? { mark: genericChatMark } : {}),
+            ...(genericChatWebContinuation ? { webContinuation: true } : {}),
           },
         }
       : {}),
     ...(apnsKeyId && apnsTeamId && apnsPrivateKey
       ? { apns: { keyId: apnsKeyId, teamId: apnsTeamId, privateKey: apnsPrivateKey } }
+      : {}),
+    ...(openaiIdentityProviderId && openaiServiceAccountId
+      ? {
+          openaiFederation: { identityProviderId: openaiIdentityProviderId, serviceAccountId: openaiServiceAccountId },
+        }
       : {}),
     secretsBackend: secretsBackendEnvStrict(env.SECRETS_BACKEND, env.SECRETS_PREFIX ?? ""),
     secretsPrefix: env.SECRETS_PREFIX ?? "",
@@ -729,6 +758,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
         }
       : {}),
     ...(env.PUBLIC_WEB_URL ? { publicWebUrl: env.PUBLIC_WEB_URL } : {}),
+    ...((boolEnvStrict("CHAT_WEB_LINKS", env.CHAT_WEB_LINKS) ?? true) && env.PUBLIC_WEB_URL
+      ? { chatWebUrl: env.PUBLIC_WEB_URL }
+      : {}),
     ...(slack ? { slack } : {}),
     externalSlackPolicies,
     ...(env.SKILL_SIGNING_SECRET ? { skillSigningSecret: env.SKILL_SIGNING_SECRET } : {}),

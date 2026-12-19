@@ -22,9 +22,13 @@ Anything browsable you publish should look designed, not defaulted. Before you b
 UI, load the design skills and apply your organization's **house style** unless the user
 asked for a different look:
 
+- **`qm-kit`** — shadcn/ui on Tailwind with Lucide and Chart.js, built in the sandbox
+  before publishing, plus the starter template and layout rules. Start every new app (dashboards,
+  trackers, lists, forms, personal apps) from it; an app that already has its own
+  styling keeps it unless the person asks to switch. Landing and marketing pages follow
+  `taste-skill` instead.
 - **The deployment's house-style skill** — if the Skills index lists a `*-design` skill,
-  it carries the org's look as ready-to-paste CSS and design tokens. Start
-  there for the look.
+  it carries the org's look. Apply its tokens on top of `qm-kit`.
 - **`taste-skill`** — the design _process_: reading the brief, layout,
   hierarchy, verifying the result, avoiding generic AI-design slop.
 - **`popular-web-designs`** — when the user wants a specific visual
@@ -35,7 +39,9 @@ no UI.
 
 ## Publishing
 
-First publish, and every later update — same call, same `name`, a new immutable version:
+Omitting `expected` means create only. Before working on an existing app, read `GET /v1/apps/:id` and keep `expected = {id: app.id, version: app.currentVersion}` with `draftCommit: app.savedEdits.commit` if present. Pass it with each update. If the revision changed, stop and reconcile the edits.
+
+First publish:
 
 ```
 apps({ action: "publish", dir: "dist", entrypoint: "node server.js", name: "status-board", sandbox_id: "<selected sandbox ID>" })
@@ -44,13 +50,13 @@ apps({ action: "publish", dir: "dist", entrypoint: "node server.js", name: "stat
 Roll back to an earlier version (an instant pointer flip):
 
 ```
-apps({ action: "publish", name: "status-board", rollbackTo: 3 })
+apps({ action: "publish", name: "status-board", expected, rollbackTo: 3 })
 ```
 
 Give an auto-named app a friendly link:
 
 ```
-apps({ action: "publish", renameFrom: "s-1176-p-5050", name: "status-board" })
+apps({ action: "publish", renameFrom: "s-1176-p-5050", name: "status-board", expected })
 ```
 
 `apps` action `publish` returns `{ id, name, version, url, dataDir? }` — give the user the full absolute `url`, whose path is `/d/<name>/`.
@@ -173,7 +179,9 @@ apps({ action: "share", id: "status-board", toScope: "org", permission: "read" }
   only after the publisher asks you to lend them (`POST /v1/apps/:id/connectors`).
   Its server calls `/v1/credentials/broker` with `{connector, url, method, body}`, and
   every call acts as the publisher, so gate actions on the signed-in viewer
-  (`x-portal-identity`). A publish by anyone else withdraws the loan.
+  (`x-portal-identity`). A publish by anyone else withdraws the loan. An app homed in a
+  channel or group needs no loan for a connection someone standing-granted to that
+  conversation: the same broker call uses the grant, as a turn there would.
 - **Publishing/rollback/rename are writes.** Confirm before rolling back or renaming
   something others rely on, same as any consequential action.
 

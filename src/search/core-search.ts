@@ -1,3 +1,4 @@
+import { personKey } from "../directory/person.ts";
 import type { Principal } from "../types.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
 
@@ -39,7 +40,7 @@ function canonicalPrincipals(principals: readonly Principal[]): Principal[] {
   for (const principal of principals) {
     const id = principal.id.trim();
     if (!id) continue;
-    const key = id.toLowerCase();
+    const key = personKey(id);
     if (!unique.has(key)) unique.set(key, { ...principal, id });
   }
   return [...unique.values()].sort((a, b) => a.id.localeCompare(b.id));

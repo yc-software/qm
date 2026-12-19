@@ -112,12 +112,6 @@ CREATE FUNCTION public.claim_approval_grants_tenants() RETURNS TABLE(tenant_id u
     SET search_path TO 'public', 'pg_temp'
     AS $$ SELECT DISTINCT tenant_id, 'approval_grants'::text FROM approval_grants WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
 
-CREATE FUNCTION public.claim_approval_grants_tenants_by_actorid(value text) RETURNS TABLE(tenant_id uuid, id text)
-    LANGUAGE sql SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    AS $$ SELECT DISTINCT tenant_id, 'approval_grants'::text FROM approval_grants
-                WHERE lower(json->>'actorId') = lower(value) AND tenant_id IN (SELECT qm_serving_tenants()) $$;
-
 CREATE FUNCTION public.claim_approvals() RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -139,6 +133,16 @@ CREATE FUNCTION public.claim_approvals_tenants_by_sessionid(value text) RETURNS 
     SET search_path TO 'public', 'pg_temp'
     AS $$ SELECT DISTINCT tenant_id, 'approvals'::text FROM approvals
                 WHERE lower(json->>'sessionId') = lower(value) AND tenant_id IN (SELECT qm_serving_tenants()) $$;
+
+CREATE FUNCTION public.claim_auto_pilot_reviews() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT tenant_id, id FROM auto_pilot_reviews WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) ORDER BY tenant_id, id $$;
+
+CREATE FUNCTION public.claim_auto_pilot_reviews_tenants() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT DISTINCT tenant_id, 'auto_pilot_reviews'::text FROM auto_pilot_reviews WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
 
 CREATE FUNCTION public.claim_available_runs(now bigint) RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
@@ -489,6 +493,16 @@ CREATE FUNCTION public.claim_fly_deploy_configs_tenants() RETURNS TABLE(tenant_i
     SET search_path TO 'public', 'pg_temp'
     AS $$ SELECT DISTINCT tenant_id, 'fly_deploy_configs'::text FROM fly_deploy_configs WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
 
+CREATE FUNCTION public.claim_held_pushes() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT tenant_id, id FROM held_pushes WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) ORDER BY tenant_id, id $$;
+
+CREATE FUNCTION public.claim_held_pushes_tenants() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT DISTINCT tenant_id, 'held_pushes'::text FROM held_pushes WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
+
 CREATE FUNCTION public.claim_idempotency() RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -746,6 +760,30 @@ CREATE FUNCTION public.claim_org_ambient_flag_tenants() RETURNS TABLE(tenant_id 
     SET search_path TO 'public', 'pg_temp'
     AS $$ SELECT DISTINCT tenant_id, 'org_ambient_flag'::text FROM org_ambient_flag WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
 
+CREATE FUNCTION public.claim_passive_memory_tenants(p_org_id text) RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$
+  SELECT t.tenant_id, 'channel_messages'::text AS id
+  FROM public.qm_serving_tenants() AS t(tenant_id)
+  CROSS JOIN LATERAL (
+    SELECT 1
+    FROM public.channel_messages cm
+    WHERE cm.tenant_id = t.tenant_id
+      AND cm.org_id = p_org_id
+      AND cm.memory_claimed = FALSE
+      AND cm.deleted = FALSE
+      AND cm.handled = FALSE
+      AND cm.self = FALSE
+      AND cm.bot = FALSE
+      AND cm.bot_id IS NULL
+      AND cm.mentions_self = FALSE
+      AND COALESCE(cm.subtype, '') IN ('', 'file_share', 'thread_broadcast')
+      AND length(btrim(cm.text)) > 0
+    LIMIT 1
+  ) AS hit;
+$$;
+
 CREATE FUNCTION public.claim_pending_returns(lim integer, after_id text, now bigint) RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -821,6 +859,35 @@ CREATE FUNCTION public.claim_purged_envelopes(cutoff bigint, lim integer) RETURN
                                      ORDER BY created_at LIMIT $2 FOR UPDATE SKIP LOCKED)
           AND created_at < $1
         RETURNING tenant_id, hash $_$;
+
+CREATE FUNCTION public.claim_reclaimable_file_edit_blobs() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$
+  WITH due AS (
+    SELECT b.tenant_id, b.blob_key
+    FROM (
+      SELECT s.tenant_id FROM public.qm_serving_tenants() AS s(tenant_id) ORDER BY random()
+    ) AS st
+    CROSS JOIN LATERAL (
+      SELECT f.tenant_id, f.blob_key
+      FROM public.file_edit_blobs f
+      WHERE f.tenant_id = st.tenant_id
+        AND f.reclaim_after <= floor(EXTRACT(EPOCH FROM statement_timestamp()) * 1000)::bigint
+      ORDER BY f.reclaim_after, f.blob_key
+      FOR UPDATE OF f SKIP LOCKED
+      LIMIT 100
+    ) b
+    LIMIT 100
+  )
+  UPDATE public.file_edit_blobs target
+     SET reclaim_after = floor(EXTRACT(EPOCH FROM statement_timestamp()) * 1000)::bigint + 60000,
+         claim_token = gen_random_uuid()
+    FROM due
+   WHERE target.tenant_id = due.tenant_id
+     AND target.blob_key = due.blob_key
+   RETURNING target.tenant_id, target.blob_key || ' ' || target.claim_token::text AS id
+$$;
 
 CREATE FUNCTION public.claim_render_app_storage() RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
@@ -1230,6 +1297,16 @@ CREATE FUNCTION public.claim_terminal_runs(before bigint, after_finished bigint,
          AND (finished_at > $2 OR (finished_at = $2 AND id > $3))
        ORDER BY finished_at, id LIMIT $4 $_$;
 
+CREATE FUNCTION public.claim_todo_profiles() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT tenant_id, id FROM todo_profiles WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) ORDER BY tenant_id, id $$;
+
+CREATE FUNCTION public.claim_todo_profiles_tenants() RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT DISTINCT tenant_id, 'todo_profiles'::text FROM todo_profiles WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
+
 CREATE FUNCTION public.claim_waiting_runs(created_before bigint, now bigint) RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -1310,6 +1387,22 @@ CREATE FUNCTION public.claim_webui_model_configs_tenants() RETURNS TABLE(tenant_
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
     AS $$ SELECT DISTINCT tenant_id, 'webui_model_configs'::text FROM webui_model_configs WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
+
+CREATE FUNCTION public.complete_published_file_upload() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'public', 'pg_temp'
+    AS $$
+BEGIN
+  UPDATE public.file_uploads
+     SET state = 'complete'
+   WHERE tenant_id = NEW.tenant_id
+     AND id = NEW.id
+     AND state = 'completing'
+     AND actor_id = NEW.created_by
+     AND data->>'scopeId' = NEW.owner_scope_id;
+  RETURN NULL;
+END;
+$$;
 
 CREATE FUNCTION public.expire_deliveries(bigint) RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
@@ -1418,6 +1511,47 @@ BEGIN
   END IF;
   RETURN bound::uuid;
 END $$;
+
+CREATE FUNCTION public.qm_claim_tenant_handle(claimant uuid, seed text) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$
+  DECLARE base text; candidate text; suffix text; room integer; n integer := 1;
+  BEGIN
+    PERFORM pg_advisory_xact_lock(hashtextextended('qm-tenant-handle', 0));
+    SELECT array_to_string(array_remove(string_to_array(
+             string_agg(CASE WHEN strpos('abcdefghijklmnopqrstuvwxyz0123456789', c) > 0 THEN c ELSE '-' END, '' ORDER BY i),
+             '-'), ''), '-')
+      INTO base FROM unnest(string_to_array(lower(coalesce(seed, '')), NULL)) WITH ORDINALITY s(c, i);
+    base := coalesce(nullif(base, ''), 'workspace');
+    SELECT least(61, 63 - coalesce(max(length('-' || ref)), 0)) INTO room
+      FROM (SELECT coalesce(d.json->>'name', d.id) AS ref FROM deployments d WHERE d.tenant_id = claimant) apps
+     WHERE length('-' || ref) <= 61;
+    LOOP
+      suffix := CASE WHEN n = 1 THEN '' ELSE '-' || n END;
+      IF length(suffix) >= room THEN
+        RAISE EXCEPTION 'no free app handle fits beside the apps of workspace %', claimant;
+      END IF;
+      candidate := rtrim(left(base, room - length(suffix)), '-') || suffix;
+      EXIT WHEN qm_tenant_handle(jsonb_build_object('handle', candidate)) IS NOT DISTINCT FROM candidate
+        AND NOT EXISTS (SELECT 1 FROM tenants t WHERE qm_tenant_handle(t.settings) = candidate AND t.id IS DISTINCT FROM claimant)
+        AND NOT EXISTS (SELECT 1 FROM deployments d
+                         JOIN app_hosts h ON h.label = qm_app_host_label(jsonb_build_object('handle', candidate), coalesce(d.json->>'name', d.id))
+                         WHERE d.tenant_id = claimant AND h.tenant <> claimant);
+      n := n + 1;
+    END LOOP;
+    RETURN candidate;
+  END $$;
+
+CREATE FUNCTION public.qm_discord_bindings(guild text DEFAULT NULL::text) RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$
+    SELECT t.id, t.settings #>> '{discord,version}'
+    FROM public.tenants t
+    WHERE t.settings ? 'discord' AND t.id IN (SELECT public.qm_serving_tenants())
+      AND (guild IS NULL OR t.settings #>> '{discord,guildId}' = guild)
+  $$;
 
 CREATE FUNCTION public.qm_move_exact_personal_scopes() RETURNS TABLE(scope_table text, scope_tenant uuid, moved_rows bigint, dropped_rows bigint)
     LANGUAGE plpgsql
@@ -1629,6 +1763,14 @@ BEGIN
   DELETE FROM personal_scope_tally;
 END $_$;
 
+CREATE FUNCTION public.qm_refuse_project_write() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  RAISE EXCEPTION 'Projects moved to Bots; stop the old writer and upgrade it' USING ERRCODE = '55000';
+END
+$$;
+
 CREATE FUNCTION public.qm_self_serve_provisioned(tenant uuid, key text) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -1653,7 +1795,8 @@ CREATE FUNCTION public.qm_self_serve_tenant(issuer text, org text, brand text) R
       IF NOT EXISTS (SELECT 1 FROM tenants) THEN
         RETURN;
       END IF;
-      INSERT INTO tenants(settings) VALUES (jsonb_build_object('brandName', $3, 'serving', false, 'deploymentModelKey', false))
+      INSERT INTO tenants(settings)
+        VALUES (jsonb_build_object('brandName', $3, 'handle', qm_claim_tenant_handle(NULL, $3), 'serving', false, 'deploymentModelKey', false))
         RETURNING id INTO found;
       INSERT INTO tenant_external_orgs(issuer, org_id, tenant) VALUES ($1, $2, found);
       fresh := true;
@@ -1671,6 +1814,16 @@ CREATE FUNCTION public.qm_serving_tenants() RETURNS SETOF uuid
           WHERE settings->>'serving' IS DISTINCT FROM 'false' OR qm_boot_tenant() IS NOT NULL;
       END $$;
 
+CREATE FUNCTION public.qm_set_discord_settings(workspace uuid, config jsonb) RETURNS void
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$
+    UPDATE public.tenants
+    SET settings = CASE WHEN config IS NULL THEN settings - 'discord'
+                        ELSE jsonb_set(settings, '{discord}', config) END
+    WHERE id = workspace AND id = public.qm_bound_tenant()
+  $$;
+
 CREATE FUNCTION public.qm_set_tenant_handle(handle text) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -1681,6 +1834,15 @@ CREATE FUNCTION public.qm_set_tenant_handle(handle text) RETURNS void
     END IF;
     UPDATE tenants SET settings = jsonb_set(settings, '{handle}', to_jsonb(handle)) WHERE id = qm_bound_tenant();
   END $$;
+
+CREATE FUNCTION public.qm_set_tenant_teams(teams jsonb) RETURNS void
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$
+    UPDATE tenants SET settings = CASE WHEN teams IS NULL THEN settings - 'teams'
+      ELSE settings || jsonb_build_object('teams', teams) END
+    WHERE id = qm_bound_tenant()
+  $$;
 
 CREATE FUNCTION public.qm_sync_app_host() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER
@@ -1719,6 +1881,14 @@ CREATE FUNCTION public.qm_sync_tenant_app_hosts(tenant uuid) RETURNS void
               FROM deployments d JOIN tenants t ON t.id = d.tenant_id WHERE d.tenant_id = $1) found
      WHERE label IS NOT NULL;
 $_$;
+
+CREATE FUNCTION public.qm_tenant_for_ando_workspace(key text) RETURNS uuid
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$
+    SELECT t.id FROM public.tenants t
+    WHERE t.settings #>> '{ando,workspaceId}' = key AND t.id IN (SELECT public.qm_serving_tenants())
+  $$;
 
 CREATE FUNCTION public.qm_tenant_for_app_handle(handle text) RETURNS uuid
     LANGUAGE sql STABLE SECURITY DEFINER
@@ -1786,6 +1956,11 @@ CREATE FUNCTION public.qm_tenant_for_slack_team(key text) RETURNS uuid
     SET search_path TO 'public', 'pg_temp'
     AS $_$ SELECT (array_agg(DISTINCT tenant_id))[1] FROM (SELECT tenant_id FROM slack_installation WHERE json->>'teamId' = $1 AND json->>'disabled' IS DISTINCT FROM 'true') found HAVING count(DISTINCT tenant_id) = 1 $_$;
 
+CREATE FUNCTION public.qm_tenant_for_teams_tenant(key text) RETURNS uuid
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $_$ SELECT id FROM tenants WHERE settings->'teams'->>'tenantId' = $1 AND id IN (SELECT qm_serving_tenants()) $_$;
+
 CREATE FUNCTION public.qm_tenant_for_webhook(key text) RETURNS uuid
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -1795,8 +1970,7 @@ CREATE FUNCTION public.qm_tenant_handle(settings jsonb) RETURNS text
     LANGUAGE sql IMMUTABLE PARALLEL SAFE
     AS $_$
       SELECT CASE WHEN h ~ '^[a-z0-9][a-z0-9-]{0,59}[a-z0-9]$' AND h <> ALL (ARRAY['auth', 'slack', 'mt', 'www', 'api', 'docs', 'apps', 'admin']) THEN h END
-        FROM (SELECT coalesce(settings->>'handle',
-          regexp_replace(lower(coalesce(settings->>'orgSlug', '')), '[^a-z0-9-]', '', 'g')) AS h) picked
+        FROM (SELECT settings->>'handle' AS h) picked
     $_$;
 
 CREATE FUNCTION public.qm_tenants_for_email(email text) RETURNS TABLE(tenant_id uuid)
@@ -1843,6 +2017,26 @@ CREATE FUNCTION public.qm_tenants_with_slack() RETURNS SETOF uuid
     LANGUAGE plpgsql STABLE SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
     AS $$ BEGIN RETURN QUERY SELECT DISTINCT tenant_id FROM slack_installation WHERE json->>'disabled' IS DISTINCT FROM 'true' AND tenant_id IN (SELECT qm_serving_tenants()); END $$;
+
+CREATE FUNCTION public.retire_file_edit_blob() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'public', 'pg_temp'
+    AS $$
+BEGIN
+  IF OLD.blob_key IS NOT NULL
+     AND starts_with(OLD.blob_key, 'files/edits/' || replace(OLD.tenant_id::text, '-', '') || '/')
+     AND (TG_OP = 'DELETE' OR OLD.blob_key IS DISTINCT FROM NEW.blob_key) THEN
+    INSERT INTO public.file_edit_blobs (tenant_id, blob_key, reclaim_after)
+    VALUES (
+      OLD.tenant_id,
+      OLD.blob_key,
+      floor(EXTRACT(EPOCH FROM statement_timestamp()) * 1000)::bigint + 900000
+    )
+    ON CONFLICT (tenant_id, blob_key) DO NOTHING;
+  END IF;
+  RETURN NULL;
+END;
+$$;
 
 CREATE FUNCTION public.session_bot_work(spawn_meta text) RETURNS boolean
     LANGUAGE plpgsql IMMUTABLE
@@ -2022,7 +2216,13 @@ CREATE TABLE public.approval_grant_modes (
 CREATE TABLE public.approval_grants (
     id text NOT NULL,
     json jsonb NOT NULL,
-    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    session_id text GENERATED ALWAYS AS ((json ->> 'sessionId'::text)) STORED,
+    actor_id text GENERATED ALWAYS AS (
+CASE
+    WHEN ((json ->> 'actorId'::text) ~ '[^\x01-\x7f]'::text) THEN NULL::text
+    ELSE lower((json ->> 'actorId'::text))
+END) STORED
 );
 
 CREATE TABLE public.approvals (
@@ -2061,6 +2261,12 @@ CREATE TABLE public.auth_broker_sessions (
     expires_at timestamp with time zone NOT NULL,
     absolute_expires_at timestamp with time zone NOT NULL,
     idle_seconds integer NOT NULL
+);
+
+CREATE TABLE public.auto_pilot_reviews (
+    id text NOT NULL,
+    json jsonb NOT NULL,
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
 
 CREATE TABLE public.aws_deploy_bodies (
@@ -2175,7 +2381,8 @@ CREATE TABLE public.channel_messages (
     surface text DEFAULT 'slack'::text NOT NULL,
     account text DEFAULT ''::text NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
-    ambient_claimed boolean DEFAULT true NOT NULL
+    ambient_claimed boolean DEFAULT true NOT NULL,
+    memory_claimed boolean DEFAULT true NOT NULL
 );
 
 CREATE TABLE public.channel_policy (
@@ -2610,6 +2817,14 @@ CREATE TABLE public.file_artifacts (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
 
+CREATE TABLE public.file_edit_blobs (
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    blob_key text NOT NULL,
+    reclaim_after bigint NOT NULL,
+    claim_token uuid,
+    CONSTRAINT file_edit_blobs_key_namespace CHECK ((starts_with(blob_key, (('files/edits/'::text || replace((tenant_id)::text, '-'::text, ''::text)) || '/'::text)) AND (length(blob_key) = 77) AND (ltrim(substr(blob_key, 46), '0123456789abcdef'::text) = ''::text)))
+);
+
 CREATE TABLE public.file_uploads (
     id text NOT NULL,
     actor_id text NOT NULL,
@@ -2635,6 +2850,12 @@ CREATE TABLE public.fly_deploy_ports (
 CREATE TABLE public.fly_peer_claims (
     id text NOT NULL,
     json jsonb NOT NULL
+);
+
+CREATE TABLE public.held_pushes (
+    id text NOT NULL,
+    json jsonb NOT NULL,
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
 
 CREATE TABLE public.idempotency (
@@ -2687,6 +2908,7 @@ CREATE TABLE public.items (
     search tsvector GENERATED ALWAYS AS (to_tsvector('simple'::regconfig, COALESCE(text, ''::text))) STORED,
     body jsonb NOT NULL,
     created_at timestamp with time zone NOT NULL,
+    target_seq bigint,
     CONSTRAINT items_approved_kind CHECK (((approved IS NULL) OR (kind = 'ElicitationResponse'::public.item_kind))),
     CONSTRAINT items_author_check CHECK ((author <> ''::text)),
     CONSTRAINT items_author_kind CHECK (((author IS NULL) OR (kind = ANY (ARRAY['UserMessage'::public.item_kind, 'SteeringMessage'::public.item_kind, 'ElicitationResponse'::public.item_kind, 'Stop'::public.item_kind, 'RuntimeChange'::public.item_kind])))),
@@ -2705,6 +2927,7 @@ CREATE TABLE public.items (
     CONSTRAINT items_seq_check CHECK ((seq >= 0)),
     CONSTRAINT items_step_check CHECK ((step >= 0)),
     CONSTRAINT items_step_kind CHECK (((step IS NULL) OR (kind = ANY (ARRAY['ToolCall'::public.item_kind, 'ToolResult'::public.item_kind, 'Reasoning'::public.item_kind, 'AgentMessage'::public.item_kind])))),
+    CONSTRAINT items_target_seq_kind CHECK (((target_seq IS NULL) OR (kind = 'Retraction'::public.item_kind))),
     CONSTRAINT items_text_check CHECK ((text <> ''::text)),
     CONSTRAINT items_text_kind CHECK (((text IS NULL) OR (kind = ANY (ARRAY['UserMessage'::public.item_kind, 'SteeringMessage'::public.item_kind, 'AgentMessage'::public.item_kind, 'Reasoning'::public.item_kind, 'ToolResult'::public.item_kind, 'Error'::public.item_kind, 'ContextCompaction'::public.item_kind])))),
     CONSTRAINT items_through_seq_kind CHECK (((through_seq IS NULL) OR (kind = 'ContextCompaction'::public.item_kind))),
@@ -2894,7 +3117,7 @@ CREATE TABLE public.persona_access (
     granted_at timestamp with time zone DEFAULT now() NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
     pinned boolean DEFAULT false NOT NULL,
-    CONSTRAINT persona_access_grantee_scope_id_check CHECK ((split_part(grantee_scope_id, ':'::text, 1) = ANY (ARRAY['personal'::text, 'team'::text, 'org'::text, 'channel'::text, 'group'::text]))),
+    CONSTRAINT persona_access_grantee_scope_id_check CHECK ((split_part(grantee_scope_id, ':'::text, 1) = ANY (ARRAY['personal'::text, 'team'::text, 'org'::text, 'channel'::text, 'group'::text, 'persona'::text]))),
     CONSTRAINT persona_access_role_check CHECK ((role = ANY (ARRAY['owner'::text, 'write'::text, 'read'::text])))
 );
 
@@ -2925,6 +3148,15 @@ CREATE TABLE public.personas (
     CONSTRAINT personas_name_check CHECK ((btrim(name) <> ''::text))
 );
 
+CREATE TABLE public.pinned_sessions (
+    scope_id text NOT NULL,
+    session_id text NOT NULL,
+    pinned_by text NOT NULL,
+    pinned_at timestamp with time zone DEFAULT now() NOT NULL,
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    CONSTRAINT pinned_sessions_scope_id_check CHECK (((split_part(scope_id, ':'::text, 1) = ANY (ARRAY['personal'::text, 'channel'::text, 'team'::text, 'org'::text, 'group'::text, 'persona'::text])) AND (POSITION((':'::text) IN (scope_id)) > 0) AND (substr(scope_id, (POSITION((':'::text) IN (scope_id)) + 1)) <> ''::text)))
+);
+
 CREATE TABLE public.porter_deploy_bodies (
     id text NOT NULL,
     json jsonb NOT NULL,
@@ -2946,6 +3178,16 @@ CREATE TABLE public.process_sessions (
     credential_files jsonb,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
     bot_actor text
+);
+
+CREATE TABLE public.project_bot_map (
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    project_id text NOT NULL,
+    bot_id text,
+    action text NOT NULL,
+    migrated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT project_bot_map_action_check CHECK ((action = ANY (ARRAY['create'::text, 'skip'::text]))),
+    CONSTRAINT project_bot_map_check CHECK (((action = 'skip'::text) = (bot_id IS NULL)))
 );
 
 CREATE TABLE public.projects (
@@ -3236,6 +3478,8 @@ CREATE TABLE public.sessions (
     bot_work boolean GENERATED ALWAYS AS (public.session_bot_work(spawn_meta)) STORED NOT NULL,
     ephemeral boolean DEFAULT false NOT NULL,
     fire_and_forget boolean DEFAULT false NOT NULL,
+    first_user_source jsonb,
+    CONSTRAINT sessions_first_user_source_client CHECK ((((first_user_source -> 'client'::text) IS NULL) OR ((first_user_source ->> 'surface'::text) = 'web'::text))),
     CONSTRAINT sessions_fork_provenance_pair CHECK (((forked_from_session_id IS NULL) = (fork_boundary_seq IS NULL)))
 )
 WITH (fillfactor='70');
@@ -3398,6 +3642,12 @@ CREATE TABLE public.tenants (
     CONSTRAINT tenants_settings_check CHECK ((jsonb_typeof(settings) = 'object'::text))
 );
 
+CREATE TABLE public.todo_profiles (
+    id text NOT NULL,
+    json jsonb NOT NULL,
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
+);
+
 CREATE TABLE public.user_links (
     alias_id text NOT NULL,
     user_id uuid NOT NULL,
@@ -3405,7 +3655,9 @@ CREATE TABLE public.user_links (
     linked_by uuid,
     created_at timestamp with time zone NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
-    CONSTRAINT user_links_alias_id_check CHECK ((alias_id <> ''::text))
+    origin text,
+    CONSTRAINT user_links_alias_id_check CHECK ((alias_id <> ''::text)),
+    CONSTRAINT user_links_origin_check CHECK ((origin = 'discord-settings'::text))
 );
 
 CREATE TABLE public.users (
@@ -3531,6 +3783,9 @@ ALTER TABLE ONLY public.audit_log
 
 ALTER TABLE ONLY public.auth_broker_sessions
     ADD CONSTRAINT auth_broker_sessions_pkey PRIMARY KEY (token_hash);
+
+ALTER TABLE ONLY public.auto_pilot_reviews
+    ADD CONSTRAINT auto_pilot_reviews_pkey PRIMARY KEY (tenant_id, id);
 
 ALTER TABLE ONLY public.aws_deploy_bodies
     ADD CONSTRAINT aws_deploy_bodies_pkey PRIMARY KEY (tenant_id, id);
@@ -3700,6 +3955,9 @@ ALTER TABLE ONLY public.file_artifact_deletions
 ALTER TABLE ONLY public.file_artifacts
     ADD CONSTRAINT file_artifacts_pkey PRIMARY KEY (tenant_id, id);
 
+ALTER TABLE ONLY public.file_edit_blobs
+    ADD CONSTRAINT file_edit_blobs_pkey PRIMARY KEY (tenant_id, blob_key);
+
 ALTER TABLE ONLY public.file_uploads
     ADD CONSTRAINT file_uploads_pkey PRIMARY KEY (tenant_id, id);
 
@@ -3711,6 +3969,9 @@ ALTER TABLE ONLY public.fly_deploy_ports
 
 ALTER TABLE ONLY public.fly_peer_claims
     ADD CONSTRAINT fly_peer_claims_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.held_pushes
+    ADD CONSTRAINT held_pushes_pkey PRIMARY KEY (tenant_id, id);
 
 ALTER TABLE ONLY public.idempotency
     ADD CONSTRAINT idempotency_pkey PRIMARY KEY (tenant_id, id);
@@ -3805,11 +4066,17 @@ ALTER TABLE ONLY public.persona_versions
 ALTER TABLE ONLY public.personas
     ADD CONSTRAINT personas_pkey PRIMARY KEY (tenant_id, id);
 
+ALTER TABLE ONLY public.pinned_sessions
+    ADD CONSTRAINT pinned_sessions_pkey PRIMARY KEY (tenant_id, scope_id, session_id);
+
 ALTER TABLE ONLY public.porter_deploy_bodies
     ADD CONSTRAINT porter_deploy_bodies_pkey PRIMARY KEY (tenant_id, id);
 
 ALTER TABLE ONLY public.process_sessions
     ADD CONSTRAINT process_sessions_pkey PRIMARY KEY (tenant_id, process_id);
+
+ALTER TABLE ONLY public.project_bot_map
+    ADD CONSTRAINT project_bot_map_pkey PRIMARY KEY (tenant_id, project_id);
 
 ALTER TABLE ONLY public.projects
     ADD CONSTRAINT projects_pkey PRIMARY KEY (tenant_id, id);
@@ -3979,6 +4246,9 @@ ALTER TABLE ONLY public.tenant_external_orgs
 ALTER TABLE ONLY public.tenants
     ADD CONSTRAINT tenants_pkey PRIMARY KEY (id);
 
+ALTER TABLE ONLY public.todo_profiles
+    ADD CONSTRAINT todo_profiles_pkey PRIMARY KEY (tenant_id, id);
+
 ALTER TABLE ONLY public.user_links
     ADD CONSTRAINT user_links_pkey PRIMARY KEY (tenant_id, alias_id);
 
@@ -4030,9 +4300,9 @@ CREATE INDEX app_page_views_by_deployment_at ON public.app_page_views USING btre
 
 CREATE INDEX app_page_views_by_viewer ON public.app_page_views USING btree (tenant_id, viewer, deployment_id, at DESC);
 
-CREATE INDEX approval_grants_actorid_fold ON public.approval_grants USING hash (lower((json ->> 'actorId'::text)));
+CREATE INDEX approval_grants_actor ON public.approval_grants USING btree (tenant_id, actor_id);
 
-CREATE INDEX approval_grants_actorid_unicode ON public.approval_grants USING btree (id) WHERE ((json ->> 'actorId'::text) ~ '[^\x01-\x7f]'::text);
+CREATE INDEX approval_grants_session ON public.approval_grants USING btree (tenant_id, session_id);
 
 CREATE INDEX approvals_cardto_fold ON public.approvals USING hash (lower((json ->> 'cardTo'::text)));
 
@@ -4071,6 +4341,10 @@ CREATE INDEX channel_messages_edited_by_container ON public.channel_messages USI
 CREATE INDEX channel_messages_live_by_container ON public.channel_messages USING btree (org_id, container) WHERE (deleted = false);
 
 CREATE INDEX channel_messages_tsv ON public.channel_messages USING gin (tsv);
+
+CREATE INDEX channel_messages_unclaimed_memory ON public.channel_messages USING btree (tenant_id, org_id, surface, account, container, ts) WHERE ((memory_claimed = false) AND (deleted = false) AND (handled = false) AND (self = false) AND (bot = false) AND (bot_id IS NULL) AND (mentions_self = false) AND (COALESCE(subtype, ''::text) = ANY (ARRAY[''::text, 'file_share'::text, 'thread_broadcast'::text])) AND (length(btrim(text)) > 0));
+
+CREATE INDEX channel_messages_unclaimed_memory_latest ON public.channel_messages USING btree (tenant_id, org_id, surface, account, container, GREATEST(COALESCE(edited_at, (0)::bigint), created_at) DESC) WHERE ((memory_claimed = false) AND (deleted = false) AND (handled = false) AND (self = false) AND (bot = false) AND (bot_id IS NULL) AND (mentions_self = false) AND (COALESCE(subtype, ''::text) = ANY (ARRAY[''::text, 'file_share'::text, 'thread_broadcast'::text])) AND (length(btrim(text)) > 0));
 
 CREATE INDEX channel_policy_history_container ON public.channel_policy_history USING btree (org_id, container, id DESC);
 
@@ -4128,11 +4402,15 @@ CREATE INDEX error_events_by_session_ts ON public.error_events USING btree (sess
 
 CREATE INDEX error_events_by_ts ON public.error_events USING btree (ts DESC);
 
+CREATE UNIQUE INDEX file_artifacts_edit_blob_unique ON public.file_artifacts USING btree (tenant_id, blob_key) WHERE starts_with(blob_key, 'files/edits/'::text);
+
 CREATE INDEX file_artifacts_owner_created ON public.file_artifacts USING btree (owner_scope_id, created_at DESC, id DESC);
 
 CREATE INDEX file_artifacts_owner_path ON public.file_artifacts USING btree (owner_scope_id, path);
 
 CREATE INDEX file_artifacts_scope_created ON public.file_artifacts USING btree (created_in_scope, created_at DESC, id DESC) WHERE (enabled = true);
+
+CREATE INDEX file_edit_blobs_reclaim ON public.file_edit_blobs USING btree (tenant_id, reclaim_after, blob_key);
 
 CREATE INDEX file_uploads_actor_state ON public.file_uploads USING btree (actor_id, state);
 
@@ -4143,6 +4421,8 @@ CREATE INDEX file_uploads_retry ON public.file_uploads USING btree (next_attempt
 CREATE INDEX idx_cron_fires_cron_fired_at ON public.cron_fires USING btree (cron_id, fired_at DESC);
 
 CREATE INDEX idx_cron_fires_thread_ref ON public.cron_fires USING btree (thread_ref);
+
+CREATE INDEX idx_deliveries_message_ts ON public.deliveries USING btree (tenant_id, message_ts) WHERE (message_ts IS NOT NULL);
 
 CREATE INDEX idx_deliveries_pending ON public.deliveries USING btree (((destination ->> 'type'::text)), created_at) WHERE (delivered_at IS NULL);
 
@@ -4192,9 +4472,13 @@ CREATE INDEX items_by_elicit ON public.items USING btree (tenant_id, session_id,
 
 CREATE INDEX items_by_external_id ON public.items USING btree (tenant_id, session_id, external_id) WHERE (external_id IS NOT NULL);
 
+CREATE INDEX items_by_target_seq ON public.items USING btree (tenant_id, session_id, target_seq) WHERE (target_seq IS NOT NULL);
+
 CREATE INDEX items_by_turn ON public.items USING btree (tenant_id, turn_id, seq) WHERE (turn_id IS NOT NULL);
 
 CREATE INDEX items_human_prompt ON public.items USING btree (tenant_id, session_id, seq DESC) WHERE ((kind = ANY (ARRAY['UserMessage'::public.item_kind, 'SteeringMessage'::public.item_kind])) AND (hidden IS DISTINCT FROM true) AND (NOT (body @> '{"overheard": true}'::jsonb)) AND (((body ->> 'speakerId'::text) IS NOT NULL) OR (body @> '{"slackReplyReceipt": true}'::jsonb) OR ((kind = 'SteeringMessage'::public.item_kind) AND (author IS NOT NULL))));
+
+CREATE INDEX items_mentions ON public.items USING btree (tenant_id, session_id, created_at) WHERE (body ? 'mentions'::text);
 
 CREATE INDEX items_message_search ON public.items USING gin (tenant_id, search) WHERE ((kind = ANY (ARRAY['UserMessage'::public.item_kind, 'SteeringMessage'::public.item_kind, 'AgentMessage'::public.item_kind])) AND (variant IS DISTINCT FROM 'files_delivered'::text) AND (text IS NOT NULL));
 
@@ -4240,6 +4524,8 @@ CREATE INDEX monitors_ownerscopeid_unicode ON public.monitors USING btree (id) W
 
 CREATE INDEX oauth_flows_inbound_id ON public.oauth_flows USING btree (id);
 
+CREATE INDEX participants_archived_by_principal ON public.participants USING btree (principal_id, session_id) WHERE archived;
+
 CREATE INDEX participants_by_principal ON public.participants USING btree (principal_id, session_id);
 
 CREATE INDEX participants_pinned_or_archived_by_principal ON public.participants USING btree (principal_id, session_id) WHERE (pinned OR archived);
@@ -4247,6 +4533,10 @@ CREATE INDEX participants_pinned_or_archived_by_principal ON public.participants
 CREATE INDEX persona_access_grantee ON public.persona_access USING btree (grantee_scope_id);
 
 CREATE UNIQUE INDEX persona_access_one_pin ON public.persona_access USING btree (tenant_id, grantee_scope_id) WHERE pinned;
+
+CREATE INDEX pinned_sessions_by_scope_pinned_at ON public.pinned_sessions USING btree (tenant_id, scope_id, pinned_at DESC, session_id DESC);
+
+CREATE INDEX pinned_sessions_by_session ON public.pinned_sessions USING btree (tenant_id, session_id);
 
 CREATE UNIQUE INDEX run_signals_by_dedupe_key ON public.run_signals USING btree (tenant_id, dedupe_key) WHERE (dedupe_key IS NOT NULL);
 
@@ -4288,7 +4578,11 @@ CREATE INDEX sessions_other_background_by_scope_activity ON public.sessions USIN
 
 CREATE INDEX sessions_own_chats_by_user_activity ON public.sessions USING btree (tenant_id, COALESCE(last_user_activity, created_at) DESC, id DESC) WHERE ((parent_session_id IS NULL) AND (NOT ephemeral));
 
+CREATE INDEX sessions_scope_channel_name ON public.sessions USING btree (tenant_id, scope_id, channel_name);
+
 CREATE INDEX sessions_side_chat_origin ON public.sessions USING btree (forked_from_session_id) WHERE (side_chat IS NOT NULL);
+
+CREATE INDEX sessions_web_by_id ON public.sessions USING btree (id) WHERE (surface = 'web'::text);
 
 CREATE INDEX skills_resource_name_idx ON public.skills USING btree ((((json -> 'manifest'::text) ->> 'name'::text)));
 
@@ -4308,7 +4602,15 @@ CREATE INDEX team_members_principal ON public.team_members USING btree (principa
 
 CREATE INDEX team_rooms_scope ON public.team_rooms USING btree (scope_id);
 
+CREATE UNIQUE INDEX tenants_ando_workspace_uidx ON public.tenants USING btree (((settings #>> '{ando,workspaceId}'::text[]))) WHERE (settings ? 'ando'::text);
+
 CREATE UNIQUE INDEX tenants_app_handle ON public.tenants USING btree (public.qm_tenant_handle(settings));
+
+CREATE UNIQUE INDEX tenants_discord_bot_uidx ON public.tenants USING btree (((settings #>> '{discord,botUserId}'::text[]))) WHERE (settings ? 'discord'::text);
+
+CREATE UNIQUE INDEX tenants_discord_guild_uidx ON public.tenants USING btree (((settings #>> '{discord,guildId}'::text[]))) WHERE (settings ? 'discord'::text);
+
+CREATE UNIQUE INDEX tenants_teams_tenant ON public.tenants USING btree ((((settings -> 'teams'::text) ->> 'tenantId'::text)));
 
 CREATE INDEX webhooks_inbound_id ON public.webhooks USING btree (id);
 
@@ -4319,8 +4621,6 @@ CREATE INDEX webhooks_ownerscopeid_unicode ON public.webhooks USING btree (id) W
 CREATE INDEX webhooks_resource_search_gin ON public.webhooks USING gin (to_tsvector('simple'::regconfig, ((COALESCE((json ->> 'action'::text), ''::text) || ' '::text) || COALESCE(((json -> 'verification'::text) ->> 'scheme'::text), ''::text))));
 
 CREATE STATISTICS public.apns_devices_principalid_stats ON (json ->> 'principalId'::text) FROM public.apns_devices;
-
-CREATE STATISTICS public.approval_grants_actorid_stats ON (json ->> 'actorId'::text) FROM public.approval_grants;
 
 CREATE STATISTICS public.approvals_cardto_stats ON (json ->> 'cardTo'::text) FROM public.approvals;
 
@@ -4364,6 +4664,10 @@ CREATE TRIGGER blobs_immutable BEFORE DELETE OR UPDATE ON public.blobs FOR EACH 
 
 CREATE TRIGGER blobs_no_truncate BEFORE TRUNCATE ON public.blobs FOR EACH STATEMENT EXECUTE FUNCTION public.forbid_mutation();
 
+CREATE TRIGGER file_artifacts_complete_upload AFTER INSERT ON public.file_artifacts FOR EACH ROW WHEN (((new.blob_key = ('files/uploads/'::text || new.id)) OR (new.blob_key = ((('files/uploads/'::text || replace((new.tenant_id)::text, '-'::text, ''::text)) || '/'::text) || new.id)))) EXECUTE FUNCTION public.complete_published_file_upload();
+
+CREATE TRIGGER file_artifacts_retire_edit_blob AFTER DELETE OR UPDATE OF blob_key ON public.file_artifacts FOR EACH ROW EXECUTE FUNCTION public.retire_file_edit_blob();
+
 CREATE TRIGGER items_append_only BEFORE UPDATE ON public.items FOR EACH ROW EXECUTE FUNCTION public.forbid_mutation();
 
 CREATE TRIGGER items_delete_through_session BEFORE DELETE ON public.items FOR EACH ROW EXECUTE FUNCTION public.forbid_direct_delete();
@@ -4371,6 +4675,8 @@ CREATE TRIGGER items_delete_through_session BEFORE DELETE ON public.items FOR EA
 CREATE TRIGGER items_no_truncate BEFORE TRUNCATE ON public.items FOR EACH STATEMENT EXECUTE FUNCTION public.forbid_mutation();
 
 CREATE TRIGGER memory_facts_text_hash BEFORE INSERT OR UPDATE OF text ON public.memory_facts FOR EACH ROW EXECUTE FUNCTION public.memory_facts_text_hash();
+
+CREATE TRIGGER projects_read_only BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON public.projects FOR EACH STATEMENT EXECUTE FUNCTION public.qm_refuse_project_write();
 
 CREATE TRIGGER session_llm_requests_spend_dirty AFTER INSERT OR DELETE OR UPDATE OF created_at, session_id, model, usage_json ON public.session_llm_requests FOR EACH ROW EXECUTE FUNCTION public.invalidate_request_spend();
 
@@ -4423,6 +4729,9 @@ ALTER TABLE ONLY public.approvals
 
 ALTER TABLE ONLY public.audit_log
     ADD CONSTRAINT audit_log_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
+ALTER TABLE ONLY public.auto_pilot_reviews
+    ADD CONSTRAINT auto_pilot_reviews_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
 ALTER TABLE ONLY public.aws_deploy_bodies
     ADD CONSTRAINT aws_deploy_bodies_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
@@ -4595,11 +4904,17 @@ ALTER TABLE ONLY public.file_artifact_deletions
 ALTER TABLE ONLY public.file_artifacts
     ADD CONSTRAINT file_artifacts_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
+ALTER TABLE ONLY public.file_edit_blobs
+    ADD CONSTRAINT file_edit_blobs_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
 ALTER TABLE ONLY public.file_uploads
     ADD CONSTRAINT file_uploads_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
 ALTER TABLE ONLY public.fly_deploy_configs
     ADD CONSTRAINT fly_deploy_configs_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
+ALTER TABLE ONLY public.held_pushes
+    ADD CONSTRAINT held_pushes_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
 ALTER TABLE ONLY public.idempotency
     ADD CONSTRAINT idempotency_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
@@ -4712,11 +5027,20 @@ ALTER TABLE ONLY public.personas
 ALTER TABLE ONLY public.personas
     ADD CONSTRAINT personas_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
+ALTER TABLE ONLY public.pinned_sessions
+    ADD CONSTRAINT pinned_sessions_session_id_fkey FOREIGN KEY (tenant_id, session_id) REFERENCES public.sessions(tenant_id, id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.pinned_sessions
+    ADD CONSTRAINT pinned_sessions_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
 ALTER TABLE ONLY public.porter_deploy_bodies
     ADD CONSTRAINT porter_deploy_bodies_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
 ALTER TABLE ONLY public.process_sessions
     ADD CONSTRAINT process_sessions_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
+ALTER TABLE ONLY public.project_bot_map
+    ADD CONSTRAINT project_bot_map_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
 ALTER TABLE ONLY public.projects
     ADD CONSTRAINT projects_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
@@ -4871,6 +5195,9 @@ ALTER TABLE ONLY public.teams
 ALTER TABLE ONLY public.tenant_external_orgs
     ADD CONSTRAINT tenant_external_orgs_tenant_fkey FOREIGN KEY (tenant) REFERENCES public.tenants(id);
 
+ALTER TABLE ONLY public.todo_profiles
+    ADD CONSTRAINT todo_profiles_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
 ALTER TABLE ONLY public.user_links
     ADD CONSTRAINT user_links_linked_by_fkey FOREIGN KEY (tenant_id, linked_by) REFERENCES public.users(tenant_id, id) ON DELETE SET NULL (linked_by);
 
@@ -4933,6 +5260,8 @@ ALTER TABLE public.approval_grants ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.approvals ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.audit_log ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE public.auto_pilot_reviews ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.aws_deploy_bodies ENABLE ROW LEVEL SECURITY;
 
@@ -5042,9 +5371,13 @@ ALTER TABLE public.file_artifact_deletions ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.file_artifacts ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.file_edit_blobs ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.file_uploads ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.fly_deploy_configs ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE public.held_pushes ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.idempotency ENABLE ROW LEVEL SECURITY;
 
@@ -5104,9 +5437,13 @@ ALTER TABLE public.persona_versions ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.personas ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.pinned_sessions ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.porter_deploy_bodies ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.process_sessions ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE public.project_bot_map ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.projects ENABLE ROW LEVEL SECURITY;
 
@@ -5232,6 +5569,8 @@ CREATE POLICY tenant_isolation ON public.approvals USING ((tenant_id = public.qm
 
 CREATE POLICY tenant_isolation ON public.audit_log USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
+CREATE POLICY tenant_isolation ON public.auto_pilot_reviews USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
 CREATE POLICY tenant_isolation ON public.aws_deploy_bodies USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.aws_sandbox_bodies USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
@@ -5340,9 +5679,13 @@ CREATE POLICY tenant_isolation ON public.file_artifact_deletions USING ((tenant_
 
 CREATE POLICY tenant_isolation ON public.file_artifacts USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
+CREATE POLICY tenant_isolation ON public.file_edit_blobs USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
 CREATE POLICY tenant_isolation ON public.file_uploads USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.fly_deploy_configs USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
+CREATE POLICY tenant_isolation ON public.held_pushes USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.idempotency USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
@@ -5402,9 +5745,13 @@ CREATE POLICY tenant_isolation ON public.persona_versions USING ((tenant_id = pu
 
 CREATE POLICY tenant_isolation ON public.personas USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
+CREATE POLICY tenant_isolation ON public.pinned_sessions USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
 CREATE POLICY tenant_isolation ON public.porter_deploy_bodies USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.process_sessions USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
+CREATE POLICY tenant_isolation ON public.project_bot_map USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.projects USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
@@ -5502,6 +5849,8 @@ CREATE POLICY tenant_isolation ON public.teams USING ((tenant_id = public.qm_bou
 
 CREATE POLICY tenant_isolation ON public.tenants FOR SELECT USING ((id = public.qm_bound_tenant()));
 
+CREATE POLICY tenant_isolation ON public.todo_profiles USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
 CREATE POLICY tenant_isolation ON public.user_links USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.users USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
@@ -5518,6 +5867,8 @@ CREATE POLICY tenant_isolation ON public.webui_model_configs USING ((tenant_id =
 
 ALTER TABLE public.tenants ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.todo_profiles ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.user_links ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
@@ -5531,6 +5882,8 @@ ALTER TABLE public.webhook_history ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.webhooks ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.webui_model_configs ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON FUNCTION public.qm_claim_tenant_handle(claimant uuid, seed text) FROM PUBLIC;
 
 REVOKE ALL ON FUNCTION public.qm_self_serve_provisioned(tenant uuid, key text) FROM PUBLIC;
 
@@ -5558,3 +5911,44 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0018-d
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0019-meetings', '9a01256c92df0fd1e91b42926426c0f2b44065738c3000977b31a0acf9d0efb9');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0020-meeting-check-in-slot', 'fd2dec2d1d16e7d28ec2da6b173ce31b5a4b0e2aacf8e1c1faea7f600b758d71');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0021-meeting-opt-in-sharing', 'bfd673c6c10247405fcfe1dce8a8ba532810cd5553cda97de299ccbc8d28c332');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0022-deliveries-message-ts-index', '1445b3321353095c53e1e3d7cc339791036ca2efced977adea5f932525e65b40');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0023-message-edits', 'a5193514fa150f7420c54e7bc81595f15d94ff6ea252afd3ab585edb6e0d3233');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0024-validate-items-target-seq-kind', '38dd0a8303ce8d6903e72d1055bc861d1a35501f86dd994acef5b73661bbf0b8');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0025-items-target-seq-index', 'ac464d7027d2f9475f5bb6972c9032559a51164e2e7be5a3872822f1846a4d14');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0026-todo-profiles', '445d938fca30f0354267978ccc55783db17ed600adc9f222175546b11dcee5f6');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0027-participants-archived-index', '6f28c4bfdcade482369932f326187efcfe4971a197ca3eed8d78d0363215cf14');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0028-pinned-sessions', 'c96549fd5e1bafbaf5a91ff193a8439a2a9313fc55ed5b9c2fd8cba4086ec449');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0029-auto-pilot-reviews', '2b85196531b84e2ce343e05276305c386cb2991fa93aad54dc147c19406a17cc');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0030-held-pushes', '2aa7645feeff8ced8c7f582610bedffe4947454f6b18c88b1811ee5818bf830c');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0031-items-mentions-index', '41ffab6bbe491ca5d492374fffec64ae476edf4919337e94a2c734211ee415ba');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0032-channel-messages-memory-claimed', '7239e496c803c4bf9c6df78a89339bbe0c36525d9d3dc24e1c8c7e7a5d4ffd66');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0033-channel-messages-unclaimed-memory-index', 'd44bf885e4edb236f1bef4ba12fb963ade8bf606bcbeb27f80ad45a0705348d5');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0034-channel-messages-unclaimed-memory-latest-index', 'cd99653d9cedd00314085dac3b05c72b16272ba0b41030b069a10c41782dc9ac');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0035-steer-rules-enforce', '26c382b1ddf122255a6f79efa3a1c0b9344a91c93eae696b04f19c24af45ff48');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0036-sessions-scope-channel-name', 'a567341d9b8f23a9347c8e22d439e49a353179ab0d1175e4534289038e938974');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0036-upgrade-project-computers', '812760478fbf160182f14fd6034d881dc231357815cef3d25d87091bf87e938e');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0036-upgrade-project-routes', '00d0dce81eb6c14234006170aee9bd79f97a8c3bdc54b0fb18ee971167bf20b8');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0037-migrate-projects-to-bots', 'e142ce5cbba12ba26ba6668696cfa8d85cd58892d67c0ae18cab8bf711979d4d');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0038-purge-orphaned-session-runs', 'd75a6f20ee81b0e2c102e986eb7e59d6a54bc1ac3978d352a16df36e4234d156');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0039-clear-non-personal-public-apps', 'bceb277018146511ad53885f0ea88391da420bc148d9bdfc81a865fe6d211858');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0040-clear-untracked-environment-deltas', '103833e689740ada129c683543258143fec86b0c28c7e7da1de7477758974f88');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0041-tenant-handle-only', 'c5f6557e9a24f58ef9083c2b66b822060e4a377d1fc1d40cd1055911057e402b');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0042-file-edit-blobs', 'b0f25c4c9789bcd5b2e9c5e4d6c91327d4e2d61f87a1008c766df5abf133d78d');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0043-file-artifacts-edit-blob-unique', '2e317497e2ecaab89931c2108d3702dffb1baeee2debe742eb32cdc6cc33754f');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0044-persona-grantees', '9f34c0b2a8b31f31aae04786d134e36f4129c076e684945bcb72eafc0cf7a7ef');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0045-tenant-scoped-upload-keys', '62d8654dda065e5bbb4166337e5dbdb9ab3005c49b6b6709529c1343c1b267a9');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0046-web-sessions-by-id', '783b4329ef4c67a1fd6c9d2be3c95cfa24a22eaf51cc125c854ea8d2c4f81bd0');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0047-sessions-first-user-source', '50710f9beeddbf140813838a83d67918d89518b588fbe8df87638a52e3157362');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0048-validate-sessions-first-user-source-client', 'a12d7286f340eb50937cc9235cbe9b539b2067e2bc63f142249cbb140b30d213');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0049-zero-negative-request-cost', 'c95f650a89cc58db6e1109383a1d7239b158660ed8145050d68c0e6cdfff45a7');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0050-approval-grants-follow-sessions-and-name-coverage', '1e9b28eac0bda669741eda195694dccdd10cb05ca9347987fd4004c1846e3f10');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0051-approval-grants-lookup-columns', 'e4e36c26c5aa844190752d4ad7a2ce83b5ef396d99fafc859b940d3ca93717ce');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0052-approval-grants-session-index', '51049b5c7398f8cefd2c3037ab9de72f7c500fab4806129fcc9ffac2eba2d458');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0053-approval-grants-actor-index', 'eaa53084b3bf2d262c26a7f4d36c770f9dada8fc1fcfacdb82d76581aec91651');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0054-approval-grants-drop-json-actor-lookup', '17a859552adee08e2a89e89e228eba31ee4c5a227be85c6e173a9ab1e18342b6');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0055-approval-grants-on-the-conversation-root', '574f7d64819cc54b62a52406a7e99959ac121bb6a43cd0e365c89dae0d25f771');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0056-meeting-attendees-to-grants', '35e79cdb6ef78d49c10fd51f6d5fa79c2a7a68c0b34a38c509d0038fcf12045a');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0057-discord-integration', 'c8e66159596eac1d7a314cb732340f2060edfc25d1c9605320c7640991a838ad');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0058-user-link-origin', '934c41147c8ecd4bdf1b2140e562d2b3d7909efcb6fe75cee4b1ade830385caf');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0059-ando-workspace', 'd7c6fdfa2c6ff3adb7ba11b8d4e91b80926a801b0a05b8dd69585e7869955be9');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0060-teams-tenant', 'c7d5347780196c2e8e2d87d04d42c11fa9e128cf93caf4a2b0e2f524c9e58dc4');

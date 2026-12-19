@@ -101,6 +101,31 @@ const typesafeQuestions = (questions: Questions) =>
   );
 const byKey = (answers: unknown) => (k: string) => ((answers ?? {}) as Record<string, unknown>)[k];
 
+function messageContent(body: Record<string, unknown>): string {
+  const content = (body.choices as { message?: { content?: string } }[] | undefined)?.[0]?.message?.content;
+  if (typeof content !== "string") throw new Error(`classifier returned no message content: ${sample(body)}`);
+  return content;
+}
+
+const chatJsonInstructions = (questions: Questions) =>
+  [
+    "Answer each question about the state the user sends, giving every option a probability from 0 to 1; a question's probabilities sum to 1.",
+    ...Object.entries(questions).map(
+      ([key, q]) =>
+        `\n${key}: ${q.question}\n${Object.entries(q.options)
+          .map(([option, description]) => `- ${option}: ${description}`)
+          .join("\n")}`,
+    ),
+    `\nReply with only this JSON object, replacing each 0 with that option's probability:\n${JSON.stringify(
+      Object.fromEntries(
+        Object.entries(questions).map(([key, q]) => [
+          key,
+          Object.fromEntries(Object.keys(q.options).map((o) => [o, 0])),
+        ]),
+      ),
+    )}`,
+  ].join("\n");
+
 const PROTOCOLS: Record<
   DecisionProvider["protocol"],
   {
@@ -131,6 +156,22 @@ const PROTOCOLS: Record<
     request: (model, questions, state) => ({ model, questions: typesafeQuestions(questions), state }),
     answers: (body) => byKey(body.answers),
   },
+  "chat-json": {
+    path: "/chat/completions",
+    request: (model, questions, state) => ({
+      model,
+      messages: [
+        { role: "system", content: chatJsonInstructions(questions) },
+        { role: "user", content: state },
+      ],
+      response_format: { type: "json_object" },
+    }),
+    answers: (body) => {
+      const content = messageContent(body);
+      const parsed = parseJson(content.slice(content.indexOf("{"), content.lastIndexOf("}") + 1));
+      return (k) => ({ probabilities: parsed[k] });
+    },
+  },
   "chat-completions": {
     path: "/chat/completions",
     request: (model, questions, state) => ({
@@ -139,8 +180,7 @@ const PROTOCOLS: Record<
       typesafe: { questions: typesafeQuestions(questions), state },
     }),
     answers: (body) => {
-      const content = (body.choices as { message?: { content?: string } }[] | undefined)?.[0]?.message?.content;
-      if (typeof content !== "string") throw new Error(`classifier returned no message content: ${sample(body)}`);
+      const content = messageContent(body);
       const parsed = parseJson(content);
       return byKey(parsed.answers ?? parsed);
     },
@@ -149,6 +189,7 @@ const PROTOCOLS: Record<
 
 export function createDecisionBackend(opts: {
   providers: (tenant: Tenant, ids: string[]) => readonly DecisionProvider[] | Promise<readonly DecisionProvider[]>;
+  builtIn?: readonly DecisionProvider[];
   gateway?: Pick<ModelGatewayTransportConfig, "url" | "apiKey" | "apiKeyHeader" | "actorKey">;
   credential: (slug: string) => Promise<{ host: string; enabled: boolean; headers: Record<string, string> } | null>;
   fetch?: AddressFetch;
@@ -177,9 +218,10 @@ export function createDecisionBackend(opts: {
         signal.addEventListener("abort", () => reject(signal.reason as Error), { once: true }),
       );
       aborted.catch(() => {});
-      const provider = (await Promise.race([opts.providers(tenant, [model.provider]), aborted])).find(
-        (p) => p.id === model.provider,
-      );
+      const provider = [
+        ...(await Promise.race([opts.providers(tenant, [model.provider]), aborted])),
+        ...(opts.builtIn ?? []),
+      ].find((p) => p.id === model.provider);
       if (!provider) throw new Error(`decision provider ${model.provider} is not configured`);
       const { base, auth, send } = await Promise.race([endpoint(provider), aborted]);
       const keys = Object.keys(questions);

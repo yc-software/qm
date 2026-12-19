@@ -22,6 +22,7 @@ export interface VerifiedSignIn {
 export interface TrustedSignIn {
   sub: string;
   name: string;
+  freshAuth?: boolean;
 }
 
 export interface EmailTenants {
@@ -66,6 +67,45 @@ function corePrincipalTenants(
   principal: string,
 ): Promise<EmailTenants> {
   return coreTenants(coreApiUrl, signingSecret, `principal-tenants?principal=${encodeURIComponent(principal)}`);
+}
+
+export async function coreCompanyTenant(
+  coreApiUrl: string,
+  signingSecret: string | undefined,
+  query: { issuer: string; org: string; principal: string; email?: string },
+): Promise<string | null> {
+  const path = withSourceAuthNonce(`/v1/auth/broker/org-tenant?${new URLSearchParams(query)}`, signingSecret);
+  const r = await fetch(`${coreApiUrl}${path}`, {
+    headers: signedHeaders(signingSecret, "GET", path),
+    signal: AbortSignal.timeout(4_000),
+  });
+  if (!r.ok) throw new Error(`company workspace lookup failed: HTTP ${r.status}`);
+  const { tenant } = (await r.json()) as { tenant?: unknown };
+  return isTenantId(tenant) ? tenant : null;
+}
+
+export interface WorkspaceLink {
+  kind: "secret_drop" | "consent_link" | "oauth_flow";
+  id: string;
+}
+
+export async function linkWorkspace(
+  coreApiUrl: string,
+  signingSecret: string | undefined,
+  link: WorkspaceLink,
+  signedIn: { sub: string; t?: string },
+): Promise<string | null | undefined> {
+  if (!signedIn.t) return undefined;
+  const path = withSourceAuthNonce(`/v1/auth/broker/link-tenant?${new URLSearchParams({ ...link })}`, signingSecret);
+  const r = await fetch(`${coreApiUrl}${path}`, {
+    headers: signedHeaders(signingSecret, "GET", path),
+    signal: AbortSignal.timeout(4_000),
+  });
+  if (!r.ok) throw new Error(`link workspace lookup failed: HTTP ${r.status}`);
+  const { tenant } = (await r.json()) as { tenant?: unknown };
+  if (!isTenantId(tenant) || tenant === signedIn.t) return undefined;
+  const { tenants } = await corePrincipalTenants(coreApiUrl, signingSecret, signedIn.sub);
+  return tenants.some(({ id }) => id === tenant) ? tenant : null;
 }
 
 async function coreSignInTenants(
@@ -234,6 +274,8 @@ export interface TenantChoiceDeps {
   cardPage: (o: CardPage) => string;
   signInErrorHtml: (detail: string) => string;
   noWorkspaceHtml: (email: string | null) => string;
+  noCompanyHtml: (signedIn: boolean) => string;
+  companyTenant?: (company: string, principal: string, email: string | null) => Promise<string | null>;
   sendHtml: (res: ServerResponse, status: number, html: string, scriptHash?: string) => void;
   finishSignIn: (res: ServerResponse, signIn: VerifiedSignIn, returnTo: string, tenant?: string) => Promise<void>;
   finishTrustedSignIn: (
@@ -339,13 +381,20 @@ export function createTenantChoice(deps: TenantChoiceDeps) {
       returnTo: string;
       subject?: string;
       orgs?: ExternalOrg[];
+      company?: string;
     },
   ): Promise<void> {
     const found = await coreSignInTenants(deps.core, deps.signingSecret, {
       email: identity.email,
       principal: identity.sub,
     });
-    const who = { sub: identity.sub, name: identity.name };
+    const who = { sub: identity.sub, name: identity.name, ...(identity.freshAuth ? { freshAuth: true } : {}) };
+    if (identity.company !== undefined) {
+      const tenant = await companyWorkspace(identity.company, identity, found.selfServe === true);
+      return tenant
+        ? finish(res, { trusted: who }, identity.returnTo, tenant)
+        : deps.sendHtml(res, 403, deps.noCompanyHtml(false));
+    }
     const pin = await deps.pin(identity.returnTo);
     const orgs = identity.orgs ?? [];
     if (
@@ -378,6 +427,18 @@ export function createTenantChoice(deps: TenantChoiceDeps) {
     if (found.shared && !found.tenants.length)
       return deps.sendHtml(res, 403, pin === undefined ? deps.noWorkspaceHtml(identity.email) : noAccessHtml());
     await settle(res, { trusted: who }, identity.returnTo, found.tenants, pin, req, identity.email);
+  }
+
+  async function companyWorkspace(
+    company: string,
+    identity: { sub: string; email: string | null; subject?: string; orgs?: ExternalOrg[] },
+    selfServe: boolean,
+  ): Promise<string | null> {
+    const member = await deps.companyTenant?.(company, identity.sub, identity.email);
+    if (member) return member;
+    const org = identity.orgs?.find(({ id }) => id === company);
+    if (!org || !selfServe || !deps.selfServe || !identity.subject) return null;
+    return deps.selfServe({ subject: identity.subject, email: identity.email }, org);
   }
 
   const expired = (res: ServerResponse): void => {

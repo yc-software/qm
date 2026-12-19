@@ -24,7 +24,6 @@ const API_RESOURCES = new Set([
   "memory",
   "personas",
   "playgrounds",
-  "projects",
   "resources",
   "runs",
   "runtime-config",

@@ -15,12 +15,17 @@ import {
   codexProviderModelId,
   codexSubscriptionModelId,
   modelSupportsFastMode,
+  fastModeModelIds,
 } from "../src/model/pi-models.ts";
 
 test("every selectable base model resolves against the pi-ai registry", () => {
   for (const m of SELECTABLE_BASE_MODELS) {
     const model = getRequiredModel(m.id);
     assert.equal(model.id, m.id);
+    assert.ok(
+      Object.values(model.cost).every((rate) => typeof rate !== "number" || rate >= 0),
+      m.id,
+    );
     assert.ok(
       ["anthropic", "openai", "openrouter"].includes(String(model.provider)),
       `${m.id} has unexpected provider ${model.provider}`,
@@ -108,6 +113,7 @@ test("the curated catalog contains only current model families", () => {
       "gpt-5.6-luna",
       "gpt-6.2-sol",
       "gpt-6.2-sol-ultrafast",
+      "gpt-6.3-astra",
       "gpt-6.2-astra",
       "gpt-6.2-astra-ultrafast",
       "gpt-6-astra",
@@ -156,6 +162,11 @@ test("the curated catalog contains only current model families", () => {
     tiers: [{ inputTokensAbove: 272_000, input: 16, output: 60, cacheRead: 0.8, cacheWrite: 20 }],
   });
   assert.equal(astra62.thinkingLevelMap?.off, null);
+  const astra63 = getRequiredModel("gpt-6.3-astra");
+  assert.deepEqual(astra63.cost, astra62.cost);
+  assert.equal(astra63.contextWindow, 1_050_000);
+  assert.equal(astra63.thinkingLevelMap?.minimal, null);
+  assert.equal(modelSupportsFastMode("gpt-6.3-astra"), true);
   assert.deepEqual(getRequiredModel("gpt-6-sol").cost, {
     input: 2,
     output: 10,
@@ -297,6 +308,7 @@ test("personal models retain canonical endpoints when org endpoints are overridd
 test("registered OpenAI clones retain exact model identity on the Codex subscription transport", () => {
   for (const id of [
     "gpt-6.2-sol",
+    "gpt-6.3-astra",
     "gpt-6.2-astra",
     "gpt-6-astra",
     "gpt-6.1-sol",
@@ -313,7 +325,9 @@ test("registered OpenAI clones retain exact model identity on the Codex subscrip
     assert.equal(subscription.contextWindow, api.contextWindow);
     assert.equal(subscription.maxTokens, api.maxTokens);
     assert.deepEqual(subscription.cost, api.cost);
+    assert.ok(fastModeModelIds().includes(subscription.id), subscription.id);
   }
+  assert.equal(modelSupportsFastMode("codex/gpt-6.2-sol-ultrafast"), false);
   assert.equal(resolveModel("codex/claude-opus-5"), undefined);
   assert.equal(resolveModel("codex/unregistered-model"), undefined);
 });

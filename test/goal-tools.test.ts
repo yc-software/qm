@@ -749,7 +749,6 @@ test("a swarm-paused worker's next tool result ends its reply", async () => {
     emptyEndingNote({
       wallClock: "ok",
       userAborted: false,
-      cancelled: false,
       surfaceTools: false,
       replyOptional: false,
       ref: { ...ref, modelCalls: 3 },

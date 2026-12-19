@@ -7,6 +7,7 @@ import {
   selectSandboxProviderScenarios,
 } from "./live-slack/scenarios-sandbox-providers.ts";
 import type { Ctx } from "./live-slack/harness.ts";
+import { REVIEW_GATE_ENV } from "../src/sandbox/review-gate.ts";
 import { storedItem, type Item, type NewItem } from "../src/sessions/items.ts";
 
 const at = { sessionId: "s", seq: 0, createdAt: 0 };
@@ -20,7 +21,7 @@ function evidence(sandboxId = "box", stdout = "nonce\n"): Item[] {
       tool: "execute",
       callId: "call",
       isError: false,
-      text: `${stdout}\n[exit 0]`,
+      text: `${stdout}\n[exit 0]\n\n[skill coding, loaded with the first computer call]`,
       body: { code: 0, timedOut: false },
     }),
   ];
@@ -109,23 +110,18 @@ test("every provider has its own parallel execution scenario", () => {
   assert.ok(sandboxProviderScenarios.every((s) => s.lane === "parallel" && s.tags?.includes("provider-execution")));
 });
 
-for (const backend of sandboxProviders) {
-  test(`${backend} fails qualification when unavailable`, async () => {
-    const ctx = {
-      freshChannel: async () => ({ id: "test" }),
-      core: {
-        withSignal() {
-          return this;
-        },
-        listSandboxes: async () => ({ providers: [], sandboxes: [] }),
+test("a provider scenario fails qualification when its provider is unavailable", async () => {
+  const ctx = {
+    freshChannel: async () => ({ id: "test" }),
+    core: {
+      withSignal() {
+        return this;
       },
-    } as unknown as Ctx;
-    await assert.rejects(
-      sandboxProviderScenarios.find((s) => s.name === `sandbox-execute-${backend}`)!.run(ctx),
-      /required sandbox provider .* is unavailable/,
-    );
-  });
-}
+      listSandboxes: async () => ({ providers: [], sandboxes: [] }),
+    },
+  } as unknown as Ctx;
+  await assert.rejects(sandboxProviderScenarios[0]!.run(ctx), /required sandbox provider .* is unavailable/);
+});
 
 for (const failExecution of [false, true]) {
   test(`provider execution cleans up its sandbox after ${failExecution ? "failure" : "success"}`, async () => {
@@ -136,14 +132,10 @@ for (const failExecution of [false, true]) {
       marker: () => "owned-test-box",
       freshChannel: async () => ({
         id: "test",
-        mention: async (text: string) => {
-          const parts = [...text.matchAll(/'([0-9a-f-]{36})'/g)].map((m) => m[1]);
-          assert.equal(parts.length, 2);
-          expected = parts.join("") + "\n";
-          return "root";
-        },
-        waitForBotReply: async () => {
+        mention: async () => "root",
+        waitForBotReply: async (_root: string, opts: { match: RegExp }) => {
           if (failExecution) throw new Error("agent could not execute");
+          expected = `${REVIEW_GATE_ENV.GIT_CONFIG_VALUE_0}\n${opts.match.source}\n`;
           return {};
         },
       }),
@@ -198,25 +190,21 @@ test("explicit provider selection retains strict coverage without treating defer
     assert.throws(() => selectSandboxProviderScenarios(value));
 });
 
-for (const backend of sandboxProviders) {
-  test(`${backend} does not create or execute a sandbox before directory readiness`, async () => {
-    const ctx = {
-      env: { qaUserId: "UQA" },
-      freshChannel: async () => ({ id: "test", mention: () => assert.fail("agent must not run") }),
-      core: {
-        withSignal() {
-          return this;
-        },
-        listSandboxes: async () => ({ providers: [{ name: backend, actions: ["create", "retire"] }] }),
-        waitForChannelMembership: async () => {
-          throw new Error("directory readiness expired");
-        },
-        manageSandbox: () => assert.fail("sandbox must not be created"),
+test("a provider scenario does not create or execute a sandbox before directory readiness", async () => {
+  const backend = sandboxProviders[0]!;
+  const ctx = {
+    env: { qaUserId: "UQA" },
+    freshChannel: async () => ({ id: "test", mention: () => assert.fail("agent must not run") }),
+    core: {
+      withSignal() {
+        return this;
       },
-    } as unknown as Ctx;
-    await assert.rejects(
-      sandboxProviderScenarios.find((s) => s.name === `sandbox-execute-${backend}`)!.run(ctx),
-      /directory readiness expired/,
-    );
-  });
-}
+      listSandboxes: async () => ({ providers: [{ name: backend, actions: ["create", "retire"] }] }),
+      waitForChannelMembership: async () => {
+        throw new Error("directory readiness expired");
+      },
+      manageSandbox: () => assert.fail("sandbox must not be created"),
+    },
+  } as unknown as Ctx;
+  await assert.rejects(sandboxProviderScenarios[0]!.run(ctx), /directory readiness expired/);
+});

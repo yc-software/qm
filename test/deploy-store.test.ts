@@ -321,7 +321,7 @@ test("an upload cannot smuggle files into the app repo's own git directory", asy
         { path: ".git/config", data: '[core]\n\tfsmonitor = "touch /tmp/qm-should-not-run"\n' },
       ],
     }),
-    /invalid deploy path/,
+    /invalid app path/,
     "a .git path is refused rather than written into the live worktree's git directory",
   );
 
@@ -341,7 +341,7 @@ test("an upload cannot smuggle files into the app repo's own git directory", asy
         snapshotDir: "/snap/v1",
         files: [{ path: bad, data: "x" }],
       }),
-      /invalid deploy path/,
+      /invalid app path/,
       `${bad} is refused`,
     );
   }
@@ -586,7 +586,7 @@ test("resident home files are held to the same path rules as app files", async (
       files: [{ path: "app.js", data: "x" }],
       homeFiles: [{ path: ".git/config", data: '[core]\n\tfsmonitor = "touch /tmp/qm-should-not-run"\n' }],
     }),
-    /invalid deploy path/,
+    /invalid app path/,
     "a home file cannot smuggle git metadata past the app-file check",
   );
 });

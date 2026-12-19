@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { buildApp } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { scopeId, type Principal } from "../src/types.ts";
+import { testCapability } from "./support/session-syscalls.ts";
 
 const actor: Principal = { id: "U1", type: "internal" };
 const scope = scopeId("personal", "U1");
@@ -13,11 +14,12 @@ test("a child's turn carries its placement note in the system prompt", async () 
   const built = buildApp(testConfig());
   const room = await built.sessions.getOrCreateByThread("web:room", "dm", scope, undefined, "web");
   await built.sessions.addParticipant(room.id, actor.id);
-  const syscalls = built.sessionSyscalls.forTurn({
+  const binding = {
     session: room,
     scopeId: scope,
-    request: { surface: "web", conversation: { kind: "dm", threadRef: "web:room", audience: [actor] }, actor },
-  });
+    request: { surface: "web", conversation: { kind: "dm" as const, threadRef: "web:room", audience: [actor] }, actor },
+  };
+  const syscalls = built.sessionSyscalls.forTurn({ ...binding, capability: testCapability(binding) });
   const plain = await syscalls.open({ task: "say hello" });
   const isolated = await syscalls.open({ task: "say hello", isolation: "worktree" });
   assert.ok(plain.ok && isolated.ok);

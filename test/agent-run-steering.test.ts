@@ -11,7 +11,9 @@ import { createPostgresSessionStore } from "../src/sessions/postgres-session-sto
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
 import { PARKED } from "../src/runs/run-store.ts";
+import { forModelContext } from "../src/agent/context-compaction.ts";
 import { personalScope } from "../src/types.ts";
+import { gatedSse, sse, textReplyEvents, toolUseEvents, withoutCacheControl } from "./support/anthropic-sse.ts";
 
 type Sink = {
   entries: Item[];
@@ -37,47 +39,16 @@ function turnInput(sessionId: string, sink: Sink, overrides: Partial<AgentTurnIn
   };
 }
 
-function sse(events: Array<Record<string, unknown>>): Response {
-  const body = events.map((event) => `event: ${event.type as string}\ndata: ${JSON.stringify(event)}\n\n`).join("");
-  return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
-}
-
-function textReplyEvents(text: string): Array<Record<string, unknown>> {
-  return [
-    {
-      type: "message_start",
-      message: {
-        id: "msg_1",
-        type: "message",
-        role: "assistant",
-        content: [],
-        model: "claude-test",
-        stop_reason: null,
-        usage: { input_tokens: 5, output_tokens: 0 },
-      },
-    },
-    { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
-    { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } },
-    { type: "content_block_stop", index: 0 },
-    { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 3 } },
-    { type: "message_stop" },
-  ];
-}
-
-function gatedSse(events: Array<Record<string, unknown>>, gate: Promise<void>): Response {
-  const encoder = new TextEncoder();
-  const stream = new ReadableStream<Uint8Array>({
-    async start(controller) {
-      for (const event of events.slice(0, -1)) {
-        controller.enqueue(encoder.encode(`event: ${event.type as string}\ndata: ${JSON.stringify(event)}\n\n`));
-      }
-      await gate;
-      const last = events.at(-1)!;
-      controller.enqueue(encoder.encode(`event: ${last.type as string}\ndata: ${JSON.stringify(last)}\n\n`));
-      controller.close();
-    },
-  });
-  return new Response(stream, { status: 200, headers: { "content-type": "text/event-stream" } });
+function storeEmit(
+  store: ReturnType<typeof createPostgresSessionStore>,
+  writer: { sessionId: string },
+  entries: Item[],
+): AgentTurnInput["emit"] {
+  return async (entry) => {
+    const saved = await store.append(writer, entry);
+    entries.push(saved);
+    return saved;
+  };
 }
 
 for (const variant of ["text", "images", "documents", "finished during preparation"]) {
@@ -103,7 +74,18 @@ for (const variant of ["text", "images", "documents", "finished during preparati
       if (calls === 1) {
         setTimeout(() => {
           void signals
-            .send("run-order", { kind: "steer", text: "actually, do it differently", ts: "1712.001" })
+            .send("run-order", {
+              kind: "steer",
+              text: "actually, do it differently",
+              ts: "1712.001",
+              request: {
+                surface: "web",
+                actor: { externalId: "U1" },
+                conversation: { kind: "dm", threadRef: "steer-order" },
+                text: "actually, do it differently",
+                displayText: "do it differently",
+              },
+            })
             .then(() =>
               variant === "documents"
                 ? signals.send("run-order", { kind: "steer", text: "second steer upload", ts: "1712.002" })
@@ -164,16 +146,19 @@ for (const variant of ["text", "images", "documents", "finished during preparati
         assert.equal(pending[0]?.signal.text, "actually, do it differently");
         return;
       }
-      assert.equal(result.reply, "final reply");
+      assert.equal(
+        result.reply,
+        variant === "documents" ? "first step\n\nfinal reply\n\nfinal reply" : "first step\n\nfinal reply",
+        "an answer written before a steer is delivered with the run's reply",
+      );
+      assert.equal(sink.entries.filter(isAgentReply).at(-1)?.text, result.reply);
 
       if (withImages) assert.ok(JSON.stringify(requestMessages[1]).includes("YWJj"));
       if (variant === "documents") {
         assert.ok(!JSON.stringify(requestMessages[0]).includes(documentBase64));
         assert.ok(JSON.stringify(requestMessages[1]![2]).includes(documentBase64));
         assert.ok(!JSON.stringify(requestMessages[1]).includes("SECOND-STEER-DOC-ONLY"));
-        const strip = (v: unknown) =>
-          JSON.parse(JSON.stringify(v, (k, val) => (k === "cache_control" ? undefined : val)));
-        assert.deepEqual(strip(requestMessages[2]![2]), strip(requestMessages[1]![2]));
+        assert.deepEqual(withoutCacheControl(requestMessages[2]![2]), withoutCacheControl(requestMessages[1]![2]));
         assert.ok(JSON.stringify(requestMessages[2]![4]).includes("SECOND-STEER-DOC-ONLY"));
         assert.ok(!JSON.stringify(sink.entries).includes(documentBase64));
       }
@@ -186,6 +171,7 @@ for (const variant of ["text", "images", "documents", "finished during preparati
         );
       assert.equal(messageTs(steeredEntry), "1712.001", "the steer entry is stamped with its arrival ts");
       assert.match(steeredEntry.text ?? "", /actually, do it differently/);
+      assert.equal(steeredEntry.body.display, "do it differently");
       assert.deepEqual(await signals.pending("run-order"), [], "consumed steer is acknowledged");
       assert.equal(calls, variant === "documents" ? 3 : 2);
       assert.deepEqual(
@@ -193,6 +179,23 @@ for (const variant of ["text", "images", "documents", "finished during preparati
         ["user", "assistant", "user"],
         "the steer was injected into the model context after the first reply",
       );
+      await agent.runTurn(turnInput("steer-order", { entries: [] }, { history: forModelContext(sink.entries) }));
+      assert.equal(JSON.stringify(requestMessages.at(-1)).split("first step").length, 2, "replayed once");
+      const steered = sink.entries.findIndex((entry) => entry.kind === "SteeringMessage");
+      const interrupted = sink.entries.slice(0, steered + 1).map((entry) => ({ ...entry, turnId: "run-order" }));
+      const resumed = await agent.runTurn(
+        turnInput(
+          "steer-order",
+          { entries: [] },
+          {
+            runId: "run-order",
+            continueTurn: true,
+            resumeUserSeq: interrupted[0]!.seq,
+            history: forModelContext(interrupted),
+          },
+        ),
+      );
+      assert.equal(resumed.reply, "first step\n\nfinal reply", "a resumed run still delivers the earlier answer");
     } finally {
       globalThis.fetch = realFetch;
     }
@@ -237,19 +240,7 @@ test("completed Pi attach results retain openable files in viewer history", asyn
   let calls = 0;
   globalThis.fetch = (async () => {
     if (calls++ > 0) return sse(textReplyEvents("Here are the previews."));
-    const events = textReplyEvents("");
-    events[1] = {
-      type: "content_block_start",
-      index: 0,
-      content_block: { type: "tool_use", id: "attach-preview", name: "attach", input: {} },
-    };
-    events[2] = {
-      type: "content_block_delta",
-      index: 0,
-      delta: { type: "input_json_delta", partial_json: JSON.stringify({ files: files.map((f) => f.name) }) },
-    };
-    events[4] = { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 3 } };
-    return sse(events);
+    return sse(toolUseEvents("attach-preview", "attach", { files: files.map((f) => f.name) }));
   }) as typeof globalThis.fetch;
   try {
     const result = await agent.runTurn(
@@ -343,15 +334,7 @@ test("native document bytes reach the provider on every step without entering se
   globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
     requests.push(JSON.parse(String(init?.body)));
     if (++step <= 2) {
-      const events = textReplyEvents("");
-      events[1] = {
-        type: "content_block_start",
-        index: 0,
-        content_block: { type: "tool_use", id: `c${step}`, name: "ping", input: {} },
-      };
-      events[2] = { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: "{}" } };
-      events[4] = { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 3 } };
-      return sse(events);
+      return sse(toolUseEvents(`c${step}`, "ping", {}));
     }
     return sse(textReplyEvents("read the document"));
   }) as typeof fetch;
@@ -364,14 +347,12 @@ test("native document bytes reach the provider on every step without entering se
       }),
     );
     assert.equal(requests.length, 3);
-    const stripCache = (v: unknown) =>
-      JSON.parse(JSON.stringify(v, (k, val) => (k === "cache_control" ? undefined : val)));
-    const firstUser = stripCache(requests[0]!.messages[0]);
+    const firstUser = withoutCacheControl(requests[0]!.messages[0]);
     assert.ok(JSON.stringify(firstUser).includes('"type":"document"'));
     assert.ok(JSON.stringify(firstUser).includes(dataBase64));
     assert.ok(JSON.stringify((requests[0]!.messages[0]!.content as unknown[]).at(-1)).includes("cache_control"));
     for (const req of requests.slice(1)) {
-      assert.deepEqual(stripCache(req.messages[0]), firstUser);
+      assert.deepEqual(withoutCacheControl(req.messages[0]), firstUser);
       assert.ok(!JSON.stringify(req.messages.slice(1)).includes(dataBase64));
     }
     assert.ok(!JSON.stringify(sink.entries).includes(dataBase64));
@@ -463,19 +444,7 @@ for (const stopBeforeIntake of [false, true]) {
     let calls = 0;
     globalThis.fetch = (async () => {
       if (++calls > 1) return sse(textReplyEvents("done"));
-      const events = textReplyEvents("");
-      events[1] = {
-        type: "content_block_start",
-        index: 0,
-        content_block: { type: "tool_use", id: "read-memory", name: "memory", input: {} },
-      };
-      events[2] = {
-        type: "content_block_delta",
-        index: 0,
-        delta: { type: "input_json_delta", partial_json: JSON.stringify({ action: "read" }) },
-      };
-      events[4] = { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 3 } };
-      return sse(events);
+      return sse(toolUseEvents("read-memory", "memory", { action: "read" }));
     }) as typeof fetch;
     const entries: Item[] = [];
     let steerTaken = () => {};
@@ -505,11 +474,7 @@ for (const stopBeforeIntake of [false, true]) {
               setTimeout(steerTaken);
               return { text };
             },
-            emit: async (entry) => {
-              const saved = await store.append(writer, entry);
-              entries.push(saved);
-              return saved;
-            },
+            emit: storeEmit(store, writer, entries),
           },
         ),
       );
@@ -548,22 +513,13 @@ test("a steer wakes a waiting background poll and lands without waiting out the 
   let calls = 0;
   globalThis.fetch = (async () => {
     if (++calls > 2) return sse(textReplyEvents("done"));
-    const events = textReplyEvents("");
-    events[1] = {
-      type: "content_block_start",
-      index: 0,
-      content_block: { type: "tool_use", id: `poll-job-${calls}`, name: "background", input: {} },
-    };
-    events[2] = {
-      type: "content_block_delta",
-      index: 0,
-      delta: {
-        type: "input_json_delta",
-        partial_json: JSON.stringify({ action: "poll", process_id: "job-1", wait_seconds: calls === 1 ? 30 : 1 }),
-      },
-    };
-    events[4] = { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 3 } };
-    return sse(events);
+    return sse(
+      toolUseEvents(`poll-job-${calls}`, "background", {
+        action: "poll",
+        process_id: "job-1",
+        wait_seconds: calls === 1 ? 30 : 1,
+      }),
+    );
   }) as typeof fetch;
   const waits: Array<number | undefined> = [];
   try {
@@ -612,19 +568,7 @@ test("a consumed steer is recorded when its acknowledgement fails", { timeout: 6
   let calls = 0;
   globalThis.fetch = (async () => {
     if (++calls > 1) return sse(textReplyEvents("done"));
-    const events = textReplyEvents("");
-    events[1] = {
-      type: "content_block_start",
-      index: 0,
-      content_block: { type: "tool_use", id: "read-memory", name: "memory", input: {} },
-    };
-    events[2] = {
-      type: "content_block_delta",
-      index: 0,
-      delta: { type: "input_json_delta", partial_json: JSON.stringify({ action: "read" }) },
-    };
-    events[4] = { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 3 } };
-    return sse(events);
+    return sse(toolUseEvents("read-memory", "memory", { action: "read" }));
   }) as typeof fetch;
   let steerTaken = () => {};
   const taken = new Promise<void>((resolve) => (steerTaken = resolve));
@@ -669,19 +613,7 @@ for (const abort of ["shutdown", "stop"] as const) {
     let calls = 0;
     globalThis.fetch = (async () => {
       if (++calls > 1) return sse(textReplyEvents("done"));
-      const events = textReplyEvents("");
-      events[1] = {
-        type: "content_block_start",
-        index: 0,
-        content_block: { type: "tool_use", id: "read-memory", name: "memory", input: {} },
-      };
-      events[2] = {
-        type: "content_block_delta",
-        index: 0,
-        delta: { type: "input_json_delta", partial_json: JSON.stringify({ action: "read", retrySafe: true }) },
-      };
-      events[4] = { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 3 } };
-      return sse(events);
+      return sse(toolUseEvents("read-memory", "memory", { action: "read", retrySafe: true }));
     }) as typeof fetch;
     const shutdown = new AbortController();
     const cancel = new AbortController();
@@ -705,11 +637,7 @@ for (const abort of ["shutdown", "stop"] as const) {
                 return "[exit 143]";
               },
             } as AgentTurnInput["tools"],
-            emit: async (entry) => {
-              const saved = await store.append(writer, entry);
-              entries.push(saved);
-              return saved;
-            },
+            emit: storeEmit(store, writer, entries),
           },
         ),
       );
@@ -778,19 +706,7 @@ test("a park lets the running tool finish, records its real result and stops bef
   let calls = 0;
   globalThis.fetch = (async () => {
     if (++calls > 1) return sse(textReplyEvents("done"));
-    const events = textReplyEvents("");
-    events[1] = {
-      type: "content_block_start",
-      index: 0,
-      content_block: { type: "tool_use", id: "read-memory", name: "memory", input: {} },
-    };
-    events[2] = {
-      type: "content_block_delta",
-      index: 0,
-      delta: { type: "input_json_delta", partial_json: JSON.stringify({ action: "read", retrySafe: false }) },
-    };
-    events[4] = { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 3 } };
-    return sse(events);
+    return sse(toolUseEvents("read-memory", "memory", { action: "read", retrySafe: false }));
   }) as typeof fetch;
   const shutdown = new AbortController();
   const cancel = new AbortController();
@@ -822,11 +738,7 @@ test("a park lets the running tool finish, records its real result and stops bef
               return "saved facts";
             },
           } as AgentTurnInput["tools"],
-          emit: async (entry) => {
-            const saved = await store.append(writer, entry);
-            entries.push(saved);
-            return saved;
-          },
+          emit: storeEmit(store, writer, entries),
         },
       ),
     );
@@ -876,11 +788,7 @@ test("a park requested during the turn's last model step lets the turn finish", 
               cancel.abort();
             },
           },
-          emit: async (entry) => {
-            const saved = await store.append(writer, entry);
-            entries.push(saved);
-            return saved;
-          },
+          emit: storeEmit(store, writer, entries),
         },
       ),
     );

@@ -1,12 +1,10 @@
-import { errMessage, swallowAs } from "../util/errors.ts";
+import { errMessage, reportFailure, reportFailureAs, swallowAs } from "../util/errors.ts";
 import { safeChunks, safeClip } from "./safe-cut.ts";
 import { isExternallyShared, isMpim, type ChannelMeta } from "./identity.ts";
 import { trimTrailingSlashes } from "../util/text.ts";
-import type { WornPersona } from "../types.ts";
+import { canonicalScopeId, type WornPersona } from "../types.ts";
 import { emojiNameOf } from "./emoji-map.ts";
 import { blocksWithContext, escapeSlackText } from "./mrkdwn.ts";
-import { projectScopeId } from "../projects/project-store.ts";
-import { parseScopeId, type ScopeId } from "../types.ts";
 import type { CachedMessage, ReadMessagesOpts } from "../surface-cache/types.ts";
 
 export interface SlackReplyArgs {
@@ -46,7 +44,11 @@ function slackEmojiName(icon: WornPersona["icon"]): string | undefined {
   return undefined;
 }
 
-export function botIdentityArgs(persona?: WornPersona): BotIdentityOverride {
+export function botIdentityArgs(
+  persona: WornPersona | undefined,
+  appPersonaId: string | undefined,
+): BotIdentityOverride {
+  if (appPersonaId) return {};
   const id = defaultIdentity.identity;
   const username = persona?.name.trim() || id.username;
   if (persona?.icon?.kind === "image") return { ...(username ? { username } : {}), icon_url: persona.icon.url };
@@ -60,28 +62,19 @@ export function botIdentityArgs(persona?: WornPersona): BotIdentityOverride {
 
 export function originContext(opts: {
   persona?: WornPersona;
-  project?: { id: string; name: string };
-  webUiPublicUrl?: string;
+  appPersonaId: string | undefined;
+  chatWebUrl?: string;
   source?: { page: "crons" | "webhooks"; id: string; title?: string };
 }): Record<string, unknown> | undefined {
-  const base = trimTrailingSlashes(opts.webUiPublicUrl?.trim() ?? "");
+  const base = trimTrailingSlashes(opts.chatWebUrl?.trim() ?? "");
   const linked = (name: string, path: string): string => {
     const label = escapeSlackText(name);
     return base ? `<${base}/${path}|${label}>` : label;
   };
-  const origin = [
-    ...(opts.persona
+  const origin =
+    opts.persona && opts.persona.id !== opts.appPersonaId
       ? [linked(opts.persona.name.trim() || "Persona", `personas/${encodeURIComponent(opts.persona.id)}`)]
-      : []),
-    ...(opts.project
-      ? [
-          linked(
-            opts.project.name.trim() || "Project",
-            `contexts?scope=${encodeURIComponent(projectScopeId(opts.project.id))}`,
-          ),
-        ]
-      : []),
-  ];
+      : [];
   const answered = origin.length && opts.source?.page !== "crons";
   const parts = answered ? [`Answered as ${origin.join(" in ")}`] : [];
   if (base && opts.source) {
@@ -106,7 +99,7 @@ export async function personaContinues(
     return (await read(at.channel, { ...own, at: at.threadTs }))[0];
   };
   const last = await previous().catch(swallowAs("slack: previous persona lookup", undefined));
-  const name = botIdentityArgs(persona).username;
+  const name = botIdentityArgs(persona, undefined).username;
   return name !== undefined && last?.authorName === name;
 }
 
@@ -114,7 +107,7 @@ export function slackReplyArgs(
   channel: string,
   text: string,
   threadTs: string | undefined,
-  opts: { threadOnly?: boolean; unfurlLinks?: boolean; persona?: WornPersona } = {},
+  opts: { threadOnly?: boolean; unfurlLinks?: boolean; persona?: WornPersona; appPersonaId: string | undefined },
 ): SlackReplyArgs {
   return {
     channel,
@@ -122,47 +115,43 @@ export function slackReplyArgs(
     ...(threadTs ? { thread_ts: threadTs } : {}),
     ...(threadTs && opts.threadOnly ? { reply_broadcast: false as const } : {}),
     ...(opts.unfurlLinks !== undefined ? { unfurl_links: opts.unfurlLinks, unfurl_media: opts.unfurlLinks } : {}),
-    ...botIdentityArgs(opts.persona),
+    ...botIdentityArgs(opts.persona, opts.appPersonaId),
   };
 }
 
-export function scopeSurfaceUrl(webUiPublicUrl: string | undefined, scopeId: string): string | undefined {
-  const base = trimTrailingSlashes((webUiPublicUrl ?? "").trim());
+export function scopeSurfaceUrl(chatWebUrl: string | undefined, scopeId: string): string | undefined {
+  const base = trimTrailingSlashes((chatWebUrl ?? "").trim());
   if (!base || !scopeId) return undefined;
-  const person = parseScopeId(scopeId as ScopeId);
-  const local = person.kind === "personal" && person.ref.includes("@") ? person.ref.split("@")[0]! : "";
-  if (local && /^[a-z0-9._-]+$/i.test(local)) return `${base}/projects/${local.toLowerCase()}`;
-  const shared = /^(channel|group):(.+)$/.exec(scopeId);
-  if (shared?.[1] && shared[2]) return `${base}/projects/${shared[1]}/${encodeURIComponent(shared[2])}`;
-  return `${base}/contexts?scope=${encodeURIComponent(scopeId)}`;
+  return `${base}/contexts?scope=${encodeURIComponent(canonicalScopeId(scopeId))}`;
 }
 
 export function slackPersonaReplyArgs(
   channel: string,
   text: string,
   replyThreadTs: string | undefined,
-  opts?: {
+  opts: {
     threadOnly?: boolean;
     unfurlLinks?: boolean;
     persona?: WornPersona;
-    webUiPublicUrl?: string;
+    appPersonaId: string | undefined;
+    chatWebUrl?: string;
     footer?: Array<Record<string, unknown>>;
     hideOrigin?: boolean;
   },
 ): PostMessageArgs {
   const origin =
-    opts?.persona && !opts.hideOrigin
-      ? originContext({ persona: opts.persona, webUiPublicUrl: opts.webUiPublicUrl })
+    opts.persona && !opts.hideOrigin
+      ? originContext({ persona: opts.persona, appPersonaId: opts.appPersonaId, chatWebUrl: opts.chatWebUrl })
       : undefined;
-  const footer = [...(opts?.footer ?? []), ...(origin ? [origin] : [])];
+  const footer = [...(opts.footer ?? []), ...(origin ? [origin] : [])];
   return {
     ...slackReplyArgs(channel, text, replyThreadTs, opts),
     ...(footer.length ? { blocks: blocksWithContext(text, footer) } : {}),
   };
 }
 
-export function channelSurfaceUrl(webUiPublicUrl: string | undefined, channelId: string): string | undefined {
-  return scopeSurfaceUrl(webUiPublicUrl, `channel:${channelId}`);
+export function channelSurfaceUrl(chatWebUrl: string | undefined, channelId: string): string | undefined {
+  return scopeSurfaceUrl(chatWebUrl, `channel:${channelId}`);
 }
 
 export function channelWelcomeMessage(surfaceUrl: string | undefined): string {
@@ -238,9 +227,10 @@ export function findHeaderPin(
 const HEADER_PIN_OFF = "<surface-header-off>";
 
 export function createSurfaceHeaderEnsurer(opts: {
+  appPersonaId?: string;
   headerFacts(scope: string): Promise<{ agentLabel?: string; modelName: string }>;
   channelPinEnabled?(scope: string): Promise<boolean>;
-  webUiPublicUrl: string | undefined;
+  chatWebUrl: string | undefined;
   ids: { botUserId: string };
   maxTracked?: number;
 }): (
@@ -263,10 +253,7 @@ export function createSurfaceHeaderEnsurer(opts: {
     inFlight.add(channel);
     void (async () => {
       try {
-        const desired = surfaceHeaderText(
-          await opts.headerFacts(scopeId),
-          scopeSurfaceUrl(opts.webUiPublicUrl, scopeId),
-        );
+        const desired = surfaceHeaderText(await opts.headerFacts(scopeId), scopeSurfaceUrl(opts.chatWebUrl, scopeId));
         if (!desired) return;
         const enabled = kind === "dm" || ((await opts.channelPinEnabled?.(scopeId)) ?? false);
         const goal = enabled ? desired : HEADER_PIN_OFF;
@@ -288,7 +275,7 @@ export function createSurfaceHeaderEnsurer(opts: {
               await client.chat.update({ channel, ts: pinned.ts, text: desired });
           } else if (ensureOpts?.pinNew) {
             const posted = await client.chat.postMessage(
-              slackReplyArgs(channel, desired, undefined, { unfurlLinks: false }),
+              slackReplyArgs(channel, desired, undefined, { unfurlLinks: false, appPersonaId: opts.appPersonaId }),
             );
             if (posted.ts) await client.pins.add({ channel, timestamp: posted.ts });
           }
@@ -319,36 +306,35 @@ export async function onBotJoinedChannel(opts: {
   channel: string | undefined;
   joinerUserId: string | undefined;
   botUserId: string;
-  webUiPublicUrl: string | undefined;
+  chatWebUrl: string | undefined;
   syncDirectory: () => Promise<void>;
   ensureHeader?: (channel: string) => void;
 }): Promise<void> {
-  const { client, channel, joinerUserId, botUserId, webUiPublicUrl, syncDirectory, ensureHeader } = opts;
+  const { client, channel, joinerUserId, botUserId, chatWebUrl, syncDirectory, ensureHeader } = opts;
   if (!channel || !joinerUserId || joinerUserId !== botUserId) return;
-  const surfaceUrl = channelSurfaceUrl(webUiPublicUrl, channel);
+  const surfaceUrl = channelSurfaceUrl(chatWebUrl, channel);
   try {
     const info = (await client.conversations.info({ channel })).channel;
     if (!isExternallyShared(info)) {
       await client.chat.postMessage(
-        slackReplyArgs(channel, channelWelcomeMessage(surfaceUrl), undefined, { unfurlLinks: false }),
+        slackReplyArgs(channel, channelWelcomeMessage(surfaceUrl), undefined, {
+          unfurlLinks: false,
+          appPersonaId: undefined,
+        }),
       );
       ensureHeader?.(channel);
     }
-  } catch {
-    void 0;
+  } catch (err) {
+    reportFailure("slack: channel welcome", err, channel);
   }
-  try {
-    await syncDirectory();
-  } catch {
-    void 0;
-  }
+  await syncDirectory().catch(reportFailureAs("slack: directory sync after channel join", undefined, channel));
 }
 
 export function encodeDeliveryTarget(channel: string, threadTs?: string): string {
   return threadTs ? `${channel}:${threadTs}` : channel;
 }
 
-async function slackUserIdFor(client: any, principalId: string): Promise<string> {
+export async function slackUserIdFor(client: any, principalId: string): Promise<string> {
   if (!principalId.includes("@")) return principalId;
   const res = (await client.users.lookupByEmail({ email: principalId })) as { user?: { id?: string } };
   const id = res?.user?.id;
@@ -535,6 +521,21 @@ export interface PostVerifyClient {
   };
 }
 
+export async function findInConversation<T>(
+  readPage: (cursor: string | undefined) => Promise<unknown>,
+  pick: (page: unknown) => T | undefined,
+): Promise<T | undefined> {
+  let cursor: string | undefined;
+  do {
+    const page = await readPage(cursor);
+    const hit = pick(page);
+    if (hit !== undefined) return hit;
+    cursor =
+      (page as { response_metadata?: { next_cursor?: string } }).response_metadata?.next_cursor?.trim() || undefined;
+  } while (cursor);
+  return undefined;
+}
+
 export async function findPostedByKey(
   client: PostVerifyClient,
   args: PostMessageArgs,
@@ -542,33 +543,27 @@ export async function findPostedByKey(
   oldest: string,
 ): Promise<{ ts: string; channel: string } | undefined> {
   const channel = args.channel;
-  let cursor: string | undefined;
-  do {
-    const paging = {
-      channel,
-      limit: 100,
-      include_all_metadata: true,
-      oldest,
-      inclusive: true,
-      ...(cursor ? { cursor } : {}),
-    };
-    const scan = args.thread_ts
-      ? await client.conversations.replies({ ...paging, ts: args.thread_ts })
-      : await client.conversations.history(paging);
-    const page = scan as {
-      messages?: Array<{
-        ts?: string;
-        metadata?: { event_type?: string; event_payload?: { idempotency_key?: string } };
-      }>;
-      response_metadata?: { next_cursor?: string };
-    };
-    const hit = (page.messages ?? []).find(
-      (m) => m.metadata?.event_type === "qm_delivery" && m.metadata.event_payload?.idempotency_key === idempotencyKey,
-    );
-    if (hit?.ts) return { ts: String(hit.ts), channel };
-    cursor = page.response_metadata?.next_cursor?.trim() || undefined;
-  } while (cursor);
-  return undefined;
+  type Posted = { ts?: string; metadata?: { event_type?: string; event_payload?: { idempotency_key?: string } } };
+  const ts = await findInConversation(
+    (cursor) => {
+      const paging = {
+        channel,
+        limit: 100,
+        include_all_metadata: true,
+        oldest,
+        inclusive: true,
+        ...(cursor ? { cursor } : {}),
+      };
+      return args.thread_ts
+        ? client.conversations.replies({ ...paging, ts: args.thread_ts })
+        : client.conversations.history(paging);
+    },
+    (page) =>
+      ((page as { messages?: Posted[] }).messages ?? []).find(
+        (m) => m.metadata?.event_type === "qm_delivery" && m.metadata.event_payload?.idempotency_key === idempotencyKey,
+      )?.ts,
+  );
+  return ts ? { ts: String(ts), channel } : undefined;
 }
 
 export function recoveryVerifyOldest(createdAt: number | undefined, editRef: string | undefined): string | undefined {

@@ -15,6 +15,10 @@ export function adminCronHistoryUrl(publicWebUrl: string, ownerScopeId: string, 
   return `${trimBase(publicWebUrl)}/settings/history/scopes/${scopeSegment}?${cronQuery}`;
 }
 
+export function cronDetailUrl(publicWebUrl: string, cronId: string): string {
+  return `${trimBase(publicWebUrl)}/crons/${encodeURIComponent(cronId)}`;
+}
+
 export function adminProvidersUrl(publicWebUrl: string): string {
   return `${trimBase(publicWebUrl)}/settings/onboarding`;
 }

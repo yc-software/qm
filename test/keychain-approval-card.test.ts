@@ -7,9 +7,9 @@ import { createIdentityService } from "../src/identity/identity-service.ts";
 import {
   keychainApprovalMessage,
   deliverKeychainCard,
-  keychainApprovalOrigin,
   registerKeychainApprovalActions,
 } from "../src/slack/keychain-approvals.ts";
+import { approvalOriginUrl } from "../src/slack/approval-cards.ts";
 import type { App } from "../src/api/app.ts";
 import type { Directory } from "../src/slack/directory.ts";
 import type { SlackCoreClient } from "../src/api/slack-core-client.ts";
@@ -134,7 +134,7 @@ test("wrong owner, revoked membership, and expired requests never grant access",
 test("the card links the conversation inline and omits command-policy fields", async () => {
   const f = await fixture();
   const view = (await f.approvals.get(f.ask.id, "alice@example.com"))!;
-  const origin = await keychainApprovalOrigin(view, {}, "https://qm.example/web-ui");
+  const origin = await approvalOriginUrl(view, {}, "https://qm.example/web-ui");
   assert.equal(origin, `https://qm.example/web-ui/s/${f.session.id}?seq=120`);
   const card = keychainApprovalMessage(view, origin);
   const wire = JSON.stringify(card);
@@ -148,17 +148,25 @@ test("the card links the conversation inline and omits command-policy fields", a
     const scoped = keychainApprovalMessage({ ...view, ask: { ...view.ask, requesterScopeId: scope } }, origin);
     assert.ok(JSON.stringify(scoped).includes(`ongoing access across ${audience}`));
   }
+  const buttons = (shown: typeof card) =>
+    (shown.blocks.at(-1) as any).elements.map((b: any) => [b.text.text, b.action_id, b.style]);
+  const labels = [
+    ["Allow", "keychain_allow_once"],
+    ["Always allow", "keychain_allow_always"],
+    ["Decline", "keychain_deny"],
+  ];
   const once = keychainApprovalMessage({ ...view, ask: { ...view.ask, requestedMode: "once" } }, origin);
-  assert.match(JSON.stringify(once), /one-time access/);
-  const buttons = (card.blocks.find((block) => block.type === "actions") as any).elements;
-  assert.deepEqual(
-    buttons.map((b: any) => [b.text.text, b.action_id, b.style]),
-    [
-      ["Allow", "keychain_allow_always", "primary"],
-      ["Allow once", "keychain_allow_once", undefined],
-      ["Deny", "keychain_deny", "danger"],
-    ],
-  );
+  assert.deepEqual(buttons(once), [
+    [...labels[0]!, "primary"],
+    [...labels[1]!, undefined],
+    [...labels[2]!, undefined],
+  ]);
+  assert.deepEqual(buttons(card), [
+    [...labels[0]!, undefined],
+    [...labels[1]!, "primary"],
+    [...labels[2]!, undefined],
+  ]);
+  assert.equal(card.text, "Use your aws credential in the Reports conversation?");
   assert.doesNotMatch(wire, /Why:/);
   assert.ok(!wire.includes(view.ask.purpose), "the card never echoes the requester's purpose text");
   const settled = keychainApprovalMessage(
@@ -166,7 +174,19 @@ test("the card links the conversation inline and omits command-policy fields", a
     origin,
   );
   assert.doesNotMatch(JSON.stringify(settled), /action_id/);
-  assert.match(settled.text, /ongoing access/);
+  assert.equal(
+    settled.text,
+    "✅ Always allowed · aws credential in the Reports conversation\nCovers ongoing access across your personal conversations.",
+  );
+  const ended = (status: "declined" | "expired") =>
+    keychainApprovalMessage({ ...view, ask: { ...view.ask, status } }).text;
+  assert.deepEqual(
+    [ended("declined"), ended("expired")],
+    [
+      "Declined · aws credential in the Reports conversation",
+      "No longer active · aws credential in the Reports conversation",
+    ],
+  );
 });
 
 test("Slack action records the authenticated clicker before displaying success", async () => {
@@ -307,6 +327,18 @@ test("the card goes where the request came from, never to someone else's DM", ()
   );
   const cronToCarol = { ...ask, requesterDestination: { type: "principal", target: "carol" } };
   assert.equal(approvalCardDestination(cronToCarol)!.target, "alice");
+  const app = { id: "persona:p1" };
+  const ada = { id: "p1", name: "Ada", app: app.id };
+  const asAda = {
+    ...cronToCarol,
+    requesterDestination: { ...cronToCarol.requesterDestination, persona: ada },
+  };
+  const card = approvalCardDestination(asAda)!;
+  assert.deepEqual(
+    [card.persona, card.account],
+    [ada, app],
+    "a persona's ask reaches the owner as that persona, through its own app",
+  );
   assert.equal(approvalCardDestination(ask)!.target, "alice");
 });
 
@@ -354,8 +386,25 @@ test("a sub-agent request shows in both sessions, and deciding anywhere syncs th
     },
   };
   const core = { keychainApprovals: f.approvals } as unknown as SlackCoreClient;
-  await deliverKeychainCard(core, client, { ...sync!, destination: sync!.destination }, "D1", "9.9");
+  await deliverKeychainCard(core, client, { ...sync!, destination: sync!.destination }, "D1", "9.9", undefined);
   assert.deepEqual(calls, [{ method: "update", ts: "5.5" }], "the original card is updated in place, not reposted");
+});
+
+test("the card is posted without a preview of the conversation it links", async () => {
+  const f = await fixture();
+  const posts: Array<Record<string, unknown>> = [];
+  const none = async () => ({ messages: [] });
+  const client = {
+    conversations: { replies: none, history: none },
+    chat: { postMessage: async (args: Record<string, unknown>) => (posts.push(args), { ts: "5.5" }) },
+  };
+  const core = { keychainApprovals: f.approvals } as unknown as SlackCoreClient;
+  const notice = { idempotencyKey: `ask:${f.ask.id}:notice`, destination: { keychainAskId: f.ask.id } };
+  await deliverKeychainCard(core, client, notice, "D1", undefined, undefined);
+  assert.deepEqual(
+    posts.map((post) => post.unfurl_links),
+    [false],
+  );
 });
 
 test("a delivered interaction without source message metadata still decides and reports back", async () => {
@@ -408,5 +457,5 @@ test("a delivered interaction without source message metadata still decides and 
   assert.equal(updates.length, 0);
   assert.equal(dms.length, 2);
   assert.equal(dms[1]!.channel, "UOWNER");
-  assert.match(dms[1]!.text, /Approved/);
+  assert.match(dms[1]!.text, /Always allowed/);
 });

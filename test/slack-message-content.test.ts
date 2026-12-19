@@ -117,7 +117,7 @@ test("slackMessageContent renders legacy attachment fields and falls back only w
   );
 });
 
-test("slackMessageContent prefers rendered blocks over fallback text and falls back for rich_text", () => {
+test("slackMessageContent prefers rendered blocks, including rich_text, over fallback text", () => {
   const blocks = [
     { type: "header", text: { type: "plain_text", text: "Deploy report" } },
     {
@@ -135,10 +135,38 @@ test("slackMessageContent prefers rendered blocks over fallback text and falls b
     { type: "rich_text", elements: [{ type: "rich_text_section", elements: [{ type: "text", text: "shipped" }] }] },
   ];
 
-  const expected = "Deploy report\nshipped by <@U1>\n*env* prod\nvia CI";
+  const expected = "Deploy report\nshipped by <@U1>\n*env* prod\nvia CI\nshipped";
   assert.equal(slackMessageContent({ text: "", blocks }).text, expected);
-  assert.equal(slackMessageContent({ text: "shipped", blocks }).text, expected);
+  assert.equal(slackMessageContent({ text: "fallback", blocks }).text, expected);
   assert.equal(slackMessageContent({ text: "hello", blocks: [{ type: "rich_text", elements: [] }] }).text, "hello");
+
+  const request = {
+    type: "rich_text",
+    elements: [
+      {
+        type: "rich_text_section",
+        elements: [
+          { type: "text", text: "Please review ", style: { bold: true } },
+          { type: "user", user_id: "U2" },
+          { type: "link", url: "https://example.com/pr?a=1&b=2", text: "the PR" },
+          { type: "text", text: " & ship\n" },
+          { type: "link", url: "https://example.com/?x=1&amp;y=2" },
+        ],
+      },
+      {
+        type: "rich_text_list",
+        style: "ordered",
+        elements: [{ type: "rich_text_section", elements: [{ type: "text", text: "tests" }] }],
+      },
+      { type: "rich_text_quote", elements: [{ type: "text", text: "a<b" }] },
+      { type: "rich_text_preformatted", elements: [{ type: "text", text: "npm test" }] },
+    ],
+  };
+  const footer = { type: "context", elements: [{ type: "mrkdwn", text: "sent via bot" }] };
+  assert.equal(
+    slackMessageContent({ text: "fallback", blocks: [request, footer] }).text,
+    "*Please review* <@U2><https://example.com/pr?a=1&amp;b=2|the PR> &amp; ship\n<https://example.com/?x=1&amp;y=2>\n1. tests\n&gt; a&lt;b\n```npm test```\nsent via bot",
+  );
 });
 
 test("slackMessageContent leaves link previews out of the text", () => {

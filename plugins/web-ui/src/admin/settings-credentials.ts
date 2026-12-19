@@ -1,6 +1,6 @@
 import { settingsSection } from "../settings-layout.ts";
 import { brandName } from "../ui.ts";
-import { badge } from "./shared.ts";
+import { badge, skeletonCards } from "./shared.ts";
 import { formField, reviewChange, switchField } from "./setting-controls.ts";
 import type { AdminPage } from "./sections.ts";
 import { page, draw } from "./settings.ts";
@@ -12,8 +12,9 @@ import { repeat } from "lit/directives/repeat.js";
 type Data = Record<string, any>;
 export class CredentialState extends SettingState {
   rows: Data[] = [];
-  listMessage = "Loading credentials…";
+  listMessage = "";
   listRetry = false;
+  loading = true;
   directory: Data[] = [];
   channels: Data[] = [];
   scopes: Data[] = [];
@@ -234,6 +235,7 @@ function show(view: AdminPage, data: Data) {
     scope: view.orgScope,
     listMessage: "",
     listRetry: false,
+    loading: false,
   });
   s.rows = usageRows = data.serviceCredentials || [];
   if (!s.open) s.baseline = JSON.stringify(s.collect());
@@ -257,7 +259,7 @@ async function loadUsage(view: AdminPage) {
   draw();
 }
 export async function loadCredentials(view: AdminPage) {
-  Object.assign(credentialState, { rows: [], listMessage: "Loading credentials…", listRetry: false });
+  Object.assign(credentialState, { rows: [], listMessage: "", listRetry: false, loading: true });
   keychain = null;
   draw();
   if (view.fullAdmin)
@@ -270,7 +272,7 @@ export async function loadCredentials(view: AdminPage) {
   if (!view.current()) return;
   if (!r.ok) {
     const listMessage = r.status === 403 ? "You don't administer this scope." : "Could not load credentials.";
-    return Object.assign(credentialState, { listMessage, listRetry: true }).render();
+    return Object.assign(credentialState, { listMessage, listRetry: true, loading: false }).render();
   }
   show(view, r.data);
 }
@@ -391,7 +393,7 @@ export const credentialActions = () =>
       class="btn primary"
       type="button"
       id="sc-add"
-      ?disabled=${!!credentialState.listMessage}
+      ?disabled=${!!credentialState.listMessage || credentialState.loading}
       @click=${() => openEditor(null)}
     >
       + Add credential
@@ -487,6 +489,7 @@ const credentialGroups: [string, string, (c: Data) => boolean][] = [
   ["From the deployment", "Configured outside this page. Read-only here.", (c) => c.source === "deployment"],
 ];
 function credentialRows() {
+  if (credentialState.loading) return skeletonCards("Loading credentials…");
   if (credentialState.listMessage)
     return html`${credentialState.listMessage}${credentialState.listRetry ? html`<button class="btn" type="button" style="margin-inline-start: 8px" @click=${() => loadCredentials(page)}>Retry</button>` : null}`;
   if (!credentialState.rows.length) return "No credentials configured.";

@@ -6,6 +6,7 @@ import { projectIconTpl } from "./project-icon";
 import { slackMark } from "./slack-mark";
 import { FORWARD_PREFIX, slackWireToMarkdown, splitOnce } from "./slack-text";
 import { escapeHtml } from "./html-escape";
+import { mentionName } from "./mention-card";
 import { marked } from "marked";
 import { markdown } from "./message-markdown";
 import { appState } from "./shell";
@@ -60,9 +61,17 @@ export function slackWireBubble(text: string): TemplateResult {
     </div>`;
 }
 
-function viewerHandle(): string {
-  const me = appState.me?.user ?? "";
-  return (me.split("@")[0] || me).trim().toLowerCase();
+function slackMentionHtml(handle: string): string {
+  const me = appState.me;
+  const [id, label] = splitOnce(handle, "|");
+  if (label !== undefined || id.includes("@")) {
+    const self = id === me?.user ? " self" : "";
+    return `<span class="slack-mention${self}" data-id="${escapeHtml(id)}">@${escapeHtml(mentionName(id, label?.trim() ?? ""))}</span>`;
+  }
+  const name = handle.toLowerCase();
+  const user = me?.user ?? "";
+  const self = name === (user.split("@")[0] || user).trim().toLowerCase() || name === me?.displayName?.toLowerCase();
+  return `<span class="slack-mention${self ? " self" : ""}">@${escapeHtml(handle)}</span>`;
 }
 
 marked.use({
@@ -82,8 +91,7 @@ marked.use({
         return { type: "slackMention", raw: src.slice(0, end + 1), handle };
       },
       renderer(token) {
-        const handle = String(token.handle);
-        return `<span class="slack-mention${handle.toLowerCase() === viewerHandle() ? " self" : ""}">@${escapeHtml(handle)}</span>`;
+        return slackMentionHtml(String(token.handle));
       },
     },
   ],

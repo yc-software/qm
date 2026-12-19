@@ -26,6 +26,8 @@ import { swallowAs } from "../util/errors.ts";
 import type { Mirror } from "./mirror.ts";
 import type { TurnHandler } from "./turn-handler.ts";
 import { shouldMirrorMessage, isOwnSlackMessage, isOwnStatusEvent, isBotAuthored } from "./message-gating.ts";
+import { mentionsAny, writtenByAny } from "./message-gating.ts";
+import { createUnfurlWaiter } from "./unfurl-wait.ts";
 
 interface EventArgs {
   event: unknown;
@@ -54,8 +56,10 @@ export function registerSlackEvents(
     deduper: ReturnType<typeof createDeduper>;
     externalParticipantsEnabled(): Promise<boolean>;
     allowActor?: (actor: ActorAssertion) => boolean;
+    personaId?: string;
+    siblings?(): BotIdentity[];
     denyResponder?: DenyResponder;
-    webUiPublicUrl?: string;
+    chatWebUrl?: string;
     backfillHistory?: (client: unknown, channel: string) => Promise<unknown>;
     ensureHeader?: (
       client: SurfaceHeaderClient,
@@ -78,6 +82,15 @@ export function registerSlackEvents(
   },
 ): void {
   const { handler, mirror, directory, ids, deduper, allowActor, denyResponder } = deps;
+  const unfurls = createUnfurlWaiter();
+  const contentOf = (m: Parameters<typeof unfurls.withUnfurls>[0], receivedAt: number) => {
+    const { text, files } = slackMessageContent(m);
+    return {
+      rawText: text,
+      files,
+      content: async () => slackMessageContent(await unfurls.withUnfurls(m, receivedAt)),
+    };
+  };
   const actorAllowed = async (client: any, userId: string | undefined): Promise<boolean> => {
     if (!allowActor) return true;
     if (!userId) return false;
@@ -106,8 +119,8 @@ export function registerSlackEvents(
         .catch(swallowAs("slack: deny reply", undefined));
     }
   };
-  const { dispatch, handleReactionEvent, botHasStakeInThread } = handler;
-  const { mirrorMessageEvent, mirrorDeletionEvent } = mirror;
+  const { dispatch, handleReactionEvent, threadFollower } = handler;
+  const { mirrorMessageEvent, mirrorDeletionEvent, present } = mirror;
   const { syncForUnseenGroup, forceDirectorySync } = directory;
   const eventIdentity = async (
     client: any,
@@ -136,6 +149,7 @@ export function registerSlackEvents(
 
   app.event("app_mention", async ({ event, body, client, context }: EventArgs) => {
     try {
+      const receivedAt = performance.now();
       const e = parseMessageEvent(event);
       if (!shouldProcessMessage(e, ids.botUserId, ids.ownBotId)) return;
       const identity = await eventIdentity(client, e);
@@ -155,7 +169,6 @@ export function registerSlackEvents(
         channel: e.channel,
         ts: e.ts,
       });
-      const content = slackMessageContent(e);
       await dispatch(
         key,
         {
@@ -163,11 +176,10 @@ export function registerSlackEvents(
           channel: e.channel,
           userId: identity.userId,
           ...(identity.actor ? { actor: identity.actor } : {}),
-          rawText: content.text,
           subtype: e.subtype ?? "",
           ...(e.bot_id ? { botId: e.bot_id } : {}),
           ...(slackBotName(e) ? { authorName: slackBotName(e) } : {}),
-          files: content.files,
+          ...contentOf(e, receivedAt),
           threadTs: e.thread_ts,
           ts: e.ts,
           ...(isBotAuthored(e) ? { botAuthored: true } : {}),
@@ -184,7 +196,9 @@ export function registerSlackEvents(
 
   app.message(async ({ message, body, client, context }: MessageArgs) => {
     try {
+      const receivedAt = performance.now();
       const m = parseMessageEvent(message);
+      if (m.subtype === "message_changed" && m.message) unfurls.delivered(m.channel, m.message);
       if (isOwnStatusEvent(m, ids.botUserId, ids.ownBotId)) return;
       if (
         m.channel &&
@@ -284,7 +298,6 @@ export function registerSlackEvents(
           channel: m.channel,
           ts: m.ts,
         });
-        const content = slackMessageContent(m);
         await dispatch(
           key,
           {
@@ -294,9 +307,8 @@ export function registerSlackEvents(
             ...(identity.actor ? { actor: identity.actor } : {}),
             ...(m.bot_id ? { botId: m.bot_id } : {}),
             ...(slackBotName(m) ? { authorName: slackBotName(m) } : {}),
-            rawText: content.text,
             subtype: m.subtype ?? "",
-            files: content.files,
+            ...contentOf(m, receivedAt),
             threadTs: m.thread_ts,
             ts: m.ts,
             ...(isBotAuthored(m) ? { botAuthored: true } : {}),
@@ -312,14 +324,14 @@ export function registerSlackEvents(
         if (m.channel_type === "mpim" && m.channel) syncForUnseenGroup(client, m.channel);
         const threadReply = isThreadReply(m);
         const isMention = mentionsBot(m.text ?? "", ids.botUserId);
+        const others = deps.siblings?.() ?? [];
+        const notOurs = isMention || mentionsAny(others, m.text ?? "") || writtenByAny(others, m);
         const threadTs = m.thread_ts;
-        const willDispatch = Boolean(
-          threadReply && !isMention && threadTs && (await botHasStakeInThread(client, m.channel, threadTs, m.ts)),
-        );
-        await mirrorMessageEvent(m, client, willDispatch ? { handled: true } : {});
-        if (!threadReply) return;
-        if (isMention) return;
-        if (!willDispatch) {
+        const follower =
+          threadReply && !notOurs && threadTs ? await threadFollower(client, m.channel, threadTs, m.ts) : undefined;
+        await mirrorMessageEvent(m, client, follower ? { ambientClaimed: true } : {});
+        if (!threadReply || notOurs || follower === "sibling") return;
+        if (!follower) {
           console.error(
             `[slack-plugin] thread-follow skipped: no bot stake detected in thread ch=${m.channel} thread_ts=${m.thread_ts} ts=${m.ts}`,
           );
@@ -332,7 +344,6 @@ export function registerSlackEvents(
           ts: m.ts,
         });
         const identity = await eventIdentity(client, m);
-        const content = slackMessageContent(m);
         await dispatch(
           key,
           {
@@ -342,9 +353,8 @@ export function registerSlackEvents(
             ...(identity.actor ? { actor: identity.actor } : {}),
             ...(m.bot_id ? { botId: m.bot_id } : {}),
             ...(slackBotName(m) ? { authorName: slackBotName(m) } : {}),
-            rawText: content.text,
             subtype: m.subtype ?? "",
-            files: content.files,
+            ...contentOf(m, receivedAt),
             threadTs: m.thread_ts,
             ts: m.ts,
             unprompted: true,
@@ -365,6 +375,7 @@ export function registerSlackEvents(
     const e = parseLifecycleEvent(event);
     if (deduper.seen(dedupeKey({ event_id: parseEventId(body), channel: e.channel, ts: e.eventTs }))) return;
     if (e.user === ids.botUserId) {
+      if (e.channel) await present(client, e.channel).catch(swallowAs("slack: hold room on app join", undefined));
       if (e.channel && deps.backfillHistory) {
         const channel = e.channel;
         await (async () => {
@@ -374,7 +385,7 @@ export function registerSlackEvents(
           if (allowed) await deps.backfillHistory!(client, channel);
         })().catch(swallowAs("slack: backfill history on bot join", undefined));
       }
-      if (allowActor) {
+      if (allowActor || deps.personaId) {
         await forceDirectorySync(client);
         return;
       }
@@ -383,7 +394,7 @@ export function registerSlackEvents(
         channel: e.channel,
         joinerUserId: e.user,
         botUserId: ids.botUserId,
-        webUiPublicUrl: deps.webUiPublicUrl,
+        chatWebUrl: deps.chatWebUrl,
         syncDirectory: () => forceDirectorySync(client),
         ...(deps.ensureHeader
           ? {
@@ -410,6 +421,7 @@ export function registerSlackEvents(
   app.event("member_left_channel", async ({ event, body, client }: EventArgs) => {
     const e = parseLifecycleEvent(event);
     if (deduper.seen(dedupeKey({ event_id: parseEventId(body), channel: e.channel, ts: e.eventTs }))) return;
+    if (e.channel && e.user) await present(client, e.channel, e.user);
     const principalId = e.user ? (await directory.classifyUserCached(client, e.user)).actor.externalId : undefined;
     await forceDirectorySync(client, e.channel, principalId);
   });

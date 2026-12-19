@@ -1,6 +1,7 @@
 import type { Tenant } from "../tenants/context.ts";
 import type { AdminToolAccess } from "./admin.ts";
 import type { SelfApiCall } from "./self-api.ts";
+import type { SideChatSourceEdit } from "../core/side-chat-edit.ts";
 import { parkedOutputKey, TOOL_OUTPUT_RETENTION_DAYS, type ToolOutputStore } from "../sessions/tool-output.ts";
 import { rankedSkills } from "../skills/materialize.ts";
 import type { SkillResolution } from "../skills/skill-store.ts";
@@ -14,7 +15,7 @@ import { lookupText } from "../memory/mcp-memory-provider.ts";
 import { MaskedExecutionError, executionSecretEnv, createExactSecretValueMasker } from "../security/secret-masking.ts";
 import { withAbort, withTimeout } from "../util/async.ts";
 import type { RuntimeRequest, RuntimeResult } from "../agent/runtime-types.ts";
-import { readContextFile } from "../resolution/context-files.ts";
+import { readContextFile, type SharedFileErrorCode } from "../resolution/context-files.ts";
 import type { TurnContext } from "../resolution/turn-context.ts";
 import { canReadNotebook, readNotebook, searchNotebooks } from "../memory/cross-scope.ts";
 import type { SandboxAccessPlan, SandboxResource, SandboxResources } from "../sandbox/sandbox-resources.ts";
@@ -28,16 +29,18 @@ import type { ComputerStatus, ExecResult, Sandbox, SandboxHandle } from "../sand
 import { CapabilityUnsupportedError, hasParentPathSegment, supportsAgentComputerExport } from "../sandbox/sandbox.ts";
 import type {
   ApprovalGrantModes,
+  ApprovalGrantOffer,
   ClientToolResult,
   CommandPolicy,
   CommandRule,
   ConversationKind,
+  DesktopInstallation,
   GrantedHandle,
   Permission,
   Principal,
   ScopeId,
 } from "../types.ts";
-import { isSharedScope, parseScopeId, scopeId } from "../types.ts";
+import { isRecallRoom, parseScopeId, scopeId } from "../types.ts";
 import { type PublishAudienceKind } from "../resolution/publish-audience.ts";
 import type { TriggerBot } from "../surface-cache/channel-policy-store.ts";
 import type { SessionSyscalls } from "../sessions/session-syscalls.ts";
@@ -54,9 +57,11 @@ import type {
   BackgroundJobSummary,
 } from "../connectors/background-exec-broker.ts";
 import type { MonitorBroker, BackgroundWatchResult, BackgroundUnwatchResult } from "../monitors/monitor-broker.ts";
-import { appEntrypoint, type DeployService, type DeployFile } from "../deploy/deploy-service.ts";
-import { appUrlOf } from "../deploy/deploy-store.ts";
+import { appEntrypoint, type DeployService, type DeployFile, type ExpectedApp } from "../deploy/deploy-service.ts";
+import { appUrlOf, isPublicApp } from "../deploy/deploy-store.ts";
 import { carriesGitMetadata } from "../deploy/deploy-fs.ts";
+import { approvalMemory, readApprovalPolicy } from "../auto-pilot/approval-policy.ts";
+import { createAutoPilot, type AutoPilot, type AutoPilotTurn } from "../auto-pilot/service.ts";
 import type { LiveEditSaved } from "../deploy/live-edits.ts";
 import { createAppFiles, type AppFiles } from "./app-files.ts";
 import type { AclStore } from "../acl/acl-store.ts";
@@ -78,6 +83,7 @@ import {
 import { brainRefused, providerRef } from "../memory/provider-router.ts";
 import {
   forgetFacts,
+  problemLine,
   withProviders,
   writeFacts,
   type MemoryForget,
@@ -86,6 +92,7 @@ import {
   type OutcomeReport,
 } from "../memory/provider-outcome.ts";
 import type { McpToolDescriptor, McpToolService } from "../mcp/mcp-tool-service.ts";
+import type { ConnectorSource } from "../surfaces/contract.ts";
 import type {
   ControlService,
   CronCreateRequest,
@@ -108,6 +115,7 @@ import { createPlaygroundArtifact, type PlaygroundArtifact } from "../playground
 import { DESKTOP_UNAVAILABLE_TEXT, type DesktopCall } from "../surfaces/desktop-calls.ts";
 
 export interface PublishInput {
+  expected?: ExpectedApp;
   dir?: string;
   entrypoint?: string;
   name?: string;
@@ -151,6 +159,7 @@ export class NeedsApproval extends Error {
   matched?: string;
   approvalKey?: string;
   grantModes?: ApprovalGrantModes;
+  grant?: ApprovalGrantOffer;
   constructor(
     command: string,
     reason: string,
@@ -158,6 +167,7 @@ export class NeedsApproval extends Error {
     matched?: string,
     approvalKey?: string,
     grantModes?: ApprovalGrantModes,
+    grant?: ApprovalGrantOffer,
   ) {
     super(`command requires approval: ${command}`);
     this.name = "NeedsApproval";
@@ -167,6 +177,7 @@ export class NeedsApproval extends Error {
     this.matched = matched;
     this.approvalKey = approvalKey;
     this.grantModes = grantModes;
+    this.grant = grant;
   }
 }
 
@@ -182,6 +193,8 @@ interface ReadResult {
   sourceScopeId: ScopeId | null;
   shared?: true;
   outsideWorkspace?: true;
+  error?: string;
+  errorCode?: SharedFileErrorCode;
 }
 
 export interface SkillResult {
@@ -195,6 +208,7 @@ export interface CommandCredential {
   handle: string;
   grantScope?: ScopeId;
   scratchOnly?: boolean;
+  github?: boolean;
   env?: Array<{ key: string; value: string; secret?: boolean }>;
   resolve?: () => Promise<{
     commit?: () => Promise<void>;
@@ -216,7 +230,9 @@ export type AttachResult = { ok: true; files: AttachedFileMeta[]; staged: number
 export type AttachFiles = (files: readonly OutboundFile[], sandboxId?: string) => Promise<AttachResult>;
 
 export interface ToolContext extends SurfaceToolDeps {
+  autoPilot?: AutoPilot;
   withdrawApproval?: (card: string) => Promise<{ withdrawn: string[] }>;
+  editSideChatSource?: SideChatSourceEdit;
   admin?: AdminToolAccess;
   selfApi?: SelfApiCall;
   runtime?(request: RuntimeRequest, signal?: AbortSignal): Promise<RuntimeResult>;
@@ -224,6 +240,7 @@ export interface ToolContext extends SurfaceToolDeps {
   sessionSyscalls?: SessionSyscalls;
   humanTurn?: boolean;
   toolOutput?: Pick<ToolOutputStore, "inlineTokens" | "save">;
+  scratchAvailable: boolean;
   execute(
     command: string,
     opts?: {
@@ -271,7 +288,7 @@ export interface ToolContext extends SurfaceToolDeps {
     q: string,
     limit?: number,
     scope?: ScopeId,
-  ): Promise<{ hits: string[]; problems: MemoryProviderProblem[] } | null>;
+  ): Promise<{ hits: string[]; replayHits?: string[]; problems: MemoryProviderProblem[] } | null>;
   memoryRead(scope?: ScopeId): Promise<string | null>;
   memoryAdd(facts: string[]): Promise<MemoryWrite | null>;
   memoryEdit(edits: MemoryEdit[]): Promise<true | null>;
@@ -285,7 +302,13 @@ export interface ToolContext extends SurfaceToolDeps {
     onToolsChanged?: () => void,
   ): Promise<string>;
   mcpTools(): Promise<McpToolDescriptor[] | undefined>;
-  lookupBrain(brain: string, tool: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string>;
+  lookupBrain(
+    brain: string,
+    tool: string,
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+    shared?: { scope: ScopeId; sourceId: string; endpoint: string },
+  ): Promise<string>;
   mcpToolNeedsApproval(name: string, args: Record<string, unknown>): Promise<boolean>;
   awaitClientResult(
     callId: string,
@@ -294,6 +317,7 @@ export interface ToolContext extends SurfaceToolDeps {
     toolName?: string,
     args?: unknown,
   ): Promise<ClientToolResult | "timeout" | "cancelled">;
+  desktopInstallation?(machine?: string): Promise<DesktopInstallation | undefined>;
   backgroundStart(
     command: string,
     opts: { purpose: string; ttlSeconds?: number; sandboxId?: string; credentials?: string[] },
@@ -535,7 +559,7 @@ export interface ToolContextDeps {
   authorizeCommand: (command: string, approvalKey?: string, exactApprovalKey?: boolean) => boolean;
   restoreCommand?: (command: string) => void;
   grantedHandles: GrantedHandle[];
-  context?: Pick<TurnContext, "memory" | "readFile" | "searchMemory" | "readMemory" | "shownRoomSources">;
+  context?: Pick<TurnContext, "memory" | "readFile" | "liveFiles" | "searchMemory" | "readMemory" | "shownRoomSources">;
   sandboxResources?: SandboxResources;
   invalidateProvision?: () => void;
   deploy: DeployService;
@@ -561,6 +585,8 @@ export interface ToolContextDeps {
   mcpTools?: () => Promise<McpToolDescriptor[] | undefined>;
   audienceScopeId?: ScopeId;
   actAsActor?: boolean;
+  messageId?: string;
+  mcpSource?: ConnectorSource;
   sessionHistory?: {
     search(q: string, limit?: number): Promise<string[]>;
     open(seq: number): Promise<string | null>;
@@ -587,6 +613,7 @@ export interface ToolContextDeps {
   personAuthority?: boolean;
   toolOutput?: ToolOutputStore;
   sessionId?: string;
+  autoPilot?: Pick<AutoPilotTurn, "store" | "ask">;
 }
 
 const scratchOnlyHandles = (credentials: readonly CommandCredential[]): string =>
@@ -646,6 +673,8 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
   const refuseForeignCredentials = (access: SandboxAccessPlan, requested: readonly CommandCredential[]): void => {
     if (access.crossScope && requested.some((c) => c.grantScope !== access.resource.ownerScopeId))
       throw new Error("command credentials cannot be copied to another scope's computer");
+    if (access.resource.actsAsCreator && requested.length)
+      throw new Error("this computer already holds its creator's own credentials; run without credentials");
   };
 
   const authorizeExecution = (command: string, access?: SandboxAccessPlan, policy = deps.commandPolicy()): boolean => {
@@ -653,13 +682,16 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     if (source.decision === "deny") throw new CommandDenied(command, source.reason ?? "denied by policy");
     if (!access?.crossScope) {
       if (source.decision !== "require_approval") return false;
-      if (!deps.authorizeCommand(command, source.approvalKey))
+      const rule = source.approvalKey;
+      if (!deps.authorizeCommand(command, rule))
         throw new NeedsApproval(
           command,
           source.reason ?? "requires approval",
           "approval",
           source.matched,
-          source.approvalKey,
+          rule,
+          undefined,
+          rule ? { key: rule, covers: `Commands matching ${rule}` } : undefined,
         );
       return true;
     }
@@ -801,7 +833,8 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
   const stageCredentials = (...args: Parameters<typeof materializeCredentials>) =>
     tracePhase("exec.credentials", () => materializeCredentials(...args));
 
-  return {
+  const context: ToolContext = {
+    scratchAvailable: Boolean(deps.provisionScratch),
     ...(deps.admin ? { admin: deps.admin } : {}),
     ...(deps.selfApi ? { selfApi: deps.selfApi } : {}),
     ...(deps.toolOutput ? { toolOutput: deps.toolOutput } : {}),
@@ -1029,20 +1062,22 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
           const result = await withAbort(() => readMemoryNotebook(memory, deps.memoryScopeId!), signal);
           if ("content" in result) return { content: result.content, sourceScopeId: deps.memoryScopeId };
           for (const fact of result.facts)
-            for (const source of fact.sources) if (isSharedScope(source)) deps.context.shownRoomSources.add(source);
+            for (const source of fact.sources) if (isRecallRoom(source)) deps.context.shownRoomSources.add(source);
           return { content: renderFacts(result.facts), sourceScopeId: deps.memoryScopeId };
         }
         const content = await withAbort(() => memory.read(deps.memoryScopeId!), signal);
         return { content, sourceScopeId: deps.memoryScopeId };
       }
       if (posix.normalize(`${path}/`) === "shared/") {
-        const names = [...new Set(deps.grantedHandles.map((handle) => handle.handlePath))].sort();
+        const live = deps.context ? await withAbort(() => deps.context!.liveFiles(), signal) : deps.grantedHandles;
+        const names = [...new Set(live.map((handle) => handle.handlePath))].sort();
         return { content: names.length ? names.join("\n") : "[no files are shared with you]", sourceScopeId: null };
       }
       const sharedFile = deps.context
         ? await withAbort(() => deps.context!.readFile(path), signal)
         : await withAbort(() => readContextFile(path, deps.grantedHandles, deps.files), signal);
-      if (sharedFile && "error" in sharedFile) return { content: sharedFile.error, sourceScopeId: null };
+      if (sharedFile && "error" in sharedFile)
+        return { content: null, sourceScopeId: null, error: sharedFile.error, errorCode: sharedFile.errorCode };
       if (sharedFile) {
         const { grant: granted, bytes } = sharedFile;
         if (bytes === null) return { content: null, sourceScopeId: granted.ownerScopeId };
@@ -1067,7 +1102,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
           const { handle } = await machine(sandboxId);
           await withAbort(() => deps.sandbox.writeFile(handle, path, parked.text), signal);
           return {
-            content: `[copied the full output (${parked.text.length} chars) to ${path} on the computer; read the parts you need with execute, e.g. sed -n or grep]`,
+            content: `[copied the full output (${parked.text.length} chars) to ${posixJoin(handle.rootDir, path)} on the computer; read the parts you need with execute, e.g. sed -n or grep]`,
             sourceScopeId: writableScopeId,
           };
         }
@@ -1160,12 +1195,18 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         throw new Error("publish directory must stay inside the workspace — no .. path segments");
       }
       if (!effectiveEntrypoint && input.sandboxId !== undefined) await accessSandbox(input.sandboxId);
-      const files: DeployFile[] = effectiveEntrypoint
-        ? filesUnder(await collectTree(deps.sandbox, (await machine(input.sandboxId)).handle, input.dir), input.dir)
+      const source = effectiveEntrypoint ? (await machine(input.sandboxId)).handle : undefined;
+      const files: DeployFile[] = source
+        ? filesUnder(await collectTree(deps.sandbox, source, input.dir), input.dir)
         : [];
       if (effectiveEntrypoint && files.length === 0) {
         throw new Error(`publish: no files found under ${input.dir ?? "."} - nothing to deploy`);
       }
+      const reviewed = source && context.autoPilot && (await context.autoPilot.contentReviewed(files));
+      if (reviewed && !reviewed.reviewed)
+        throw new Error(
+          `auto-pilot: this app content (${reviewed.id}) has no review recorded by QM. Read the auto-pilot skill, run its review on this directory and publish again once it is clean.`,
+        );
       const authEnv = effectiveEntrypoint
         ? Object.assign(
             {},
@@ -1176,6 +1217,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         : {};
 
       const d = await deps.deploy.deployOrUpdate({
+        ...(input.expected ? { expected: input.expected } : {}),
         ownerScopeId: owner,
         createdBy: deps.createdBy,
         botActor: deps.botActor,
@@ -1211,7 +1253,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         ...(dataDir ? { dataDir } : {}),
         ...(d.alwaysOn ? { alwaysOn: true } : {}),
         ...(d.embedAncestors?.length ? { embedAncestors: d.embedAncestors } : {}),
-        ...(d.public ? { public: true } : {}),
+        ...(isPublicApp(d) ? { public: true } : {}),
         ...(d.liveEdit ? { liveEdit: d.liveEdit } : {}),
       };
     },
@@ -1222,7 +1264,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       await assertInternalRoom("changing an app's public link");
       const actor = { createdBy: deps.createdBy, botActor: deps.botActor, signOff };
       const d = await deps.deploy.setAppPublic(id, isPublic, actor);
-      return { id: d.id, ...(d.name ? { name: d.name } : {}), public: d.public === true };
+      return { id: d.id, ...(d.name ? { name: d.name } : {}), public: isPublicApp(d) };
     },
 
     async memorySearch(q: string, limit?: number, scope?: ScopeId) {
@@ -1238,8 +1280,8 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
               report,
             }));
       if (!search) return null;
-      const { value: hits, problems } = await withProviders("search", search);
-      return hits === null ? null : { hits: hits ?? [], problems };
+      const { value, problems } = await withProviders("search", search);
+      return value === null ? null : { ...(value ?? { hits: [] }), problems };
     },
 
     async memoryRead(scope?: ScopeId): Promise<string | null> {
@@ -1328,7 +1370,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         deps.createdBy,
         approval,
         deps.audienceScopeId,
-        { actAsActor: deps.actAsActor, botActor: deps.botActor },
+        { actAsActor: deps.actAsActor, botActor: deps.botActor, messageId: deps.messageId, source: deps.mcpSource },
         onToolsChanged,
       );
     },
@@ -1342,16 +1384,22 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       tool: string,
       args: Record<string, unknown>,
       signal?: AbortSignal,
+      shared?: { scope: ScopeId; sourceId: string; endpoint: string },
     ): Promise<string> {
-      if (!memory?.lookup || !deps.memoryScopeId || !deps.memoryAccess?.read.includes(deps.memoryScopeId))
+      const scopeId = shared?.scope ?? deps.memoryScopeId;
+      if (!memory?.lookup || !scopeId || !deps.memoryAccess?.read.includes(scopeId))
         throw brainRefused("No brain is connected to this conversation.");
       return lookupText(
         await memory.lookup(
-          deps.memoryScopeId,
+          scopeId,
           providerRef(brain, tool),
           args,
           turnAuthority(deps.createdBy, deps.memoryAccess, deps.personAuthority),
-          { ...(deps.audienceScopeId ? { audienceScopeId: deps.audienceScopeId } : {}), ...(signal ? { signal } : {}) },
+          {
+            ...(deps.audienceScopeId ? { audienceScopeId: deps.audienceScopeId } : {}),
+            ...(signal ? { signal } : {}),
+            ...(shared ? { sourceId: shared.sourceId, endpoint: shared.endpoint } : {}),
+          },
         ),
       );
     },
@@ -1361,6 +1409,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       return deps.mcp.needsApproval(name, args, deps.createdBy, deps.audienceScopeId, {
         actAsActor: deps.actAsActor,
         botActor: deps.botActor,
+        source: deps.mcpSource,
       });
     },
 
@@ -1372,6 +1421,8 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       if (!deps.signals || runId === undefined) throw new Error("client tools need a queued run");
       return waitForClientResult(deps.signals, runId, callId, { timeoutMs, ...(signal ? { signal } : {}) });
     },
+
+    desktopInstallation: async (machine) => deps.desktopCall?.installation?.(machine),
 
     async backgroundStart(
       command: string,
@@ -1520,6 +1571,34 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         ? deps.attach(files, sandboxId)
         : Promise.resolve({ ok: false as const, message: ATTACH_UNAVAILABLE_MESSAGE }),
   };
+  if (deps.autoPilot)
+    context.autoPilot = createAutoPilot({
+      ...deps.autoPilot,
+      actorId: deps.createdBy,
+      run: async (sandboxId) => {
+        const { handle } = await machine(sandboxId);
+        return (command) => deps.sandbox.run(handle, command);
+      },
+      collect: async (dir, sandboxId) =>
+        filesUnder(await collectTree(deps.sandbox, (await machine(sandboxId)).handle, dir), dir),
+      ownNotebook: async () => (await context.memoryRead()) ?? "",
+      approvalPolicy: (repo) =>
+        readApprovalPolicy(
+          deps.tenant,
+          repo,
+          deps.controlClaims,
+          memory,
+          deps.config,
+          approvalMemory(deps.memoryAccess, deps.memoryScopeId),
+        ),
+      searchMemory: async (query, limit) => {
+        const found = await context.memorySearch(query, limit);
+        if (!found) throw new Error("memory is not available on this turn");
+        if (found.problems.length) throw new Error(found.problems.map(problemLine).join("; "));
+        return found.hits;
+      },
+    });
+  return context;
 }
 
 const ATTACH_UNAVAILABLE_MESSAGE =

@@ -58,6 +58,7 @@ export interface DeliveryStore {
   undeliveredTenants(type: string): Promise<ClaimedRow[]>;
   listShadow(opts?: { limit?: number }): Promise<Delivery[]>;
   ack(id: string, at: number, slackApiMs?: number, messageTs?: string): Promise<void>;
+  posted(tenant: Tenant, target: string, messageTs: string): Promise<Delivery | null>;
   claimHead(
     tenant: Tenant,
     type: string,
@@ -71,9 +72,14 @@ export interface DeliveryStore {
   setEditRefByKey(idempotencyKey: string, editRef: string): Promise<void>;
   get(id: string): Promise<Delivery | null>;
   existingKeys(idempotencyKeys: string[]): Promise<Set<string>>;
+  listByKeys(idempotencyKeys: string[]): Promise<Delivery[]>;
   recordRecipientThread(id: string, recipientThreadRef: string, at: number): Promise<void>;
   listByRecipientThread(recipientThreadRef: string, opts?: { limit?: number }): Promise<Delivery[]>;
-  listBySourceSession(sourceSessionId: string, sourceThreadRef: string, opts?: { limit?: number }): Promise<Delivery[]>;
+  listBySourceSession(
+    sourceSessionId: string,
+    sourceThreadRef: string,
+    opts?: { limit?: number; idempotencyKey?: { prefix: string; exact?: string } },
+  ): Promise<Delivery[]>;
   onEnqueue(listener: (type: string, target: string, tenantId: string) => void): () => void;
 }
 
@@ -260,8 +266,24 @@ export function createDeliveryStore(opts?: { maxAgeMs?: number }): DeliveryStore
     async get(id) {
       return deliveries.get(id) ?? null;
     },
+    async posted(_tenant, target, messageTs) {
+      const channel = (t: string) => t.split(":")[0];
+      return (
+        [...deliveries.values()].find(
+          (d) =>
+            d.messageTs === messageTs && d.deliveredAt !== null && channel(d.destination.target) === channel(target),
+        ) ?? null
+      );
+    },
     async existingKeys(idempotencyKeys) {
       return new Set(idempotencyKeys.filter((key) => byKey.has(key)));
+    },
+    async listByKeys(idempotencyKeys) {
+      return idempotencyKeys.flatMap((key) => {
+        const id = byKey.get(key);
+        const delivery = id ? deliveries.get(id) : undefined;
+        return delivery ? [delivery] : [];
+      });
     },
     async recordRecipientThread(id, recipientThreadRef, at) {
       const d = deliveries.get(id);
@@ -281,13 +303,19 @@ export function createDeliveryStore(opts?: { maxAgeMs?: number }): DeliveryStore
         .slice(-limit);
     },
     async listBySourceSession(sourceSessionId, sourceThreadRef, opts) {
-      const limit = Math.max(1, opts?.limit ?? 20);
-      return [...deliveries.values()]
+      const match = [...deliveries.values()]
         .filter(
           (d) => d.provenance?.sourceSessionId === sourceSessionId || d.provenance?.sourceThreadRef === sourceThreadRef,
         )
-        .sort((a, b) => a.createdAt - b.createdAt)
-        .slice(-limit);
+        .sort((a, b) => a.createdAt - b.createdAt);
+      if (opts?.idempotencyKey) {
+        const { prefix, exact } = opts.idempotencyKey;
+        return match.filter(
+          (d) => d.idempotencyKey.startsWith(prefix) || (exact !== undefined && d.idempotencyKey === exact),
+        );
+      }
+      const limit = Math.max(1, opts?.limit ?? 20);
+      return match.slice(-limit);
     },
     onEnqueue(listener) {
       return enqueueListeners.add(listener);

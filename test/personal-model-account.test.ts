@@ -1,3 +1,4 @@
+import { testTenant } from "./support/test-tenant.ts";
 import "./support/auto-fake-sprites.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -34,7 +35,7 @@ test("personal account choice persists across instances without changing anyone 
   assert.equal(await second.getIndividualModelAuthDurable("alice"), true);
 });
 
-test("account API binds choice to the signed-in person, preserves connections, and fails closed after disconnect", async () => {
+test("account API binds choice to the signed-in person, preserves connections, fails closed after disconnect, and moves off a disconnected account", async () => {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "personal-account-")) }));
   const server = createServer(built.app, {
     ...testCore(built),
@@ -46,9 +47,14 @@ test("account API binds choice to the signed-in person, preserves connections, a
   });
   server.listen(0);
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
-  async function request(account: unknown, principalId = "alice@default-org", signedIn = "alice@default-org") {
-    const path = "/v1/user-model-auth/account";
-    const body = JSON.stringify({ account, principalId, nonce: crypto.randomUUID() });
+  async function request(
+    account: unknown,
+    principalId = "alice@default-org",
+    signedIn = "alice@default-org",
+    fields: Record<string, unknown> = {},
+    path = "/v1/user-model-auth/account",
+  ) {
+    const body = JSON.stringify({ account, ...fields, principalId, nonce: crypto.randomUUID() });
     const ts = Math.floor(Date.now() / 1000);
     return fetch(base + path, {
       method: "POST",
@@ -81,8 +87,22 @@ test("account API binds choice to the signed-in person, preserves connections, a
     await built.userModelCredentials.delete("alice@default-org", "anthropic");
     assert.equal(await built.config.getIndividualModelAuthDurable("alice@default-org"), true);
     assert.equal((await request("company")).status, 200);
+    const alice = "alice@default-org";
+    const disconnect = async (provider: string) =>
+      (await request(undefined, alice, alice, { provider }, "/v1/user-model-auth/disconnect")).json() as Promise<{
+        account: string;
+      }>;
+    await built.userModelCredentials.setApiKey(alice, "anthropic", "test-anthropic-key");
+    await built.userModelCredentials.setApiKey(alice, "openai", "test-openai-key");
+    assert.equal((await request("personal", alice, alice, { provider: "anthropic" })).status, 200);
+    assert.equal((await disconnect("openai")).account, "anthropic");
+    assert.equal((await disconnect("anthropic")).account, "company");
+    await built.userModelCredentials.setApiKey(alice, "anthropic", "test-anthropic-key");
+    await built.userModelCredentials.setApiKey(alice, "openai", "test-openai-key");
     await built.config.setIndividualModelAuth(true);
     assert.equal((await request("company")).status, 403);
+    assert.equal((await request("personal", alice, alice, { provider: "anthropic" })).status, 200);
+    assert.equal((await disconnect("anthropic")).account, "openai");
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
@@ -107,10 +127,10 @@ test("personal provider choice is durable and controls the submitted run indepen
   assert.equal(run?.request.model, undefined);
   await built.config.setPersonalModelAuth("U1", false);
   assert.equal((await built.runs.get(submitted.runId!))?.request.modelAccount, "openai");
-  const steered = await built.app.signalRun(submitted.runId!, { kind: "steer", text: "more work" }, "U1");
+  const steered = await built.app.signalRun(testTenant, submitted.runId!, { kind: "steer", text: "more work" }, "U1");
   assert.equal(steered.accepted, true, "a steer on a different account runs as its own turn on that account");
   assert.equal((await built.runs.get(steered.queuedRunId!))?.request.modelAccount, "company");
-  assert.equal((await built.app.signalRun(submitted.runId!, { kind: "abort" }, "U1")).accepted, true);
+  assert.equal((await built.app.signalRun(testTenant, submitted.runId!, { kind: "abort" }, "U1")).accepted, true);
 });
 
 test("shared chat messages queue instead of borrowing another person's account", async () => {

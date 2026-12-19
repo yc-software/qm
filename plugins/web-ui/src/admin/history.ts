@@ -1,7 +1,9 @@
 import { html, nothing, render } from "lit";
-import { fieldSelect, relTime } from "../ui.ts";
-import { bareCard, card, denseList, pageHeader } from "./shared.ts";
+import { messageSourceLabel, readMessageSource } from "../../../chassis/src/client-surface.ts";
+import { relTime } from "../ui.ts";
+import { bareCard, card, denseList, pageHeader, skeleton, skeletonList } from "./shared.ts";
 import type { AdminPage } from "./sections.ts";
+import { scopePicker } from "./scope-picker.ts";
 import * as transcript from "./transcript.ts";
 
 type Row = Record<string, any>;
@@ -12,12 +14,16 @@ const KIND_LABEL: Record<string, string> = {
   background: "Background",
 };
 const PAGE_SIZE = 50;
-let scopes: Row[] | null = null;
+const labels = new Map<string, string>();
 
-export const loadScopes = (page: AdminPage) =>
-  scopes || !page.fullAdmin
-    ? null
-    : page.api("GET", "/api/scopes").then((r) => (scopes = r.ok ? r.data?.scopes || [] : null));
+export async function loadScopeLabels(page: AdminPage, ids: string[]) {
+  const missing = [...new Set(ids)].filter((id) => id && scopeKind(id) !== "org" && !labels.has(id));
+  if (!missing.length || !page.fullAdmin) return;
+  const query = missing.map((id) => "&scope=" + encodeURIComponent(id)).join("");
+  const r = await page.api("GET", "/api/scopes?view=picker" + query);
+  if (!r.ok) return;
+  for (const id of missing) labels.set(id, r.data?.labels?.[id] || "");
+}
 
 const scopeKind = (id: string) => String(id || "").split(":")[0] || "scope";
 
@@ -25,7 +31,7 @@ export function shortName(id: string) {
   if (!id) return "";
   const kind = scopeKind(id);
   if (kind === "org") return "org";
-  const label = scopes?.find((row) => row.scopeId === id)?.label;
+  const label = labels.get(id);
   if (label) return label;
   const rest = id.slice(kind.length + 1);
   if (kind === "channel" || kind === "group") return rest.startsWith("#") ? rest : "#" + rest;
@@ -95,9 +101,11 @@ function rowOf(row: Row, orgWide: boolean, cron: string | null) {
     if (row.lastMessage && row.lastMessage !== row.result) preview = row.lastMessage;
   } else if (row.lastMessage && row.lastMessage !== name) preview = row.lastMessage;
   const tag = orgWide && row.scopeId ? html`<span class="dense-tag">${shortName(row.scopeId)}</span>` : nothing;
+  const source = row.category !== "background" ? messageSourceLabel(readMessageSource(row.source)) : null;
+  const sourceTag = source ? html`<span class="dense-tag">${source}</span>` : nothing;
   return {
     name,
-    preview: html`<span>${tag}${preview}</span>`,
+    preview: html`<span>${tag}${sourceTag}${preview}</span>`,
     time: row.lastActivity ? relTime(row.lastActivity) : "—",
   };
 }
@@ -124,8 +132,6 @@ export async function mount(page: AdminPage) {
   if (kind === "background") path += "&origin=other_background";
   const draw = (d: Row | null, body: unknown) => {
     const sessions: Row[] = (d?.sessions || []).filter((row: Row) => matchesKind(row, kind));
-    const options = (scopes || []).filter((row) => scopeKind(row.scopeId) !== "org");
-    if (!orgWide && !options.some((row) => row.scopeId === page.scope)) options.unshift({ scopeId: page.scope });
     const header = cron
       ? pageHeader({
           back: { label: "Cron runs", href: list({ cron: null }) },
@@ -141,17 +147,10 @@ export async function mount(page: AdminPage) {
           })),
           context: page.fullAdmin ? "" : shortName(page.scope),
           actions: page.fullAdmin
-            ? fieldSelect({
-                ariaLabel: "Filter by scope",
-                value: orgWide ? page.orgScope : page.scope,
-                onChange: (next) => page.go(list({ scope: scopeKind(next) === "org" ? null : next, cron: null })),
-                options: html`<option value=${page.orgScope} ?selected=${orgWide}>All scopes</option>
-                  ${options.map(
-                    (row) =>
-                      html`<option value=${row.scopeId} ?selected=${row.scopeId === page.scope}>
-                        ${shortName(row.scopeId)}
-                      </option>`,
-                  )}`,
+            ? scopePicker(page, {
+                label: shortName(page.scope),
+                nameOf: shortName,
+                go: (next) => page.go(list({ scope: scopeKind(next) === "org" ? null : next, cron: null })),
               })
             : nothing,
         });
@@ -182,8 +181,13 @@ export async function mount(page: AdminPage) {
       : nothing;
     render(html`${header}${body ?? rows}`, page.host);
   };
-  draw(null, html`<p class="empty">Loading…</p>`);
-  const [result] = await Promise.all([page.api("GET", path), loadScopes(page)]);
+  draw(null, skeleton("Loading " + KIND_LABEL[kind]!.toLowerCase() + "…", bareCard(skeletonList(14))));
+  const [result] = await Promise.all([page.api("GET", path), loadScopeLabels(page, [page.scope])]);
+  if (result.ok && orgWide)
+    await loadScopeLabels(
+      page,
+      (result.data?.sessions || []).map((row: Row) => row.scopeId),
+    );
   if (!page.current()) return;
   if (!result.ok)
     return draw(

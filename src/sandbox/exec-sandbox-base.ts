@@ -3,7 +3,7 @@ import { createKeyedQueue } from "../util/async.ts";
 import { swallowAs, errMessage } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
 import { shortHash } from "../util/crypto.ts";
-import { DROPPED_PROXY_ENV, forceThroughProxyEnv, nonInteractiveShellPrefix } from "./sandbox-env.ts";
+import { forcesEgress, turnEnv, commandScript } from "./sandbox-env.ts";
 import type { LayerToolInstaller } from "./layer-tool-install.ts";
 import { posixJoin } from "./exec-file-ops.ts";
 import { ephemeralCredLinkScript, type CredentialPathSpec } from "../credentials/resident-paths.ts";
@@ -38,7 +38,7 @@ export interface ExecSandboxBaseDeps {
   prefix: string;
   homeDir: string;
   defaultTimeoutSec: number;
-  credentialPaths: CredentialPathSpec[];
+  credentialPaths?: CredentialPathSpec[];
   egressProxyUrl?: string;
   deleteFailureCode: string;
   onError?(e: { category: string; code: string; message: string; scopeLabel?: string }): void;
@@ -172,14 +172,11 @@ export function createExecSandboxBase(deps: ExecSandboxBaseDeps): ExecSandboxBas
     };
 
     try {
-      const forceEgress = !!deps.egressProxyUrl && !!provOpts?.egressToken;
-      if (forceEgress) await deps.ensureEgress?.(name);
-      const turnEnv = Object.fromEntries(
-        Object.entries(provOpts?.env ?? {}).filter(([k]) => !DROPPED_PROXY_ENV.has(k)),
-      );
-      const env = forceEgress ? forceThroughProxyEnv(deps.egressProxyUrl!, provOpts!.egressToken!, turnEnv) : turnEnv;
+      if (forcesEgress(deps.egressProxyUrl, provOpts)) await deps.ensureEgress?.(name);
+      const env = turnEnv(deps.egressProxyUrl, provOpts);
       if (Object.keys(env).length) handle.env = env;
-      const credLinks = scratch ? "" : ` && ${ephemeralCredLinkScript(homeDir, deps.credentialPaths)}`;
+      const credLinks =
+        scratch || !deps.credentialPaths ? "" : ` && ${ephemeralCredLinkScript(homeDir, deps.credentialPaths)}`;
       const prepare = `mkdir -p ${shq(workspaceDir)}${credLinks}`;
       const toolIo = {
         exec: (script: string, t: number) => deps.exec(name, script, t),
@@ -204,10 +201,7 @@ export function createExecSandboxBase(deps: ExecSandboxBaseDeps): ExecSandboxBas
 
   async function run(handle: SandboxHandle, command: string, execOpts?: ExecOptions): Promise<ExecResult> {
     const timeoutSec = execOpts?.timeoutMs ? Math.ceil(execOpts.timeoutMs / 1000) : defaultTimeoutSec;
-    const exports = Object.entries(handle.env ?? {})
-      .map(([k, v]) => `export ${k}=${shq(v)}`)
-      .join("; ");
-    const script = `${nonInteractiveShellPrefix()}${exports ? exports + "; " : ""}cd ${handle.rootDir} 2>/dev/null; ${command}`;
+    const script = commandScript(handle, command);
     return runAbortable(
       execOpts?.signal,
       script,

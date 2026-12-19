@@ -4,6 +4,9 @@ import type { ProcessRegistry } from "../processes/process-registry.ts";
 import { armedWatches, type MonitorStore } from "../monitors/monitor-store.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
 
+export const subagentTitle = (session: { title?: string | null | undefined }): string =>
+  session.title?.trim() || "Subagent";
+
 export interface SessionWorkStep {
   purpose?: string | undefined;
 }
@@ -75,7 +78,7 @@ export function createSessionWork(deps: SessionWorkDeps, now = Date.now) {
       const branches = children.flatMap((child) => {
         const refs = [child, ...descendants.filter((d) => d.rootId === child.id)].map((s) => s.threadRef);
         const work = refs.map(branchOf).find(Boolean);
-        return work ? [{ id: child.id, title: child.title || "Subagent", ...work }] : [];
+        return work ? [{ id: child.id, title: subagentTitle(child), ...work }] : [];
       });
       const running = own.find((run) => run.status === "running" && !leaseLapsed(run, now()));
       const queued = running ? undefined : own[0];

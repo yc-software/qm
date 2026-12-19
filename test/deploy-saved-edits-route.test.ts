@@ -55,6 +55,7 @@ describe("deployment view with saved edits", () => {
       appGitPermissionFor: async (_id: string, who: { actorId: string }) =>
         who.actorId === "owner" ? "write" : "read",
       canManageApp: async (_id: string, who: { actorId: string }) => who.actorId === "owner",
+      canManageArtifactHome: async (_home: string, _createdBy: string, who: string) => who === "owner",
       appGitUrlFor: async () => null,
       appUrl: () => undefined,
       appLiveEdit: async () => ({
@@ -85,7 +86,7 @@ describe("deployment view with saved edits", () => {
 
   it("shows a publisher the saved edits and the last publish failure", async () => {
     assert.deepEqual(await get("owner"), {
-      savedEdits: { savedAt: 5, publishFailure: "build failed" },
+      savedEdits: { commit: "c", savedAt: 5, publishFailure: "build failed" },
       served: { version: 1, live: 1 },
     });
   });

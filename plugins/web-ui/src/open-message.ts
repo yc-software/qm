@@ -33,6 +33,7 @@ export async function openSessionAtMessage(
   seq: number | null,
   findSession?: () => Promise<CoreSession | null>,
   historyMode: "push" | "replace" = "replace",
+  tailPage?: Promise<TranscriptPage | null>,
 ): Promise<boolean> {
   const focused = focusedPaneConversation() ?? mainConversation();
   const host = focused.state.host;
@@ -46,9 +47,11 @@ export async function openSessionAtMessage(
       return true;
     }
   }
-  const transcript = loadMessageTranscript((window) => fetchTranscript(sessionId, window), seq, TAIL_TURNS).catch(
-    swallowAs("web-ui: open session at message", null),
-  );
+  const transcript = loadMessageTranscript(
+    async (window) => (window.beforeSeq === undefined && (await tailPage)) || fetchTranscript(sessionId, window),
+    seq,
+    TAIL_TURNS,
+  ).catch(swallowAs("web-ui: open session at message", null));
   const linked =
     sessionsState.list.find((s) => s.id === sessionId) ??
     (await findSession?.()) ??

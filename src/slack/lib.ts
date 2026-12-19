@@ -3,7 +3,6 @@ export { inlineCode, clip, sleep } from "./util.ts";
 export { safeChunks } from "./safe-cut.ts";
 export {
   decodeSlackEntities,
-  resolveMentionsInText,
   neutralizeMassMentions,
   neutralizeMentions,
   wireMentionKeys,
@@ -28,6 +27,8 @@ export {
   isMpim,
   groupDmDisplayName,
   isExternallyShared,
+  isSameWorkspaceChannel,
+  isSameWorkspacePublicChannel,
   computeChannelAudience,
   computePublishMembers,
   allInternalChannelMembers,
@@ -73,6 +74,7 @@ export {
   type StoredApproval,
   recoveredApprovalContext,
   createApprovalRegistry,
+  withOrigin,
 } from "./approval-cards.ts";
 export {
   encodeTs,

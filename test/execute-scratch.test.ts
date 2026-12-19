@@ -69,10 +69,12 @@ test("execute scratch:true without a wired scratch path fails loudly, never sile
 function sinkToolContext() {
   const seen: Array<{ command: string; opts: unknown }> = [];
   const tc = {
+    scratchAvailable: true,
     async execute(command: string, opts?: unknown) {
       seen.push({ command, opts });
       return { stdout: `ran ${command}`, stderr: "", code: 0, timedOut: false };
     },
+    skill: async () => ({ content: null, sourceScopeId: null }),
   } as unknown as ToolContext;
   return { tc, seen };
 }

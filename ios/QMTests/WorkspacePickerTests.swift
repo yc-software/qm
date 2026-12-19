@@ -23,11 +23,9 @@ final class WorkspacePickerTests: XCTestCase {
   }
 
   private func waitForHeldRequest(_ key: String, count: Int) async throws {
-    for _ in 0..<500 {
-      if ForegroundSyncProtocol.pending.withLock({ $0[key]?[count] != nil }) { return }
-      try await Task.sleep(for: .milliseconds(10))
+    try await eventually("The expected held request never arrived: \(key), request \(count)") {
+      ForegroundSyncProtocol.pending.withLock { $0[key]?[count] != nil }
     }
-    throw QMError.message("The expected held request never arrived: \(key), request \(count)")
   }
 
   func testWorkspacePersistsCanonicalOriginWithoutCopyingSession() throws {
@@ -47,6 +45,35 @@ final class WorkspacePickerTests: XCTestCase {
     XCTAssertTrue(model.conversations.isEmpty)
     let restored = AppModel(defaults: preferences, configuredURL: original)
     XCTAssertEqual(restored.client?.baseURL.absoluteString, next)
+  }
+
+  func testWorkspaceLinkSwitchesOnlyAfterConfirmation() throws {
+    let model = AppModel(defaults: defaults(), configuredURL: "https://current.example")
+    let client = try XCTUnwrap(model.client)
+    try client.saveSession("current-token")
+    model.openWorkspaceLink(URL(string: "qm://workspace?origin=https://CURRENT.example:443")!)
+    XCTAssertNil(model.linkedWorkspace)
+    model.openWorkspaceLink(URL(string: "qm://connection/callback?state=x")!)
+    XCTAssertNil(model.linkedWorkspace)
+    XCTAssertNil(model.error)
+    for bad in [
+      "qm://workspace?origin=http://remote.example", "qm://workspace?origin=https://a.example/path",
+      "qm://workspace?origin=https://a.example&origin=https://b.example", "qm://workspace",
+    ] {
+      model.error = nil
+      model.openWorkspaceLink(URL(string: bad)!)
+      XCTAssertNil(model.linkedWorkspace, bad)
+      XCTAssertNotNil(model.error, bad)
+    }
+    model.openWorkspaceLink(URL(string: "qm://workspace?origin=https%3A%2F%2Fnext.example")!)
+    XCTAssertEqual(model.linkedWorkspace?.absoluteString, "https://next.example")
+    XCTAssertTrue(model.client === client)
+    XCTAssertTrue(client.hasSession)
+    XCTAssertTrue(model.confirmLinkedWorkspace())
+    XCTAssertEqual(model.client?.baseURL.absoluteString, "https://next.example")
+    XCTAssertFalse(client.hasSession)
+    XCTAssertNil(model.linkedWorkspace)
+    XCTAssertFalse(model.confirmLinkedWorkspace())
   }
 
   func testInvalidWorkspaceChangesPreserveCurrentClientWhileLoading() throws {

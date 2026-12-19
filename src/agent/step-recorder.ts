@@ -2,9 +2,11 @@ import { randomUUID } from "node:crypto";
 import type { AssistantMessage, TextContent, ToolCall, ToolResultMessage } from "@earendil-works/pi-ai";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { AgentTurnInput } from "./agent.ts";
-import type { Item, NewItem } from "../sessions/items.ts";
+import { guidesOf } from "./pi-messages.ts";
+import { isNarration, type Item, type NewItem } from "../sessions/items.ts";
 import {
   recordedToolArguments,
+  toolReplayText,
   type ReplayStep,
   type StoredResultContent,
   type ToolCallWire,
@@ -76,6 +78,17 @@ function resultText(content: ToolResultMessage["content"]): string {
   return content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
 }
 
+export function answersBeforeRecordedSteers(history: readonly Item[], runId: string | undefined): string[] {
+  const answers: string[] = [];
+  let answer = "";
+  for (const item of history) {
+    if (!runId || item.turnId !== runId || item.kind === "Reasoning") continue;
+    if (item.kind === "SteeringMessage" && answer.trim()) answers.push(answer);
+    answer = isNarration(item) && !item.body.retracted && !item.body.prodded ? answer + (item.text ?? "") : "";
+  }
+  return answers;
+}
+
 export type StepRecorder = ReturnType<typeof createStepRecorder>;
 
 export function createStepRecorder(turn: Pick<AgentTurnInput, "emit" | "shutdown">, persist: Persist) {
@@ -92,8 +105,9 @@ export function createStepRecorder(turn: Pick<AgentTurnInput, "emit" | "shutdown
     const fields = stepFields(call.step, toolCallWire(item, call.block));
     return { ...item, step: fields.step, body: { ...item.body, ...fields.body } };
   };
-  const flush = (mark?: { retracted: string } | { prodded: string }): void => {
-    if (!pending) return;
+  const flush = (mark?: { retracted: string } | { prodded: string }): string => {
+    if (!pending) return "";
+    const flushed = pending.parts.map(({ block }) => block.text).join("");
     for (const { index, block } of pending.parts) {
       const { text, ...rest } = block;
       const fields = stepFields({ ...pending.step, index });
@@ -106,8 +120,14 @@ export function createStepRecorder(turn: Pick<AgentTurnInput, "emit" | "shutdown
       });
     }
     pending = null;
+    return flushed;
   };
-  const recordResult = (rawCallId: string, content: ToolResultMessage["content"], isError: boolean): void => {
+  const recordResult = (
+    rawCallId: string,
+    content: ToolResultMessage["content"],
+    isError: boolean,
+    guides: readonly string[] = [],
+  ): void => {
     const callId = resolveCallId(rawCallId);
     const call = calls.get(callId);
     if (!call) return;
@@ -124,7 +144,16 @@ export function createStepRecorder(turn: Pick<AgentTurnInput, "emit" | "shutdown
       isError,
       text: resultText(content),
     };
-    write({ ...result, body: { ...result.body, ...toolResultWire(result, content, isError) } });
+    const recorded = Array.isArray(result.body?.guides) ? (result.body.guides as string[]) : [];
+    const added = guides.filter((id) => !recorded.includes(id));
+    write({
+      ...result,
+      body: {
+        ...result.body,
+        ...toolResultWire(result, content, isError),
+        ...(added.length ? { guides: [...recorded, ...added] } : {}),
+      },
+    });
   };
   return {
     emit: async (item: NewItem): Promise<Item | undefined> => {
@@ -178,7 +207,7 @@ export function createStepRecorder(turn: Pick<AgentTurnInput, "emit" | "shutdown
     },
     toolReturned: recordResult,
     toolResult(message: ToolResultMessage): void {
-      recordResult(message.toolCallId, message.content, message.isError);
+      recordResult(message.toolCallId, message.content, message.isError, guidesOf(message));
     },
     flush: () => flush(),
     mark: (verdict: { action: "retry" | "prod"; reason: string }) =>
@@ -213,7 +242,13 @@ export function recordingTools(tools: ToolDefinition[], recorder: () => StepReco
       const callId = args[0];
       try {
         const result = await tool.execute(...args);
-        recorder()?.toolReturned(callId, result.content ?? [], false);
+        const saved = toolReplayText(result);
+        recorder()?.toolReturned(
+          callId,
+          saved === undefined ? (result.content ?? []) : [{ type: "text", text: saved }],
+          false,
+          guidesOf(result),
+        );
         return result;
       } catch (error) {
         const text = error instanceof Error ? error.message : String(error);

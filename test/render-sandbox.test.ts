@@ -13,7 +13,7 @@ import {
 } from "../src/sandbox/render-sandbox.ts";
 import { createLocalBlobTransferStore } from "../src/persistence/blob-transfer.ts";
 import { scopeId, type ScopeId } from "../src/types.ts";
-import { computerVerdict, supportsAgentComputerExport, supportsProcessSessions } from "../src/sandbox/sandbox.ts";
+import { supportsAgentComputerExport, supportsProcessSessions } from "../src/sandbox/sandbox.ts";
 import { pollProcess } from "../src/sandbox/process-poll.ts";
 import { createSdkRenderClient } from "../src/sandbox/render-client.ts";
 import { createRenderBase, type RenderBase, type StoredRenderBase } from "../src/sandbox/render-base.ts";
@@ -1399,7 +1399,7 @@ test("Render restarts a computer from its checkpoint so the same turn keeps work
   assert.equal(fake.snapshotSource(restarted.checkpoint!.id)?.kind, "filesystem");
   assert.equal(restarted.stopped, undefined);
   assert.equal((await sandbox.run(handle, "cat restart-marker.txt")).stdout, "still here");
-  assert.equal(computerVerdict(await sandbox.computerStatus!(scope)), "ok");
+  assert.equal((await sandbox.computerStatus!(scope)).guestResponsive, true);
 });
 
 test("Render restores a stopped computer and then boots it fresh on restart", async (t) => {
@@ -1431,7 +1431,6 @@ test("Render reports a stopped computer that has a checkpoint as paused without 
   const status = await sandbox.computerStatus!(scope);
   assert.equal(status.lifecycleState, "paused");
   assert.equal(status.provisioned, true);
-  assert.equal(computerVerdict(status), "ok");
   assert.equal(runScript.mock.callCount(), 0);
   const restored = await sandbox.provision(scope);
   assert.equal(await sandbox.readFile(restored, "kept"), "work");
@@ -1447,7 +1446,7 @@ test("Render reports a computer without a usable checkpoint as down, not paused"
   await store.merge(scope, { checkpoint: undefined });
   const status = await sandbox.computerStatus!(scope);
   assert.equal(status.lifecycleState, undefined);
-  assert.equal(computerVerdict(status), "down");
+  assert.ok(!status.guestResponsive && !status.provisioned);
 });
 
 test(

@@ -1,5 +1,5 @@
 import { escapeSlackText } from "./mrkdwn.ts";
-import { isOwnStatusCard } from "./message-gating.ts";
+import { isOwnStatusCard, writtenByAny } from "./message-gating.ts";
 import { slackMessageToIngestEvent } from "./mirror.ts";
 import { SHARED_SLACK_HISTORY_LIMIT, slackHistoryRateLimitMessage } from "./history-rate-limit.ts";
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
@@ -32,6 +32,7 @@ const MIRROR_CONTEXT_NOTE =
 export function createSlackHistoryReader(deps: {
   core: SlackCoreClient;
   ids: BotIdentity;
+  siblings?(): BotIdentity[];
   directory: Pick<Directory, "getChannelInfo" | "allInternalRosters" | "isAllInternalRoom">;
   externalParticipantsEnabled(): Promise<boolean>;
   externalAccess?: boolean;
@@ -130,7 +131,9 @@ export function createSlackHistoryReader(deps: {
       .rememberSurfaceHistory(
         messages
           .filter((m) => m.ts)
-          .map((m) => slackMessageToIngestEvent({ ...m, channel }, deps.ids, { handled: true })),
+          .map((m) =>
+            slackMessageToIngestEvent({ ...m, channel }, deps.ids, { handled: true, siblings: deps.siblings?.() }),
+          ),
       )
       .catch((error) => swallow("slack: history mirror ingest", error));
   }
@@ -161,15 +164,16 @@ export function createSlackHistoryReader(deps: {
         const rows = mirrorPage.rows;
         mirrored = rows
           .filter((m) => !m.deleted && (!before || m.ts < before))
-          .map((m) => ({
+          .map((m) => ({ m, by: { user: m.authorId, bot_id: m.botId } }))
+          .map(({ m, by }) => ({ m, own: m.self && (!(by.user || by.bot_id) || writtenByAny([deps.ids], by)) }))
+          .map(({ m, own }) => ({
             ts: m.ts,
             ...(m.subtype !== undefined ? { subtype: m.subtype } : {}),
             text: escapeSlackText(m.text),
-            ...(m.mentionsSelf ? { mentionsSelf: true } : {}),
             ...(m.sub ? { thread_ts: m.sub } : {}),
-            ...(m.self || m.authorId ? { user: m.self ? deps.ids.botUserId : m.authorId } : {}),
+            ...(own || m.authorId ? { user: own ? deps.ids.botUserId : m.authorId } : {}),
             ...(m.authorName ? { username: m.authorName } : {}),
-            ...(m.bot ? { bot_id: m.botId ?? (m.self ? deps.ids.ownBotId : "mirrored-bot") } : {}),
+            ...(m.bot ? { bot_id: m.botId ?? (own ? deps.ids.ownBotId : "mirrored-bot") } : {}),
             ...(m.files?.length
               ? {
                   files: m.files.map((f) => ({

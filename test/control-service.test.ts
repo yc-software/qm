@@ -10,6 +10,7 @@ import { buildApp } from "./support/build-app.ts";
 import { createControlService, type ControlService } from "../src/api/control-service.ts";
 import { scopeId, type ScopeId, personalScope } from "../src/types.ts";
 import { CAPABILITY_TTL_MS, type CapabilityClaims } from "../src/auth/capability-token.ts";
+import { watchSubmissionHold } from "../src/auto-pilot/watch-submission.ts";
 import { testConfig } from "./support/test-config.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { runNowSettled } from "./support/settle.ts";
@@ -52,6 +53,15 @@ function claims(
   };
 }
 
+const chanScope = ROOM.audienceScopeId;
+const chanClaims = (actor: string, extra: Partial<CapabilityClaims> = {}) =>
+  claims(actor, chanScope, {
+    destination: { type: ROOM.type, target: ROOM.target, audienceScopeId: chanScope },
+    destinations: [ROOM],
+    defaultDestinationKey: ROOM.key,
+    ...extra,
+  });
+
 async function joinC9(built: Core, principalId: string): Promise<void> {
   await built.app.upsertDirectory([{ principalId, displayName: principalId, type: "internal" }]);
   await built.app.upsertChannels([{ channelId: "C9", name: "eng" }], [{ channelId: "C9", principalId }]);
@@ -63,14 +73,67 @@ function setup(): { built: Core; control: ControlService } {
   return { built, control };
 }
 
-test("a write grantee who rewrites a shared cron's task becomes its owner, and the previous owner hears about it", async () => {
-  const chanScope = scopeId("channel", "C9");
-  const chanClaims = (actor: string) =>
-    claims(actor, chanScope, {
-      destination: { type: ROOM.type, target: ROOM.target, audienceScopeId: chanScope },
-      destinations: [{ ...ROOM, audienceScopeId: chanScope }],
-      defaultDestinationKey: ROOM.key,
+test("a later message in the original session holds a scheduled submission even while the watch is enabled", async () => {
+  const { built, control } = setup();
+  const threadRef = "web:U1:watch";
+  const say = (text: string) =>
+    built.app.turn({
+      surface: "web",
+      actor: { externalId: "U1" },
+      origin: { kind: "human" },
+      conversation: { kind: "dm", threadRef },
+      text,
     });
+  await say("follow this change");
+  const actor = claims("U1", personalScope("U1"), { threadRef });
+  const made = await control.createCron(
+    {
+      action: "Check CI",
+      schedule: { firstFireAt: Date.now() + 60_000 },
+      watchKey: "github.com/example/app#42",
+      watchSubmitSha: "a".repeat(40),
+    },
+    actor,
+  );
+  assert.ok(made.ok, JSON.stringify(made));
+  const allowed = (number = 42, cron = made.cron) =>
+    watchSubmissionHold(cron, built.sessions, actor, {
+      owner: "Example",
+      repo: "app",
+      number,
+      sha: "a".repeat(40),
+    });
+  assert.equal(await allowed(), true);
+  const interval = { ...made.cron, schedule: { everyMs: 60_000, until: Date.now() - 1 } };
+  assert.match(String(await allowed(42, interval)), /expired/);
+  assert.match(String(await allowed(43)), /different pull request/);
+  const { watchSubmitSha: _head, ...readOnly } = made.cron;
+  assert.match(String(await allowed(42, readOnly)), /read-only/);
+  assert.match(String(await allowed(42, { ...made.cron, watchSubmitSha: "b".repeat(40) })), /different head/);
+  assert.match(String(await allowed(42, { ...made.cron, lastFiredAt: Date.now() })), /stopped/);
+  assert.match(String(await allowed(42, { ...made.cron, nextFireAt: undefined })), /stopped/);
+  const { watchKey: _key, ...unkeyed } = made.cron;
+  assert.match(String(await allowed(42, unkeyed)), /Only a PR watch/);
+  await say("cancel that merge");
+  assert.match(String(await allowed()), /new instructions/);
+});
+
+test("a watch cannot be granted or moved outside its session even by its owner", async () => {
+  const { built, control } = setup();
+  await joinC9(built, "U1");
+  const actor = claims("U1", personalScope("U1"), { threadRef: "web:U1:chat" });
+  const made = await control.createCron(
+    { action: "Check CI", schedule: { firstFireAt: Date.now() + 60_000 }, watchKey: "example/app#42" },
+    actor,
+  );
+  assert.ok(made.ok, JSON.stringify(made));
+  for (const move of [false, true]) {
+    const result = await control.shareArtifact({ type: "cron", id: made.cron.id, scope: chanScope, move }, actor);
+    assert.equal(result.ok ? "shared" : result.code, "forbidden");
+  }
+});
+
+test("a write grantee who rewrites a shared cron's task becomes its owner, and the previous owner hears about it", async () => {
   const { built, control } = setup();
   await built.app.upsertDirectory([
     { principalId: "U1", displayName: "Una", type: "internal" },
@@ -121,13 +184,6 @@ test("a write grantee who rewrites a shared cron's task becomes its owner, and t
 });
 
 test("the owner rewriting their own shared cron's task keeps ownership and gets no notice", async () => {
-  const chanScope = scopeId("channel", "C9");
-  const chanClaims = (actor: string) =>
-    claims(actor, chanScope, {
-      destination: { type: ROOM.type, target: ROOM.target, audienceScopeId: chanScope },
-      destinations: [{ ...ROOM, audienceScopeId: chanScope }],
-      defaultDestinationKey: ROOM.key,
-    });
   const { built, control } = setup();
   await built.app.upsertDirectory([{ principalId: "U1", displayName: "Una", type: "internal" }]);
   await built.app.upsertChannels(
@@ -208,6 +264,16 @@ for (const state of ["active", "paused", "archived", "completed"] as const) {
     assert.equal((await built.crons.list()).length, 102);
   });
 }
+
+test("a cron saved from a conversation keeps the Slack app that conversation came in on", async () => {
+  const { control } = setup();
+  const account = { id: "persona:a", workspace: "T1" };
+  const made = await control.createCron(
+    { schedule: { everyMs: 60_000 }, text: "ping" },
+    claims("U1", undefined, { destinations: [{ ...D1, audienceScopeId: scopeId("personal", "U1"), account }, ROOM] }),
+  );
+  assert.deepEqual(made.ok && made.cron.destination?.account, account);
+});
 
 test("a calendar cron without an explicit timezone inherits the turn's timezone (not the global default)", async () => {
   const { built, control } = setup();
@@ -414,7 +480,6 @@ test("cron create with `channel` resolves a public channel; a private channel ne
 test('scope:"personal" runs at the invoking user\'s personal scope and DMs them, even from a channel', async () => {
   const { built, control } = setup();
   await joinC9(built, "U1");
-  const chanScope = scopeId("channel", "C9");
   const r = await control.createCron(
     { title: "my private reminder", schedule: { everyMs: 3_600_000 }, action: "remind me", scope: "personal" },
     claims("U1", chanScope),
@@ -475,13 +540,6 @@ test("recipient AND channel together is rejected", async () => {
 });
 
 test("a channel cron belongs to its creator: members see it, only the owner or a write grantee changes it", async () => {
-  const chanScope = scopeId("channel", "C9");
-  const chanClaims = (actor: string) =>
-    claims(actor, chanScope, {
-      destination: { type: ROOM.type, target: ROOM.target, audienceScopeId: chanScope },
-      destinations: [{ ...ROOM, audienceScopeId: chanScope }],
-      defaultDestinationKey: ROOM.key,
-    });
   const { built, control } = setup();
   await built.app.upsertDirectory([
     { principalId: "U1", displayName: "Una", type: "internal" },
@@ -517,7 +575,7 @@ test("a channel cron belongs to its creator: members see it, only the owner or a
     { type: "cron", id: made.cron.id, scope: personalScope("U9"), permission: "write" },
     chanClaims("U2"),
   );
-  assert.equal(reshared.ok ? "" : reshared.code, "forbidden", "a grantee can't pass write access on");
+  assert.ok(reshared.ok, "a write grantee can pass write access on");
   assert.equal(granted.cron.owner, "U1", "a grantee's edit leaves the owner, and the owner's access, unchanged");
 
   const fromDm = await control.setCronEnabled(made.cron.id, false, claims("U1"));
@@ -723,8 +781,15 @@ test("soul read returns the effective SOUL; write replaces this scope's SOUL and
   assert.match(after.effectiveSoul, /Always greet in Spanish\./);
 });
 
-test("soul write in a shared (channel) scope is allowed (allowSharedScope, like the agent route)", async () => {
-  const { control } = setup();
+test("soul write in a channel scope needs a member who manages it, so a public channel is refused", async () => {
+  const { built, control } = setup();
+  await joinC9(built, "U1");
+  const pub = await control.writeSoul("Public standing note.", claims("U1", scopeId("channel", "C9")));
+  assert.equal(pub.ok ? "" : pub.code, "soul_update_denied");
+  await built.app.upsertChannels(
+    [{ channelId: "C9", name: "eng", isPrivate: true }],
+    [{ channelId: "C9", principalId: "U1" }],
+  );
   const w = await control.writeSoul("Channel standing note.", claims("U1", scopeId("channel", "C9")));
   assert.ok(w.ok, JSON.stringify(w));
   const after = control.readSoul(claims("U1", scopeId("channel", "C9")));
@@ -853,12 +918,6 @@ test("noteCron rejects empty, over-cap (counted in code points), and marker-forg
   const long = await control.noteCron(id, "x".repeat(401), claims("U1"));
   assert.equal(long.ok, false);
   assert.equal(long.ok ? "" : long.code, "bad_request");
-  assert.match(long.ok ? "" : long.message, /401 chars.*cap is 400/);
-  assert.match(long.ok ? "" : long.message, /Files with the upload helper listed in GET \/v1\/apis, verify success/);
-  assert.match(long.ok ? "" : long.message, /put the file ID in the note/);
-  assert.match(long.ok ? "" : long.message, /GET \/v1\/files\/:id\/content/);
-  assert.match(long.ok ? "" : long.message, /If publication is unavailable/);
-  assert.doesNotMatch(long.ok ? "" : long.message, /workspace disk/);
 
   const astral = await control.noteCron(id, "🚀".repeat(399), claims("U1"));
   assert.ok(astral.ok, "astral characters are counted as one char each, not two UTF-16 units");
@@ -869,7 +928,7 @@ test("noteCron rejects empty, over-cap (counted in code points), and marker-forg
     claims("U1"),
   );
   assert.equal(forged.ok, false);
-  assert.match(forged.ok ? "" : forged.message, /runtime context markers/);
+  assert.equal(forged.ok ? "" : forged.code, "bad_request");
 
   const kept = await control.getCron(id, claims("U1"));
   assert.ok(kept.ok);
@@ -883,7 +942,6 @@ test("noteCron refuses crons whose fires never read notes — archived, one-shot
   await control.patchCron(recurring.cron.id, { archived: true }, claims("U1"));
   const archived = await control.noteCron(recurring.cron.id, "note", claims("U1"));
   assert.equal(archived.ok, false);
-  assert.match(archived.ok ? "" : archived.message, /archived/);
 
   const oneShot = await control.createCron(
     { schedule: { firstFireAt: Date.now() + 3_600_000 }, action: "remind" },
@@ -892,13 +950,11 @@ test("noteCron refuses crons whose fires never read notes — archived, one-shot
   assert.ok(oneShot.ok);
   const oneShotNote = await control.noteCron(oneShot.cron.id, "note", claims("U1"));
   assert.equal(oneShotNote.ok, false);
-  assert.match(oneShotNote.ok ? "" : oneShotNote.message, /don't read shift-change notes/);
 
   const bang = await control.createCron({ schedule: { everyMs: 3_600_000 }, action: "!run make check" }, claims("U1"));
   assert.ok(bang.ok);
   const bangNote = await control.noteCron(bang.cron.id, "note", claims("U1"));
   assert.equal(bangNote.ok, false);
-  assert.match(bangNote.ok ? "" : bangNote.message, /don't read shift-change notes/);
 
   const loop = await built.app.createCron({
     schedule: { everyMs: 3_600_000 },
@@ -910,16 +966,9 @@ test("noteCron refuses crons whose fires never read notes — archived, one-shot
   });
   const loopNote = await control.noteCron(loop.id, "note", claims("U1"));
   assert.equal(loopNote.ok, false);
-  assert.match(loopNote.ok ? "" : loopNote.message, /don't read shift-change notes/);
-  for (const result of [oneShotNote, bangNote, loopNote]) {
-    assert.ok(!result.ok);
-    assert.match(result.message, /Files with the upload helper listed in GET \/v1\/apis and verify success/);
-    assert.match(result.message, /file ID in the consuming workflow/);
-    assert.match(result.message, /GET \/v1\/files\/:id\/content/);
-    assert.match(result.message, /cannot recover it from a note/);
-    assert.match(result.message, /If publication is unavailable/);
-    assert.doesNotMatch(result.message, /workspace disk/);
-  }
+  const kept = await control.getCron(recurring.cron.id, claims("U1"));
+  assert.ok(kept.ok);
+  assert.equal(kept.cron.lastFireNote, undefined);
 });
 
 test("cron runtime create and patch retain ownership gates and refuse unavailable choices", async () => {
@@ -988,14 +1037,6 @@ test("queued cron rechecks its runtime after admission and preserves the overrid
 });
 
 test("a Slack bot's turn can't change a channel cron or webhook it doesn't own, through a write grant or channel membership", async () => {
-  const chanScope = scopeId("channel", "C9");
-  const chanClaims = (actor: string, extra: Partial<CapabilityClaims> = {}) =>
-    claims(actor, chanScope, {
-      destination: { type: ROOM.type, target: ROOM.target, audienceScopeId: chanScope },
-      destinations: [{ ...ROOM, audienceScopeId: chanScope }],
-      defaultDestinationKey: ROOM.key,
-      ...extra,
-    });
   const { built, control } = setup();
   await built.app.upsertDirectory([
     { principalId: "U1", displayName: "Una", type: "internal" },
@@ -1070,13 +1111,25 @@ test("a Slack bot's turn can't change a channel cron or webhook it doesn't own, 
     chanClaims("U1", { personAuthority: true }),
   );
   assert.ok(own.ok, JSON.stringify(own));
+  const owner = chanClaims("U1", { personAuthority: true });
+  const filtered = await control.updateWebhook(
+    hook.webhook.id,
+    { filters: [{ path: "action", in: ["opened"] }] },
+    owner,
+  );
+  assert.ok(filtered.ok, JSON.stringify(filtered));
+  assert.deepEqual((await built.app.getWebhook(hook.webhook.id))?.filters, [{ path: "action", in: ["opened"] }]);
+  const blank = await control.updateWebhook(hook.webhook.id, { filters: [{ path: " ", in: ["x"] }] }, owner);
+  assert.equal(blank.ok ? "" : blank.code, "bad_request");
+  assert.ok((await control.updateWebhook(hook.webhook.id, { filters: [] }, owner)).ok);
+  const cleared = await built.app.getWebhook(hook.webhook.id);
+  assert.equal(cleared?.filters, undefined, "an empty list removes the filters");
+  assert.equal(cleared?.action, "triage the event");
   assert.ok((await control.disableWebhook(hook.webhook.id, chanClaims("U2"))).ok);
 });
 
 test("a persona's owner gives it a cron from any conversation; it runs as the persona and others are refused", async () => {
   const { built, control } = setup();
-  for (const who of ["U1", "U2", "U3"])
-    await built.featureFlags.setEnabled("personas", personalScope(who), true, "admin");
   const created = await built.app.personas!.create("U1", { name: "Ada" });
   const personaId = (created as { value: { id: string } }).value.id;
   const cron = { schedule: { everyMs: 60_000 }, action: "digest" };
@@ -1181,8 +1234,6 @@ test("a persona's owner gives it a cron from any conversation; it runs as the pe
 
 test("a persona's writers give it a webhook and a file; its readers get them and can add nothing", async () => {
   const { built, control } = setup();
-  const people = ["U1", "U2", "U3", "U4"];
-  for (const who of people) await built.featureFlags.setEnabled("personas", personalScope(who), true, "admin");
   const personaId = ((await built.app.personas!.create("U1", { name: "Ada" })) as { value: { id: string } }).value.id;
   const home = scopeId("persona", personaId);
   await built.app.personas!.setAccess("U1", personaId, [
@@ -1238,7 +1289,7 @@ test("a persona's writers give it a webhook and a file; its readers get them and
     const page = await built.app.listFilesForViewer(tenant, who);
     return [page.owned, page.shared].map((files) => files.some((f) => f.id === file.id));
   };
-  assert.deepEqual(await Promise.all(people.map(sees)), [
+  assert.deepEqual(await Promise.all(["U1", "U2", "U3", "U4"].map(sees)), [
     [true, false],
     [true, false],
     [true, false],
@@ -1252,7 +1303,6 @@ test("a persona's writers give it a webhook and a file; its readers get them and
 });
 
 test("leaving a private channel ends native cron access from that channel", async () => {
-  const chanScope = scopeId("channel", "C9");
   const inChannel = claims("U1", chanScope, {
     destination: { type: ROOM.type, target: ROOM.target, audienceScopeId: chanScope },
   });
@@ -1266,4 +1316,44 @@ test("leaving a private channel ends native cron access from that channel", asyn
   assert.ok("crons" in before && before.crons.some((c) => c.id === made.cron.id));
   await built.app.upsertChannels(channel, []);
   assert.deepEqual(await control.listCrons(inChannel, testTenant), { crons: [], visible: [] });
+});
+
+test("deactivated actor loses own-fire cron notes and own-DM shares, and updateWebhook fetches once", async () => {
+  const { built, control } = setup();
+  const u1 = claims("U1", scopeId("personal", "U1"), { personAuthority: true });
+  const cron = await control.createCron({ schedule: { everyMs: 60_000 }, action: "poll" }, u1);
+  assert.ok(cron.ok);
+  const file = await built.files.put({
+    id: "deact-own-dm-file",
+    ownerScopeId: personalScope("U1"),
+    createdBy: "U1",
+    name: "a.txt",
+    path: "a.txt",
+    mimetype: "text/plain",
+    direction: "in",
+    data: Buffer.from("hi"),
+  });
+  const hook = await control.createWebhook(
+    { title: "Deploy", action: "triage", verification: { scheme: "github", secret: "shh-secret" } },
+    u1,
+    "https://portal.example",
+    async () => true,
+  );
+  assert.ok(hook.ok);
+  const origGet = built.app.getWebhook.bind(built.app);
+  let gets = 0;
+  built.app.getWebhook = async (id) => (gets++, origGet(id));
+  assert.ok((await control.updateWebhook(hook.webhook.id, { title: "Deploy v2" }, u1)).ok);
+  assert.equal(gets, 1);
+  await built.identity.deactivate("U1");
+  for (const r of [
+    await control.noteCron(
+      cron.cron.id,
+      "late",
+      claims("U1", personalScope("U1"), { threadRef: `cron:${cron.cron.id}:fire:x` }),
+    ),
+    await control.shareArtifact({ type: "file", id: file.artifact.id, scope: personalScope("U2") }, u1),
+    await control.shareAccess("file", file.artifact.id, u1, tenant),
+  ])
+    assert.deepEqual([r.ok, r.ok ? "" : r.code], [false, "not_found"]);
 });

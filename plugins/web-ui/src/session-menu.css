@@ -1,0 +1,101 @@
+.chat-menu {
+  width: calc(var(--sidebar-w) - 22px);
+  max-width: 300px;
+}
+.chat-menu-tiles {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+  margin-bottom: 4px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+.chat-menu-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 8px 2px 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  font-size: 10.5px;
+  line-height: 1.2;
+  cursor: pointer;
+}
+.chat-menu-tile:hover,
+.chat-menu-tile:focus-visible {
+  background: var(--secondary);
+}
+.chat-menu-tile svg {
+  color: var(--muted-foreground);
+}
+.chat-menu-tile.on svg {
+  color: var(--foreground);
+}
+.session-menu-colors {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 4px;
+  padding: 9px 8px 5px;
+  border-top: 1px solid var(--border);
+}
+.color-swatch {
+  box-sizing: border-box;
+  flex: 0 0 auto;
+  width: 17px;
+  height: 17px;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--foreground) 16%, transparent);
+  border-radius: 50%;
+  background: var(--swatch);
+  cursor: pointer;
+  transition: transform 0.12s ease;
+}
+.color-swatch:hover {
+  transform: scale(1.15);
+}
+.color-swatch.selected {
+  outline: 2px solid var(--foreground);
+  outline-offset: 1px;
+}
+.color-swatch.custom {
+  position: relative;
+  display: inline-flex;
+  overflow: hidden;
+  background: conic-gradient(#f43f5e, #f59e0b, #10b981, #3b82f6, #8b5cf6, #ec4899, #f43f5e);
+}
+.color-swatch.custom input[type="color"] {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.color-swatch.clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  color: var(--muted-foreground);
+}
+.color-swatch.clear:hover {
+  color: var(--foreground);
+}
+
+@media (max-width: 860px) {
+  :where(html:not(.desktop-embed)) .chat-menu-tile {
+    padding-block: 12px 10px;
+    font-size: 12px;
+  }
+  :where(html:not(.desktop-embed)) .session-menu-colors {
+    padding: 10px 12px 4px;
+  }
+  :where(html:not(.desktop-embed)) .color-swatch {
+    width: 32px;
+    height: 32px;
+  }
+}

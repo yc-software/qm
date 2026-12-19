@@ -35,6 +35,8 @@ export function decideShip(loop: Loop, candidate: ShipCandidate, grants: ShipGra
   return { outcome: "hold" };
 }
 
+export const SHIP_GRANTS_DISABLED = "standing ship grants are disabled for this org";
+
 export function graduationAllowed(modes?: ApprovalGrantModes): boolean {
   return modes?.always !== false;
 }
@@ -47,7 +49,7 @@ export function buildShipGrant(input: {
   label?: string;
   modes?: ApprovalGrantModes;
 }): ShipGrant {
-  if (!graduationAllowed(input.modes)) throw new Error("standing ship grants are disabled for this org");
+  if (!graduationAllowed(input.modes)) throw new Error(SHIP_GRANTS_DISABLED);
   return {
     id: hashId([
       contentPart(input.loopId),

@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import { type StoredDeployBody } from "../src/deploy/aws-deploy-provider.ts";
 import { AwsApiError } from "../src/sandbox/aws-microvm-api.ts";
 import { testMap } from "./support/test-database.ts";
+import { settle } from "./support/settle.ts";
 import {
   ID,
   publishedApp,
@@ -229,7 +230,7 @@ test("resolveEndpoint: an app in use is served from cache and re-checked in the 
   t.mock.timers.tick(60_000);
   const hot = await p.resolveEndpoint!(d, version("/unused"));
   assert.equal(hot!.host, first!.host, "the visit is answered from cache");
-  for (let i = 0; i < 400 && counts.describe === describes; i++) await new Promise((r) => setTimeout(r, 5));
+  await settle(async () => counts.describe === describes + 1);
   assert.equal(counts.describe, describes + 1, "a background re-check refreshed the verdict");
 
   const moved = { ...d, endpoint: { host: "elsewhere.on.aws", port: 443 } };
@@ -605,7 +606,7 @@ test("app data: a warm reach past the snapshot interval snapshots /data and stam
 
   await new Promise((r) => setTimeout(r, 5));
   await p.resolveEndpoint!(d, version("/unused"));
-  await new Promise((r) => setTimeout(r, 20));
+  await settle(async () => objects.has(`deploy-data/${ID}.tar`));
   assert.ok(
     (await store.get(ID))!.lastSnapshotMs! > before,
     "pointer stamped so concurrent reaches don't stack snapshots",
@@ -849,7 +850,7 @@ test("litestream: a warm reach with stale creds re-mints and bounces litestream"
 
   const before = execs.length;
   await p.resolveEndpoint!(d, version("/unused"));
-  await new Promise((r) => setTimeout(r, 20));
+  await settle(async () => execs.slice(before).some((c) => c.includes("litestream replicate")));
   assert.equal(assumes.length, 2, "fresh creds minted on the reach path");
   assert.ok(
     execs.slice(before).some((c) => c.includes("litestream replicate")),

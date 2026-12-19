@@ -18,7 +18,7 @@ test("with several accounts for one app, each is reconnected from its own row", 
   try {
     await h.boot();
     const widget = connectWidget();
-    const rows = () => [...widget.querySelectorAll<HTMLElement>(".connection-connected > span")];
+    const rows = () => [...widget.querySelectorAll<HTMLElement>(".connection-connected > li")];
     await settle(() => rows().length === 2);
     assert.equal(widget.querySelector(".connection-card-status")?.textContent?.trim(), "Needs new permissions");
     assert.equal(widget.querySelector(".connection-card button"), null);

@@ -217,27 +217,27 @@ describe("agent files self-API", async () => {
       seed("org-file", orgScope),
     ]);
     await Promise.all([
-      built.acl.grant(
-        testTenant,
-        { ownerScopeId: u1, ref: granted, granteeScopeId: room, permission: "read", grantedBy: "U1" },
-        "U1",
-      ),
-      built.acl.grant(
-        testTenant,
-        { ownerScopeId: u1, ref: orgGranted, granteeScopeId: orgScope, permission: "read", grantedBy: "U1" },
-        "U1",
-      ),
-      built.acl.grant(
-        testTenant,
-        {
-          ownerScopeId: u1,
-          ref: memberGranted,
-          granteeScopeId: scopeId("personal", "U2"),
-          permission: "read",
-          grantedBy: "U1",
-        },
-        "U1",
-      ),
+      built.acl.grant(testTenant, {
+        ownerScopeId: u1,
+        ref: granted,
+        granteeScopeId: room,
+        permission: "read",
+        grantedBy: "U1",
+      }),
+      built.acl.grant(testTenant, {
+        ownerScopeId: u1,
+        ref: orgGranted,
+        granteeScopeId: orgScope,
+        permission: "read",
+        grantedBy: "U1",
+      }),
+      built.acl.grant(testTenant, {
+        ownerScopeId: u1,
+        ref: memberGranted,
+        granteeScopeId: scopeId("personal", "U2"),
+        permission: "read",
+        grantedBy: "U1",
+      }),
     ]);
     const listIds = async (tok: string, qs = "") => {
       const p = (await (await get(`/v1/files${qs}`, tok)).json()) as {
@@ -300,15 +300,16 @@ describe("agent files self-API", async () => {
     });
     assert.deepEqual(await listIds(botForeign), []);
     assert.equal((await get(`/v1/files/${otherId}`, botForeign)).status, 404);
-    const proj = (await built.app.createProject("U1", "P-AUD"))!;
-    const projFile = await seed("proj-owned", proj.scopeId, proj.scopeId);
-    const crossProj = await capFor("U1", {
+    await built.app.upsertGroups([{ groupId: "G-AUD", principalId: "U1" }]);
+    const groupScope = scopeId("group", "G-AUD");
+    const groupFile = await seed("group-owned", groupScope, groupScope);
+    const crossGroup = await capFor("U1", {
       audienceScopeId: undefined,
       origin: "cron",
-      destination: { type: "slack", target: "P-AUD", audienceScopeId: proj.scopeId },
+      destination: { type: "slack", target: "G-AUD", audienceScopeId: groupScope },
     });
-    assert.deepEqual(await listIds(crossProj), [projFile]);
-    assert.equal((await get(`/v1/files/${projFile}/content`, crossProj)).status, 200);
+    assert.deepEqual(await listIds(crossGroup), [groupFile]);
+    assert.equal((await get(`/v1/files/${groupFile}/content`, crossGroup)).status, 200);
     const paged: string[] = [];
     let cur: string | undefined;
     const roomTok = await capFor("U1", rb);

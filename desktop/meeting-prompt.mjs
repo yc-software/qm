@@ -12,7 +12,7 @@ export function callPrompt(app, event, now, seen) {
   return {
     key: event?.id ?? `call:${app}`,
     title: event?.title ?? (callApps.has(app) ? `${app} call` : `Call in ${app}`),
-    ...(event?.title ? { detail: `On ${app}` } : {}),
+    detail: event?.title ? `On ${app}` : "Now",
     app,
     hideAt: now + promptLinger,
   };

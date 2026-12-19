@@ -472,6 +472,19 @@ test("org-admin routes: admins only, secrets write-only, env providers read-only
     JSON.parse((await api.call("GET", "/v1/admin/memory-registry", "admin-alice@default-org")).text).overlay,
     ["gbrain"],
   );
+  const admin = (method: string, path: string, body?: object) =>
+    api.call(method, `/v1/admin/memory-registry/${path}`, "admin-alice@default-org", body);
+  const room = { ...brain, preset: "gbrain-scope-v5", url: "https://brain.acme.example/", clientId: "id" };
+  assert.equal((await admin("PUT", "brains/room", room)).status, 409);
+  assert.equal((await admin("PUT", "brains/room", { ...room, clientId: "rooms" })).status, 200);
+  const schema = async () => ((await built.memoryRegistry.current()).record as MemoryRegistry).schema;
+  assert.equal(await schema(), 3);
+  const binding = { brain: "room", scope: "channel:C1", sourceId: "docs" };
+  assert.equal((await admin("PUT", "bindings/room", binding)).status, 200);
+  assert.equal(JSON.parse((await admin("GET", "bindings/room")).text).sourceId, "docs");
+  assert.equal((await admin("DELETE", "bindings/room")).status, 200);
+  assert.equal((await admin("DELETE", "brains/room")).status, 200);
+  assert.equal(await schema(), 1);
   const bound = await api.call("PUT", "/v1/admin/memory-registry/bindings/alice", "admin-alice@default-org", {
     brain: "acme-personal",
     scope: personalScope("U1"),

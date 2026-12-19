@@ -169,7 +169,7 @@ function skillManifests(files: DeploymentLayerFile[]): SkillManifest[] {
   })) {
     const root = entries.find((file) => file.path === `skills/${dir}/SKILL.md`);
     if (!root) throw new Error(`deployment layer skill ${dir} has no SKILL.md`);
-    const manifest = parseSeedSkill(root.content);
+    const manifest = parseSeedSkill(root.content, root.path);
     if (names.has(manifest.name)) throw new Error(`duplicate deployment skill name: ${manifest.name}`);
     names.add(manifest.name);
     const assets: SkillFile[] = entries

@@ -1,5 +1,5 @@
 import { documentStub, type DocumentInput } from "../core/documents.ts";
-import { isProviderDecision, ProviderTurnError } from "../core/turn-error.ts";
+import { isModelBudget, isProviderDecision, ProviderTurnError } from "../core/turn-error.ts";
 import { errMessage } from "../util/errors.ts";
 import { routeLabel, type ModelRoute } from "../model/model-route.ts";
 
@@ -15,16 +15,30 @@ export function documentsDroppedNote(documents: readonly DocumentInput[]): strin
   );
 }
 
-export function fallbackFailed(failure: ProviderTurnError, fallback: ModelRoute, error: unknown): ProviderTurnError {
+export function fallbackFailed(
+  failure: ProviderTurnError,
+  primary: ModelRoute,
+  fallback: ModelRoute,
+  error: unknown,
+): ProviderTurnError {
   const own = error instanceof ProviderTurnError ? error.code : "unknown";
-  const code = isProviderDecision(error) ? failure.code : own;
+  const decided = isProviderDecision(error) ? failure.code : own;
+  const ownKey = [
+    { route: primary, code: failure.code, message: failure.message },
+    { route: fallback, code: own, message: errMessage(error) },
+  ].find((side) => side.route.billing === "org_key");
+  const ownKeyFailure =
+    ownKey && ownKey.code !== "refusal" && (isModelBudget(failure) || isModelBudget(error))
+      ? { provider: String(ownKey.route.model.provider), code: ownKey.code, message: ownKey.message }
+      : undefined;
   return new ProviderTurnError(
     `${failure.message} — the fallback ${routeLabel(fallback)} also failed: ${errMessage(error)}`,
     {
-      code,
+      code: ownKeyFailure ? "model_budget" : decided,
       retryable: failure.retryable,
       status: failure.status,
       raw: `${failure.raw}\n${error instanceof ProviderTurnError ? error.raw : errMessage(error)}`,
+      ownKeyFailure,
     },
   );
 }

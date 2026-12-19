@@ -3,8 +3,6 @@ import assert from "node:assert/strict";
 import { memoryRecallLabels } from "../src/memory/recall-labels.ts";
 import { personalScope } from "../src/types.ts";
 
-const project = "group:web-project-example";
-
 test("recall headings use stored names without requesting any rosters", async () => {
   const lookups: string[] = [];
   const labels = await memoryRecallLabels(
@@ -13,7 +11,6 @@ test("recall headings use stored names without requesting any rosters", async ()
       personalScope("bob@example.com"),
       "org:acme",
       "channel:C1",
-      project,
       "group:G1",
       "group:C2",
       "channel:unknown",
@@ -31,32 +28,16 @@ test("recall headings use stored names without requesting any rosters", async ()
         };
       },
     },
-    {
-      recognizes: (ref) => ref === "web-project-example",
-      name: async (ref) => {
-        lookups.push(`project:${ref}`);
-        return "Launch plan";
-      },
-    },
   );
   assert.equal(labels.get(personalScope("alice")), "Alice");
   assert.equal(labels.get(personalScope("bob@example.com")), "bob@example.com");
   assert.equal(labels.get("org:acme"), "Organization");
   assert.equal(labels.get("channel:C1"), "#engineering");
-  assert.equal(labels.get(project), "Launch plan (web project)");
   assert.equal(labels.get("group:G1"), "group:G1");
   assert.equal(labels.get("group:C2"), "Alice, Bob");
   assert.equal(labels.get("channel:unknown"), "channel:unknown");
   assert.deepEqual(
     lookups.sort(),
-    [
-      "channel:C1",
-      "channel:C2",
-      "channel:G1",
-      "channel:unknown",
-      "person:alice",
-      "person:bob@example.com",
-      "project:web-project-example",
-    ].sort(),
+    ["channel:C1", "channel:C2", "channel:G1", "channel:unknown", "person:alice", "person:bob@example.com"].sort(),
   );
 });

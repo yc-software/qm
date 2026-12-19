@@ -75,6 +75,7 @@ test("admin model credentials are encrypted, write-only, live, and removable", a
         { id: "gpt-5.6-luna", name: "GPT-5.6 Luna", provider: "openai" },
         { id: "gpt-6.2-sol", name: "GPT-6.2 Sol", provider: "openai" },
         { id: "gpt-6.2-sol-ultrafast", name: "GPT-6.2 Sol · Ultrafast (6× cost)", provider: "openai" },
+        { id: "gpt-6.3-astra", name: "GPT-6.3 Astra", provider: "openai" },
         { id: "gpt-6.2-astra", name: "GPT-6.2 Astra", provider: "openai" },
         { id: "gpt-6.2-astra-ultrafast", name: "GPT-6.2 Astra · Ultrafast (6× cost)", provider: "openai" },
         { id: "gpt-6-astra", name: "GPT-6 Astra", provider: "openai" },
@@ -229,6 +230,24 @@ test("OpenRouter validation uses an authenticated endpoint", async () => {
     assert.equal(response.status, 400);
     assert.equal(requested, "https://openrouter.ai/api/v1/key");
     assert.equal(await srv.built.modelCredentials.resolve("openrouter"), null);
+  } finally {
+    await srv.close();
+  }
+});
+
+test("a provider outage during key validation is reported as an outage, not a rejected key", async () => {
+  const srv = start({}, async () => new Response(null, { status: 503 }));
+  try {
+    const response = await fetch(`${srv.base}/v1/admin/model-providers/openai`, {
+      method: "PUT",
+      headers: ADMIN,
+      body: JSON.stringify({ apiKey: "sk-test" }),
+    });
+    assert.equal(response.status, 502);
+    assert.deepEqual(await response.json(), {
+      error: "key_validation_failed",
+      message: "openai could not validate this API key",
+    });
   } finally {
     await srv.close();
   }

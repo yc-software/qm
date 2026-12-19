@@ -732,6 +732,9 @@
   font-size: var(--font-13);
   text-align: left;
 }
+.menu-option + .menu-option {
+  margin-top: 2px;
+}
 .menu-option:hover,
 .menu-option.active {
   background: var(--secondary);

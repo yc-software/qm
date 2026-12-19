@@ -1,4 +1,6 @@
 import { deriveKey, seal } from "../../plugins/portal/src/session.ts";
+import { signedHeaders } from "../../plugins/chassis/src/core-client.ts";
+import { mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../../plugins/chassis/src/portal-identity.ts";
 
 const SECRET = "test-browser-session-secret-0123456789abcdef";
 
@@ -17,4 +19,23 @@ export function browserImpersonationCookie(actor: string, target: string): strin
   const iat = Math.floor(Date.now() / 1000);
   const claims = { k: "impersonate", actor, target, org: "default-org", iat, exp: iat + 600 };
   return `portal_impersonate=${encodeURIComponent(seal(claims, deriveKey(SECRET, "portal.impersonate.v1")))}`;
+}
+
+export function signedPortalHeaders(
+  secret: string,
+  pathWithQuery: string,
+  principalId?: string,
+  imp?: string,
+): Record<string, string> {
+  return {
+    ...signedHeaders(secret, "GET", pathWithQuery),
+    ...(principalId
+      ? {
+          [PORTAL_IDENTITY_HEADER]: mintPortalIdentity(
+            { p: principalId, ...(imp ? { imp } : {}), exp: Date.now() + 60_000 },
+            secret,
+          ),
+        }
+      : {}),
+  };
 }

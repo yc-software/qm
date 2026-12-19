@@ -8,7 +8,6 @@ import { join } from "node:path";
 import { buildApp } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { testTenant } from "./support/test-tenant.ts";
-import { projectScopeId } from "../src/projects/project-store.ts";
 import { principalDestination } from "../src/reach/reach.ts";
 import { createCronStore } from "../src/cron/cron-store.ts";
 import { createPostgresCronFireStore } from "../src/cron/fire-store.ts";
@@ -258,18 +257,16 @@ test("unsharing a cron detaches each copy and leaves it with its owner", async (
   assert.deepEqual(await app.cronCopies(source.id), []);
 });
 
-test("a copy of a project cron keeps its persona and project, and the persona's owner lends it to the recipient", async () => {
+test("a copy of a cron keeps its persona, and the persona's owner lends it to the recipient", async () => {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "cron-share-origin-")) }));
   const { app } = built;
-  for (const who of ["U1", "U2"]) await built.featureFlags.setEnabled("personas", personalScope(who), true, "admin");
-  const project = (await app.createProject("U1", "Launch"))!;
   const persona = await app.personas!.create("U1", { name: "Ada" });
   assert.equal(persona.status, "ok");
   const personaId = (persona as { value: { id: string } }).value.id;
-  const { session } = (await app.spawnSession("U1", { scopeId: projectScopeId(project.id), title: "Launch" }))!;
+  const { session } = (await app.spawnSession("U1", { scopeId: personalScope("U1"), title: "Launch" }))!;
   await built.sessions.setPersona(session.id, personaId);
   const source = await app.createCron({
-    ownerScopeId: projectScopeId(project.id),
+    ownerScopeId: personalScope("U1"),
     owner: "U1",
     createdBy: "U1",
     sessionRef: session.threadRef,
@@ -281,5 +278,5 @@ test("a copy of a project cron keeps its persona and project, and the persona's 
   const { copy, note } = await app.shareCron(source.id, "U2", "U1");
   assert.match(note ?? "", /posts as the persona Ada: they now have read access/);
   assert.equal(await app.personas!.role("U2", personaId), "read");
-  assert.deepEqual(await app.cronOrigin(copy), { personaId, project: { id: project.id, name: "Launch" } });
+  assert.deepEqual(await app.cronOrigin(copy), { personaId });
 });

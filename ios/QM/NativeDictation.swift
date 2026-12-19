@@ -1,6 +1,7 @@
 import AVFAudio
 import Accelerate
 import SwiftUI
+import UIKit
 
 @MainActor
 protocol SpeechToTextProvider {
@@ -129,7 +130,8 @@ nonisolated func startDictationAudio(
     }
     let recording = try DictationRecording(url: url, format: format)
     try FileManager.default.setAttributes(
-      [.protectionKey: FileProtectionType.complete], ofItemAtPath: url.path)
+      [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+      ofItemAtPath: url.path)
     let tap = dictationAudioTap(recording: recording, meter: meter, onError: onError)
     input.installTap(onBus: 0, bufferSize: 4096, format: format, block: tap)
     engine.prepare()
@@ -164,15 +166,15 @@ func dictationAudioTap(
 @MainActor @Observable
 final class NativeDictationModel {
   enum State { case idle, preparing, recording, ready, transcribing, retry }
+  enum Hold { case send, cancel }
   typealias AudioStart =
     @Sendable (URL, DictationLevel, @escaping @Sendable (String) -> Void) throws
     -> @Sendable () -> Void
 
   private(set) var state = State.idle
   private(set) var meter = DictationLevel()
-  private(set) var startedAt: Date?
-  private(set) var stoppedAt: Date?
   private(set) var completedText: String?
+  var hold: Hold?
   private(set) var sendsWhenDone = false
   private(set) var retryRecordsAgain = false
   private(set) var permissionError: NativeAudioPermissionError?
@@ -187,6 +189,9 @@ final class NativeDictationModel {
   private var file: URL?
   private var operation: Task<Void, Never>?
   private var revision = UUID()
+  private(set) var availabilityConfirmed = false
+  private var availabilityCheck: Task<Void, Never>?
+  private var backgroundTask = UIBackgroundTaskIdentifier.invalid
 
   init(
     provider: any SpeechToTextProvider,
@@ -200,6 +205,14 @@ final class NativeDictationModel {
     self.startAudio = startAudio
   }
 
+  func prepare() {
+    guard !availabilityConfirmed, availabilityCheck == nil else { return }
+    availabilityCheck = Task { [provider] in
+      availabilityConfirmed = (try? await provider.availability()) != nil
+      availabilityCheck = nil
+    }
+  }
+
   func start() {
     guard state == .idle else { return }
     completedText = nil
@@ -207,8 +220,6 @@ final class NativeDictationModel {
     retryRecordsAgain = false
     error = nil
     permissionError = nil
-    startedAt = nil
-    stoppedAt = nil
     let meter = DictationLevel()
     self.meter = meter
     state = .preparing
@@ -217,7 +228,11 @@ final class NativeDictationModel {
     let startAudio = startAudio
     operation = Task { [self] in
       do {
-        try await provider.availability()
+        await availabilityCheck?.value
+        if !availabilityConfirmed {
+          try await provider.availability()
+          availabilityConfirmed = true
+        }
         guard current == revision, !Task.isCancelled else { return }
         guard await microphonePermission() else {
           throw NativeAudioPermissionError.microphoneDenied
@@ -241,7 +256,6 @@ final class NativeDictationModel {
           return
         }
         self.stopAudio = stopAudio
-        startedAt = .now
         state = .recording
         operation = nil
       } catch {
@@ -285,7 +299,13 @@ final class NativeDictationModel {
       return
     }
     let current = revision
+    endBackgroundTask()
     operation = Task {
+      let background = UIApplication.shared.beginBackgroundTask(withName: "Dictation") {
+        [weak self] in self?.endBackgroundTask()
+      }
+      backgroundTask = background
+      defer { if backgroundTask == background { endBackgroundTask() } }
       do {
         let text = try await provider.transcribe(file: file).trimmingCharacters(
           in: .whitespacesAndNewlines)
@@ -314,13 +334,19 @@ final class NativeDictationModel {
     state = .idle
     error = nil
     permissionError = nil
+    hold = nil
+  }
+
+  private func endBackgroundTask() {
+    guard backgroundTask != .invalid else { return }
+    UIApplication.shared.endBackgroundTask(backgroundTask)
+    backgroundTask = .invalid
   }
 
   private func stopRecording() {
     guard let stopAudio else { return }
     self.stopAudio = nil
     stopAudio()
-    stoppedAt = .now
   }
 
   static func appending(_ transcript: String, to draft: String) -> String {

@@ -7,8 +7,9 @@ import { createSlackDeliverer } from "../src/slack/deliveries.ts";
 import { createSurfaceRegistry } from "../src/surfaces/registry.ts";
 import { createSlackSurface } from "../src/surfaces/slack/adapter.ts";
 import type { DeliveryProvenance } from "../src/types.ts";
+import { noCachedMessages as surfaceCache } from "./support/single-process.ts";
 
-const slackSurface = () => createSlackSurface({ deliveries: createDeliveryStore() });
+const slackSurface = () => createSlackSurface({ deliveries: createDeliveryStore(), surfaceCache });
 
 const provenance = (sourceThreadRef: string): DeliveryProvenance => ({
   trigger: "cron",
@@ -53,7 +54,7 @@ test("slack adapter principals carry the classified slack identity", () => {
 
 test("slack adapter post enqueues provenance, attachments and account routing", async () => {
   const deliveries = createDeliveryStore();
-  const surface = createSlackSurface({ deliveries });
+  const surface = createSlackSurface({ deliveries, surfaceCache });
   const attachments = [{ name: "a.txt", mimetype: "text/plain", sizeBytes: 1, blobId: "blob-1" }];
   await surface.post(
     {
@@ -91,7 +92,7 @@ test("slack drainer delivers adapter posts under an external policy namespace on
   const policy = { companyDomains: ["company.example"], companyTeamIds: ["TCOMPANY"], serviceCredentials: [] };
   const namespace = externalSlackNamespace("TPARTNER", policy);
   const deliveries = createDeliveryStore();
-  const surface = createSlackSurface({ deliveries });
+  const surface = createSlackSurface({ deliveries, surfaceCache });
   const ref = { surface: "slack", account: "partner", policyNamespace: namespace, kind: "channel" as const };
   await surface.post(
     { ...ref, workspace: "TPARTNER", container: "CSHARED" },

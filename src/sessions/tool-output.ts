@@ -99,12 +99,8 @@ export interface InlineCut {
   shownChars: number;
 }
 
-export async function cutIfOverCap(
-  store: Pick<ToolOutputStore, "inlineTokens">,
-  text: string,
-  callId: string,
-): Promise<InlineCut | null> {
-  const inlineTokens = await inlineTokensOf(store);
+export function cutIfOverCap(inlineTokens: number, text: string, callId: string): InlineCut | null {
+  if (text.length <= inlineChars(inlineTokens)) return null;
   const cut = cutToolOutput(text, inlineTokens, callId);
   return cut ? { ...cut, unparkedText: cutToInline(text, inlineTokens, UNPARKED_NOTE)!.text } : null;
 }

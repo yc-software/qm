@@ -100,6 +100,7 @@ describe("surface-context pulls", async () => {
         { channelId: "C-ENG", name: "eng" },
         { channelId: "CPUBLIC01", name: "general" },
         { channelId: "C-SECRET", name: "warroom", isPrivate: true },
+        { channelId: "C-PRIV-SUB", name: "private-room", isPrivate: true },
         { channelId: "C0EXTPUB1", name: "partner-pub", isExternal: true },
         { channelId: "C0EXTPRV1", name: "partner-prv", isPrivate: true, isExternal: true },
       ],
@@ -107,6 +108,7 @@ describe("surface-context pulls", async () => {
         { channelId: "C9", principalId: "U1" },
         { channelId: "C9", principalId: "U-member" },
         { channelId: "C-SECRET", principalId: "U-member" },
+        { channelId: "C-PRIV-SUB", principalId: "U-member" },
         { channelId: "C0EXTPRV1", principalId: "U-member" },
       ],
     );
@@ -233,31 +235,68 @@ describe("surface-context pulls", async () => {
     assert.equal(((await res.json()) as any).error, "identity_unverified");
   });
 
-  it("reads a private channel for an actor who IS a member", async () => {
-    const asking = post(
+  it("reads a private channel in a DM or superset private room, and refuses it in a public or wider room", async () => {
+    const denied = await post(
       "/v1/surface-context",
       { channel: "warroom" },
       { "x-agent-capability": await cap({ actorId: "U-member" }) },
     );
+    assert.equal(denied.status, 403);
+    assert.equal(((await denied.json()) as any).error, "not_visible");
+    assert.deepEqual(((await (await signedGet(pendingPath())).json()) as any).requests, []);
+
+    const dmCap = await cap({
+      actorId: "U-member",
+      scopeId: scopeId("personal", "U-member"),
+      audienceScopeId: scopeId("personal", "U-member"),
+      destination: undefined,
+    });
+    const asking = post("/v1/surface-context", { channel: "warroom" }, { "x-agent-capability": dmCap });
     const query = await fulfillNext(() => ({ messages: [{ ts: "1699.9", author: "Bob", text: "in the warroom" }] }));
     assert.equal(query.channelId, "C-SECRET");
     assert.equal(query.channelName, "warroom");
     const res = await asking;
     assert.equal(res.status, 200);
     assert.equal(((await res.json()) as any).messages[0].text, "in the warroom");
+
+    const privCap = await cap({
+      actorId: "U-member",
+      scopeId: scopeId("channel", "C-PRIV-SUB"),
+      audienceScopeId: scopeId("channel", "C-PRIV-SUB"),
+      destination: { type: "slack", target: "C-PRIV-SUB:1.1", audienceScopeId: scopeId("channel", "C-PRIV-SUB") },
+      members: [{ id: "U-member", type: "internal" }],
+    });
+    const privAsking = post("/v1/surface-context", { channel: "warroom" }, { "x-agent-capability": privCap });
+    const privQuery = await fulfillNext(() => ({ messages: [] }));
+    assert.equal(privQuery.channelId, "C-SECRET");
+    assert.equal(privQuery.searchRoom?.kind, "private");
+    assert.equal((await privAsking).status, 200);
   });
 
-  it("refuses a raw private-channel id the asking actor isn't a member of", async () => {
+  it("refuses a raw private-channel id the asking actor or room can't see, and allows it in the actor's own DM", async () => {
     const res = await post("/v1/surface-context", { channel: "C-SECRET" }, { "x-agent-capability": await cap() });
-    assert.equal(res.status, 403, "the raw-id branch is gated on the asker's visibility too");
+    assert.equal(res.status, 403);
     assert.equal(((await res.json()) as any).error, "not_visible");
-  });
 
-  it("reads a raw private-channel id for an actor who IS a member", async () => {
-    const asking = post(
+    const roomDenied = await post(
       "/v1/surface-context",
       { channel: "C-SECRET" },
       { "x-agent-capability": await cap({ actorId: "U-member" }) },
+    );
+    assert.equal(roomDenied.status, 403);
+    assert.equal(((await roomDenied.json()) as any).error, "not_visible");
+
+    const asking = post(
+      "/v1/surface-context",
+      { channel: "C-SECRET" },
+      {
+        "x-agent-capability": await cap({
+          actorId: "U-member",
+          scopeId: scopeId("personal", "U-member"),
+          audienceScopeId: scopeId("personal", "U-member"),
+          destination: undefined,
+        }),
+      },
     );
     const query = await fulfillNext(() => ({ messages: [] }));
     assert.equal(query.channelId, "C-SECRET");
@@ -360,10 +399,25 @@ describe("surface-context pulls", async () => {
     assert.equal(((await refused.json()) as any).error, "not_visible");
     assert.deepEqual(((await (await signedGet(pendingPath())).json()) as any).requests, [], "nothing was parked");
 
-    const asking = post(
+    const roomRefused = await post(
       "/v1/surface-file",
       { channel: "warroom", ts: "1.0" },
       { "x-agent-capability": await cap({ actorId: "U-member" }) },
+    );
+    assert.equal(roomRefused.status, 403);
+    assert.equal(((await roomRefused.json()) as any).error, "not_visible");
+
+    const asking = post(
+      "/v1/surface-file",
+      { channel: "warroom", ts: "1.0" },
+      {
+        "x-agent-capability": await cap({
+          actorId: "U-member",
+          scopeId: scopeId("personal", "U-member"),
+          audienceScopeId: scopeId("personal", "U-member"),
+          destination: undefined,
+        }),
+      },
     );
     const query = await fulfillNext(() => ({ attachments: [{ blobId: "b3", name: "secret.pdf", sizeBytes: 1 }] }));
     assert.equal(query.channelId, "C-SECRET");
@@ -461,5 +515,142 @@ describe("surface-context pulls", async () => {
     const ownAfter = post("/v1/surface-context", {}, { "x-agent-capability": stale });
     assert.equal((await fulfillNext(() => ({ messages: [] }))).conversationTarget, "C9:1700.0001");
     assert.equal((await ownAfter).status, 200);
+  });
+
+  it("treats an unknown group room as public for roomAudience reads", async () => {
+    const emptyGroupClaims = (await verifyCapabilityToken(
+      await cap({
+        ...liveRunBinding("U-member"),
+        actorId: "U-member",
+        scopeId: scopeId("group", "G-EMPTY"),
+        audienceScopeId: scopeId("group", "G-EMPTY"),
+        members: [{ id: "U-member", type: "internal" }],
+        destination: { type: "group", target: "G-EMPTY:1.0", audienceScopeId: scopeId("group", "G-EMPTY") },
+      }),
+      SECRET,
+    ))!;
+    assert.equal((await built.app.roomAudience(emptyGroupClaims)).publicRoom, true);
+  });
+
+  it("re-checks live room audience before minting and redeeming cross-room surface blob grants", async () => {
+    const { Readable } = await import("node:stream");
+    const stage = async (text: string) => (await built.blobTransfer.put(Readable.from([Buffer.from(text)]))).blobId;
+    const [bCross, bWait, bSame] = await Promise.all([stage("cross"), stage("wait"), stage("same")]);
+    const room = scopeId("channel", "C-BLOB");
+    const setMembers = async (ids: string[]) => {
+      await built.app.upsertDirectory(
+        ids.map((id) => ({ principalId: id, displayName: id, type: id === "U-guest" ? "guest" : "internal" })),
+      );
+      await built.app.upsertChannels(
+        [{ channelId: "C-BLOB", name: "blob-room", isPrivate: true }],
+        ids.map((principalId) => ({ channelId: "C-BLOB", principalId })),
+        Date.now(),
+        ["C-BLOB"],
+        [],
+        true,
+      );
+    };
+    const blobCap = () =>
+      cap({
+        scopeId: room,
+        audienceScopeId: room,
+        members: [
+          { id: "U1", type: "internal" },
+          { id: "U-member", type: "internal" },
+        ],
+        destination: { type: "slack", target: "C-BLOB:1.0", audienceScopeId: room },
+      });
+    const fetchDl = (dl: { path: string; header: string; token: string }) =>
+      fetch(`${base}${dl.path}`, { headers: { [dl.header]: dl.token } });
+    await setMembers(["U1", "U-member"]);
+    const crossAsk = post(
+      "/v1/surface-file",
+      { channel: "#eng", ts: "1.0" },
+      { "x-agent-capability": await blobCap() },
+    );
+    await fulfillNext(() => ({ attachments: [{ blobId: bCross, name: "x.txt", sizeBytes: 5 }] }));
+    const { download } = (await (await crossAsk).json()) as {
+      download: { path: string; header: string; token: string };
+    };
+    assert.equal((await fetchDl(download)).status, 200);
+    await setMembers(["U1", "U-member", "U-guest"]);
+    const denied = await fetchDl(download);
+    assert.deepEqual([denied.status, ((await denied.json()) as any).error], [403, "internal_audience_required"]);
+    const sameAsk = post("/v1/surface-file", { ts: "1.0" }, { "x-agent-capability": await blobCap() });
+    await fulfillNext(() => ({ attachments: [{ blobId: bSame, name: "s.txt", sizeBytes: 4 }] }));
+    const sameRes = await sameAsk;
+    assert.equal(sameRes.status, 200);
+    assert.equal((await fetchDl(((await sameRes.json()) as any).download)).status, 200);
+    await setMembers(["U1", "U-member"]);
+    const raceAsk = post("/v1/surface-file", { channel: "#eng", ts: "2.0" }, { "x-agent-capability": await blobCap() });
+    for (let i = 0; i < 40; i++) {
+      const reqs = ((await (await signedGet(pendingPath())).json()) as { requests: Array<{ id: string }> }).requests;
+      if (!reqs.length) {
+        await new Promise((r) => setTimeout(r, 25));
+        continue;
+      }
+      await setMembers(["U1", "U-member", "U-guest"]);
+      await signedPost(`/v1/surface-context/${reqs[0]!.id}/result`, {
+        attachments: [{ blobId: bWait, name: "w.txt", sizeBytes: 4 }],
+      });
+      break;
+    }
+    const raceRes = await raceAsk;
+    assert.deepEqual([raceRes.status, ((await raceRes.json()) as any).error], [403, "internal_audience_required"]);
+    const bPriv = await stage("priv");
+    await setMembers(["U1", "U-member"]);
+    await built.app.upsertChannels(
+      [{ channelId: "C-PRIV-DL", name: "priv-dl", isPrivate: true }],
+      [
+        { channelId: "C-PRIV-DL", principalId: "U1" },
+        { channelId: "C-PRIV-DL", principalId: "U-member" },
+      ],
+      Date.now(),
+      ["C-PRIV-DL"],
+      [],
+      true,
+    );
+    const privAsk = post(
+      "/v1/surface-file",
+      { channel: "#priv-dl", ts: "3.0" },
+      { "x-agent-capability": await blobCap() },
+    );
+    await fulfillNext(() => ({ attachments: [{ blobId: bPriv, name: "p.txt", sizeBytes: 4 }] }));
+    const privDl = ((await (await privAsk).json()) as any).download;
+    assert.equal((await fetchDl(privDl)).status, 200);
+    await setMembers(["U1", "U-member", "U-outsider"]);
+    const privDenied = await fetchDl(privDl);
+    assert.deepEqual([privDenied.status, ((await privDenied.json()) as any).error], [403, "not_visible"]);
+    await setMembers(["U1", "U-member"]);
+    const errRace = post("/v1/surface-file", { channel: "#eng", ts: "4.0" }, { "x-agent-capability": await blobCap() });
+    for (let i = 0; i < 40; i++) {
+      const reqs = ((await (await signedGet(pendingPath())).json()) as { requests: Array<{ id: string }> }).requests;
+      if (!reqs.length) {
+        await new Promise((r) => setTimeout(r, 25));
+        continue;
+      }
+      await setMembers(["U1", "U-member", "U-guest"]);
+      await signedPost(`/v1/surface-context/${reqs[0]!.id}/result`, { error: "pick one: secret-plan.pdf" });
+      break;
+    }
+    const errRaceRes = await errRace;
+    assert.deepEqual(
+      [errRaceRes.status, ((await errRaceRes.json()) as any).error],
+      [403, "internal_audience_required"],
+    );
+    await setMembers(["U1", "U-member"]);
+    const removedAsk = post("/v1/surface-context", { count: 2 }, { "x-agent-capability": await blobCap() });
+    for (let i = 0; i < 40; i++) {
+      const reqs = ((await (await signedGet(pendingPath())).json()) as { requests: Array<{ id: string }> }).requests;
+      if (!reqs.length) {
+        await new Promise((r) => setTimeout(r, 25));
+        continue;
+      }
+      await setMembers(["U-member"]);
+      await signedPost(`/v1/surface-context/${reqs[0]!.id}/result`, { messages: [{ ts: "1.0", text: "hi" }] });
+      break;
+    }
+    const removedRes = await removedAsk;
+    assert.deepEqual([removedRes.status, ((await removedRes.json()) as any).error], [403, "forbidden"]);
   });
 });

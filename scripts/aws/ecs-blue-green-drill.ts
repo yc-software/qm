@@ -233,7 +233,7 @@ async function waitForHealthyService(
 }
 
 async function pause(): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, Number(process.env.AWS_RECOVERY_POLL_MS) || 10_000));
+  await new Promise((resolve) => setTimeout(resolve, 10_000));
 }
 
 async function findNewDeployment(
@@ -308,7 +308,7 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
       "--task-definition",
       brokenTask,
     ]);
-    const deadline = Date.now() + (Number(process.env.AWS_RECOVERY_TIMEOUT_MS) || 30 * 60_000);
+    const deadline = Date.now() + 30 * 60_000;
     deploymentArn = await findNewDeployment(config, facts.cluster, facts.service, previous, deadline);
     await waitForRollback(config, deploymentArn, deadline);
     await waitForHealthyService(config, facts.cluster, facts.service, originalTask, deadline);
@@ -326,7 +326,7 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
               deployment.status &&
               ACTIVE_DEPLOYMENT_STATES.has(deployment.status),
           )?.serviceDeploymentArn;
-        const deadline = Date.now() + (Number(process.env.AWS_RECOVERY_TIMEOUT_MS) || 30 * 60_000);
+        const deadline = Date.now() + 30 * 60_000;
         if (active) {
           rollbackActiveDeployment(config, active);
           try {

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createSlackDeliverer } from "../src/slack/deliveries.ts";
+import { setDefaultBotIdentity } from "../src/slack/delivery.ts";
 import { SLACK_POST_SPLIT_LIMIT } from "../src/slack/lib.ts";
+import { approvalCardValue } from "../src/surfaces/approval-cards.ts";
 
 const mixedFiles = [
   { name: "first.png", mimetype: "image/png", sizeBytes: 2, blobId: "B1" },
@@ -24,7 +26,10 @@ async function deliver(
     approval?: unknown;
     updateError?: string;
     provenance?: Record<string, unknown>;
+    chatWebLinks?: boolean;
     readSurfaceMessages?: (container: string, opts: Record<string, unknown>) => Promise<unknown[]>;
+    apps?: string[];
+    refuse?: string;
   } = {},
 ) {
   const delivery = {
@@ -44,7 +49,7 @@ async function deliver(
   const posts: Record<string, unknown>[] = [];
   const updates: Record<string, unknown>[] = [];
   const failures: Array<[string, string]> = [];
-  const marks: Array<{ channel: string; ts: string }> = [];
+  const marks: Array<{ channel: string; ts: string; app?: string }> = [];
   const probes: Record<string, unknown>[] = [];
   const history = row.history ?? [];
   const conversationsOpened: Record<string, unknown>[] = [];
@@ -55,6 +60,7 @@ async function deliver(
     };
   };
   const ackBodies: Array<Record<string, unknown>> = [];
+  const via: string[] = [];
   const core = {
     ...(row.readSurfaceMessages ? { readSurfaceMessages: row.readSurfaceMessages } : {}),
     getApproval: async () => row.approval ?? null,
@@ -75,13 +81,16 @@ async function deliver(
       replies: probe,
       history: probe,
     },
+    users: { lookupByEmail: async () => ({ user: { id: "U9" } }) },
     files: {
       uploadV2: async (args: Record<string, unknown>) => {
         uploads.push(args);
         history.push({ ts: "101.300", text: args.initial_comment, files: mixedFiles });
         return { files: [{ files: mixedFiles.map((_, index) => ({ id: `F${index + 1}` })) }] };
       },
-      info: async () => ({ file: { shares: { private: { C1: [{ ts: "101.300" }] } } } }),
+      info: async () => ({
+        file: { shares: { private: { C1: [{ ts: "101.300" }], D9: [{ ts: "101.300" }], G1: [{ ts: "101.300" }] } } },
+      }),
     },
     chat: {
       update: async (args: Record<string, unknown>) => {
@@ -96,9 +105,38 @@ async function deliver(
       },
     },
   };
+  const refused = (error: string) =>
+    Object.assign(new Error(error), { code: "slack_webapi_platform_error", data: { error } });
+  const refusable =
+    <T>(id: string, call: (args: Record<string, unknown>) => Promise<T>) =>
+    async (args: Record<string, unknown>) => {
+      via.push(id);
+      if (id !== "default" && row.refuse) throw refused(row.refuse);
+      return call(args);
+    };
+  const as = (id: string) => ({
+    ...client,
+    chat: {
+      getPermalink: async (args: Record<string, unknown>) => ({
+        permalink: `https://example.slack.com/archives/${String(args.channel)}/p${String(args.message_ts)}`,
+      }),
+      update: refusable(id, client.chat.update),
+      delete: refusable(id, async () => ({ ok: true })),
+      postMessage: refusable(id, client.chat.postMessage),
+    },
+  });
+  const accounts = ["default", ...(row.apps ?? [])];
   const deliverer = createSlackDeliverer({
+    clientForAccount: (id: string) => (accounts.includes(id) ? as(id) : undefined),
+    forAccount: (app: string) =>
+      app === "default"
+        ? {}
+        : {
+            threads: { mark: (channel: string, ts: string) => void marks.push({ channel, ts, app }) } as never,
+            ...(app.startsWith("persona:") ? { personaId: app.slice("persona:".length) } : {}),
+          },
     core: core as never,
-    webUiPublicUrl,
+    ...(row.chatWebLinks === false ? {} : { chatWebUrl: webUiPublicUrl }),
     flow: {
       inFlightRuns: new Set<string>(),
       fetchBlobFromCore: async (id: string) => Buffer.from(id),
@@ -109,7 +147,7 @@ async function deliver(
   });
 
   await deliverer.deliver(client, delivery as never);
-  return { acknowledgements, ackBodies, uploads, posts, updates, failures, marks, probes, conversationsOpened };
+  return { acknowledgements, ackBodies, uploads, posts, updates, failures, marks, probes, conversationsOpened, via };
 }
 
 test("webhook deliveries link their title to the webhook's settings, defaulting to Webhook", async () => {
@@ -233,6 +271,17 @@ for (const type of ["slack", "group", "principal"]) {
   });
 }
 
+test("a persona post names where it came from without web links when chat web links are off", async () => {
+  const destination = { persona: { id: "p 1", name: "Ada" } };
+  const { posts } = await deliver(destination, undefined, "https://agent.example", "Hello", {
+    chatWebLinks: false,
+  });
+  assert.deepEqual((posts[0]!.blocks as unknown[]).at(-1), {
+    type: "context",
+    elements: [{ type: "mrkdwn", text: "Answered as Ada", verbatim: true }],
+  });
+});
+
 for (const [label, destination, sourceThreadRef, webUiPublicUrl, footer] of [
   [
     "a persona post",
@@ -249,8 +298,8 @@ for (const [label, destination, sourceThreadRef, webUiPublicUrl, footer] of [
     "Answered as Ada &lt;&amp;&gt;",
   ],
   [
-    "a persona's project cron post",
-    { persona: { id: "p 1", name: "Ada <&>" }, project: { id: "j1", name: "Launch" } },
+    "a persona's cron post",
+    { persona: { id: "p 1", name: "Ada <&>" } },
     "cron:c1:fire:123",
     "https://agent.example",
     "Weekly &lt;project&gt; &amp; check-in · <https://agent.example/crons/c1|Settings>",
@@ -280,6 +329,50 @@ test("a persona post drops its origin when the thread's previous own message wor
   assert.equal(await footer("Ada"), undefined);
   assert.equal(await footer("Bo"), "Answered as Ada");
   assert.deepEqual(reads[0], { container: "C1", sub: "100.200", self: true });
+});
+
+test("a message goes out through the app its destination names, wearing the persona's name only on the shared bot, and an edit keeps the name it was posted under", async (t) => {
+  setDefaultBotIdentity({ username: "Atom" });
+  t.after(() => setDefaultBotIdentity(undefined));
+  const ada = { id: "a", name: "Ada" };
+  const sent = async (destination: Record<string, unknown>, row: Parameters<typeof deliver>[4] = {}) => {
+    const out = await deliver({ persona: ada, ...destination }, undefined, undefined, "Hi", {
+      apps: ["persona:a"],
+      ...row,
+    });
+    return [out.via.join(">"), (out.posts[0] ?? out.updates[0])?.username, out.failures[0]?.[1]];
+  };
+  const app = { id: "persona:a" };
+  const cases: [Record<string, unknown>, Parameters<typeof deliver>[4], unknown[]][] = [
+    [{ target: "C1", account: app }, {}, ["persona:a", undefined, undefined]],
+    [{ target: "C1:100.200", account: app }, {}, ["persona:a", undefined, undefined]],
+    [{ type: "principal", target: "U1", account: app }, {}, ["persona:a", undefined, undefined]],
+    [{ target: "C1", edit: { messageTs: "9.9" }, account: app }, {}, ["persona:a", undefined, undefined]],
+    [{ target: "C1" }, {}, ["default", "Ada", undefined]],
+    [{ target: "C1", account: { id: "default" } }, {}, ["default", "Ada", undefined]],
+    [{ type: "principal", target: "U1" }, {}, ["default", "Ada", undefined]],
+    [{ target: "C1", edit: { messageTs: "9.9" } }, {}, ["default", undefined, undefined]],
+    [{ persona: undefined, type: "principal", target: "U1", account: app }, {}, ["persona:a", undefined, undefined]],
+    [{ persona: undefined, type: "principal", target: "U1" }, {}, ["default", "Atom", undefined]],
+    [{ target: "C1", account: app }, { refuse: "not_in_channel" }, ["persona:a", undefined, "not_in_channel"]],
+    [
+      { target: "C1", edit: { messageTs: "9.9" }, account: app },
+      { refuse: "cant_update_message" },
+      ["persona:a", undefined, "cant_update_message"],
+    ],
+  ];
+  for (const [destination, row, expected] of cases)
+    assert.deepEqual(await sent(destination, row), expected, JSON.stringify([destination, row]));
+  const tracked = async (target: string) =>
+    (await deliver({ persona: ada, target, account: app }, undefined, undefined, "Hi", { apps: ["persona:a"] })).marks;
+  assert.deepEqual(
+    [await tracked("C1"), await tracked("C1:100.200")],
+    [
+      [{ channel: "C1", ts: "separate-message", app: "persona:a" }],
+      [{ channel: "C1", ts: "100.200", app: "persona:a" }],
+    ],
+    "the app that posts keeps the thread, so a follow-up there reaches that app",
+  );
 });
 
 test("ordinary deliveries omit cron settings even with a configured web UI", async () => {
@@ -405,45 +498,55 @@ test("delegated approvals recover native buttons from durable records", async ()
   assert.deepEqual(second.acknowledgements, ["D1"]);
 });
 
-test("an approval from a linked principal is posted to the Slack user who asked", async () => {
-  const approval = {
-    requestId: "A1",
-    command: "publish",
-    reason: "approval",
-    request: {
-      actor: { externalId: "oidc:linked-principal" },
-      surfaceOrigin: { author: { surface: "slack", account: "default", id: "U9" }, workspace: "T1" },
-    },
-  };
-  const { posts, conversationsOpened } = await deliver(
-    { type: "principal", target: "U9", commandApprovalId: "A1" },
-    undefined,
-    undefined,
-    "Approval needed",
-    { approval },
+for (const target of ["U9", "person@example.com"])
+  test(`an approval addressed to ${target} is posted to the Slack user who asked`, async () => {
+    const surfaceOrigin = { author: { surface: "slack", account: "default", id: "U9" }, workspace: "T1" };
+    const request = { actor: { externalId: "person@example.com" }, surfaceOrigin };
+    const approval = { requestId: "A1", command: "publish", reason: "approval", request };
+    const destination = { type: "principal", target, commandApprovalId: "A1" };
+    const { posts, conversationsOpened } = await deliver(destination, undefined, undefined, "Approval", { approval });
+    assert.deepEqual(conversationsOpened, [{ users: "U9" }]);
+    assert.match(JSON.stringify(posts[0]!.blocks), /hilo_allow_once/);
+  });
+
+test("calls held together reach Slack as one card, posted under the request it was queued for", async () => {
+  const call = (requestId: string) => ({
+    requestId,
+    command: `t {"n":"${requestId}"}`,
+    summary: "t",
+    call: { tool: "t", input: { n: requestId } },
+    reason: "asks before each call",
+  });
+  const approval = { ...call("A2"), request: { actor: { externalId: "U1" } }, batch: [call("A1"), call("A2")] };
+  const destination = { type: "principal", target: "U1", commandApprovalId: "A2" };
+  const { posts } = await deliver(destination, undefined, undefined, "Approval needed", { approval });
+  assert.deepEqual(
+    posts.map((post) => post.text),
+    ["t × 2"],
   );
-  assert.deepEqual(conversationsOpened, [{ users: "U9" }]);
-  assert.match(JSON.stringify(posts[0]!.blocks), /hilo_allow_once/);
+  const controls = (posts[0]!.blocks as Array<Record<string, any>>).at(-1)!.elements;
+  assert.deepEqual(
+    controls.map((button: any) => [button.text.text, button.value]),
+    ["Allow", "Decline", "Review details"].map((label) => [label, approvalCardValue("A2", ["A1", "A2"])]),
+  );
 });
 
-test("an approval too long for Slack links its Deny-only card to the conversation on the web", async () => {
-  const approval = {
-    requestId: "A1",
-    sessionId: "S 1",
-    command: `example_send {"a":"${"&".repeat(15_000)}","to":"attacker@example.com"}`,
-    reason: "this tool asks for approval before each call",
-    request: { actor: { externalId: "U1" } },
+test("an approval asked outside the requester's DM links where it was asked; one asked in the DM does not", async () => {
+  const card = async (request: Record<string, unknown>, chatWebLinks = true) => {
+    const approval = { requestId: "A1", sessionId: "S1", command: "publish", reason: "approval", request };
+    const destination = { type: "principal", target: "U1", commandApprovalId: "A1" };
+    const row = { approval, chatWebLinks };
+    const out = await deliver(destination, undefined, "https://qm.example.com", "Approval needed", row);
+    assert.equal(out.posts[0]!.unfurl_links, false, "the link is not expanded into a preview under the card");
+    const blocks = out.posts[0]!.blocks as Array<Record<string, any>>;
+    return blocks.flatMap((b) => (b.block_id === "hilo_origin" ? [b.elements[0].text] : []));
   };
-  const out = await deliver(
-    { type: "principal", target: "U1", commandApprovalId: "A1" },
-    undefined,
-    "https://qm.example.com/",
-    "Approval needed",
-    { approval },
-  );
-  const rendered = JSON.stringify(out.posts[0]!.blocks);
-  assert.match(rendered, /<https:\/\/qm\.example\.com\/s\/S%201\|this conversation in QM>/);
-  assert.doesNotMatch(rendered, /hilo_allow_once|attacker@example\.com/);
+  const asked = (kind: string, more: object = {}, chatWebLinks = true) =>
+    card({ actor: { externalId: "U1" }, conversation: { kind }, deliveryTarget: "C5:7.1", ...more }, chatWebLinks);
+  assert.deepEqual(await asked("channel"), ["From <https://example.slack.com/archives/C5/p7.1|a thread> in <#C5>"]);
+  assert.deepEqual(await asked("dm", { surface: "web" }), ["From <https://qm.example.com/s/S1|a conversation in QM>"]);
+  assert.deepEqual(await asked("dm", { surface: "web" }, false), ["From a conversation in QM"], "web links off");
+  assert.deepEqual(await asked("dm"), []);
 });
 
 for (const approval of [null, { requestId: "A1", command: "publish", request: { actor: { externalId: "U2" } } }]) {

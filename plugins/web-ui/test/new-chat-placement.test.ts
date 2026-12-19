@@ -147,7 +147,7 @@ async function withCanvas(
       },
       splitTile: (index) => {
         const group = document.querySelectorAll(".dv-groupview").item(index)!;
-        group.querySelector<HTMLButtonElement>('[aria-label="Pane layout and tools"]')!.click();
+        group.querySelector<HTMLButtonElement>('[aria-label="Pane layout"]')!.click();
         const action = Array.from(group.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(
           (button) => button.textContent?.trim() === "New pane to the right",
         );

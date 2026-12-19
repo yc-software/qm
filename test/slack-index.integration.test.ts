@@ -399,6 +399,7 @@ async function fixture(
     allowFrom?: string[];
     denyMessage?: string;
     coreSingleton?: boolean;
+    personaApp?: string;
     externalAccess?: import("../src/slack/external-access.ts").ExternalSlackAccess;
   } = {},
 ) {
@@ -414,7 +415,10 @@ async function fixture(
         ...(options.denyMessage ? { denyMessage: options.denyMessage } : {}),
         ...(options.coreSingleton === undefined ? {} : { coreSingleton: options.coreSingleton }),
         ...(options.externalAccess ? { externalAccess: options.externalAccess } : {}),
-        ...(options.webUiPublicUrl ? { webUiPublicUrl: options.webUiPublicUrl } : {}),
+        ...(options.webUiPublicUrl
+          ? { webUiPublicUrl: options.webUiPublicUrl, chatWebUrl: options.webUiPublicUrl }
+          : {}),
+        ...(options.personaApp ? { accountId: `persona:${options.personaApp}`, personaId: options.personaApp } : {}),
       },
       core,
       TENANT,
@@ -653,6 +657,11 @@ test("a DM becomes one scoped live turn and one Slack reply", async () => {
     assert.equal(f.core.turns[0].deliveryTarget, "D1");
     assert.equal(f.core.turns[0].surfaceOrigin.replyThread, undefined);
     assert.deepEqual(f.core.turns[0].origin, { kind: "human", messageTs: "100.1" });
+    assert.deepEqual(
+      f.core.turns[0].typedOn,
+      { desktopApp: false },
+      "a person's own Slack message is typed off a desktop app",
+    );
     assert.equal(f.core.turns[0].gatewayContext.botHandle, "qmbot");
     assert.equal(f.core.ackPicks.length, 1);
     assert.equal(f.core.ackPicks[0]?.text, "hello agent");
@@ -665,6 +674,8 @@ test("a DM becomes one scoped live turn and one Slack reply", async () => {
     await f.stop();
   }
 });
+
+const ADA_ICON = { kind: "emoji" as const, value: "🎨" };
 
 test("a DM reply wearing a persona posts under its name and icon", async () => {
   const f = await fixture();
@@ -683,6 +694,23 @@ test("a DM reply wearing a persona posts under its name and icon", async () => {
         elements: [{ type: "mrkdwn", text: "Answered as Ada", verbatim: true }],
       });
     }
+  } finally {
+    await f.stop();
+  }
+});
+
+test("a persona's own Slack app replies as itself and joins channels without the workspace welcome", async () => {
+  const f = await fixture({ personaApp: "p1", webUiPublicUrl: "https://claw.example.dev" });
+  try {
+    f.core.result = { status: "ok", reply: "on it", persona: { id: "p1", name: "Ada", icon: ADA_ICON } };
+    await f.app.emitMessage({ channel: "D1", channel_type: "im", user: "U1", text: "hi", ts: "100.1" });
+    const [reply] = f.client.posts;
+    assert.deepEqual([reply?.username, reply?.icon_emoji, reply?.blocks], [undefined, undefined, undefined]);
+    f.core.headerPinScopes.add("channel:C1");
+    await f.app.emitEvent("member_joined_channel", { user: "UBOT", channel: "C1", event_ts: "400.1" }, "Ev-ada-join");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(f.client.posts.length, 1);
+    assert.equal(f.client.pinnedByChannel.get("C1"), undefined);
   } finally {
     await f.stop();
   }
@@ -935,7 +963,7 @@ test("joining a channel posts the welcome and a pinned header naming the model a
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.deepEqual(
       f.client.pinnedByChannel.get("C1")?.map((m) => m.text),
-      ["Using Claude Opus 4.8 here. <https://claw.example.dev/projects/channel/C1|More settings>"],
+      ["Using Claude Opus 4.8 here. <https://claw.example.dev/contexts?scope=channel%3AC1|More settings>"],
     );
     assert.deepEqual(f.client.topics, [], "a channel's topic stays the members' own scratch space");
   } finally {
@@ -964,7 +992,7 @@ test("flipping the toggle on creates the pinned header; flipping it off removes 
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.deepEqual(
       f.client.pinnedByChannel.get("C1")?.map((m) => m.text),
-      ["Using Claude Opus 4.8 here. <https://claw.example.dev/projects/channel/C1|More settings>"],
+      ["Using Claude Opus 4.8 here. <https://claw.example.dev/contexts?scope=channel%3AC1|More settings>"],
       "toggle-on posts and pins the header",
     );
     f.core.headerPinScopes.delete("channel:C1");
@@ -1000,7 +1028,7 @@ test("a scope's model change rewrites its channel's pinned header without waitin
       {
         ts: "50.0",
         user: "UBOT",
-        text: "Using Claude Sonnet 5 here. <https://claw.example.dev/projects/channel/C1|More settings>",
+        text: "Using Claude Sonnet 5 here. <https://claw.example.dev/contexts?scope=channel%3AC1|More settings>",
       },
     ]);
     for (const listener of f.core.modelChangeListeners) withTenant(TENANT, () => listener("channel:C1"));
@@ -1011,7 +1039,7 @@ test("a scope's model change rewrites its channel's pinned header without waitin
         {
           channel: "C1",
           ts: "50.0",
-          text: "Using Claude Opus 4.8 here. <https://claw.example.dev/projects/channel/C1|More settings>",
+          text: "Using Claude Opus 4.8 here. <https://claw.example.dev/contexts?scope=channel%3AC1|More settings>",
         },
       ],
     );
@@ -1121,6 +1149,7 @@ test("a bot-authored mention can become a turn", async () => {
     });
     assert.equal(f.core.turns.length, 1);
     assert.equal(f.core.turns[0].actor.externalId, "B1");
+    assert.equal(f.core.turns[0].typedOn, undefined, "a post an app wrote is not a person's typed message");
     assert.equal(f.client.posts[0].text, "agent reply");
   } finally {
     await f.stop();
@@ -1326,8 +1355,8 @@ test("an unaddressed top-level channel message is mirrored but never becomes a t
   }
 });
 
-test("a group-DM thread-follow runs unprompted yet attests its author's liveness", async () => {
-  const f = await fixture();
+test("a persona app's group-DM thread-follow runs unprompted yet attests its author's liveness", async () => {
+  const f = await fixture({ personaApp: "p1" });
   try {
     f.client.channelsById.set("G1", { id: "G1", name: "", is_member: true, is_private: true, is_mpim: true });
     f.client.membersByChannel.set("G1", ["U1", "U2", "UBOT"]);
@@ -1349,8 +1378,11 @@ test("a group-DM thread-follow runs unprompted yet attests its author's liveness
       { kind: "ambient", entryTs: "300.3", live: true },
       "a member's own verbatim follow-up is a live act",
     );
+    assert.equal(f.core.turns[0].typedOn, undefined, "and an unprompted wake is nobody's typed message");
     assert.equal(f.core.turns[0].conversation.kind, "group");
     assert.equal(f.core.turns[0].conversation.threadRef, "grp:G1:300.1");
+    const m300 = f.core.ingests.flat().filter((e: any) => e.ts === "300.3");
+    assert.ok(m300.length >= 2 && m300.every((e: any) => !e.handled && e.ambientClaimed));
   } finally {
     await f.stop();
   }
@@ -1830,7 +1862,7 @@ test("own task-card status events never enter the mirror, but ordinary bot edits
         {
           type: "task_card",
           task_id: "qm_status:test",
-          title: "Still working: reading Slack docs",
+          title: "Reading Slack docs",
           status: "in_progress",
         },
       ],

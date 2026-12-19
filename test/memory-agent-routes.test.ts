@@ -281,8 +281,6 @@ describe("agent memory self-API (/v1/memory/self|search|facts)", () => {
   });
 
   it("scope:persona:<id> writes for write/owner holders and 403s readers", async () => {
-    for (const who of ["U1", "U2", "U3"])
-      await built.featureFlags.setEnabled("personas", personalScope(who), true, "admin");
     const pid = ((await built.app.personas!.create("U1", { name: "Ada" })) as { value: { id: string } }).value.id;
     const access = [
       { scopeId: personalScope("U1"), role: "owner" },
@@ -329,6 +327,37 @@ describe("agent memory self-API (/v1/memory/self|search|facts)", () => {
       SECRET,
     );
     assert.equal((await post("/v1/memory/search", { query: "x" }, { "x-agent-capability": wrongAud })).status, 403);
+  });
+
+  it("the Auto-pilot broker's policy scopes grant no access to memory routes", async () => {
+    const token = await mintCapabilityToken(
+      {
+        actorId: "U1",
+        scopeId: U1,
+        autoPilot: true,
+        aud: CREDENTIAL_BROKER_AUD,
+        exp: Date.now() + CAPABILITY_TTL_MS,
+        memory: { read: [U1, ORG] },
+      },
+      SECRET,
+    );
+    const headers = { "x-agent-capability": token };
+    for (const [method, path] of [
+      ["GET", "self"],
+      ["GET", `self?scope=${ORG}`],
+      ["POST", "search"],
+      ["POST", "facts"],
+      ["PATCH", "facts"],
+      ["DELETE", "facts"],
+      ["GET", "brain"],
+      ["PUT", "brain"],
+      ["DELETE", "brain"],
+    ] as const) {
+      const url = `/v1/memory/${path}`;
+      const response = await send(method, url, method === "GET" ? undefined : { query: "example" }, headers);
+      assert.equal(response.status, 403, `${method} ${path}`);
+      assert.match(await response.text(), /audience/);
+    }
   });
 
   it("rejects an unauthenticated call outright", async () => {

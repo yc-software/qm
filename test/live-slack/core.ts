@@ -3,11 +3,13 @@ import { signedRequestHeaders } from "../../plugins/chassis/src/source-auth-sign
 import { mintCapabilityToken } from "../../src/auth/capability-token.ts";
 import { mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../../src/auth/portal-identity.ts";
 import type { Item } from "../../src/sessions/items.ts";
+import { isSubagentThreadRef } from "../../src/sessions/session-syscalls.ts";
 
 const ADMIN_PRINCIPAL = process.env.LIVE_E2E_ADMIN_PRINCIPAL || "admin-alice";
 
 export interface SessionSummary {
   id: string;
+  threadRef: string;
   type?: string;
   turns?: number;
   [k: string]: unknown;
@@ -136,6 +138,10 @@ export class CoreClient {
     return this.request("GET", `/v1/admin/errors?scope=${encodeURIComponent(this.orgScope)}`);
   }
 
+  putScopeResource(resource: string, body: Record<string, unknown>): Promise<unknown> {
+    return this.request("PUT", `/v1/admin/scopes/${encodeURIComponent(this.orgScope)}/${resource}`, body);
+  }
+
   resolveDirectory(q: string): Promise<{ members: Array<{ principalId: string; displayName: string }> }> {
     return this.request("GET", `/v1/admin/directory?q=${encodeURIComponent(q)}`);
   }
@@ -159,13 +165,10 @@ export class CoreClient {
   async findSessionTreeByThread(channel: string, rootTs: string): Promise<{ id: string; items: Item[] } | null> {
     const wanted = `ch:${channel}:${rootTs}`;
     const { sessions } = await this.listSessions("all");
-    const loaded = new Map<string, Awaited<ReturnType<CoreClient["getSession"]>>>();
-    for (const s of sessions) {
-      const full = await this.getSession(s.id).catch(() => null);
-      if (full) loaded.set(s.id, full);
-    }
-    const root = [...loaded].find(([, full]) => full.session?.threadRef === wanted)?.[0];
+    const root = sessions.find((s) => s.threadRef === wanted)?.id;
     if (!root) return null;
+    const related = sessions.filter((s) => s.id === root || isSubagentThreadRef(s.threadRef));
+    const loaded = new Map(await Promise.all(related.map(async (s) => [s.id, await this.getSession(s.id)] as const)));
     const tree = new Set([root]);
     for (let grew = true; grew;) {
       grew = false;
@@ -179,17 +182,19 @@ export class CoreClient {
     return { id: root, items: [...tree].flatMap((id) => loaded.get(id)!.items) };
   }
 
+  async findSessionsByThread(threadRefs: readonly string[]): Promise<Map<string, { id: string; items: Item[] }>> {
+    const { sessions } = await this.listSessions();
+    const newest = new Map<string, string>();
+    for (const s of sessions)
+      if (threadRefs.includes(s.threadRef) && !newest.has(s.threadRef)) newest.set(s.threadRef, s.id);
+    const found = await Promise.all(
+      [...newest].map(async ([ref, id]) => [ref, { id, items: (await this.getSession(id)).items }] as const),
+    );
+    return new Map(found);
+  }
+
   async findSessionByThread(channel: string, rootTs?: string): Promise<{ id: string; items: Item[] } | null> {
     const wanted = rootTs ? `ch:${channel}:${rootTs}` : `dm:${channel}`;
-    const { sessions } = await this.listSessions();
-    for (const s of sessions) {
-      try {
-        const full = await this.getSession(s.id);
-        if (full.session?.threadRef === wanted) return { id: s.id, items: full.items };
-      } catch {
-        void 0;
-      }
-    }
-    return null;
+    return (await this.findSessionsByThread([wanted])).get(wanted) ?? null;
   }
 }

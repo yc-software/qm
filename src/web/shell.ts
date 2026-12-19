@@ -7,12 +7,18 @@ import { fileURLToPath } from "node:url";
 import { analyticsHookConfig } from "../../plugins/chassis/src/analytics-config.ts";
 import { browserErrorConfig } from "../../plugins/chassis/src/browser-error-config.ts";
 import { injectBranding, type OrgBranding } from "../../plugins/chassis/src/branding.ts";
+import { isDnsLabel } from "../../plugins/chassis/src/dns-label.ts";
+import { linkedFileId } from "../../plugins/chassis/src/file-link.ts";
 import { escapeHtml, gzipAccepted, json, relayStream, sendBuffered } from "../../plugins/chassis/src/http.ts";
 import { readWebBundleLayout } from "../../cli/src/web-release.ts";
 import type { Config } from "../config.ts";
+import type { DirectoryStore } from "../directory/directory-store.ts";
 import { s3Client } from "../persistence/s3.ts";
+import { appHostLabel, appNameFromLabel } from "../tenants/app-handle.ts";
+import type { Tenant } from "../tenants/context.ts";
+import { tenantAppHandle } from "../tenants/settings.ts";
 import { jitteredBackoffMs } from "../util/async.ts";
-import { errMessage, reportFailure, swallowAs } from "../util/errors.ts";
+import { errMessage, reportFailure, reportFailureAs, swallowAs } from "../util/errors.ts";
 import {
   createLocalWebReleaseStore,
   createS3WebReleaseStore,
@@ -30,7 +36,7 @@ export interface WebReleases {
 
 export interface WebShell {
   release(): Promise<string | undefined>;
-  serve(req: IncomingMessage, res: ServerResponse): Promise<void>;
+  serve(req: IncomingMessage, res: ServerResponse, tenant?: Tenant): Promise<void>;
   sharePage(res: ServerResponse, status: number, transcript: unknown): Promise<void>;
 }
 
@@ -137,6 +143,7 @@ export function createWebShell(
   config: Config & { publicPort: number },
   env: NodeJS.ProcessEnv,
   branding: () => Promise<OrgBranding>,
+  tenantForAppHost: DirectoryStore["tenantForAppHost"],
   releases: WebReleases = bundledReleases(webReleaseStore(config)),
 ): WebShell {
   const csp = spaCsp(env, "'self'");
@@ -159,14 +166,14 @@ export function createWebShell(
     else res.destroy();
   }
 
-  async function document(res: ServerResponse, policy: string): Promise<void> {
+  async function document(res: ServerResponse, policy: string, name = "index.html"): Promise<void> {
     let html: string;
     let release: string;
     try {
       release = await releases.live();
-      html = await releases.document("index.html");
+      html = await releases.document(name);
     } catch (error) {
-      return unavailable(res, "index.html", error);
+      return unavailable(res, name, error);
     }
     const { "x-frame-options": framing, ...headers } = security(
       { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" },
@@ -233,14 +240,30 @@ export function createWebShell(
 
   return {
     release: () => releases.live().catch(swallowAs("web: live release lookup", undefined)),
-    async serve(req, res) {
+    async serve(req, res, tenant) {
       const url = new URL(req.url ?? "/", "http://localhost");
       const path = url.pathname;
       if (req.method !== "GET" || path.startsWith("/api/")) return json(res, 404, { error: "not found" });
       if (path === "/manifest.webmanifest") return manifest(res);
-      const slug = (url.searchParams.get("slug") ?? "").toLowerCase();
-      if ((path === "/app-edit" || path === "/app-share") && appsDomain && /^[a-z0-9-]{1,63}$/.test(slug))
-        return document(res, spaCsp(env, `'self' ${slug}.${appsDomain}`));
+      if (linkedFileId(path.split("/").slice(1), url.searchParams)) return document(res, csp, "file.html");
+      if (tenant && tenantForAppHost && appsDomain && (path === "/app-edit" || path === "/app-share")) {
+        const slug = (url.searchParams.get("slug") ?? "").toLowerCase();
+        const handle = tenantAppHandle();
+        if (isDnsLabel(slug)) {
+          const labels = (handle ? [appHostLabel(handle, slug), slug] : [slug]).filter(
+            (label) => isDnsLabel(label) && appNameFromLabel(label, handle) === slug,
+          );
+          const owners = await Promise.all(
+            labels.map((label) =>
+              tenantForAppHost(label).catch(reportFailureAs("web: app frame host lookup", undefined)),
+            ),
+          );
+          const hosts = labels
+            .filter((_, index) => owners[index] === tenant.id)
+            .map((label) => `${label}.${appsDomain}`);
+          if (hosts.length) return document(res, spaCsp(env, `'self' ${hosts.join(" ")}`));
+        }
+      }
       return serveStatic(res, path === "/" ? "/index.html" : path);
     },
     async sharePage(res, status, transcript) {

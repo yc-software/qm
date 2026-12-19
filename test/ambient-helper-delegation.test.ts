@@ -15,8 +15,12 @@ test("an unprompted wake's helper runs in its channel and reports back, out of o
     async runTurn(turn) {
       const tools = turn.tools.sessionSyscalls!;
       if (turn.session.parentSessionId) return { reply: "memo found", modelCalls: 1 };
-      if (!helper) helper = await tools.open({ task: "find the memo" }).then((o) => (o.ok ? o.sessionId : o.message));
-      else if (turn.session.threadRef.endsWith(":2"))
+      if (!helper) {
+        helper = await tools.open({ task: "find the memo" }).then((o) => (o.ok ? o.sessionId : o.message));
+        const kids = await tools.read({});
+        assert.ok(kids.ok && kids.mode === "children" && kids.children.some((c) => c.sessionId === helper));
+        assert.match(await tools.liveSubagents!(), /find the memo/i);
+      } else if (turn.session.threadRef.endsWith(":2"))
         seen.push(await tools.write({ target: helper, text: "stop" }), await tools.read({ target: helper }));
       else seen.push(...(await tools.receive!(0)).map((m) => m.text));
       return { reply: "done", modelCalls: 1 };

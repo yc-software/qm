@@ -2,14 +2,18 @@ import {
   connectorHandle,
   credentialHandle,
   KeychainError,
+  mayListUnshared,
+  turnScopeGrants,
+  unsharedCredentials,
   renderAskNotice,
   type CredentialFieldInput,
   type CredentialFile,
   type GrantMode,
 } from "../../credentials/keychain.ts";
-import { parseScopeId } from "../../types.ts";
+import { parseScopeId, wornOn } from "../../types.ts";
+import { personaWornBy } from "../../personas/persona-service.ts";
 import { actionApproved } from "../action-approval.ts";
-import { samePerson } from "../../directory/person.ts";
+import { personKey, samePerson } from "../../directory/person.ts";
 import { approvalCardDestination } from "../../credentials/keychain-approval.ts";
 import { sendJson } from "../http.ts";
 import { normalizeInboundExpiresAt } from "../expiry.ts";
@@ -24,6 +28,7 @@ import {
 } from "./shared.ts";
 import { swallowAs } from "../../util/errors.ts";
 import { cronIdOf } from "../../sessions/session-store.ts";
+import { decisionRecipient } from "../../triggers/keychain-ask.ts";
 import { connectorHostLabel } from "../../connectors/oauth.ts";
 import type { DirectoryMember } from "../../directory/directory-store.ts";
 
@@ -257,6 +262,28 @@ const revokeGrant = keychainRoute(async (ctx, kc, { actorId, scopeId }) => {
 
 type KeychainStore = NonNullable<ApiCtx["deps"]["keychain"]>;
 
+const listUnshared = keychainRoute(async ({ res, app }, kc, capability) => {
+  const { actorId, scopeId, personaScope } = capability;
+  if (!mayListUnshared(capability))
+    throw new KeychainError(403, "credentials can't be listed in bot-started work or with outside guests present");
+  const here = new Set((await app.currentScopeMembers(scopeId))?.map((p) => personKey(p.id)));
+  const { kind } = parseScopeId(scopeId);
+  const member =
+    kind === "channel" || kind === "group" ? here.has(personKey(actorId)) : await app.belongsToScope(actorId, scopeId);
+  if (!member) throw new KeychainError(403, "listing needs current membership in this conversation");
+  const keychainMembers = (capability.keychainMembers ?? []).filter((p) => here.has(personKey(p.id)));
+  const ids = [actorId, ...keychainMembers.map((p) => p.id)];
+  const [entriesByOwner, connectorsByOwner, grants] = await Promise.all([
+    kc.listByOwners(ids),
+    kc.listConnectorsByOwners(ids),
+    turnScopeGrants(kc, scopeId, personaScope, false),
+  ]);
+  const shared = new Set(grants.map((row) => row.credential.id));
+  return sendJson(res, 200, {
+    credentials: unsharedCredentials({ ...capability, keychainMembers }, { entriesByOwner, connectorsByOwner }, shared),
+  });
+});
+
 async function askableCredentials(
   kc: KeychainStore,
   ownerId: string,
@@ -374,18 +401,27 @@ const createAsk = keychainRoute(async (ctx, kc, capability) => {
   const cronId = cronIdOf(capability.threadRef);
   const cron = cronId ? await app.getCron(cronId) : null;
   const dest = resolveCapabilityDestination(capability, undefined);
-  const requesterDestination =
+  const home =
     (dest.ok && dest.destination) || (cron?.ownerScopeId === capability.scopeId ? cron.destination : undefined);
   const originRun = capability.runId ? await deps.runs.get(capability.runId) : null;
+  const persona = cron
+    ? await personaWornBy(
+        { personas: app.personas, errors: deps.errors },
+        originRun?.request.personaId,
+        actorId,
+        capability.scopeId,
+        `a credential ask from cron ${cron.id}`,
+      )
+    : undefined;
+  const requesterDestination = home && persona ? wornOn(home, persona) : home;
   const requesterSeq = originRun && originRun.sessionId === capability.threadRef ? originRun?.turnUserSeq : null;
   const runRequest = originRun && originRun.sessionId === capability.threadRef ? originRun.request : undefined;
   const humanOrigin = runRequest?.origin.kind === "human" ? runRequest.origin : undefined;
   const requesterMessageTs = humanOrigin?.messageTs;
   const author = runRequest?.surfaceOrigin?.author;
+  const ownerSpoke = !!humanOrigin && samePerson(runRequest?.actor.id, cred.ownerId);
   const ownerSurfaceUser =
-    humanOrigin && samePerson(runRequest?.actor.id, cred.ownerId) && author?.id
-      ? { surface: author.surface, account: author.account, id: author.id }
-      : undefined;
+    ownerSpoke && author?.id ? { surface: author.surface, account: author.account, id: author.id } : undefined;
   const { ask, existing } = await kc.createAsk({
     credentialId: cred.id,
     requesterId: actorId,
@@ -393,6 +429,7 @@ const createAsk = keychainRoute(async (ctx, kc, capability) => {
     ...(requesterSeq != null ? { requesterSeq } : {}),
     ...(requesterMessageTs ? { requesterMessageTs } : {}),
     ...(ownerSurfaceUser ? { ownerSurfaceUser } : {}),
+    ...(ownerSpoke ? { ownerSpoke } : {}),
     ...(requesterDestination ? { requesterDestination } : {}),
     ...(capability.threadRef ? { requesterThreadRef: capability.threadRef } : {}),
     purpose: b.purpose,
@@ -423,7 +460,23 @@ const createAsk = keychainRoute(async (ctx, kc, capability) => {
       scopeLabel: capability.scopeId,
     });
   }
-  return sendJson(res, 200, { ask, existing });
+  const recipient = ask.status === "pending" && (await decisionRecipient(deps.sessions, ask.requesterThreadRef));
+  const told =
+    recipient === null
+      ? "No session is woken when the owner approves or denies."
+      : "When the owner approves or denies, the main conversation is told, not this session.";
+  return sendJson(res, 200, {
+    ask,
+    existing,
+    ...(ask.status === "pending"
+      ? {
+          message:
+            recipient && !recipient.subagent
+              ? "Requested. Don't wait for it: carry on with anything that doesn't need this credential, or end your turn. You'll be woken in this session when the owner approves or denies."
+              : `Requested. Don't wait for it: finish what doesn't need this credential and report back. ${told}`,
+        }
+      : {}),
+  });
 });
 
 const listAsks = keychainRoute(async ({ res }, kc, { actorId, scopeId }) => {
@@ -472,6 +525,7 @@ export const keychainRoutes: ReadonlyArray<Route<ApiCtx>> = [
     handle: releaseWriter,
   },
   { method: "GET", path: "/v1/keychain/credentials", auth: "either", handle: listCredentials },
+  { method: "GET", path: "/v1/keychain/unshared", auth: "either", handle: listUnshared },
   {
     method: "GET",
     path: "/v1/keychain/overview",

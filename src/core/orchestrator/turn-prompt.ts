@@ -1,16 +1,27 @@
-import { samePerson, personKey } from "../../directory/person.ts";
-import type { DirectoryMember } from "../../directory/directory-store.ts";
-import { renderKeychainManifest } from "../../credentials/keychain.ts";
+import { samePerson, personKey, rosterIds } from "../../directory/person.ts";
+import type { DirectoryMember, DirectoryStore } from "../../directory/directory-store.ts";
+import {
+  renderAskResolutions,
+  renderKeychainManifest,
+  resolvedAsksSince,
+  mayListUnshared,
+  unsharedCredentials,
+  visibleCredentialLabel,
+  type AskResolutionNotice,
+  type KeychainCredentialMeta,
+  type KeychainManifestEntry,
+} from "../../credentials/keychain.ts";
 import { loadProtocolFile } from "../../resolution/prompt-vars.ts";
 import { isolationBrief } from "../../sessions/child-isolation.ts";
 import { firedByPoll } from "../../triggers/run-trigger.ts";
 import type { ScopeId, Session } from "../../types.ts";
 import { isAgentReply, isNarration, isShownReply, typedBy, type Item, type NewItem } from "../../sessions/items.ts";
-import { snippet } from "../../util/text.ts";
+import { singleLine, snippet } from "../../util/text.ts";
 import { conversationWebUrl } from "../../util/conversation-links.ts";
 import { adminStatusFromGrants } from "../../admin/admin-service.ts";
 import { swallowAs } from "../../util/errors.ts";
 import { SIDE_CHAT_GUIDANCE, sideChatContext } from "../side-chat-context.ts";
+import type { CapabilityClaims } from "../../auth/capability-token.ts";
 import type { mintTurnCapabilities } from "./capability-tokens.ts";
 import type { CredentialCatalog } from "./credential-catalog.ts";
 import {
@@ -158,14 +169,16 @@ export async function rewriteTargets(
   tenant: TurnCapabilities["tenant"],
   personId: string,
   history: readonly Item[],
+  delegatingRunId?: string,
 ): Promise<Item[]> {
   const since = history.slice(history.findLastIndex(typedBy) + 1);
   const replaced = supersededIn(since);
   const spoken = since.filter((item) => isSpoken(item) && !!item.turnId && !replaced.has(item.seq));
   if (!spoken.length) return [];
-  const sources = await deps.runs?.requestSources(tenant, [...new Set(spoken.map((item) => item.turnId!))]);
+  const sources = await deps.runs.requestSources(tenant, [...new Set(spoken.map((item) => item.turnId!))]);
   return spoken.filter((item) => {
-    const source = sources?.get(item.turnId!);
+    const source = sources.get(item.turnId!);
+    if (delegatingRunId && item.turnId !== delegatingRunId && source?.delegatingRunId !== delegatingRunId) return false;
     return !!source && samePerson(source.actorId, personId) && !firedByPoll(source);
   });
 }
@@ -196,20 +209,20 @@ export function wakeTurnEvent(childWake: boolean, replies: readonly Item[]): str
 export async function conversationRoster(
   actor: OrchestratorInput["actor"],
   conversation: OrchestratorInput["conversation"],
-  directoryIndex: () => Promise<Map<string, DirectoryMember>>,
+  directory: Pick<DirectoryStore, "getMany">,
 ): Promise<DirectoryMember[]> {
   const audienceMembers = conversation.audience.filter((p) => p.type === "internal");
   const participants = [
     ...(audienceMembers.some((p) => samePerson(p.id, actor.id)) ? [] : [actor]),
     ...audienceMembers,
   ];
-  const index = await directoryIndex();
+  const found = [...(await directory.getMany([...new Set(participants.flatMap((p) => rosterIds(p.id)))])).values()];
   const seen = new Set<string>();
   const resolved: DirectoryMember[] = [];
   for (const p of participants) {
     if (seen.has(personKey(p.id))) continue;
     seen.add(personKey(p.id));
-    const m = index.get(personKey(p.id));
+    const m = found.find((member) => samePerson(member.principalId, p.id));
     if (m) resolved.push(m);
     else if (p.displayName) resolved.push({ principalId: p.id, displayName: p.displayName, type: "internal" });
   }
@@ -238,13 +251,37 @@ export async function conversationKeychain(
 
 type ConversationKeychain = Awaited<ReturnType<typeof conversationKeychain>>;
 
+export async function resolveAskNotice(
+  deps: Pick<OrchestratorDeps, "keychain">,
+  keychain: ConversationKeychain | undefined,
+  grants: ReadonlyArray<{ credential: KeychainCredentialMeta }>,
+  since: number,
+  nameOf: (id: string) => string | undefined,
+): Promise<AskResolutionNotice> {
+  if (!deps.keychain || !keychain) return { text: "", owners: [], credentials: [] };
+  const resolved = resolvedAsksSince(keychain.asks, since);
+  if (!resolved.length) return { text: "", owners: [], credentials: [] };
+  const byId = new Map<string, KeychainCredentialMeta>();
+  for (const entries of keychain.entriesByOwner.values()) for (const entry of entries) byId.set(entry.id, entry);
+  for (const { credential } of grants) byId.set(credential.id, credential);
+  const missing = [...new Set(resolved.map((ask) => ask.credentialId))].filter((id) => !byId.has(id));
+  if (missing.length) {
+    for (const [id, cred] of await deps.keychain.getCredentials(missing)) byId.set(id, cred);
+  }
+  return renderAskResolutions(
+    resolved,
+    (id) => nameOf(id) ?? id,
+    (id) => byId.get(id),
+  );
+}
+
 export function keychainOwners(
   keychain: ConversationKeychain | undefined,
   grants: ReadonlyArray<{ credential: { ownerId: string } }>,
-  nameOf: (id: string) => string | undefined,
+  askOwners: ReadonlyArray<{ id: string; name?: string }> = [],
 ): Array<{ id: string; name?: string }> {
   if (!keychain) return [];
-  const { members, connectorsByOwner, asks } = keychain;
+  const { members, connectorsByOwner } = keychain;
   const granted = new Set(grants.map(({ credential }) => personKey(credential.ownerId)));
   return [
     ...members
@@ -254,8 +291,37 @@ export function keychainOwners(
           connectorsByOwner.get(m.id)?.some((c: { needsReconnect?: boolean }) => c.needsReconnect),
       )
       .map((m) => ({ id: m.id, name: m.displayName })),
-    ...asks.filter((ask) => ask.status !== "pending").map((ask) => ({ id: ask.ownerId, name: nameOf(ask.ownerId) })),
+    ...askOwners,
   ];
+}
+
+export function mergeCredentialLabels<T extends { id: string; ownerId: string; label: string }>(
+  ...groups: ReadonlyArray<readonly T[]>
+): T[] {
+  const seen = new Set<string>();
+  const merged: T[] = [];
+  for (const group of groups) {
+    for (const item of group) {
+      const key = `${item.id}\0${item.label}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(item);
+    }
+  }
+  return merged;
+}
+
+export function keychainCredentialLabels(
+  grants: ReadonlyArray<{ credential: KeychainCredentialMeta }>,
+): Array<{ id: string; ownerId: string; service: string; label: string }> {
+  return mergeCredentialLabels(
+    grants.flatMap(({ credential }) => {
+      const label = visibleCredentialLabel(credential);
+      return label
+        ? [{ id: credential.id, ownerId: credential.ownerId, service: singleLine(credential.service), label }]
+        : [];
+    }),
+  );
 }
 
 export async function addConversationBlocks(turn: {
@@ -271,7 +337,12 @@ export async function addConversationBlocks(turn: {
   rosterMembers: DirectoryMember[] | undefined;
   keychain: ConversationKeychain | undefined;
   keychainNames: ReadonlyArray<{ id: string }>;
-}): Promise<void> {
+  screenedCredentials?: ReadonlyMap<string, { service: string; label: string }>;
+  control?: Pick<
+    CapabilityClaims,
+    "actorId" | "botActor" | "internalAudience" | "ownerConnections" | "keychainMembers"
+  >;
+}): Promise<{ manifestEntries: KeychainManifestEntry[] }> {
   const {
     deps,
     actor,
@@ -285,23 +356,73 @@ export async function addConversationBlocks(turn: {
     rosterMembers,
     keychain,
     keychainNames,
+    screenedCredentials,
+    control,
   } = turn;
   const rosterBlock = rosterMembers && renderConversationRoster(rosterMembers);
   if (rosterBlock) turnContextBlocks["Who's in this conversation"] = rosterBlock;
-  if (!keychain || !(deps.keychain || credentialDescriptions.length)) return;
+  if (!keychain || !(deps.keychain || credentialDescriptions.length)) return { manifestEntries: [] };
   const named = new Set([actor, ...keychainNames].map(({ id }) => personKey(id)));
-  const keychainBlock = renderKeychainManifest({
+  const blockedIds = new Set<string>();
+  const allowedIds = new Set<string>();
+  for (const connectors of keychain.connectorsByOwner?.values() ?? [])
+    for (const connector of connectors) allowedIds.add(connector.credentialId);
+  const allowedCredential = <T extends KeychainCredentialMeta>(credential: T): T | null => {
+    const label = visibleCredentialLabel(credential);
+    if (!screenedCredentials || !label || samePerson(credential.ownerId, actor.id)) {
+      allowedIds.add(credential.id);
+      return credential;
+    }
+    const screened = screenedCredentials.get(credential.id);
+    if (!screened || screened.service !== singleLine(credential.service)) {
+      blockedIds.add(credential.id);
+      return null;
+    }
+    allowedIds.add(credential.id);
+    if (screened.label === label) return credential;
+    const { accountLabel: _accountLabel, ...rest } = credential;
+    return rest as T;
+  };
+  const grants = external ? [] : await scopeKeychainGrants();
+  const scopeGrants = grants.flatMap((row) => {
+    const credential = allowedCredential(row.credential);
+    return credential ? [{ ...row, credential }] : [];
+  });
+  const unshared =
+    control && mayListUnshared(control)
+      ? unsharedCredentials(control, keychain, new Set(grants.map((row) => row.credential.id))).length
+      : 0;
+  const entriesByOwner = new Map(
+    [...keychain.entriesByOwner].map(([ownerId, entries]) => [
+      ownerId,
+      (entries as KeychainCredentialMeta[]).flatMap((entry) => {
+        const credential = allowedCredential(entry);
+        return credential ? [credential] : [];
+      }),
+    ]),
+  );
+  const execution = credentialDescriptions.filter(
+    (entry) =>
+      !entry.credentialId ||
+      (!blockedIds.has(entry.credentialId) &&
+        (samePerson(entry.ownerId, actor.id) ||
+          samePerson(entry.ownerId, "Organization") ||
+          allowedIds.has(entry.credentialId))),
+  );
+  const manifest = renderKeychainManifest({
     scopeId,
     conversationKind: conversation.kind,
     openOwnerKeychain,
     actorId: actor.id,
     members: keychain.members.map((m) => (named.has(personKey(m.id)) ? m : { id: m.id })),
-    entriesByOwner: keychain.entriesByOwner,
+    entriesByOwner,
     connectorsByOwner: keychain.connectorsByOwner,
-    scopeGrants: external ? [] : await scopeKeychainGrants(),
-    execution: credentialDescriptions,
+    scopeGrants,
+    unshared,
+    execution,
   });
-  if (keychainBlock) turnContextBlocks["Credentials"] = keychainBlock;
+  if (manifest.text) turnContextBlocks["Credentials"] = manifest.text;
+  return { manifestEntries: manifest.entries };
 }
 
 export function forkTurnEvent(

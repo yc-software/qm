@@ -12,6 +12,11 @@ requiredCapabilities:
 Use this skill when the user asks to inspect repos, issues, pull requests, merge
 requests, code history, branches, or to make a small code change in a hosted repo.
 
+When Auto-pilot is on, follow the `auto-pilot` skill for delivery of
+this conversation's change. Use the git proxy and credential broker for GitHub,
+including `GET /user` to verify identity. A missing local `gh` login is expected:
+don't start a sign-in for it. The native GitHub examples below are for other turns.
+
 ## Choose the account deliberately
 
 Use the current credential manifest to choose an account authorized for this conversation
@@ -25,7 +30,8 @@ a write, ask. Do not infer permission from a login merely being present on the c
   configuration; a CLI API identity alone does not prove which account Git will use.
 - **Personal saved token** (a handle whose credentials line says `git proxy`):
   select that handle in `execute.credentials` and use it as `<slug>` in the core-hosted
-  remote from the `use-shared-credential` skill. Core adds the token on the wire. Never
+  remote from the `use-shared-credential` skill. The same handle calls `https://api.github.com`
+  through that skill's JSON broker. Core adds the token on the wire. Never
   put a token in a remote URL, `git config`, or a credential helper.
 - **Shared org credential:** if listed in the prompt, select its slug and use the
   core-hosted smart HTTP remote in the `use-shared-credential` skill. This uses
@@ -88,9 +94,10 @@ prepare the branch and summary first.
 
 ## Writes require approval
 
-Pushing branches, creating PRs/MRs, merging, closing issues, editing labels, changing
-repo settings, releases, or workflows are writes. Ask for approval before running the
-write command.
+Ask before writes (including pushes, PRs/MRs, merges, labels, issue closures,
+settings, releases and workflows). For Auto-pilot's own reviewed change, use its
+`review.md` and `approve.md` instead for the push, PR and merge. This does not
+approve other writes or override a person's limits.
 
 After approval:
 
@@ -110,7 +117,9 @@ Report the final URL and leave enough context for review.
 
 ## Wait for GitHub CI
 
-Use the bundled helper instead of a bare `gh pr checks --watch` or a handwritten
+With Auto-pilot, use the broker per `approve.md` and the GitHub merge checklist below, not the native `gh` watcher.
+
+Otherwise use the bundled helper instead of a bare `gh pr checks --watch` or a handwritten
 shell loop. Use the absolute directory reported by the skill read in place of
 `<skill dir>`. It is one blocking watcher process, not repeated agent turns:
 
@@ -131,20 +140,23 @@ recognized transient transport/server errors with bounded backoff. Pending check
 remain pending. Real CI failures, authentication/authorization failures, changed heads,
 unknown errors, exhausted retries, and deadline expiry all stop with nonzero status.
 Explicit API rate limits stop as `rate_limited`, not authentication errors.
-Empty check sets, skipped checks, and cancelled checks are not successful evidence.
 Do not interpret an exit code alone as "checks concluded": read the status record.
 Do not suppress a nonzero exit or print a success marker after it. Keep `set -e`.
 
-Success means the checks observed for the expected head passed, not permission to
-merge. Re-read checks and review threads immediately before merging. Wait for async
-reviewers on that exact head; resolve findings and complete any review the repo
-requires. After any push or head change, discard old success/review evidence and repeat.
-Only merge when all gates pass, with GitHub's atomic head guard:
+## GitHub merge checklist
+
+Watcher success is not permission to merge. Complete the repo's reviews and wait
+for async reviewers on the exact head. Resolve actionable findings. Immediately
+before merging, re-read GitHub's checks and review threads. Require passing checks
+and no unresolved findings; empty, skipped or cancelled checks aren't passes.
+After a push or head change, discard old results and repeat. Follow branch
+protection and use GitHub's atomic head guard. Never use platform auto-merge.
+
+With Auto-pilot use the broker in `approve.md`. Otherwise, once authorized:
 
 ```bash
 gh pr merge NUMBER --repo OWNER/REPO --squash --match-head-commit REVIEWED_HEAD_SHA
 ```
 
-On a branch that requires a merge queue, this queues the PR; it is merged only once
-GitHub shows it as merged. Never use auto-merge or bypass repository gates. This
-helper does not retry GitLab commands or change their authentication behavior.
+A queued PR isn't merged until GitHub confirms the merge. The watcher doesn't
+retry GitLab commands or change their authentication behavior.

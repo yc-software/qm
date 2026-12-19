@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { escapeHtml, json } from "../../chassis/src/http.ts";
 import { errMessage } from "../../chassis/src/errors.ts";
 import { HARBOUR_SCENE_PATH, HARBOUR_STYLE, harbourScene } from "../../chassis/src/harbour.ts";
+import { DESKTOP_LAUNCH_SCRIPT } from "./desktop-login.ts";
 
 let brandSource: () => string | undefined = () => undefined;
 export function setCardBrandSource(source: () => string | undefined): void {
@@ -81,6 +82,21 @@ export function noWorkspaceHtml(email: string | null): string {
   });
 }
 
+export function noCompanyHtml(signedIn: boolean): string {
+  return cardPage({
+    title: "No access",
+    heading: "This account can't open that company's workspace",
+    msg: "The link you followed is for a company this account isn't a member of.",
+    icon: LOCK_ICON,
+    actions: signedIn
+      ? `<form method="post" action="/auth/logout"><button class="btn primary" type="submit">Sign out</button></form>`
+      : `<a class="btn primary" href="/auth/login">Sign in with a different account</a>`,
+    help: signedIn
+      ? "Sign out, then open the link again to sign in as a member of that company."
+      : "If you expected access, ask someone in that company's workspace to add you.",
+  });
+}
+
 export function signInErrorHtml(
   detail: string,
   retryPath: "/auth/login" | "/auth/trusted/login" = "/auth/login",
@@ -94,6 +110,25 @@ export function signInErrorHtml(
     extra: `<p class="reason"><strong>Details</strong>${escapeHtml(detail)}</p>`,
     actions: `<a class="btn primary" href="${retryPath}">Try signing in again</a>`,
     help: "Still stuck? Check that your account has access, then contact your admin.",
+  });
+}
+
+export function iosInstallUrl(raw: string | undefined): string | null {
+  const url = URL.parse(raw?.trim() ?? "");
+  return url?.protocol === "https:" && !url.username && !url.password ? url.href : null;
+}
+
+export function iosLinkHtml(origin: string, installUrl: string | null): string {
+  const link = new URL("qm://workspace");
+  link.searchParams.set("origin", origin);
+  const install = installUrl ? `<a class="btn ghost" href="${escapeHtml(installUrl)}">Get the app</a>` : "";
+  return cardPage({
+    title: "Open in QM",
+    heading: `Open ${new URL(origin).host} in QM`,
+    msg: "This points the QM iPhone app at this workspace. QM asks you to confirm before it switches.",
+    icon: LOCK_ICON,
+    actions: `<a id="desktop-launch" class="btn primary" href="${escapeHtml(link.href)}">Open in QM</a>${install}<script>${DESKTOP_LAUNCH_SCRIPT}</script>`,
+    help: "Nothing happened? Install the QM iPhone app, then come back here and tap Open in QM.",
   });
 }
 
@@ -126,6 +161,42 @@ function providerLabel(provider: string): string {
   return provider ? provider.charAt(0).toUpperCase() + provider.slice(1) : "this app";
 }
 
+export const OTHER_WORKSPACE = {
+  title: "This link belongs to a different workspace",
+  body: "Sign in to the workspace where the agent asked for it, then open the link again.",
+};
+
+function selfConnectAction(provider: string, label: string): string {
+  return `<a class="btn primary" href="/connect/${encodeURIComponent(provider)}/self-connect">Connect my ${escapeHtml(label)}</a>`;
+}
+
+export function connectImpersonatingHtml(): string {
+  return connectPage({
+    title: "Can't connect while impersonating",
+    body: "Stop impersonating, then connect this account yourself.",
+    action: `<form method="post" action="/auth/impersonate/stop"><button class="btn primary" type="submit">Exit impersonation</button></form>`,
+    icon: LOCK_ICON,
+  });
+}
+
+export function connectWrongAccountHtml(o: { provider: string; label?: string }): string {
+  const prov = o.label ?? providerLabel(o.provider);
+  return connectPage({
+    title: "This connection was started by someone else",
+    body: `You're signed in as a different account than the one that started connecting ${prov}. No tokens were saved.`,
+    action: selfConnectAction(o.provider, prov),
+    icon: LOCK_ICON,
+  });
+}
+
+export function connectOtherWorkspaceHtml(): string {
+  return connectPage({
+    title: "This connection belongs to a different workspace",
+    body: "Sign in to the workspace where you started this connection, then start connecting again.",
+    icon: LOCK_ICON,
+  });
+}
+
 export function connectErrorHtml(detail: string): string {
   return connectPage({ title: "Can't connect", body: detail });
 }
@@ -143,7 +214,7 @@ export function connectWrongRecipientHtml(o: { provider: string; alreadyConnecte
   return connectPage({
     title: "This link was for someone else",
     body: `This connect link was created for a different teammate. Want to connect your own ${prov} instead?`,
-    action: `<a class="btn primary" href="/connect/${encodeURIComponent(o.provider)}/self-connect">Connect my ${escapeHtml(prov)}</a>`,
+    action: selfConnectAction(o.provider, prov),
     icon: LOCK_ICON,
   });
 }

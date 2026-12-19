@@ -1,6 +1,6 @@
 import { trimTrailingSlashes } from "./text.ts";
 
-function webUiUrl(publicWebUrl: string | undefined, path: string): string | undefined {
+export function webUiUrl(publicWebUrl: string | undefined, path: string): string | undefined {
   const raw = publicWebUrl?.trim();
   if (!raw || !/^https?:\/\//i.test(raw) || /[?#]/.test(raw)) return undefined;
   try {
@@ -18,6 +18,5 @@ export function conversationWebUrl(publicWebUrl: string | undefined, sessionId: 
 }
 
 export function fileWebUrl(publicWebUrl: string | undefined, fileId: string): string | undefined {
-  const files = webUiUrl(publicWebUrl, "/files");
-  return files && `${files}?file=${encodeURIComponent(fileId)}`;
+  return webUiUrl(publicWebUrl, `/files/${encodeURIComponent(fileId)}`);
 }
