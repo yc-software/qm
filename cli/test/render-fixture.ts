@@ -418,6 +418,14 @@ function diskRequest(state: RenderState, d: Deployment, { path, method, body }: 
   return empty();
 }
 
+function sandboxRequest(_state: RenderState, _d: Deployment, { path, method }: Call) {
+  if (method !== "GET") return undefined;
+  if (path === "/sandbox-groups")
+    return Response.json([{ sandboxGroup: { id: "sbg-acme", name: "qm", region: "oregon", isDefault: true } }]);
+  if (path === "/sandboxes" || path === "/shared-filesystems") return Response.json([]);
+  return undefined;
+}
+
 function logRequest(state: RenderState, d: Deployment, { path }: Call) {
   if (path !== "/logs") return undefined;
   return Response.json({
@@ -432,6 +440,7 @@ const renderHandlers: Handler[] = [
   createService,
   serviceRequest,
   diskRequest,
+  sandboxRequest,
   logRequest,
 ];
 

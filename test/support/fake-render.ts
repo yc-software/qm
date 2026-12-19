@@ -1,4 +1,13 @@
-import { SandboxImageInUseError, SandboxSnapshotNotFoundError, type SandboxSnapshotKind } from "@renderinc/sdk";
+import {
+  SandboxImageFailedError,
+  SandboxImageInUseError,
+  SandboxImageNotFoundError,
+  SandboxPortNotExposedError,
+  type SandboxSharedFilesystem,
+  SandboxSnapshotNotFoundError,
+  SandboxSnapshotNotReadyError,
+  type SandboxSnapshotKind,
+} from "@renderinc/sdk";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
@@ -13,8 +22,8 @@ import {
   type RenderSandboxInfo,
   type RenderSnapshot,
 } from "../../src/sandbox/render-client.ts";
-import type { RenderApi } from "../../src/deploy/render-api.ts";
 import type { PublishedApp } from "../../src/deploy/deploy-store.ts";
+import { parseTar } from "../../src/sandbox/tar.ts";
 import { scopeId } from "../../src/types.ts";
 
 export function fakeApp(versions: PublishedApp["versions"] = []): PublishedApp {
@@ -29,34 +38,13 @@ export function fakeApp(versions: PublishedApp["versions"] = []): PublishedApp {
   };
 }
 
-export interface FakeRenderApiCall {
-  method: string;
-  path: string;
-  query: URLSearchParams;
-  body?: unknown;
-}
-
-export function createFakeRenderApi(
-  handle: (call: FakeRenderApiCall) => unknown,
-): RenderApi & { calls: FakeRenderApiCall[] } {
-  const calls: FakeRenderApiCall[] = [];
-  return {
-    calls,
-    async request<T>(method: string, path: string, body?: unknown): Promise<T | null> {
-      const url = new URL(path, "https://render.test");
-      const call = { method, path: url.pathname, query: url.searchParams, body };
-      calls.push(call);
-      return (await handle(call)) as T | null;
-    },
-  };
-}
-
 export function createFakeRender() {
   const execFileAsync = promisify(execFile);
   const root = mkdtempSync(join(tmpdir(), "fake-render-"));
   const sandboxes = new Map<string, RenderSandboxInfo>();
   const labels = new Map<string, { name?: string; createdAtMs: number }>();
   const allowlists = new Map<string, string[]>();
+  const sharedMounts = new Map<string, SandboxSharedFilesystem[]>();
   const snapshots = new Map<string, RenderSnapshot>();
   const snapshotSources = new Map<string, { sandboxId: string; name: string; kind: string; requestedAtMs: number }>();
   const images = new Map<string, RenderImage & { name: string; source: string }>();
@@ -81,6 +69,10 @@ export function createFakeRender() {
   };
   const mapped = (id: string, path: string): string => {
     if (path.startsWith(`${root}/`)) return path;
+    const shared = sharedMounts
+      .get(id)
+      ?.find((mount) => path === mount.mountPath || path.startsWith(`${mount.mountPath}/`));
+    if (shared) return join(root, "sfs", shared.name, path.slice(shared.mountPath.length));
     if (path.startsWith(`${RENDER_SCRIPT_DIR}/`)) return `${home(id)}${path}`;
     return path.replace(/^\/tmp\//, `${home(id)}/tmp/`).replace(/^\/root(?![A-Za-z0-9_-])/, home(id));
   };
@@ -142,18 +134,55 @@ export function createFakeRender() {
     return image;
   };
   const client: RenderClient = {
-    async create({ name, snapshotId, image, lifetimeSec, egressAllowlist, onCreated }) {
+    async create({
+      name,
+      snapshotId,
+      snapshotName,
+      image,
+      lifetimeSec,
+      exposePorts,
+      sharedFilesystems,
+      egressAllowlist,
+      onCreated,
+    }) {
       const id = `sbx-${sandboxes.size + 1}`;
+      const exposedPorts = exposePorts?.map((port) => ({ port, url: `https://${id}--${port}.example` }));
       const info: RenderSandboxInfo = {
         id,
         status: "running",
         expiresAtMs: lifetimeSec ? Date.now() + lifetimeSec * 1000 : Infinity,
+        ...(exposedPorts?.length ? { exposedPorts } : {}),
       };
-      if (snapshotId) {
-        if ((snapshots.get(snapshotId) ?? goldens.get(snapshotId))?.status !== "available")
+      let resolvedSnapshot = snapshotId;
+      if (!resolvedSnapshot && snapshotName) {
+        const named = [...snapshots.values()]
+          .filter((entry) => snapshotSources.get(entry.id)?.name === snapshotName)
+          .sort(
+            (a, b) => (snapshotSources.get(b.id)?.requestedAtMs ?? 0) - (snapshotSources.get(a.id)?.requestedAtMs ?? 0),
+          )[0];
+        if (!named)
+          throw new SandboxSnapshotNotFoundError(
+            `snapshot ${snapshotName} not found`,
+            404,
+            undefined,
+            "snapshot_not_found",
+          );
+        if (named.status !== "available")
+          throw new SandboxSnapshotNotReadyError(
+            `snapshot ${snapshotName} is ${named.status}`,
+            409,
+            undefined,
+            "snapshot_not_available",
+          );
+        resolvedSnapshot = named.id;
+      }
+      if (resolvedSnapshot) {
+        if ((snapshots.get(resolvedSnapshot) ?? goldens.get(resolvedSnapshot))?.status !== "available")
           throw new Error("checkpoint unavailable");
-        cpSync(join(root, snapshotId), home(id), { recursive: true });
+        cpSync(join(root, resolvedSnapshot), home(id), { recursive: true });
       } else if (image) {
+        if (!images.has(image))
+          throw new SandboxImageNotFoundError(`image ${image} not found`, 404, undefined, "build_not_found");
         if (images.get(image)?.status !== "succeeded") throw new Error(`image ${image} is not ready`);
         cpSync(join(root, image), home(id), { recursive: true });
       } else {
@@ -162,7 +191,11 @@ export function createFakeRender() {
       sandboxes.set(id, info);
       labels.set(id, { ...(name ? { name } : {}), createdAtMs: Date.now() });
       if (egressAllowlist) allowlists.set(id, egressAllowlist);
-      createdFrom.push(snapshotId ?? image);
+      if (sharedFilesystems?.length) {
+        sharedMounts.set(id, sharedFilesystems);
+        for (const mount of sharedFilesystems) mkdirSync(join(root, "sfs", mount.name), { recursive: true });
+      }
+      createdFrom.push(resolvedSnapshot ?? image);
       try {
         await onCreated?.(id);
       } catch (error) {
@@ -176,9 +209,23 @@ export function createFakeRender() {
       const image = startImport(source, name);
       return {
         id: image.id,
+        sandboxGroupId: "sbg-test",
         status: image.status,
         sourceDigest: image.sourceDigest,
         ...(image.status === "failed" ? { failureReason: importFailure } : {}),
+      };
+    },
+    async waitImage(ref) {
+      const image = images.get(ref.id);
+      if (!image) throw new SandboxImageNotFoundError(`image ${ref.id} not found`, 404, undefined, "build_not_found");
+      if (image.status === "failed")
+        throw new SandboxImageFailedError(`image ${ref.id} failed`, ref.id, importFailure ?? "import failed");
+      if (image.status !== "succeeded") throw new Error(`image ${ref.id} is still ${image.status}`);
+      return {
+        id: image.id,
+        sandboxGroupId: ref.sandboxGroupId ?? "sbg-test",
+        status: image.status,
+        sourceDigest: image.sourceDigest,
       };
     },
     async deleteImage(name, sourceDigest) {
@@ -196,6 +243,13 @@ export function createFakeRender() {
       if (!info) return null;
       const egressAllowlist = allowlists.get(id);
       return { ...info, ...(egressAllowlist ? { egressAllowlist } : {}) };
+    },
+    async publicUrl(id, port) {
+      const info = sandboxes.get(id);
+      const exposed = info?.exposedPorts?.find((entry) => entry.port === port);
+      if (!exposed)
+        throw new SandboxPortNotExposedError(`port ${port} not exposed`, 404, undefined, "port_not_exposed");
+      return exposed.url;
     },
     async listLive(name) {
       return [...sandboxes.values()]
@@ -215,6 +269,11 @@ export function createFakeRender() {
     async suspend(id) {
       requireRunning(id).status = "suspended";
     },
+    async execCommand(id, command) {
+      requireRunning(id);
+      commands.push(command);
+      return execute(id, command);
+    },
     async runScript(id, script) {
       requireRunning(id);
       commands.push(script);
@@ -229,6 +288,14 @@ export function createFakeRender() {
       const dest = mapped(id, path);
       mkdirSync(dirname(dest), { recursive: true });
       writeFileSync(dest, data);
+    },
+    async writeTarBytes(id, absDir, archive) {
+      requireRunning(id);
+      for (const entry of await parseTar(archive)) {
+        const dest = mapped(id, join(absDir, entry.path));
+        mkdirSync(dirname(dest), { recursive: true });
+        writeFileSync(dest, entry.data, entry.mode !== undefined ? { mode: entry.mode } : undefined);
+      }
     },
     async createSnapshot(id, name, kind) {
       requireRunning(id);
@@ -249,6 +316,14 @@ export function createFakeRender() {
         throw new Error("connection reset");
       }
       return { ...snapshot };
+    },
+    async findSnapshot(name) {
+      const match = [...snapshots.values()]
+        .filter((snapshot) => snapshot.status === "available" && snapshotSources.get(snapshot.id)?.name === name)
+        .sort(
+          (a, b) => (snapshotSources.get(b.id)?.requestedAtMs ?? 0) - (snapshotSources.get(a.id)?.requestedAtMs ?? 0),
+        )[0];
+      return match ? { ...match } : null;
     },
     async getSnapshot(snapshot) {
       const value = snapshots.get(snapshot.id);
@@ -309,6 +384,9 @@ export function createFakeRender() {
     allowlistOf(sandboxId: string) {
       return allowlists.get(sandboxId);
     },
+    sharedFilesystemsOf(sandboxId: string) {
+      return sharedMounts.get(sandboxId);
+    },
     nameOf(sandboxId: string) {
       return labels.get(sandboxId)?.name;
     },
@@ -340,7 +418,7 @@ export interface FakeRenderTokenRequest {
 export function serveFakeRenderApi(
   t: TestContext,
   fake: ReturnType<typeof createFakeRender>,
-  intercept?: (request: Request) => Response | undefined,
+  intercept?: (request: Request) => Response | Promise<Response | undefined> | undefined,
 ) {
   const tokenRequests: FakeRenderTokenRequest[] = [];
   const proxyCommands: string[] = [];
@@ -349,7 +427,7 @@ export function serveFakeRenderApi(
   let groupWithoutDefault = false;
   let groupCreates = 0;
   const uploads: Array<{ sandboxId: string; path: string; data: Buffer }> = [];
-  const lifetimes = new Map<string, { timeoutSeconds: number }>();
+  const lifetimes = new Map<string, { timeoutSeconds: number; idleTimeoutSeconds: number }>();
   const sandboxJson = (id: string) => ({
     id,
     name: fake.nameOf(id) ?? null,
@@ -360,7 +438,14 @@ export function serveFakeRenderApi(
       ? { type: "allow-list", rules: fake.allowlistOf(id)!.map((domain) => ({ domain, protocol: "https" })) }
       : { type: "allow-all" },
     timeoutSeconds: 86400,
+    idleTimeoutSeconds: 900,
     ...lifetimes.get(id),
+    ...(fake.sandboxes.get(id)!.exposedPorts
+      ? {
+          exposedPorts: fake.sandboxes.get(id)!.exposedPorts!.map(({ port, url }) => ({ protocol: "tcp", port, url })),
+        }
+      : {}),
+    ...(fake.sharedFilesystemsOf(id) ? { sharedFilesystems: fake.sharedFilesystemsOf(id) } : {}),
     createdAt: new Date(fake.createdAtMs(id)!).toISOString(),
   });
   const snapshotJson = (snapshot: RenderSnapshot) => ({
@@ -398,21 +483,41 @@ export function serveFakeRenderApi(
       const body = (await request.json()) as {
         name?: string;
         snapshotId?: string;
+        snapshotName?: string;
         buildId?: string;
         timeoutSeconds?: number;
+        idleTimeoutSeconds?: number;
+        exposePorts?: number[];
+        exposedPorts?: Array<{ port: number }>;
+        sharedFilesystems?: SandboxSharedFilesystem[];
         networkPolicy?: { type: string; rules?: Array<{ domain: string }> };
       };
-      const { id } = await fake.client.create({
-        ...(body.name ? { name: body.name } : {}),
-        ...(body.snapshotId ? { snapshotId: body.snapshotId } : {}),
-        ...(body.buildId ? { image: body.buildId } : {}),
-        ...(body.networkPolicy?.type === "allow-list"
-          ? { egressAllowlist: (body.networkPolicy.rules ?? []).map((rule) => rule.domain) }
-          : {}),
-        lifetimeSec: body.timeoutSeconds ?? 86400,
-      });
-      lifetimes.set(id, { timeoutSeconds: body.timeoutSeconds ?? 86400 });
-      return Response.json(sandboxJson(id), { status: 201 });
+      const ports = body.exposePorts ?? body.exposedPorts?.map((entry) => entry.port);
+      try {
+        const { id } = await fake.client.create({
+          ...(body.name ? { name: body.name } : {}),
+          ...(body.snapshotId ? { snapshotId: body.snapshotId } : {}),
+          ...(body.snapshotName ? { snapshotName: body.snapshotName } : {}),
+          ...(body.buildId ? { image: body.buildId } : {}),
+          ...(ports ? { exposePorts: ports } : {}),
+          ...(body.sharedFilesystems ? { sharedFilesystems: body.sharedFilesystems } : {}),
+          ...(body.networkPolicy?.type === "allow-list"
+            ? { egressAllowlist: (body.networkPolicy.rules ?? []).map((rule) => rule.domain) }
+            : {}),
+          lifetimeSec: body.timeoutSeconds ?? 86400,
+        });
+        lifetimes.set(id, {
+          timeoutSeconds: body.timeoutSeconds ?? 86400,
+          idleTimeoutSeconds: body.idleTimeoutSeconds ?? 900,
+        });
+        return Response.json(sandboxJson(id), { status: 201 });
+      } catch (error) {
+        if (error instanceof SandboxSnapshotNotFoundError || error instanceof SandboxImageNotFoundError)
+          return Response.json({ message: error.message, code: error.code }, { status: 404 });
+        if (error instanceof SandboxSnapshotNotReadyError)
+          return Response.json({ message: error.message, code: error.code }, { status: 409 });
+        throw error;
+      }
     }
     if (path === "/sandboxes" && request.method === "GET") {
       const statuses = new Set(query.getAll("status"));
@@ -422,6 +527,14 @@ export function serveFakeRenderApi(
       const start = query.has("cursor") ? matching.findIndex((info) => info.id === query.get("cursor")) + 1 : 0;
       const page = matching.slice(start, start + Number(query.get("limit") ?? 20));
       return Response.json(page.map((info) => ({ sandbox: sandboxJson(info.id), cursor: info.id })));
+    }
+    if ((match = /^\/sandboxes\/([^/]+)\/ports\/([0-9]+)$/.exec(path)) && request.method === "GET") {
+      const [, sandboxId, rawPort] = match;
+      if (!fake.sandboxes.has(sandboxId!)) return missing();
+      const exposed = fake.sandboxes.get(sandboxId!)!.exposedPorts?.find((entry) => entry.port === Number(rawPort));
+      return exposed
+        ? Response.json({ protocol: "tcp", port: exposed.port, url: exposed.url })
+        : Response.json({ message: "port not exposed", code: "port_not_exposed" }, { status: 404 });
     }
     if ((match = /^\/sandboxes\/([^/]+)$/.exec(path)))
       return fake.sandboxes.has(match[1]!) ? Response.json(sandboxJson(match[1]!)) : missing();
@@ -536,7 +649,9 @@ export function serveFakeRenderApi(
     if (request.method === "PUT") {
       const data = Buffer.from(await request.arrayBuffer());
       uploads.push({ sandboxId, path, data });
-      await fake.client.writeFileBytes(sandboxId, path, data);
+      if (request.headers.get("content-type") === "application/x-tar")
+        await fake.client.writeTarBytes(sandboxId, path, data);
+      else await fake.client.writeFileBytes(sandboxId, path, data);
       return new Response(null, { status: 204 });
     }
     const data = await fake.client.readFileBytes(sandboxId, path);
@@ -545,7 +660,7 @@ export function serveFakeRenderApi(
   t.mock.method(globalThis, "fetch", async (input: Request | string | URL, init?: RequestInit) => {
     const request = new Request(input, init);
     const url = new URL(request.url);
-    const intercepted = intercept?.(request);
+    const intercepted = await intercept?.(request);
     if (intercepted) return intercepted;
     if (url.hostname === "api.render.com") return api(request, url.pathname.replace(/^\/v1/, ""), url.searchParams);
     const proxy = /^(.+)\.sandbox\.test$/.exec(url.hostname);
