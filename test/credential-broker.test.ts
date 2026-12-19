@@ -656,9 +656,18 @@ test("a daily cap admits that many outbound calls per UTC day, then refuses with
   assert.equal(cap.calls.length, 3);
 });
 
-test("a capped credential refuses closed when no usage ledger can count its calls", async () => {
+test("a capped credential refuses closed when no usage ledger can count its calls", async (t) => {
   const capped = { reader: reader({ slug: "x-firehose", allowedPathPrefixes: ["/2/"], maxRequestsPerDay: 3 }) };
   assert.equal((await brokerCredentialCall(base(capped))).status, 503);
+  const log = t.mock.method(console, "error", () => {});
+  const usage = createPostgresCredentialUsageSink(testDatabaseUrl());
+  t.mock.method(usage, "admitDailyCall", async () => {
+    throw new TypeError("private failure", { cause: new Error("private cause") });
+  });
+  assert.equal((await brokerCredentialCall(base({ ...capped, usage }))).status, 503);
+  const output = JSON.stringify(log.mock.calls.map((c) => c.arguments));
+  assert.match(output, /TypeError/);
+  assert.doesNotMatch(output, /private/);
 });
 
 test("realBrokerFetch uses publicFetch and refuses private addresses before connecting", async (t) => {

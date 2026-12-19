@@ -1,7 +1,7 @@
 import type { WatchWrite } from "../cron/watch.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { isComposioHost, KeychainError } from "../credentials/keychain.ts";
-import { errMessage, swallow } from "../util/errors.ts";
+import { errMessage, errorCategory, swallow } from "../util/errors.ts";
 import { PrivateNetworkAddressError, publicFetch } from "../util/network.ts";
 import { createExactSecretValueMasker } from "../security/secret-masking.ts";
 import { redactSecrets } from "../../plugins/chassis/src/redact-secrets.ts";
@@ -339,7 +339,10 @@ export async function admitBrokerDailyCall(
     if (!usage) throw new Error("no usage ledger");
     admitted = await usage.admitDailyCall(tenant, slug, rec.maxRequestsPerDay);
   } catch (err) {
-    console.error(`[credential-broker] daily cap check failed for ${slug}:`, errMessage(err));
+    console.error(
+      `[credential-broker] daily cap check failed for ${slug}:`,
+      usage ? errorCategory(err) : "no usage ledger",
+    );
     return {
       status: 503,
       code: "daily_cap_unavailable",

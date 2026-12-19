@@ -6,9 +6,8 @@ import { personalCredentialId } from "../credentials/personal-git.ts";
 import { validWatchKey, watchSession } from "../cron/watch.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { Run } from "../runs/run-store.ts";
-import { constants } from "node:os";
 import { isDeepStrictEqual } from "node:util";
-import { swallow } from "../util/errors.ts";
+import { errorCategory, swallow } from "../util/errors.ts";
 import { ProviderTurnError } from "../core/turn-error.ts";
 import { isCommit } from "../util/git.ts";
 import { WatchConflict } from "../cron/cron-store.ts";
@@ -21,19 +20,10 @@ import { reviewedHead, type MergeTarget } from "./merge-gate.ts";
 class WatchError extends Error {}
 
 function diagnostic(error: unknown): string {
-  let reason = "unexpected failure";
-  if (error instanceof WatchError) reason = error.message;
-  else if (error instanceof WatchConflict) reason = error.reason;
-  else if (error instanceof ProviderTurnError) reason = error.code;
-  else if (error instanceof Error) {
-    reason = ["TimeoutError", "AbortError", "TypeError", "RangeError", "SyntaxError"].includes(error.name)
-      ? error.name
-      : "Error";
-    if ("code" in error && typeof error.code === "string" && Object.hasOwn(constants.errno, error.code))
-      reason += ` ${error.code}`;
-    if ("status" in error && typeof error.status === "number") reason += ` HTTP ${error.status}`;
-  }
-  return reason;
+  if (error instanceof WatchError) return error.message;
+  if (error instanceof WatchConflict) return error.reason;
+  if (error instanceof ProviderTurnError) return error.code;
+  return errorCategory(error);
 }
 
 function failed(stage: string) {
