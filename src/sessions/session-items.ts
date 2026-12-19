@@ -13,6 +13,7 @@ import type {
   TranscriptItem,
 } from "./session-store.ts";
 import { DuplicateCallError, userMessagePreview } from "./session-store.ts";
+import { CLEARED } from "../../plugins/chassis/src/main-chat.ts";
 import {
   authoredUserTurn,
   ITEM_COLUMNS,
@@ -66,7 +67,6 @@ const ITEM_FROM = "items i";
 const RETAINED_FROM = `coalesce((SELECT c.through_seq + 1 FROM items c
   WHERE c.tenant_id = ${TENANT} AND c.session_id = $1 AND c.kind = 'ContextCompaction'
     AND c.through_seq IS NOT NULL AND c.text IS NOT NULL ORDER BY c.seq DESC LIMIT 1), 0)`;
-const CLEARED = { mode: "cleared" };
 const LAST_CLEAR = `SELECT MAX(c.seq) FROM items c WHERE c.tenant_id = ${TENANT} AND c.session_id = $1
   AND c.kind = 'ContextCompaction' AND c.body @> '${JSON.stringify(CLEARED)}'`;
 const tsOf = (ms: string): string => `to_timestamp((${ms})::double precision / 1000)`;

@@ -1,7 +1,7 @@
 import type { FeatureFlagStore } from "../feature-flags.ts";
 import { personalScope, type Session } from "../types.ts";
 import type { Item } from "./items.ts";
-import { mainChatBot, PERSONAL_BOT } from "../../plugins/chassis/src/main-chat.ts";
+import { clearsChat, mainChatBot, PERSONAL_BOT } from "../../plugins/chassis/src/main-chat.ts";
 
 export function mainChatFrame(sessionLink: string | undefined): string {
   const linked = sessionLink ? `, linked as [title](${sessionLink}<sessionId>) so they can open it` : "";
@@ -13,9 +13,6 @@ export const reportToMainChat = (mainChatId: string): string =>
 
 export const MAIN_CHAT_CLEARED =
   "The person cleared this chat here. Treat what follows as a fresh start. Earlier entries are kept, not deleted: reopen them with history only if they ask about something from before.";
-
-const clearsChat = (item: Pick<Item, "kind" | "body">): boolean =>
-  item.kind === "ContextCompaction" && item.body.mode === "cleared";
 
 export const sinceCleared = <T extends Pick<Item, "kind" | "body">>(items: readonly T[]): T[] =>
   items.slice(items.findLastIndex(clearsChat) + 1);

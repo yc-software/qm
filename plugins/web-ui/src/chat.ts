@@ -7,6 +7,7 @@ import { viaLine } from "./via-label.ts";
 import { replyVersions, replyVersionsPanel, replyVersionsToggle, rowEntrySeqs } from "./reply-versions.ts";
 import { messageEntrySeqs, highlightMessage } from "./message-link.ts";
 import { appEditSlug } from "../../chassis/src/app-edit";
+import { clearsChat } from "../../chassis/src/main-chat";
 import { isConnectionReturn } from "./connection-return";
 import "./onboarding-welcome";
 import { MODEL_BUDGET_SPENT } from "./model-connect";
@@ -1672,7 +1673,7 @@ export function createChatSurface(
     return html`<div class="earlier-messages">
       <button
         class="earlier-messages-btn"
-        ?data-manual=${first?.kind === "ContextCompaction" && first.body.mode === "cleared"}
+        ?data-manual=${!!first && clearsChat(first)}
         ?disabled=${chatState.loadingEarlier}
         @click=${() => void loadEarlierMessages()}
       >

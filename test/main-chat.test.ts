@@ -9,6 +9,7 @@ import type { Agent } from "../src/agent/agent.ts";
 import { parseScopeId, type Session } from "../src/types.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
 import { settle } from "./support/settle.ts";
+import { cancelGoal, createGoalRecord } from "../src/agent/goal.ts";
 import { testConfig } from "./support/test-config.ts";
 
 test("each bot's main chat opens once titled, wears its bot, lists only its own sessions and hands work to sessions that report back", async (t) => {
@@ -167,6 +168,11 @@ test("each bot's main chat opens once titled, wears its bot, lists only its own 
     return [recalled.get(main.id), await shown()];
   };
   assert.deepEqual(await said("before"), [["before"], [true, false]]);
+  const goal = createGoalRecord({ objective: "ship it" });
+  await built.sessions.setGoal({ sessionId: main.id }, goal);
+  assert.equal(await clear(main.id), 409);
+  cancelGoal(goal, "done");
+  await built.sessions.setGoal({ sessionId: main.id }, goal);
   assert.deepEqual([await clear(plain), await clear(main.id), await clear(main.id)], [404, 200, 200]);
   assert.deepEqual(await shown(), [false, true]);
   assert.deepEqual(await said("after"), [["after"], [true, true]]);
