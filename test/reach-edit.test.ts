@@ -57,7 +57,7 @@ describe("POST /v1/reach with edit", () => {
       { principalId: "U-carol", displayName: "Carol", type: "internal" },
       { principalId: "U-alice", displayName: "Alice", type: "internal" },
     ]);
-    await built.app.upsertChannels([{ channelId: "C-eng", name: "eng" }]);
+    await built.app.upsertChannels([{ channelId: "C-eng", name: "eng" }], []);
     server = createServer(built.app, {
       ...testCore(built),
       replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),

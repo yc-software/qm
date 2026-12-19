@@ -44,6 +44,7 @@ function directory(
     async channelMember() {
       return false;
     },
+    rosterCoversAudience: async () => true,
     async resolveGroup(participants) {
       const want = key(participants);
       const hit = Object.entries(groups).find(([, ids]) => key(ids) === want);

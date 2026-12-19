@@ -451,6 +451,7 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
         resolveRecipient: (q) => deps.directory.resolve(q),
         resolveChannel: (q) => deps.directory.resolveChannel(q),
         channelMember: (c, p) => deps.directory.channelMember(c, p),
+        rosterCoversAudience: (c) => deps.directory.rosterCoversAudience(c),
         resolveGroup: (parts) => deps.directory.resolveGroupByParticipants(parts, SLACK),
         groupMember: (g, p) => deps.directory.groupMember(g, p),
         directoryMember: (p) => deps.directory.get(p),

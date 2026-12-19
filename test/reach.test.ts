@@ -67,6 +67,7 @@ function fakeDirectory(): ReachDirectory & {
     async channelMember(channelId, principalId) {
       return privateMembers[channelId]?.has(principalId) ?? false;
     },
+    rosterCoversAudience: async () => true,
     async channelPrivacy(channelId) {
       return channels.find((c) => c.channelId === channelId)?.isPrivate ?? false;
     },
