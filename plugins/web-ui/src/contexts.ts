@@ -19,8 +19,16 @@ import { errMessage, swallowAs } from "../../chassis/src/errors";
 import { actionSnippet, fieldSelect, formatBytes, menuSelect, relTime } from "./ui";
 import { chatSurfaceMark } from "./surface-mark";
 import { icon } from "./icons";
-import { appState, replacePanePreservingFocus, switchView, syncUrlFromState } from "./shell";
-import { groupDmTitle, loadScopeSessions, openSession, refreshSessions, sessionsState, startNewChat } from "./sessions";
+import { appState, botRailLayout, replacePanePreservingFocus, switchView, syncUrlFromState } from "./shell";
+import {
+  groupDmTitle,
+  liveThreads,
+  loadScopeSessions,
+  openSession,
+  refreshSessions,
+  sessionsState,
+  startNewChat,
+} from "./sessions";
 import { activityOf, sidebarSessions, surfaceOf } from "./session-list";
 import type { WebhookView } from "./webhooks";
 import type { CronView } from "./crons";
@@ -31,6 +39,8 @@ import { channelHeaderSection, loadChannelHeader, resetChannelHeader } from "./c
 import { tip } from "./tooltip";
 import { scopeName } from "./scope-labels";
 import { groupAvatarStackTpl } from "./group-avatars";
+import { browseChannel, browsedScope } from "./channel-details";
+import { channelBotAvatar, channelBots, currentChannels, type Channel } from "./channels";
 
 interface ScopeFile {
   id: string;
@@ -53,7 +63,7 @@ interface ScopeSkill {
   description: string;
   status: string;
 }
-interface ScopeResourcesView {
+export interface ScopeResourcesView {
   files: ScopeFile[];
   webhooks: WebhookView[];
   crons: CronView[];
@@ -258,7 +268,7 @@ function sessionsIn(scopeId: string): CoreSession[] {
     .sort((a, b) => activityOf(b) - activityOf(a));
 }
 
-function drawContexts(): void {
+export function drawContexts(): void {
   if (appState.currentView !== "contexts" || !appState.mainEl) return;
   const host = document.createElement("div");
   host.className = "pane contexts-pane";
@@ -280,6 +290,8 @@ function gridTpl(): TemplateResult {
     );
   };
   const contexts = contextsState.list.filter(matches);
+  const live = liveThreads();
+  const channels = new Map(botRailLayout() ? currentChannels().map((channel) => [channel.scopeId, channel]) : []);
   const groupOf = (context: CoreContext) => (context.kind === "personal" ? "personal" : "shared");
   const groups = [
     { key: "personal", label: "Personal" },
@@ -297,7 +309,7 @@ function gridTpl(): TemplateResult {
             <div class="project-group-head">
               ${g.label} <span class="project-group-count">· ${g.items.length}</span>
             </div>
-            ${g.items.map(contextRow)}
+            ${g.items.map((context) => contextRow(context, channels.get(context.scopeId), live))}
           </section>`,
       )}
     </div>`;
@@ -342,15 +354,35 @@ function gridTpl(): TemplateResult {
   `;
 }
 
-function contextRow(c: CoreContext): TemplateResult {
+function contextRow(c: CoreContext, channel: Channel | undefined, live: ReadonlySet<string>): TemplateResult {
   const { title, glyph } = contextMeta(c);
   const count = c.sessionCount === 1 ? "1 conversation" : `${c.sessionCount} conversations`;
   const meta = [count, c.lastActivityAt ? `active ${relTime(c.lastActivityAt)}` : ""].filter(Boolean).join(" · ");
+  const browsed = channel !== undefined && browsedScope() === c.scopeId;
+  const bots = channel ? channelBots(channel, live) : [];
   return html`
-    <button class="context-row" type="button" @click=${() => selectContext(c.scopeId)}>
+    <button
+      class="context-row ${browsed ? "browsed" : ""}"
+      type="button"
+      aria-pressed=${channel ? String(browsed) : nothing}
+      @click=${() => {
+        if (!channel) return selectContext(c.scopeId);
+        browseChannel(browsed ? null : c.scopeId);
+      }}
+    >
       <span class="context-glyph">${icon(glyph, 15)}</span>
       <span class="context-row-title" dir="auto">${title}</span>
       ${c.isPrivate ? html`<span class="context-lock" ${tip("Private channel")}>${icon(Lock, 12)}</span>` : nothing}
+      ${
+        bots.length
+          ? html`<span
+              class="context-row-bots"
+              role="img"
+              aria-label=${`Bots: ${bots.map((b) => b.bot.name).join(", ")}`}
+              >${bots.map((entry) => channelBotAvatar(entry, 22))}</span
+            >`
+          : nothing
+      }
       ${c.kind === "group" ? groupAvatarStackTpl(c.groupMembers ?? [], "context-row-avatars") : nothing}
       <span class="context-row-meta">${meta}</span>
     </button>
@@ -695,6 +727,18 @@ export function openContextDetail(scopeId: string): void {
   selectContext(scopeId);
 }
 
+export async function fetchScopeResources(scopeId: string): Promise<ScopeResourcesView> {
+  const r = await api<ScopeResourcesView>(`/api/scope-resources?scope=${encodeURIComponent(scopeId)}`);
+  return {
+    files: r.files ?? [],
+    webhooks: r.webhooks ?? [],
+    crons: r.crons ?? [],
+    apps: r.apps ?? [],
+    skills: r.skills ?? [],
+    manageable: r.manageable === true,
+  };
+}
+
 async function loadScopeResources(scopeId: string): Promise<void> {
   contextsState.resources = null;
   contextsState.resourcesScope = scopeId;
@@ -705,16 +749,9 @@ async function loadScopeResources(scopeId: string): Promise<void> {
   const stale = () =>
     seq !== appState.viewRenderSeq || appState.currentView !== "contexts" || contextsState.selected !== scopeId;
   try {
-    const r = await api<ScopeResourcesView>(`/api/scope-resources?scope=${encodeURIComponent(scopeId)}`);
+    const resources = await fetchScopeResources(scopeId);
     if (stale()) return;
-    contextsState.resources = {
-      files: r.files ?? [],
-      webhooks: r.webhooks ?? [],
-      crons: r.crons ?? [],
-      apps: r.apps ?? [],
-      skills: r.skills ?? [],
-      manageable: r.manageable === true,
-    };
+    contextsState.resources = resources;
   } catch (e) {
     if (stale()) return;
     contextsState.resourcesNotice = errMessage(e, "Failed to load this context's resources.");

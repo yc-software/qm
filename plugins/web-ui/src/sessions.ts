@@ -145,6 +145,7 @@ import { emptySelection, pruneSelection, selectionClick, type SessionSelection }
 import { beginBotDrag, botDropHandlers, endBotDrag, SESSION_DRAG_TYPE } from "./bot-drop";
 import { drawBotSidebar } from "./bot-sidebar";
 import { closeBotDetails, resetBotRail, returnToMainChat } from "./bot-details";
+import { drawActivity } from "./activity";
 import { glide, liveTimer, syncLiveTimers, whenLabel } from "./chat-row";
 import { SESSION_COLORS, sessionMenuTpl } from "./session-menu";
 import { hidePeekOfGoneRow, leavePeek, peekOnHover, takePeekedPage, type PeekSubject } from "./chat-peek";
@@ -470,6 +471,7 @@ export function renderList(): void {
   const visible = visibleSessions();
   const open = visible.filter((s) => !s.archived && !meetingOf(s));
   if (meetingsPageShowing()) drawMeetingsPage();
+  drawActivity();
   if (botRailLayout() && appState.botRailEl) {
     if (drawnOrder) render(nothing, listEl);
     drawnOrder = "";

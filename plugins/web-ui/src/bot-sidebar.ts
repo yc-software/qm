@@ -1,10 +1,11 @@
-import { SHARED_BOT } from "../../chassis/src/main-chat";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import { ChevronDown, ChevronRight, EllipsisVertical, Lock, Plus } from "lucide";
 import {
   botKeyOf,
   botOpenError,
+  botOpening,
+  closeBotDetails,
   mainChatOf,
   openBot,
   PERSONAL_BOT,
@@ -18,23 +19,25 @@ import {
 } from "./bot-details";
 import { botDropHandlers, SESSION_DRAG_TYPE } from "./bot-drop";
 import { BOT_STATE_LABELS, type BotState } from "./bot-presence";
+import { browsedScope, drawChannelDetails } from "./channel-details";
+import { activeChannel, channelSections, channelsOf } from "./channels";
+import { contextsState } from "./contexts";
 import type { CoreSession } from "./core-bridge";
 import { icon } from "./icons";
 import { plainText, whenLabel } from "./chat-row";
 import { activityOf } from "./session-list";
 import {
-  botSessionFooter,
   liveThreads,
   personaMenuPopover,
   renderList,
   replyPreviews,
-  sessionRow,
   sessionsState,
   showsUnread,
   toggleSessionMenu,
 } from "./sessions";
-import { switchView } from "./shell";
-import { personasState } from "./shell-state";
+import { sessionsNeedingYou } from "./activity";
+import { renderSidebarTop, switchView } from "./shell";
+import { appState, personasState } from "./shell-state";
 import { tip } from "./tooltip";
 
 const AVATAR_SIZE = 32;
@@ -49,7 +52,7 @@ interface Contact {
 }
 
 let quietOpen = false;
-let sharedOpen = false;
+let drawnNeeds = 0;
 
 function contactOf(bot: RailBot, sessions: readonly CoreSession[], live: ReadonlySet<string>): Contact {
   const recent = [...sessions].sort((a, b) => activityOf(b) - activityOf(a));
@@ -138,11 +141,6 @@ function contactRow(contact: Contact, active: boolean): TemplateResult {
   `;
 }
 
-function toggleShared(): void {
-  sharedOpen = !sharedOpen;
-  renderList();
-}
-
 function toggleQuiet(): void {
   quietOpen = !quietOpen;
   renderList();
@@ -166,8 +164,20 @@ export function drawBotSidebar(host: HTMLElement, sessions: readonly CoreSession
   }
   for (const [key, subagents] of subagentsByBot()) byBot.set(key, [...(byBot.get(key) ?? []), ...subagents]);
   const sessionsOf = (key: string): CoreSession[] => byBot.get(key) ?? [];
-  const shared = sessions.filter((session) => !botKeyOf(session, known)).sort((a, b) => activityOf(b) - activityOf(a));
-  const shown = syncBotDetails(bots, sessionsOf);
+  const channels = channelsOf(contextsState.list, sessions);
+  const details = appState.botDetailsEl;
+  let channel = channels.find((candidate) => candidate.scopeId === browsedScope());
+  if (!botOpening() && appState.currentView === "chats") channel = activeChannel(channels);
+  let shown: string | null = null;
+  if (channel && details) {
+    closeBotDetails();
+    drawChannelDetails(details, channel, live);
+  } else shown = syncBotDetails(bots, sessionsOf);
+  const needs = sessionsNeedingYou(live).length;
+  if (needs !== drawnNeeds) {
+    drawnNeeds = needs;
+    renderSidebarTop();
+  }
   const problem = botOpenError() || notice;
   const unbot = botDropHandlers(null, (s) => s.type !== "dm" && known.has(s.personaId ?? ""));
   const contacts = bots
@@ -223,26 +233,15 @@ export function drawBotSidebar(host: HTMLElement, sessions: readonly CoreSession
               ${quietOpen ? html`<div class="bot-contacts">${rows(quiet)}</div>` : nothing}`
           : nothing
       }
-      <button
-        class="archived-toggle"
-        type="button"
-        aria-expanded=${sharedOpen ? "true" : "false"}
-        @click=${toggleShared}
+      <div
+        class="bot-shared"
         @dragenter=${unbot.dragenter}
         @dragover=${unbot.dragover}
         @dragleave=${unbot.dragleave}
         @drop=${unbot.drop}
       >
-        ${icon(sharedOpen ? ChevronDown : ChevronRight, 14)}
-        <span>Shared chats without a bot</span>
-      </button>
-      ${
-        sharedOpen
-          ? html`<div class="bot-shared">
-              ${shared.map((session) => sessionRow(session))}${botSessionFooter(SHARED_BOT)}
-            </div>`
-          : nothing
-      }
+        ${channelSections(channels, channel?.scopeId ?? null, live)}
+      </div>
       ${problem ? html`<div class="empty" role="alert" style="padding:16px">${problem}</div>` : nothing}
     `,
     host,

@@ -136,6 +136,8 @@ import { renderMemory, resetMemoryState } from "./memory";
 import { openPinnedApp, pinnedAppTarget, renderPinnedApp } from "./pinned-app";
 import { onPinsChange, pinDropHandlers, pinnedRows, pinsState, refreshPins } from "./app-pins";
 import { renderInbox, resetActiveInboxItem, resetInboxState, routeInboxHistory } from "./inbox";
+import { activityNavRow, renderActivity, resetActivity } from "./activity";
+import { resetChannelDetails } from "./channel-details";
 import { openSkillById, renderSkills, resetActiveSkill, routeSkillsHistory } from "./skills";
 import { watchAppPage } from "./app-page";
 import { applyTheme, renderSettings, loadOpenNewChat, watchSystemTheme } from "./settings";
@@ -351,6 +353,8 @@ export async function signOut(): Promise<void> {
   appState.me = null;
   closeBrowse();
   resetInboxState();
+  resetActivity();
+  resetChannelDetails();
   clearAllDrafts();
   exitSplitIfActive();
   mainConversation().resetChatState();
@@ -763,6 +767,7 @@ export function renderSidebarTop(): void {
           hideTooltip();
           openChatSearch();
         })}
+        ${can("bot-first") ? activityNavRow(highlighted("activity"), !navExpanded()) : nothing}
         ${sidebarDestinations().map((d) => navRow(d.view, d.glyph, d.label))}
         ${meetingsNavRow({
           active: highlighted("meetings"),
@@ -947,6 +952,9 @@ function renderView(v: Exclude<View, "chats">): void {
   switch (v) {
     case "inbox":
       void renderInbox();
+      break;
+    case "activity":
+      void renderActivity();
       break;
     case "app":
     case "calendar":

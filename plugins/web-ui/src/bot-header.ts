@@ -1,16 +1,17 @@
 import type { IDockviewPanel, IGroupHeaderProps, IHeaderActionsRenderer } from "dockview-core";
-import { nothing, render } from "lit";
-import { botHeaderTpl, type RailBot } from "./bot-details";
+import { render, type nothing, type TemplateResult } from "lit";
 import "./bot-header.css";
+
+type PaneLead = (panel: IDockviewPanel | null) => TemplateResult | typeof nothing;
 
 export class BotChip implements IHeaderActionsRenderer {
   static readonly groups = new Map<string, BotChip>();
   readonly element = document.createElement("span");
   private groupId = "";
-  private readonly botFor: (panel: IDockviewPanel | null) => RailBot | undefined;
+  private readonly leadFor: PaneLead;
 
-  constructor(botFor: (panel: IDockviewPanel | null) => RailBot | undefined) {
-    this.botFor = botFor;
+  constructor(leadFor: PaneLead) {
+    this.leadFor = leadFor;
   }
 
   init({ group }: IGroupHeaderProps): void {
@@ -20,8 +21,7 @@ export class BotChip implements IHeaderActionsRenderer {
   }
 
   draw(panel: IDockviewPanel | null): void {
-    const bot = this.botFor(panel);
-    render(bot ? botHeaderTpl(bot) : nothing, this.element);
+    render(this.leadFor(panel), this.element);
   }
 
   dispose(): void {

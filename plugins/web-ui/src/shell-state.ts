@@ -32,6 +32,7 @@ export interface Me {
 
 const VIEWS = [
   "chats",
+  "activity",
   "inbox",
   "calendar",
   "app",
@@ -80,6 +81,7 @@ export function can(key: string): boolean {
 export function canView(view: View): boolean {
   if (view === "loops") return can("loops");
   if (view === "inbox" || view === "calendar") return can("inbox");
+  if (view === "activity") return can("bot-first");
   return true;
 }
 

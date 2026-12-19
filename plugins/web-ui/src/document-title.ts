@@ -15,6 +15,7 @@ export const PRODUCT_TITLE = "QM · Web";
 
 const VIEW_TITLES: Record<View, string> = {
   chats: "Chats",
+  activity: "Activity",
   inbox: "Inbox",
   calendar: "Calendar",
   app: "App",

@@ -38,14 +38,16 @@ import { paneKindEntry } from "./pane-kinds";
 import { focusComposerOnPaneClick, focusPaneComposer, preservingFocus } from "./pane-focus";
 import { tip } from "./tooltip";
 import { personaName, sessionPersonaChip } from "./personas";
-import { botDetailsShown, isMainChat, sessionBot, type RailBot } from "./bot-details";
+import { botDetailsShown, botHeaderTpl, isMainChat, sessionBot, type RailBot } from "./bot-details";
 import { BotChip } from "./bot-header";
+import { channelHeaderTpl, channelPeople } from "./channel-details";
+import { channelBots, currentChannels, type Channel } from "./channels";
 import { fireAndForgetMark } from "./fire-and-forget";
 import { icon } from "./icons";
 import { contextScope, contextsState, scopeCrumb } from "./contexts";
 import type { DensityTier } from "./density";
 import { appState } from "./shell-state";
-import { renderSidebarTop, switchView, syncDocumentTitle, syncUrlFromState } from "./shell";
+import { botRailLayout, renderSidebarTop, switchView, syncDocumentTitle, syncUrlFromState } from "./shell";
 import {
   createConversation,
   disposeConversation,
@@ -66,6 +68,7 @@ import {
   clearMainChatById,
   workingMark,
   backgroundIcons,
+  liveThreads,
 } from "./sessions";
 import { conversationBackground, type RowIndicators } from "./session-list";
 import { onPaneHeaderExtrasChange, paneHeaderExtra, paneHeaderExtraKey } from "./pane-header-extras";
@@ -195,7 +198,7 @@ function buildDock(): DockviewApi {
     disableTabsOverflowList: true,
     createComponent: () => new PaneContent(),
     createTabComponent: () => new PaneTab(),
-    createLeftHeaderActionComponent: () => new BotChip(paneBot),
+    createLeftHeaderActionComponent: () => new BotChip(paneLead),
     createRightHeaderActionComponent: () => new GroupActions(),
     createPrefixHeaderActionComponent: () => new StripDrop(),
     singleTabMode: "fullwidth",
@@ -817,7 +820,7 @@ function computeHeaderSignature(): string {
       const parent = session?.parentSessionId
         ? sessionsState.list.find((row) => row.id === session.parentSessionId)
         : undefined;
-      return `${p.id}|${session?.id ?? ""}|${paneCrumb(p) ?? ""}|${paneTitle(p)}|${paneIsWorking(p)}|${paneBackground(p)?.label ?? ""}|${paneKindBadge(p)}|${session?.parentSessionId ?? ""}|${parent?.title ?? ""}|${session?.personaId ? personaName(session.personaId) : ""}|${session?.fireAndForget ? "fire" : ""}|${paneHeaderExtraKey(session?.id)}|${paneBot(p)?.name ?? ""}`;
+      return `${p.id}|${session?.id ?? ""}|${paneCrumb(p) ?? ""}|${paneTitle(p)}|${paneIsWorking(p)}|${paneBackground(p)?.label ?? ""}|${paneKindBadge(p)}|${session?.parentSessionId ?? ""}|${parent?.title ?? ""}|${session?.personaId ? personaName(session.personaId) : ""}|${session?.fireAndForget ? "fire" : ""}|${paneHeaderExtraKey(session?.id)}|${paneLeadKey(p)}`;
     })
     .concat(botDetailsShown() ? "details" : "")
     .join("~");
@@ -872,10 +875,37 @@ function headerSession(panel: IDockviewPanel): CoreSession | undefined {
   return sessionsState.list.find((s) => s.id === opening);
 }
 
+export function singlePaneScopeId(): string | null {
+  const panel = dockApi?.panels.length === 1 ? dockApi.panels[0]! : null;
+  return panel && !paneKindEntry(panelParams(panel)) ? paneScopeId(panel) : null;
+}
+
+function paneChannel(panel: IDockviewPanel | null): Channel | undefined {
+  if (!panel || !botRailLayout() || dockApi?.panels.length !== 1 || paneKindEntry(panelParams(panel))) return undefined;
+  const session = headerSession(panel);
+  const scope = session ? session.type !== "dm" && session.scopeId : paneScopeId(panel);
+  return scope ? currentChannels().find((channel) => channel.scopeId === scope) : undefined;
+}
+
 function paneBot(panel: IDockviewPanel | null): RailBot | undefined {
-  if (!panel || dockApi?.panels.length !== 1 || paneKindEntry(panelParams(panel))) return undefined;
+  if (!panel || dockApi?.panels.length !== 1 || paneKindEntry(panelParams(panel)) || paneChannel(panel))
+    return undefined;
   const session = headerSession(panel);
   return session && !paneHeaderExtraKey(session.id) ? sessionBot(session) : undefined;
+}
+
+function paneLead(panel: IDockviewPanel | null): TemplateResult | typeof nothing {
+  const channel = paneChannel(panel);
+  if (channel) return channelHeaderTpl(channel, liveThreads());
+  const bot = paneBot(panel);
+  return bot ? botHeaderTpl(bot) : nothing;
+}
+
+function paneLeadKey(panel: IDockviewPanel): string {
+  const channel = paneChannel(panel);
+  if (!channel) return paneBot(panel)?.name ?? "";
+  const bots = channelBots(channel, liveThreads()).map((entry) => `${entry.bot.key}:${entry.state}`);
+  return `${channel.name}|${bots.join(",")}|${channelPeople(channel).length}`;
 }
 
 function paneTitle(panel: IDockviewPanel): string {
@@ -1223,7 +1253,7 @@ class PaneTab implements ITabRenderer {
       return;
     }
     const title = paneTitle(panel);
-    const crumb = paneCrumb(panel);
+    const crumb = paneChannel(panel) ? null : paneCrumb(panel);
     const working = paneIsWorking(panel);
     const background = paneBackground(panel);
     const sessionId = panelParams(panel).sessionId ?? paneSession(panel)?.id;

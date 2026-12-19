@@ -59,10 +59,12 @@ export function railBots(): RailBot[] {
   ];
 }
 
-export function railAvatar(bot: RailBot, size: number): TemplateResult {
-  if (bot.persona) return botAvatarTpl(bot.persona, size);
-  if (!document.documentElement.hasAttribute("data-brand-mark")) return botAvatarTpl({ id: PERSONAL_BOT }, size);
-  return html`<span class="bot-avatar bot-contact-brand" style=${`--bot-size:${size}px`}>${brandMark()}</span>`;
+export function railAvatar(bot: RailBot, size: number, state: BotState | null = null): TemplateResult {
+  if (bot.persona) return botAvatarTpl(bot.persona, size, state);
+  if (!document.documentElement.hasAttribute("data-brand-mark")) return botAvatarTpl({ id: PERSONAL_BOT }, size, state);
+  return html`<span class="bot-avatar bot-contact-brand" data-state=${state ?? "none"} style=${`--bot-size:${size}px`}
+    >${brandMark()}${state ? html`<span class="bot-presence" aria-hidden="true"></span>` : nothing}</span
+  >`;
 }
 
 export function railPresence(bot: RailBot, sessions: readonly CoreSession[], live: ReadonlySet<string>): BotState {
@@ -110,6 +112,10 @@ export function privateNote(): string {
 
 export function botOpenError(): string {
   return openError;
+}
+
+export function botOpening(): boolean {
+  return opening !== null;
 }
 
 export function closeBotDetails(): void {
@@ -186,7 +192,7 @@ export function botHeaderTpl(bot: RailBot): TemplateResult {
     @pointerdown=${(e: Event) => e.stopPropagation()}
     @click=${(e: Event) => {
       e.stopPropagation();
-      setDetails(!detailsOpen);
+      showBotDetails(!detailsOpen);
     }}
   >
     ${railAvatar(bot, HEADER_AVATAR)}
@@ -317,7 +323,7 @@ function routinesTpl(bot: RailBot): TemplateResult | typeof nothing {
     }`;
 }
 
-function setDetails(open: boolean): void {
+export function showBotDetails(open: boolean): void {
   detailsOpen = open;
   renderList();
 }
@@ -358,7 +364,7 @@ function detailsTpl(bot: RailBot, sessions: readonly CoreSession[], live: Readon
               </button>`
             : nothing
         }
-        <button class="session-menu-btn" type="button" aria-label="Hide details" @click=${() => setDetails(false)}>
+        <button class="session-menu-btn" type="button" aria-label="Hide details" @click=${() => showBotDetails(false)}>
           ${icon(X, 16)}
         </button>
       </span>

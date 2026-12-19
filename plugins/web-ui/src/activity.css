@@ -1,0 +1,121 @@
+.activity-pane .list-rows {
+  margin-top: 0;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.activity-row {
+  justify-content: flex-start;
+  border-radius: 0;
+}
+.activity-row .bot-avatar,
+.activity-card .bot-avatar {
+  flex: none;
+}
+.activity-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: var(--font-14);
+}
+.activity-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.activity-line > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.activity-line > b,
+.activity-text > b {
+  flex: none;
+  max-width: 60%;
+  font-weight: 550;
+}
+.activity-line > span {
+  color: var(--muted-foreground);
+  font-size: var(--font-13);
+}
+.activity-preview {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--row-quiet, var(--foreground));
+  font-size: var(--font-13);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+.activity-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px;
+}
+.activity-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--primary) 28%, var(--border));
+  border-radius: 12px;
+  background: var(--background);
+}
+.activity-card[data-state="waiting"] {
+  border-color: color-mix(in srgb, var(--awaiting-dot, var(--warning)) 45%, var(--border));
+  background: color-mix(in srgb, var(--awaiting-dot, var(--warning)) 6%, var(--background));
+}
+.activity-card-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.activity-line > .activity-state {
+  flex: none;
+  color: var(--foreground);
+  font-weight: 500;
+}
+.activity-where {
+  margin: 0;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-size: var(--font-13);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.activity-card-links {
+  display: flex;
+  gap: 14px;
+}
+.activity-card-links button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--markdown-link);
+  font: inherit;
+  font-size: var(--font-13);
+  cursor: pointer;
+}
+.activity-card-links button:hover {
+  text-decoration: underline;
+}
+.layout.bot-layout #sidebar-top .navrow.activity-nav {
+  position: relative;
+}
+.layout.bot-layout.sidebar-closed #sidebar-top .navrow.activity-nav .nav-badge {
+  position: absolute;
+  top: 1px;
+  right: 3px;
+  display: block;
+  min-width: 15px;
+  padding: 0 3px 1px;
+  background: var(--foreground);
+  color: var(--background);
+  font-size: 10px;
+  line-height: 13px;
+}
