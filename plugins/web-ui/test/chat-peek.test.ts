@@ -94,26 +94,29 @@ const chat = (id: string, flags: Record<string, unknown>) => ({
   createdAt: 1,
   ...flags,
 });
-appState.listEl = document.body.appendChild(document.createElement("div"));
+const ul = (appState.listEl = document.body.appendChild(document.createElement("div")));
 sessionsState.list = [
   chat("working", { working: true }),
   chat("both", { working: true, awaitingInput: true }),
   chat("idle", {}),
+  chat("mentioned", { unread: true, mentions: 2 }),
 ];
 renderList();
 const rows = [...appState.listEl.querySelectorAll(".session-row")];
+const ids = () => [...ul.querySelectorAll("[data-glide]")].map((e) => e.getAttribute("data-glide")!.split(":").pop());
 
-test("a chat that is working and waiting on you leads Now with the waiting mark", () => {
-  assert.deepEqual(
-    rows.map((row) => row.getAttribute("data-session-id")),
-    ["both", "working", "idle"],
-  );
+test("Now holds only chats waiting on you or with an unread mention; a working chat stays in Recent", () => {
+  assert.deepEqual(ids(), ["Now", "both", "mentioned", "Recent", "working", "idle"]);
   assert.ok(rows[0]!.querySelector(".row-lead .awaiting-mark"));
   assert.equal(rows[0]!.querySelector(".row-lead .working-mark"), null);
+  assert.ok(rows[2]!.querySelector(".row-lead .working-mark"));
+  sessionsState.list[3]!.unread = false;
+  renderList();
+  assert.deepEqual(ids(), ["Now", "both", "Recent", "working", "idle", "mentioned"]);
 });
 
 test("a peek opens when the pointer moves over a row, not when a row arrives under a still pointer", async () => {
-  const row = rows[2]!.querySelector(".session")!;
+  const row = rows[3]!.querySelector(".session")!;
   const pointer = (type: string) => row.dispatchEvent(new PointerEvent(type, { pointerType: "mouse", bubbles: true }));
   pointer("pointerenter");
   await wait(500);

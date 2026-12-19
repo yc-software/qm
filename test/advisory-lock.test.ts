@@ -205,31 +205,31 @@ test(
     const a = createPostgresAdvisoryLock(pgA, { pollMs: 10 });
     const b = createPostgresAdvisoryLock(pgB, { pollMs: 10, timeoutMs: 200 });
     const writer = createPostgresAdvisoryLock(pgWriter, { pollMs: 10, timeoutMs: 100 });
-    const running = a.withSharedLock!(key, async () => {
+    const running = a.withSharedLock(key, async () => {
       entered.resolve();
       await release.promise;
     });
     try {
       await entered.promise;
-      assert.equal(await b.withSharedLock!(key, async () => "concurrent"), "concurrent");
+      assert.equal(await b.withSharedLock(key, async () => "concurrent"), "concurrent");
       await assert.rejects(
         writer.withLock(key, async () => assert.fail("mutated active sandbox")),
         /timeout acquiring/,
       );
-      assert.equal(await writer.tryWithLock!(key, async () => "exclusive"), null);
+      assert.equal(await writer.tryWithLock(key, async () => "exclusive"), null);
       release.resolve();
       await running;
       assert.equal(await writer.withLock(key, async () => "exclusive"), "exclusive");
       await assert.rejects(
-        b.withSharedLock!(key, async () => {
+        b.withSharedLock(key, async () => {
           throw new Error("failed operation");
         }),
         /failed operation/,
       );
-      assert.equal(await writer.tryWithLock!(key, async () => "released"), "released");
+      assert.equal(await writer.tryWithLock(key, async () => "released"), "released");
       await writer.withLock(key, async () => {
         await assert.rejects(
-          b.withSharedLock!(key, async () => assert.fail("entered during mutation")),
+          b.withSharedLock(key, async () => assert.fail("entered during mutation")),
           /timeout acquiring/,
         );
       });
@@ -248,8 +248,8 @@ test("pg nested locks reuse one connection without bypassing sibling exclusion",
   const lock = createPostgresAdvisoryLock({ ...pg, sessionPool: async () => pool }, { pollMs: 5, timeoutMs: 1_000 });
   try {
     assert.equal(
-      await lock.withSharedLock!("resource", () =>
-        lock.withSharedLock!("use", () => lock.withLock("recover", async () => 42)),
+      await lock.withSharedLock("resource", () =>
+        lock.withSharedLock("use", () => lock.withLock("recover", async () => 42)),
       ),
       42,
     );
@@ -267,12 +267,12 @@ test("pg nested locks reuse one connection without bypassing sibling exclusion",
       const entered = Promise.withResolvers<void>();
       const release = Promise.withResolvers<void>();
       let writing = false;
-      const reader = lock.withSharedLock!("mixed", async () => {
+      const reader = lock.withSharedLock("mixed", async () => {
         entered.resolve();
         await release.promise;
       });
       await entered.promise;
-      assert.equal(await lock.tryWithLock!("mixed", async () => true), null);
+      assert.equal(await lock.tryWithLock("mixed", async () => true), null);
       const writer = lock.withLock("mixed", async () => {
         writing = true;
       });
@@ -354,7 +354,7 @@ test("pg contended polling releases connections for unrelated keys", { skip, tim
   try {
     await sleep(20);
     assert.equal(await lock.withLock("unrelated", async () => true), true);
-    assert.equal(await lock.tryWithLock!("unrelated", async () => true), true);
+    assert.equal(await lock.tryWithLock("unrelated", async () => true), true);
   } finally {
     release.resolve();
     await Promise.all([holding, waiting]);
@@ -369,12 +369,12 @@ test("pg multi-key locks reuse one session for nested held keys and release the 
   const lock = createPostgresAdvisoryLock(pg);
   const contender = createPostgresAdvisoryLock(other);
   try {
-    const result = await lock.tryWithLocks!(["inbox:one", "inbox:two"], async () => {
-      assert.equal(await contender.tryWithLock!("inbox:two", async () => "unexpected"), null);
+    const result = await lock.tryWithLocks(["inbox:one", "inbox:two"], async () => {
+      assert.equal(await contender.tryWithLock("inbox:two", async () => "unexpected"), null);
       return lock.withLock("inbox:one", async () => lock.withLock("inbox:two", async () => 42));
     });
     assert.equal(result, 42);
-    assert.equal(await contender.tryWithLocks!(["inbox:one", "inbox:two"], async () => true), true);
+    assert.equal(await contender.tryWithLocks(["inbox:one", "inbox:two"], async () => true), true);
   } finally {
     await pg.close();
     await other.close();
@@ -385,17 +385,17 @@ test("multi-key locks retain unawaited nested work until it finishes", async () 
   const lock = testAdvisoryLock();
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
-  const outer = lock.tryWithLocks!(["nested"], async () => {
+  const outer = lock.tryWithLocks(["nested"], async () => {
     void lock.withLock("nested", async () => {
       entered.resolve();
       await release.promise;
     });
   });
   await entered.promise;
-  assert.equal(await lock.tryWithLock!("nested", async () => true), null);
+  assert.equal(await lock.tryWithLock("nested", async () => true), null);
   release.resolve();
   await outer;
-  assert.equal(await lock.tryWithLock!("nested", async () => true), true);
+  assert.equal(await lock.tryWithLock("nested", async () => true), true);
 });
 
 test("pg mutex: failed unlock destroys poisoned client and preserves inner errors", { skip }, async () => {
@@ -421,7 +421,7 @@ test("pg mutex: failed unlock destroys poisoned client and preserves inner error
     await assert.rejects(() => lock.withLock(key, () => Promise.reject(new Error("inner boom"))), /inner boom/);
     assert.equal(await contender.withLock(key, async () => "free-again"), "free-again");
     fault = (s) => (s.includes("pg_advisory_unlock") ? Promise.resolve({ rows: [{ unlocked: false }] }) : undefined);
-    await lock.tryWithLocks!([key], async () => {
+    await lock.tryWithLocks([key], async () => {
       await lock.withLock(`${key}:in`, async () => "not-held");
       await assert.rejects(() => lock.withLock(key, async () => "x"), /advisory lock session is broken/);
       await assert.rejects(() => lock.withLock(`${key}:after`, async () => "x"), /advisory lock session is broken/);

@@ -81,7 +81,7 @@ test("MCP recall is locally bounded and times out", async () => {
     },
   };
   const timed = createMcpMemoryProvider({ read: { client: hanging, tool: "read", timeoutMs: 10 } });
-  await assert.rejects(timed.recall("org:acme"), /timed out after 10ms/);
+  await assert.rejects(timed.recall("org:acme"), TimeoutError);
 
   const late: McpClient = {
     ...hanging,

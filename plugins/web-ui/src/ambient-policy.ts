@@ -1,5 +1,6 @@
 import { html, nothing, type TemplateResult } from "lit";
-import { api, isSharedScopeId } from "./core-bridge";
+import { isSharedScopeId } from "./core-bridge";
+import { api } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
 import { fieldSelect } from "./ui";
 import { reportHandledError } from "./browser-errors";

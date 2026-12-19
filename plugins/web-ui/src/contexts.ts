@@ -5,15 +5,14 @@ import { sharedScopeGlyph } from "./people-results";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { ArrowLeft, Boxes, Hash, Lock, MessageSquare, Plus, Search, User, Users, type IconNode } from "lucide";
 import {
-  api,
   isSharedScopeId,
   sharedContextLabel,
   type CoreContext,
   type CoreSession,
   fetchScopePins,
-  fileContentUrl,
   setScopePin,
 } from "./core-bridge";
+import { api, fileContentUrl } from "./core-fetch";
 import { pinToggleButton } from "./app-pins";
 import { UI_BASE } from "./deep-link";
 import { errMessage, swallowAs } from "../../chassis/src/errors";

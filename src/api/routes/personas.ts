@@ -6,7 +6,7 @@ import { KeychainError } from "../../credentials/keychain.ts";
 import { samePerson } from "../../directory/person.ts";
 import { selfReadAudience } from "../../auth/self-read-audience.ts";
 import { ownPersonaId, type PersonaResult } from "../../personas/persona-service.ts";
-import type { Icon } from "../../util/icon.ts";
+import { emojiImageUrl, type Icon } from "../../util/icon.ts";
 import { resolveBranding } from "../../resolution/branding.ts";
 import { provisionPersonaSlackChannel } from "../../personas/persona-slack-channel.ts";
 import type { Cron } from "../../triggers/types.ts";
@@ -369,15 +369,9 @@ async function suggestPersona(ctx: ApiCtx): Promise<void> {
   );
 }
 
-async function routePersona(ctx: ApiCtx): Promise<void> {
-  const personas = service(ctx);
-  const principalId = personas && principalOf(ctx, "body");
-  if (!personas || !principalId) return;
-  respond(ctx, await personas.route(tenantOf(ctx), principalId, isObj(ctx.body) ? ctx.body.draft : undefined), null);
-}
-
 async function resolvePersonaIconUrl(ctx: ApiCtx, icon: Icon | undefined): Promise<string | undefined> {
   if (icon?.kind === "image") return icon.url.startsWith("https://") ? icon.url : undefined;
+  if (icon?.kind === "emoji") return emojiImageUrl(icon.value);
   if (icon?.kind !== "custom") return undefined;
   const raw = (await ctx.deps.config.getSlackEmojiCatalogDurable(orgScope(ctx.deps)))?.emoji ?? {};
   const value = raw[icon.name];
@@ -419,7 +413,7 @@ async function deletePersona(ctx: ApiCtx): Promise<void> {
   if (!personas || !principalId || !requirePersonaManagement(ctx, principalId)) return;
   const id = ctx.params.id!;
   if (!(await actionApproved(ctx, { summary: `Delete persona ${id}` }))) return;
-  const result = await personas.remove(principalId, id, (grantId) =>
+  const result = await personas.remove(tenantOf(ctx), principalId, id, (grantId) =>
     auditPersona(ctx, principalId, id, "keychain.revoke", grantId),
   );
   if (result.status === "ok") auditPersona(ctx, principalId, id, "persona.delete", id);
@@ -485,10 +479,13 @@ async function setPersonaAccess(ctx: ApiCtx): Promise<void> {
   if (!personas || !principalId || !requirePersonaManagement(ctx, principalId)) return;
   const body = isObj(ctx.body) ? ctx.body : {};
   const access = body.access;
+  if ("chatBot" in body && "access" in body)
+    return sendJson(ctx.res, 400, { error: "use access or chatBot, not both" });
   const id = ctx.params.id!;
   await withPersonaAccessLock(ctx, id, async () => {
+    const chatBot = typeof body.chatBot === "string" ? body.chatBot : undefined;
     const validated = personas.validateAccess(access);
-    if (validated.ok) {
+    if (!chatBot && validated.ok) {
       const current = await personas.detail(principalId, id);
       if (current.status === "ok" && current.value.role === "owner") {
         const alreadyPinned = new Set<string>(
@@ -513,8 +510,11 @@ async function setPersonaAccess(ctx: ApiCtx): Promise<void> {
         }
       }
     }
-    const result = await personas.setAccess(principalId, id, access);
+    const result = chatBot
+      ? await personas.grantChat(tenantOf(ctx), principalId, id, chatBot)
+      : await personas.setAccess(principalId, id, access);
     if (result.status !== "ok") return respond(ctx, result, "access");
+    if (chatBot) auditPersona(ctx, principalId, id, "persona.grant_chat", scopeId("persona", chatBot));
     respond(ctx, { status: "ok", value: await labelPersonaAccess(ctx, principalId, result.value) }, "access");
   });
 }
@@ -736,7 +736,6 @@ export const personaRoutes: ReadonlyArray<Route<ApiCtx>> = [
   ...withActor("body.principalId", [
     { method: "POST", path: "/v1/personas", browser: true, auth: "either", handle: createPersona },
     { method: "POST", path: "/v1/personas/suggest", browser: true, auth: "either", handle: suggestPersona },
-    { method: "POST", path: "/v1/personas/route", browser: true, auth: "source", handle: routePersona },
     { method: "PATCH", path: "/v1/personas/:id", browser: true, auth: "either", handle: updatePersona },
     { method: "DELETE", path: "/v1/personas/:id", browser: "self", auth: "either", handle: deletePersona },
     {

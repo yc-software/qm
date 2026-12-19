@@ -4,7 +4,7 @@ import { Archive, FileText, MessageSquarePlus, Package, Pencil, RotateCcw, Squar
 import { errMessage } from "../../chassis/src/errors";
 import { loadScopeLabels, personalScopeOf, scopePersonLabel } from "./scope-labels";
 import type { SkillItem } from "./composer";
-import { api } from "./core-bridge";
+import { api } from "./core-fetch";
 import { icon } from "./icons";
 import { listBackLink } from "./list-page";
 import { markdown } from "./message-markdown";

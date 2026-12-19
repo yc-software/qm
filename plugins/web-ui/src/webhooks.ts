@@ -1,7 +1,7 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { Check, ChevronDown, Pencil, Plus } from "lucide";
 import { live } from "lit/directives/live.js";
-import { api } from "./core-bridge";
+import { api } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
 import { actionSnippet, closeFormMenus, copyText, relTime, setFormMenuValue, toggleFormMenu } from "./ui";
 import { icon } from "./icons";

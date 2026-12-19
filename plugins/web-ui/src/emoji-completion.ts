@@ -5,6 +5,7 @@ import { MentionHighlight } from "./mention-highlight";
 import { enterKeyTpl, LISTED_PEOPLE, optionRowTpl } from "./people-results";
 import { mentionToken } from "./mention-wire";
 import { emojiMatches, rowForName, type EmojiRow } from "./emoji-picker";
+import { projectIconTpl } from "./project-icon";
 
 export interface MentionRow {
   key: string;
@@ -15,6 +16,7 @@ export interface MentionRow {
   picked?: () => void;
 }
 export type MentionSource = (query: string) => MentionRow[] | Promise<MentionRow[]>;
+type CustomEmojiSource = () => Promise<readonly EmojiRow[]>;
 type Row = {
   lead: unknown;
   label: string;
@@ -48,6 +50,9 @@ class EmojiCompletion extends AsyncDirective {
   private token: { start: number; end: number; query: string; complete?: boolean; mention?: boolean } | null = null;
   private matches: Row[] = [];
   private mentions?: MentionSource;
+  private custom?: CustomEmojiSource;
+  private customRows: readonly EmojiRow[] = [];
+  private customLoad?: Promise<void>;
   private active = 0;
   private browsed = false;
   private convert: (() => void) | null = null;
@@ -56,12 +61,13 @@ class EmojiCompletion extends AsyncDirective {
   private acceptWhenReady = false;
   private highlight!: MentionHighlight;
 
-  render(_value: string, _mentions?: MentionSource) {
+  render(_value: string, _mentions?: MentionSource, _custom?: CustomEmojiSource) {
     return nothing;
   }
 
-  override update(part: ElementPart, [value, mentions]: [string, MentionSource?]) {
+  override update(part: ElementPart, [value, mentions, custom]: [string, MentionSource?, CustomEmojiSource?]) {
     this.mentions = mentions;
+    this.custom = custom;
     if (!this.input) {
       this.input = part.element as HTMLTextAreaElement;
       this.highlight = new MentionHighlight(this.input);
@@ -123,11 +129,23 @@ class EmojiCompletion extends AsyncDirective {
       }
       return;
     }
-    this.matches = emojiMatches(this.token.query, 8).map(emojiRow);
-    this.active = 0;
     this.browsed = false;
-    if (this.matches.length) this.draw();
+    this.suggest();
+    this.customLoad ??= this.custom?.().then((rows) => {
+      this.customRows = rows;
+      if (this.token && !this.token.mention && !this.token.complete && this.current()) this.suggest();
+    });
   };
+
+  private suggest() {
+    const held = this.browsed ? this.matches[this.active]?.label : undefined;
+    const matches = emojiMatches(this.token!.query, 8, this.customRows).map(emojiRow);
+    const active = matches.findIndex((row) => row.label === held);
+    if (held && active < 0) return;
+    this.matches = matches;
+    this.active = Math.max(0, active);
+    if (this.matches.length) this.draw();
+  }
 
   private async lookup(token: NonNullable<EmojiCompletion["token"]>) {
     this.token = token;
@@ -210,7 +228,7 @@ class EmojiCompletion extends AsyncDirective {
   private onKeydown = (event: KeyboardEvent) => {
     if (event.isComposing || event.keyCode === 229) return;
     this.convert?.();
-    if (!this.popup || !this.current()) return;
+    if (!this.popup || !this.current() || event.getModifierState(event.key)) return;
     if (event.ctrlKey || event.metaKey) {
       this.close();
       return;
@@ -252,7 +270,10 @@ class EmojiCompletion extends AsyncDirective {
 }
 
 function emojiRow(row: EmojiRow): Row {
-  return { lead: row.c, label: `:${row.n}:`, insert: row.c };
+  const label = `:${row.n}:`;
+  return row.url
+    ? { lead: projectIconTpl({ kind: "image", url: row.url }, 20), label, insert: `${label} ` }
+    : { lead: row.c, label, insert: row.c };
 }
 
 export const emojiCompletion = directive(EmojiCompletion);

@@ -64,7 +64,9 @@ async function cronTurnRuntime(
     ...(options.thinkingLevel ? { effortLevel: options.thinkingLevel } : {}),
     ...(typeof options.fastMode === "boolean" ? { fastMode: options.fastMode } : {}),
   };
-  return resolveRuntimeChoice(config, ORG, SCOPE, fallback, requested, undefined, turnRuntimePurpose(turn));
+  return resolveRuntimeChoice(config, ORG, SCOPE, fallback, requested, undefined, turnRuntimePurpose(turn), {
+    runtime: { modelId: "claude-haiku-4-5", settingModelId: chat.modelId },
+  });
 }
 
 test("infrequent crons run on the chat default with fast mode off", async () => {
@@ -106,7 +108,9 @@ test("a session's stored runtime serves turns with no model, below requested and
   const config = await setup();
   await config.setRuntimeSelection(SCOPE, { modelId: "gpt-6-luna", effortLevel: "medium" });
   const resolve = (requested: Partial<RuntimeChoice>, purpose?: "cron", sessionModelId?: string) =>
-    resolveRuntimeChoice(config, ORG, SCOPE, fallback, requested, undefined, purpose, sessionModelId);
+    resolveRuntimeChoice(config, ORG, SCOPE, fallback, requested, undefined, purpose, {
+      runtime: { modelId: sessionModelId ?? "", settingModelId: "gpt-6-luna" },
+    });
   const turn = { effortLevel: "high" } as Partial<RuntimeChoice>;
   assert.equal((await resolve(turn, undefined, "claude-opus-5-5")).modelId, "claude-opus-5-5");
   assert.equal((await resolve(turn, undefined, "no-such-model-anywhere")).modelId, "gpt-6-luna");

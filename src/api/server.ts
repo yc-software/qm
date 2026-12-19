@@ -54,8 +54,15 @@ import { apiRoutes, rawRoutes } from "./routes/index.ts";
 import { proxyAppSubdomain } from "./routes/apps.ts";
 import { CAPABILITY_HEADER } from "./contract.ts";
 import { carriesPersonAuthority } from "./artifact-share.ts";
-import { canonicalPerson, samePerson } from "../directory/person.ts";
-import { apiAlias, appHostRequest, browserIdentity, browserSessionTenant, withRouteActor } from "./browser-session.ts";
+import { samePerson } from "../directory/person.ts";
+import {
+  apiAlias,
+  appHostRequest,
+  browserIdentity,
+  browserSessionTenant,
+  verifyActivePortalIdentity,
+  withRouteActor,
+} from "./browser-session.ts";
 
 const WRITE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
@@ -99,6 +106,7 @@ interface GateResult {
   body: unknown;
   capability: CapabilityClaims | null;
   actor: PortalIdentity | null;
+  recheckBrowserSession?: () => Promise<{ status: 401 | 403 | 503; error: string; message: string } | null>;
 }
 
 interface Wiring {
@@ -208,7 +216,11 @@ async function gate(
   url: URL,
   raw: string,
   route:
-    Pick<Route, "auth" | "actor" | "admin" | "allowedInStrict" | "internalAudience" | "browser" | "tenant"> | undefined,
+    | Pick<
+        Route,
+        "auth" | "actor" | "admin" | "allowedInStrict" | "internalAudience" | "browser" | "streamBody" | "tenant"
+      >
+    | undefined,
   params: Record<string, string>,
   tenant: Tenant | undefined,
   boot: string | undefined,
@@ -324,18 +336,7 @@ async function gate(
         return null;
       }
     }
-    if (actor && deps.identity) {
-      const identity = deps.identity;
-      const verified = ({ p, imp, authenticatedAs }: PortalIdentity) =>
-        identity.classify(p).type === "internal" &&
-        (!authenticatedAs ||
-          (identity.classify(authenticatedAs).type === "internal" && samePerson(authenticatedAs, imp ?? p)));
-      await identity.refresh();
-      if (!verified(actor) && actor.authenticatedAs) await identity.refresh(true);
-      if (!verified(actor)) actor = null;
-    }
-    if (actor)
-      actor = { ...actor, p: canonicalPerson(actor.p), ...(actor.imp ? { imp: canonicalPerson(actor.imp) } : {}) };
+    if (actor) actor = await verifyActivePortalIdentity(actor, deps.identity);
     if (!isPublicRoute && (requirePortalIdentity || browser)) {
       const webTurn =
         method === "POST" &&
@@ -370,7 +371,26 @@ async function gate(
       }
     }
   }
-  return { body, capability, actor };
+  const recheckBrowserSession =
+    route?.streamBody && browser && actor
+      ? async () => {
+          const signedIn = await browserIdentity(req, method, deps, route?.browser === "embed", tenant);
+          if ("status" in signedIn) return signedIn;
+          if ((route?.browser === "self" || route?.admin) && signedIn.imp)
+            return { status: 403 as const, error: "forbidden", message: "Unavailable while impersonating." };
+          const verified = await verifyActivePortalIdentity(signedIn, deps.identity, true);
+          if (!verified)
+            return { status: 401 as const, error: "unauthorized", message: "principal is no longer active" };
+          if (verified.p !== actor.p || verified.imp !== actor.imp)
+            return {
+              status: 401 as const,
+              error: "unauthorized",
+              message: "a sign-in session for this organization is required",
+            };
+          return null;
+        }
+      : undefined;
+  return { body, capability, actor, ...(recheckBrowserSession ? { recheckBrowserSession } : {}) };
 }
 
 function assertedActorValues(field: string, url: URL, body: unknown): unknown[] {
@@ -405,11 +425,13 @@ function rawUrl(req: IncomingMessage): URL {
   return new URL(req.url ?? "/", "http://localhost");
 }
 
+const SCOPE_QUERY_KEYS = ["scope", "scopeId", "owner"] as const;
+
 async function requestUrl(req: IncomingMessage, identity?: { refresh(): Promise<void> }): Promise<URL> {
   const url = rawUrl(req);
-  if (!url.searchParams.has("scope") && !url.searchParams.has("scopeId")) return url;
+  if (!SCOPE_QUERY_KEYS.some((key) => url.searchParams.has(key))) return url;
   if (identity) await identity.refresh();
-  for (const key of ["scope", "scopeId"]) {
+  for (const key of SCOPE_QUERY_KEYS) {
     if (!url.searchParams.has(key)) continue;
     const values = url.searchParams.getAll(key);
     url.searchParams.delete(key);
@@ -503,6 +525,7 @@ function buildFastify(wiring: Wiring, server: Server): { fastify: FastifyInstanc
           body: g.body,
           capability: g.capability,
           actor: g.actor,
+          ...(g.recheckBrowserSession ? { recheckBrowserSession: g.recheckBrowserSession } : {}),
         };
         await run(found.route, found.params, ctx);
         return;
@@ -581,6 +604,7 @@ function buildFastify(wiring: Wiring, server: Server): { fastify: FastifyInstanc
       body: g.body,
       capability: g.capability,
       actor: g.actor,
+      ...(g.recheckBrowserSession ? { recheckBrowserSession: g.recheckBrowserSession } : {}),
     };
     try {
       await run(route, request.params as Record<string, string>, ctx);
@@ -629,13 +653,15 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
     requirePortalIdentity,
     allowUnsignedSourceAuth,
   };
-  const server = createHttpServer((req, res) => {
+  const listener: RequestListener = (req, res) => {
     req.on("error", () => res.destroy());
     res.on("error", () => res.destroy());
     void withRequestContext("core", req, res, () => front(req, res)).catch((err: unknown) =>
       respondError(req, res, err),
     );
-  });
+  };
+  if (deps.inProcessApi) deps.inProcessApi.listener = listener;
+  const server = createHttpServer(listener);
   server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     socket.on("error", () => socket.destroy());
     void upgradeFront(req, socket, head).catch((error: unknown) => failUpgrade(socket, "deployment-websocket", error));

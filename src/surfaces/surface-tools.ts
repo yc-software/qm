@@ -1,3 +1,4 @@
+import { NO_FILES } from "../core/orchestrator/attach-tool.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { isSessionTurn } from "../core/turn-origin.ts";
 import type {
@@ -457,7 +458,8 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
           ? {
               openGroup: (parts: readonly string[]) =>
                 openGroupViaSurface((query) => surfaceContext.pull(SLACK, query), parts),
-              registerGroup: (g: string, parts: readonly string[]) => deps.directory.upsertGroup(g, parts, SLACK),
+              registerGroup: (g: string, parts: readonly string[]) =>
+                deps.directory.upsertGroup(tenant, g, parts, SLACK),
             }
           : {}),
       },
@@ -581,6 +583,8 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
       }
       if (files?.length && textOnly(destination))
         return { ok: false, message: "This conversation takes text messages only; nothing was sent." };
+      if (files?.length && deps.surfaces.get(destination.type)?.capabilities.noFiles)
+        return { ok: false, message: NO_FILES };
       const f = await resolveFiles(files, sandboxId);
       if (!f.ok) return { ok: false, message: f.message };
       let unknownMentions: string[] | undefined;
@@ -590,7 +594,7 @@ export function createSurfaceToolDeps(ctx: SurfaceToolsContext): SurfaceToolDeps
           unknownMentions = [...new Set(mentionedUserIds(postText).filter((id) => !roster.ids.has(id)))];
       }
       const footer = buildDebugFooter();
-      const run = input.runId ? await deps.runs?.get(input.runId) : null;
+      const run = input.runId ? await deps.runs.get(input.runId) : null;
       const editRef =
         !editRefConsumed && destination.target === currentDestination.target ? run?.deliveryState?.editRef : undefined;
       if (editRef) editRefConsumed = true;

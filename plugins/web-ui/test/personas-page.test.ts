@@ -16,7 +16,7 @@ const persona = (id: string, name: string, role: string, extra: Record<string, u
 
 const personas = [
   persona("p-ada", "Ada", "owner", { icon: { kind: "emoji", value: "🧮" } }),
-  persona("p-bo", "Bo", "write"),
+  persona("p-bo", "Bo", "write", { description: " Bo description " }),
   persona("p-cy", "Cy", "read"),
 ];
 
@@ -62,6 +62,8 @@ let personaPins: Record<
   }>
 > = {};
 let personaGate: Promise<unknown> = Promise.resolve();
+let patchGate: Promise<unknown> = Promise.resolve();
+let personaVersion = 3;
 
 const json = (body: unknown, status = 200) => Promise.resolve(Response.json(body, { status }));
 
@@ -158,18 +160,21 @@ const { vite, dom, close } = await browserEnv({
         : json({ access: [] });
     }
     if (path.startsWith("/api/personas/")) {
+      const patch = method === "PATCH" ? calls.at(-1)!.body : null;
       await personaGate;
+      if (patch) await patchGate;
       const id = decodeURIComponent(path.split("/")[3]!);
       const found = personas.find((p) => p.id === id) ?? persona(id, "Ada (fork)", "owner");
       return json({
         persona: {
           ...found,
+          ...patch,
           access,
           pinnedSessions: personaPins[found.id] ?? [],
-          version: 3,
+          version: patch ? ++personaVersion : personaVersion,
           credentials: [{ grantId: "g-1", service: "github", ownerId: "tester" }],
         },
-        ...(method === "PATCH" && calls.at(-1)!.body!.icon ? { slackIconWarning: "Slack app icon not set." } : {}),
+        ...(patch?.icon ? { slackIconWarning: "Slack app icon not set." } : {}),
       });
     }
     if (path.startsWith("/api/directory/resolve")) {
@@ -211,6 +216,8 @@ const { vite, dom, close } = await browserEnv({
         effective: { modelId: "alpha" },
         scopeOverride: null,
       });
+    if (path.startsWith("/api/files?"))
+      return json({ owned: [{ id: "f1", name: "plan.md", mimetype: "text/x-plan", sizeBytes: 9, createdAt: 5 }] });
     return json({});
   },
 });
@@ -428,7 +435,7 @@ async function openPersonaPage(name: string) {
   return mounted;
 }
 
-test("a reader sees each part of the persona with nothing to add or remove", async () => {
+test("a reader can add bots but cannot edit other access", async () => {
   const { main } = await openPersonaPage("Cy");
   assert.equal(main.querySelector("form.persona-form"), null);
   assert.match(main.textContent ?? "", /Cy instructions/);
@@ -437,7 +444,7 @@ test("a reader sees each part of the persona with nothing to add or remove", asy
     Crons: { actions: ["New cron"], items: [] },
     Credentials: { actions: [], items: ["github"] },
     "Channels and groups": { actions: [], items: ["#design"] },
-    "Who has access": { actions: [], items: ["You"] },
+    "Who has access": { actions: ["Add bots"], items: ["You"] },
   });
   assert.equal(main.querySelector(".persona-item-remove"), null);
 });
@@ -582,29 +589,205 @@ test("New cron and Ask QM open a chat wearing the persona with the request start
   assert.equal(storedDraft("web:tester:new"), "Let's add a new cron to the Bot Ada");
 });
 
-test("an editor saves name, description and instructions inline with PATCH", async () => {
-  const { main } = await openPersonaPage("Bo");
+test("an editor saves the fields they changed inline with PATCH", async () => {
+  const { main } = await mountPage();
+  personas[1]!.name = "Bo\t";
+  await manageBot(main, "Bo");
+  personas[1]!.name = "Bo";
   const nameInput = main.querySelector<HTMLInputElement>(".bot-inline-title")!;
   const instInput = main.querySelector<HTMLTextAreaElement>(".bot-inline-instructions")!;
-  nameInput.value = "Bo 2";
-  nameInput.dispatchEvent(new window.Event("input"));
-  instInput.value = "Be brief.";
-  instInput.dispatchEvent(new window.Event("input"));
+  assert.equal(main.querySelector(".bot-save-pill"), null);
+  enter(nameInput, "Bo 2", false);
+  enter(instInput, "Be brief.", false);
+  assert.equal(main.querySelector(".bot-save-pill")?.textContent, "Unsaved changes");
   calls = [];
   instInput.dispatchEvent(new window.Event("blur"));
   await settle();
   const patch = calls.find((c) => c.method === "PATCH");
   assert.deepEqual(patch && [patch.path, patch.body], [
     "/api/personas/p-bo",
-    { name: "Bo 2", description: "Bo description", instructions: "Be brief." },
+    { name: "Bo 2", instructions: "Be brief." },
   ]);
+  enter(main.querySelector<HTMLInputElement>(".bot-inline-desc")!, "Bo description");
+  await settle();
+  assert.deepEqual(calls.filter((c) => c.method === "PATCH").at(-1)?.body, { description: "Bo description" });
 });
 
-test("an owner opens the share dialog from Add people", async () => {
-  const { main } = await openPersonaPage("Ada");
-  button(main, "Add people").click();
+const enter = (input: HTMLInputElement | HTMLTextAreaElement, value: string, blur = true) => {
+  input.value = value;
+  input.dispatchEvent(new window.Event("input"));
+  if (blur) input.dispatchEvent(new window.Event("blur"));
+};
+
+test("a save answered late keeps what was typed meanwhile, and each edit is sent when it is left", async () => {
+  const { main } = await openPersonaPage("Bo");
+  const nameInput = main.querySelector<HTMLInputElement>(".bot-inline-title")!;
+  const instInput = main.querySelector<HTMLTextAreaElement>(".bot-inline-instructions")!;
+  const shown = () => [nameInput.value, instInput.value, main.querySelector(".bot-save-pill")?.textContent];
+  const patches = () => calls.filter((c) => c.method === "PATCH").map((c) => c.body);
+  let answer = () => {};
+  const hold = () => (patchGate = new Promise<void>((resolve) => (answer = resolve)));
+  calls = [];
+  hold();
+  enter(nameInput, "Bo 2");
+  const whileSaving = shown()[2];
+  enter(instInput, "Be brief.", false);
+  assert.deepEqual([whileSaving, shown()[2]], ["Saving…", "Unsaved changes"]);
+  answer();
   await settle();
-  assert.ok(document.querySelector("dialog.share-dialog"));
+  assert.deepEqual(shown(), ["Bo 2", "Be brief.", "Unsaved changes"]);
+  hold();
+  instInput.dispatchEvent(new window.Event("blur"));
+  enter(nameInput, "Bo 3");
+  const sentWhileHeld = patches();
+  answer();
+  await settle();
+  assert.deepEqual(sentWhileHeld, [{ name: "Bo 2" }, { instructions: "Be brief." }, { name: "Bo 3" }]);
+  assert.deepEqual(patches(), sentWhileHeld);
+  assert.deepEqual(shown(), ["Bo 3", "Be brief.", "Saved"]);
+  enter(instInput, "Be brief!", false);
+  assert.deepEqual(shown(), ["Bo 3", "Be brief!", "Unsaved changes"]);
+  enter(instInput, "Be brief.", false);
+  assert.deepEqual(shown(), ["Bo 3", "Be brief.", undefined]);
+});
+
+test("Saved stays up for four seconds", async (t) => {
+  const { main } = await openPersonaPage("Bo");
+  const pill = () => main.querySelector(".bot-save-pill")?.textContent;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  enter(main.querySelector<HTMLTextAreaElement>(".bot-inline-instructions")!, "Be brief.");
+  for (let turn = 0; turn < 20; turn++) await new Promise(setImmediate);
+  t.mock.timers.tick(3999);
+  const beforeFour = pill();
+  t.mock.timers.tick(1);
+  assert.deepEqual([beforeFour, pill()], ["Saved", undefined]);
+});
+
+test("an older save that reaches the server last is not answered with a write nobody asked for", async () => {
+  const { main } = await openPersonaPage("Bo");
+  const nameInput = main.querySelector<HTMLInputElement>(".bot-inline-title")!;
+  const instInput = main.querySelector<HTMLTextAreaElement>(".bot-inline-instructions")!;
+  const shown = () => [
+    instInput.value,
+    main.querySelector(".bot-save-pill")?.textContent,
+    main.querySelector(".form-error")?.textContent,
+  ];
+  const patches = () => calls.filter((c) => c.method === "PATCH").map((c) => c.body);
+  let answer = () => {};
+  patchGate = new Promise<void>((resolve) => (answer = resolve));
+  calls = [];
+  enter(instInput, "First");
+  await settle();
+  patchGate = Promise.resolve();
+  enter(instInput, "Second");
+  await settle();
+  answer();
+  await settle();
+  assert.deepEqual(shown(), ["Second", "Unsaved changes", "Couldn't save this bot."]);
+  enter(nameInput, "Bo 2");
+  await settle();
+  assert.deepEqual(patches(), [{ instructions: "First" }, { instructions: "Second" }, { name: "Bo 2" }]);
+  instInput.dispatchEvent(new window.Event("blur"));
+  await settle();
+  assert.deepEqual(patches().at(-1), { instructions: "Second" });
+  assert.deepEqual(shown(), ["Second", "Saved", undefined]);
+});
+
+test("cancelling or clearing the name while a rename is unanswered leaves that rename alone", async () => {
+  const { main } = await openPersonaPage("Bo");
+  const nameInput = main.querySelector<HTMLInputElement>(".bot-inline-title")!;
+  let answer = () => {};
+  patchGate = new Promise<void>((resolve) => (answer = resolve));
+  calls = [];
+  enter(nameInput, "Bo 2");
+  nameInput.focus();
+  enter(nameInput, "Bo 3", false);
+  nameInput.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape" }));
+  enter(nameInput, "");
+  enter(main.querySelector<HTMLTextAreaElement>(".bot-inline-instructions")!, "Be brief.");
+  answer();
+  await settle();
+  const patches = calls.filter((c) => c.method === "PATCH").map((c) => c.body);
+  assert.deepEqual(patches, [{ name: "Bo 2" }, { instructions: "Be brief." }]);
+  assert.equal(nameInput.value, "Bo 2");
+});
+
+test("a save answered while the name is empty does not show Saved beside the name error", async () => {
+  const { main } = await openPersonaPage("Bo");
+  const nameInput = main.querySelector<HTMLInputElement>(".bot-inline-title")!;
+  let answer = () => {};
+  patchGate = new Promise<void>((resolve) => (answer = resolve));
+  enter(main.querySelector<HTMLTextAreaElement>(".bot-inline-instructions")!, "Be brief.");
+  enter(nameInput, "", false);
+  answer();
+  await settle();
+  nameInput.dispatchEvent(new window.Event("blur"));
+  assert.deepEqual(
+    [main.querySelector(".bot-save-pill")?.textContent, main.querySelector(".form-error")?.textContent?.trim()],
+    [undefined, "A name is required."],
+  );
+});
+
+test("Manage reopens only after that bot's unfinished saves are answered", async () => {
+  const { main } = await openPersonaPage("Bo");
+  let answer = () => {};
+  patchGate = new Promise<void>((resolve) => (answer = resolve));
+  calls = [];
+  enter(main.querySelector<HTMLInputElement>(".bot-inline-title")!, "Bo 2");
+  enter(main.querySelector<HTMLTextAreaElement>(".bot-inline-instructions")!, "Be brief.");
+  main.querySelector<HTMLButtonElement>(".context-back")!.click();
+  await settle();
+  main.querySelector<HTMLButtonElement>(".bot-head-manage")!.click();
+  await settle();
+  const editorWhileHeld = main.querySelector(".bot-inline-instructions");
+  answer();
+  await settle();
+  assert.equal(editorWhileHeld, null);
+  enter(main.querySelector<HTMLTextAreaElement>(".bot-inline-instructions")!, "Be kind.");
+  await settle();
+  assert.deepEqual(
+    calls.filter((c) => c.path === "/api/personas/p-bo").map((c) => c.body ?? c.method),
+    [{ name: "Bo 2" }, { instructions: "Be brief." }, "GET", "GET", { instructions: "Be kind." }],
+  );
+});
+
+test("Manage reloading in place swaps the form out while a save is unanswered", async () => {
+  const { main } = await openPersonaPage("Bo");
+  let answer = () => {};
+  patchGate = new Promise<void>((resolve) => (answer = resolve));
+  enter(main.querySelector<HTMLInputElement>(".bot-inline-title")!, "Bo 2");
+  window.dispatchEvent(new window.PopStateEvent("popstate"));
+  await settle();
+  const editorWhileHeld = main.querySelector(".bot-inline-instructions");
+  answer();
+  await settle();
+  assert.deepEqual([editorWhileHeld, main.querySelectorAll(".bot-inline-instructions").length], [null, 1]);
+});
+
+test("an owner grants another bot chat access in the share dialog", async () => {
+  const { main } = await openPersonaPage("Ada");
+  button(main, "Add people or bots").click();
+  await settle();
+  const dialog = document.querySelector<HTMLDialogElement>("dialog.share-dialog")!;
+  const input = dialog.querySelector<HTMLInputElement>("#app-people-query")!;
+  input.value = "Bo";
+  input.dispatchEvent(new window.Event("input"));
+  await new Promise((r) => setTimeout(r, 180));
+  const result = [...dialog.querySelectorAll<HTMLButtonElement>(".project-member-result")].find(
+    (b) => b.querySelector(".project-member-name")?.textContent?.trim() === "Bo",
+  );
+  assert.ok(result);
+  result.click();
+  await settle();
+  button(dialog, "Add").click();
+  await settle();
+  assert.deepEqual(putBody(), {
+    access: [
+      { scopeId: "personal:tester", role: "owner" },
+      { scopeId: "channel:C9", role: "read" },
+      { scopeId: "persona:p-bo", role: "read" },
+    ],
+  });
 });
 
 test("an owner changes a person's role and removes them from the row", async () => {
@@ -677,6 +860,53 @@ test("the only owner's row renders a static Owner label with no role menu, until
   );
 });
 
+test("a bot's Files button opens the Files page at that bot's address, where only an editor can add", async () => {
+  const { main } = await mountPage();
+  const shown = async () => {
+    await settle();
+    await settle();
+    return {
+      asked: calls.find((call) => call.path.startsWith("/api/files?"))?.path,
+      names: [...main.querySelectorAll(".file-tile-name")].map((el) => el.textContent),
+      back: main.querySelector(".context-back")?.textContent?.trim() ?? null,
+      canAdd: Boolean(main.querySelector(".list-page-action")),
+    };
+  };
+  openBot(main, "Bo");
+  await settle();
+  calls = [];
+  button(main, "Files").click();
+  assert.deepEqual(await shown(), {
+    asked: "/api/files?limit=60&owner=persona%3Ap-bo",
+    names: ["plan.md"],
+    back: "Bo",
+    canAdd: true,
+  });
+  assert.equal(`${location.pathname}${location.search}`, "/files?owner=persona%3Ap-bo");
+  const search = main.querySelector<HTMLInputElement>(".list-search input")!;
+  search.value = "nomatch";
+  search.dispatchEvent(new window.Event("input"));
+  const beforeBack = history.length;
+  main.querySelector<HTMLButtonElement>(".context-back")!.click();
+  await settle();
+  assert.equal(main.querySelector(".bot-head-name")!.textContent, "Bo");
+  assert.equal(history.length, beforeBack + 1);
+  calls = [];
+  history.pushState(null, "", "/files?owner=persona%3Ap-cy");
+  window.dispatchEvent(new window.Event("popstate"));
+  assert.deepEqual(await shown(), {
+    asked: "/api/files?limit=60&owner=persona%3Ap-cy",
+    names: ["plan.md"],
+    back: "Cy",
+    canAdd: false,
+  });
+  calls = [];
+  history.pushState(null, "", "/files?owner=personal%3Atester");
+  window.dispatchEvent(new window.Event("popstate"));
+  assert.deepEqual(await shown(), { asked: "/api/files?limit=60", names: ["plan.md"], back: null, canAdd: true });
+  assert.equal(`${location.pathname}${location.search}`, "/files");
+});
+
 test("a reader sees their role, the owners to ask, and no controls", async () => {
   access = [
     { scopeId: "personal:u-alice", role: "owner", label: "Alice Smith" },
@@ -696,7 +926,7 @@ test("a reader sees their role, the owners to ask, and no controls", async () =>
       ["You", "Can chat"],
     ],
   );
-  assert.match(section.textContent ?? "", /Only owners can change who has access: ask Alice Smith or Bob Jones\./);
+  assert.match(section.textContent ?? "", /For other access changes, ask Alice Smith or Bob Jones\./);
   assert.equal(section.querySelector(".permission-control"), null);
   assert.equal(section.querySelector("#persona-grantee-search"), null);
 });
@@ -898,7 +1128,7 @@ test("New bot allows blank instructions, defaults to Only you, and hides Slack w
 });
 
 test("New bot with Slack lets users add a Team with role and creates a private Slack channel in one request", async () => {
-  teams = [{ id: "gps", scopeId: "team:gps", name: "GPs", memberCount: 4 }];
+  teams = [{ id: "ops", scopeId: "team:ops", name: "Ops", memberCount: 4 }];
   const { main } = await mountPage();
   const { appState } = await vite.ssrLoadModule("/src/shell-state.ts");
   appState.me = {
@@ -910,22 +1140,22 @@ test("New bot with Slack lets users add a Team with role and creates a private S
   await settle();
   assert.ok(main.querySelector(".new-bot-slack"));
   const nameInput = main.querySelector<HTMLInputElement>('input[name="name"]')!;
-  nameInput.value = "VC Relations";
+  nameInput.value = "Support Desk";
   nameInput.dispatchEvent(new window.Event("input"));
   await settle();
-  button(main, "GPs").click();
+  button(main, "Ops").click();
   await settle();
-  const teamRow = accessRow(main, "team:gps");
-  assert.match(teamRow.textContent ?? "", /GPs/);
-  await pickRole(main, "team:gps", "Can edit");
+  const teamRow = accessRow(main, "team:ops");
+  assert.match(teamRow.textContent ?? "", /Ops/);
+  await pickRole(main, "team:ops", "Can edit");
   const slackCtrl = main.querySelector<HTMLElement>(".new-bot-slack-select")!;
   slackCtrl.querySelector<HTMLButtonElement>(".menu-button")!.click();
   [...slackCtrl.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
-    .find((o) => o.textContent?.includes("Create private #vc-relations"))!
+    .find((o) => o.textContent?.includes("Create private #support-desk"))!
     .click();
   await settle();
   const slugInput = main.querySelector<HTMLInputElement>('input[name="slackChannelName"]')!;
-  assert.equal(slugInput.value, "vc-relations");
+  assert.equal(slugInput.value, "support-desk");
   const privBox = main.querySelector<HTMLInputElement>('input[name="slackChannelPrivate"]')!;
   assert.equal(privBox.checked, true);
   calls = [];
@@ -933,21 +1163,21 @@ test("New bot with Slack lets users add a Team with role and creates a private S
   await settle();
   const post = calls.find((c) => c.method === "POST" && c.path === "/api/personas");
   assert.deepEqual(post?.body, {
-    name: "VC Relations",
+    name: "Support Desk",
     description: "",
     instructions: "",
     access: [
       { scopeId: "personal:tester", role: "owner" },
-      { scopeId: "team:gps", role: "write" },
+      { scopeId: "team:ops", role: "write" },
     ],
-    slack: { createChannel: { name: "vc-relations", isPrivate: true } },
+    slack: { createChannel: { name: "support-desk", isPrivate: true } },
   });
 });
 
 test("Share dialog searches Teams with human names, offers Bot roles, and confirms public-channel credential exposure", async () => {
   teams = [{ id: "acme-labs", scopeId: "team:acme-labs", name: "Acme Labs", memberCount: 6 }];
   const { main } = await openPersonaPage("Ada");
-  button(main, "Add people").click();
+  button(main, "Add people or bots").click();
   await settle();
   const dialog = document.querySelector<HTMLDialogElement>("dialog.share-dialog")!;
   const input = dialog.querySelector<HTMLInputElement>("#app-people-query")!;

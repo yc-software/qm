@@ -1,3 +1,4 @@
+import { testTenant } from "./support/test-tenant.ts";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { type DirectoryStore } from "../src/directory/directory-store.ts";
@@ -193,7 +194,7 @@ describe("group-DM (mpim) membership (addressed by participant set, §10)", () =
 
   it("a single registered group neither marks the org synced nor fences out the next full sync", async () => {
     const d = createPostgresDirectoryStore(testDatabaseUrl());
-    await d.upsertGroup("G-1", ["U-alice"], "slack");
+    await d.upsertGroup(testTenant, "G-1", ["U-alice"], "slack");
     assert.equal(await d.groupMembership("G-1", "U-alice"), true);
     assert.equal(await d.groupMembership("G-2", "U-alice"), undefined);
     assert.equal(await d.replaceGroups([{ groupId: "G-2", principalId: "U-alice" }], Date.now() - 60_000), true);
@@ -202,14 +203,14 @@ describe("group-DM (mpim) membership (addressed by participant set, §10)", () =
 
   it("a full sync keeps a group another surface registered", async () => {
     const d = createPostgresDirectoryStore(testDatabaseUrl());
-    await d.upsertGroup("partner-chat:1:group:9", ["ada@example.com"], "partner-chat");
+    await d.upsertGroup(testTenant, "partner-chat:1:group:9", ["ada@example.com"], "partner-chat");
     await d.replaceGroups([{ groupId: "G-2", principalId: "U-alice" }]);
     assert.equal(await d.groupMember("partner-chat:1:group:9", "ada@example.com"), true);
   });
 
   it("matches a participant set only among groups the asking surface owns", async () => {
     const d = createPostgresDirectoryStore(testDatabaseUrl());
-    await d.upsertGroup("partner-chat:1:group:9", ["ada@example.com", "bo@example.com"], "partner-chat");
+    await d.upsertGroup(testTenant, "partner-chat:1:group:9", ["ada@example.com", "bo@example.com"], "partner-chat");
     assert.deepEqual(await d.resolveGroupByParticipants(["bo@example.com", "ada@example.com"], "slack"), {
       kind: "none",
     });

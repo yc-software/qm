@@ -13,6 +13,10 @@ export function surfaceTool(kit: ToolKit) {
   const surfaceLabel = opts?.surfacePrompt?.label ?? surfaceName;
   const mentionSyntax = opts?.surfacePrompt?.mentionSyntax;
   const textOnly = opts?.surfacePrompt?.textOnly === true;
+  const noFiles = opts?.surfacePrompt?.noFiles === true;
+  let limits = ".";
+  if (textOnly) limits = ". This conversation takes text messages only.";
+  else if (noFiles) limits = ". This conversation can't carry file attachments.";
   const surface = defineTool({
     name: surfaceName,
     label: surfaceName,
@@ -21,7 +25,7 @@ export function surfaceTool(kit: ToolKit) {
       "reach people; end the turn without a post and you stay silent), " +
       (textOnly ? "" : "reacting, editing/deleting your own messages, ") +
       "reading threads, checking what's new, searching" +
-      (textOnly ? ". This conversation takes text messages only." : ".") +
+      limits +
       " Pick an `action`.",
     parameters: Type.Object({
       action: Type.Union(
@@ -403,18 +407,17 @@ export function surfaceTool(kit: ToolKit) {
           return recordResult(
             callId,
             { tool: surfaceName, error: "unknown_action" },
-            text(
-              `[error] unknown action "${(params as { action?: string }).action}" — valid actions: post, react, edit, delete, read_thread, whats_new, search.`,
-            ),
+            text(`[error] unknown action "${(params as { action?: string }).action}"`),
             true,
           );
       }
     },
   });
 
-  const unsupported = textOnly
-    ? { actions: ["react", "edit", "delete"], params: ["sandbox_id", "files", "emoji", "ref", "source"] }
-    : undefined;
+  let unsupported: { actions: string[]; params: string[] } | undefined;
+  if (textOnly)
+    unsupported = { actions: ["react", "edit", "delete"], params: ["sandbox_id", "files", "emoji", "ref", "source"] };
+  else if (noFiles) unsupported = { actions: [], params: ["sandbox_id", "files"] };
   if (unsupported) {
     const { action, ...rest } = surface.parameters.properties;
     surface.parameters = Type.Object({

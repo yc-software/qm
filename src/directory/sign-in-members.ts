@@ -46,8 +46,8 @@ export function withSignInMembers(directory: DirectoryStore, src: SignInMemberSo
     ...directory,
     ...(directory.memberRecallRooms
       ? {
-          memberRecallRooms: (tenant, actorId, sessionId, isActiveMember) =>
-            directory.memberRecallRooms!(tenant, actorId, sessionId, isActiveMember ?? isActive),
+          memberRecallRooms: (tenant, actorId, sessionId, isActiveMember, readableBots) =>
+            directory.memberRecallRooms!(tenant, actorId, sessionId, isActiveMember ?? isActive, readableBots),
         }
       : {}),
     async resolve(query) {

@@ -87,7 +87,7 @@ import {
   type SeededMessage,
 } from "./replay.ts";
 import { estimateHistoryTokens } from "./context-compaction.ts";
-import { createStepRecorder, recordingTools, type StepRecorder } from "./step-recorder.ts";
+import { answersBeforeRecordedSteers, createStepRecorder, recordingTools, type StepRecorder } from "./step-recorder.ts";
 import { restoreReplayImages, type ReplayImageLoader } from "./replay-images.ts";
 import { summarizeHistory } from "./history-summary.ts";
 import { countTokens } from "../util/tokens.ts";
@@ -96,7 +96,6 @@ import {
   SECURITY_SCREEN_STEP,
   SECURITY_SCREEN_SYSTEM_PROMPT,
 } from "../security/security-posture.ts";
-import { errMessage } from "../util/errors.ts";
 import type { TurnSession } from "./turn-session.ts";
 import { recordCapturedRequests, subscribeTurnStream } from "./turn-stream.ts";
 import { settleTurnGoal, turnResult } from "./turn-settle.ts";
@@ -149,7 +148,6 @@ export interface AgentOptions {
   tempDirPrefix?: string;
   captureRequests?: boolean;
   controlTools?: boolean;
-  sandboxResources?: boolean;
   memorySizedBackends?: string[];
   sandboxImages?: string[];
   turnWallClockMs?: number;
@@ -190,8 +188,8 @@ function continueAssistantTurn(session: AgentSession): Promise<void> {
 }
 
 interface PiSeedTarget {
-  agent?: { state?: { messages?: unknown[] } };
-  sessionManager?: { appendMessage?: (message: unknown) => unknown };
+  agent: { state: { messages: unknown[] } };
+  sessionManager: { appendMessage(message: unknown): unknown };
 }
 
 export function toPiMessage(m: SeededMessage): PiReplayMessage {
@@ -201,18 +199,13 @@ export function toPiMessage(m: SeededMessage): PiReplayMessage {
 }
 
 export function seedRawMessagesIntoSession(session: unknown, messages: readonly PiReplayMessage[]): void {
-  if (!messages.length) return;
   const target = session as PiSeedTarget;
-  const liveMessages = target.agent?.state?.messages;
-  const appendMessage = target.sessionManager?.appendMessage?.bind(target.sessionManager);
   for (const message of messages) {
-    if (Array.isArray(liveMessages)) liveMessages.push(message);
-    if (appendMessage) {
-      try {
-        appendMessage(message);
-      } catch (e) {
-        swallow("pi: replay message append", e);
-      }
+    target.agent.state.messages.push(message);
+    try {
+      target.sessionManager.appendMessage(message);
+    } catch (e) {
+      swallow("pi: replay message append", e);
     }
   }
 }
@@ -365,6 +358,8 @@ export function createAgent(opts?: AgentOptions): Agent {
   const servable = routes.servable;
   const sessionRoute = routes.session;
   const utilityRoute = (modelId?: string) => routes.utility(modelId, currentModelRequestContext().personalKeys);
+  const builtInUtilityRoute = (modelId: string) =>
+    routes.builtInUtility(modelId, currentModelRequestContext().personalKeys);
   const fallbackRoute = routes.fallback;
   const tempDirPrefix = opts?.tempDirPrefix ?? "pi";
   const captureRequests = opts?.captureRequests ?? true;
@@ -389,7 +384,6 @@ export function createAgent(opts?: AgentOptions): Agent {
       ...(opts?.execTimeoutCeilingMs !== undefined ? { execTimeoutCeilingMs: opts.execTimeoutCeilingMs } : {}),
       ...(opts?.backgroundJobTtlMs !== undefined ? { backgroundJobTtlMs: opts.backgroundJobTtlMs } : {}),
       ...(opts?.backgroundJobTtlMaxMs !== undefined ? { backgroundJobTtlMaxMs: opts.backgroundJobTtlMaxMs } : {}),
-      sandboxResources: opts?.sandboxResources,
       ...(opts?.memorySizedBackends?.length ? { memorySizedBackends: opts.memorySizedBackends } : {}),
       ...(opts?.sandboxImages?.length ? { sandboxImages: opts.sandboxImages } : {}),
     });
@@ -431,18 +425,11 @@ export function createAgent(opts?: AgentOptions): Agent {
       throw err;
     }
 
-    if (reconstructed.length) {
-      try {
-        seedRawMessagesIntoSession(session, reconstructed);
-      } catch (err) {
-        console.error("[agent] failed to seed reconstructed history (continuing without it):", errMessage(err));
-      }
-    } else if (priorTurns?.length) {
-      try {
-        seedRawMessagesIntoSession(session, seedPriorTurns(priorTurns, []).map(toPiMessage));
-      } catch (err) {
-        console.error("[agent] failed to seed prior turns (continuing without them):", errMessage(err));
-      }
+    try {
+      if (reconstructed.length) seedRawMessagesIntoSession(session, reconstructed);
+      else if (priorTurns?.length) seedRawMessagesIntoSession(session, seedPriorTurns(priorTurns, []).map(toPiMessage));
+    } catch (err) {
+      reportFailure("agent: seed history", err, reconstructed.length ? "reconstructed" : "prior turns");
     }
 
     const applyDocumentInputs = createTurnDocumentInputs();
@@ -573,6 +560,9 @@ export function createAgent(opts?: AgentOptions): Agent {
         let steerWake = new AbortController();
         entry.ref.steered = steerWake.signal;
         const pendingSteers: Array<SteerIntake & { prompt: string; documents?: AgentTurnInput["documents"] }> = [];
+        const answersBeforeSteers = answersBeforeRecordedSteers(turn.history, turn.runId);
+        const withAnswersBeforeSteers = (reply: string): string =>
+          [...answersBeforeSteers, reply].filter((text) => text.trim()).join("\n\n");
         const unrecordedPrompts = new Set<string>();
         const retractedMessages = new Set<unknown>();
         const checked = { retry: [] as string[], prod: [] as string[] };
@@ -601,12 +591,13 @@ export function createAgent(opts?: AgentOptions): Agent {
             triggerSeen = true;
             entry.ref.steering?.start();
           } else if (role === "user") {
-            steps.flush();
+            const answered = steps.flush();
             const text = textFromContent((message as { content?: unknown }).content);
             if (unrecordedPrompts.delete(text)) return;
             const steerAt = pendingSteers.findIndex((steer) => steer.prompt === text);
             const steer = steerAt >= 0 ? pendingSteers.splice(steerAt, 1)[0]! : undefined;
             if (steer) entry.ref.steering?.start();
+            if (steer && answered.trim()) answersBeforeSteers.push(answered);
             if (steer?.documents?.length) {
               entry.ref.documents = [...(entry.ref.documents ?? []), ...steer.documents];
             }
@@ -709,6 +700,7 @@ export function createAgent(opts?: AgentOptions): Agent {
                     if (!entry.agentSession.isStreaming || toolAbort.signal.aborted) return false;
                     const steer = {
                       text,
+                      display: request?.displayText,
                       prompt,
                       ts,
                       attachments: prepared?.attachments,
@@ -717,6 +709,7 @@ export function createAgent(opts?: AgentOptions): Agent {
                       author: prepared?.author,
                       speakerId: prepared?.speakerId,
                       authorName: prepared?.authorName,
+                      source: prepared?.source,
                       withheld: prepared?.withheld,
                       acknowledge,
                     };
@@ -787,7 +780,7 @@ export function createAgent(opts?: AgentOptions): Agent {
           const fromId = (entry.agentSession.model as { id?: string } | undefined)?.id;
           if (!fromId) return false;
           refusedModelIds.add(fromId);
-          const fallback = await fallbackRoute(refusedModelIds, turn.providerKeys);
+          const fallback = await fallbackRoute(refusedModelIds, turn.providerKeys, failure.code);
           if (!fallback || !roomToReprompt()) return false;
           console.error(
             `[pi] provider ${failure.code} — retrying on fallback model ${fromId} -> ${fallback.modelId} session=${turn.session.id}: ${failure.message}`,
@@ -818,7 +811,7 @@ export function createAgent(opts?: AgentOptions): Agent {
               if (isCancelAbortError(e)) wallClock = "aborted";
               return false;
             }
-            fallbackFailure = fallbackFailed(failure, fallback, e);
+            fallbackFailure = fallbackFailed(failure, route, fallback, e);
             throw fallbackFailure;
           }
         };
@@ -1086,11 +1079,11 @@ export function createAgent(opts?: AgentOptions): Agent {
           const lastFreshAssistant =
             trailing?.role === "assistant" && trailing.stopReason !== "toolUse" ? trailing : undefined;
           const partial = lastFreshAssistant ? textFromContent(lastFreshAssistant.content) : "";
-          const reply = partial.trim() ? partial : "";
+          const reply = withAnswersBeforeSteers(partial);
           await settleGoal(userAborted);
           await recordStoppedTurn(
             turn,
-            partial,
+            reply,
             userAborted ? abortReason : "because the run was cancelled",
             steps.closing(reply),
             userAborted,
@@ -1104,13 +1097,13 @@ export function createAgent(opts?: AgentOptions): Agent {
 
         await settleGoal(false);
         const closingText = recoveryDead ? "" : (piLastAssistantTextOrThrow(entry.agentSession) ?? "");
-        const reply = entry.ref.silentRequested ? "" : closingText;
+        const reply = withAnswersBeforeSteers(entry.ref.silentRequested ? "" : closingText);
         const closing = steps.closing(reply);
         const pendingApprovals = entry.ref.pendingApprovals ?? [];
         const finished = result(reply, {
           ...(pendingApprovals.length ? { pendingApprovals } : {}),
           ...(pendingApprovals.length && entry.ref.pausedOnApproval ? { pausedOnApproval: true } : {}),
-          ...(entry.ref.silentRequested ? { silent: true } : {}),
+          ...(entry.ref.silentRequested && !reply ? { silent: true } : {}),
         });
         await turn.emit({
           kind: "AgentMessage",
@@ -1165,7 +1158,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         if (!(error instanceof ProviderTurnError)) throw error;
         const failure = routeFailed(error, primary);
         const fallback = FALLBACK_CODES.has(error.code)
-          ? await fallbackRoute(new Set([primary.modelId, primary.model.id]), input.providerKeys)
+          ? await fallbackRoute(new Set([primary.modelId, primary.model.id]), input.providerKeys, error.code)
           : undefined;
         if (!fallback) throw failure;
         console.error(
@@ -1174,7 +1167,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         try {
           return await summarize(fallback);
         } catch (fallbackError) {
-          throw fallbackFailed(failure, fallback, fallbackError);
+          throw fallbackFailed(failure, primary, fallback, fallbackError);
         }
       }
     },
@@ -1239,7 +1232,7 @@ export function createAgent(opts?: AgentOptions): Agent {
           }),
         );
       } catch (e) {
-        swallow("pi: security screen", e);
+        reportFailure("pi: security screen", e);
         return undefined;
       }
     },
@@ -1264,7 +1257,9 @@ export function createAgent(opts?: AgentOptions): Agent {
 
     async generateTitle(transcript: string): Promise<string | undefined> {
       if (!transcript.trim()) return undefined;
-      const route = (await utilityRoute(opts?.titleModelId ?? TITLE_MODEL_ID)) ?? (await utilityRoute());
+      const route =
+        (await (opts?.titleModelId ? utilityRoute(opts.titleModelId) : builtInUtilityRoute(TITLE_MODEL_ID))) ??
+        (await utilityRoute());
       if (!route) return undefined;
       const out = await oneShot(
         "pi-title",
@@ -1278,7 +1273,7 @@ export function createAgent(opts?: AgentOptions): Agent {
     },
 
     async suggestNextPrompt(systemPrompt: string, input: string): Promise<string | undefined> {
-      const route = await utilityRoute(NEXT_PROMPT_MODEL_ID);
+      const route = await builtInUtilityRoute(NEXT_PROMPT_MODEL_ID);
       if (!route) return undefined;
       const runtime = await buildModelRuntime(route.keys, route.gateway, "next_prompt");
       const reply = await runtime.completeSimple(

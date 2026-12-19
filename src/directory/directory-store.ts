@@ -1,3 +1,4 @@
+import type { TeamsBot } from "../surfaces/teams/ids.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { PrincipalType, ScopeId } from "../types.ts";
 
@@ -66,10 +67,6 @@ export interface GroupMembership {
 
 export type GroupResolution = { kind: "one"; groupId: string } | { kind: "none" };
 
-export function groupParticipantsKey(participants: readonly string[]): string {
-  return [...new Set(participants.filter((p) => p))].sort().join(",");
-}
-
 interface SignInTenant {
   id: string;
   brandName?: string;
@@ -104,6 +101,7 @@ export interface DirectoryStore {
   getMany(principalIds: readonly string[]): Promise<Map<string, DirectoryMember>>;
   get(principalId: string): Promise<DirectoryMember | null>;
   getBySlackIds(slackIds: readonly string[]): Promise<Map<string, DirectoryMember>>;
+  membersForSlackUser(slackUserId: string): Promise<DirectoryMember[]>;
   resolve(query: string): Promise<RecipientResolution>;
   resolveChannel(query: string): Promise<ChannelResolution>;
   channelMember(channelId: string, principalId: string): Promise<boolean>;
@@ -124,6 +122,7 @@ export interface DirectoryStore {
     groupObservedIds?: string[],
   ): Promise<boolean>;
   upsertGroup(
+    tenant: Tenant,
     groupId: string,
     principalIds: readonly string[] | undefined,
     surface: string,
@@ -142,12 +141,14 @@ export interface DirectoryStore {
     actorId: string,
     sessionId?: string,
     isActiveMember?: (principalId: string) => boolean,
+    readableBots?: readonly { id: string; name: string }[],
   ): Promise<Map<ScopeId, MemberRecallRoom>>;
   setWorkspace(meta: DirectoryMeta): Promise<void>;
   meta(): Promise<DirectoryMeta>;
   tenantsForEmail?(email: string): Promise<SignInTenant[]>;
   tenantsForPrincipal?(principal: string): Promise<SignInTenant[]>;
   setAppHandle?(handle: string): Promise<"ok" | "taken" | "app_taken">;
+  setTeamsBot?(tenant: Tenant, bot: TeamsBot | null): Promise<"ok" | "taken">;
   tenantForAppHost?(label: string): Promise<string | undefined>;
 }
 

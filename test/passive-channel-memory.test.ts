@@ -4,6 +4,7 @@ import pg from "pg";
 import type { ModelUtilities } from "../src/agent/agent.ts";
 import { startMemoryCapture } from "../src/core/orchestrator/settle.ts";
 import { ProviderTurnError } from "../src/core/turn-error.ts";
+import { providerTurnError } from "../src/model/provider-error.ts";
 import { rosterCoverageKey } from "../src/directory/directory-store.ts";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
 import { createNotebookMemory } from "../src/memory/memory-service.ts";
@@ -161,8 +162,11 @@ test("passive capture extracts verified Slack channels, Slack groups, and Generi
     true,
   );
 
-  const gcGroup = chatContainer({ account: "acc1", kind: "group", chat: "team-ops" });
-  assert.equal(await directory.upsertGroup(gcGroup, ["maya@example.com", "sam@example.com"], GENERIC_CHAT, 1000), true);
+  const gcGroup = chatContainer({ surface: GENERIC_CHAT, account: "acc1", kind: "group", chat: "team-ops" });
+  assert.equal(
+    await directory.upsertGroup(testTenant, gcGroup, ["maya@example.com", "sam@example.com"], GENERIC_CHAT, 1000),
+    true,
+  );
   await surfaceCache.ingest([
     msg("C_ENG", "1700000001.000100", "Heads up <@U02SAM002>, staging deploys move to Friday 2pm PT", {
       authorId: "U01MAYA01",
@@ -172,6 +176,8 @@ test("passive capture extracts verified Slack channels, Slack groups, and Generi
       authorId: "U02SAM002",
       authorName: "Sam Patel",
       subtype: "file_share",
+      sub: "1700000000.000001",
+      ambientClaimed: true,
     }),
     msg("G_OPS", "1700000003.000100", "Pager rotation swaps to Omar next Monday", {
       authorId: "U01MAYA01",
@@ -223,7 +229,9 @@ test("passive capture extracts verified Slack channels, Slack groups, and Generi
   assert.match(await memory.read(scopeId("group", gcGroup)), /Customer beta cutoff is December 18/);
   assert.equal(await memory.read(personalScope("maya@example.com")), "");
   assert.equal(await memory.read(personalScope("sam@example.com")), "");
-  assert.ok((await surfaceCache.readMessages("C_ENG")).every((m) => m.memoryClaimed === true));
+  const engAfter = await surfaceCache.readMessages("C_ENG");
+  assert.ok(engAfter.every((m) => m.memoryClaimed === true));
+  assert.equal(engAfter.find((m) => m.ts === "1700000002.000100")?.ambientClaimed, true);
 
   await capture.tick();
   assert.equal(calls.length, 3);
@@ -270,13 +278,14 @@ test("passive capture excludes bots, DMs, external/unverified rooms, disabled-pe
   await disabledCache.ingest([msg("C_INT", "0.1", "Edited while capture disabled", { editedAt: 50 })]);
   assert.equal((await surfaceCache.readMessages("C_INT"))[0]!.memoryClaimed, true);
 
-  const gcDm = chatContainer({ account: "acc1", kind: "dm", chat: "dm1" });
-  const gcGuest = chatContainer({ account: "acc1", kind: "group", chat: "guest-grp" });
-  const gcThread = `${chatContainer({ account: "acc1", kind: "group", chat: "ok-grp" })}:t1`;
-  assert.equal(await directory.upsertGroup(gcGuest, undefined, GENERIC_CHAT, 2000), true);
+  const gcDm = chatContainer({ surface: GENERIC_CHAT, account: "acc1", kind: "dm", chat: "dm1" });
+  const gcGuest = chatContainer({ surface: GENERIC_CHAT, account: "acc1", kind: "group", chat: "guest-grp" });
+  const gcThread = `${chatContainer({ surface: GENERIC_CHAT, account: "acc1", kind: "group", chat: "ok-grp" })}:t1`;
+  assert.equal(await directory.upsertGroup(testTenant, gcGuest, undefined, GENERIC_CHAT, 2000), true);
   assert.equal(
     await directory.upsertGroup(
-      chatContainer({ account: "acc1", kind: "group", chat: "ok-grp" }),
+      testTenant,
+      chatContainer({ surface: GENERIC_CHAT, account: "acc1", kind: "group", chat: "ok-grp" }),
       ["maya@example.com"],
       GENERIC_CHAT,
       2000,
@@ -708,7 +717,10 @@ test("passive capture binds tenant in onError, bounds batch size safely, separat
       ),
       true,
     );
-    assert.equal(await directory.upsertGroup("G_NON_SLACK", ["alice@example.com"], GENERIC_CHAT, 7000), true);
+    assert.equal(
+      await directory.upsertGroup(testTenant, "G_NON_SLACK", ["alice@example.com"], GENERIC_CHAT, 7000),
+      true,
+    );
   });
 
   const cov = await directory.rosterCoverage(testTenant, [
@@ -742,11 +754,18 @@ test("passive capture binds tenant in onError, bounds batch size safely, separat
 
   const errorTenants: Array<string | undefined> = [];
   const prompts: string[] = [];
-  let poisonMode: "undef" | "account402" | "terminal" | "500" = "undef";
+  let poisonMode: "undef" | "account400" | "account402" | "terminal" | "500" = "undef";
   const agent: ModelUtilities = {
     oneShot: async (_sys, prompt) => {
       prompts.push(prompt);
       if (poisonMode === "undef") return undefined;
+      if (poisonMode === "account400") {
+        const body = { error: { type: "invalid_request_error", message: "Your credit balance is too low." } };
+        throw providerTurnError({
+          errorMessage: "400",
+          providerError: { status: 400, type: "invalid_request_error", body },
+        });
+      }
       if (poisonMode === "account402")
         throw new ProviderTurnError("billing exhausted", {
           code: "account",
@@ -789,12 +808,14 @@ test("passive capture binds tenant in onError, bounds batch size safely, separat
     assert.equal((await surfaceCache.readMessages("C_SIZE"))[0]!.memoryClaimed, undefined);
   });
 
-  poisonMode = "account402";
-  await capture.tick();
-  await withTenant(testTenant.id, async () => {
-    assert.equal((await surfaceCache.readMessages("C_POISON"))[0]!.memoryClaimed, undefined);
-    assert.equal((await surfaceCache.readMessages("C_EMPTY"))[0]!.memoryClaimed, undefined);
-  });
+  for (const mode of ["account400", "account402"] as const) {
+    poisonMode = mode;
+    await capture.tick();
+    await withTenant(testTenant.id, async () => {
+      assert.equal((await surfaceCache.readMessages("C_POISON"))[0]!.memoryClaimed, undefined);
+      assert.equal((await surfaceCache.readMessages("C_EMPTY"))[0]!.memoryClaimed, undefined);
+    });
+  }
 
   poisonMode = "terminal";
   await capture.tick();

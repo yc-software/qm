@@ -14,7 +14,8 @@ import { createServer } from "../src/api/server.ts";
 import { keychainRoutes } from "../src/api/routes/keychain.ts";
 import {
   createKeychain,
-  askResolutionEvents,
+  renderAskResolutions,
+  resolvedAsksSince,
   KeychainError,
   ASK_TTL_MS,
   ASK_PRUNE_AFTER_MS,
@@ -33,7 +34,7 @@ import { createIdentityService } from "../src/identity/identity-service.ts";
 import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS, type CapabilityClaims } from "../src/auth/capability-token.ts";
 import { mintSignedPayload } from "../src/auth/signed-token.ts";
-import { scopeId, type TurnRequest, type TurnResult, personalScope } from "../src/types.ts";
+import { scopeId, type TurnRequest, type TurnResult, type Session, personalScope } from "../src/types.ts";
 import { fakeSprites } from "./support/auto-fake-sprites.ts";
 import { testConfig } from "./support/test-config.ts";
 import { selectDefaultSandbox } from "./support/default-sandbox.ts";
@@ -227,6 +228,11 @@ for (const outcome of ["declined", "expired"] as const) {
     const other = await k.createAsk({ ...input, requesterThreadRef: "cron:other:fire:first" });
     assert.equal(other.existing, false);
     assert.equal(other.ask.status, "pending");
+    const ownerTurn = { ...input, requesterThreadRef: "owner-thread", ownerSpoke: true };
+    const fromOwner = await k.createAsk(ownerTurn);
+    if (outcome === "declined") await k.declineAsk({ askId: fromOwner.ask.id, ownerId: "U_ALICE" });
+    else now += ASK_TTL_MS + 1;
+    assert.equal((await k.createAsk(ownerTurn)).existing, false);
   });
 }
 
@@ -463,7 +469,9 @@ test("runTrigger: silent markers never silence a notification-shaped fire (keych
   assert.equal((await deliveries.pending("slack")).length, 1, "the sentinel is poll-only; an ask notice must deliver");
 });
 
-test("fireAskResolution: a turn that fires but doesn't land falls back to a plain delivery (once)", async () => {
+test("fireAskResolution: a turn that fires but doesn't land falls back to a plain delivery (once)", async (t) => {
+  const warned: string[] = [];
+  t.mock.method(console, "warn", (...args: unknown[]) => void warned.push(args.join(" ")));
   const ask: KeychainAsk = {
     id: "fa11bacc0000",
     credentialId: "c1",
@@ -486,18 +494,20 @@ test("fireAskResolution: a turn that fires but doesn't land falls back to a plai
       identity: createIdentityService(testMap(), { externalMembers: testMap() }),
       run,
       getAsk: async () => current,
+      sessionTree: {
+        getByThread: async (_: string): Promise<Session | null> => null,
+        sameScopeAncestors: async () => [] as Session[],
+      },
     };
   };
+  const fallback = "Access approved. Nothing has run with it yet; it's there when the work needs it.";
   const texts = async (deps: ReturnType<typeof mkDeps>) => (await deps.deliveries.pending("slack")).map((d) => d.text);
 
   const refused = mkDeps(async () => ({ status: "refused", reason: "rate limit exceeded" }) as TurnResult);
   await fireAskResolution(refused, ask);
   await fireAskResolution(refused, ask);
-  assert.deepEqual(
-    await texts(refused),
-    ["Access approved, but the task could not restart on its own. It will have access the next time it runs."],
-    "fallback is plain and at-most-once",
-  );
+  assert.deepEqual(await texts(refused), [fallback], "fallback is plain and at-most-once");
+  assert.match(warned.join("\n"), /ask fa11bacc0000 \(thread none\).*refused: rate limit exceeded/);
   for (const status of ["declined", "expired"] as const) {
     const other = { ...ask, id: `fa11bacc${status}`, status };
     const deps = mkDeps(async () => ({ status: "refused" }) as TurnResult, other);
@@ -541,7 +551,8 @@ test("fireAskResolution: a turn that fires but doesn't land falls back to a plai
   assert.match(prompts[0]!, /until revoked/, "mode comes from the looked-up grant");
   assert.match(prompts[1]!, /for one credential use/);
   for (const prompt of prompts) {
-    assert.match(prompt, /Re-run the blocked command/);
+    assert.match(prompt, /^<wake reason="credential-access" surface="keychain-ask" status="approved"/);
+    assert.match(prompt, /a notification, not an order to resume/);
     assert.ok(!/fa11bacc|g-standing|g-once/.test(prompt), "no ask or grant ids in the resume prompt");
     assert.ok(!prompt.includes(ask.purpose) && !prompt.includes("payments work"), "no purpose text");
   }
@@ -549,6 +560,37 @@ test("fireAskResolution: a turn that fires but doesn't land falls back to a plai
   const ok = mkDeps(async () => ({ status: "ok", reply: "done" }) as TurnResult);
   await fireAskResolution(ok, ask);
   assert.deepEqual(await texts(ok), ["done"], "just the turn's reply, no fallback");
+
+  const sub = { id: "s2", threadRef: "agent:main:subagent:x", parentSessionId: "s1", title: "Push fix" } as Session;
+  const tree = (chain: Session[]) => ({
+    getByThread: async (ref: string) => (ref === sub.threadRef ? sub : null),
+    sameScopeAncestors: async () => chain,
+  });
+  const subagent = { ...ask, requesterThreadRef: sub.threadRef };
+  const root = { id: "s0", threadRef: "ch:C1-t" } as Session;
+  for (const chain of [
+    [{ ...root, id: "s1", parentSessionId: "s0" }, root],
+    [],
+    [{ ...root, parentSessionId: "sX" }],
+  ]) {
+    const reached = chain.some((s) => !s.parentSessionId);
+    const seen: TurnRequest[] = [];
+    const deps = {
+      ...mkDeps(async (req) => (seen.push(req), { status: "ok", reply: "ok" }), subagent),
+      sessionTree: tree(chain),
+    };
+    warned.length = 0;
+    await fireAskResolution(deps, subagent);
+    const logged = warned.filter((line) => /agent:main:subagent:x.*no ancestor in its scope/.test(line));
+    assert.equal(logged.length, reached ? 0 : 1, "a wake with nobody to tell leaves its reason in the log");
+    assert.deepEqual(
+      seen.map((req) => req.conversation.threadRef),
+      reached ? [root.threadRef] : [],
+      "the top of the chain in the ask's scope wakes, never the subagent",
+    );
+    assert.deepEqual(await texts(deps), reached ? ["ok"] : [fallback], "the conversation hears it either way");
+    if (reached) assert.match(seen[0]!.text, /subagent "Push fix" asked for it \(purpose: "clone the payments repo"\)/);
+  }
 });
 
 test("an ask's resolution is one event line, shown only to the first turn after it resolved", async () => {
@@ -572,21 +614,19 @@ test("an ask's resolution is one event line, shown only to the first turn after 
     resolvedAt: now - 60_000,
   };
   const events = (since: number) =>
-    askResolutionEvents(
-      [pending, declined],
-      since,
+    renderAskResolutions(
+      resolvedAsksSince([pending, declined], since),
       () => "alice",
-      async () => ({ service: "github" }) as never,
-    );
-  assert.equal(await events(now - 120_000), "Access request to alice for `github` was declined.");
-  assert.equal(await events(now - 60_000), "");
+      () => ({ id: "cred1", ownerId: "U1", service: "github" }) as never,
+    ).text;
+  assert.equal(events(now - 120_000), "Access request to alice for `github` was declined.");
+  assert.equal(events(now - 60_000), "");
   assert.equal(
-    await askResolutionEvents(
-      [declined],
-      0,
+    renderAskResolutions(
+      resolvedAsksSince([declined], 0),
       () => "alice",
-      async () => null,
-    ),
+      () => undefined,
+    ).text,
     "Access request to alice for deleted credential `cred1` was declined.",
   );
 });
@@ -822,9 +862,10 @@ describe("/v1/keychain/asks — card approval end to end", async () => {
       await bobInInfra(),
     );
     assert.equal(res.status, 200);
-    const { ask, existing } = (await res.json()) as any;
+    const { ask, existing, message } = (await res.json()) as any;
     assert.equal(existing, false);
     assert.equal(ask.status, "pending");
+    assert.match(message, /Don't wait for it/, "the request returns at once; nothing is suspended");
     assert.equal(ask.ownerId, "U_ALICE");
     assert.equal(ask.requesterScopeId, "channel:C_INFRA", "scope comes from the token, not the body");
     assert.equal(ask.requesterThreadRef, "ch:C_INFRA-thread");

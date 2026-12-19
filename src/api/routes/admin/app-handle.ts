@@ -7,7 +7,6 @@ export const appHandleResource: AdminResource = {
   id: "app-handle",
   kind: "custom",
   target: "org",
-  authz: "org-admin",
   readKey: "appHandle",
   get: () => tenantAppHandle() ?? "",
   apply: async (ctx, _actor, scope) => {

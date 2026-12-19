@@ -1,6 +1,7 @@
 import { html, nothing, type TemplateResult } from "lit";
 import { Building2, Hash, Plus, Users, X, type IconNode } from "lucide";
-import { api, isSharedScopeId } from "./core-bridge.ts";
+import { isSharedScopeId } from "./core-bridge.ts";
+import { api } from "./core-fetch.ts";
 import { avatarTpl } from "./ui.ts";
 import { icon } from "./icons.ts";
 import { tip } from "./tooltip.ts";

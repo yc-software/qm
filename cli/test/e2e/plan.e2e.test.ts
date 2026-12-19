@@ -61,7 +61,7 @@ test("plan is exactly `up --dry-run`", () => {
     assert.equal(viaUp.code, 0, viaUp.out);
     for (const out of [viaPlan.out, viaUp.out]) {
       assert.match(out, /DRY RUN/);
-      assert.match(out, /Plan only/);
+      assert.match(out, /Plan only\. To apply, run `qm up` \(or `npm run deploy --`\) with the original options/);
     }
   } finally {
     rmDir(dir);

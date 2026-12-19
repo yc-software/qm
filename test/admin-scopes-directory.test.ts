@@ -109,6 +109,41 @@ test("the admin scope directory lists every known scope with labels and counts (
   }
 });
 
+test("the picker view searches scopes, skips rooms that only hold automation runs, and labels requested scopes", async () => {
+  const s = start();
+  try {
+    for (const [thread, scope, name] of [
+      ["T1", "channel:C1", "eng"],
+      ["T2", "channel:C2", "design"],
+      ["T3", "group:G1", undefined],
+      ["cron:c1:fire:abc", "group:cron:c1:fire:abc", undefined],
+      ["webhook:w1:d1", "group:webhook:w1:d1", undefined],
+    ] as const)
+      await s.built.sessions.getOrCreateByThread(thread, "channel", scope, name);
+    const read = async (query: string) =>
+      json(await fetch(`${s.base}/v1/admin/scopes?${query}`, { headers: ALICE_ADMIN }));
+    for (let i = 0; i < 50 && (await read("")).activityAsOf === undefined; i++)
+      await new Promise((r) => setTimeout(r, 10));
+
+    assert.deepEqual(await read("view=picker&scope=channel:C2&scope=channel:NONE"), {
+      labels: { "channel:C2": "#design" },
+    });
+    const ids = (await read("view=picker&q=")).matches.map((row: { scopeId: string }) => row.scopeId);
+    assert.deepEqual(ids.filter((id: string) => !id.startsWith("personal:")).sort(), [
+      "channel:C1",
+      "channel:C2",
+      "group:G1",
+    ]);
+    assert.deepEqual(await read("view=picker&q=DES"), {
+      labels: {},
+      matches: [{ scopeId: "channel:C2", label: "#design" }],
+      more: false,
+    });
+  } finally {
+    await s.close();
+  }
+});
+
 test("scopes without a session label fall back to the org directory (people's names, channel names)", async () => {
   const s = start();
   try {
@@ -170,6 +205,18 @@ test("the admin scope directory exposes named environments and attached scopes",
       environmentName: "A-permanent",
     });
 
+    const flagTargets = await json(
+      await fetch(`${s.base}/v1/admin/scopes?view=flag-targets`, { headers: ALICE_ADMIN }),
+    );
+    assert.deepEqual(
+      flagTargets.scopes
+        .filter((row: { scopeId: string }) => row.scopeId.startsWith("channel:"))
+        .sort((a: { scopeId: string }, b: { scopeId: string }) => a.scopeId.localeCompare(b.scopeId)),
+      [
+        { scopeId: "channel:A", label: "#source" },
+        { scopeId: "channel:B", label: "#attached" },
+      ],
+    );
     const attached = await json(await fetch(`${s.base}/v1/admin/scopes/channel:B`, { headers: ALICE_ADMIN }));
     assert.deepEqual(attached.environmentAttachment, {
       environmentId: "channel:A",

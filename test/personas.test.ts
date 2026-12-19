@@ -8,6 +8,8 @@ import { join } from "node:path";
 import { buildApp, testCore } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { scopeActor, scopeId, type Destination, type TurnRequest } from "../src/types.ts";
+import { failedTurnError } from "./support/failed-turn.ts";
+import { selectDefaultSandbox } from "./support/default-sandbox.ts";
 import { credentialHandle } from "../src/credentials/keychain.ts";
 import { unsharedAppRefusal, type PersonaResult } from "../src/personas/persona-service.ts";
 import { orgId } from "../src/config.ts";
@@ -30,16 +32,18 @@ import { resolveCapabilityDestination } from "../src/api/capability-destination.
 import { createMockAgent } from "./support/mock-agent.ts";
 import { ambientTenant, withTenant } from "../src/tenants/context.ts";
 import { TEST_TENANT } from "./support/test-tenant-id.ts";
+import type { TurnExtra } from "./support/turn-extra.ts";
 
 const ALICE = "U_ALICE";
 const BOB = "U_BOB";
 const CAROL = "U_CAROL";
 
-function setup(overrides: Parameters<typeof buildApp>[1] = {}) {
+function setup(overrides: Parameters<typeof buildApp>[1] = {}, maxAttempts?: number) {
   const built = buildApp(
     testConfig({
       dataDir: mkdtempSync(join(tmpdir(), "personas-")),
       signingSecret: "test-secret",
+      ...(maxAttempts ? { maxAttempts } : {}),
       apiBaseUrl: "https://core.example.com",
     }),
     overrides,
@@ -54,8 +58,8 @@ function setup(overrides: Parameters<typeof buildApp>[1] = {}) {
       ...(botActor ? { botActor } : {}),
     });
     assert.equal(result.status, "ok");
-    const session = await built.sessions.get(result.sessionId!);
-    return { reply: result.reply ?? "", sessionId: result.sessionId!, scopeId: session!.scopeId };
+    const { reply = "", sessionId, persona } = result;
+    return { reply, persona, sessionId: sessionId!, scopeId: (await built.sessions.get(sessionId!))!.scopeId };
   };
   const say = async (who: string, conversation: TurnRequest["conversation"], text: string) =>
     (await built.app.turn({ surface: "test", actor: { externalId: who }, conversation, text })).reply ?? "";
@@ -79,6 +83,46 @@ test("the creator owns the personas they make and others cannot see them", async
   assert.equal((await personas.detail(BOB, ada.id)).status, "not_found");
 });
 
+test("sharing a bot with another bot does not share it with that bot's users", async () => {
+  const { personas } = setup();
+  const a = ok(await personas.create(ALICE, { name: "Assistant" }));
+  const b = ok(
+    await personas.create(BOB, { name: "persona:Ledger", access: [{ scopeId: `persona:${a.id}`, role: "write" }] }),
+  );
+  const chat = scopeId("personal", ALICE);
+  assert.equal(await personas.role(ALICE, b.id), null);
+  assert.equal(await personas.role(scopeActor(`persona:${a.id}`), b.id), "write");
+  const fromA = { tenant: testTenant, via: [a.id], scopes: [chat] };
+  const byName = await personas.consultation(testTenant, "persona:ledger", [], scopeId("persona", a.id));
+  assert.deepEqual(byName, { id: b.id, direct: false });
+  const room = scopeId("channel", "engineering");
+  for (const scopes of [[room, chat], [room]]) {
+    const visible = scopes.includes(chat);
+    assert.equal((await personas.consultation(testTenant, a.name, scopes))?.id === a.id, visible);
+    assert.equal(typeof (await personas.forTurn(b.id, ALICE, room, { ...fromA, scopes })) === "object", visible);
+    const direct = await personas.forTurn(a.id, ALICE, room, { ...fromA, via: [], scopes });
+    assert.equal(typeof direct === "object", visible);
+  }
+  ok(await personas.setAccess(BOB, b.id, [{ scopeId: `personal:${BOB}`, role: "owner" }]));
+  assert.equal(typeof (await personas.forTurn(b.id, ALICE, chat, fromA)), "string");
+  ok(await personas.setAccess(BOB, b.id, [{ scopeId: `persona:${a.id}`, role: "owner" }]));
+});
+
+test("a reader of both bots can extend chat to the receiving bot's users", async () => {
+  const { personas } = setup();
+  const reader = { scopeId: scopeId("personal", BOB), role: "read" };
+  const a = ok(await personas.create(ALICE, { name: "Records", access: [reader] }));
+  const b = ok(await personas.create(CAROL, { name: "Desk", access: [reader] }));
+  const privateBot = ok(await personas.create(ALICE, { name: "Private" }));
+  assert.equal((await personas.grantChat(testTenant, BOB, a.id, privateBot.id)).status, "forbidden");
+  assert.equal((await personas.grantChat(testTenant, BOB, privateBot.id, b.id)).status, "not_found");
+  ok(await personas.grantChat(testTenant, BOB, a.id, b.id));
+  assert.equal(await personas.role(scopeActor(`persona:${b.id}`), a.id), "read");
+  assert.equal(await personas.role(CAROL, a.id), null);
+  assert.deepEqual(ok(await personas.list(BOB)).find((p) => p.id === b.id)?.chatBots, [a.id]);
+  assert.deepEqual(ok(await personas.list(CAROL)).find((p) => p.id === b.id)?.chatBots, []);
+});
+
 test("readers chat, writers edit, only owners share, and the last owner cannot be removed", async () => {
   const { built, personas } = setup();
   const ada = ok(await personas.create(ALICE, { name: "Ada" }));
@@ -100,7 +144,7 @@ test("readers chat, writers edit, only owners share, and the last owner cannot b
     "edited by a writer",
   );
   assert.equal((await personas.setAccess(BOB, ada.id, [])).status, "forbidden");
-  assert.equal((await personas.remove(BOB, ada.id, () => {})).status, "forbidden");
+  assert.equal((await personas.remove(testTenant, BOB, ada.id, () => {})).status, "forbidden");
 
   const lastOwner = await personas.setAccess(ALICE, ada.id, [{ scopeId: scopeId("personal", BOB), role: "write" }]);
   assert.equal(lastOwner.status, "invalid");
@@ -108,7 +152,7 @@ test("readers chat, writers edit, only owners share, and the last owner cannot b
 
   assert.equal(await built.app.managesScope(BOB, scopeId("persona", ada.id)), true);
   assert.equal(await built.app.managesScope(CAROL, scopeId("persona", ada.id)), false);
-  ok(await personas.remove(ALICE, ada.id, () => {}));
+  ok(await personas.remove(testTenant, ALICE, ada.id, () => {}));
   assert.deepEqual(ok(await personas.list(ALICE)), []);
 });
 
@@ -123,10 +167,9 @@ test("a conversation's persona shapes the turn only for people who hold a role o
   const session = (await built.sessions.get(first.sessionId))!;
   ok(await personas.assign(ALICE, session, ada.id));
   assert.equal((await built.sessions.get(first.sessionId))?.personaId, ada.id);
-  const worn = (await sysprompt(ALICE, dm)).reply;
-  assert.ok(worn.includes(marker));
-  assert.match(worn, /You are Ada, in a live private 1:1/);
-  assert.doesNotMatch(worn, /You are QM/);
+  const worn = await sysprompt(ALICE, dm);
+  assert.ok(worn.reply.includes(marker));
+  assert.equal(worn.persona?.id, ada.id);
 
   const channel = { kind: "channel" as const, channelRef: "C_PERSONA", threadRef: "channel:C_PERSONA:t1" };
   const opened = await sysprompt(ALICE, channel);
@@ -188,7 +231,7 @@ test("skills written into a persona show for everyone with a role on it, and nob
   await built.app.updateOwnedSkill(skill!.id, ALICE, { body: "Check tests last." }, { personAuthority: true });
   assert.equal(await sees(BOB), true);
   const person = { origin: { kind: "human" as const } };
-  const ask = async (who: string, text: string, as: Partial<TurnRequest> = person, thread = "plain") =>
+  const ask = async (who: string, text: string, as: TurnExtra = person, thread = "plain") =>
     (
       await built.app.turn({
         surface: "test",
@@ -283,8 +326,71 @@ test("credentials attached by an owner reach every turn that uses the persona, a
   ok(await personas.assign(BOB, (await built.sessions.get(opened.sessionId))!, ada.id));
   assert.ok((await sysprompt(BOB, dm)).reply.includes(handle));
 
-  ok(await personas.remove(ALICE, ada.id, () => {}));
+  ok(await personas.remove(testTenant, ALICE, ada.id, () => {}));
   assert.ok(!(await sysprompt(BOB, dm)).reply.includes(handle));
+});
+
+test("a consulted bot can use its own credential grant until it is revoked", async () => {
+  const { built, personas } = setup({}, 1);
+  const relay = ok(
+    await personas.create(ALICE, {
+      name: "Relay",
+      access: [{ scopeId: scopeId("personal", BOB), role: "read" }],
+    }),
+  );
+  const target = ok(
+    await personas.create(ALICE, { name: "Records", access: [{ scopeId: `persona:${relay.id}`, role: "read" }] }),
+  );
+  const keychain = built.keychain!;
+  const cred = await keychain.save({ ownerId: ALICE, service: "records", envKey: "RECORDS_TEST", secret: "fixture" });
+  const { grantId } = ok(await personas.attachCredential(ALICE, target.id, cred.id));
+  const org = scopeId("org", orgId());
+  const service = "records-search";
+  await built.serviceCreds.setServiceCredential(org, {
+    slug: service,
+    name: "Search",
+    secret: "fixture",
+    host: "records.example.com",
+  });
+  await built.acl.grant(testTenant, {
+    ownerScopeId: org,
+    ref: encodeRef(serviceCredRef(service)),
+    granteeScopeId: scopeId("persona", target.id),
+    permission: "read",
+    grantedBy: ALICE,
+  });
+  const request = async (id: string) => {
+    const scope = scopeId("personal", id);
+    await selectDefaultSandbox(built, id, scope);
+    const parent = await built.sessions.getOrCreateByThread(`dm:${id}:relay`, "dm", scope);
+    const child = await built.sessions.getOrCreateByThread(`agent:main:subagent:${id}-relay`, "dm", scope);
+    const actor = { id, type: "internal" as const };
+    await built.sessions.setParentSession(child.id, parent.id);
+    await built.sessions.setPersona(child.id, target.id);
+    await built.sessions.addParticipant(child.id, id);
+    await built.sessions.setSpawnMeta(child.id, {
+      surface: "web",
+      actor,
+      conversation: { kind: "dm", threadRef: parent.threadRef, audience: [actor] },
+      personaId: target.id,
+      personaVia: [relay.id],
+    });
+    return {
+      surface: "web",
+      actor: { externalId: id },
+      conversation: { kind: "dm", threadRef: child.threadRef },
+      personaId: target.id,
+      text: `!execute ${JSON.stringify({ command: 'test -n "$RECORDS_TEST" && echo available', credentials: [credentialHandle(cred)] })}`,
+      origin: { kind: "automation" },
+    } as TurnRequest;
+  };
+  const allow = await request(BOB);
+  assert.ok((await built.app.turn({ ...allow, text: "!sysprompt" })).reply?.includes(service));
+  const result = await built.app.turn(allow);
+  assert.equal(result.status, "ok", JSON.stringify(result));
+  assert.match(result.reply ?? "", /available/);
+  ok(await personas.detachCredential(ALICE, target.id, grantId, () => {}));
+  assert.match(await failedTurnError(built, allow), /credential handle is not available/);
 });
 
 const ownerOf = (who: string) => ({ scopeId: scopeId("personal", who), role: "owner" as const });
@@ -632,7 +738,7 @@ test("a persona pinned in a channel is worn by every conversation there until it
   const channel = { scopeId: "channel:C_PIN", role: "read" as const };
   const thread = (n: number) => ({ kind: "channel" as const, channelRef: "C_PIN", threadRef: `channel:C_PIN:t${n}` });
 
-  assert.equal((await sysprompt(CAROL, thread(1))).reply.includes("## Persona:"), false);
+  assert.equal((await sysprompt(CAROL, thread(1))).persona, undefined);
   assert.equal(
     (await personas.setAccess(ALICE, ada.id, [{ ...owner, pinned: true }])).status,
     "invalid",
@@ -645,7 +751,7 @@ test("a persona pinned in a channel is worn by every conversation there until it
   );
 
   const pinnedTurn = await sysprompt(CAROL, thread(2));
-  assert.match(pinnedTurn.reply, /## Persona: Ada/);
+  assert.equal(pinnedTurn.persona?.id, ada.id);
   const replies = (await built.sessions.getItems(pinnedTurn.sessionId)).filter((i) => i.kind === "AgentMessage");
   assert.deepEqual(
     replies.map((i) => i.body.personaId),
@@ -659,13 +765,13 @@ test("a persona pinned in a channel is worn by every conversation there until it
   ok(await personas.setAccess(ALICE, bea.id, [owner, channel]));
 
   ok(await personas.setAccess(ALICE, ada.id, [owner, channel]));
-  assert.equal((await sysprompt(CAROL, thread(3))).reply.includes("## Persona:"), false, "unpinned");
+  assert.equal((await sysprompt(CAROL, thread(3))).persona, undefined, "unpinned");
   ok(await personas.setAccess(ALICE, bea.id, [owner, { ...channel, pinned: true }]));
-  assert.match((await sysprompt(CAROL, thread(4))).reply, /## Persona: Bea/);
+  assert.equal((await sysprompt(CAROL, thread(4))).persona?.id, bea.id);
 
   ok(await personas.setAccess(ALICE, ada.id, [owner, { scopeId: "group:G_PIN", role: "read", pinned: true }]));
   const group = { kind: "group" as const, channelRef: "G_PIN", threadRef: "grp:G_PIN:t1" };
-  assert.match((await sysprompt(CAROL, group)).reply, /## Persona: Ada/);
+  assert.equal((await sysprompt(CAROL, group)).persona?.id, ada.id);
 });
 
 test("rooms that pin a persona share its notebook, read by every conversation that uses the persona", async () => {
@@ -798,7 +904,7 @@ test("one turn_start call routes a DM to the persona it is addressed to, alongsi
   await rule("deep", "deep", { action: "use_runtime", runtime: { modelId: "gpt-5.5" } });
 
   const first = await sysprompt(ALICE, { kind: "dm", threadRef: "dm:U_ALICE:routed" });
-  assert.match(first.reply, /## Persona: Ada[\s\S]*route-ada routed this conversation/);
+  assert.equal(first.persona?.id, ada.id);
   assert.equal((await built.sessions.get(first.sessionId))?.personaId, ada.id);
   assert.equal(states.length, 1);
   assert.match(states[0]!, /conversation: dm/);
@@ -822,7 +928,7 @@ test("one turn_start call routes a DM to the persona it is addressed to, alongsi
 
   toAda = 0.9;
   const bob = await sysprompt(BOB, { kind: "dm", threadRef: "dm:U_BOB:routed" });
-  assert.equal(bob.reply.includes("## Persona:"), false);
+  assert.equal(bob.persona, undefined);
   assert.equal((await built.sessions.get(bob.sessionId))?.personaId, undefined);
   assert.match(bob.reply, /route-ada picked the persona .* can.t use it here/);
 
@@ -834,7 +940,8 @@ test("one turn_start call routes a DM to the persona it is addressed to, alongsi
     ]),
   );
   const pinned = await sysprompt(ALICE, { kind: "channel", channelRef: "C_BEA", threadRef: "channel:C_BEA:t1" });
-  assert.match(pinned.reply, /## Persona: Bea[\s\S]*pinned here[\s\S]*PUT \/v1\/sessions\/:id\/persona/);
+  assert.equal(pinned.persona?.id, bea.id);
+  assert.match(pinned.reply, /pinned here[\s\S]*PUT \/v1\/sessions\/:id\/persona/);
   const c = { surface: "cron", origin: { kind: "automation" as const }, actor: { externalId: ALICE }, text: "hi" };
   const cron = await built.app.turn({ ...c, conversation: { kind: "dm", threadRef: "cron:1" }, personaId: bea.id });
   assert.equal(cron.persona?.id, bea.id);
@@ -864,7 +971,7 @@ test("a channel's grant follows its members, and a persona's own Slack app answe
   ok(await personas.setAccess(ALICE, ada.id, [owner, { scopeId: "channel:C_LAB", role: "read" }]));
   const author = { id: "U_ADA", account: `persona:${ada.id}`, surface: "slack" as const };
   const origin = { surfaceOrigin: { author, workspace: "T1", audience: "internal" as const }, personaId: ada.id };
-  const dm = (who: string, extra: Partial<TurnRequest> = {}) => {
+  const dm = (who: string, extra: TurnExtra = {}) => {
     const conversation = { kind: "dm" as const, threadRef: `dm:D_${who}` };
     return built.app.turn({
       surface: "slack",
@@ -888,7 +995,7 @@ test("a channel's grant follows its members, and a persona's own Slack app answe
   assert.equal((await dm(BOB, stop)).refusalKind, "persona_access");
   await holdThread(built.runs, `dm:D_${BOB}`);
   assert.equal((await dm(BOB, stop)).stopped, true);
-  const followUp = (who: string, channel: string, through: Partial<TurnRequest> = {}) =>
+  const followUp = (who: string, channel: string, through: TurnExtra = {}) =>
     dm(who, { conversation: { kind: "channel", threadRef: `ch:${channel}:1.0` }, text: "and then?", ...through });
   assert.deepEqual(
     [
@@ -1012,36 +1119,6 @@ test("a brief suggests a name, description and emoji, and anything the model get
   }
 });
 
-test("a draft is routed only to a bot its sender can use", async () => {
-  let pick: string | null = "b1";
-  const listings: string[] = [];
-  const { personas } = setup({
-    agent: {
-      ...createMockAgent(),
-      oneShot: async (_system: string, prompt: string) => {
-        listings.push(prompt);
-        return JSON.stringify({ bot: pick });
-      },
-    },
-  });
-  const icon = { kind: "emoji", value: "🧭" };
-  const atlas = ok(await personas.create(ALICE, { name: "Atlas", description: "Books travel", icon }));
-  ok(await personas.create(BOB, { name: "Ledger", description: "Files expenses", icon }));
-  const route = async (draft: unknown) => {
-    const result = await personas.route(testTenant, ALICE, draft);
-    return result.status === "ok" ? result.value.personaId : result.status;
-  };
-  assert.equal(await route("book me a flight"), atlas.id);
-  assert.equal(listings.length, 1);
-  assert.ok(listings[0]!.includes("Atlas: Books travel") && listings[0]!.includes("book me a flight"));
-  assert.ok(!listings[0]!.includes("Ledger"), "another person's bot is never offered");
-  pick = "b2";
-  assert.equal(await route("file my expenses"), null);
-  pick = null;
-  assert.equal(await route("what's the weather"), null);
-  assert.equal(await route(" "), "invalid");
-});
-
 test("a persona created without an icon gets one picked, and a model outage never blocks creation", async () => {
   let outage = false;
   const { personas } = suggesting(async () => {
@@ -1137,7 +1214,7 @@ test("POST /v1/personas creates access + private Slack channel + team invites + 
   await built.featureFlags.setEnabled("team_scopes", scopeId("org", orgId()), true, "admin");
   await built.teams!.apply(
     testTenant,
-    { id: "gps", name: "GPs", addMembers: ["bob@acme.test", "nols@acme.test", "former@acme.test"] },
+    { id: "ops", name: "Ops", addMembers: ["bob@acme.test", "nols@acme.test", "former@acme.test"] },
     ALICE,
   );
   await built.app.upsertDirectory([
@@ -1202,13 +1279,13 @@ test("POST /v1/personas creates access + private Slack channel + team invites + 
   try {
     const listedTeams = await req("GET", `/v1/directory/teams?principalId=${ALICE}`);
     assert.equal(listedTeams.status, 200);
-    assert.deepEqual(listedTeams.json.teams, [{ id: "gps", scopeId: "team:gps", name: "GPs", memberCount: 3 }]);
+    assert.deepEqual(listedTeams.json.teams, [{ id: "ops", scopeId: "team:ops", name: "Ops", memberCount: 3 }]);
     const aliceMemberTeams = await req("GET", `/v1/directory/teams?principalId=${ALICE}&member=1`);
     assert.equal(aliceMemberTeams.status, 200);
     assert.deepEqual(aliceMemberTeams.json.teams, []);
     const bobMemberTeams = await req("GET", "/v1/directory/teams?principalId=bob@acme.test&member=1");
     assert.equal(bobMemberTeams.status, 200);
-    assert.deepEqual(bobMemberTeams.json.teams, [{ id: "gps", scopeId: "team:gps", name: "GPs", memberCount: 3 }]);
+    assert.deepEqual(bobMemberTeams.json.teams, [{ id: "ops", scopeId: "team:ops", name: "Ops", memberCount: 3 }]);
 
     const badAccess = await req("POST", "/v1/personas", {
       principalId: ALICE,
@@ -1221,9 +1298,9 @@ test("POST /v1/personas creates access + private Slack channel + team invites + 
     nameTaken = true;
     const taken = await req("POST", "/v1/personas", {
       principalId: ALICE,
-      name: "VC Relations",
-      access: [{ scopeId: "team:gps", role: "write" }],
-      slack: { createChannel: { name: "VC Relations" } },
+      name: "Support Desk",
+      access: [{ scopeId: "team:ops", role: "write" }],
+      slack: { createChannel: { name: "Support Desk" } },
     });
     assert.equal(taken.status, 400);
     assert.equal(taken.json.error, "slack_channel_exists");
@@ -1232,15 +1309,15 @@ test("POST /v1/personas creates access + private Slack channel + team invites + 
 
     const created = await req("POST", "/v1/personas", {
       principalId: ALICE,
-      name: "VC Relations",
+      name: "Support Desk",
       instructions: "",
-      access: [{ scopeId: "team:gps", role: "write" }],
-      slack: { createChannel: { name: "VC Relations" } },
+      access: [{ scopeId: "team:ops", role: "write" }],
+      slack: { createChannel: { name: "Support Desk" } },
     });
     assert.equal(created.status, 201, JSON.stringify(created.json));
     assert.deepEqual(created.json.slackChannel, {
       channelId: "C_NEW_1",
-      name: "vc-relations",
+      name: "support-desk",
       isPrivate: true,
       invited: 2,
     });
@@ -1254,9 +1331,9 @@ test("POST /v1/personas creates access + private Slack channel + team invites + 
 
     const personaId = (created.json.persona as { id: string }).id;
     assert.equal((await built.app.channelMemberships(["C_NEW_1"], ALICE)).get("C_NEW_1")?.member, false);
-    assert.equal((await built.directory.channelsByIds(testTenant, ["C_NEW_1"])).get("C_NEW_1")?.name, "vc-relations");
+    assert.equal((await built.directory.channelsByIds(testTenant, ["C_NEW_1"])).get("C_NEW_1")?.name, "support-desk");
     await built.app.upsertChannels(
-      [{ channelId: "C_NEW_1", name: "vc-relations", isPrivate: true }],
+      [{ channelId: "C_NEW_1", name: "support-desk", isPrivate: true }],
       [{ channelId: "C_NEW_1", principalId: ALICE }],
       Date.now() + 1000,
       ["C_NEW_1"],
@@ -1271,8 +1348,8 @@ test("POST /v1/personas creates access + private Slack channel + team invites + 
       grants.map((g) => [g.scopeId, g.role, g.label, Boolean(g.pinned)]),
       [
         [scopeId("personal", ALICE), "owner", "Alice", false],
-        ["team:gps", "write", "GPs", false],
-        ["channel:C_NEW_1", "read", "#vc-relations", true],
+        ["team:ops", "write", "Ops", false],
+        ["channel:C_NEW_1", "read", "#support-desk", true],
       ],
     );
 
@@ -1435,6 +1512,14 @@ test("public Slack channel or org share with an attached personal credential req
     });
     assert.equal(privOk.status, 200);
 
+    const botShare = await req("PUT", `/v1/personas/${botWithCred.id}/access`, {
+      principalId: ALICE,
+      access: [
+        { scopeId: `personal:${ALICE}`, role: "owner" },
+        { scopeId: `persona:${publicBot.id}`, role: "read" },
+      ],
+    });
+    assert.equal(botShare.status, 200);
     const unknownPrivacyBlocked = await req("PUT", `/v1/personas/${botWithCred.id}/access`, {
       principalId: ALICE,
       access: [

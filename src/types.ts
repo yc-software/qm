@@ -1,4 +1,4 @@
-import type { ClientSurface } from "../plugins/chassis/src/client-surface.ts";
+import type { MessageSource, SurfaceClient } from "../plugins/chassis/src/client-surface.ts";
 import type { ResolvedSecurityPolicy } from "./security/security-posture.ts";
 import type { SharingPosture } from "./resolution/sharing-posture.ts";
 import type { SurfaceAccount, TurnSurfaceOrigin } from "./surfaces/contract.ts";
@@ -135,6 +135,10 @@ export function isSharedScope(id: ScopeId | undefined): boolean {
   return kind === "channel" || kind === "group";
 }
 
+export function isRecallRoom(id: ScopeId): boolean {
+  return isSharedScope(id) || parseScopeId(id).kind === "persona";
+}
+
 export type ConversationKind = "dm" | "channel" | "group";
 
 export interface Conversation {
@@ -174,28 +178,32 @@ export interface ChildIsolation {
   baseChain?: ChildWorkdir[];
 }
 
-export interface SpawnMeta {
-  surfaceOrigin?: TurnSurfaceOrigin;
-  personaId?: string;
-  surfaceTools?: boolean;
-  liveReplies?: boolean;
-  gatewayContext?: GatewayContext;
-  deliveryCandidates?: TurnRequest["deliveryCandidates"];
-  origin?: TurnOrigin;
+export interface SpawnMeta extends Pick<
+  TurnRequestFields,
+  | "surfaceOrigin"
+  | "personaId"
+  | "surfaceTools"
+  | "liveReplies"
+  | "gatewayContext"
+  | "deliveryCandidates"
+  | "origin"
+  | "scopeVersion"
+  | "deliveryTarget"
+  | "timezone"
+  | "readOnly"
+  | "memoryNotebookOnly"
+  | "botActor"
+  | "model"
+  | "thinkingLevel"
+  | "fastMode"
+  | "reportTo"
+> {
+  personaVia?: string[];
   openFingerprint?: string;
-  scopeVersion?: string;
   sessionParticipantIds?: readonly string[];
   surface: string;
   conversation: Conversation;
   actor: Principal;
-  deliveryTarget?: string;
-  timezone?: string;
-  readOnly?: boolean;
-  memoryNotebookOnly?: boolean;
-  botActor?: boolean;
-  model?: string;
-  thinkingLevel?: string;
-  fastMode?: boolean;
   isolation?: ChildIsolation;
   persistent?: boolean;
   retired?: boolean;
@@ -207,6 +215,7 @@ export interface Session {
   scopeId: ScopeId;
   threadRef: string;
   surface?: string;
+  firstUserSource?: MessageSource;
   createdAt: number;
   channelName?: string;
   title?: string | null;
@@ -228,10 +237,12 @@ export interface Session {
   runtime?: TurnRuntime;
   personaId?: string;
   meetingId?: string;
+  replyPreview?: string;
   lastActivityAt?: number;
   hasEntries?: boolean;
   working?: boolean;
   awaitingInput?: boolean;
+  approvals?: { pending: number; latestAt: number };
   lastTurnFailed?: boolean;
   canContinue?: boolean;
   backgroundJobs?: number;
@@ -270,8 +281,10 @@ export interface Grant {
   grantedBy: string;
 }
 
+export type GrantedHandleSource = "acl_grant" | "open_posture" | "persona";
+
 export interface GrantedHandle {
-  carried?: true;
+  source: GrantedHandleSource;
   handlePath: string;
   ownerScopeId: ScopeId;
   fileId: string;
@@ -434,6 +447,7 @@ export type TurnOrigin =
   | { kind: "ambient"; id?: string; entryTs?: string; live?: boolean }
   | {
       kind: "automation";
+      mixedAmbientBatch?: true;
       screenData?: string;
       destination?: Destination;
       fire?: true;
@@ -445,6 +459,9 @@ export interface ClientToolDeclaration {
   description: string;
   inputSchema: Record<string, unknown>;
   timeoutMs?: number;
+  needsApproval?: (params: unknown) => boolean;
+  approvalReason?: string;
+  approvalGrant?: (params: unknown, context?: ApprovalGrantContext) => ApprovalGrantUnit | Promise<ApprovalGrantUnit>;
 }
 
 export interface ClientToolResult {
@@ -454,30 +471,26 @@ export interface ClientToolResult {
   isError?: boolean;
 }
 
-export interface TurnRequest {
+export type TurnRequest = TurnRequestFields & { surface: string } & SurfaceClient;
+
+export interface TurnRequestFields {
   linkedWebContinuation?: true | { sourceRunId: string };
   desktopClientId?: string;
+  typedOn?: { desktopApp: true; window: string; installationId?: string } | { desktopApp: false };
   desktopName?: string;
-  clientSurface?: ClientSurface;
   midTurn?: "steer" | "queue";
   surfaceOrigin?: TurnSurfaceOrigin;
   sessionSenderId?: string;
+  reportTo?: string;
   delegatingRunId?: string;
   privateSessionMessage?: true;
   sessionMessageDepth?: number;
-  surface: string;
   scopeVersion?: string;
   deliveryTarget?: string;
   deliveryCandidates?: { target: string; label: string }[];
   actor: ActorAssertion;
-  conversation: {
-    kind: ConversationKind;
-    threadRef: string;
-    channelRef?: string;
-    channelName?: string;
+  conversation: Omit<Conversation, "teamIds" | "audience" | "publishMembers"> & {
     audience?: ActorAssertion[];
-    isPrivate?: boolean;
-    isMpim?: boolean;
     publishMembers?: ActorAssertion[];
   };
   text: string;
@@ -546,6 +559,9 @@ export interface PendingApproval {
   kind?: "approval" | "input";
   executesOnApprove?: boolean;
   call?: ApprovedToolCallSpec;
+  grantCovers?: string;
+  grantCaution?: string;
+  subagent?: string;
 }
 
 export interface ApprovedToolCallSpec {
@@ -556,6 +572,7 @@ export interface ApprovedToolCallSpec {
 export const APPROVAL_LIFETIME_MS = 60 * 60_000;
 
 export interface PendingApprovalRecord {
+  cardBatch?: { leader: string; members?: string[] };
   screenedOutput?: { tool: string; text: string; sourceScopeId?: ScopeId };
   sessionId: string;
   command: string;
@@ -568,16 +585,43 @@ export interface PendingApprovalRecord {
   approvalKey?: string;
   grantModes?: ApprovalGrantModes;
   request?: TurnRequest;
+  personAuthority?: boolean;
+  chatReplyRunId?: string;
   people?: string[];
   classifiedAttachments?: string[];
   allowedInputBy?: string;
   blocksInput?: boolean;
   kind?: "approval" | "input";
   call?: ApprovedToolCallSpec;
+  grant?: ApprovalGrantOffer;
   cardTo?: string;
 }
 
 type ApprovalScope = "once" | "session" | "always";
+
+export interface ApprovalGrantContext {
+  desktopInstallation?: (machine?: string) => Promise<DesktopInstallation | undefined>;
+}
+
+export interface DesktopInstallation {
+  id: string;
+  name?: string;
+  implied?: true;
+}
+
+export interface ApprovalGrantUnit {
+  unit: string;
+  covers?: string;
+  caution?: string;
+  widest: Exclude<ApprovalScope, "once">;
+  params?: Record<string, unknown>;
+}
+
+export interface ApprovalGrantOffer {
+  key: string;
+  covers: string;
+  caution?: string;
+}
 
 export interface ApprovalGrantModes {
   session: boolean;
@@ -590,13 +634,14 @@ export interface CommandApprovalGrant {
   scope: Exclude<ApprovalScope, "once">;
   createdAt: number;
   sessionId?: string;
-  approvalKey?: string;
+  approvalKey: string;
 }
 
 export interface TurnRuntime {
   modelId: string;
   label?: string;
   change?: { rule: string } | { agent: "task" | "scope" };
+  settingModelId?: string;
 }
 
 export type StopScope = "run" | "session" | "tree" | "ancestor";
@@ -611,10 +656,12 @@ export interface TurnResult {
     | "security_quarantine"
     | "model_budget"
     | "approval_denied"
+    | "approval_expired"
     | "internal_only"
     | "linked_bot"
     | "persona_access"
     | "project_version_changed";
+  setupCard?: "model_connect";
   errorCode?: string;
   adminUrl?: string;
   runId?: string;

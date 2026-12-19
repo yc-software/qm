@@ -1,6 +1,6 @@
 import { html, nothing, type TemplateResult } from "lit";
 import { reportHandledError } from "./browser-errors";
-import { api } from "./core-bridge";
+import { api } from "./core-fetch";
 import { inDesktopApp } from "./desktop-computer";
 import { appState, can } from "./shell-state";
 import { brandName } from "./ui";

@@ -31,11 +31,11 @@ function freshApp() {
 
 test("external-slack-participants: default off; the org flip is what turns it on", async () => {
   const c = testConfigStore("default-org");
-  assert.equal(c.getExternalSlackParticipants(org), false);
+  assert.equal(await c.getExternalSlackParticipantsDurable(org), false);
   await c.setExternalSlackParticipants(org, true);
-  assert.equal(c.getExternalSlackParticipants(org), true);
+  assert.equal(await c.getExternalSlackParticipantsDurable(org), true);
   await c.setExternalSlackParticipants(org, false);
-  assert.equal(c.getExternalSlackParticipants(org), false);
+  assert.equal(await c.getExternalSlackParticipantsDurable(org), false);
 });
 
 test("external-slack-participants: the durable read sees a flip from another instance without a restart", async () => {
@@ -46,8 +46,7 @@ test("external-slack-participants: the durable read sees a flip from another ins
   await a.setExternalSlackParticipants(org, true);
   await Promise.resolve();
 
-  assert.equal(b.getExternalSlackParticipants(org), false, "the sibling's stale read-cache hasn't seen the flip");
-  assert.equal(await b.getExternalSlackParticipantsDurable(org), true, "but the durable read picks it up at once");
+  assert.equal(await b.getExternalSlackParticipantsDurable(org), true);
 });
 
 test("a Slack channel turn with an external in the audience is refused while the toggle is off", async () => {

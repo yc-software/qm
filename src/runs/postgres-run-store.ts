@@ -1,6 +1,22 @@
 import type { Tenant } from "../tenants/context.ts";
 import { randomUUID } from "node:crypto";
-import { createPgPool } from "../persistence/pg-pool.ts";
+import { createPgPool, type PoolClient } from "../persistence/pg-pool.ts";
+
+export async function lockThreadsRuns(
+  client: PoolClient,
+  tenantId: string,
+  threadRefs: readonly string[],
+): Promise<void> {
+  for (const ref of [...new Set(threadRefs)].sort()) {
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 1))", [`${tenantId}:${ref}`]);
+  }
+}
+
+export async function purgeRunChildren(client: PoolClient, tenantId: string, runIds: readonly string[]): Promise<void> {
+  if (!runIds.length) return;
+  await client.query("DELETE FROM run_activity WHERE tenant_id = $1 AND run_id = ANY($2::text[])", [tenantId, runIds]);
+  await client.query("DELETE FROM run_signals WHERE tenant_id = $1 AND run_id = ANY($2::text[])", [tenantId, runIds]);
+}
 import { jsonbStringify, pgTextSafe } from "../util/text.ts";
 import { isObj } from "../util/objects.ts";
 import type { TurnResult } from "../types.ts";
@@ -132,14 +148,21 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
     ...watch,
     ...(Number.isFinite(maxClaims) ? { maxClaims } : {}),
 
-    async enqueue({ sessionId, request, dedupKey, maxAttempts = 3 }: EnqueueInput): Promise<EnqueueResult> {
+    async enqueue(
+      { sessionId, request, dedupKey, maxAttempts = 3 }: EnqueueInput,
+      client?: PoolClient,
+    ): Promise<EnqueueResult> {
       const id = randomUUID();
       const delegating = request.delegatingRunId ? await getRun(request.delegatingRunId) : null;
       const priority = runPriority(request, delegating?.priority ?? null);
+      const insert = client ? (text: string, params: unknown[]) => client.query(text, params) : q;
       for (;;) {
-        const { rows } = await q(
-          `INSERT INTO runs(id, session_id, status, request, idempotency_key, attempts, max_attempts, created_at, claim_priority)
-           VALUES ($1,$2,'pending',$3,$4,0,$5,$6,$7)
+        const { rows } = await insert(
+          `WITH _lock AS MATERIALIZED (
+             SELECT pg_advisory_xact_lock(hashtextextended(public.qm_bound_tenant()::text || ':' || $2, 1))
+           )
+           INSERT INTO runs(id, session_id, status, request, idempotency_key, attempts, max_attempts, created_at, claim_priority)
+           SELECT $1,$2,'pending',$3,$4,0,$5,$6,$7 FROM _lock
            ON CONFLICT (tenant_id, idempotency_key) DO NOTHING
            RETURNING *, ${NOTIFY_SESSION_AVAILABLE}`,
           [
@@ -153,7 +176,7 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
           ],
         );
         if (rows[0]) return { run: rowToRun(rows[0]), deduped: false };
-        const existing = await runs.getByDedupKey(dedupKey!);
+        const existing = await runs.getByDedupKey(dedupKey!, client);
         if (existing) return { run: existing, deduped: true };
       }
     },
@@ -281,27 +304,48 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
       return (rowCount ?? 0) > 0;
     },
 
-    async steerQueued(queuedRunId, targetRunId, signal, signals) {
+    async withdrawPendingForThreads(tenant, threadRefs): Promise<number> {
+      if (!threadRefs.length) return 0;
+      const unique = [...new Set(threadRefs)];
+      return pg.forTenant(tenant).transaction(async (client) => {
+        await lockThreadsRuns(client, tenant.id, unique);
+        const gone = await client.query<{ id: string }>(
+          `DELETE FROM runs WHERE tenant_id = $1 AND session_id = ANY($2::text[]) AND status = 'pending' RETURNING id, ${NOTIFY_SESSION_AVAILABLE}`,
+          [tenant.id, unique],
+        );
+        await purgeRunChildren(
+          client,
+          tenant.id,
+          gone.rows.map((r) => r.id),
+        );
+        return gone.rows.length;
+      });
+    },
+
+    async steerQueued(tenant, queuedRunId, targetRunId, signal, signals) {
       await signals.runForDedupeKey(signal.dedupeKey!);
-      const { rows } = await q(
+      const rows = await pg.forTenant(tenant).q(
         `WITH target AS (
-           SELECT id FROM runs WHERE id=$2 AND status IN ('pending','running') FOR UPDATE
+           SELECT session_id FROM runs WHERE tenant_id=$7 AND id=$2 AND status IN ('pending','running') FOR UPDATE
          ), moved AS (
-           DELETE FROM runs WHERE id=$1 AND id<>$2 AND status='pending'
+           DELETE FROM runs WHERE tenant_id=$7 AND id=$1 AND id<>$2 AND status='pending'
+           AND NOT EXISTS (SELECT 1 FROM run_signals s WHERE s.tenant_id=runs.tenant_id AND s.run_id=runs.id AND s.consumed_at IS NULL)
            AND COALESCE(request::jsonb->>'displayText',request::jsonb->>'text') = $5::jsonb->'request'->>'text'
-           AND EXISTS (SELECT 1 FROM target) RETURNING id, ${NOTIFY_SESSION_AVAILABLE}
+           AND request::jsonb #>> '{origin,kind}' IS NOT NULL
+           AND session_id=(SELECT session_id FROM target)
+           RETURNING id, seq, created_at, request::jsonb->'origin' AS origin, ${NOTIFY_SESSION_AVAILABLE}
          ), sent AS (
-           INSERT INTO run_signals(run_id,kind,text,payload,created_at,dedupe_key)
-           SELECT $2,$3,$4,$5,$6,$7 FROM moved RETURNING id
+           INSERT INTO run_signals(tenant_id,run_id,kind,text,payload,created_at,dedupe_key)
+           SELECT $7,$2,$3,$4,jsonb_set($5::jsonb,'{request,origin}',origin) || jsonb_build_object('queuedSeq',seq::text),created_at,$6 FROM moved RETURNING id
          ) SELECT id, pg_notify('run_signals',$2) FROM sent`,
         [
           queuedRunId,
           targetRunId,
           signal.kind,
           signal.text === undefined ? null : pgTextSafe(signal.text),
-          jsonbStringify(signal),
-          Date.now(),
+          jsonbStringify({ ...signal, queuedRunId }),
           signal.dedupeKey ?? null,
+          tenant.id,
         ],
       );
       return rows[0] ? String(rows[0].id) : undefined;
@@ -343,15 +387,6 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
       };
       await claimThenBind(() => claimRows(pg, "claim_expired_runs", [now]), reap);
       return { requeued, parked };
-    },
-
-    async deleteByThread(tenant: Tenant, threadRef: string): Promise<string[]> {
-      const { rows } = await pg
-        .forTenant(tenant)
-        .query("DELETE FROM runs WHERE session_id = $1 AND status NOT IN ('pending', 'running') RETURNING id", [
-          threadRef,
-        ]);
-      return rows.map((r) => r.id as string);
     },
 
     async close(): Promise<void> {

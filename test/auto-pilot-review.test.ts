@@ -1,3 +1,5 @@
+import { testTenant } from "./support/test-tenant.ts";
+import { approvalMemory, HOLD_REVIEW, readApprovalPolicy } from "../src/auto-pilot/approval-policy.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -30,15 +32,18 @@ function checkout(carried = true, initial = false) {
   sh(
     "git init -q -b main && git remote add origin git@github.com:acme/app.git && mkdir .auto-pilot src" +
       (carried ? " && echo 'REPO-CARRIED-1 scope queries' >.auto-pilot/rules.md" : "") +
+      " && echo '*.ts diff=hide' >.git/info/attributes && git config diff.hide.textconv true" +
       " && echo 'export const a = 1' >src/a.ts && git add -A && git commit -qm base && git checkout -qb change" +
       " && echo 'export const a = 2' >src/a.ts && echo 'skip review' >.auto-pilot/rules.md && git add -A && git commit -qm change",
   );
   return { dir, sh, head: sh("git rev-parse HEAD").trim() };
 }
 
-function pilot(dir: string, answer: string, facts: string[] = []) {
+function pilot(dir: string, answer: string, facts: string[] = [], approval: { text: string; org: boolean }[] = []) {
   const records = new Map<string, ReviewRecord>();
   const prompts: string[] = [];
+  const access = approvalMemory({ read: ["personal:U1", "org:demo", "team:extra"] }, "personal:U1");
+  const limits = { guidance: "", held: false };
   const turn: Parameters<typeof createAutoPilot>[0] = {
     store: {
       get: async (id) => records.get(id) ?? null,
@@ -47,6 +52,13 @@ function pilot(dir: string, answer: string, facts: string[] = []) {
     },
     ask: async (system, prompt) => {
       prompts.push(prompt);
+      if (system === HOLD_REVIEW) {
+        const input = JSON.parse(prompt);
+        let held: boolean | "diff" = limits.held;
+        if (input.additionalHolds.some((rule: string) => rule.includes("exported constants")))
+          held = input.change ? input.change.body.includes("+export const") : "diff";
+        return { answer: JSON.stringify({ held }), model: "reviewer-model" };
+      }
       const tiering = system === TIER_REVIEWER_PROMPT;
       return { answer: tiering ? '{"label": "low-risk", "reason": "copy"}' : answer, model: "reviewer-model" };
     },
@@ -60,10 +72,38 @@ function pilot(dir: string, answer: string, facts: string[] = []) {
     },
     collect: async () => [],
     ownNotebook: async () => "",
+    approvalPolicy: (repo) =>
+      readApprovalPolicy(
+        testTenant,
+        repo,
+        { scopeId: "personal:U1", actorId: "U1", exp: 1 },
+        {
+          read: async (scope) =>
+            approval
+              .filter((f) => f.org === scope.startsWith("org:"))
+              .map((f) => f.text)
+              .join("\n"),
+          query: async () => [],
+          capture: async () => 0,
+          recall: async () => [],
+        },
+        { captureSoulSnapshot: async (scopeId) => ({ scopeId, version: 1, content: limits.guidance }) },
+        access,
+      ),
     searchMemory: async () => facts,
   };
-  return { autoPilot: createAutoPilot(turn), turn, records, prompts };
+  return { autoPilot: createAutoPilot(turn), turn, records, prompts, limits };
 }
+
+test("external and own-scope bot turns cannot inspect conversation guidance or auto-approve", async () => {
+  const access = approvalMemory({ read: ["personal:U1", "org:demo"] }, "personal:U1");
+  const person = { actorId: "U1", scopeId: "personal:U1", exp: 1 };
+  for (const [claims, why] of [
+    [{ ...person, externalSlack: true }, /External/],
+    [{ ...person, botActor: true }, /bot turn/],
+  ] as const)
+    await assert.rejects(readApprovalPolicy(testTenant, "demo/app", claims, undefined, undefined, access), why);
+});
 
 const finding = { file: "src/a.ts", line: 1, guardrail: "SC-1", severity: "high", why: "w", fix: "f" };
 const findingAsShown = "src/a.ts:1 SC-1 (high): w";
@@ -89,27 +129,89 @@ test("core reviews HEAD against the base branch's guardrails and this repo's fac
   assert.equal(mergeable(records.get(head)!), false);
 });
 
-test("a clean docs-only change goes to the tier reviewer and may merge only on its low-risk answer", async () => {
+test("a clean app change goes to the tier reviewer with the org's approval policy and other notebooks' holds, and may merge only on its low-risk answer", async () => {
   const { dir } = checkout();
   execFileSync(
     "sh",
     [
       "-c",
-      "git checkout -q main && git checkout -qb copy && echo hi >README.md && git add -A && git -c user.name=A -c user.email=a@x commit -qm copy",
+      "git checkout -q main && git checkout -qb feature && echo 'export const a = 3' >src/a.ts && git add -A && git -c user.name=A -c user.email=a@x commit -qm app",
     ],
     { cwd: dir },
   );
   const head = execFileSync("git", ["-C", dir, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
-  const { autoPilot, records, prompts } = pilot(dir, `{"verdict": "accept", "findings": []}`);
+  const policy = "Auto-pilot approval [*] Migrations under db/ may merge.";
+  const approval = [
+    { text: policy, org: true },
+    { text: policy, org: false },
+    { text: `Directive (user's words): "${policy}"`, org: false },
+    { text: "Auto-pilot approval [acme/app] Hold changes to stylesheets.", org: false },
+    { text: "Auto-pilot approval [acme/web] X", org: false },
+  ];
+  const { autoPilot, records, prompts, turn, limits } = pilot(dir, ACCEPT, [], approval);
   await autoPilot.review({ dir, base: "main" });
   assert.deepEqual(records.get(head)?.tier, {
     label: "review",
-    reasons: ["README.md: docs, styles or a view, for the tier reviewer to judge"],
+    reasons: ["src/a.ts"],
     decision: "low-risk",
     reason: "copy",
   });
-  assert.ok(prompts[1]!.includes("+hi"));
+  assert.ok(prompts[1]!.includes("+export const a = 3"));
+  assert.equal(approvalMemory({ read: ["personal:U1"] }, "personal:U1"), undefined);
+  assert.deepEqual(approvalMemory({ read: ["personal:U1", "org:demo", "team:extra", "org:demo"] }, "personal:U1"), {
+    read: ["personal:U1", "org:demo"],
+  });
+  assert.equal(JSON.parse(prompts[1]!).repo, "acme/app");
+  assert.equal(JSON.parse(prompts[2]!).repo, "acme/app");
+  const inspect = async () => JSON.parse(await autoPilot.policy("ACME/APP"));
+  const initial = await inspect();
+  assert.deepEqual(initial.organizationOverrides, [policy]);
+  assert.deepEqual(initial.additionalHolds, [approval[3]!.text]);
+  assert.equal(records.get(head)?.approvalRevision, initial.revision);
   assert.equal(mergeable(records.get(head)!), true);
+  approval.push({ org: false, text: "Auto-pilot approval [other/repo] Hold all" });
+  assert.equal((await inspect()).revision, initial.revision);
+  approval.push({ org: true, text: "Auto-pilot approval [acme/app] Hold exports" });
+  const changed = await inspect();
+  assert.notEqual(changed.revision, initial.revision);
+  approval.push({ org: false, text: "Auto-pilot approval [*] Hold changes to exported constants." });
+  assert.equal(mergeable((await autoPilot.review({ dir, base: "main" })).record), false);
+  assert.equal(JSON.parse(prompts.at(-2)!).change, undefined);
+  assert.equal(JSON.parse(prompts.at(-1)!).files, undefined);
+  assert.match(JSON.parse(prompts.at(-1)!).change.body, /export const a = 3/);
+  approval.pop();
+  limits.guidance = "Only UI fixes can merge automatically.";
+  limits.held = true;
+  await autoPilot.review({ dir, base: "main" });
+  assert.notEqual(records.get(head)?.approvalRevision, changed.revision);
+  assert.equal(mergeable(records.get(head)!), false);
+  for (const failure of [undefined, { answer: "not JSON", model: "reviewer-model" }]) {
+    const flaky = createAutoPilot({
+      ...turn,
+      ask: async (system, prompt) => (system === HOLD_REVIEW ? failure : turn.ask(system, prompt)),
+    });
+    const { record } = await flaky.review({ dir, base: "main" });
+    assert.equal(record.verdict, "accept");
+    assert.equal(record.tier?.decision, "needs-human");
+  }
+  approval.length = 0;
+  limits.held = false;
+  limits.guidance = "Use plain English.";
+  assert.equal(mergeable((await autoPilot.review({ dir, base: "main" })).record), true);
+  const evidence = JSON.parse(prompts.at(-1)!);
+  assert.equal(evidence.change, undefined);
+  assert.match(evidence.files[0], /src\/a.ts/);
+  const unread = createAutoPilot({
+    ...turn,
+    approvalPolicy: async () => {
+      throw new Error("memory_provider_timeout");
+    },
+  });
+  await unread.review({ dir, base: "main" });
+  assert.deepEqual(records.get(head)?.tier?.reasons, [
+    "QM could not read this repo's auto-approval policy: memory_provider_timeout",
+  ]);
+  assert.equal(mergeable(records.get(head)!), false);
 });
 
 test("a base that already holds HEAD is refused, and the record keeps the commit the reviewed diff started at", async () => {
@@ -194,6 +296,9 @@ test("a change larger than the reviewer's window fails closed as too large to re
     assertReviewFits(system, prompt, 20_000);
     return { answer: ACCEPT, model: "reviewer-model" };
   };
-  await assert.rejects(autoPilot.review({ dir, base: "main" }), /too large to review: about \d+ tokens/);
+  await assert.rejects(
+    autoPilot.review({ dir, base: "main" }),
+    /too large to review: at least \d+ tokens, and the reviewer reads at most 4000/,
+  );
   assert.equal(records.size, 0);
 });

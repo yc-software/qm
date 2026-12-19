@@ -4,6 +4,7 @@ import { ownerUrl, TEST_TENANT } from "./support/test-tenant.ts";
 import { createPgPool } from "../src/persistence/pg-pool.ts";
 import { onTenantLoad } from "../src/tenants/cache.ts";
 import { loadTenantSettings } from "../src/tenants/settings.ts";
+import { bindBootTenant } from "../src/tenants/boot.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -148,7 +149,7 @@ function httpGet(
   });
 }
 
-test("app sign-in uses the configured trusted entry and preserves the app return address", async () => {
+test("app sign-in uses the configured entry, or the portal handoff when multitenant, keeping the return address", async () => {
   const server = createInsecureTestServer(
     {
       tenantFor: async () => TEST_TENANT,
@@ -165,16 +166,19 @@ test("app sign-in uses the configured trusted entry and preserves the app return
   );
   server.listen(0);
   try {
-    const result = await httpGet((server.address() as AddressInfo).port, "/counter?x=1", {
-      Host: "counter.apps.example.com",
-      Accept: "text/html",
-    });
-    assert.equal(result.status, 302);
-    const redirect = new URL(result.headers.location as string);
-    assert.equal(redirect.origin, LOGIN_URL);
-    assert.equal(redirect.pathname, "/auth/trusted/login");
-    assert.equal(redirect.searchParams.get("returnTo"), "https://counter.apps.example.com/counter?x=1&dpl_signin=1");
+    const back = encodeURIComponent("https://counter.apps.example.com/counter?x=1&dpl_signin=1");
+    const signIn = async () =>
+      (
+        await httpGet((server.address() as AddressInfo).port, "/counter?x=1", {
+          Host: "counter.apps.example.com",
+          Accept: "text/html",
+        })
+      ).headers.location;
+    assert.equal(await signIn(), `${LOGIN_URL}/auth/trusted/login?returnTo=${back}`);
+    await bindBootTenant(async () => undefined);
+    assert.equal(await signIn(), `${LOGIN_URL}/auth/host?to=${back}`);
   } finally {
+    await bindBootTenant(async () => TEST_TENANT);
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });

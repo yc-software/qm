@@ -8,7 +8,7 @@ import { planIngest, importPack, collectSharedBundle, type ImportResult } from "
 import { computeBundleHash } from "../skills/skill-bundle-store.ts";
 import { persistedSkillRecordPaths, SKILL_MATERIALIZATION_LOCK } from "../skills/skill-collision.ts";
 import { authorPublishesSkill, sharedSkillRefused, type SkillEditor } from "./artifact-share.ts";
-import { asOrgAdmin } from "../auth/capability-token.ts";
+import { asScopeAdmin } from "../auth/capability-token.ts";
 import type { Skill } from "../skills/skill-store.ts";
 
 import type { App, AppDeps } from "./app-types.ts";
@@ -265,12 +265,16 @@ export function createSkillMethods(
   const { canManageSkill, manageableSkills, republishIfShared } = h;
   const managesSkillById = async (skill: Skill, principalId: string, opts?: SkillEditor) =>
     (await canManageSkill(skill, principalId, opts?.botActor === true)) ||
-    asOrgAdmin(deps, {
-      actorId: principalId,
-      botActor: opts?.botActor,
-      personAuthority: opts?.personAuthority,
-      scopeId: skill.scopeId,
-    });
+    asScopeAdmin(
+      h,
+      {
+        actorId: principalId,
+        botActor: opts?.botActor,
+        personAuthority: opts?.personAuthority,
+        scopeId: skill.scopeId,
+      },
+      skill.scopeId,
+    );
   return {
     listSkills() {
       return deps.skills.list();

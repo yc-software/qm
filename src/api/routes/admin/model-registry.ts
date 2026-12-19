@@ -76,7 +76,12 @@ export async function modelRegistry(ctx: ApiCtx): Promise<void> {
   return sendJson(ctx.res, 200, { ok: true, ...verification });
 }
 
-import { builtinModelSpec, lookupModel, modelLookupInput } from "../../../model/model-lookup.ts";
+import {
+  builtinModelSpec,
+  lookupModel,
+  modelLookupInput,
+  ModelProviderMismatchError,
+} from "../../../model/model-lookup.ts";
 import { builtInModelCatalog, selectableModelCatalog } from "../../../model/model-catalog.ts";
 import { verificationFailure } from "../../../model/model-verification.ts";
 
@@ -86,45 +91,43 @@ export async function lookupRegistryModel(ctx: ApiCtx): Promise<void> {
   if (!input.success)
     return sendJson(ctx.res, 400, { error: "bad_request", message: "Choose a provider and enter a valid model ID." });
   await ctx.deps.refreshModels();
+  const saved = (await ctx.deps.modelRegistry?.statuses())?.find(
+    (row) => row.spec.id === input.data.id && !row.disabled,
+  );
+  if (saved?.spec.provider && saved.spec.provider !== input.data.provider)
+    return sendJson(ctx.res, 400, {
+      error: "provider_mismatch",
+      message: "The saved model uses a different provider.",
+    });
+  if (saved && saved.spec.provider)
+    return sendJson(ctx.res, 200, {
+      kind: "saved",
+      spec: saved.spec,
+      source: "Saved administrator definition",
+      missing: isEmbeddingModel(saved.spec)
+        ? []
+        : [
+            ...["name", "template", "contextWindow", "maxTokens"].filter(
+              (field) => saved.spec[field as keyof typeof saved.spec] == null,
+            ),
+            ...["input", "output", "cacheRead", "cacheWrite"].filter(
+              (field) =>
+                ("cost" in saved.spec ? saved.spec.cost : undefined)?.[
+                  field as "input" | "output" | "cacheRead" | "cacheWrite"
+                ] == null,
+            ),
+          ],
+      message: "Review or edit this existing definition, then verify it again.",
+    });
   try {
-    const saved = (await ctx.deps.modelRegistry?.statuses())?.find(
-      (row) => row.spec.id === input.data.id && !row.disabled,
-    );
-    if (saved?.spec.provider && saved.spec.provider !== input.data.provider)
-      return sendJson(ctx.res, 400, {
-        error: "provider_mismatch",
-        message: "The saved model uses a different provider.",
-      });
-    if (saved && saved.spec.provider)
-      return sendJson(ctx.res, 200, {
-        kind: "saved",
-        spec: saved.spec,
-        source: "Saved administrator definition",
-        missing: isEmbeddingModel(saved.spec)
-          ? []
-          : [
-              ...["name", "template", "contextWindow", "maxTokens"].filter(
-                (field) => saved.spec[field as keyof typeof saved.spec] == null,
-              ),
-              ...["input", "output", "cacheRead", "cacheWrite"].filter(
-                (field) =>
-                  ("cost" in saved.spec ? saved.spec.cost : undefined)?.[
-                    field as "input" | "output" | "cacheRead" | "cacheWrite"
-                  ] == null,
-              ),
-            ],
-        message: "Review or edit this existing definition, then verify it again.",
-      });
     return sendJson(
       ctx.res,
       200,
       await lookupModel(input.data, ctx.deps.modelCredentials, ctx.deps.modelCredentialFetch),
     );
-  } catch {
-    return sendJson(ctx.res, 400, {
-      error: "lookup_failed",
-      message: "The model ID does not match the selected provider.",
-    });
+  } catch (error) {
+    if (!(error instanceof ModelProviderMismatchError)) throw error;
+    return sendJson(ctx.res, 400, { error: "lookup_failed", message: error.message });
   }
 }
 

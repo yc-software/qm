@@ -1,6 +1,8 @@
+import { isCommit } from "../../util/git.ts";
 import { isCronRuntime } from "../../cron/runtime.ts";
 import { CRON_SCRIPT_TOOL_ONLY } from "../../cron/script.ts";
 import type { Cron } from "../../triggers/types.ts";
+import { INVALID_WATCH_KEY, validWatchKey } from "../../cron/watch.ts";
 import type { CreateCronInput, CronPatch } from "../../cron/cron-store.ts";
 import { describeRunNowRefusal } from "../../cron/scheduler.ts";
 import { DEFAULT_CRON_TIMEZONE, userScheduleFromBody } from "../../cron/schedule.ts";
@@ -23,6 +25,8 @@ function isCreateCron(b: unknown): b is CreateCronInput {
   return (
     isObj(b) &&
     isCronRuntime(b.runtime) &&
+    b.watchKey === undefined &&
+    b.watchSubmitSha === undefined &&
     userScheduleFromBody(b.schedule) !== null &&
     (typeof b.action === "string" || typeof (b as { message?: unknown }).message === "string") &&
     typeof b.ownerScopeId === "string" &&
@@ -161,6 +165,12 @@ async function createCron(ctx: ApiCtx): Promise<void> {
   const { res, app, body, capability } = ctx;
   if (isObj(body) && body.script !== undefined)
     return sendJson(res, 400, { error: "bad_request", message: CRON_SCRIPT_TOOL_ONLY });
+  const watchKey = isObj(body) ? body.watchKey : undefined;
+  const watchSubmitSha = isObj(body) ? body.watchSubmitSha : undefined;
+  if (watchSubmitSha !== undefined && !isCommit(watchSubmitSha))
+    return sendJson(res, 400, { error: "bad_request", message: "watchSubmitSha must be a full commit SHA" });
+  if (watchKey !== undefined && !validWatchKey(watchKey))
+    return sendJson(res, 400, { error: "bad_request", message: INVALID_WATCH_KEY });
   if (capability) {
     const b = body as CapabilityCronBody;
     const schedule = userScheduleFromBody(b.schedule, defaultTimezoneFor(capability));
@@ -177,6 +187,8 @@ async function createCron(ctx: ApiCtx): Promise<void> {
     const result = await ctx.deps.control.createCron(
       {
         schedule,
+        ...(watchKey !== undefined ? { watchKey } : {}),
+        ...(watchSubmitSha !== undefined ? { watchSubmitSha } : {}),
         ...(b.runtime !== undefined ? { runtime: b.runtime } : {}),
         ...(task !== undefined ? { action: task } : {}),
         ...(text !== undefined ? { text } : {}),

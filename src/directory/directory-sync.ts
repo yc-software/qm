@@ -37,12 +37,11 @@ function dedupMemberships(rows: ChannelMembership[]): ChannelMembership[] {
   );
 }
 
-export function createDirectorySync(deps: {
-  q: PgPool["q"];
-  pool: PgPool["pool"];
-  orgId: string;
-}): Pick<DirectoryStore, "replace" | "replaceChannels" | "setWorkspace" | "replaceGroups" | "upsertGroup"> {
-  const { q, pool, orgId } = deps;
+export function createDirectorySync(
+  pg: PgPool,
+  orgId: string,
+): Pick<DirectoryStore, "replace" | "replaceChannels" | "setWorkspace" | "replaceGroups" | "upsertGroup"> {
+  const { q, pool } = pg;
 
   async function swapIfChanged(
     hashCol: string,
@@ -331,17 +330,17 @@ export function createDirectorySync(deps: {
       );
     },
 
-    async upsertGroup(groupId, principalIds, surface, observedAt) {
+    async upsertGroup(tenant, groupId, principalIds, surface, observedAt) {
       const ids = new Set(principalIds?.filter(Boolean));
       const known = principalIds !== undefined;
       if (!groupId || (observedAt === undefined && !ids.size)) return false;
-      return withPgTransaction(await pool(), async (client) => {
+      return pg.forTenant(tenant).transaction(async (client) => {
         await client.query("SELECT pg_advisory_xact_lock(hashtext('directory'), hashtext($1))", [orgId]);
         const roster = await client.query(
           `SELECT g.roster_known, g.observed_at, m.principal_id FROM directory_groups g
            LEFT JOIN directory_group_members m USING (tenant_id, org_id, group_id)
-           WHERE g.org_id = $1 AND g.group_id = $2`,
-          [orgId, groupId],
+           WHERE g.tenant_id = $3 AND g.org_id = $1 AND g.group_id = $2`,
+          [orgId, groupId, tenant.id],
         );
         const prior = roster.rows[0];
         const previous = roster.rows.flatMap((r) => (r.principal_id ? [String(r.principal_id)] : []));
@@ -357,36 +356,38 @@ export function createDirectorySync(deps: {
           return sameRoster;
         if (!prior && surface === SLACK && observedAt !== undefined) {
           const newer = await client.query(
-            "SELECT 1 FROM directory_sync WHERE org_id = $1 AND groups_synced_at >= $2",
-            [orgId, observedAt],
+            "SELECT 1 FROM directory_sync WHERE tenant_id = $3 AND org_id = $1 AND groups_synced_at >= $2",
+            [orgId, observedAt, tenant.id],
           );
           if (newer.rowCount) return false;
         }
         if (sameRoster) {
           if (observedAt !== undefined)
-            await client.query("UPDATE directory_groups SET observed_at = $3 WHERE org_id = $1 AND group_id = $2", [
-              orgId,
-              groupId,
-              observedAt,
-            ]);
+            await client.query(
+              "UPDATE directory_groups SET observed_at = $3 WHERE tenant_id = $4 AND org_id = $1 AND group_id = $2",
+              [orgId, groupId, observedAt, tenant.id],
+            );
           return true;
         }
         const persistKnown = known && !sameStampConflict;
         await client.query(
-          `INSERT INTO directory_groups (org_id, group_id, roster_known, surface, observed_at) VALUES ($1, $2, $3, $4, $5)
+          `INSERT INTO directory_groups (tenant_id, org_id, group_id, roster_known, surface, observed_at) VALUES ($6, $1, $2, $3, $4, $5)
            ON CONFLICT (tenant_id, org_id, group_id) DO UPDATE SET roster_known = EXCLUDED.roster_known, observed_at = EXCLUDED.observed_at`,
-          [orgId, groupId, persistKnown, surface, observedAt ?? null],
+          [orgId, groupId, persistKnown, surface, observedAt ?? null, tenant.id],
         );
-        await client.query("DELETE FROM directory_group_members WHERE org_id = $1 AND group_id = $2", [orgId, groupId]);
         await client.query(
-          `INSERT INTO directory_group_members (org_id, group_id, principal_id)
-           SELECT $1, $2, * FROM unnest($3::text[])`,
-          [orgId, groupId, persistKnown ? [...ids] : []],
+          "DELETE FROM directory_group_members WHERE tenant_id = $3 AND org_id = $1 AND group_id = $2",
+          [orgId, groupId, tenant.id],
+        );
+        await client.query(
+          `INSERT INTO directory_group_members (tenant_id, org_id, group_id, principal_id)
+           SELECT $4, $1, $2, * FROM unnest($3::text[])`,
+          [orgId, groupId, persistKnown ? [...ids] : [], tenant.id],
         );
         if (surface === SLACK)
           await client.query(
-            "UPDATE directory_sync SET groups_hash = '', updated_at = $2 WHERE org_id = $1 AND groups_hash IS NOT NULL",
-            [orgId, Date.now()],
+            "UPDATE directory_sync SET groups_hash = '', updated_at = $2 WHERE tenant_id = $3 AND org_id = $1 AND groups_hash IS NOT NULL",
+            [orgId, Date.now(), tenant.id],
           );
         return !sameStampConflict || !known;
       });

@@ -9,16 +9,25 @@ import {
   powerMonitor,
   shell,
   session as electronSession,
+  systemPreferences,
 } from "electron";
-import { readFile, writeFile, rename } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { hostname } from "node:os";
 import { promisify } from "node:util";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { callComputer, registerComputerRuntime, stopComputer } from "./runtime.mjs";
-import { registerComputerPermissions, showComputerPermissions, focusComputerPermissions } from "./permissions.mjs";
+import { liveWindow } from "./live-window.mjs";
+import { installationProver } from "./installation.mjs";
+import {
+  registerComputerPermissions,
+  showComputerPermissions,
+  focusComputerPermissions,
+  requestPermission,
+  permissionNames,
+} from "./permissions.mjs";
 import { createLogin, loginCallback } from "./login.mjs";
+import { readInstance, redeemInstall, saveInstance, takeInstallHandoff } from "./install.mjs";
 import { startUpdates } from "./updates.mjs";
 import {
   configureMeetings,
@@ -27,6 +36,7 @@ import {
   meetingState,
   quitRecording,
   refreshMeetings,
+  setTranscriptionProvider,
   startMeeting,
   stopRecording,
 } from "./meetings.mjs";
@@ -41,6 +51,7 @@ let quitting = false;
 const workspaceWindows = new Set();
 let setupWindow;
 let target;
+let pendingCompany;
 let pendingLogin;
 let loginStatus = "";
 
@@ -102,16 +113,58 @@ function showSetup() {
   setupWindow.loadURL(setupUrl);
 }
 
-function handleComputerReply(reply) {
-  if ([reply, reply.failure, reply.observation_failure].some((failure) => failure?.code === "permission_missing")) {
-    void showComputerPermissions().catch((error) => dialog.showErrorBox("Computer access", error.message));
-    return {
-      ...reply,
-      message:
-        "Enable computer access in the desktop setup window. Actions may already have completed; inspect the completion count and observe before retrying.",
-    };
+async function handleComputerReply(reply) {
+  const failure = [reply, reply.failure, reply.observation_failure].find(
+    (candidate) => candidate?.code === "permission_missing",
+  );
+  if (!failure) return reply;
+  const name = permissionNames[failure.permission];
+  const outcome = await requestPermission(failure.permission).catch((error) => {
+    console.error("Computer permission prompt failed:", error.message);
+    return "unknown";
+  });
+  const after = "Actions may already have completed; inspect the completion count and observe before retrying.";
+  const manual = `the person can turn it on from the QM menu > Computer Access…`;
+  const message = {
+    granted: `${name} is now allowed. Retry the request.`,
+    prompted: `macOS asked the person to allow ${name} for QM. Wait for them to allow it, then retry; if macOS asks them to reopen QM, they need to do that first.`,
+    declined: `${name} is still off for QM and macOS won't ask again; ${manual}.`,
+    unknown: `QM is missing a computer permission; ${manual}.`,
+  }[name ? outcome : "unknown"];
+  return { ...reply, message: `${message} ${after}` };
+}
+
+async function offerMoveToApplications() {
+  if (!app.isPackaged || process.platform !== "darwin" || app.isInApplicationsFolder()) return false;
+  const { response } = await dialog.showMessageBox({
+    type: "question",
+    message: "Move QM to your Applications folder?",
+    detail: "QM keeps computer access and updates only when it runs from Applications.",
+    buttons: ["Move to Applications", "Not Now"],
+    defaultId: 0,
+    cancelId: 1,
+  });
+  if (response !== 0) return false;
+  try {
+    return app.moveToApplicationsFolder();
+  } catch (error) {
+    dialog.showErrorBox("Could not move QM", error.message);
+    return false;
   }
-  return reply;
+}
+
+function instanceConfig() {
+  return path.join(app.getPath("userData"), "instance.json");
+}
+
+function persistInstance(url) {
+  return saveInstance(instanceConfig(), url, pendingCompany);
+}
+
+async function companySignedIn(url) {
+  if (!pendingCompany) return;
+  pendingCompany = undefined;
+  await persistInstance(url);
 }
 
 function instanceSession(url) {
@@ -121,7 +174,8 @@ function instanceSession(url) {
 async function beginBrowserSignIn(url, loginUrl) {
   if (pendingLogin?.instance === url) return;
   pendingLogin?.controller.abort();
-  const attempt = { ...createLogin(url, Date.now(), loginUrl), controller: new AbortController() };
+  const named = pendingCompany && target && new URL(target).origin === new URL(url).origin ? pendingCompany : undefined;
+  const attempt = { ...createLogin(url, Date.now(), loginUrl, named), controller: new AbortController() };
   pendingLogin = attempt;
   loginStatus = "Finish signing in in your browser. This window will open your workspace when you're done.";
   showSetup();
@@ -160,6 +214,7 @@ async function finishBrowserSignIn(url) {
     await instanceSession(attempt.instance).cookies.flushStore();
     if (pendingLogin !== attempt) return;
     pendingLogin = undefined;
+    await companySignedIn(target ?? attempt.instance);
     loginStatus = "";
     void showInstance(attempt.instance);
     setupWindow?.close();
@@ -219,12 +274,54 @@ async function showInstance(url) {
   mainWindow = window;
   const origin = new URL(url).origin;
   const session = window.webContents.session;
-  const allowed = (permission, requestingUrl) =>
-    ALLOWED_PERMISSIONS.has(permission) && requestingUrl !== "about:blank" && internalUrl(requestingUrl, origin);
-  session.setPermissionRequestHandler((_contents, permission, callback, details) =>
-    callback(allowed(permission, details.requestingUrl)),
+  const trusted = (requestingUrl) => requestingUrl !== "about:blank" && internalUrl(requestingUrl, origin);
+  const allowed = (permission, requestingUrl) => ALLOWED_PERMISSIONS.has(permission) && trusted(requestingUrl);
+  let voice = false;
+  const liveItem = process.platform === "darwin" ? Menu.getApplicationMenu().getMenuItemById("live-control") : null;
+  let permissionCheck;
+  const disableLive = () => {
+    permissionCheck = undefined;
+    if (liveItem && mainWindow === window) liveItem.enabled = false;
+  };
+  disableLive();
+  const voiceOn = async () => {
+    try {
+      const response = await session.fetch(new URL("/me", origin).href, {
+        redirect: "error",
+        credentials: "include",
+        headers: { origin, "x-qm-client": "desktop" },
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!response.ok) console.error("QM desktop microphone denied: /me returned", response.status);
+      const permissions = response.ok ? (await response.json()).permissions : undefined;
+      voice = Array.isArray(permissions) && permissions.includes("voice");
+    } catch (error) {
+      console.error("QM desktop microphone denied: /me failed", error);
+      voice = false;
+    }
+    return voice;
+  };
+  const microphone = async () => {
+    if (!(await voiceOn())) return false;
+    if (process.platform !== "darwin" || systemPreferences.getMediaAccessStatus("microphone") === "granted")
+      return true;
+    return systemPreferences.askForMediaAccess("microphone");
+  };
+  liveWindow.configure(instanceRequest, microphone, handleComputerReply, voiceOn);
+  session.setPermissionRequestHandler((_contents, permission, callback, details) => {
+    const audioOnly = details.mediaTypes?.length > 0 && details.mediaTypes.every((type) => type === "audio");
+    if (permission === "media" && audioOnly && trusted(details.requestingUrl))
+      return void microphone().then(callback, (error) => {
+        console.error("QM desktop microphone denied: permission request failed", error);
+        callback(false);
+      });
+    callback(allowed(permission, details.requestingUrl));
+  });
+  session.setPermissionCheckHandler(
+    (_contents, permission, requestingOrigin, details) =>
+      allowed(permission, requestingOrigin) ||
+      (permission === "media" && details?.mediaType === "audio" && voice && trusted(requestingOrigin)),
   );
-  session.setPermissionCheckHandler((_contents, permission, requestingOrigin) => allowed(permission, requestingOrigin));
   let handedOff = false;
   const children = new Set();
   const configureNavigation = (page) => {
@@ -277,6 +374,8 @@ async function showInstance(url) {
       }
     };
     page.webContents.on("render-process-gone", (_event, details) => {
+      if (page === window) disableLive();
+      liveWindow.close();
       stopComputer();
       console.error("QM desktop renderer gone", details);
       if (details?.reason !== "clean-exit") scheduleRetry(page.webContents.getURL());
@@ -287,6 +386,8 @@ async function showInstance(url) {
         retryUrl = undefined;
         clearTimeout(retryTimer);
         retryTimer = undefined;
+        if (page === window) disableLive();
+        liveWindow.close();
         stopComputer();
       }
     });
@@ -299,6 +400,12 @@ async function showInstance(url) {
     page.webContents.on("did-finish-load", () => {
       if (loadFailed) return;
       loaded = true;
+      if (page === window && liveItem) {
+        const check = (permissionCheck = voiceOn());
+        void check.then((enabled) => {
+          if (window === mainWindow && permissionCheck === check) liveItem.enabled = enabled;
+        });
+      }
       retryUrl = undefined;
       retryDelay = 1000;
     });
@@ -356,6 +463,8 @@ async function showInstance(url) {
     window.setFullScreen(false);
   });
   window.on("closed", () => {
+    disableLive();
+    liveWindow.close();
     stopComputer();
     for (const child of children) if (!child.isDestroyed()) child.destroy();
     if (mainWindow === window) mainWindow = undefined;
@@ -375,19 +484,31 @@ async function showInstance(url) {
 }
 
 async function start() {
+  if (await offerMoveToApplications()) return;
   registerComputerPermissions();
   app.setAsDefaultProtocolClient("qm-desktop");
-  const configPath = path.join(app.getPath("userData"), "instance.json");
   try {
-    target = instanceUrl(JSON.parse(await readFile(configPath, "utf8")).url);
+    ({ url: target, pendingCompany } = await readInstance(instanceConfig()));
   } catch (error) {
     if (error.code !== "ENOENT") dialog.showErrorBox("QM settings could not be read", error.message);
   }
-  if (process.env.QM_DESKTOP_URL) target = instanceUrl(process.env.QM_DESKTOP_URL);
-  const saveInstance = async (url) => {
-    await writeFile(`${configPath}.tmp`, JSON.stringify({ url }), { mode: 0o600 });
-    await rename(`${configPath}.tmp`, configPath);
-  };
+  if (process.env.QM_DESKTOP_URL) {
+    target = instanceUrl(process.env.QM_DESKTOP_URL);
+    pendingCompany = undefined;
+  }
+  const handoff = await takeInstallHandoff(app.getPath("userData")).catch((error) => {
+    console.error("QM install handoff could not be read", error);
+    return undefined;
+  });
+  const known = target;
+  if (handoff) {
+    target = handoff.url;
+    pendingCompany = handoff.company;
+    await persistInstance(target);
+  }
+  const redeemed = handoff?.token !== undefined && (await redeemInstall(instanceSession(handoff.url), handoff));
+  if (redeemed) await companySignedIn(handoff.url);
+  const signedIn = redeemed || (!pendingCompany && (!handoff || handoff.url === known));
   const pagesReady = async () => {
     for (const page of workspaceWindows) {
       if (page.isDestroyed()) continue;
@@ -407,7 +528,7 @@ async function start() {
   };
   const checkForUpdates = startUpdates(
     async () => {
-      if (isRecording()) return false;
+      if (isRecording() || liveWindow.active()) return false;
       if (!(await pagesReady())) return false;
       lockWindows(true);
       if (!(await pagesReady())) return false;
@@ -419,7 +540,7 @@ async function start() {
       }
       if (target) {
         const current = mainWindow?.webContents.getURL();
-        await saveInstance(loginDestination(target, target, current));
+        await persistInstance(loginDestination(target, target, current));
       }
       return true;
     },
@@ -465,6 +586,7 @@ async function start() {
   });
   ipcMain.handle("qm:computer-call", (event, args, clientId, deadline) => {
     assertWorkspace(event);
+    if (liveWindow.active()) throw new Error("End Live Control before starting a desktop turn.");
     if (!Number.isFinite(deadline)) throw new Error("Invalid computer deadline");
     return callComputer(args, deskOwner(event, clientId), deadline);
   });
@@ -480,20 +602,38 @@ async function start() {
     assertWorkspace(event);
     return meetingState();
   });
+  ipcMain.handle("qm:meeting-set-transcription-provider", (event, provider) => {
+    assertWorkspace(event);
+    return setTranscriptionProvider(provider);
+  });
   ipcMain.handle("qm:computer-name", async (event) => {
     assertWorkspace(event);
     const { stdout } = await promisify(execFile)("scutil", ["--get", "ComputerName"]);
     return stdout.trim() || hostname();
   });
+  const proveInstallation = installationProver(path.join(app.getPath("userData"), "installation-key"));
+  ipcMain.handle("qm:computer-prove", (event, route) => {
+    assertWorkspace(event);
+    const url = typeof route === "string" && route.startsWith("/") ? new URL(route, target) : undefined;
+    if (url?.origin !== new URL(target).origin) throw new Error("Invalid installation proof request");
+    return proveInstallation(url.href);
+  });
   ipcMain.handle("qm:current-instance", (event) => {
     assertSetup(event);
     return { url: target ?? "", status: loginStatus };
+  });
+  ipcMain.handle("qm:continue", (event) => {
+    assertSetup(event);
+    if (!target) return { error: "Enter your workspace address." };
+    void beginBrowserSignIn(target);
+    return { ok: true };
   });
   ipcMain.handle("qm:connect", async (event, value) => {
     assertSetup(event);
     try {
       const url = instanceUrl(value);
-      await saveInstance(url);
+      pendingCompany = undefined;
+      await persistInstance(url);
       target = url;
       void showInstance(url);
       setupWindow.close();
@@ -514,6 +654,16 @@ async function start() {
             visible: process.platform === "darwin",
             click: () => {
               void showComputerPermissions().catch((error) => dialog.showErrorBox("Computer access", error.message));
+            },
+          },
+          {
+            id: "live-control",
+            label: "Live Control…",
+            enabled: false,
+            visible: process.platform === "darwin",
+            click: () => {
+              if (!mainWindow) return showSetup();
+              void liveWindow.open(stopComputer).catch((error) => dialog.showErrorBox("Live Control", error.message));
             },
           },
           { label: "Change Instance…", accelerator: "CmdOrCtrl+,", click: showSetup },
@@ -594,17 +744,17 @@ async function start() {
     if (setupWindow) setupWindow.show();
     else if (pendingLogin) showSetup();
     else if (mainWindow) mainWindow.show();
-    else if (target) void showInstance(target);
+    else if (target && !pendingCompany) void showInstance(target);
     else showSetup();
   });
-  await showComputerPermissions(true);
   if (quitting) return;
-  if (target) await showInstance(target);
+  if (target && signedIn) await showInstance(target);
   else showSetup();
 }
 
 app.on("before-quit", (event) => {
   quitting = true;
+  liveWindow.close();
   stopComputer();
   if (!isRecording()) return;
   event.preventDefault();

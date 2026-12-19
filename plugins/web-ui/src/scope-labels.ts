@@ -1,6 +1,6 @@
 import { isUuid } from "../../chassis/src/uuid.ts";
 import { reportHandledError } from "./browser-errors.ts";
-import { api } from "./core-bridge.ts";
+import { api } from "./core-fetch.ts";
 
 const labels = new Map<string, string>();
 const displayNames = new Map<string, string>();

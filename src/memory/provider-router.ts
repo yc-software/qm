@@ -336,9 +336,9 @@ export function createRoutedMemoryService(opts: {
       return manager ? manager.read(scopeId) : "";
     },
 
-    async readNotebook(scopeId) {
+    async readNotebook(scopeId, hint) {
       const manager = managerFor(scopeId);
-      return manager ? readMemoryNotebook(manager, scopeId) : { content: "" };
+      return manager ? readMemoryNotebook(manager, scopeId, hint) : { content: "" };
     },
 
     ...(Object.values(opts.providers).some((provider) => provider.facts)

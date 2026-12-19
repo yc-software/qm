@@ -202,7 +202,7 @@
 }
 #app-view .setup-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
   margin-bottom: 22px;
 }
@@ -1062,8 +1062,6 @@
   display: block;
   color: var(--muted-foreground);
 }
-#app-view[data-subview="slack-settings"] #view-governance section.card:not(.sv-slack-settings),
-#app-view[data-subview="models"] #view-governance section.card:not(.sv-models),
 #app-view[data-subview="credentials"] #view-governance section.card:not(.sv-credentials),
 #app-view[data-subview="customize"] #view-governance section.card:not(.sv-customize),
 #app-view[data-subview="governance"] #view-governance section.card:not(.sv-governance) {
@@ -1527,19 +1525,16 @@
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 #app-view #card-security-posture .posture-choice,
-#app-view #card-sharing-posture .posture-choice,
-#app-view #card-external-slack .posture-choice {
+#app-view #card-sharing-posture .posture-choice {
   border-color: var(--border);
 }
 #app-view #card-security-posture .posture-choice:has(input:checked),
-#app-view #card-sharing-posture .posture-choice:has(input:checked),
-#app-view #card-external-slack .posture-choice:has(input:checked) {
+#app-view #card-sharing-posture .posture-choice:has(input:checked) {
   border-color: var(--muted-foreground);
   background: transparent;
 }
 #app-view #card-security-posture .posture-choice:hover,
-#app-view #card-sharing-posture .posture-choice:hover,
-#app-view #card-external-slack .posture-choice:hover {
+#app-view #card-sharing-posture .posture-choice:hover {
   background: color-mix(in srgb, var(--foreground) 2%, transparent);
 }
 @media (max-width: 1100px) {
@@ -1557,7 +1552,8 @@
   margin-top: 12px;
 }
 #app-view #view-governance :is(.card, .parity-subsection) > .foot [data-save],
-#app-view #view-governance :is(.card, .parity-subsection) > .foot #sc-save {
+#app-view #view-governance :is(.card, .parity-subsection) > .foot #sc-save,
+#app-view #view-governance .settings-section-head > [data-save] {
   flex: 0 0 auto;
   min-width: 76px;
   min-height: 32px;
@@ -1597,7 +1593,8 @@
   font-weight: 400;
 }
 #app-view #view-governance :is(.card, .parity-subsection) > .foot [data-save]:disabled,
-#app-view #view-governance :is(.card, .parity-subsection) > .foot #sc-save:disabled {
+#app-view #view-governance :is(.card, .parity-subsection) > .foot #sc-save:disabled,
+#app-view #view-governance .settings-section-head > [data-save]:disabled {
   color: color-mix(in srgb, var(--foreground) 32%, var(--background));
   background: color-mix(in srgb, var(--foreground) 3%, var(--background));
   border: 1px solid color-mix(in srgb, var(--foreground) 8%, var(--background));
@@ -1683,7 +1680,6 @@
 }
 #app-view #view-governance #card-security-posture .choice-stack,
 #app-view #view-governance #card-sharing-posture .choice-stack,
-#app-view #view-governance #card-external-slack .choice-stack,
 #app-view #view-governance #card-governance-org-ambient .choice-stack {
   display: flex;
   flex-direction: column;
@@ -1691,19 +1687,16 @@
 }
 #app-view #view-governance #card-security-posture .posture-choice,
 #app-view #view-governance #card-sharing-posture .posture-choice,
-#app-view #view-governance #card-external-slack .posture-choice,
 #app-view #view-governance #card-governance-org-ambient .posture-choice {
   border: 1px solid color-mix(in srgb, var(--foreground) 9%, var(--background));
 }
 #app-view #view-governance #card-security-posture .posture-choice:has(input:checked),
 #app-view #view-governance #card-sharing-posture .posture-choice:has(input:checked),
-#app-view #view-governance #card-external-slack .posture-choice:has(input:checked),
 #app-view #view-governance #card-governance-org-ambient .posture-choice:has(input:checked) {
   background: color-mix(in srgb, var(--foreground) 2%, transparent);
 }
 #app-view #view-governance #card-security-posture .posture-choice:hover,
 #app-view #view-governance #card-sharing-posture .posture-choice:hover,
-#app-view #view-governance #card-external-slack .posture-choice:hover,
 #app-view #view-governance #card-governance-org-ambient .posture-choice:hover {
   background: color-mix(in srgb, var(--foreground) 4%, transparent);
 }
@@ -1869,30 +1862,6 @@
   min-width: 18px;
   height: 18px;
 }
-#app-view #view-governance #card-runtimes > .runtime-rows,
-#app-view #view-governance .runtime-row {
-  display: grid;
-  grid-column: 1 / -1;
-  grid-template-columns: subgrid;
-  align-items: center;
-}
-#app-view #view-governance .runtime-row {
-  min-height: 40px;
-}
-#app-view #view-governance .runtime-label {
-  font-size: var(--font-14);
-  font-weight: 500;
-}
-#app-view #view-governance .runtime-row > :last-child {
-  justify-self: start;
-}
-#app-view #view-governance .runtime-row > input {
-  width: 120px;
-}
-#app-view #view-governance .runtime-hint {
-  grid-column: 2;
-  margin: 0;
-}
 #app-view #view-governance .setting-toggle input:checked + .setting-switch {
   border-color: var(--cta);
   background: var(--cta);
@@ -1900,73 +1869,17 @@
 #app-view #view-governance .setting-toggle input:focus-visible + .setting-switch {
   outline-color: var(--cta);
 }
-#app-view .model-list {
+#app-view .model-row {
+  flex-wrap: nowrap;
+  gap: 10px;
+}
+#app-view .model-add {
   display: flex;
-  flex-wrap: wrap;
   gap: 8px;
-  align-items: center;
-  min-height: 32px;
+  width: min(100%, 360px);
 }
-#app-view .model-list > .hint {
-  margin: 0;
-}
-#app-view .model-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 5px 7px 5px 10px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--secondary);
-  font-size: var(--font-13);
-}
-#app-view #view-governance .model-chip button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 22px;
-  width: 22px;
-  height: 22px;
-  min-width: 22px;
-  min-height: 22px;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--muted-foreground);
-  font-size: var(--font-16);
-  line-height: 1;
-}
-#app-view #view-governance .model-chip button:hover {
-  background: color-mix(in srgb, var(--foreground) 8%, transparent);
-  color: var(--foreground);
-}
-#app-view .model-add-row {
-  display: flex;
-  align-items: flex-end;
-  gap: 8px;
-  max-width: 520px;
-  margin: 0 0 14px;
-}
-#app-view .model-add-field {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-#app-view .model-add-field label {
-  margin-bottom: 5px;
-}
-#app-view .model-add-row > button {
-  flex: none;
-}
-@media (max-width: 520px) {
-  #app-view .model-add-row {
-    align-items: stretch;
-    flex-direction: column;
-  }
-  #app-view .model-add-row > button {
-    align-self: flex-start;
-  }
+#app-view [data-runtime-row] > input {
+  width: 120px;
 }
 #app-view .egress-actions {
   display: flex;
@@ -1999,20 +1912,6 @@
   border-bottom: 1px solid var(--secondary);
   border-radius: 0;
   background: transparent;
-}
-#app-view #slack-installation-create {
-  color: var(--markdown-link);
-  text-decoration: underline;
-  text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
-  text-underline-offset: 0.2em;
-}
-#app-view #slack-installation-create:is(:hover, :focus-visible) {
-  text-decoration-color: currentColor;
-}
-#app-view #slack-installation-create:focus-visible {
-  outline: 2px solid currentColor;
-  outline-offset: 3px;
-  border-radius: 2px;
 }
 #app-view #view-connectors {
   border: 0;
@@ -2226,10 +2125,153 @@
 #app-view #card-soul .soul-preview {
   text-overflow: ellipsis;
 }
-#app-view #card-slack-installation > .head h2 {
+#app-view .slack-workspace-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+#app-view .slack-connected-badge {
+  align-items: center;
+  gap: 4px;
+}
+#app-view .slack-connection-actions {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+#app-view .slack-connect-hero {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 22px 20px;
+  border-bottom: 1px solid color-mix(in srgb, var(--foreground) 7%, var(--background));
+}
+#app-view .slack-connect-hero > .slack-mark {
+  flex: none;
+}
+#app-view .slack-connect-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+#app-view .slack-connect-copy h3 {
+  margin: 0;
+  font-size: var(--font-16);
+  font-weight: 500;
+}
+#app-view .slack-connect-copy p {
+  margin: 4px 0 0;
+  color: var(--muted-foreground);
+  font-size: var(--font-13);
+}
+#app-view .slack-connect-btn {
+  flex: none;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 18px;
+  font-size: var(--font-14);
+}
+#app-view .slack-own-app summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 18px;
+  list-style: none;
+  cursor: pointer;
+}
+#app-view .slack-own-app summary::-webkit-details-marker {
+  display: none;
+}
+#app-view .slack-own-app[open] .slack-guide-arrow {
+  transform: rotate(90deg);
+}
+#app-view .slack-own-app-note {
+  max-width: 760px;
+  margin: 0;
+  padding: 0 18px;
+  color: var(--muted-foreground);
+  font-size: var(--font-12-5);
+  line-height: 1.5;
+}
+#app-view .slack-steps {
+  margin: 0;
+  padding: 0 18px 4px;
+  list-style: none;
+  counter-reset: slack-step;
+}
+#app-view .slack-steps > li {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--foreground) 7%, var(--background));
+  counter-increment: slack-step;
+}
+#app-view .slack-steps > li:last-child {
+  border-bottom: 0;
+}
+#app-view .slack-steps > li::before {
+  content: counter(slack-step);
+  display: grid;
+  place-items: center;
+  flex: none;
+  align-self: flex-start;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--foreground) 7%, var(--background));
+  font-size: var(--font-12-5);
+}
+#app-view .slack-step-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+#app-view .slack-steps > li > .btn {
+  flex: none;
+  white-space: nowrap;
+  text-decoration: none;
+}
+#app-view .slack-token-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 10px;
+}
+#app-view #view-governance .slack-token-fields label {
+  color: var(--muted-foreground);
+  font-size: var(--font-12-5);
+}
+#app-view .settings-row > .slack-message-example {
+  flex: 1 1 100%;
+  margin: 2px 0 0;
+}
+#app-view .slack-message-example .hint {
+  margin: 10px 0 0;
+}
+#app-view .ack-emoji-control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+#app-view .ack-emoji-control > .muted {
+  color: var(--muted-foreground);
+  font-size: var(--font-13);
+}
+#app-view .ack-emoji-add {
+  position: relative;
+}
+#app-view .ack-emoji-add .emoji-picker {
+  right: 0;
+}
+#app-view #how-qm-shows-up .settings-card {
+  overflow: visible;
+}
+#app-view #card-discord-tenant > .head h2 {
   color: var(--muted-foreground);
 }
-#app-view #card-slack-installation .slack-connection {
+#app-view #card-discord-tenant .discord-connection {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2237,23 +2279,18 @@
   padding: 10px 8px;
   border-radius: 8px;
 }
-#app-view #card-slack-installation h3 {
+#app-view #card-discord-tenant h3 {
   font-size: var(--font-14);
   font-weight: 500;
   line-height: 20px;
 }
-#app-view #card-slack-installation .hint {
+#app-view #card-discord-tenant .hint {
   margin: 2px 0 0;
 }
-#app-view .slack-connection-actions {
-  display: flex;
-  gap: 4px;
-  flex-wrap: wrap;
-}
-#app-view #slack-own-app-guide {
+#app-view #discord-setup-guide {
   margin-top: 4px;
 }
-#app-view #slack-own-app-guide summary {
+#app-view #discord-setup-guide summary {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2264,46 +2301,58 @@
   font-weight: 400;
   color: var(--muted-foreground);
 }
-#app-view #slack-own-app-guide summary::-webkit-details-marker {
+#app-view #discord-setup-guide summary::-webkit-details-marker {
   display: none;
 }
-#app-view #slack-own-app-guide summary:hover {
+#app-view #discord-setup-guide summary:hover {
   background: var(--secondary);
   color: var(--foreground);
 }
-#app-view #slack-own-app-guide[open] .slack-guide-arrow {
+#app-view #discord-setup-guide[open] .slack-guide-arrow {
   transform: rotate(90deg);
 }
-#app-view #slack-own-app-guide > p,
-#app-view #slack-own-app-guide > ol,
-#app-view #slack-own-app-guide > button {
+#app-view #discord-setup-guide > p,
+#app-view #discord-setup-guide > ol,
+#app-view #discord-setup-guide > button {
   margin-left: 8px;
 }
-#app-view #slack-own-app-guide p,
-#app-view #slack-own-app-guide ol {
+#app-view #discord-setup-guide p,
+#app-view #discord-setup-guide ol {
   color: var(--muted-foreground);
   max-width: 760px;
   line-height: 1.65;
 }
-#app-view #slack-own-app-guide li {
+#app-view #discord-setup-guide li {
   padding: 4px 0 8px 4px;
 }
-#app-view #slack-token-editor {
-  max-width: 560px;
-  margin-top: 20px;
+@media (max-width: 640px) {
+  #app-view #card-discord-tenant .discord-connection {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 16px;
+  }
 }
 #app-view #st-slack-installation:empty {
   display: none;
 }
 #app-view #st-slack-installation {
   display: block;
-  margin-top: 16px;
+  margin-top: 12px;
 }
 @media (max-width: 640px) {
-  #app-view #card-slack-installation .slack-connection {
-    align-items: flex-start;
-    flex-direction: column;
-    gap: 16px;
+  #app-view .slack-connect-hero {
+    flex-wrap: wrap;
+  }
+  #app-view .slack-steps > li {
+    display: grid;
+    grid-template-columns: 22px minmax(0, 1fr);
+  }
+  #app-view .slack-steps > li > .btn {
+    grid-column: 2;
+    justify-self: start;
+  }
+  #app-view .slack-token-fields {
+    grid-template-columns: 1fr;
   }
 }
 :where(#app-view) :is(.admin-main, dialog) {
@@ -2450,28 +2499,6 @@
 :where(#app-view) :is(.admin-main, dialog) .setting-toggle input:checked + .setting-switch {
   border-color: var(--cta);
   background: var(--cta);
-}
-:where(#app-view) :is(.admin-main, dialog) .model-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  border: 1px solid var(--border);
-  border-radius: var(--control-radius);
-  padding: 4px 8px;
-  background: var(--secondary);
-  font-size: var(--control-font);
-}
-:where(#app-view) :is(.admin-main, dialog) .model-chip button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  min-height: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--muted-foreground);
 }
 :where(#app-view)
   :is(.admin-main, dialog)
@@ -3140,4 +3167,82 @@ html.dark #app-view dialog.custom-provider-dialog.cd::backdrop {
     right: max(0px, calc((100% - 960px) / 2));
     margin: 0;
   }
+}
+
+#app-view #discord-connection-editor {
+  max-width: 560px;
+  margin-top: 20px;
+}
+#app-view .app-card > .head h2 {
+  color: var(--muted-foreground);
+}
+#app-view .app-connection {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 8px;
+  border-radius: 8px;
+}
+#app-view .app-connection h3 {
+  font-size: var(--font-14);
+  font-weight: 500;
+  line-height: 20px;
+}
+#app-view .app-connection .hint {
+  margin: 2px 0 0;
+}
+#app-view .app-connection-actions {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+#app-view .app-guide {
+  margin-top: 4px;
+}
+#app-view .app-guide summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  list-style: none;
+  padding: 9px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+  font-weight: 400;
+  color: var(--muted-foreground);
+}
+#app-view .app-guide summary::-webkit-details-marker {
+  display: none;
+}
+#app-view .app-guide summary:hover {
+  background: var(--secondary);
+  color: var(--foreground);
+}
+#app-view .app-guide[open] .app-guide-arrow {
+  transform: rotate(90deg);
+}
+#app-view .app-guide > p,
+#app-view .app-guide > ol,
+#app-view .app-guide > button {
+  margin-left: 8px;
+}
+#app-view .app-guide p,
+#app-view .app-guide ol {
+  color: var(--muted-foreground);
+  max-width: 760px;
+  line-height: 1.65;
+}
+#app-view .app-guide li {
+  padding: 4px 0 8px 4px;
+}
+#app-view .app-editor {
+  max-width: 560px;
+  margin-top: 20px;
+}
+#app-view .app-status:empty {
+  display: none;
+}
+#app-view .app-status {
+  display: block;
+  margin-top: 16px;
 }

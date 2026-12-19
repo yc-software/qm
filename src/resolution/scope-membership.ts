@@ -42,7 +42,9 @@ export interface ScopeMembershipDeps {
   identity?: {
     classify(externalId: string, isExternalGuest?: boolean): { type?: string; teamIds?: readonly string[] };
   };
-  teams?: { isMember(tenant: Tenant, principalId: string, teamId: string): Promise<boolean> };
+  teams?: {
+    memberTeams(tenant: Tenant, principalId: string, teamIds: readonly string[]): Promise<ReadonlySet<string>>;
+  };
   sessions?: { participantScopes(principalId: string): Promise<readonly { scopeId: ScopeId }[]> };
   personas?: { role(principalId: string, personaId: string): Promise<PersonaRole | null> };
 }
@@ -56,19 +58,88 @@ async function personaRoleAtLeast(
   return atLeast(await deps.personas?.role(principalId, personaId), floor);
 }
 
-async function teamMember(deps: ScopeMembershipDeps, principalId: string, teamId: string): Promise<boolean> {
-  return (
-    activePrincipal(deps, principalId) && (await deps.teams?.isMember(ambientTenant(), principalId, teamId)) === true
-  );
+export async function currentTeamMemberships(
+  deps: Pick<ScopeMembershipDeps, "identity" | "teams">,
+  principalId: string,
+  teamIds: readonly string[],
+): Promise<ReadonlySet<string>> {
+  if (!deps.teams || !activePrincipal(deps, principalId)) return new Set();
+  return deps.teams.memberTeams(ambientTenant(), principalId, teamIds);
 }
 
-function activePrincipal(deps: ScopeMembershipDeps, principalId: string): boolean {
+async function teamMember(deps: ScopeMembershipDeps, principalId: string, teamId: string): Promise<boolean> {
+  return (await currentTeamMemberships(deps, principalId, [teamId])).has(teamId);
+}
+
+function activePrincipal(deps: Pick<ScopeMembershipDeps, "identity">, principalId: string): boolean {
   const type = deps.identity?.classify(principalId).type;
   return type === undefined || type === "internal";
 }
 
+function principalOf(deps: Pick<ScopeMembershipDeps, "identity">, id: string, displayName?: string): Principal | null {
+  const classified = deps.identity?.classify(id);
+  if (classified?.type !== undefined && classified.type !== "internal") return null;
+  return {
+    id,
+    type: "internal",
+    ...(classified?.teamIds ? { teamIds: [...classified.teamIds] } : {}),
+    ...(displayName ? { displayName } : {}),
+  };
+}
+
+function completeManagedMembers(
+  deps: Pick<ScopeMembershipDeps, "identity">,
+  ids: readonly string[] | undefined,
+): Principal[] | undefined {
+  if (!ids?.length) return undefined;
+  const members = ids.map((id) => principalOf(deps, id));
+  return members.some((member) => member === null) ? undefined : (members as Principal[]);
+}
+
+function completeRosterMembers(
+  deps: Pick<ScopeMembershipDeps, "identity">,
+  roster: readonly { principalId: string; displayName?: string; type: string }[] | undefined,
+): Principal[] | undefined {
+  if (!roster?.length || roster.some((member) => member.type !== "internal")) return undefined;
+  const members = roster.map((member) => principalOf(deps, member.principalId, member.displayName));
+  return members.some((member) => member === null) ? undefined : (members as Principal[]);
+}
+
 async function channelPrivacy(deps: ScopeMembershipDeps, ref: string): Promise<boolean | undefined> {
   return deps.directory?.channelPrivacy?.(ref).catch(swallowAs("scope membership: channel privacy", undefined));
+}
+
+export interface ScopeActorAccessDeps {
+  managedGroups?: Pick<ManagedGroupDirectory, "recognizes" | "members">;
+  directory?: {
+    conversationMembers?(kind: "channel" | "group", id: string): Promise<DirectoryMember[] | undefined>;
+  };
+  identity?: ScopeMembershipDeps["identity"];
+}
+
+export interface ScopeActorAccess {
+  allowed: boolean;
+  members?: Principal[];
+  roster?: DirectoryMember[];
+}
+
+export async function resolveScopeActor(
+  deps: ScopeActorAccessDeps,
+  kind: "channel" | "group",
+  ref: string,
+): Promise<ScopeActorAccess> {
+  if (!ref) return { allowed: false };
+  if (kind === "group" && deps.managedGroups?.recognizes(ref)) {
+    const ids = await deps.managedGroups.members(ref).catch(swallowAs("scope membership: managed group", undefined));
+    const members = completeManagedMembers(deps, ids);
+    return members ? { allowed: true, members } : { allowed: false };
+  }
+  if (!deps.directory) return { allowed: true };
+  const roster = await deps.directory
+    .conversationMembers?.(kind, ref)
+    .catch(swallowAs(`scope membership: ${kind} roster`, undefined));
+  const members = completeRosterMembers(deps, roster);
+  return members && roster ? { allowed: true, roster, members } : { allowed: false };
 }
 
 async function currentSharedScopeMember(
@@ -143,7 +214,9 @@ export async function currentSharedScopesOf(
 }
 
 export type CanReadScope = (principalId: string, targetScope: ScopeId) => Promise<boolean>;
-export type IsCurrentSharedScopeMember = (principalId: string, scope: ScopeId) => Promise<boolean>;
+export type IsCurrentSharedScopeMember = ((principalId: string, scope: ScopeId) => Promise<boolean>) & {
+  many?: (principalId: string, scopes: readonly ScopeId[]) => Promise<readonly ScopeId[]>;
+};
 
 export function createIsCurrentSharedScopeMember(deps: ScopeMembershipDeps): IsCurrentSharedScopeMember {
   return async function isCurrentSharedScopeMember(principalId, scope) {
@@ -157,42 +230,35 @@ export function withSpeakerMembership(
   stored: IsCurrentSharedScopeMember | undefined,
   turn: { actorId: string; scopeId: ScopeId; verified: boolean },
 ): IsCurrentSharedScopeMember {
-  return async (principalId, scope) =>
-    (turn.verified && scope === turn.scopeId && samePerson(principalId, turn.actorId)) ||
-    (await stored?.(principalId, scope)) === true;
+  const speaks = (principalId: string, scope: ScopeId) =>
+    turn.verified && scope === turn.scopeId && samePerson(principalId, turn.actorId);
+  const check: IsCurrentSharedScopeMember = async (principalId, scope) =>
+    speaks(principalId, scope) || (await stored?.(principalId, scope)) === true;
+  const many = stored?.many;
+  if (many)
+    check.many = async (principalId, scopes) => {
+      const held = new Set(await many(principalId, scopes));
+      return scopes.filter((scope) => held.has(scope) || speaks(principalId, scope));
+    };
+  return check;
 }
 
 export type CurrentScopeMembers = (scope: ScopeId) => Promise<Principal[] | undefined>;
 
 export function createCurrentScopeMembers(deps: ScopeMembershipDeps, requireComplete = false): CurrentScopeMembers {
-  const principal = (id: string, displayName?: string): Principal | null => {
-    const classified = deps.identity?.classify(id);
-    if (classified?.type !== undefined && classified.type !== "internal") return null;
-    return {
-      id,
-      type: "internal",
-      ...(classified?.teamIds ? { teamIds: [...classified.teamIds] } : {}),
-      ...(displayName ? { displayName } : {}),
-    };
-  };
-
   return async function currentScopeMembers(scope): Promise<Principal[] | undefined> {
     const { kind, ref } = parseScopeId(scope);
     if (kind !== "channel" && kind !== "group") return undefined;
 
     if (kind === "group" && deps.managedGroups?.recognizes(ref)) {
       const memberIds = await deps.managedGroups.members(ref);
-      const members = (memberIds ?? []).map((id) => principal(id));
-      if (requireComplete && (!memberIds?.length || members.some((member) => member === null))) return undefined;
-      return members.filter((member): member is Principal => member !== null);
+      if (requireComplete) return completeManagedMembers(deps, memberIds);
+      return (memberIds ?? [])
+        .map((id) => principalOf(deps, id))
+        .filter((member): member is Principal => member !== null);
     }
 
-    if (requireComplete) {
-      const roster = await deps.directory?.conversationMembers?.(kind, ref);
-      if (!roster?.length || roster.some((member) => member.type !== "internal")) return undefined;
-      const members = roster.map((member) => principal(member.principalId, member.displayName));
-      return members.some((member) => member === null) ? undefined : (members as Principal[]);
-    }
+    if (requireComplete) return completeRosterMembers(deps, await deps.directory?.conversationMembers?.(kind, ref));
 
     if (!deps.directory?.list || !deps.directory.rosterPrincipalIds) return undefined;
     if (kind === "channel" && (await deps.directory.channelPrivacy?.(ref)) !== true) return undefined;
@@ -204,7 +270,7 @@ export function createCurrentScopeMembers(deps: ScopeMembershipDeps, requireComp
     ]);
     const present = candidates
       .filter((member) => rosterIds(member.principalId).some((id) => roster.has(id)))
-      .map((member) => principal(member.principalId, member.displayName))
+      .map((member) => principalOf(deps, member.principalId, member.displayName))
       .filter((member): member is Principal => member !== null);
     if (kind === "group" && present.length === 0) return undefined;
     return present;
@@ -237,6 +303,20 @@ export function createCanWriteScope(deps: ScopeMembershipDeps) {
     if (kind === "team") return teamMember(deps, principalId, ref);
     if (kind === "persona") return personaRoleAtLeast(deps, principalId, ref, "write");
     if (kind === "channel" || kind === "group") return currentSharedScopeMember(deps, kind, ref, principalId);
+    return false;
+  };
+}
+
+export function createCanWriteAnyScope(sources: Omit<ScopeMembershipSources, "teams"> & ScopeMembershipDeps) {
+  const single = createCanWriteScope(sources);
+  const batch = {
+    ...sources,
+    teams: { memberTeams: (id: string, ids: readonly string[]) => currentTeamMemberships(sources, id, ids) },
+  };
+  return async (principalId: string, scopes: ScopeId[]) => {
+    if (scopes.length === 1) return single(principalId, scopes[0]!);
+    const canWrite = createCanWriteScope(await scopeMembershipSnapshot(batch, principalId, scopes));
+    for (const scope of scopes) if (await canWrite(principalId, scope)) return true;
     return false;
   };
 }
@@ -371,7 +451,7 @@ export async function scopeMembershipSnapshot(
     ...(teams
       ? {
           teams: {
-            isMember: async (_tenant: Tenant, _id: string, teamId: string) => memberTeams?.has(teamId) === true,
+            memberTeams: async () => memberTeams ?? new Set(),
           },
         }
       : {}),

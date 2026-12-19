@@ -55,7 +55,8 @@ const FAMILIES: AgentApiFamily[] = [
       {
         method: "POST",
         path: "/v1/composio/authorize",
-        summary: "{toolkit} creates a personal consent link",
+        summary:
+          "{toolkit,replaces?} creates a personal consent link; replaces names the account a reconnect will retire",
       },
       {
         method: "POST",
@@ -90,7 +91,7 @@ const FAMILIES: AgentApiFamily[] = [
   },
   {
     guidance:
-      "Personas are reusable agents living in a persona:<id> scope. A persona can hold every kind of resource except a credential: instructions, skills, notes, crons, webhooks, loops, files, apps and computers. It never owns a credential; it only holds grants of ones that belong to a person or the org (an owner attaches one of their own; an org admin can add persona:<id> to an org service credential's grantees). People hold owner, write or read on a persona through people (personal:), teams (team:), the org (org:) or Slack channels (channel:, read only, for that channel's conversations and its current members anywhere). Writers edit instructions with PATCH and give it a skill by creating it with scopeId persona:<id> on POST /v1/skills; a cron, webhook, loop or computer by passing `persona` when creating it; and an existing skill, file or app by moving it in (share with move:true on the skills, files or apps tool; shares it had are kept, every role can then read the file or open the app). Fires of its crons, webhooks and loops run as the person who created them, wearing the persona. Only owners share, attach credentials or delete. Writers set its default model (new conversations wearing it start on it) with PUT /v1/runtime-config and scopeId persona:<id>. Use the persona-fork skill to copy one.",
+      "Personas are reusable agents living in a persona:<id> scope. A persona can hold every kind of resource except a credential: instructions, skills, notes, crons, webhooks, loops, files, apps and computers. It never owns a credential; it only holds grants of ones that belong to a person or the org (an owner attaches one of their own; an org admin can add persona:<id> to an org service credential's grantees). Grant owner, write or read on a persona to bots (persona:), people (personal:), teams (team:), the org (org:) or Slack channels (channel:, read only, for that channel's conversations and its current members anywhere). Writers edit instructions with PATCH and give it a skill by creating it with scopeId persona:<id> on POST /v1/skills; a cron, webhook, loop or computer by passing `persona` when creating it; and an existing skill, file or app by moving it in (share with move:true on the skills, files or apps tool; shares it had are kept, every role can then read the file or open the app). Fires of its crons, webhooks and loops run as the person who created them, wearing the persona. Readers can share chat access with other bots they use. Other sharing, credentials and deletion require owner. Writers set its default model (new conversations wearing it start on it) with PUT /v1/runtime-config and scopeId persona:<id>. Use the persona-fork skill to copy one.",
     routes: [
       { method: "GET", path: "/v1/personas", summary: "personas you hold a role on, with your role" },
       {
@@ -131,7 +132,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "PUT",
         path: "/v1/personas/:id/access",
         summary:
-          "{access:[{scopeId,role:'owner'|'write'|'read',pinned?}]} replaces who holds which role (owner; at least one owner stays). channel: and group: holders get read only. pinned:true on a channel: or group: entry pins the persona there, so every conversation there wears it and posts under its name and icon, and one whose members are all from the organization saves memory to its notebook, which every conversation using it reads; each pins one persona at most (owner, on a turn you sent)",
+          "{chatBot:recipientBotId} adds a read grant (caller must be able to chat with both bots). {access:[{scopeId,role:'owner'|'write'|'read',pinned?}]} replaces who holds which role (owner; at least one owner stays). channel: and group: holders get read only. pinned:true on a channel: or group: entry pins the persona there, so every conversation there wears it and posts under its name and icon, and one whose members are all from the organization saves memory to its notebook, which every conversation using it reads; each pins one persona at most (owner, on a turn you sent)",
       },
       {
         method: "POST",
@@ -155,7 +156,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST",
         path: "/v1/personas/:id/slack/create",
         summary:
-          "{configToken?,refreshToken?,orgDeploy?} creates a dedicated HTTP-Events Slack app via Slack's App Manifest API (uses saved org config token if omitted), automatically applies the persona's custom/image icon via apps.icon.set if set, and returns oauthAuthorizeUrl for one-click install (org admin or persona owner)",
+          "{configToken?,refreshToken?,orgDeploy?} creates a dedicated HTTP-Events Slack app via Slack's App Manifest API (uses saved org config token if omitted), automatically applies the persona's icon (emoji, custom emoji or image, resized to 512px) via apps.icon.set if set, and returns oauthAuthorizeUrl for one-click install (org admin or persona owner)",
       },
       {
         method: "PUT",
@@ -399,6 +400,24 @@ const FAMILIES: AgentApiFamily[] = [
     ],
   },
   {
+    guidance:
+      "Meeting recordings are calls the QM meeting recorder captured: a transcript of what was said, the post-meeting write-up and follow-ups, and the person's own notes. In the person's own private conversation these cover their own recordings and ones shared with them; elsewhere only recordings shared with this conversation's audience (share one with POST /v1/shares/meeting/:id). Search first, then read a meeting by id. In a transcript, speaker `me` is the recording owner's microphone and `others` everyone else on the call.",
+    routes: [
+      {
+        method: "GET",
+        path: "/v1/meetings?q=&from=&to=&before=&limit=10",
+        summary:
+          "list or search the asking person's meeting recordings, newest first; q matches words in the calendar event (title, attendees) and the transcript, returning every matching transcript line as matches; from/to bound the start time (ISO or epoch ms); each has id, sessionId, title, startedAt, endedAt (epoch ms), attendees; when nextBefore is set, pass it as before for older ones",
+      },
+      {
+        method: "GET",
+        path: "/v1/meetings/:id?beforeSeq=&limit=200",
+        summary:
+          "read one meeting recording: its event, transcript lines (seq, at in epoch ms, speaker, text), pre-meeting brief, write-up, follow-ups and the person's saved notes; a long transcript returns its latest part first, so pass earlierBeforeSeq back as beforeSeq for the earlier lines until it is null (limit counts every conversation item, so a page can hold fewer transcript lines); 404 for a meeting they cannot see",
+      },
+    ],
+  },
+  {
     routes: [
       {
         method: "POST",
@@ -442,7 +461,7 @@ const FAMILIES: AgentApiFamily[] = [
         method: "GET",
         path: "/v1/files",
         summary:
-          "list files the asking person can reach across their contexts, split into owned and shared files, newest first; q=<text> matches file names, and limit and cursor page owned files",
+          "list files the asking person can reach across their contexts, split into owned and shared files, newest first; q=<text> matches file names, owner=<scope id> keeps one owner's files (persona:<id> for a bot's), and limit and cursor page owned files",
       },
       { method: "GET", path: "/v1/files/:id", summary: "a file's name, type and size" },
       {
@@ -500,13 +519,13 @@ const FAMILIES: AgentApiFamily[] = [
         method: "GET",
         path: "/v1/shares/:type/:id",
         summary:
-          "inspect who can reach a resource you may share (:type deploy|cron|skill|file; an app's :id is its name or id) — returns {owner, offers, grantees[{scope, permission, status?}]}, plus {public, externalSharing} for apps",
+          "inspect who can reach a resource you may share (:type deploy|cron|skill|file|meeting; an app's :id is its name or id) — returns {owner, offers, grantees[{scope, permission, status?}]}, plus {public, externalSharing} for apps",
       },
       {
         method: "POST",
         path: "/v1/shares/:type/:id",
         summary:
-          'change who can reach a resource you may share (:type deploy|cron|skill|file). Target ONE of: `scope` — "org" or a scope id like personal:<id> or channel:<id>; `recipient` — a teammate\'s name; or (apps only) `email` — an exact address, view-only. `access`: view (default), manage, or none (stop sharing). Apps only: pass just `public` (boolean) for anonymous link access. `offers` from GET says which of these the resource allows. Apps: owner-only, on a turn you sent',
+          'change who can reach a resource you may share (:type deploy|cron|skill|file|meeting). Target ONE of: `scope` — "org" or a scope id like personal:<id> or channel:<id>; `recipient` — a teammate\'s name; or (apps only) `email` — an exact address, view-only. `access`: view (default), manage, or none (stop sharing). Apps only: pass just `public` (boolean) for anonymous link access. `offers` from GET says which of these the resource allows. Apps: owner-only, on a turn you sent',
       },
       {
         method: "POST",
@@ -632,7 +651,13 @@ const FAMILIES: AgentApiFamily[] = [
         method: "POST|GET",
         path: "/v1/keychain/credentials",
         summary:
-          "register a login to the user's keychain (secret, files[], or a multi-input fields[] of [{envKey,value,secret?}]); saving a service the user already has replaces that login / list participants' registered logins (metadata)",
+          "register a login to the user's keychain (secret, files[], or a multi-input fields[] of [{envKey,value,secret?}]); saving a service the user already has replaces that login / list your own registered logins (metadata)",
+      },
+      {
+        method: "GET",
+        path: "/v1/keychain/unshared",
+        summary:
+          "list credentials owned by people in this conversation that aren't shared here (owner, service and handle), to pick what to ask for",
       },
       {
         method: "POST|DELETE",
@@ -831,7 +856,7 @@ const FAMILIES: AgentApiFamily[] = [
   {
     when: (v) => v.role === "owner" && carriesPersonAuthority(v.claims),
     guidance:
-      "Admin plane (org owner): you act AS this org owner — authorized per call under their standing, audited under their name; confirm before any mutation. You can inspect and configure org-wide settings, models, connectors, org memory, the org memory-brain registry, spend, retention, and the user roster/external invites. Reading other people's private content (sessions, transcripts, personal memory, member-owned memory brains, files, logs, keychain, sandboxes, impersonation) requires org_admin. Role changes raise an approval card to the owner; teammate invitations are portal-only.",
+      "Admin plane (org owner): you act AS this org owner — authorized per call under their standing, audited under their name; confirm before any mutation. You can inspect and configure org-wide settings, models, connectors, org memory, the org memory-brain registry, spend, retention, and the user roster/external invites. Reading other people's private content (sessions, transcripts, personal memory, member-owned memory brains, files, logs, keychain, sandboxes, impersonation) and changing feature flags require org_admin. Role changes raise an approval card to the owner; teammate invitations are portal-only.",
     routes: [
       { method: "GET", path: "/v1/admin/whoami", summary: "this user's admin status" },
       { method: "GET", path: "/v1/admin/resources", summary: "list configurable org resources" },

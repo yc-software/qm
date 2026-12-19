@@ -2,7 +2,8 @@ import { html, nothing, render, type TemplateResult } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import { Bot, GitFork, MessageSquare, Share2, Sparkles } from "lucide";
 import "./bots.css";
-import { api, type CoreSession, type ProjectIcon } from "./core-bridge";
+import { type CoreSession, type ProjectIcon } from "./core-bridge";
+import { api } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
 import { icon } from "./icons";
 import { listBackLink, listPageTpl } from "./list-page";
@@ -13,12 +14,14 @@ import { openSession, renderList, sessionsState, sessionTitle, startChatWithDraf
 import { botDropHandlers } from "./bot-drop";
 import { deepLinkPath, parseDeepLink, UI_BASE } from "./deep-link";
 import { renderSidebarTop, switchView } from "./shell";
+import { navigationInFlight } from "./url-history";
 import { projectIconTpl } from "./project-icon";
 import { openShare } from "./share-dialog";
 import { resetContextModel } from "./context-model";
 import { tip } from "./tooltip";
 import { openSkillById } from "./skills";
 import { cronTitle, openCronById } from "./crons";
+import { drawFiles, openFilesOwnedBy } from "./files";
 import {
   BOT_STATE_LABELS,
   botAvatarTpl,
@@ -32,15 +35,8 @@ import {
 } from "./bot-presence";
 import { showPersonaDetail } from "./bot-detail";
 import { showNewPersonaForm } from "./bot-new";
-import { focusManageField, showPersonaManage, type ManageDeps } from "./bot-manage";
-import {
-  canEditPersona,
-  canSharePersona,
-  ROLE_LABELS,
-  type Flash,
-  type PersonaDetail,
-  type PersonaView,
-} from "./bot-types";
+import { focusManageField, personaSaves, showPersonaManage, type ManageDeps } from "./bot-manage";
+import { canEditPersona, ROLE_LABELS, type Flash, type PersonaDetail, type PersonaView } from "./bot-types";
 
 let loading = false;
 let notice = "";
@@ -56,6 +52,7 @@ function setPersonaList(list: PersonaView[]): void {
   personasState.list = list;
   renderSidebarTop();
   renderList();
+  drawFiles();
 }
 
 export function personaById(personaId: string | undefined): PersonaView | undefined {
@@ -79,6 +76,17 @@ function openPersonaSkill(skillId: string): void {
 function openPersonaCron(cronId: string): void {
   openCronById(cronId);
   switchView("crons");
+}
+
+function openPersonaFiles(persona: PersonaView): void {
+  const known = personasState.list.some((p) => p.id === persona.id);
+  setPersonaList(
+    known
+      ? personasState.list.map((p) => (p.id === persona.id ? { ...p, name: persona.name, role: persona.role } : p))
+      : [...personasState.list, persona],
+  );
+  openFilesOwnedBy(`persona:${persona.id}`);
+  switchView("files");
 }
 
 export function viewPersona(personaId: string, focusEditor = false): void {
@@ -274,7 +282,7 @@ function rowAction(label: string, glyph: Parameters<typeof icon>[0], run: () => 
 function personaActions(persona: PersonaView): TemplateResult {
   return html`
     ${rowAction("Fork", GitFork, () => forkPersona(persona))}
-    ${canSharePersona(persona.role) ? rowAction("Share", Share2, () => void sharePersona(persona)) : nothing}
+    ${rowAction("Share", Share2, () => void sharePersona(persona))}
   `;
 }
 
@@ -417,7 +425,7 @@ export function routePersonasHistory(personaId: string | null): void {
 }
 
 function syncPersonaUrl(personaId: string | null, push = false, manage = false): void {
-  if (appState.currentView !== "personas") return;
+  if (appState.currentView !== "personas" || navigationInFlight()) return;
   const next = deepLinkPath(UI_BASE, "personas", null, null, personaId, manage ? "manage" : null);
   if (`${location.pathname}${location.search}` === next) return;
   if (push) history.pushState(null, "", next);
@@ -471,6 +479,7 @@ async function openPersona(
 ): Promise<void> {
   if (appState.currentView !== "personas") return;
   const manage = opts.manage ?? shownMode(id) === "manage";
+  if (manage) appState.mainEl?.replaceChildren();
   const host = paneHost(id, manage ? "manage" : "chat");
   if (host && !host.firstChild)
     render(
@@ -481,9 +490,12 @@ async function openPersona(
       host,
     );
   const seq = ++viewSeq;
+  const left = (): boolean => seq !== viewSeq || appState.currentView !== "personas";
   try {
+    if (manage) await personaSaves(id);
+    if (left()) return;
     const persona = await fetchPersona(id);
-    if (seq !== viewSeq || appState.currentView !== "personas") return;
+    if (left()) return;
     if (manage) showPersonaManage(manageDeps(), persona, flash, opts.push);
     else
       showPersonaDetail(persona, flash, Boolean(opts.push), {
@@ -498,12 +510,12 @@ async function openPersona(
         },
         syncUrl: (personaId, push) => syncPersonaUrl(personaId, push),
         onBack: backToList,
-        onChat: (target) => void chatWithPersona(target),
         onManage: (personaId, field) =>
           void openPersona(personaId, "", { push: true, manage: true }).then(() => {
             if (field) focusManageField(field);
           }),
         onOpenCron: openPersonaCron,
+        onOpenFiles: openPersonaFiles,
         updatePins: (personaId, pinnedSessions) => {
           setPersonaList(personasState.list.map((p) => (p.id === personaId ? { ...p, pinnedSessions } : p)));
         },

@@ -5,10 +5,15 @@ from an administrator session (`/api/admin/mcp-servers/:id` in the web UI behind
 are refused, so an agent cannot change which tools it may call or which calls need
 approval. Registration controls the outbound destination and the tools available to agents.
 
-`approval` decides which calls pause for a person's approval, bound to the exact
-arguments and good for one call: `annotations` (the default; tools annotated
-`destructiveHint: true` and not `readOnlyHint: true`), `all`, or `none`. An update
-that omits `approval` keeps the current policy.
+`approval` decides which calls pause for a person's approval: `annotations` (the
+default; tools annotated `destructiveHint: true` and not `readOnlyHint: true`), `all`,
+or `none`. An update that omits `approval` keeps the current policy. An approval is
+bound to the exact arguments and good for one call unless the person widens it on the
+card: for this session or always, it covers that one tool on that server (the invoked
+tool of a catalog server, never the whole catalog) for that person, on turns that
+carry their authority, until they revoke it in Settings. A session is the conversation
+and the subagents working under it. The `approval-grant-modes` setting can switch
+either option off.
 
 `attestActor: true` (catalog servers with shared `bearer` or `client-credentials`
 auth only) sends the calling person's canonical id in the `x-qm-actor` header; see
@@ -17,7 +22,12 @@ such a server may be used: `personal` (the default) only in the person's own pri
 conversation with QM; `any` in every conversation, for the internal person the turn
 acts for: whoever asked QM or wrote the message it answers unprompted, the person who
 started a session or subagent, and the owner of scheduled work. It is refused for QM
-system actors, guests and bots.
+system actors, guests and bots. A chat host that provisions its own `organization`
+connector (not through this route) can set `guests`: `any`, plus a guest-visible
+chat message whose signed event names the connector in `scoped_connector`. Each
+such call carries `x-qm-source-account`, `x-qm-source-chat` and
+`x-qm-source-message`; the server must check that the account is the organization
+its bearer names and return only what that chat's members may see.
 `any` requires `attestActor`; an update that omits `attestAudience` keeps it, and
 turning `attestActor` off resets it to `personal`.
 
@@ -82,8 +92,8 @@ check each caller's permissions when executing a tool. A public catalog can use
 Do not put user-specific data into names, descriptions, or schemas.
 
 QM lists a server's tools when it is registered or changed, and again in the background once
-its list is five minutes old. A server can also change its list while it answers a call, as
-gbrain's `request_tools` does when it unlocks more of its tools. When a call's response
+its list is five minutes old. A server can also change its list while it answers a call, for
+example when a call unlocks more of its tools. When a call's response
 carries `notifications/tools/list_changed`, QM lists that server's tools again before it
 returns the call's result, so `tool_search` and `mcp_call` reach the new tools in the same turn.
 

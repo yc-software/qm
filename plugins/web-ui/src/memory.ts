@@ -1,6 +1,6 @@
 import { html, nothing, render } from "lit";
 import { Pencil, Search, Trash2 } from "lucide";
-import { api } from "./core-bridge";
+import { api } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
 import { icon } from "./icons";
 import { appState, replacePanePreservingFocus } from "./shell";

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CONFIG_FILENAME, loadConfigAt } from "../src/config.ts";
 import { dockerUp } from "../src/backends/docker.ts";
+import { captureOutputAsync } from "./console-capture.ts";
 
 function makeDeployment(config: Record<string, unknown>, setup: (dir: string) => void = () => {}): string {
   const dir = mkdtempSync(join(tmpdir(), "qm-wiring-"));
@@ -39,22 +40,17 @@ async function plan(configDir: string, opts: { sandboxDir?: string } = {}): Prom
   const xdg = mkdtempSync(join(tmpdir(), "qm-xdg-"));
   const prevXdg = process.env.XDG_CONFIG_HOME;
   process.env.XDG_CONFIG_HOME = xdg;
-  const lines: string[] = [];
-  const log = console.log,
-    warn = console.warn;
-  console.log = (...a: unknown[]): void => void lines.push(a.join(" "));
-  console.warn = (...a: unknown[]): void => void lines.push(a.join(" "));
   try {
     const { config } = loadConfigAt(join(configDir, CONFIG_FILENAME));
-    await dockerUp(config, configDir, { dryRun: true, ...(opts.sandboxDir ? { sandboxDir: opts.sandboxDir } : {}) });
+    const lines = await captureOutputAsync(() =>
+      dockerUp(config, configDir, { dryRun: true, ...(opts.sandboxDir ? { sandboxDir: opts.sandboxDir } : {}) }),
+    );
+    return lines.join("\n").replace(/\x1b\[[0-9;]*m/g, "");
   } finally {
-    console.log = log;
-    console.warn = warn;
     if (prevXdg === undefined) delete process.env.XDG_CONFIG_HOME;
     else process.env.XDG_CONFIG_HOME = prevXdg;
     rmSync(xdg, { recursive: true, force: true });
   }
-  return lines.join("\n").replace(/\x1b\[[0-9;]*m/g, "");
 }
 
 test("local sandbox dry-run derives a deployment-scoped runnable image", async () => {

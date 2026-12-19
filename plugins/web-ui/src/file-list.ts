@@ -13,6 +13,7 @@ export interface FileItem {
   createdInScope?: string;
   ownerScopeId?: string;
   openable: boolean;
+  etag?: string;
 }
 
 export type FileSource = "made" | "added" | "shared";

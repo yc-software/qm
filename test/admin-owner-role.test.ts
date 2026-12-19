@@ -13,6 +13,7 @@ import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts"
 import { memberBrainId, putMemberBrain } from "../src/memory/registry.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
 import { scopeId, personalScope } from "../src/types.ts";
+import { withTenant } from "../src/tenants/context.ts";
 import { browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
 import { liveRunClaims, liveRunStore } from "./support/live-run.ts";
@@ -58,15 +59,67 @@ async function start(overrides: Record<string, unknown> = {}) {
   return { base, built, sessions, close: () => new Promise<void>((r) => server.close(() => r())) };
 }
 
-const req = (base: string, method: string, path: string, actor: string, body?: unknown) =>
+const call = (base: string, method: string, path: string, auth: Record<string, string>, body?: unknown) =>
   fetch(`${base}${path}`, {
     method,
-    headers: {
-      "x-admin-actor": actor,
-      ...(body !== undefined ? { "content-type": "application/json" } : {}),
-    },
+    headers: { ...auth, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   });
+
+const req = (base: string, method: string, path: string, actor: string, body?: unknown) =>
+  call(base, method, path, { "x-admin-actor": actor }, body);
+
+const agentToken = (actorId: string, scope = scopeId("personal", actorId)) =>
+  mintCapabilityToken(
+    {
+      actorId,
+      aud: CONTROL_PLANE_AUD,
+      scopeId: scope,
+      exp: Date.now() + 60_000,
+      ...liveRunClaims(actorId),
+    },
+    SECRET,
+  );
+
+const ownerToken = (scope?: string) => agentToken("owner-pat", scope);
+
+test("an org admin can roll out a feature to a team's current members", async () => {
+  const s = await start();
+  const org = `/v1/admin/scopes/${encodeURIComponent(ORG)}`;
+  const flag = (featureName: string, target: string) =>
+    req(s.base, "PUT", `${org}/feature-flags`, ADMIN_ACTOR, { featureName, scopeId: target, on: true });
+  const updateTeam = (change: object) => req(s.base, "PUT", `${org}/teams`, ADMIN_ACTOR, { id: "pilot", ...change });
+  const eligible = (person: string) =>
+    withTenant(tenant.id, () => s.built.featureFlags.enabled("loop_triage", personalScope(person)));
+  try {
+    assert.equal((await flag("team_scopes", personalScope("rollout-member"))).status, 400);
+    assert.equal((await flag("team_scopes", ORG)).status, 200);
+    assert.equal((await flag("loop_triage", "team:pilot")).status, 400);
+    assert.equal((await updateTeam({ name: "Pilot team", addMembers: ["rollout-member"] })).status, 200);
+    const picker = await req(s.base, "GET", "/v1/admin/users?view=team-picker", ADMIN_ACTOR);
+    assert.deepEqual(((await picker.json()) as { teams: unknown }).teams, [
+      { scopeId: "team:pilot", label: "Pilot team" },
+    ]);
+    assert.equal((await flag("loop_triage", "team:pilot")).status, 200);
+    assert.equal((await flag("inbox_loops", "team:pilot")).status, 400);
+    assert.equal((await flag("ui_canvas", "team:pilot")).status, 400);
+    assert.equal((await flag("external_app_sharing", "team:pilot")).status, 200);
+    await withTenant(tenant.id, async () => {
+      assert.equal(await s.built.featureFlags.enabled("external_app_sharing", "team:pilot"), true);
+      assert.equal(await s.built.featureFlags.enabled("external_app_sharing", personalScope("rollout-member")), false);
+    });
+    assert.equal(await eligible("rollout-member"), true);
+    assert.equal(await eligible("nonmember"), false);
+    assert.equal((await updateTeam({ drop: ["rollout-member"], addMembers: ["nonmember"] })).status, 200);
+    assert.equal(await eligible("rollout-member"), false);
+    assert.equal(await eligible("nonmember"), true);
+    assert.equal((await updateTeam({ remove: true })).status, 200);
+    assert.equal((await updateTeam({ addMembers: ["nonmember"] })).status, 200);
+    assert.equal(await eligible("nonmember"), false);
+  } finally {
+    await s.close();
+  }
+});
 
 test("owner whoami, org management, private-read denial, and privilege-escalation refusal", async () => {
   const s = await start();
@@ -81,6 +134,15 @@ test("owner whoami, org management, private-read denial, and privilege-escalatio
     });
 
     await bill(s.sessions, "dm:bob:secret", "dm", scopeId("personal", "bob"), { costUsd: 1 });
+    await s.built.admin.users.record({ id: "rollout-user", source: "invite", at: Date.now() });
+    await s.built.admin.users.record({ id: "departed", source: "invite", at: Date.now() });
+    await s.built.admin.users.markOffboarded("departed", "owner-pat");
+    const picker = await req(s.base, "GET", "/v1/admin/users?view=picker", ADMIN_ACTOR);
+    assert.equal(picker.status, 200);
+    const { users } = (await picker.json()) as { users: { principalId: string; scopeId: string }[] };
+    assert.ok(!users.some((user) => user.principalId === "departed"));
+    const target = users.find((user) => user.principalId === "rollout-user");
+    assert.equal(target?.scopeId, personalScope("rollout-user"));
 
     for (const [method, path, body] of [
       ["GET", `/v1/admin/scopes/${encodeURIComponent(ORG)}`, undefined],
@@ -99,6 +161,13 @@ test("owner whoami, org management, private-read denial, and privilege-escalatio
     }
 
     const deniedPaths: Array<[string, string, unknown?]> = [
+      [
+        "PUT",
+        `/v1/admin/scopes/${encodeURIComponent(ORG)}/feature-flags`,
+        { featureName: "ui_canvas", scopeId: target?.scopeId, on: true },
+      ],
+      ["GET", "/v1/admin/users?view=picker"],
+      ["GET", "/v1/admin/users?view=team-picker"],
       ["GET", "/v1/admin/sessions?scope=personal:bob"],
       ["GET", "/v1/admin/sessions/dm%3Abob%3Asecret?scope=personal:bob"],
       ["GET", "/v1/admin/sessions/dm%3Abob%3Asecret/llm?scope=personal:bob"],
@@ -142,9 +211,19 @@ test("owner whoami, org management, private-read denial, and privilege-escalatio
       const r = await req(s.base, method, path, OWNER_ACTOR, body);
       assert.equal(r.status, 403, `owner denied ${method} ${path}`);
     }
+    const discord = "/v1/admin/discord-tenant";
+    const headers = { "x-agent-capability": await agentToken("admin-alice") };
+    for (const method of ["GET", "PUT", "DELETE"]) {
+      assert.equal((await req(s.base, method, discord, OWNER_ACTOR)).status, 403);
+      const denied = await call(s.base, method, discord, headers);
+      assert.equal(denied.status, 403);
+      assert.match(await denied.text(), /identity links are portal-only/);
+    }
+    assert.equal(await s.built.featureFlags.enabled("ui_canvas", personalScope("rollout-user")), false);
 
     for (const path of [
       "/v1/admin/sessions?scope=personal:bob",
+      discord,
       "/v1/admin/scopes",
       "/v1/admin/keychain",
       "/v1/admin/users/bob",
@@ -201,17 +280,7 @@ test("spend redacts other people's personal cron details for owner while keeping
 test("owner agent capability exposes owner self-API catalog and enforces owner route bounds", async () => {
   const s = await start();
   try {
-    const token = await mintCapabilityToken(
-      {
-        actorId: "owner-pat",
-        aud: CONTROL_PLANE_AUD,
-        scopeId: scopeId("personal", "owner-pat"),
-        exp: Date.now() + 60_000,
-        ...liveRunClaims("owner-pat"),
-      },
-      SECRET,
-    );
-    const headers = { "x-agent-capability": token };
+    const headers = { "x-agent-capability": await ownerToken() };
     const apisText = await (await fetch(`${s.base}/v1/apis`, { headers })).text();
     assert.match(apisText, /Admin plane \(org owner\)/);
     assert.ok(apisText.includes("/v1/admin/memory-registry"));
@@ -304,35 +373,9 @@ test("owner manages org memory registry config while member-owned brains stay or
     assert.deepEqual(adminView.brains.map((b: any) => b.id).sort(), [bobId, "org-brain"].sort());
     assert.equal((await req(s.base, "GET", `/v1/admin/memory-registry/brains/${bobId}`, ADMIN_ACTOR)).status, 200);
 
-    const dmToken = await mintCapabilityToken(
-      {
-        actorId: "owner-pat",
-        aud: CONTROL_PLANE_AUD,
-        scopeId: scopeId("personal", "owner-pat"),
-        exp: Date.now() + 60_000,
-        ...liveRunClaims("owner-pat"),
-      },
-      SECRET,
-    );
-    const channelToken = await mintCapabilityToken(
-      {
-        actorId: "owner-pat",
-        aud: CONTROL_PLANE_AUD,
-        scopeId: scopeId("channel", "C1"),
-        exp: Date.now() + 60_000,
-        ...liveRunClaims("owner-pat"),
-      },
-      SECRET,
-    );
+    const [dmToken, channelToken] = [await ownerToken(), await ownerToken(scopeId("channel", "C1"))];
     const agentCall = (token: string, method: string, path: string, body?: unknown) =>
-      fetch(`${s.base}${path}`, {
-        method,
-        headers: {
-          "x-agent-capability": token,
-          ...(body !== undefined ? { "content-type": "application/json" } : {}),
-        },
-        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-      });
+      call(s.base, method, path, { "x-agent-capability": token }, body);
 
     assert.equal((await agentCall(channelToken, "GET", "/v1/admin/memory-registry")).status, 403);
     assert.equal((await agentCall(dmToken, "GET", "/v1/admin/memory-registry")).status, 200);
@@ -425,21 +468,13 @@ test("owner offboards and reactivates members access-only while keeping org_admi
       400,
     );
 
-    const ownerDmToken = await mintCapabilityToken(
-      {
-        actorId: "owner-pat",
-        aud: CONTROL_PLANE_AUD,
-        scopeId: scopeId("personal", "owner-pat"),
-        exp: Date.now() + 60_000,
-        ...liveRunClaims("owner-pat"),
-      },
-      SECRET,
+    const agentOffboardOwner = await call(
+      s.base,
+      "POST",
+      "/v1/admin/users/owner-sam/offboard",
+      { "x-agent-capability": await ownerToken() },
+      { apply: true },
     );
-    const agentOffboardOwner = await fetch(`${s.base}/v1/admin/users/owner-sam/offboard`, {
-      method: "POST",
-      headers: { "x-agent-capability": ownerDmToken, "content-type": "application/json" },
-      body: JSON.stringify({ apply: true }),
-    });
     assert.equal(agentOffboardOwner.status, 403);
 
     const removeSam = await req(s.base, "POST", "/v1/admin/users/owner-sam/offboard", OWNER_ACTOR, { apply: true });
@@ -479,6 +514,47 @@ test("owner cannot offboard the last owner when no org_admin exists", async () =
     assert.equal((await revokePat("owner")).status, 400);
     assert.equal((await revokePat("developer")).status, 200);
     assert.equal((await revokePat("owner")).status, 400);
+  } finally {
+    await s.close();
+  }
+});
+
+test("owner can start the Slack install once no active admin outranks them", async () => {
+  const s = await start({ adminGrants: "admin-alice:org_admin,owner-pat:owner,owner-dev:owner,owner-dev:developer" });
+  const startInstall = () => req(s.base, "POST", "/v1/admin/slack-installation/start", OWNER_ACTOR, {});
+  try {
+    assert.equal((await startInstall()).status, 403);
+    await s.built.identity.deactivate("admin-alice");
+    assert.equal((await startInstall()).status, 403);
+    await s.built.identity.deactivate("owner-dev");
+    const r = await startInstall();
+    assert.deepEqual([r.status, await r.json()], [404, { error: "not_configured" }]);
+  } finally {
+    await s.close();
+  }
+});
+
+test("owner promotes and archives own org skills, but cannot touch a member's channel skill", async () => {
+  const s = await start();
+  try {
+    const [pat, bob] = ["owner-pat", "bob@example.com"];
+    const make = (principalId: string, homeScope = personalScope(principalId)) =>
+      s.built.app.createOwnedSkill({ principalId, homeScope, name: "hb", description: "d", body: "b" }) as Promise<{
+        id: string;
+      }>;
+    const [skill, bobs] = [await make(pat), await make(bob, scopeId("channel", "C9"))];
+    const as = (sub: string, method: string, path: string, body: object) =>
+      fetch(`${s.base}${path}`, {
+        method,
+        headers: { cookie: browserSessionCookie(sub), origin: browserSessionDeps.portalUrl },
+        body: JSON.stringify(body),
+      });
+    assert.equal((await as(bob, "POST", `/v1/shares/skill/${skill.id}`, { scope: ORG })).status, 403);
+    assert.equal((await as(pat, "POST", `/v1/shares/skill/${bobs.id}`, { scope: ORG })).status, 403);
+    assert.equal((await as(pat, "DELETE", `/v1/skills/${bobs.id}`, { principalId: pat })).status, 403);
+    assert.equal((await as(pat, "POST", `/v1/shares/skill/${skill.id}`, { scope: ORG })).status, 200);
+    const promoted = (await s.built.app.listSkills()).find((row) => row.scopeId === ORG)!;
+    assert.equal((await as(pat, "DELETE", `/v1/skills/${promoted.id}`, { principalId: pat })).status, 200);
   } finally {
     await s.close();
   }

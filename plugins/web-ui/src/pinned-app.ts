@@ -1,7 +1,8 @@
 import "./pinned-app.css";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { ExternalLink, History, PinOff, RotateCcw } from "lucide";
-import { api, ApiError, startGoogleConnect } from "./core-bridge";
+import { startGoogleConnect } from "./core-bridge";
+import { api, ApiError } from "./core-fetch";
 import { appState, replacePanePreservingFocus, switchView } from "./shell";
 import { icon } from "./icons";
 import { tip } from "./tooltip";

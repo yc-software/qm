@@ -69,7 +69,6 @@ export const API_ALIASES: ReadonlyMap<string, string> = new Map([
   ["POST /api/composio/disconnect", "/v1/composio/disconnect"],
   ["POST /api/personas", "/v1/personas"],
   ["POST /api/personas/suggest", "/v1/personas/suggest"],
-  ["POST /api/personas/route", "/v1/personas/route"],
   ["PATCH /api/personas/:id", "/v1/personas/:id"],
   ["DELETE /api/personas/:id", "/v1/personas/:id"],
   ["PUT /api/personas/:id/access", "/v1/personas/:id/access"],
@@ -81,6 +80,7 @@ export const API_ALIASES: ReadonlyMap<string, string> = new Map([
   ["POST /api/sessions/:id/title", "/v1/sessions/:id/title"],
   ["POST /api/sessions/:id/next-prompt", "/v1/sessions/:id/next-prompt"],
   ["POST /api/sessions/:id/detach", "/v1/sessions/:id/detach"],
+  ["POST /api/sessions/:id/clear", "/v1/sessions/:id/clear"],
   ["POST /api/sessions/:id/goal/cancel", "/v1/sessions/:id/goal/cancel"],
   ["POST /api/sessions/:id/goal/resume", "/v1/sessions/:id/goal/resume"],
   ["POST /api/sessions/:id/expand", "/v1/sessions/:id/expand"],
@@ -118,6 +118,8 @@ export const API_ALIASES: ReadonlyMap<string, string> = new Map([
   ["POST /api/turn", "/v1/web/turn"],
   ["DELETE /api/ephemeral", "/v1/web/ephemeral"],
   ["POST /api/approvals/:requestId", "/v1/web/approvals/:requestId"],
+  ["GET /api/approval-grants", "/v1/web/approval-grants"],
+  ["DELETE /api/approval-grants/:id", "/v1/web/approval-grants/:id"],
   ["POST /api/runs/:id/signal", "/v1/web/runs/:id/signal"],
   ["POST /api/desktop/calls/:callId/claim", "/v1/web/desktop/calls/:callId/claim"],
   ["POST /api/desktop/calls/:callId/result", "/v1/web/desktop/calls/:callId/result"],
@@ -134,16 +136,17 @@ export const API_ALIASES: ReadonlyMap<string, string> = new Map([
   ["GET /api/voice", "/v1/web/voice"],
   ["PUT /api/voice", "/v1/web/voice"],
   ["POST /api/voice/sessions", "/v1/web/voice/sessions"],
+  ["POST /api/voice/control", "/v1/web/voice/control"],
   ["GET /api/meetings", "/v1/web/meetings"],
   ["POST /api/meetings", "/v1/web/meetings"],
   ["GET /api/meeting-calendar", "/v1/web/meeting-calendar"],
   ["GET /api/meeting-agenda", "/v1/web/meeting-agenda"],
+  ["GET /api/shared-meetings", "/v1/web/shared-meetings"],
   ["POST /api/meetings/:id/speech", "/v1/web/meetings/:id/speech"],
   ["POST /api/meetings/:id/stop", "/v1/web/meetings/:id/stop"],
   ["POST /api/meetings/:id/alive", "/v1/web/meetings/:id/alive"],
   ["GET /api/meetings/:id", "/v1/web/meetings/:id"],
   ["PUT /api/meetings/:id/notes", "/v1/web/meetings/:id/notes"],
-  ["POST /api/meetings/:id/share", "/v1/web/meetings/:id/share"],
   ["GET /api/ui-canvas/:sessionId", "/v1/ui/canvases/:sessionId"],
   ["GET /api/ui-canvas/:sessionId/script.js", "/v1/ui/canvases/:sessionId/script.js"],
   ["POST /api/ui-canvas/observe/:callId", "/v1/ui/observe/:callId/result"],
@@ -192,6 +195,7 @@ export const API_ALIASES: ReadonlyMap<string, string> = new Map([
   ["POST /api/webhooks/:id/enable", "/v1/webhooks/:id/enable"],
   ["POST /api/blobs", "/v1/web/blobs"],
   ["POST /api/files/upload", "/v1/files/upload"],
+  ["PUT /api/files/:id/content", "/v1/files/:id/content"],
   ["GET /api/inbox", "/v1/inbox"],
   ["POST /api/inbox/selection", "/v1/inbox/selection"],
   ["POST /api/inbox/sent-chat", "/v1/loops/inbox/sent-chat"],
@@ -345,6 +349,23 @@ export async function browserIdentity(
     ...(!target && session.name ? { n: session.name } : {}),
     exp: session.exp * 1000,
   };
+}
+
+export async function verifyActivePortalIdentity(
+  actor: PortalIdentity,
+  identity: ServerDeps["identity"],
+  forceRefresh = false,
+): Promise<PortalIdentity | null> {
+  if (identity) {
+    const verified = ({ p, imp, authenticatedAs }: PortalIdentity) =>
+      identity.classify(p).type === "internal" &&
+      (!authenticatedAs ||
+        (identity.classify(authenticatedAs).type === "internal" && samePerson(authenticatedAs, imp ?? p)));
+    await identity.refresh(forceRefresh);
+    if (!verified(actor) && !forceRefresh && actor.authenticatedAs) await identity.refresh(true);
+    if (!verified(actor)) return null;
+  }
+  return { ...actor, p: canonicalPerson(actor.p), ...(actor.imp ? { imp: canonicalPerson(actor.imp) } : {}) };
 }
 
 export function withRouteActor(

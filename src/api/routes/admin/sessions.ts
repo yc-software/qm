@@ -7,6 +7,7 @@ import {
   type LlmRequestRecord,
   type SessionCategory,
   type SessionSummary,
+  windowedTranscript,
 } from "../../../sessions/session-store.ts";
 import { createTranscriptSource } from "../../../sessions/transcript-source.ts";
 import { isUserItem, type Item } from "../../../sessions/items.ts";
@@ -296,6 +297,20 @@ export async function getAdminSessionLlm(ctx: ApiCtx): Promise<void> {
   return sendJson(res, 200, { session, requests });
 }
 
+export async function getAdminSessionItem(ctx: ApiCtx): Promise<void> {
+  const { res, deps, params } = ctx;
+  const id = params.id!;
+  const scoped = await requireAdminSession(ctx, id);
+  if (!scoped) return;
+  const seq = Number(params.seq);
+  if (!Number.isInteger(seq) || seq < 0)
+    return sendJson(res, 400, { error: "bad_request", message: "seq must be a non-negative integer" });
+  audit(ctx, { principalId: scoped.actor.id, action: "session.read", resource: id, scopeLabel: scoped.record.scopeId });
+  const item = await deps.sessions.getItem(id, seq);
+  if (!item) return sendJson(res, 404, { error: "not_found" });
+  return sendJson(res, 200, { item });
+}
+
 export async function getAdminSession(ctx: ApiCtx): Promise<void> {
   const { res, app, deps, params, url } = ctx;
   const id = params.id!;
@@ -310,7 +325,12 @@ export async function getAdminSession(ctx: ApiCtx): Promise<void> {
     ? (await createTranscriptSource(deps.sessions).forRender(id, all ? undefined : { limit: limit + 1 })).items
     : [];
   const hasMore = !all && raw.length > limit;
-  const items = await labelTranscriptItems(app, deps, session, hasMore ? raw.slice(raw.length - limit) : raw);
+  const items = await labelTranscriptItems(
+    app,
+    deps,
+    session,
+    windowedTranscript(hasMore ? raw.slice(raw.length - limit) : raw).items,
+  );
   const recipientDeliveries = deps.deliveries
     ? await deps.deliveries.listByRecipientThread(session.threadRef, { limit: 100 })
     : [];

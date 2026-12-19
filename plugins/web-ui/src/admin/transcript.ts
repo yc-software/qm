@@ -1,10 +1,11 @@
 import { html, nothing, render } from "lit";
+import { conversationSource, messageSourceLabel, readMessageSource } from "../../../chassis/src/client-surface.ts";
 import { markdown } from "../message-markdown.ts";
 import { formatMessageTime } from "../message-time.ts";
 import { relTime } from "../ui.ts";
-import { pageHeader, skeleton, skeletonCard } from "./shared.ts";
+import { empty, pageHeader, skeleton, skeletonCard } from "./shared.ts";
 import type { AdminPage } from "./sections.ts";
-import { loadScopes, lockedSessions, shortName } from "./history.ts";
+import { loadScopeLabels, lockedSessions, shortName } from "./history.ts";
 import { isUserMessage, type Item, type ItemKind } from "../items.ts";
 
 type Row = Record<string, any>;
@@ -62,7 +63,9 @@ function units(data: Row) {
 const head = (label: unknown, at: number, extra: unknown = nothing) =>
   html`<span class="entry-label">${label}</span>${extra}<span class="when">${formatMessageTime(at)}</span>`;
 
-function unit(u: Row, session: Row) {
+const itemSource = (item: Item): string | null => messageSourceLabel(readMessageSource(item.body.source));
+
+function unit(u: Row, session: Row, fullItem: (item: Item) => Promise<Item>) {
   if (u.event) {
     const e = u.event;
     const surface = e.destination?.type === "slack" ? "Slack" : e.destination?.type || "Delivery";
@@ -83,15 +86,18 @@ function unit(u: Row, session: Row) {
   }
   const e: Item = u.item;
   const type = kindLabel(e);
-  const text = itemText(e);
   if (type === "user" || type === "assistant") {
     const label =
       type === "assistant"
         ? "Assistant"
         : e.body.name || (session.origin && e === session.first ? session.origin.label : "User");
+    const source = type === "user" ? itemSource(e) : null;
+    const meta = html`${source ? html`<span class="dense-tag">${source}</span>` : nothing}<span class="when"
+        >#${e.seq}</span
+      >`;
     return html`<div class=${"entry message-entry " + type + "-entry"}>
-      <div class="who">${head(label, e.createdAt, html`<span class="when">#${e.seq}</span>`)}</div>
-      <div class="message-body">${markdown(text)}</div>
+      <div class="who">${head(label, e.createdAt, meta)}</div>
+      <div class="message-body">${markdown(itemText(e))}</div>
     </div>`;
   }
   const label =
@@ -99,12 +105,41 @@ function unit(u: Row, session: Row) {
       ? String(e.tool || e.body.name || "tool") +
         (u.result ? (u.result.body.error && " · error") || "" : " · pending result")
       : type.replaceAll("_", " ");
+  const source = itemSource(e);
+  const meta = source ? html`<span class="dense-tag">${source}</span>` : nothing;
+  let shown: Item[] = u.result ? [e, u.result] : [e];
+  let failure = "";
+  const draw = (details: HTMLDetailsElement) =>
+    render(
+      details.open
+        ? html`${shown.map((item) => html`<pre>${itemText(item)}</pre>`)}
+          ${
+            shown.some((item) => item.truncated)
+              ? html`<button class="btn compact" type="button" @click=${() => showFull(details)}>
+                  Show full output
+                </button>`
+              : nothing
+          }
+          ${failure ? empty(failure) : nothing}`
+        : nothing,
+      details.lastElementChild as HTMLElement,
+    );
+  const showFull = async (details: HTMLDetailsElement) => {
+    try {
+      shown = await Promise.all(shown.map(fullItem));
+      failure = "";
+    } catch (error) {
+      failure = (error as Error).message;
+    }
+    draw(details);
+  };
+  const toggle = (event: Event) => draw(event.currentTarget as HTMLDetailsElement);
   return html`<details
     class=${"entry " + ({ thinking: "thinking-entry", system: "system-entry" }[type] ?? "tool-entry")}
+    @toggle=${toggle}
   >
-    <summary class="who">${head(label, e.createdAt)}</summary>
-    <pre>${text}</pre>
-    ${u.result ? html`<pre>${itemText(u.result)}</pre>` : nothing}
+    <summary class="who">${head(label, e.createdAt, meta)}</summary>
+    <div></div>
   </details>`;
 }
 
@@ -122,10 +157,16 @@ export async function mount(page: AdminPage) {
     page.host,
   );
   const query = "scope=" + encodeURIComponent(page.scope);
+  const fullItem = async (item: Item): Promise<Item> => {
+    if (!item.truncated) return item;
+    const full = await page.api("GET", `/api/sessions/${encodeURIComponent(id)}/items/${item.seq}?${query}`);
+    if (!full.ok) throw new Error(full.data?.message || `Failed to load the full output (${full.status}).`);
+    return full.data.item;
+  };
   const [result, errors] = await Promise.all([
     page.api("GET", "/api/sessions/" + encodeURIComponent(id) + "?" + query + "&limit=" + limit),
     page.fullAdmin ? page.api("GET", "/api/errors?" + query + "&sessionId=" + encodeURIComponent(id)) : null,
-    loadScopes(page),
+    loadScopeLabels(page, [page.scope]),
   ]);
   if (!page.current()) return;
   if (!result.ok)
@@ -144,6 +185,8 @@ export async function mount(page: AdminPage) {
   const session = { ...data.session, origin: data.hasMore ? null : data.origin };
   session.first = (data.items || []).find(isUserMessage);
   const scope = within ?? (session.scopeId || page.scope);
+  await loadScopeLabels(page, [scope]);
+  if (!page.current()) return;
   const list = units(data);
   const errorRows: Row[] = errors?.ok ? errors.data?.errors || [] : [];
   render(
@@ -153,7 +196,13 @@ export async function mount(page: AdminPage) {
           href: page.href("history", { scope: scope.startsWith("org:") ? null : scope }),
         },
         title: data.origin?.label || "Conversation",
-        context: shortName(scope) + (session.createdAt ? " · created " + relTime(session.createdAt) : ""),
+        context: [
+          shortName(scope),
+          messageSourceLabel(conversationSource(session.firstUserSource, session.surface)),
+          session.createdAt ? "created " + relTime(session.createdAt) : "",
+        ]
+          .filter(Boolean)
+          .join(" · "),
       })}
       <div class="detail">
         ${
@@ -181,7 +230,7 @@ export async function mount(page: AdminPage) {
           list.length
             ? html`<div class="transcript-stream">
                 ${data.hasMore ? html`<a class="load-earlier more" href=${page.href("history", { scope: within, limit: limit * 4 }, "/s/" + encodeURIComponent(id))}>Load earlier messages</a>` : nothing}
-                ${list.map((u) => unit(u, session))}
+                ${list.map((u) => unit(u, session, fullItem))}
               </div>`
             : html`<p class="empty">No entries.</p>`
         }

@@ -1,5 +1,6 @@
+import { SANDBOX_BACKEND_NAMES } from "../../cli/src/sandbox-providers.ts";
 import type { SandboxResource, SandboxResources } from "./sandbox-resources.ts";
-import { takeLoadSample, withLoadProbe, type LoadSample } from "./load-probe.ts";
+import { RUN_TAG_ENV, takeLoadSample, withLoadProbe, type LoadSample } from "./load-probe.ts";
 import { traceElapsed } from "../../plugins/chassis/src/error-reporting.ts";
 import { bootTenant, tenancyBooted } from "../tenants/boot.ts";
 import { boundTenant } from "../tenants/context.ts";
@@ -18,12 +19,16 @@ import {
   type Sandbox,
   type SandboxHandle,
   type StageOptions,
+  type StartProcessOptions,
   type TeardownOptions,
 } from "./sandbox.ts";
 
 const PRESSURE_RECORD_FULL60 = 75;
 const PRESSURE_CLEAR_FULL60 = 40;
 const LOAD_WRITE_INTERVAL_MS = 10_000;
+
+const tagged = (handle: SandboxHandle, o?: StartProcessOptions): StartProcessOptions | undefined =>
+  handle.runId ? { ...o, env: { ...o?.env, [RUN_TAG_ENV]: handle.runId } } : o;
 
 const createdSize = (
   sample: LoadSample,
@@ -36,18 +41,9 @@ const createdSize = (
   diskTotalGb: record.spec?.diskGb || live?.diskGb || sample.diskTotalGb,
 });
 
-export type SandboxBackendName =
-  | "sprites"
-  | "aws"
-  | "local"
-  | "smolmachines"
-  | "e2b"
-  | "modal"
-  | "porter"
-  | "agent37"
-  | "superserve"
-  | "do-managed-agents"
-  | "render";
+export type SandboxBackendName = (typeof SANDBOX_BACKEND_NAMES)[number];
+
+export type SandboxBackends = Record<string, Sandbox>;
 
 export class NoDefaultSandboxError extends Error {
   constructor() {
@@ -58,22 +54,28 @@ export class NoDefaultSandboxError extends Error {
 }
 
 export interface RoutingSandboxOptions {
-  backends: Partial<Record<SandboxBackendName, Sandbox>>;
+  backends: SandboxBackends;
   defaultBackend: SandboxBackendName;
   resources: SandboxResources;
   onError?: (e: { category: string; code: string; message: string; scopeLabel?: string }) => void;
 }
 
-const TENANT_SEPARATED: ReadonlySet<SandboxBackendName> = new Set(["sprites", "modal", "superserve", "local", "aws"]);
+const TENANT_SEPARATED: ReadonlySet<string> = new Set<SandboxBackendName>([
+  "sprites",
+  "modal",
+  "superserve",
+  "local",
+  "aws",
+]);
 
-export function tenantMayUse(name: SandboxBackendName): boolean {
+export function tenantMayUse(name: string): boolean {
   if (TENANT_SEPARATED.has(name) || !tenancyBooted()) return true;
   const tenant = boundTenant();
   const boot = bootTenant();
   return boot !== undefined && (tenant === undefined || tenant === boot);
 }
 
-export function requireTenantSeparation(name: SandboxBackendName): void {
+export function requireTenantSeparation(name: string): void {
   if (!tenantMayUse(name))
     throw new Error(`sandbox backend ${name} does not keep tenants apart; only a single-tenant deployment can use it`);
 }
@@ -86,7 +88,7 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
     return s;
   })();
 
-  const backendFor = (name: SandboxBackendName): Sandbox => {
+  const backendFor = (name: string): Sandbox => {
     requireTenantSeparation(name);
     const sandbox = backends[name];
     if (!sandbox) throw new Error(`sandbox backend unavailable: ${name}; refusing to use a substitute computer`);
@@ -94,9 +96,9 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
   };
 
   const forHandle = (handle: SandboxHandle): Sandbox => {
-    requireTenantSeparation((handle.backend ?? defaultBackend) as SandboxBackendName);
+    requireTenantSeparation(handle.backend ?? defaultBackend);
     if (!handle.backend) return fallback;
-    const sandbox = backends[handle.backend as SandboxBackendName];
+    const sandbox = backends[handle.backend];
     if (!sandbox) throw new Error(`sandbox backend unavailable: ${handle.backend}`);
     return sandbox;
   };
@@ -197,7 +199,7 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
       const resourceId = handle.resourceId;
       if (!resourceId) return forHandle(handle).run(handle, command, execOpts);
       const result = await resources.use(resourceId, () =>
-        forHandle(handle).run(handle, withLoadProbe(command), execOpts),
+        forHandle(handle).run(handle, withLoadProbe(command, handle.runId), execOpts),
       );
       const { stdout, sample, commandMs } = takeLoadSample(result.stdout, Date.now());
       if (commandMs !== undefined) traceElapsed("exec.command", commandMs);
@@ -260,7 +262,7 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
               handle,
               async () => {
                 const sandbox = requireCap(forHandle(handle), "startProcess", handle.scopeId);
-                const started = await sandbox.startProcess(handle, command, o);
+                const started = await sandbox.startProcess(handle, command, tagged(handle, o));
                 try {
                   await register(started.processId);
                 } catch (error) {
@@ -283,7 +285,11 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
             ),
           startProcess: (handle: SandboxHandle, command: string, o?) => {
             const start = () =>
-              requireCap(forHandle(handle), "startProcess", handle.scopeId).startProcess(handle, command, o);
+              requireCap(forHandle(handle), "startProcess", handle.scopeId).startProcess(
+                handle,
+                command,
+                tagged(handle, o),
+              );
             return useHandle(handle, start);
           },
           readProcess: (handle: SandboxHandle, id: string, o?) =>
@@ -366,5 +372,4 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
 
 const swallowReap = swallowAs("sandbox-router: reapDeepIdle on a backend", { reaped: 0 });
 
-const constructed = (backends: Partial<Record<SandboxBackendName, Sandbox>>): Sandbox[] =>
-  Object.values(backends).filter((s): s is Sandbox => !!s);
+const constructed = (backends: SandboxBackends): Sandbox[] => Object.values(backends).filter((s): s is Sandbox => !!s);
