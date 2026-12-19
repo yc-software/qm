@@ -32,7 +32,7 @@ test("next-prompt suggestions run only for people with the flag, on the session'
   const turn = await built.app.turn({
     surface: "test",
     actor: { externalId: "U1" },
-    conversation: { kind: "dm", threadRef: "web:U1:next-prompt" },
+    conversation: { kind: "dm", threadRef: "web:U1:main:personal" },
     origin: { kind: "human" },
     text: "Open the PR for the sidebar fix",
   });
@@ -53,6 +53,8 @@ test("next-prompt suggestions run only for people with the flag, on the session'
   await built.app.suggestNextPrompt(testTenant, sessionId, "U1");
   assert.ok(transcripts[1]!.startsWith("<voice-profile>\nterse, lowercase\n</voice-profile>\n\n<conversation>"));
   assert.equal((await profileFiles()).files.length, 1);
+  assert.deepEqual(await built.app.clearMainChat(sessionId, "U1"), { cleared: true });
+  assert.deepEqual(await built.app.suggestNextPrompt(testTenant, sessionId, "U1"), { suggestion: null });
 
   assert.equal(
     await built.app.suggestNextPrompt(testTenant, sessionId, "stranger"),

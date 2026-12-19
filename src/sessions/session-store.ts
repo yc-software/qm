@@ -520,6 +520,7 @@ export interface SessionStore {
   getItem(sessionId: string, seq: number): Promise<Item | undefined>;
   latestItemSeq(sessionId: string): Promise<number>;
   clearedSeq(sessionId: string): Promise<number>;
+  appendClear(writer: SessionWriter, marker: NewItem<"ContextCompaction">): Promise<boolean>;
   latestToolSteps(turnIds: readonly string[]): Promise<Map<string, ToolStep>>;
   goals(sessionIds: readonly string[]): Promise<Map<string, GoalRecord>>;
   setGoal(writer: SessionWriter, goal: GoalRecord, notices?: readonly NewItem[]): Promise<void>;

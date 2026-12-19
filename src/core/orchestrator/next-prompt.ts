@@ -8,6 +8,7 @@ import {
   latestOwnedFile,
   type FileArtifactStore,
 } from "../../files/file-artifact-store.ts";
+import { ownsMainChat } from "../../sessions/main-chat.ts";
 import type { SessionStore } from "../../sessions/session-store.ts";
 import type { TranscriptSource } from "../../sessions/transcript-source.ts";
 import type { Tenant } from "../../tenants/context.ts";
@@ -26,7 +27,7 @@ const PROFILE_REPLY_TAIL_CHARS = 400;
 export function createNextPromptSuggester(deps: {
   agent: Pick<Agent, "suggestNextPrompt">;
   files: Pick<FileArtifactStore, "listOwnedByScopes" | "open" | "put" | "delete">;
-  sessions: Pick<SessionStore, "recentPrompts">;
+  sessions: Pick<SessionStore, "recentPrompts" | "clearedSeq">;
   transcripts: TranscriptSource;
   errors: Pick<ErrorLog, "record"> | undefined;
   now?: () => number;
@@ -90,6 +91,9 @@ export function createNextPromptSuggester(deps: {
       if (!complete) return null;
       const recent = await deps.transcripts.forViewer(session.id, principalId, {
         messagesOnly: true,
+        sinceSeq: ownsMainChat(principalId, session, session.personaId)
+          ? (await deps.sessions.clearedSeq(session.id)) + 1
+          : undefined,
         limit: READ_ITEMS,
       });
       const transcript = renderNextPromptTranscript(recent.items);

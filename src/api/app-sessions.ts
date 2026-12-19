@@ -1436,20 +1436,25 @@ export function createSessionMethods(
     async clearMainChat(sessionId, principalId) {
       const session = await sessionForViewer(sessionId, principalId);
       if (!session || !ownsMainChat(principalId, session, session.personaId)) return null;
-      if ((await deps.runs.inFlightForThread(session.threadRef)).length) return { cleared: false as const };
       const { items } = await deps.sessions.getContextWindow(session.id);
+      const [runs, approvals, goals] = await Promise.all([
+        deps.runs.inFlightForThread(session.threadRef),
+        deps.approvals?.selectEntries({ where: { field: "sessionId", anyOfFold: [session.id] } }),
+        deps.sessions.goals([session.id]),
+      ]);
+      if (runs.length || approvals?.length || openGoal(goals.get(session.id))) return { cleared: false };
       const last = sinceCleared(items).at(-1);
-      if (last)
-        await deps.sessions.append(
-          { sessionId: session.id },
-          {
-            kind: "ContextCompaction",
-            text: MAIN_CHAT_CLEARED,
-            throughSeq: last.seq,
-            body: { mode: "cleared", ...compactionScreeningCarry(items) },
-          },
-        );
-      return { cleared: true as const };
+      if (!last) return { cleared: true };
+      const cleared = await deps.sessions.appendClear(
+        { sessionId: session.id },
+        {
+          kind: "ContextCompaction",
+          text: MAIN_CHAT_CLEARED,
+          throughSeq: last.seq,
+          body: { mode: "cleared", ...compactionScreeningCarry(items) },
+        },
+      );
+      return { cleared };
     },
 
     async cancelSessionGoal(sessionId, principalId) {

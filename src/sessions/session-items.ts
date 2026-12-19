@@ -104,6 +104,7 @@ export function createSessionItems(deps: {
   | "latestToolSteps"
   | "latestItemSeq"
   | "clearedSeq"
+  | "appendClear"
   | "goals"
   | "setGoal"
   | "appendDelivery"
@@ -298,6 +299,14 @@ export function createSessionItems(deps: {
           targetSeq: item.targetSeq === null ? null : seqs.get(item.targetSeq)!,
         }));
         return insertItems(client, writer.sessionId, copies, writer.turnId);
+      });
+    },
+
+    async appendClear(writer, marker) {
+      return withSessionLock(writer, async (client) => {
+        if ((await nextSeq(client, writer.sessionId)) - 1 !== marker.throughSeq) return false;
+        await insertItems(client, writer.sessionId, [marker], writer.turnId);
+        return true;
       });
     },
 

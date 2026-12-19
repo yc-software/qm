@@ -140,7 +140,10 @@ async function clearMainChat(ctx: ApiCtx): Promise<void> {
   const out = await app.clearMainChat(ctx.params.id!, principalId);
   if (!out) return sendJson(res, 404, { error: "not_found" });
   if (!out.cleared)
-    return sendJson(res, 409, { error: "busy", message: "This chat is still working. Clear it when it finishes." });
+    return sendJson(res, 409, {
+      error: "busy",
+      message: "Finish any work, approvals or goals in this chat, then try clearing it again.",
+    });
   return sendJson(res, 200, out);
 }
 
