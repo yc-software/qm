@@ -762,8 +762,12 @@ describe("/v1/keychain/asks — card approval end to end", async () => {
     assert.equal((await built.keychain!.getGrant(view.ask.grantId))!.audienceScopeId, "channel:C_INFRA");
     assert.deepEqual(await inline("U_ALICE"), [], "a decided card leaves the session");
     assert.ok(
-      (await built.deliveries.pending("slack")).some((d) => d.idempotencyKey === `ask:${ask.id}:resolved`),
-      "the Slack card is told to update",
+      (await built.deliveries.pending("principal")).some((d) => d.idempotencyKey === `ask:${ask.id}:resolved`),
+      "the owner's Slack card is told to update",
+    );
+    assert.ok(
+      (await built.deliveries.pending("slack")).some((d) => d.idempotencyKey === `ask:${ask.id}:waiting:resolved`),
+      "the channel's waiting line is told to settle",
     );
   });
 
@@ -816,7 +820,7 @@ describe("/v1/keychain/asks — card approval end to end", async () => {
     assert.equal(res.status, 400);
   });
 
-  it("creates the ask, posts ONE card in the requesting conversation without ids or purpose text, dedups silently", async () => {
+  it("creates the ask, sends ONE card to the owner and a waiting line to the channel, dedups silently", async () => {
     const creds = (await (await get("/v1/keychain/credentials", await capFor("U_ALICE"))).json()) as any;
     const gh = creds.credentials.find((c: any) => c.service === "github");
 
@@ -833,16 +837,17 @@ describe("/v1/keychain/asks — card approval end to end", async () => {
     assert.equal(ask.requesterScopeId, "channel:C_INFRA", "scope comes from the token, not the body");
     assert.equal(ask.requesterThreadRef, "ch:C_INFRA-thread");
 
-    const notices = (await built.deliveries.pending("slack")).filter(
+    const notices = (await built.deliveries.pending("principal")).filter(
       (d) => d.idempotencyKey === `ask:${ask.id}:notice`,
     );
     assert.equal(notices.length, 1);
-    assert.equal(notices[0]!.destination.target, "C_INFRA", "the card lands where the request came from");
+    assert.equal(notices[0]!.destination.target, "U_ALICE", "the card reaches only the owner");
     assert.equal(notices[0]!.destination.keychainAskId, ask.id);
-    assert.equal(
-      (await built.deliveries.pending("principal")).filter((d) => d.idempotencyKey === `ask:${ask.id}:notice`).length,
-      0,
-      "no separate owner DM",
+    const channel = (await built.deliveries.pending("slack")).filter((d) => d.destination.keychainAskId === ask.id);
+    assert.deepEqual(
+      channel.map((d) => [d.idempotencyKey, d.destination.target]),
+      [[`ask:${ask.id}:waiting`, "C_INFRA"]],
+      "the channel gets only the buttonless waiting line",
     );
     assert.match(
       notices[0]!.text,
@@ -863,7 +868,7 @@ describe("/v1/keychain/asks — card approval end to end", async () => {
     assert.equal(dup.existing, true);
     assert.equal(dup.ask.id, ask.id);
     assert.equal(
-      (await built.deliveries.pending("slack")).filter((d) => d.idempotencyKey === `ask:${ask.id}:notice`).length,
+      (await built.deliveries.pending("principal")).filter((d) => d.idempotencyKey === `ask:${ask.id}:notice`).length,
       1,
       "no second card — no nagging",
     );

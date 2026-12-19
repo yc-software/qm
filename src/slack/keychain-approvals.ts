@@ -1,5 +1,5 @@
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
-import type { KeychainApprovalView } from "../credentials/keychain-approval.ts";
+import { KEYCHAIN_WAITING_KEY, type KeychainApprovalView } from "../credentials/keychain-approval.ts";
 import type { Directory } from "./directory.ts";
 import { parseBlockAction, parseInteractionBody } from "./payloads.ts";
 import { updateSlackMessage } from "./messaging.ts";
@@ -57,6 +57,16 @@ export function keychainApprovalMessage(
   };
 }
 
+export function keychainWaitingMessage(view: KeychainApprovalView): {
+  text: string;
+  blocks: Array<Record<string, unknown>>;
+} {
+  if (view.ask.status !== "pending") return keychainApprovalMessage(view);
+  const owner = view.ownerName ? escapeSlackText(view.ownerName) : "the credential owner";
+  const text = `⏳ Waiting on ${owner} to allow their ${escapeSlackText(view.service.slice(0, 150))} credential here.`;
+  return { text, blocks: [contextBlock(text)] };
+}
+
 export async function deliverKeychainCard(
   core: SlackCoreClient,
   client: any,
@@ -69,8 +79,11 @@ export async function deliverKeychainCard(
   const id = delivery.destination.keychainAskId!;
   const view = await core.keychainApprovals?.card(id);
   if (!view) return;
-  const card = keychainApprovalMessage(view, await approvalOriginUrl(view, client, chatWebUrl));
-  const key = `ask:${id}:notice`;
+  const waiting = delivery.idempotencyKey?.startsWith(`ask:${id}:${KEYCHAIN_WAITING_KEY}`);
+  const card = waiting
+    ? keychainWaitingMessage(view)
+    : keychainApprovalMessage(view, await approvalOriginUrl(view, client, chatWebUrl));
+  const key = waiting ? `ask:${id}:${KEYCHAIN_WAITING_KEY}` : `ask:${id}:notice`;
   if (delivery.idempotencyKey === key) {
     const args = slackReplyArgs(channel, card.text, threadTs, { appPersonaId, unfurlLinks: false });
     await postWithVerify(client, { ...args, blocks: card.blocks }, key, {
