@@ -129,6 +129,7 @@ function fixture(paths: unknown = ["/hooks/*"], blueGreen = false, priority = "2
     configPath,
     services,
     groups,
+    rules,
     write,
     close() {
       if (prior === undefined) delete process.env.AWS_BIN;
@@ -223,8 +224,15 @@ test("routing leaves out only listener rules tagged as operator-managed", () => 
       const f = fixture(undefined, blueGreen, "2", tagKey);
       try {
         const route = () => assertAwsPublicRouting(loadConfigAt(f.configPath).config, f.services);
-        if (tagKey === "Name") assert.throws(route);
-        else assert.equal(route().get("hooks"), "hooks");
+        if (tagKey === "Name") {
+          assert.throws(route);
+          continue;
+        }
+        assert.equal(route().get("hooks"), "hooks");
+        f.rules.push({ ...f.rules[0]!, RuleArn: "untagged", Priority: "40000" });
+        f.write();
+        assert.throws(route, /non-default rules/);
+        f.rules.pop();
         f.groups.push({ TargetGroupArn: "stray", TargetGroupName: "stray" });
         f.write();
         assert.throws(route, /private or unknown services/);
