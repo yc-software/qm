@@ -3,7 +3,14 @@ import type { App } from "../api/app.ts";
 import type { IdentityService } from "../identity/identity-service.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import { recordAuditInBinding, type AuditLog } from "../audit/audit-log.ts";
-import { slackAppOf, wornOn, type ActorAssertion, type Destination } from "../types.ts";
+import {
+  parseScopeId,
+  slackAppOf,
+  SLACK_DELIVERY_TYPES,
+  wornOn,
+  type ActorAssertion,
+  type Destination,
+} from "../types.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
 import { principalDestination } from "../reach/reach.ts";
 import { samePerson } from "../directory/person.ts";
@@ -27,6 +34,18 @@ export interface KeychainApprovals {
   decide(id: string, actor: ActorAssertion, decision: "once" | "standing" | "deny"): Promise<KeychainApprovalView>;
 }
 
+function ownersAlone(d: Destination, ownerId: string): boolean {
+  if (d.type === "principal") return samePerson(d.target, ownerId);
+  const audience = d.audienceScopeId ? parseScopeId(d.audienceScopeId) : null;
+  return audience?.kind === "personal" && samePerson(audience.ref, ownerId);
+}
+
+function sharedSlackAsk(ask: KeychainAsk): Destination | null {
+  const d = ask.requesterDestination;
+  if (!d || !SLACK_DELIVERY_TYPES.includes(d.type) || d.audienceScopeId !== ask.requesterScopeId) return null;
+  return ownersAlone(d, ask.ownerId) ? null : d;
+}
+
 export function approvalCardDestination(ask: KeychainAsk): Destination | null {
   const d = ask.requesterDestination;
   const own = samePerson(ask.ownerId, ask.requesterId);
@@ -34,11 +53,27 @@ export function approvalCardDestination(ask: KeychainAsk): Destination | null {
   if (
     d?.type === "principal"
       ? samePerson(d.target, ask.ownerId)
-      : d && d.type !== "web" && d.audienceScopeId === ask.requesterScopeId
+      : d &&
+        d.type !== "web" &&
+        d.audienceScopeId === ask.requesterScopeId &&
+        (!SLACK_DELIVERY_TYPES.includes(d.type) || ownersAlone(d, ask.ownerId))
   )
     return { ...d!, keychainAskId: ask.id };
   const card = { ...principalDestination(ask.ownerId, ask.requesterId), keychainAskId: ask.id };
   return d?.persona ? wornOn(card, d.persona, slackAppOf(d)) : card;
+}
+
+export function approvalWaitingDestination(ask: KeychainAsk): Destination | null {
+  const d = sharedSlackAsk(ask);
+  return d ? { ...d, keychainAskId: ask.id } : null;
+}
+
+export function keychainCardKey(id: string, kind: "notice" | "resolved" | "waiting" | "waiting:resolved"): string {
+  return `ask:${id}:${kind}`;
+}
+
+export function keychainWaitingText(ownerName: string | undefined, service: string): string {
+  return `⏳ Waiting on ${ownerName ?? "the credential owner"} to allow their ${service} credential here.`;
 }
 
 export function createKeychainApprovals(deps: {
@@ -51,6 +86,17 @@ export function createKeychainApprovals(deps: {
   resume(ask: KeychainAsk, grant?: KeychainGrant): Promise<unknown>;
 }): KeychainApprovals {
   const { keychain, app, identity, sessions } = deps;
+  async function syncCards(ask: KeychainAsk): Promise<void> {
+    const cards: Array<[Destination | null, string]> = [
+      [approvalCardDestination(ask), keychainCardKey(ask.id, "resolved")],
+      [approvalWaitingDestination(ask), keychainCardKey(ask.id, "waiting:resolved")],
+    ];
+    for (const [destination, idempotencyKey] of cards)
+      if (destination)
+        await deps.deliveries
+          ?.enqueue({ destination, text: "Credential request resolved.", idempotencyKey })
+          .catch((error) => swallow("keychain: sync approval card", error));
+  }
   async function get(id: string, ownerId: string): Promise<KeychainApprovalView | null> {
     const ask = await keychain.getAsk(id);
     if (!ask || !samePerson(ask.ownerId, ownerId)) return null;
@@ -134,11 +180,7 @@ export function createKeychainApprovals(deps: {
         resource: `${id} (${ask.credentialId}→${ask.requesterScopeId})`,
         scopeLabel: ask.requesterScopeId,
       });
-      const destination = approvalCardDestination(resolved);
-      if (destination)
-        await deps.deliveries
-          ?.enqueue({ destination, text: "Credential request resolved.", idempotencyKey: `ask:${id}:resolved` })
-          .catch((error) => swallow("keychain: sync approval card", error));
+      await syncCards(resolved);
       void deps
         .resume(resolved, grant)
         .then(() => keychain.markAskNotified(id, resolved.status))
