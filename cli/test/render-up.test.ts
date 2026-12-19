@@ -94,6 +94,8 @@ test("Render creates one project and wires MinIO credentials, URLs, Postgres, an
   assert.equal(core.RENDER_PROJECT_ID, "prj-acme");
 
   assert.equal(core.RENDER_ENVIRONMENT_ID, "evm-acme");
+  assert.equal(core.RENDER_SANDBOX_GROUP_ID, "sbg-acme");
+  assert.equal(d.saved().sandboxGroupId, "sbg-acme");
   assert.equal(core.DATABASE_URL, "postgresql://qm:private-password@pg/qm");
   assert.equal(core.PUBLIC_API_URL, "https://acme-core-assigned.onrender.com");
   assert.equal(minio.MINIO_API_CORS_ALLOW_ORIGIN, "https://acme-core-assigned.onrender.com");

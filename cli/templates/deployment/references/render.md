@@ -27,9 +27,8 @@ Set these keys in `qm.config.jsonc`:
   builds to it. Existing MinIO keeps its selected source commit unless
   `--upgrade-minio` is set. Automatic deploys are off so `qm up` controls the
   update order.
-- `render.region`: the region for the core services, Postgres, and MinIO.
-  Render creates each sandbox in the default sandbox group of the workspace, so
-  this setting does not place sandboxes.
+- `render.region`: the region for the core services, Postgres, MinIO, and the
+  deployment's dedicated sandbox group (`<appPrefix>-sandboxes`).
   `render.appRegion` optionally selects the region for new published apps; it
   defaults to `render.region`, and each app keeps the region selected at
   creation.
@@ -73,7 +72,9 @@ npm exec qm -- check --live
 ```
 
 `qm up` creates one project with one production environment for core (which
-also serves the web UI and sign-in), Render Postgres, and bundled MinIO,
+also serves the web UI and sign-in), Render Postgres, bundled MinIO, and a
+dedicated sandbox group (`<appPrefix>-sandboxes`, passed to core as
+`RENDER_SANDBOX_GROUP_ID`),
 initializes MinIO before it deploys core, applies registered database
 migrations, and uploads the deployment layer.
 Each published app gets a network-isolated environment and one persistent disk
@@ -87,8 +88,9 @@ App updates have downtime because Render stops the old instance before the new
 instance mounts the disk. Archive retains the disk and backup; restore reuses
 them. SQLite backups are asynchronous and can lose recent writes after disk
 loss. App code rollback does not reverse SQLite schema changes.
-Native Render Sandboxes are workspace resources; do not create a second project
-for them. The CLI records resource IDs and the selected MinIO repository,
+The deployment's Render Sandboxes live in its environment-scoped sandbox group;
+do not create a second project for them. The CLI records resource IDs and the
+selected MinIO repository,
 branch, and commit in `render.resources.json`. Existing deployments record
 their successful MinIO source before the first update with this CLI. Retain this
 file so updates act on the same resources. `qm up`, `qm down`, `qm rollback`,

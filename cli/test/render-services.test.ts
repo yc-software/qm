@@ -33,6 +33,7 @@ const connections = {
   coreUrl: "http://core-assigned:8080",
   projectId: "prj-acme",
   environmentId: "evm-production",
+  sandboxGroupId: "sbg-acme",
 };
 
 test("Render rejects services that require TCP ingress", (t) => {
@@ -187,6 +188,10 @@ test("Render core receives scoped storage credentials and assigned URLs", (t) =>
   assert.equal(core.S3_BUCKET, "qm-storage");
   assert.equal(core.RENDER_PROJECT_ID, connections.projectId);
   assert.equal(core.RENDER_ENVIRONMENT_ID, connections.environmentId);
+  assert.equal(core.RENDER_SANDBOX_GROUP_ID, connections.sandboxGroupId);
+  config.env.core!.RENDER_SANDBOX_GROUP_ID = "sbg-manual";
+  assert.ok(renderConfigErrors(config, []).some((error) => /derives core RENDER_SANDBOX_GROUP_ID/.test(error.message)));
+  delete config.env.core!.RENDER_SANDBOX_GROUP_ID;
   assert.equal(core.PUBLIC_API_URL, config.apiUrl);
   assert.equal(core.PUBLIC_WEB_URL, config.publicUrl);
   assert.equal(core.DATABASE_URL, connections.databaseUrl);
