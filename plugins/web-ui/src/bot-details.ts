@@ -2,7 +2,7 @@ import "./bot-details.css";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { ChevronDown, ChevronRight, Clock, Lock, MessagesSquare, Settings2, X } from "lucide";
 import { errMessage, swallow } from "../../chassis/src/errors";
-import { BOT_STATE_LABELS, botAvatarTpl, botState, type BotCron, type BotState } from "./bot-presence";
+import { BOT_STATE_LABELS, botAvatarTpl, botState, STATE_RANK, type BotCron, type BotState } from "./bot-presence";
 import { ROLE_LABELS, type PersonaView } from "./bot-types";
 import { reportHandledError } from "./browser-errors";
 import type { Conversation } from "./conv-types";
@@ -10,7 +10,7 @@ import { mainConversation } from "./conversations";
 import { fetchSessionRow, type CoreSession } from "./core-bridge";
 import { cronNextFire, cronRunSummary, describeSchedule } from "./cron-format";
 import { cronTitle, fetchCrons, openCronById, type CronView } from "./crons";
-import { botRailLayout, switchView } from "./shell";
+import { switchView } from "./shell";
 import { icon } from "./icons";
 import { viewPersona } from "./personas";
 import { activityOf, rowIndicators } from "./session-list";
@@ -27,12 +27,12 @@ import {
   sessionsState,
 } from "./sessions";
 import { descendantsOf } from "./subagent-activity";
-import { appState, personasState } from "./shell-state";
+import { appState, botRailLayout, personasState } from "./shell-state";
 import { focusedPaneConversation, singlePaneSessionId, splitState } from "./split";
 import { tip } from "./tooltip";
 import { brandMark, brandName } from "./ui";
 
-import { MAIN_CHAT_TITLE, mainChatThreadRef, mainChatBot, PERSONAL_BOT } from "../../chassis/src/main-chat";
+import { MAIN_CHAT_TITLE, mainChatThreadRef, mainChatBot, PERSONAL_BOT, SHARED_BOT } from "../../chassis/src/main-chat";
 import { startPrivateChat } from "./new-chat";
 export { PERSONAL_BOT };
 const PANEL_AVATAR = 36;
@@ -67,13 +67,51 @@ export function railAvatar(bot: RailBot, size: number, state: BotState | null = 
   >`;
 }
 
+export function routinesOf(bot: RailBot): readonly BotCron[] {
+  return (bot.key === PERSONAL_BOT ? personalRoutines : bot.persona?.crons) ?? [];
+}
+
 export function railPresence(bot: RailBot, sessions: readonly CoreSession[], live: ReadonlySet<string>): BotState {
   return botState(
     sessions.some((session) => rowIndicators(session, live).working || session.subagents?.running),
     waitingSessions(sessions, live).length > 0,
-    (bot.key === PERSONAL_BOT ? personalRoutines : bot.persona?.crons)?.some((cron) => cronNextFire(cron) !== null) ===
-      true,
+    routinesOf(bot).some((cron) => cronNextFire(cron) !== null),
   );
+}
+
+export interface BotWork {
+  bot: RailBot;
+  state: BotState;
+  sessions: CoreSession[];
+  lead: CoreSession;
+}
+
+export function railBotOf(key: string, bots: readonly RailBot[] = railBots()): RailBot {
+  const name = key === SHARED_BOT ? brandName() : "Bot";
+  return bots.find((bot) => bot.key === key) ?? { key, persona: null, name };
+}
+
+export function botKeyIn(session: CoreSession): string {
+  return session.personaId ?? (session.type === "dm" ? PERSONAL_BOT : SHARED_BOT);
+}
+
+export function botsOf(sessions: readonly CoreSession[], live: ReadonlySet<string>): BotWork[] {
+  const bots = railBots();
+  const grouped = new Map<string, CoreSession[]>();
+  for (const session of sessions) {
+    const key = botKeyIn(session);
+    const group = grouped.get(key);
+    if (group) group.push(session);
+    else grouped.set(key, [session]);
+  }
+  return [...grouped]
+    .map(([key, group]) => {
+      const bot = railBotOf(key, bots);
+      const lead =
+        group.find((session) => rowIndicators(session, live).working) ?? waitingSessions(group, live)[0] ?? group[0]!;
+      return { bot, state: railPresence(bot, group, live), sessions: group, lead };
+    })
+    .sort((a, b) => STATE_RANK[a.state] - STATE_RANK[b.state] || a.bot.name.localeCompare(b.bot.name));
 }
 
 export function botKeyOf(session: CoreSession, known: ReadonlySet<string>): string | null {
@@ -274,7 +312,7 @@ export function attentionTpl(waiting: number): TemplateResult | typeof nothing {
   </p>`;
 }
 
-export function routineRowTpl(cron: BotCron): TemplateResult {
+function routineRowTpl(cron: BotCron): TemplateResult {
   return html`<div class="session-row">
     <button
       type="button"
@@ -325,20 +363,29 @@ function mainChatTpl(bot: RailBot, main: CoreSession | undefined, live: Readonly
   </button>`;
 }
 
+export function loadPersonalRoutines(): void {
+  const scope = appState.me?.personalScope;
+  personalRoutines ??= [];
+  void fetchCrons()
+    .then(({ crons }) => {
+      if (!scope || scope !== appState.me?.personalScope) return;
+      personalRoutines = crons.filter((c) => !c.archived && c.ownerScopeId === scope);
+      queueDraw();
+    })
+    .catch((error: unknown) => swallow("web-ui: load personal routines", error));
+}
+
+export function routineRowsTpl(routines: readonly BotCron[]): TemplateResult[] {
+  return routines
+    .filter((cron) => cron.enabled)
+    .sort((a, b) => (cronNextFire(a) ?? Infinity) - (cronNextFire(b) ?? Infinity))
+    .map(routineRowTpl);
+}
+
 function routinesTpl(bot: RailBot): TemplateResult | typeof nothing {
-  if (!bot.persona && !personalRoutines) {
-    const scope = appState.me?.personalScope;
-    personalRoutines = [];
-    void fetchCrons()
-      .then(({ crons }) => {
-        if (!scope || scope !== appState.me?.personalScope) return;
-        personalRoutines = crons.filter((c) => !c.archived && c.ownerScopeId === scope);
-        queueDraw();
-      })
-      .catch((error: unknown) => swallow("web-ui: load personal routines", error));
-  }
-  const routines = (bot.persona ? bot.persona.crons : personalRoutines)?.filter((cron) => cron.enabled);
-  if (!routines?.length) return nothing;
+  if (!bot.persona && !personalRoutines) loadPersonalRoutines();
+  const routines = routinesOf(bot).filter((cron) => cron.enabled);
+  if (!routines.length) return nothing;
   return html`<button
       class="archived-toggle"
       type="button"
@@ -351,11 +398,7 @@ function routinesTpl(bot: RailBot): TemplateResult | typeof nothing {
       ${icon(routinesOpen ? ChevronDown : ChevronRight, 14)}<span>Routines</span
       ><span class="archived-count">${routines.length}</span>
     </button>
-    ${
-      routinesOpen
-        ? routines.sort((a, b) => (cronNextFire(a) ?? Infinity) - (cronNextFire(b) ?? Infinity)).map(routineRowTpl)
-        : nothing
-    }`;
+    ${routinesOpen ? routineRowsTpl(routines) : nothing}`;
 }
 
 export function showBotDetails(open: boolean): void {
@@ -410,7 +453,7 @@ export function syncBotDetails(bots: readonly RailBot[], sessionsOf: (key: strin
   let key = opening;
   if (!key && appState.currentView === "chats")
     key = bots.find((bot) => sessionsOf(bot.key).some(isActiveRow))?.key ?? null;
-  if (key !== PERSONAL_BOT) personalRoutines = null;
+  if (key && key !== PERSONAL_BOT) personalRoutines = null;
   const bot = bots.find((candidate) => candidate.key === key);
   const host = appState.botDetailsEl;
   if (!host || !bot || !detailsOpen) {

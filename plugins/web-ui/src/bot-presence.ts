@@ -32,7 +32,7 @@ export interface BotStatus {
   lastActiveAt: number | null;
 }
 
-const STATE_RANK: Record<BotState, number> = { working: 0, waiting: 1, scheduled: 2, resting: 3 };
+export const STATE_RANK: Record<BotState, number> = { working: 0, waiting: 1, scheduled: 2, resting: 3 };
 
 export const BOT_STATE_LABELS: Record<BotState, string> = {
   working: "Working",

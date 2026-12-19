@@ -113,13 +113,14 @@ import { groupAvatarStackTpl } from "./group-avatars";
 import { transcriptModel } from "./model-options";
 import {
   appState,
-  botRailLayout,
   closeSidebarOnNarrowView,
   renderSidebarTop,
   switchView,
   syncDocumentTitle,
   syncUrlFromState,
 } from "./shell";
+import { botRailLayout } from "./shell-state";
+import { descendantsOf } from "./subagent-activity";
 import { newChatDraftKey, saveDraft } from "./drafts";
 import { beginNavigation, endNavigation } from "./url-history";
 import { allConversations, isLiveConversation, mainConversation } from "./conversations";
@@ -145,7 +146,7 @@ import { emptySelection, pruneSelection, selectionClick, type SessionSelection }
 import { beginBotDrag, botDropHandlers, endBotDrag, SESSION_DRAG_TYPE } from "./bot-drop";
 import { drawBotSidebar } from "./bot-sidebar";
 import { closeBotDetails, resetBotRail, returnToMainChat } from "./bot-details";
-import { drawActivity } from "./activity";
+import { syncActivity } from "./activity";
 import { glide, liveTimer, syncLiveTimers, whenLabel } from "./chat-row";
 import { SESSION_COLORS, sessionMenuTpl } from "./session-menu";
 import { hidePeekOfGoneRow, leavePeek, peekOnHover, takePeekedPage, type PeekSubject } from "./chat-peek";
@@ -457,9 +458,25 @@ export function sessionTitle(s: TitledSession): string {
   return s.title && s.title.trim() ? s.title : defaultSessionTitle(s);
 }
 
-export function visibleSessions(): CoreSession[] {
+function visibleSessions(): CoreSession[] {
   const sorted = sidebarSessions(sessionsState.list).sort((a, b) => activityOf(b) - activityOf(a));
   return sessionsState.webOnly ? sorted.filter((s) => surfaceOf(s) === "web") : sorted;
+}
+
+let shown: { list: CoreSession[]; webOnly: boolean; rows: CoreSession[] } | null = null;
+
+export function shownSessions(): CoreSession[] {
+  if (shown?.list === sessionsState.list && shown.webOnly === sessionsState.webOnly) return shown.rows;
+  const rows = visibleSessions()
+    .filter((root) => !root.archived)
+    .flatMap((root) => [
+      root,
+      ...descendantsOf(sessionsState.list, root.id)
+        .map(({ session }) => session)
+        .filter((session) => !session.archived),
+    ]);
+  shown = { list: sessionsState.list, webOnly: sessionsState.webOnly, rows };
+  return rows;
 }
 
 export function renderList(): void {
@@ -471,7 +488,7 @@ export function renderList(): void {
   const visible = visibleSessions();
   const open = visible.filter((s) => !s.archived && !meetingOf(s));
   if (meetingsPageShowing()) drawMeetingsPage();
-  drawActivity();
+  syncActivity();
   if (botRailLayout() && appState.botRailEl) {
     if (drawnOrder) render(nothing, listEl);
     drawnOrder = "";
@@ -506,7 +523,7 @@ export function renderList(): void {
 
 let drawnOrder = "";
 
-function needsYou(open: readonly CoreSession[], live: ReadonlySet<string>): CoreSession[] {
+export function needsYou(open: readonly CoreSession[], live: ReadonlySet<string>): CoreSession[] {
   return open.filter((s) => rowIndicators(s, live).awaiting || (showsUnread(s) && !!s.mentions));
 }
 
@@ -1642,34 +1659,65 @@ async function loadMoreSessions(kind: "active" | "archived"): Promise<void> {
   }
 }
 
-const botPagers = new Map<string, ListPager>();
+const sessionPagers = new Map<string, ListPager>();
 export const replyPreviews = new Map<string, string>();
 
-export function botSessionFooter(bot: string): TemplateResult | typeof nothing {
-  let pager = botPagers.get(bot);
-  if (!pager) {
-    pager = {
-      rows: [],
-      cursor: null,
-      loading: false,
-      seq: 0,
-      query: () => ({ bot, status: "active", ...(sessionsState.webOnly ? { surface: "web" } : {}) }),
-      draw: renderList,
-      notice: (message) => (sessionsNotice = message),
-      failure: "Failed to load sessions.",
-    };
-    botPagers.set(bot, pager);
-    const first = pager;
-    queueMicrotask(() => {
-      if (botPagers.get(bot) === first) void loadPage(first, false);
-    });
-  }
-  return pager.cursor ? showMoreFooter(pager, "Show more sessions") : nothing;
+function sessionPager(key: string, query: ListPager["query"]): ListPager {
+  const known = sessionPagers.get(key);
+  if (known) return known;
+  const pager: ListPager = {
+    rows: [],
+    cursor: null,
+    loading: false,
+    seq: 0,
+    query,
+    draw: renderList,
+    notice: (message) => (sessionsNotice = message),
+    failure: "Failed to load sessions.",
+  };
+  sessionPagers.set(key, pager);
+  queueMicrotask(() => {
+    if (sessionPagers.get(key) === pager && !pager.seq) void loadPage(pager, false);
+  });
+  return pager;
 }
 
+const botPager = (bot: string): ListPager =>
+  sessionPager(`bot:${bot}`, () => ({ bot, status: "active", ...(sessionsState.webOnly ? { surface: "web" } : {}) }));
+
+const scopePager = (scopeId: string): ListPager =>
+  sessionPager(`scope:${scopeId}`, () => ({ scope: scopeId, status: "active" }));
+
+const moreSessions = (pager: ListPager): TemplateResult | typeof nothing =>
+  pager.cursor ? showMoreFooter(pager, "Show more sessions") : nothing;
+
+export const botSessionFooter = (bot: string): TemplateResult | typeof nothing => moreSessions(botPager(bot));
+
+export const scopeSessionFooter = (scopeId: string): TemplateResult | typeof nothing =>
+  moreSessions(scopePager(scopeId));
+
+const waitingPager: ListPager = {
+  rows: [],
+  cursor: null,
+  loading: false,
+  seq: 0,
+  query: () => ({ status: "waiting" }),
+  draw: renderList,
+  notice: (message) => (sessionsNotice = message),
+  failure: "Failed to load what is waiting on you.",
+};
+
+export function loadWaitingSessions(): Promise<void> {
+  return loadPage(waitingPager, false);
+}
+
+export const waitingFooter = (): TemplateResult | typeof nothing =>
+  waitingPager.cursor ? showMoreFooter(waitingPager, "Show more") : nothing;
+
 function resetBotPages(): void {
-  for (const pager of botPagers.values()) resetPager(pager);
-  botPagers.clear();
+  for (const pager of sessionPagers.values()) resetPager(pager);
+  sessionPagers.clear();
+  resetPager(waitingPager);
 }
 
 export function setWebOnly(webOnly: boolean): void {
@@ -2171,7 +2219,9 @@ async function runSessionsRefresh(
     if (overview) {
       replyPreviews.clear();
       for (const s of overview.sessions) if (s.replyPreview) replyPreviews.set(s.id, s.replyPreview);
-      const fresh = new Set([...page.sessions, ...(page.pinned ?? []), ...overview.sessions].map((s) => s.id));
+      const fresh = new Set(
+        [...page.sessions, ...(page.pinned ?? []), ...overview.sessions, ...waitingPager.rows].map((s) => s.id),
+      );
       const unreadBots = new Set(overview.sessions.filter((s) => s.unread).map((s) => s.personaId ?? s.type === "dm"));
       const refreshed = sessionsState.list.map((s) => {
         if (fresh.has(s.id) || s.parentSessionId || s.archived || !s.id || (surface && s.surface !== surface)) return s;
@@ -2339,9 +2389,8 @@ async function runTreeRefresh(rootId: string, t: TreeRefresh): Promise<void> {
   }
 }
 
-export async function loadScopeSessions(scopeId: string): Promise<void> {
-  const page = await fetchSessionPage({ limit: SESSION_BATCH_SIZE, scope: scopeId });
-  sessionsState.list = upsertSessions(sessionsState.list, page.sessions);
+export function loadScopeSessions(scopeId: string): Promise<void> {
+  return loadPage(scopePager(scopeId), false);
 }
 
 async function loadSessionNeighbors(s: CoreSession): Promise<void> {

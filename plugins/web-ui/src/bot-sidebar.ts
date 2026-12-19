@@ -20,15 +20,7 @@ import {
 import { botDropHandlers, SESSION_DRAG_TYPE } from "./bot-drop";
 import { BOT_STATE_LABELS, type BotState } from "./bot-presence";
 import { browsedScope, drawChannelDetails } from "./channel-details";
-import {
-  activeChannel,
-  channelBotAvatar,
-  channelGlyph,
-  channelOpenError,
-  currentChannels,
-  openChannel,
-  type Channel,
-} from "./channels";
+import { activeChannel, channelBotAvatar, channelGlyph, currentChannels, openChannel, type Channel } from "./channels";
 import { groupAvatarStackTpl } from "./group-avatars";
 import type { CoreSession } from "./core-bridge";
 import { icon } from "./icons";
@@ -44,8 +36,7 @@ import {
   showsUnread,
   toggleSessionMenu,
 } from "./sessions";
-import { sessionsNeedingYou } from "./activity";
-import { renderSidebarTop, switchView } from "./shell";
+import { switchView } from "./shell";
 import { appState, personasState } from "./shell-state";
 import { tip } from "./tooltip";
 
@@ -62,7 +53,6 @@ interface Contact {
 }
 
 const foldsOpen = new Set<string>();
-let drawnNeeds = 0;
 
 function contactOf(bot: RailBot, sessions: readonly CoreSession[], live: ReadonlySet<string>): Contact {
   const recent = [...sessions].sort((a, b) => activityOf(b) - activityOf(a));
@@ -172,6 +162,10 @@ function foldTpl(key: string, label: string, rows: () => unknown, opensOnDrag = 
     ${open ? rows() : nothing}`;
 }
 
+function updatedThisWeek(at: number, unread: boolean, busy: boolean): boolean {
+  return unread || busy || at >= Date.now() - WEEK_MS;
+}
+
 function quietLabel(count: number, noun: string): string {
   return `${count} more ${count === 1 ? noun : `${noun}s`} with no updates this week`;
 }
@@ -196,7 +190,7 @@ function channelRow(channel: Channel, active: boolean): TemplateResult {
     <span class="channel-row-tail">
       ${busy.slice(0, ROW_BOTS).map((entry) => channelBotAvatar(entry, 18))}
       ${busy.length > ROW_BOTS ? html`<span class="channel-row-more">+${busy.length - ROW_BOTS}</span>` : nothing}
-      ${unread ? html`<span class="nav-badge" aria-hidden="true">${unread}</span>` : nothing}
+      ${unread ? html`<span class="unread-dot" aria-hidden="true"></span>` : nothing}
     </span>
   </button>`;
 }
@@ -209,12 +203,13 @@ function channelSection(
   action: TemplateResult | typeof nothing = nothing,
 ): TemplateResult | typeof nothing {
   if (!channels.length) return nothing;
-  const weekAgo = Date.now() - WEEK_MS;
   const current = (channel: Channel): boolean =>
     channel.scopeId === shown ||
-    channel.at >= weekAgo ||
-    channel.sessions.some(showsUnread) ||
-    channel.bots.some((entry) => entry.state === "working" || entry.state === "waiting");
+    updatedThisWeek(
+      channel.at,
+      channel.sessions.some(showsUnread),
+      channel.bots.some((entry) => entry.state === "working" || entry.state === "waiting"),
+    );
   const quiet = channels.filter((channel) => !current(channel));
   const rows = (list: readonly Channel[]): unknown =>
     repeat(
@@ -233,10 +228,7 @@ function channelSection(
 }
 
 function channelSections(channels: readonly Channel[], shown: string | null): unknown {
-  const used = channels.filter(
-    (channel) =>
-      channel.scopeId === shown || (sessionsState.webOnly ? channel.sessions.length > 0 : channel.sessionCount > 0),
-  );
+  const used = channels.filter((channel) => channel.listed || channel.scopeId === shown);
   const browse = html`<button
     class="icon-btn"
     type="button"
@@ -281,18 +273,13 @@ export function drawBotSidebar(host: HTMLElement, sessions: readonly CoreSession
   const channels = currentChannels();
   const details = appState.botDetailsEl;
   let channel = channels.find((candidate) => candidate.scopeId === browsedScope());
-  if (!botOpening() && appState.currentView === "chats") channel = activeChannel(channels);
+  if (!botOpening() && appState.currentView === "chats") channel = activeChannel();
   let shown: string | null = null;
   if (channel && details) {
     closeBotDetails();
     drawChannelDetails(details, channel, live);
   } else shown = syncBotDetails(bots, sessionsOf);
-  const needs = sessionsNeedingYou(live).length;
-  if (needs !== drawnNeeds) {
-    drawnNeeds = needs;
-    renderSidebarTop();
-  }
-  const problem = botOpenError() || channelOpenError() || notice;
+  const problem = botOpenError() || notice;
   const unbot = botDropHandlers(null, (s) => s.type !== "dm" && known.has(s.personaId ?? ""));
   const contacts = bots
     .map((bot) => contactOf(bot, sessionsOf(bot.key), live))
@@ -302,14 +289,10 @@ export function drawBotSidebar(host: HTMLElement, sessions: readonly CoreSession
         Number(b.presence === "waiting") - Number(a.presence === "waiting") ||
         b.at - a.at,
     );
-  const weekAgo = Date.now() - WEEK_MS;
   const current = (contact: Contact): boolean =>
-    contact.at >= weekAgo ||
-    contact.unread ||
-    contact.presence === "working" ||
-    contact.presence === "waiting" ||
     contact.bot.key === shown ||
-    contact.bot.key === PERSONAL_BOT;
+    contact.bot.key === PERSONAL_BOT ||
+    updatedThisWeek(contact.at, contact.unread, contact.presence === "working" || contact.presence === "waiting");
   const quiet = contacts.filter((contact) => !current(contact));
   const rows = (list: readonly Contact[]): unknown =>
     repeat(

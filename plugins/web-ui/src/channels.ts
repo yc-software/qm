@@ -1,35 +1,26 @@
 import type { TemplateResult } from "lit";
-import { errMessage } from "../../chassis/src/errors";
+import { SHARED_BOT } from "../../chassis/src/main-chat";
 import { isSharedChatScope } from "../../chassis/src/shared-chat-scope";
-import { PERSONAL_BOT, railAvatar, railBots, railPresence, showBotDetails, type RailBot } from "./bot-details";
-import { botAvatarTpl, botState, type BotState } from "./bot-presence";
-import { reportHandledError } from "./browser-errors";
+import { botKeyIn, botsOf, PERSONAL_BOT, railAvatar, railBotOf, showBotDetails, type BotWork } from "./bot-details";
+import { botAvatarTpl, botState } from "./bot-presence";
 import { contextsState, scopeGlyph, scopeTitle } from "./contexts";
 import type { CoreContext, CoreSession } from "./core-bridge";
 import { icon } from "./icons";
-import { activityOf, rowIndicators } from "./session-list";
+import { activityOf, groupProjectSessions, recentProjectSeeds, rowIndicators } from "./session-list";
 import {
   isActiveRow,
   liveThreads,
   loadScopeSessions,
   openSession,
-  renderList,
   sessionsState,
   sessionTitle,
+  shownSessions,
   startNewChat,
-  visibleSessions,
 } from "./sessions";
 import { personasState } from "./shell-state";
 import { focusedPaneSession, singlePaneScopeId } from "./split";
-import { descendantsOf } from "./subagent-activity";
 
 type Member = NonNullable<CoreContext["groupMembers"]>[number];
-
-export interface ChannelBot {
-  bot: RailBot;
-  state: BotState;
-  sessions: CoreSession[];
-}
 
 export interface Channel {
   scopeId: string;
@@ -39,46 +30,13 @@ export interface Channel {
   members: readonly Member[];
   sessions: CoreSession[];
   work: CoreSession[];
-  bots: ChannelBot[];
-  sessionCount: number;
+  bots: BotWork[];
+  listed: boolean;
   at: number;
 }
 
-let openError = "";
-
 function plainName(label: string): string {
   return label.startsWith("#") ? label.slice(1) : label;
-}
-
-export function railBotOf(key: string, bots: readonly RailBot[] = railBots()): RailBot {
-  return bots.find((bot) => bot.key === key) ?? { key, persona: null, name: "Bot" };
-}
-
-export function shownSessions(): CoreSession[] {
-  return visibleSessions()
-    .filter((root) => !root.archived)
-    .flatMap((root) => [
-      root,
-      ...descendantsOf(sessionsState.list, root.id)
-        .map(({ session }) => session)
-        .filter((session) => !session.archived),
-    ]);
-}
-
-export function botsOf(work: readonly CoreSession[], live: ReadonlySet<string>, bots = railBots()): ChannelBot[] {
-  const found = new Map<string, ChannelBot>();
-  for (const session of work) {
-    const key = session.personaId ?? PERSONAL_BOT;
-    let entry = found.get(key);
-    if (!entry) {
-      entry = { bot: railBotOf(key, bots), state: "resting", sessions: [] };
-      found.set(key, entry);
-    }
-    entry.sessions.push(session);
-  }
-  const rank: Record<BotState, number> = { waiting: 0, working: 1, scheduled: 2, resting: 2 };
-  for (const entry of found.values()) entry.state = railPresence(entry.bot, entry.sessions, live);
-  return [...found.values()].sort((a, b) => rank[a.state] - rank[b.state] || a.bot.name.localeCompare(b.bot.name));
 }
 
 function channelsOf(
@@ -86,51 +44,38 @@ function channelsOf(
   work: readonly CoreSession[],
   live: ReadonlySet<string>,
 ): Channel[] {
+  const shared = work.filter((session) => session.type !== "dm");
   const found = new Map<string, Channel>();
+  const add = (scopeId: string, kind: Channel["kind"], name: string, sessions: CoreSession[]): void => {
+    const known = found.get(scopeId);
+    if (known) known.sessions.push(...sessions);
+    else found.set(scopeId, { scopeId, kind, name, members: [], sessions, work: [], bots: [], listed: true, at: 0 });
+  };
+  const seeds = recentProjectSeeds(contexts).filter((seed) => seed.kind !== "personal");
+  const roots = shared.filter((session) => !session.parentSessionId);
+  for (const item of groupProjectSessions(roots, seeds)) {
+    if (item.kind === "project" && item.groupKind !== "personal" && item.groupKind !== "persona")
+      add(item.scopeId, item.groupKind, plainName(scopeTitle(item.scopeId, item.name)), item.sessions);
+    else if (item.kind === "session") {
+      const { scopeId, type, channelName } = item.session;
+      const name = isSharedChatScope(scopeId) ? sessionTitle(item.session) : scopeTitle(scopeId, channelName ?? null);
+      if (type !== "dm") add(scopeId, type, plainName(name), [item.session]);
+    }
+  }
   for (const context of contexts) {
     if (context.kind === "personal") continue;
-    found.set(context.scopeId, {
-      scopeId: context.scopeId,
-      kind: context.kind,
-      name: plainName(scopeTitle(context.scopeId, context.name)),
-      ...(context.isPrivate === undefined ? {} : { isPrivate: context.isPrivate }),
-      members: context.groupMembers ?? [],
-      sessions: [],
-      work: [],
-      bots: [],
-      sessionCount: context.sessionCount,
-      at: context.lastActivityAt ?? 0,
-    });
+    if (!found.has(context.scopeId))
+      add(context.scopeId, context.kind, plainName(scopeTitle(context.scopeId, context.name)), []);
+    const channel = found.get(context.scopeId)!;
+    if (context.isPrivate !== undefined) channel.isPrivate = context.isPrivate;
+    channel.members = context.groupMembers ?? [];
+    channel.listed = channel.sessions.length > 0 || (!sessionsState.webOnly && context.sessionCount > 0);
+    channel.at = context.lastActivityAt ?? 0;
   }
-  for (const session of work) {
-    if (session.type === "dm") continue;
-    let channel = found.get(session.scopeId);
-    if (!channel) {
-      channel = {
-        scopeId: session.scopeId,
-        kind: session.type,
-        name: isSharedChatScope(session.scopeId)
-          ? sessionTitle(session)
-          : plainName(scopeTitle(session.scopeId, session.channelName ?? null)),
-        members: [],
-        sessions: [],
-        work: [],
-        bots: [],
-        sessionCount: 0,
-        at: 0,
-      };
-      found.set(session.scopeId, channel);
-    }
-    channel.work.push(session);
-    if (session.parentSessionId) continue;
-    channel.sessions.push(session);
-    channel.at = Math.max(channel.at, activityOf(session));
-  }
-  const bots = railBots();
+  for (const session of shared) found.get(session.scopeId)?.work.push(session);
   for (const channel of found.values()) {
-    channel.sessions.sort((a, b) => activityOf(b) - activityOf(a));
-    channel.sessionCount = Math.max(channel.sessionCount, channel.sessions.length);
-    channel.bots = botsOf(channel.work, live, bots);
+    channel.at = Math.max(channel.at, ...channel.sessions.map(activityOf));
+    channel.bots = botsOf(channel.work, live);
   }
   return [...found.values()].sort((a, b) => b.at - a.at);
 }
@@ -145,52 +90,46 @@ export function currentChannels(): Channel[] {
   return memo.channels;
 }
 
-export function channelBotAvatar(entry: Pick<ChannelBot, "bot" | "state">, size: number): TemplateResult {
+export function channelOf(session: CoreSession | undefined, openScope: string | null): Channel | undefined {
+  const scope = session ? session.type !== "dm" && session.scopeId : openScope;
+  return scope ? currentChannels().find((channel) => channel.scopeId === scope) : undefined;
+}
+
+export function activeChannel(): Channel | undefined {
+  const opening = sessionsState.openingKey;
+  const session =
+    (opening && sessionsState.list.find((row) => row.id === opening)) ||
+    focusedPaneSession() ||
+    sessionsState.list.find((row) => !row.archived && isActiveRow(row));
+  return channelOf(session, singlePaneScopeId());
+}
+
+export function channelBotAvatar(entry: Pick<BotWork, "bot" | "state">, size: number): TemplateResult {
   const { bot, state } = entry;
   const shown = state === "resting" ? null : state;
-  if (bot.persona || bot.key === PERSONAL_BOT) return railAvatar(bot, size, shown);
-  return botAvatarTpl({ id: bot.key }, size, shown);
+  const unseen = !bot.persona && bot.key !== PERSONAL_BOT && bot.key !== SHARED_BOT;
+  return unseen ? botAvatarTpl({ id: bot.key }, size, shown) : railAvatar(bot, size, shown);
 }
 
 export function sessionBotAvatar(session: CoreSession, live: ReadonlySet<string>, size: number): TemplateResult {
   const mark = rowIndicators(session, live);
   const state = botState(mark.working, mark.awaiting, false);
-  return channelBotAvatar({ bot: railBotOf(session.personaId ?? PERSONAL_BOT), state }, size);
+  return channelBotAvatar({ bot: railBotOf(botKeyIn(session)), state }, size);
 }
 
 export function channelGlyph(channel: Pick<Channel, "scopeId" | "name">, size: number): TemplateResult {
   return icon(scopeGlyph(channel.scopeId, channel.name), size);
 }
 
-export function activeChannel(channels: readonly Channel[]): Channel | undefined {
-  const opening = sessionsState.openingKey;
-  const session =
-    (opening && sessionsState.list.find((row) => row.id === opening)) ||
-    focusedPaneSession() ||
-    sessionsState.list.find((row) => !row.archived && isActiveRow(row));
-  const scope = session ? session.type !== "dm" && session.scopeId : singlePaneScopeId();
-  return scope ? channels.find((channel) => channel.scopeId === scope) : undefined;
-}
-
-export function channelOpenError(): string {
-  return openError;
-}
+export const startsSessions = (channel: Pick<Channel, "scopeId">): boolean => !isSharedChatScope(channel.scopeId);
 
 export async function openChannel(channel: Channel): Promise<void> {
-  openError = "";
   showBotDetails(true);
   let latest: CoreSession | undefined = channel.sessions[0];
-  if (!latest && channel.sessionCount) {
-    try {
-      await loadScopeSessions(channel.scopeId);
-    } catch (error) {
-      reportHandledError("web:open_channel", error);
-      openError = errMessage(error, `Couldn't load the sessions in ${channel.name}.`);
-      renderList();
-      return;
-    }
+  if (!latest) {
+    await loadScopeSessions(channel.scopeId);
     latest = currentChannels().find((candidate) => candidate.scopeId === channel.scopeId)?.sessions[0];
   }
   if (latest) await openSession(latest);
-  else startNewChat(channel.scopeId, channel.name);
+  else if (startsSessions(channel)) startNewChat(channel.scopeId, channel.name);
 }

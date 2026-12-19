@@ -16,6 +16,7 @@ import {
   Clock,
   Files,
   Ghost,
+  Inbox,
   KeyRound,
   LayoutGrid,
   LogOut,
@@ -136,7 +137,7 @@ import { renderMemory, resetMemoryState } from "./memory";
 import { openPinnedApp, pinnedAppTarget, renderPinnedApp } from "./pinned-app";
 import { onPinsChange, pinDropHandlers, pinnedRows, pinsState, refreshPins } from "./app-pins";
 import { renderInbox, resetActiveInboxItem, resetInboxState, routeInboxHistory } from "./inbox";
-import { activityNavRow, renderActivity, resetActivity } from "./activity";
+import { activityBadge, renderActivity, resetActivity } from "./activity";
 import { resetChannelDetails } from "./channel-details";
 import { openSkillById, renderSkills, resetActiveSkill, routeSkillsHistory } from "./skills";
 import { watchAppPage } from "./app-page";
@@ -163,7 +164,7 @@ import {
 } from "./welcome-session";
 import { trapDialogFocus } from "./dialog-focus";
 import { activeSessionForDocumentTitle, updateDocumentTitle } from "./document-title";
-export { appState, botRailLayout, can, type View } from "./shell-state";
+export { appState, can, type View } from "./shell-state";
 
 let userMenuOpen = false;
 let footerEl: HTMLElement | null = null;
@@ -746,15 +747,15 @@ export function renderSidebarTop(): void {
   syncDocumentTitle();
   if (!appState.topEl) return;
   const highlighted = (v: View) => v !== "chats" && appState.currentView === v;
-  const navRow = (v: View, glyph: IconNode, label: string) =>
+  const navRow = (v: View, glyph: IconNode, label: string, waiting = 0) =>
     html`<a
       class="navrow ${highlighted(v) ? "active" : ""}"
       href=${deepLinkPath(UI_BASE, v, null)}
       data-view=${v}
-      aria-label=${label}
+      aria-label=${waiting ? `${label}, ${waiting} waiting on you` : label}
       ${tip(navExpanded() ? "" : label)}
     >
-      ${icon(glyph, 17)}<span>${label}</span>
+      ${icon(glyph, 17)}<span>${label}</span>${waiting ? html`<span class="nav-badge">${waiting}</span>` : nothing}
     </a>`;
   const newChatLabel = splitState.active ? "New session" : "Create New Chat";
   const personas = personasState.list;
@@ -777,7 +778,7 @@ export function renderSidebarTop(): void {
           hideTooltip();
           openChatSearch();
         })}
-        ${botRailLayout() ? activityNavRow(highlighted("activity")) : nothing}
+        ${botRailLayout() ? navRow("activity", Inbox, "Activity", activityBadge()) : nothing}
         ${sidebarDestinations().map((d) => navRow(d.view, d.glyph, d.label))}
         ${meetingsNavRow({
           active: highlighted("meetings"),
@@ -1137,6 +1138,7 @@ appEl.addEventListener(
 appEl.addEventListener("touchcancel", () => (swipe = null), { passive: true });
 
 onPhoneChange((phone) => {
+  if (!canView(appState.currentView)) switchView("chats", "replace");
   if (phone && sidebarOpen) setSidebarOpen(false, false);
   else {
     syncSidebarLayout();

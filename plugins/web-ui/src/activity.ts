@@ -1,90 +1,88 @@
 import "./activity.css";
 import { html, nothing, render, type TemplateResult } from "lit";
-import { Inbox } from "lucide";
 import { errMessage } from "../../chassis/src/errors";
-import { openBot, PERSONAL_BOT, waitingSessions, type RailBot } from "./bot-details";
-import { BOT_STATE_LABELS, type BotState } from "./bot-presence";
-import { botsOf, channelBotAvatar, railBotOf, shownSessions, type ChannelBot } from "./channels";
+import {
+  botsOf,
+  loadPersonalRoutines,
+  openBot,
+  PERSONAL_BOT,
+  railBotOf,
+  railBots,
+  routinesOf,
+  waitingSessions,
+  botKeyIn,
+  type BotWork,
+  type RailBot,
+} from "./bot-details";
+import { BOT_STATE_LABELS, botStatus, type BotCron, type BotState } from "./bot-presence";
+import { reportHandledError } from "./browser-errors";
+import { channelBotAvatar } from "./channels";
 import { liveTimer, plainText, syncLiveTimers, whenLabel } from "./chat-row";
 import { contextsState, ensureContexts, scopeCrumb } from "./contexts";
 import type { CoreSession } from "./core-bridge";
-import { cronNextFire, describeSchedule, formatCronDateTime } from "./cron-format";
-import { cronTitle, fetchCrons, openCronById, type CronView } from "./crons";
-import { deepLinkPath, UI_BASE } from "./deep-link";
-import { icon } from "./icons";
+import { describeSchedule, formatCronDateTime } from "./cron-format";
+import { cronTitle, openCronById } from "./crons";
 import { listGroupsTpl, listPageHeadTpl, listRowsTpl } from "./list-page";
 import { fetchFacts, type Fact } from "./memory";
 import { activityOf, rowIndicators } from "./session-list";
-import { liveThreads, openSession, refreshSessions, replyPreviews, sessionTitle, showsUnread } from "./sessions";
-import { appState, personasState } from "./shell-state";
-import { replacePanePreservingFocus, switchView } from "./shell";
-import { tip } from "./tooltip";
+import {
+  liveThreads,
+  loadWaitingSessions,
+  needsYou,
+  openSession,
+  refreshSessions,
+  replyPreviews,
+  sessionTitle,
+  showsUnread,
+  shownSessions,
+  waitingFooter,
+} from "./sessions";
+import { appState, botRailLayout } from "./shell-state";
+import { renderSidebarTop, replacePanePreservingFocus, switchView } from "./shell";
 import { brandName } from "./ui";
 
 type Filter = "all" | "needs" | "working" | "routines" | "memory";
 
 interface BotRoutines {
   bot: RailBot;
-  next: CronView;
+  next: BotCron;
   at: number;
   more: number;
 }
 
 let filter: Filter = "all";
-let routines: CronView[] = [];
 let facts: Fact[] = [];
 let notice = "";
 let host: HTMLElement | null = null;
+let badge = 0;
 
 export function resetActivity(): void {
   host = null;
   filter = "all";
-  routines = [];
   facts = [];
   notice = "";
+  badge = 0;
 }
 
 function avatar(bot: RailBot, size: number, state: BotState = "resting"): TemplateResult {
   return channelBotAvatar({ bot, state }, size);
 }
 
-export function sessionsNeedingYou(live: ReadonlySet<string> = liveThreads()): CoreSession[] {
-  const shown = shownSessions();
-  const waiting = new Set(waitingSessions(shown, live));
-  return shown
-    .filter((session) => waiting.has(session) || (showsUnread(session) && Boolean(session.mentions)))
-    .sort((a, b) => activityOf(b) - activityOf(a));
+function sessionsNeedingYou(live: ReadonlySet<string>): CoreSession[] {
+  return needsYou(shownSessions(), live).sort((a, b) => activityOf(b) - activityOf(a));
 }
 
-export function activityNavRow(active: boolean): TemplateResult {
-  const needs = sessionsNeedingYou().length;
-  return html`<a
-    class="navrow activity-nav ${active ? "active" : ""}"
-    href=${deepLinkPath(UI_BASE, "activity", null)}
-    data-view="activity"
-    aria-label=${needs ? `Activity, ${needs} waiting on you` : "Activity"}
-    ${tip("Activity")}
-  >
-    ${icon(Inbox, 17)}<span>Activity</span>${needs ? html`<span class="nav-badge">${needs}</span>` : nothing}
-  </a>`;
+export function activityBadge(): number {
+  return badge;
 }
 
 function botRoutines(): BotRoutines[] {
-  const owner = new Map<string, string>();
-  for (const persona of personasState.list) for (const cron of persona.crons ?? []) owner.set(cron.id, persona.id);
-  const found = new Map<string, BotRoutines>();
-  for (const cron of routines) {
-    const at = cron.enabled && !cron.archived ? cronNextFire(cron) : null;
-    if (at === null) continue;
-    const key = owner.get(cron.id) ?? PERSONAL_BOT;
-    const entry = found.get(key);
-    if (!entry) found.set(key, { bot: railBotOf(key), next: cron, at, more: 0 });
-    else {
-      entry.more += 1;
-      if (at < entry.at) Object.assign(entry, { next: cron, at });
-    }
-  }
-  return [...found.values()].sort((a, b) => a.at - b.at);
+  return railBots()
+    .flatMap((bot) => {
+      const [next, ...later] = botStatus(bot.key, [], routinesOf(bot)).upcoming;
+      return next ? [{ bot, next: next.cron, at: next.at, more: later.length }] : [];
+    })
+    .sort((a, b) => a.at - b.at);
 }
 
 function todaysFacts(): Fact[] {
@@ -100,7 +98,7 @@ function placeOf(session: CoreSession): string {
 }
 
 function needsRow(session: CoreSession): TemplateResult {
-  const bot = railBotOf(session.personaId ?? PERSONAL_BOT);
+  const bot = railBotOf(botKeyIn(session));
   const mentioned = showsUnread(session) && session.mentions;
   const preview = replyPreviews.get(session.id) ?? session.replyPreview ?? "";
   return html`<button class="list-row activity-row" type="button" @click=${() => void openSession(session)}>
@@ -121,12 +119,12 @@ function needsRow(session: CoreSession): TemplateResult {
   </button>`;
 }
 
-function workCard(entry: ChannelBot, live: ReadonlySet<string>): TemplateResult {
-  const { state } = entry;
-  const working = entry.sessions.filter((session) => rowIndicators(session, live).working);
-  const waiting = waitingSessions(entry.sessions, live);
-  const lead = (working[0] ?? waiting[0] ?? entry.sessions[0])!;
-  const others = new Set([...working, ...waiting]).size - 1;
+function workCard(entry: BotWork, live: ReadonlySet<string>): TemplateResult {
+  const { state, lead } = entry;
+  const busy = new Set([
+    ...entry.sessions.filter((session) => rowIndicators(session, live).working),
+    ...waitingSessions(entry.sessions, live),
+  ]);
   return html`<article class="activity-card" data-state=${state}>
     <div class="activity-card-top">
       ${avatar(entry.bot, 40, state)}
@@ -140,13 +138,13 @@ function workCard(entry: ChannelBot, live: ReadonlySet<string>): TemplateResult 
       ${state === "working" ? liveTimer(true, lead.workingSince ?? activityOf(lead)) : nothing}
     </div>
     <p class="activity-where" dir="auto">
-      ${placeOf(lead)}${others > 0 ? ` · ${others} more ${others === 1 ? "session" : "sessions"}` : ""}
+      ${placeOf(lead)}${busy.size > 1 ? ` · ${busy.size - 1} more ${busy.size === 2 ? "session" : "sessions"}` : ""}
     </p>
     <div class="activity-card-links">
-      <button type="button" @click=${() => void openSession(lead)}>Open session</button>
+      <button class="link-button" type="button" @click=${() => void openSession(lead)}>Open session</button>
       ${
         entry.bot.persona || entry.bot.key === PERSONAL_BOT
-          ? html`<button type="button" @click=${() => void openBot(entry.bot)}>Main chat</button>`
+          ? html`<button class="link-button" type="button" @click=${() => void openBot(entry.bot)}>Main chat</button>`
           : nothing
       }
     </div>
@@ -190,13 +188,9 @@ function factRow(fact: Fact): TemplateResult {
   </button>`;
 }
 
-export function drawActivity(): void {
+function drawActivity(needs: readonly CoreSession[], live: ReadonlySet<string>): void {
   if (appState.currentView !== "activity" || !appState.mainEl) return;
-  const live = liveThreads();
-  const needs = sessionsNeedingYou(live);
-  const work = botsOf(shownSessions(), live)
-    .filter((entry) => entry.state === "working" || entry.state === "waiting")
-    .sort((a, b) => Number(b.state === "working") - Number(a.state === "working"));
+  const work = botsOf(shownSessions(), live).filter((entry) => entry.state === "working" || entry.state === "waiting");
   const upcoming = botRoutines();
   const remembered = todaysFacts();
   const tabs: Array<[Filter, string, number | null]> = [
@@ -208,7 +202,9 @@ export function drawActivity(): void {
   ];
   const shows = (group: Filter): boolean => filter === "all" || filter === group;
   const groups = [
-    shows("needs") && needs.length ? { label: "Needs you", body: listRowsTpl(needs.map(needsRow)) } : null,
+    shows("needs") && needs.length
+      ? { label: "Needs you", body: html`${listRowsTpl(needs.map(needsRow))}${waitingFooter()}` }
+      : null,
     shows("working") && work.length
       ? {
           label: "Bots working now",
@@ -242,7 +238,7 @@ export function drawActivity(): void {
               class=${filter === value ? "active" : ""}
               @click=${() => {
                 filter = value;
-                drawActivity();
+                syncActivity();
               }}
             >
               ${label}${count ? html`<span>${count}</span>` : nothing}
@@ -260,23 +256,34 @@ export function drawActivity(): void {
   syncLiveTimers();
 }
 
+export function syncActivity(): void {
+  if (!botRailLayout()) return;
+  const live = liveThreads();
+  const needs = sessionsNeedingYou(live);
+  if (needs.length !== badge) {
+    badge = needs.length;
+    renderSidebarTop();
+  }
+  drawActivity(needs, live);
+}
+
 export async function renderActivity(): Promise<void> {
   if (appState.currentView !== "activity") return;
   const seq = appState.viewRenderSeq;
   notice = "";
-  drawActivity();
-  const [crons, memory] = await Promise.allSettled([
-    fetchCrons(),
+  syncActivity();
+  loadPersonalRoutines();
+  const [memory] = await Promise.allSettled([
     fetchFacts(),
+    loadWaitingSessions(),
     refreshSessions({ silent: true }),
     ensureContexts(),
   ]);
   if (seq !== appState.viewRenderSeq || appState.currentView !== "activity") return;
-  const failures: string[] = [];
-  if (crons.status === "fulfilled") routines = [...crons.value.crons, ...(crons.value.visible ?? [])];
-  else failures.push(errMessage(crons.reason, "Failed to load routines."));
   if (memory.status === "fulfilled") facts = memory.value;
-  else failures.push(errMessage(memory.reason, "Failed to load memory."));
-  notice = failures.join(" ");
-  drawActivity();
+  else {
+    reportHandledError("web:activity_memory", memory.reason);
+    notice = errMessage(memory.reason, "Failed to load memory.");
+  }
+  syncActivity();
 }

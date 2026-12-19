@@ -82,7 +82,7 @@
   align-items: center;
   gap: 3px;
 }
-.channel-row-tail .nav-badge {
+.channel-row-tail .unread-dot {
   margin-left: 3px;
 }
 .channel-row-more {
@@ -160,14 +160,14 @@
   cursor: pointer;
   transition: background-color 0.14s ease;
 }
-.channel-line.static {
-  cursor: default;
-}
-.channel-line:not(.static):hover {
+.channel-line:hover {
   background: var(--row-hover);
 }
-.channel-line > .row-lead {
-  color: var(--muted-foreground);
+.bot-details .channel-static {
+  cursor: default;
+}
+.bot-details .session .group-avatar-stack {
+  flex: none;
 }
 .channel-line-text {
   display: flex;

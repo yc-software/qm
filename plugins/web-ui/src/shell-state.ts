@@ -1,6 +1,6 @@
 import type { PersonaView } from "./bot-types";
 import type { ActivitySeeds, SuggestedActivity } from "../../chassis/src/suggested-activities.ts";
-import { isPhone } from "./viewport";
+import { isPhone } from "./viewport.ts";
 
 export type AuthMode = "portal" | "dev";
 

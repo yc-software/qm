@@ -42,13 +42,13 @@ import { personaName, sessionPersonaChip } from "./personas";
 import { botDetailsShown, botHeaderTpl, isMainChat, sessionBot, type RailBot } from "./bot-details";
 import { BotChip } from "./bot-header";
 import { channelHeaderTpl } from "./channel-details";
-import { currentChannels, sessionBotAvatar, type Channel } from "./channels";
+import { channelOf, sessionBotAvatar, type Channel } from "./channels";
 import { fireAndForgetMark } from "./fire-and-forget";
 import { icon } from "./icons";
 import { contextScope, contextsState, scopeCrumb } from "./contexts";
 import type { DensityTier } from "./density";
-import { appState } from "./shell-state";
-import { botRailLayout, renderSidebarTop, switchView, syncDocumentTitle, syncUrlFromState } from "./shell";
+import { appState, botRailLayout } from "./shell-state";
+import { renderSidebarTop, switchView, syncDocumentTitle, syncUrlFromState } from "./shell";
 import {
   createConversation,
   disposeConversation,
@@ -540,9 +540,21 @@ function besideParentPane(s: CoreSession): string | null {
   return fresh.id;
 }
 
+function leaveSessionPanes(s: CoreSession): void {
+  if (!dockApi || !botRailLayout() || paneShowing(s.id)) return;
+  const beside = dockApi.panels.filter((panel) => {
+    const shown = paneSession(panel);
+    return Boolean(shown?.parentSessionId && shown.type !== "dm" && paneShowing(shown.parentSessionId));
+  });
+  const family = new Set(beside.map((panel) => paneSession(panel)?.parentSessionId));
+  if (beside.length && !family.has(s.id) && !family.has(s.parentSessionId)) closePanels(beside);
+}
+
 export function splitInterceptsOpen(s: CoreSession): Conversation | null {
   if (!splitState.active || appState.currentView !== "chats") return null;
-  const target = besideParentPane(s) ?? splitState.focusedId ?? dockApi?.panels[0]?.id ?? "";
+  leaveSessionPanes(s);
+  const focused = splitState.focusedId && dockApi?.getPanel(splitState.focusedId)?.id;
+  const target = besideParentPane(s) ?? (focused || dockApi?.activePanel?.id) ?? dockApi?.panels[0]?.id ?? "";
   const panel = openTargetInPane(target, {
     ...sessionTarget(s.id, s.threadRef),
     params: { scopeId: s.scopeId },
@@ -895,9 +907,7 @@ export function singlePaneScopeId(): string | null {
 
 function paneChannel(panel: IDockviewPanel | null): Channel | undefined {
   if (!panel || !botRailLayout() || dockApi?.panels.length !== 1 || paneKindEntry(panelParams(panel))) return undefined;
-  const session = headerSession(panel);
-  const scope = session ? session.type !== "dm" && session.scopeId : paneScopeId(panel);
-  return scope ? currentChannels().find((channel) => channel.scopeId === scope) : undefined;
+  return channelOf(headerSession(panel), paneScopeId(panel));
 }
 
 function paneBot(panel: IDockviewPanel | null): RailBot | undefined {
