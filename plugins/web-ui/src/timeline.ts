@@ -5,6 +5,7 @@ import {
   isHidden,
   isNarration,
   isUserMessage,
+  itemTextPhase,
   reasoningStepKey,
   retractedReason,
   type Item,
@@ -424,7 +425,7 @@ export function messageWorkTimeline(
     return (
       item.item.body.demoted !== true &&
       Boolean(text) &&
-      !(index === lastText && item.item.body.phase !== "commentary" && text === finalText.trim())
+      !(index === lastText && itemTextPhase(item.item) !== "commentary" && text === finalText.trim())
     );
   });
 }

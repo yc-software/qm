@@ -111,10 +111,14 @@ import {
   renderDetectPrompt,
 } from "./utility-prompts.ts";
 import {
+  finalTextFromContent,
   guidesOf,
+  hasFinalAnswerSignature,
   messagesSince,
   piAssistantFailure,
   piGoalWork,
+  piLastAssistantHasFinalAnswer,
+  piLastAssistantText,
   piLastAssistantTextOrThrow,
   piRoundFailed,
   piTurnError,
@@ -931,7 +935,7 @@ export function createAgent(opts?: AgentOptions): Agent {
                 } else if (
                   outcome === "ok" &&
                   !userAborted &&
-                  !(entry.agentSession.getLastAssistantText() ?? "").trim()
+                  !(piLastAssistantText(entry.agentSession) ?? "").trim()
                 ) {
                   console.error(`[pi] turn still ended empty after re-prompt session=${turn.session.id}`);
                 }
@@ -952,7 +956,7 @@ export function createAgent(opts?: AgentOptions): Agent {
             !endedOnPurpose(entry.ref) &&
             roomToReprompt();
           while (turn.checkReply && checkEligible()) {
-            const draft = (entry.agentSession.getLastAssistantText() ?? "").trim();
+            const draft = (piLastAssistantText(entry.agentSession) ?? "").trim();
             if (!draft) break;
             const verdict = turn.cancel?.aborted
               ? undefined
@@ -966,9 +970,9 @@ export function createAgent(opts?: AgentOptions): Agent {
               break;
             if (
               verdict.action === "prod" &&
-              !(await Promise.resolve(turn.onInterimReply?.(draft) ?? false).catch(
-                swallowAs("pi: interim reply", false),
-              ))
+              !(await Promise.resolve(
+                turn.onInterimReply?.(draft, piLastAssistantHasFinalAnswer(entry.agentSession)) ?? false,
+              ).catch(swallowAs("pi: interim reply", false)))
             )
               break;
             checked[verdict.action].push(verdict.reason);
@@ -1078,20 +1082,22 @@ export function createAgent(opts?: AgentOptions): Agent {
             { role?: string; stopReason?: string; content?: unknown } | undefined;
           const lastFreshAssistant =
             trailing?.role === "assistant" && trailing.stopReason !== "toolUse" ? trailing : undefined;
-          const partial = lastFreshAssistant ? textFromContent(lastFreshAssistant.content) : "";
+          const partial = lastFreshAssistant ? finalTextFromContent(lastFreshAssistant.content) : "";
           const reply = withAnswersBeforeSteers(partial);
           await settleGoal(userAborted);
+          const closing = steps.closing(reply);
           await recordStoppedTurn(
             turn,
             reply,
             userAborted ? abortReason : "because the run was cancelled",
-            steps.closing(reply),
+            closing,
             userAborted,
           );
           return result(reply, {
             stopped: true,
             ...(!userAborted ? { interrupted: true } : {}),
             ...(userAborted && abortScope ? { stopScope: abortScope } : {}),
+            ...(reply && hasFinalAnswerSignature(closing?.body) ? { finalAnswerMarked: true } : {}),
           });
         }
 
@@ -1104,6 +1110,7 @@ export function createAgent(opts?: AgentOptions): Agent {
           ...(pendingApprovals.length ? { pendingApprovals } : {}),
           ...(pendingApprovals.length && entry.ref.pausedOnApproval ? { pausedOnApproval: true } : {}),
           ...(entry.ref.silentRequested && !reply ? { silent: true } : {}),
+          ...(reply && hasFinalAnswerSignature(closing?.body) ? { finalAnswerMarked: true } : {}),
         });
         await turn.emit({
           kind: "AgentMessage",

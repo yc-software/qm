@@ -25,12 +25,14 @@ export interface InterimReplyContext {
   postedSoFar: () => number;
 }
 
-export function interimReplyDelivery(ctx: InterimReplyContext): (text: string) => Promise<boolean> {
-  return async (text) => {
+export function interimReplyDelivery(
+  ctx: InterimReplyContext,
+): (text: string, markedFinal?: boolean) => Promise<boolean> {
+  return async (text, markedFinal) => {
     if (ctx.surfaceName === "web") return true;
     if (ctx.strictReadOnly || !ctx.destination) return false;
     if (ctx.spineTurn && (!ctx.addressed || ctx.postedSoFar() > 0)) return false;
-    const interim = stripAckPrefix(text, ctx.ackText()).trim();
+    const interim = (markedFinal ? text : stripAckPrefix(text, ctx.ackText())).trim();
     if (!interim) return false;
     const key = `${ctx.postKeys.key(ctx.destination, 0)}:interim`;
     await reachEnqueue({
@@ -56,7 +58,7 @@ export function surfaceReplyAction(ctx: {
   return (result) => {
     if (!ctx.surfaceTools || ctx.postedSoFar() || result.stopped || result.silent) return;
     if (!ctx.addressed && (ctx.sessionTurn || !spokenByPerson(ctx.origin))) return;
-    const text = stripAckPrefix(result.reply, ctx.ackText()).trim();
+    const text = (result.finalAnswerMarked ? result.reply : stripAckPrefix(result.reply, ctx.ackText())).trim();
     if (ctx.addressed && text) return { post: text };
     if (!result.pendingApprovals?.length && (text || (ctx.addressed && !ctx.isPollFire))) return "nudge";
   };
@@ -149,7 +151,9 @@ export async function deliverAddressedReply<R extends AgentTurnResult>(
         { history: nudgeHistory },
       );
       if (input.addressed && spine.surfaceOutboundCount === 0 && !result.silent && !result.stopped) {
-        const fallback = stripAckPrefix(result.reply ?? "", ackText()).trim();
+        const fallback = (
+          result.finalAnswerMarked ? (result.reply ?? "") : stripAckPrefix(result.reply ?? "", ackText())
+        ).trim();
         if (fallback && defaultDestination)
           await postReply(defaultDestination, fallback, "orchestrator: shed-reply fallback delivery");
         else

@@ -1,6 +1,6 @@
 import { swallowAs } from "../util/errors.ts";
 import { endedOnPurpose } from "./agent-tools.ts";
-import { piFailedAssistant, type AssistantTextSession } from "./pi-messages.ts";
+import { piFailedAssistant, piLastAssistantText, type AssistantTextSession } from "./pi-messages.ts";
 
 export type TurnWallClockOutcome = "ok" | "aborted" | "abandoned";
 
@@ -33,7 +33,7 @@ export function emptyEndingNote(opts: {
   const calls = opts.ref.modelCalls ?? 0;
   if (calls === 0) return null;
   if (piFailedAssistant(opts.session)) return null;
-  if ((opts.session.getLastAssistantText() ?? "").trim()) return null;
+  if ((piLastAssistantText(opts.session) ?? "").trim()) return null;
   if (opts.turnWallClockMs > 0 && opts.turnWallClockMs - opts.elapsedMs < EMPTY_ENDING_MIN_BUDGET_MS) return null;
   return EMPTY_ENDING_NOTE;
 }

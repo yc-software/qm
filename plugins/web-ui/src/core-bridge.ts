@@ -30,9 +30,11 @@ import type { ComposerSubmission } from "./composer.ts";
 import {
   activityCreatedAt,
   activityItems,
+  commentaryParts,
   isHidden,
   isNarration,
   isUserMessage,
+  itemTextPhase,
   messageTs,
   proddedReason,
   retractedReason,
@@ -2282,6 +2284,7 @@ export function deliveredSilence(item: Item): boolean {
 function isFinishedReplyItem(item: Item): boolean {
   return (
     isNarration(item) &&
+    itemTextPhase(item) !== "commentary" &&
     !retractedReason(item) &&
     stepMessage(item)?.stopReason === "stop" &&
     Boolean(item.text?.trim())
@@ -2359,13 +2362,14 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
         return;
       }
     }
-    entrySeqs = [...entrySeqs, ...pending.map((item) => item.seq)];
+    entrySeqs = [...new Set([...entrySeqs, ...pending.map((item) => item.seq)])];
     const lastText = pending.findLastIndex((item) => isNarration(item) && !retractedReason(item));
     if (lastText >= 0) {
       const segment = (pending[lastText]!.text ?? "").trim();
+      const commentary = itemTextPhase(pending[lastText]!) === "commentary";
       if (text) {
-        if (segment === text.trim() && pending[lastText]!.body.phase !== "commentary") pending.splice(lastText, 1);
-      } else if (closed && !stopped && segment && !pending.some(deliveredSilence)) {
+        if (segment === text.trim() && !commentary) pending.splice(lastText, 1);
+      } else if (closed && !stopped && segment && !commentary && !pending.some(deliveredSilence)) {
         text = segment;
         pending.splice(lastText, 1);
       }
@@ -2471,16 +2475,19 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
       };
       const stopped = e.body.stopped === true;
       const before = out.length;
+      const commentary = commentaryParts(e);
       if (typeof e.body.via === "string" && text.trim()) {
         spillHeldPosts();
         flushWork("", e.createdAt);
+        if (commentary.length) pending.push(...commentary);
         flushWork(text, e.createdAt, true, timing, stopped, [e.seq]);
         const delivered = out.at(-1) as AssistantWork;
         delivered.via = e.body.via;
         if (typeof e.body.sourceTitle === "string") delivered.viaTitle = e.body.sourceTitle;
         if (typeof e.body.sourceId === "string" && e.body.sourceId) delivered.viaId = e.body.sourceId;
-      } else if (text || pending.length || heldPosts.size || stopped) {
+      } else if (text || commentary.length || pending.length || heldPosts.size || stopped) {
         spillHeldPosts();
+        if (commentary.length) pending.push(...commentary);
         if (posted && text) {
           pending.push({ ...e, variant: "narration", body: { demoted: true } });
           flushWork("", e.createdAt, false, timing, stopped, [e.seq]);

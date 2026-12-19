@@ -122,3 +122,54 @@ export function activitySeq(entry: RunActivityEntry): number {
 export function activityCreatedAt(entry: RunActivityEntry): number {
   return "item" in entry ? entry.item.createdAt : entry.createdAt;
 }
+
+type TextPhase = "commentary" | "final_answer";
+
+function textSignaturePhase(block: unknown): TextPhase | undefined {
+  if (!block || typeof block !== "object") return undefined;
+  const { textSignature } = block as { textSignature?: unknown };
+  if (typeof textSignature !== "string" || !textSignature.startsWith("{")) return undefined;
+  try {
+    const parsed = JSON.parse(textSignature) as { v?: unknown; id?: unknown; phase?: unknown };
+    if (
+      parsed.v === 1 &&
+      typeof parsed.id === "string" &&
+      (parsed.phase === "commentary" || parsed.phase === "final_answer")
+    ) {
+      return parsed.phase;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+export function itemTextPhase(item: Pick<Item, "body">): TextPhase | undefined {
+  const explicit = item.body.phase;
+  if (explicit === "commentary" || explicit === "final_answer") return explicit;
+  return textSignaturePhase(item.body);
+}
+
+export function commentaryParts(item: Item): Item[] {
+  if (!Array.isArray(item.body.parts)) return [];
+  const wire = item.body.wire;
+  return item.body.parts.flatMap((part) => {
+    if (!part || typeof part !== "object") return [];
+    const { type, text, index, textSignature } = part as Record<string, unknown>;
+    if (type !== "text" || typeof text !== "string" || !text.trim() || textSignaturePhase(part) !== "commentary")
+      return [];
+    return [
+      {
+        ...item,
+        variant: "narration" as const,
+        step: typeof index === "number" ? index : item.step,
+        text,
+        body: {
+          type: "text",
+          ...(typeof textSignature === "string" ? { textSignature } : {}),
+          ...(wire !== undefined ? { wire } : {}),
+        },
+      },
+    ];
+  });
+}
