@@ -54,8 +54,8 @@
   gap: 8px;
   min-width: 0;
   padding: 12px 14px;
-  border: 1px solid color-mix(in srgb, var(--primary) 28%, var(--border));
-  border-radius: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
   background: var(--background);
 }
 .activity-card[data-state="waiting"] {

@@ -14,20 +14,21 @@ import {
   type BotWork,
   type RailBot,
 } from "./bot-details";
-import { BOT_STATE_LABELS, botStatus, type BotCron, type BotState } from "./bot-presence";
+import { BOT_STATE_LABELS, botStatus, isBusy, type BotCron, type BotState } from "./bot-presence";
 import { reportHandledError } from "./browser-errors";
 import { channelBotAvatar } from "./channels";
 import { liveTimer, plainText, syncLiveTimers, whenLabel } from "./chat-row";
-import { contextsState, ensureContexts, scopeCrumb } from "./contexts";
+import { ensureContexts, scopeCrumb } from "./contexts";
 import type { CoreSession } from "./core-bridge";
 import { describeSchedule, formatCronDateTime } from "./cron-format";
 import { cronTitle, openCronById } from "./crons";
 import { listGroupsTpl, listPageHeadTpl, listRowsTpl } from "./list-page";
 import { fetchFacts, type Fact } from "./memory";
-import { activityOf, rowIndicators } from "./session-list";
+import { activityOf, recencyGroup, rowIndicators } from "./session-list";
 import {
   liveThreads,
   loadWaitingSessions,
+  moreConversations,
   needsYou,
   openSession,
   refreshSessions,
@@ -86,15 +87,12 @@ function botRoutines(): BotRoutines[] {
 }
 
 function todaysFacts(): Fact[] {
-  const now = new Date();
-  const dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  return facts.filter((fact) => fact.createdAt >= dayStart).sort((a, b) => b.createdAt - a.createdAt);
+  return facts.filter((fact) => recencyGroup(fact.createdAt) === "Today").sort((a, b) => b.createdAt - a.createdAt);
 }
 
 function placeOf(session: CoreSession): string {
   if (session.type === "dm") return "Private to you";
-  const context = contextsState.list.find((candidate) => candidate.scopeId === session.scopeId);
-  return scopeCrumb(session.scopeId, context?.name ?? session.channelName ?? null) ?? "Shared chat";
+  return scopeCrumb(session.scopeId, session.channelName ?? null) ?? "Shared chat";
 }
 
 function needsRow(session: CoreSession): TemplateResult {
@@ -190,7 +188,7 @@ function factRow(fact: Fact): TemplateResult {
 
 function drawActivity(needs: readonly CoreSession[], live: ReadonlySet<string>): void {
   if (appState.currentView !== "activity" || !appState.mainEl) return;
-  const work = botsOf(shownSessions(), live).filter((entry) => entry.state === "working" || entry.state === "waiting");
+  const work = botsOf(shownSessions(), live).filter((entry) => isBusy(entry.state));
   const upcoming = botRoutines();
   const remembered = todaysFacts();
   const tabs: Array<[Filter, string, number | null]> = [
@@ -250,7 +248,8 @@ function drawActivity(needs: readonly CoreSession[], live: ReadonlySet<string>):
         groups.length
           ? listGroupsTpl(groups)
           : html`<div class="empty compact">Nothing needs you, and no bot is working.</div>`
-      }`,
+      }
+      ${moreConversations()}`,
     host,
   );
   syncLiveTimers();

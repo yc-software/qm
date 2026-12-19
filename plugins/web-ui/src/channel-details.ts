@@ -1,6 +1,6 @@
 import "./channels.css";
 import { html, nothing, render, type TemplateResult } from "lit";
-import { FileText, Lock, MessagesSquare, Plus, Rocket, Settings2 } from "lucide";
+import { FileText, Lock, MessagesSquare, Plus, Rocket, Settings2, Users } from "lucide";
 import { errMessage } from "../../chassis/src/errors";
 import {
   attentionTpl,
@@ -138,7 +138,7 @@ function sharedTpl(channel: Channel, found: ScopeResourcesView | undefined): Tem
       Shared
       here${
         files.length > LISTED_FILES
-          ? html`<a class="channel-link" href=${`${UI_BASE}/files?scope=${encodeURIComponent(channel.scopeId)}`}>
+          ? html`<a class="link-button" href=${`${UI_BASE}/files?scope=${encodeURIComponent(channel.scopeId)}`}>
               All ${files.length} files
             </a>`
           : nothing
@@ -164,9 +164,9 @@ function peopleTpl(people: readonly ChatMember[]): TemplateResult | typeof nothi
     <h3>People</h3>
     <div class="session-row">
       <span class="session channel-static"
-        >${groupAvatarStackTpl(people)}<span class="tl" dir="auto"
-          >${peopleNames(named)}${rest > 0 ? ` +${rest}` : ""}</span
-        ></span
+        ><span class="row-lead">${icon(Users, 14)}</span
+        ><span class="tl" dir="auto">${peopleNames(named)}${rest > 0 ? ` +${rest}` : ""}</span
+        >${groupAvatarStackTpl(people)}</span
       >
     </div>
   </section>`;
@@ -221,7 +221,7 @@ function detailsTpl(channel: Channel, live: ReadonlySet<string>): TemplateResult
         Sessions${
           startsSessions(channel)
             ? html`<button
-                class="channel-link"
+                class="session-menu-btn"
                 type="button"
                 aria-label=${`New session in ${channel.name}`}
                 ${tip("New session")}

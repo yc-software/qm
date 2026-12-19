@@ -310,6 +310,7 @@ async function loadPage(pager: ListPager, append: boolean): Promise<void> {
     pager.notice("");
   } catch (e) {
     if (seq !== pager.seq) return;
+    reportHandledError("web:sessions_page", e);
     pager.notice(errMessage(e, pager.failure));
   } finally {
     if (seq === pager.seq) {
@@ -573,20 +574,7 @@ function drawList(list: {
     html`
       ${detachDropZone()} ${listSection("Now", icon(Zap, 12), now)} ${listSection("Pinned", icon(Pin, 12), pinned)}
       ${(now.length || pinned.length) && activeItems[0]?.kind === "session" ? listLabel("Recent", icon(Clock3, 12)) : nothing}
-      ${groupedRows(activeItems, shownThreads)}
-      ${
-        activeCursor
-          ? html`<button
-              class="archived-toggle"
-              type="button"
-              ?disabled=${pageLoading === "active"}
-              aria-busy=${pageLoading === "active" ? "true" : "false"}
-              @click=${() => void loadMoreSessions("active")}
-            >
-              ${sheenLabel("Show more conversations", pageLoading === "active")}
-            </button>`
-          : nothing
-      }
+      ${groupedRows(activeItems, shownThreads)} ${moreConversations()}
       ${
         archived.length || sessionsState.hasArchived
           ? html`
@@ -629,6 +617,19 @@ function drawList(list: {
     `,
     appState.listEl,
   );
+}
+
+export function moreConversations(): TemplateResult | typeof nothing {
+  if (!activeCursor) return nothing;
+  return html`<button
+    class="archived-toggle"
+    type="button"
+    ?disabled=${pageLoading === "active"}
+    aria-busy=${pageLoading === "active" ? "true" : "false"}
+    @click=${() => void loadMoreSessions("active")}
+  >
+    ${sheenLabel("Show more conversations", pageLoading === "active")}
+  </button>`;
 }
 
 const NEW_CHAT_TOOLTIP = "Start a new chat";

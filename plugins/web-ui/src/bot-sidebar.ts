@@ -1,4 +1,5 @@
 import { html, nothing, render, type TemplateResult } from "lit";
+import { SHARED_BOT } from "../../chassis/src/main-chat";
 import { repeat } from "lit/directives/repeat.js";
 import { ChevronDown, ChevronRight, EllipsisVertical, Lock, Plus, Search } from "lucide";
 import {
@@ -18,7 +19,7 @@ import {
   type RailBot,
 } from "./bot-details";
 import { botDropHandlers, SESSION_DRAG_TYPE } from "./bot-drop";
-import { BOT_STATE_LABELS, type BotState } from "./bot-presence";
+import { BOT_STATE_LABELS, isBusy, type BotState } from "./bot-presence";
 import { browsedScope, drawChannelDetails } from "./channel-details";
 import { activeChannel, channelBotAvatar, channelGlyph, currentChannels, openChannel, type Channel } from "./channels";
 import { groupAvatarStackTpl } from "./group-avatars";
@@ -27,6 +28,7 @@ import { icon } from "./icons";
 import { plainText, whenLabel } from "./chat-row";
 import { activityOf } from "./session-list";
 import {
+  botSessionFooter,
   liveThreads,
   personaMenuPopover,
   renderList,
@@ -171,7 +173,7 @@ function quietLabel(count: number, noun: string): string {
 }
 
 function channelRow(channel: Channel, active: boolean): TemplateResult {
-  const busy = channel.bots.filter((entry) => entry.state === "working" || entry.state === "waiting");
+  const busy = channel.bots.filter((entry) => isBusy(entry.state));
   const unread = channel.sessions.filter(showsUnread).length;
   const group = channel.kind === "group";
   const label = `${group ? "Open" : "Open channel"} ${channel.name}${unread ? `, ${unread} unread` : ""}`;
@@ -182,13 +184,11 @@ function channelRow(channel: Channel, active: boolean): TemplateResult {
     aria-current=${active ? "page" : nothing}
     @click=${() => void openChannel(channel)}
   >
-    <span class="channel-row-glyph"
-      >${group && channel.members.length ? groupAvatarStackTpl(channel.members) : channelGlyph(channel, 15)}</span
-    >
+    <span class="row-lead">${channelGlyph(channel, 15)}</span>
     <span class="channel-row-name" dir="auto">${channel.name}</span>
     ${channel.isPrivate ? html`<span class="context-lock" ${tip("Private channel")}>${icon(Lock, 12)}</span>` : nothing}
     <span class="channel-row-tail">
-      ${busy.slice(0, ROW_BOTS).map((entry) => channelBotAvatar(entry, 18))}
+      ${groupAvatarStackTpl(channel.members)} ${busy.slice(0, ROW_BOTS).map((entry) => channelBotAvatar(entry, 18))}
       ${busy.length > ROW_BOTS ? html`<span class="channel-row-more">+${busy.length - ROW_BOTS}</span>` : nothing}
       ${unread ? html`<span class="unread-dot" aria-hidden="true"></span>` : nothing}
     </span>
@@ -208,7 +208,7 @@ function channelSection(
     updatedThisWeek(
       channel.at,
       channel.sessions.some(showsUnread),
-      channel.bots.some((entry) => entry.state === "working" || entry.state === "waiting"),
+      channel.bots.some((entry) => isBusy(entry.state)),
     );
   const quiet = channels.filter((channel) => !current(channel));
   const rows = (list: readonly Channel[]): unknown =>
@@ -292,7 +292,7 @@ export function drawBotSidebar(host: HTMLElement, sessions: readonly CoreSession
   const current = (contact: Contact): boolean =>
     contact.bot.key === shown ||
     contact.bot.key === PERSONAL_BOT ||
-    updatedThisWeek(contact.at, contact.unread, contact.presence === "working" || contact.presence === "waiting");
+    updatedThisWeek(contact.at, contact.unread, isBusy(contact.presence));
   const quiet = contacts.filter((contact) => !current(contact));
   const rows = (list: readonly Contact[]): unknown =>
     repeat(
@@ -332,7 +332,7 @@ export function drawBotSidebar(host: HTMLElement, sessions: readonly CoreSession
         @dragleave=${unbot.dragleave}
         @drop=${unbot.drop}
       >
-        ${channelSections(channels, channel?.scopeId ?? null)}
+        ${channelSections(channels, channel?.scopeId ?? null)} ${botSessionFooter(SHARED_BOT)}
       </div>
       ${
         strays.length

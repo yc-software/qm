@@ -61,12 +61,7 @@
   outline: 2px solid var(--ring);
   outline-offset: -2px;
 }
-.channel-row-glyph {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  min-width: 18px;
+.channel-row > .row-lead {
   color: var(--muted-foreground);
 }
 .channel-row-name {
@@ -122,22 +117,17 @@
   align-items: center;
   justify-content: space-between;
 }
-.channel-link {
-  text-decoration: none;
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 4px;
-  border: 0;
-  border-radius: 6px;
-  background: none;
-  color: var(--muted-foreground);
-  font: inherit;
-  font-size: var(--font-12);
-  cursor: pointer;
+.bot-details-section h3 .session-menu-btn {
+  width: 22px;
+  height: 22px;
+  opacity: 1;
 }
-.channel-link:hover {
+.bot-details-section h3 .session-menu-btn:hover {
   background: var(--row-hover);
   color: var(--foreground);
+}
+.bot-details-section h3 a.link-button {
+  text-decoration: none;
 }
 .channel-line {
   display: flex;

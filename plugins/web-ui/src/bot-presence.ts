@@ -41,6 +41,8 @@ export const BOT_STATE_LABELS: Record<BotState, string> = {
   resting: "Idle",
 };
 
+export const isBusy = (state: BotState): boolean => state === "working" || state === "waiting";
+
 export function botState(working: boolean, waiting: boolean, scheduled: boolean): BotState {
   if (working) return "working";
   if (waiting) return "waiting";

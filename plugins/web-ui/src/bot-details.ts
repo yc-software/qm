@@ -115,8 +115,8 @@ export function botsOf(sessions: readonly CoreSession[], live: ReadonlySet<strin
 }
 
 export function botKeyOf(session: CoreSession, known: ReadonlySet<string>): string | null {
-  if (session.personaId) return known.has(session.personaId) ? session.personaId : null;
-  return session.type === "dm" ? PERSONAL_BOT : null;
+  const key = botKeyIn(session);
+  return key === SHARED_BOT || (session.personaId && !known.has(key)) ? null : key;
 }
 
 export function mainChatOf(botKey: string, sessions: readonly CoreSession[]): CoreSession | undefined {

@@ -96,6 +96,7 @@ interface PaneParams {
   sessionId?: string;
   threadRef?: string;
   scopeId?: string;
+  besideOf?: string;
   [kindParamsKey: string]: string | undefined;
 }
 
@@ -535,29 +536,30 @@ function besideParentPane(s: CoreSession): string | null {
   const sibling = dockApi.panels.find((p) => paneSession(p)?.parentSessionId === s.parentSessionId);
   if (sibling) return sibling.id;
   if (dockApi.panels.length >= MAX_PANES || dockApi.groups.length >= MAX_TILES) return null;
-  const fresh = addPane({ scopeId: s.scopeId }, { referencePanel: parent.id, direction: "right" });
+  const fresh = addPane(
+    { scopeId: s.scopeId, besideOf: s.parentSessionId },
+    { referencePanel: parent.id, direction: "right" },
+  );
   fresh.api.setActive();
   return fresh.id;
 }
 
 function leaveSessionPanes(s: CoreSession): void {
-  if (!dockApi || !botRailLayout() || paneShowing(s.id)) return;
-  const beside = dockApi.panels.filter((panel) => {
-    const shown = paneSession(panel);
-    return Boolean(shown?.parentSessionId && shown.type !== "dm" && paneShowing(shown.parentSessionId));
-  });
-  const family = new Set(beside.map((panel) => paneSession(panel)?.parentSessionId));
-  if (beside.length && !family.has(s.id) && !family.has(s.parentSessionId)) closePanels(beside);
+  if (!dockApi || paneShowing(s.id) || (s.parentSessionId && paneShowing(s.parentSessionId))) return;
+  const beside = dockApi.panels.filter((panel) => panelParams(panel).besideOf);
+  if (beside.length) closePanels(beside);
 }
 
 export function splitInterceptsOpen(s: CoreSession): Conversation | null {
   if (!splitState.active || appState.currentView !== "chats") return null;
   leaveSessionPanes(s);
   const focused = splitState.focusedId && dockApi?.getPanel(splitState.focusedId)?.id;
-  const target = besideParentPane(s) ?? (focused || dockApi?.activePanel?.id) ?? dockApi?.panels[0]?.id ?? "";
+  const beside = besideParentPane(s);
+  const besideOf = beside ? dockApi?.getPanel(beside)?.params?.besideOf : undefined;
+  const target = beside ?? (focused || dockApi?.activePanel?.id) ?? dockApi?.panels[0]?.id ?? "";
   const panel = openTargetInPane(target, {
     ...sessionTarget(s.id, s.threadRef),
-    params: { scopeId: s.scopeId },
+    params: { scopeId: s.scopeId, ...(besideOf ? { besideOf } : {}) },
   });
   renderList();
   return panel ? (paneContents.get(panel.id)?.conversation ?? null) : null;
