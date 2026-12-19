@@ -2,6 +2,8 @@ import type { FeatureFlagStore } from "../feature-flags.ts";
 import { personalScope, type Session } from "../types.ts";
 import type { Item } from "./items.ts";
 import { clearsChat, mainChatBot, PERSONAL_BOT } from "../../plugins/chassis/src/main-chat.ts";
+import { isSharedChatScope } from "../../plugins/chassis/src/shared-chat-scope.ts";
+import { isWebThread } from "./session-store.ts";
 
 function mainChatFrame(sessionLink: string | undefined): string {
   const linked = sessionLink ? `, linked as [title](${sessionLink}<sessionId>) so they can open it` : "";
@@ -11,13 +13,20 @@ function mainChatFrame(sessionLink: string | undefined): string {
 const reportsBack = (senderId: string): string =>
   `\n\nThis session was started from another conversation (session ${senderId}). Do the work and answer here as usual. When a turn that conversation asked for ends, your reply is passed back to it automatically, so don't message it yourself.`;
 
+const SHARED_START =
+  "\n\nThis is a shared conversation. A session you start here with sessions new opens beside it for everyone in it to read and continue, keeps its bot and reports back here. Tell the person who will see it before you start one. For work only they should see, use sessions fork, which stays private to them.";
+
+export const startsSharedSessions = (session: Pick<Session, "scopeId" | "threadRef">): boolean =>
+  isSharedChatScope(session.scopeId) && isWebThread(session.threadRef);
+
 export async function mainChatTurnFrame(
   flags: Pick<FeatureFlagStore, "enabled"> | undefined,
   principalId: string,
-  turn: { mainChat: boolean; reportTo?: string; sessionLink?: string },
+  turn: { mainChat: boolean; sharedChat: boolean; reportTo?: string; sessionLink?: string },
 ): Promise<string> {
   if (turn.mainChat) return mainChatFrame(turn.sessionLink);
-  return turn.reportTo && (await botFirstEnabled(flags, principalId)) ? reportsBack(turn.reportTo) : "";
+  if (!(turn.reportTo || turn.sharedChat) || !(await botFirstEnabled(flags, principalId))) return "";
+  return `${turn.reportTo ? reportsBack(turn.reportTo) : ""}${turn.sharedChat ? SHARED_START : ""}`;
 }
 
 export function reportContext(

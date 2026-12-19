@@ -242,10 +242,13 @@ test("a session the chat's bot starts stays in the chat, wears its bot, opens fo
   const ran: string[] = [];
   let started = "";
   let refusal = "";
+  const told: boolean[] = [];
   const agent: Agent = {
     async runTurn(turn) {
       ran.push(turn.session.id);
-      const opened = turn.input.includes("split it off")
+      const asked = turn.input.includes("split it off");
+      if (asked) told.push(`${turn.systemPrompt}${turn.input}`.includes("for everyone in it to read"));
+      const opened = asked
         ? await turn.tools.sessionSyscalls!.start!({ text: "do the work", title: "Work", fork: false })
         : undefined;
       if (opened?.ok) started = opened.sessionId;
@@ -276,6 +279,10 @@ test("a session the chat's bot starts stays in the chat, wears its bot, opens fo
   const own = (await built.sessions.get(started))!;
   assert.deepEqual([own.type, own.scopeId, own.parentSessionId], ["dm", personalScope("member"), undefined]);
   assert.equal(await built.app.getSessionForViewer(own.id, { actorId: "owner" }), null);
+  assert.deepEqual(told, [true, true, false]);
+  const mine = { scopeId: personalScope("owner") };
+  const dm = (await built.app.spawnSession("owner", mine))!.session;
+  assert.equal(await built.app.spawnSession("owner", { ...mine, parentSessionId: dm.id }), null);
   await built.app.removeSessionParticipant(tenant, session.id, "owner", "member");
   assert.equal(await built.app.getSessionForViewer(child.id, { actorId: "member" }), null);
 });

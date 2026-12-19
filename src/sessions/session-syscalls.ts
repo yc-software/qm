@@ -43,8 +43,8 @@ import {
   type SteerDelivery,
   type SteerResult,
 } from "../runs/run-signal-store.ts";
-import { isWebThread, type SessionStore } from "./session-store.ts";
-import { botFirstEnabled } from "./main-chat.ts";
+import type { SessionStore } from "./session-store.ts";
+import { botFirstEnabled, startsSharedSessions } from "./main-chat.ts";
 import type { SwarmService } from "../swarms/swarm-service.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { xmlAttrEscape, xmlEscape } from "../util/message-tag.ts";
@@ -1625,8 +1625,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           if (text && text.length > 16_000) return { ok: false, message: "text exceeds 16000 characters" };
           const besideChat =
             !input.fork &&
-            binding.session.type !== "dm" &&
-            isWebThread(binding.session.threadRef) &&
+            startsSharedSessions(binding.session) &&
             (await botFirstEnabled(deps.featureFlags, binding.request.actor.id));
           const coordinated = (binding.mainChat === true && !input.fork) || besideChat;
           const out = await conversations

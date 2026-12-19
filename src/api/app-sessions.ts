@@ -1548,7 +1548,7 @@ export function createSessionMethods(
 
     async spawnSession(principalId, opts) {
       const parent = opts.parentSessionId ? await sessionForViewer(opts.parentSessionId, principalId) : undefined;
-      if (parent === null || parent?.type === "dm") return null;
+      if (parent === null || (parent && !isSharedChatScope(parent.scopeId))) return null;
       let scope = parent?.scopeId ?? opts.scopeId;
       if (!parent && isSharedChatScope(scope)) scope = scopeId("personal", principalId);
       const parsed = parseScopeId(scope);

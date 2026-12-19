@@ -45,7 +45,7 @@ import {
   storedContext,
   hiddenFromBotWork,
 } from "../sessions/session-syscalls.ts";
-import { isMainChat, mainChatTurnFrame, reportContext } from "../sessions/main-chat.ts";
+import { isMainChat, mainChatTurnFrame, reportContext, startsSharedSessions } from "../sessions/main-chat.ts";
 import { webUiUrl } from "../util/conversation-links.ts";
 import {
   type DocumentInput,
@@ -1212,6 +1212,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       let modeFrame = applyPromptVars(frameMd, frameVars);
       modeFrame += await mainChatTurnFrame(deps.featureFlags, actor.id, {
         mainChat,
+        sharedChat: !!sessionSyscalls && !!storedSession && startsSharedSessions(storedSession),
         reportTo: report.reportTo,
         sessionLink: webUiUrl(deps.publicWebUrl, "/s/"),
       });
