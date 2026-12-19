@@ -5,11 +5,11 @@ import type { ChatInput, RunSignalStore } from "../runs/run-signal-store.ts";
 import type { Run } from "../runs/run-store.ts";
 import { isHidden, isOverheard, isUserItem, messageTs, typedBy, type Item } from "../sessions/items.ts";
 import { visibleMessages } from "../sessions/session-share.ts";
-import { PARENT_INTERRUPT } from "../sessions/session-syscalls.ts";
+import { PARENT_INTERRUPT, USER_STOP, USER_STOP_ALL } from "../sessions/session-syscalls.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { Tenant } from "../tenants/context.ts";
 
-const CHAT_PAGE = 50;
+export const CHAT_PAGE = 50;
 const spoke = (item: Item): boolean => isUserItem(item) && !isHidden(item) && !isOverheard(item);
 
 export async function chatBefore(
@@ -94,12 +94,18 @@ export async function followUps(
   { sessionId, reply }: { sessionId: string; reply: Item },
   run: Run,
   replied: Run,
+  limit?: number,
 ): Promise<
   | { evidence: Reply[]; inputs: ChatInput[]; lastUserItem: Item; completed: Record<string, number> }
   | { why: string; stopped?: true }
 > {
   const { actor, conversation, text } = replied.request;
-  const items = await sessions.getItems(sessionId, { sinceSeq: reply.seq, messagesOnly: "user" });
+  const items = await sessions.getItems(sessionId, {
+    sinceSeq: reply.seq,
+    messagesOnly: "user",
+    ...(limit === undefined ? {} : { limit: limit + 1 }),
+  });
+  if (limit !== undefined && items.length > limit) return { why: "Follow-up evidence exceeds one chat page" };
   const [original, ...later] = items.filter(spoke);
   if (
     original?.kind !== "UserMessage" ||
@@ -137,7 +143,8 @@ export async function followUps(
         input.reason === PARENT_INTERRUPT
       )
         continue;
-      return { why: "the run was stopped", stopped: true };
+      if (input.reason === USER_STOP || input.reason === USER_STOP_ALL) return { why: input.reason, stopped: true };
+      return { why: "the run was stopped" };
     }
     if (kind === "unknown") return { why: "unverified steering receipt" };
     const item = kind === "done" ? byTurn.get(runId) : recorded[index];

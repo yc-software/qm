@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp } from "./support/build-app.ts";
 import { selectDefaultSandbox } from "./support/default-sandbox.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { createControlService } from "../src/api/control-service.ts";
 import type { CronScript } from "../src/triggers/types.ts";
 import { scopeId } from "../src/types.ts";
@@ -35,7 +36,7 @@ async function setup() {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "cron-script-")) }));
   await selectDefaultSandbox(built, OWNER, HOME);
   const control = createControlService(built.app, built.scheduler);
-  return { built, control };
+  return { built, control: { ...control, createCron: control.createCron.bind(control, testTenant) } };
 }
 
 async function fireOnce(script: CronScript) {
