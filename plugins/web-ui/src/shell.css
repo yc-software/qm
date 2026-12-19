@@ -1834,14 +1834,16 @@ a.navrow {
   margin-left: var(--face-gutter);
 }
 .group-chat .others-row > .inbox-avatar {
-  position: absolute;
-  left: 0;
-  bottom: calc(var(--meta-lane) + var(--meta-gap));
+  order: 1;
   width: 26px;
   height: 26px;
+  margin-top: -26px;
   border-radius: 7px;
   font-size: 10px;
   pointer-events: auto;
+}
+.group-chat .others-row > .user-bubble ~ * {
+  order: 2;
 }
 .group-chat .others-row:has(+ .continued-row) > .inbox-avatar {
   display: none;
