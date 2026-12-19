@@ -477,6 +477,7 @@ export function createTurnMethods(
         ...(req.linkedWebContinuation ? { linkedWebContinuation: req.linkedWebContinuation } : {}),
         ...(req.surfaceOrigin ? { surfaceOrigin: req.surfaceOrigin } : {}),
         ...(req.spawned && req.sessionSenderId ? { sessionSenderId: req.sessionSenderId } : {}),
+        ...(req.spawned && req.reportTo ? { reportTo: req.reportTo } : {}),
         ...(req.spawned && req.delegatingRunId ? { delegatingRunId: req.delegatingRunId } : {}),
         ...(sameApprovedMessage && approvedRequest?.sessionSenderId
           ? { sessionSenderId: approvedRequest.sessionSenderId }

@@ -1,0 +1,1 @@
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_runs_pending_reports ON public.runs USING btree (id) WHERE status IN ('done','failed') AND returned_at IS NULL AND (request::jsonb ->> 'reportTo') IS NOT NULL;

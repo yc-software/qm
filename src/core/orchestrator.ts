@@ -45,7 +45,8 @@ import {
   storedContext,
   hiddenFromBotWork,
 } from "../sessions/session-syscalls.ts";
-import { isMainChat, MAIN_CHAT_FRAME } from "../sessions/main-chat.ts";
+import { isMainChat, mainChatTurnFrame, reportContext } from "../sessions/main-chat.ts";
+import { webUiUrl } from "../util/conversation-links.ts";
 import {
   type DocumentInput,
   loadDocumentInputs,
@@ -975,6 +976,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         !isSubagentThreadRef(conversation.threadRef) &&
         (automatedTurn || sessionTurn);
       const storedSessionContext = isResumedRootSession ? storedContext(storedSession!) : undefined;
+      const report = reportContext(input, storedSession, isResumedRootSession && !storedSessionContext);
       const resumedSurface =
         !surface && input.surface !== "web" && isResumedRootSession
           ? (storedSessionContext?.surface ?? storedSession?.surface)
@@ -1206,14 +1208,16 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         !external &&
         !!storedSession &&
         (await isMainChat(deps.featureFlags, actor.id, storedSession, persona?.persona.id));
-      const delegateWork = !focusedSideChat && (requiresDelegation(input) || mainChat);
+      const delegateWork = !focusedSideChat && requiresDelegation(input);
       let modeFrame = applyPromptVars(frameMd, frameVars);
+      modeFrame += await mainChatTurnFrame(deps.featureFlags, actor.id, {
+        mainChat,
+        reportTo: report.reportTo,
+        sessionLink: webUiUrl(deps.publicWebUrl, "/s/"),
+      });
       if (delegateWork)
         modeFrame +=
-          "\n\nKeep this conversation responsive. You cannot execute commands yourself. Delegate all substantial work (research, coding, computation, or multi-step investigations) with subagents open and a short colleague-to-colleague brief. Handle quick answers, status requests, and coordination yourself. Do not substitute other tools for command execution or do substantial work inline. After dispatching, end this turn promptly; subagent completion durably wakes you to collect and report the result. Do not wait or poll for subagents." +
-          (mainChat
-            ? MAIN_CHAT_FRAME
-            : " Relay new user instructions to a still-running subagent with subagents send_message, or open a fresh one. Describe progress and results naturally without explaining the delegation machinery.");
+          "\n\nKeep this conversation responsive. You cannot execute commands yourself. Delegate all substantial work (research, coding, computation, or multi-step investigations) with subagents open and a short colleague-to-colleague brief. Handle quick answers, status requests, and coordination yourself. Do not substitute other tools for command execution or do substantial work inline. After dispatching, end this turn promptly; subagent completion durably wakes you to collect and report the result. Do not wait or poll for subagents. Relay new user instructions to a still-running subagent with subagents send_message, or open a fresh one. Describe progress and results naturally without explaining the delegation machinery.";
       if (modeName === "mode-conversation" && input.proactiveOpener) {
         modeFrame += "\nNo one has written yet; open the conversation yourself per the onboarding note below.";
       }
@@ -1371,8 +1375,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         conversationSurface,
         {
           ...(input.surfaceOrigin ? { surfaceBinding: input.surfaceOrigin } : {}),
-          ...(ownsSessionContext(conversation.threadRef, input) && !isResumedRootSession
-            ? { context: sessionContextOf({ ...input, botActor: botRequest }) }
+          ...((ownsSessionContext(conversation.threadRef, input) && !isResumedRootSession) || report.opens
+            ? { context: { ...sessionContextOf({ ...input, botActor: botRequest }), ...report.context } }
             : {}),
           ...sessionMode,
         },

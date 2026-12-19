@@ -757,6 +757,7 @@ export function renderSidebarTop(): void {
         ${pinnedRows({
           activeId: appState.currentView === "app" ? pinnedAppTarget() : null,
           collapsed: !navExpanded(),
+          botRail: botRailLayout(),
         })}
         ${actionRow(Search, "Search", () => {
           hideTooltip();

@@ -506,6 +506,7 @@ export interface App {
     principalId: string,
   ): Promise<{ suggestion: string | null } | null>;
   detachSession(sessionId: string, principalId: string): Promise<{ detached: true } | null>;
+  clearMainChat(tenant: Tenant, sessionId: string, principalId: string): Promise<{ cleared: boolean } | null>;
   cancelSessionGoal(
     sessionId: string,
     principalId: string,
