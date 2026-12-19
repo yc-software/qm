@@ -84,7 +84,7 @@ export async function rig(opts?: {
   const sessions = createPostgresSessionStore(testDatabaseUrl());
   const { runs } = createPostgresRunStore(testDatabaseUrl());
   const signals = createPostgresRunSignalStore(testDatabaseUrl());
-  const mailbox = createSessionMailbox(testMap<SessionMessage>(["recipientId", "wake"]));
+  const mailbox = createSessionMailbox(testMap<SessionMessage>(["recipientId", "wake", "reportDue"]));
   const advisoryLock = testAdvisoryLock();
   const steerRun: SessionSyscallDeps["steerRun"] = async (run, signal) => ({
     sent: Boolean(await signals.send(run.id, signal)),

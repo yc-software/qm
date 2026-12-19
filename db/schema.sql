@@ -1054,6 +1054,11 @@ CREATE FUNCTION public.claim_session_mailbox() RETURNS TABLE(tenant_id uuid, id 
     SET search_path TO 'public', 'pg_temp'
     AS $$ SELECT tenant_id, id FROM session_mailbox WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) ORDER BY tenant_id, id $$;
 
+CREATE FUNCTION public.claim_session_mailbox_by_reportdue(value text) RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT tenant_id, id FROM session_mailbox WHERE lower(json->>'reportDue') = lower(value) ORDER BY tenant_id, id $$;
+
 CREATE FUNCTION public.claim_session_mailbox_by_wake(value text) RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -1069,6 +1074,12 @@ CREATE FUNCTION public.claim_session_mailbox_tenants_by_recipientid(value text) 
     SET search_path TO 'public', 'pg_temp'
     AS $$ SELECT DISTINCT tenant_id, 'session_mailbox'::text FROM session_mailbox
                 WHERE lower(json->>'recipientId') = lower(value) AND tenant_id IN (SELECT qm_serving_tenants()) $$;
+
+CREATE FUNCTION public.claim_session_mailbox_tenants_by_reportdue(value text) RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$ SELECT DISTINCT tenant_id, 'session_mailbox'::text FROM session_mailbox
+                WHERE lower(json->>'reportDue') = lower(value) AND tenant_id IN (SELECT qm_serving_tenants()) $$;
 
 CREATE FUNCTION public.claim_session_mailbox_tenants_by_wake(value text) RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
@@ -4558,6 +4569,10 @@ CREATE INDEX session_mailbox_recipientid_fold ON public.session_mailbox USING ha
 
 CREATE INDEX session_mailbox_recipientid_unicode ON public.session_mailbox USING btree (id) WHERE ((json ->> 'recipientId'::text) ~ '[^\x01-\x7f]'::text);
 
+CREATE INDEX session_mailbox_reportdue_fold ON public.session_mailbox USING hash (lower((json ->> 'reportDue'::text)));
+
+CREATE INDEX session_mailbox_reportdue_unicode ON public.session_mailbox USING btree (id) WHERE ((json ->> 'reportDue'::text) ~ '[^\x01-\x7f]'::text);
+
 CREATE INDEX session_mailbox_wake_fold ON public.session_mailbox USING hash (lower((json ->> 'wake'::text)));
 
 CREATE INDEX session_mailbox_wake_unicode ON public.session_mailbox USING btree (id) WHERE ((json ->> 'wake'::text) ~ '[^\x01-\x7f]'::text);
@@ -4645,6 +4660,8 @@ CREATE STATISTICS public.loop_outputs_itemid_stats ON (json ->> 'itemId'::text) 
 CREATE STATISTICS public.monitors_ownerscopeid_stats ON (json ->> 'ownerScopeId'::text) FROM public.monitors;
 
 CREATE STATISTICS public.session_mailbox_recipientid_stats ON (json ->> 'recipientId'::text) FROM public.session_mailbox;
+
+CREATE STATISTICS public.session_mailbox_reportdue_stats ON (json ->> 'reportDue'::text) FROM public.session_mailbox;
 
 CREATE STATISTICS public.session_mailbox_wake_stats ON (json ->> 'wake'::text) FROM public.session_mailbox;
 
@@ -5952,3 +5969,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0057-d
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0058-user-link-origin', '934c41147c8ecd4bdf1b2140e562d2b3d7909efcb6fe75cee4b1ade830385caf');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0059-ando-workspace', 'd7c6fdfa2c6ff3adb7ba11b8d4e91b80926a801b0a05b8dd69585e7869955be9');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0060-teams-tenant', 'c7d5347780196c2e8e2d87d04d42c11fa9e128cf93caf4a2b0e2f524c9e58dc4');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0061-session-mailbox-report-due', '3f4eb66b916c3a0df630999027eec698a9b057d6296376f2817ec7d728286c41');

@@ -22,6 +22,7 @@ import {
   PARENT_INTERRUPT,
   requiresDelegation,
   runStopped,
+  SESSION_MESSAGE_DEPTH_CAP,
   sparesDescendants,
   storedContext,
   treeSessions,
@@ -35,8 +36,11 @@ const MESSAGE_WAKE =
   "A subagent sent you a message. Check internal messages with subagents wait (timeoutMs: 0) and decide whether it affects the user's request; report only what is relevant. If it does not, end without posting.";
 const MESSAGE_DISPLAY = "Subagent sent a message";
 const PEER_WAKE =
-  "Another conversation handed you a task. Read it with subagents wait (timeoutMs: 0), then do it, or decline it and tell the sender with sessions send_message and wake:false.";
+  "Another conversation handed you a task. Read it with subagents wait (timeoutMs: 0), then do it or decline it. Your final reply for this turn goes back to the sender automatically.";
 const PEER_DISPLAY = "Another conversation handed over a task";
+const PEER_RETURN_WAKE =
+  "A conversation you handed a task to ended its turn. Read its report with subagents wait (timeoutMs: 0), then report any new result or blocker relevant to the user's request. If it was already handled or nothing new came back, end without posting.";
+const PEER_RETURN_DISPLAY = "Handed-off task reported back";
 const RESULT_MAIL = "subagent-mail-";
 const returnWakeKey = (runId: string) => `subagent-return:${runId}`;
 
@@ -50,26 +54,50 @@ export function renderSubagentMail(input: {
   body: string;
   stopScope?: StopScope;
   retired?: boolean;
+  handoff?: true;
 }): string {
-  const why: Record<SubagentMailKind, string> = {
-    final_answer: "finished a turn and sent back its result",
-    in_progress: "ended a turn while its own subagents are still working; its final result follows when they finish",
-    no_reply: "finished a turn without sending a reply",
-    awaiting_input: "is blocked waiting for a human approval",
-    errored: "failed",
-    refused: "was refused",
-    stopped: "was stopped",
-  };
+  const why: Record<SubagentMailKind, string> = input.handoff
+    ? {
+        final_answer: "ended the turn that took up your task and sent back this reply",
+        in_progress:
+          "ended its turn while background work it started is still running; nothing more comes back on its own, so read that conversation if the rest matters",
+        no_reply: "ended the turn that took up your task without replying",
+        awaiting_input: "is blocked waiting for a human approval",
+        errored: "failed while working on your task",
+        refused: "was refused",
+        stopped: "was stopped before it finished your task",
+      }
+    : {
+        final_answer: "finished a turn and sent back its result",
+        in_progress:
+          "ended a turn while its own subagents are still working; its final result follows when they finish",
+        no_reply: "finished a turn without sending a reply",
+        awaiting_input: "is blocked waiting for a human approval",
+        errored: "failed",
+        refused: "was refused",
+        stopped: "was stopped",
+      };
   const stopReasons: Partial<Record<StopScope, string>> = {
     run: ` ${PARENT_INTERRUPT}`,
     ancestor: ` ${ANCESTOR_STOP}`,
   };
   const stopReason = (input.stopScope && stopReasons[input.stopScope]) ?? "";
+  const title = xmlEscape(input.title);
+  const whose = input.handoff
+    ? `The conversation "${title}" that you handed a task to`
+    : `Your subagent session "${title}"`;
+  const transcript = input.handoff
+    ? "If it stalled, failed or declined, decide whether to follow up there with sessions send_message, do it yourself, or tell the person. Its full transcript stays with it; read it with the sessions tool."
+    : `The subagent's full transcript is kept with it; ${input.retired ? "it has retired, so read it with the subagents tool and open a fresh subagent for new work" : "use the subagents tool to read it or give it another task"}.`;
+  const body =
+    input.body.length > 16_000
+      ? `${input.body.slice(0, 16_000)}\n[truncated; read its transcript for the full result]`
+      : input.body;
   return [
-    `<wake reason="subagent" name="${xmlAttrEscape(input.title)}" sessionId="${input.sessionId}" kind="${input.kind}" at="${new Date().toISOString()}">`,
-    `  <why>Your subagent session "${xmlEscape(input.title)}" ${why[input.kind]}${xmlEscape(stopReason)}.</why>`,
-    `  <content>${xmlEscape(input.body)}</content>`,
-    `  <instructions>If the person who asked for this work is waiting on it, relay what matters in your own words. Otherwise act on it internally without acknowledging it. Never repeat a result already reported or send a no-action-needed update. The subagent's full transcript is kept with it; ${input.retired ? "it has retired, so read it with the subagents tool and open a fresh subagent for new work" : "use the subagents tool to read it or give it another task"}.</instructions>`,
+    `<wake reason="${input.handoff ? "handoff" : "subagent"}" name="${xmlAttrEscape(input.title)}" sessionId="${input.sessionId}" kind="${input.kind}" at="${new Date().toISOString()}">`,
+    `  <why>${whose} ${why[input.kind]}${xmlEscape(stopReason)}.</why>`,
+    `  <content>${xmlEscape(body)}</content>`,
+    `  <instructions>If the person who asked for this work is waiting on it, relay what matters in your own words. Otherwise act on it internally without acknowledging it. Never repeat a result already reported or send a no-action-needed update. ${transcript}</instructions>`,
     "</wake>",
   ].join("\n");
 }
@@ -103,14 +131,24 @@ interface ParentWake {
 
 type ParentMail = Pick<
   SessionMessage,
-  "id" | "text" | "wake" | "senderRunId" | "delegatingRunId" | "resultOf" | "peerDepth"
+  "id" | "text" | "wake" | "senderRunId" | "delegatingRunId" | "resultOf" | "peerDepth" | "peerReturn"
 >;
 
-const messageWake = (id: string, peer = false): ParentWake => ({
+const WAKE_TEXT = {
+  subagent: { text: MESSAGE_WAKE, displayText: MESSAGE_DISPLAY },
+  peer: { text: PEER_WAKE, displayText: PEER_DISPLAY },
+  peerReturn: { text: PEER_RETURN_WAKE, displayText: PEER_RETURN_DISPLAY },
+};
+
+const messageWake = (id: string, from: keyof typeof WAKE_TEXT = "subagent"): ParentWake => ({
   dedupKey: `subagent-followup:${id}`,
-  text: peer ? PEER_WAKE : MESSAGE_WAKE,
-  displayText: peer ? PEER_DISPLAY : MESSAGE_DISPLAY,
+  ...WAKE_TEXT[from],
 });
+
+const wakeFrom = (peer: boolean, message: Pick<SessionMessage, "peerReturn">): keyof typeof WAKE_TEXT => {
+  if (!peer) return "subagent";
+  return message.peerReturn ? "peerReturn" : "peer";
+};
 
 export const isPeerMessage = (sender: Session, recipient: Session): boolean =>
   sender.id !== recipient.id &&
@@ -329,7 +367,7 @@ export async function wakePeer(
     peerDepth: source.peerDepth,
     ...(source.runId ? { senderRunId: source.runId } : {}),
   };
-  return mailParent(deps, sender, recipient, turn, marked, messageWake(mail.id, true));
+  return mailParent(deps, sender, recipient, turn, marked, messageWake(mail.id, "peer"));
 }
 
 type UnreadMailDeps = ParentMailDeps & {
@@ -369,7 +407,7 @@ async function wakeParentForMail(
   for (const message of await deps.mailbox.wakesFor(parent.id)) {
     const child = await deps.sessions.get(message.senderId);
     const peer = !!child && isPeerMessage(child, parent);
-    const wake = messageWake(message.id, peer);
+    const wake = messageWake(message.id, wakeFrom(peer, message));
     const existing = await deps.runs.getByDedupKey(wake.dedupKey);
     const outcome =
       existing?.status === "done" ||
@@ -450,8 +488,7 @@ export async function deliverSubagentMail(deps: SubagentMailDeps, run: Run, quie
     sessionId: child.id,
     kind,
     retired,
-    body:
-      body.length > 16_000 ? `${body.slice(0, 16_000)}\n[truncated; read the child session for the full result]` : body,
+    body,
     ...(result?.stopped && result.stopScope ? { stopScope: result.stopScope } : {}),
   });
   if (result?.attachments?.length && deps.deliveries && !result.stopped) {
@@ -489,6 +526,74 @@ export async function deliverSubagentMail(deps: SubagentMailDeps, run: Run, quie
   const outcome = await mailParent(deps, child, parent, turn, mail, wakes ? wake : undefined);
   if (retired) await deps.sessions.setSpawnMeta(child.id, { ...child.spawnMeta, retired: true });
   return outcome === "settled";
+}
+
+export const peerReportDue = async (deps: Pick<SubagentMailDeps, "mailbox">, run: Run): Promise<boolean> =>
+  (run.status === "done" || run.status === "failed") && (await deps.mailbox.reportsDueFrom(run.id)).length > 0;
+
+export async function returnPeerRun(deps: SubagentMailDeps, run: Run): Promise<void> {
+  if (run.status !== "done" && run.status !== "failed") return;
+  const handed = await deps.mailbox.reportsDueFrom(run.id);
+  if (!handed.length) return;
+  const ids = handed.map((message) => message.id);
+  const worker = await deps.sessions.getByThread(run.sessionId);
+  try {
+    if (worker) await reportPeerRun(deps, run, worker, handed);
+  } catch (error) {
+    await deps.mailbox.deferReport(ids, 60_000);
+    throw error;
+  }
+  await deps.mailbox.reported(ids);
+}
+
+async function reportPeerRun(deps: SubagentMailDeps, run: Run, worker: Session, handed: SessionMessage[]) {
+  const failed = run.status === "failed" || run.result?.status === "failed";
+  const waiting = run.result?.stopped || failed ? 0 : await pendingWork(deps, worker);
+  const { kind, body } = mailOf(run, failed, undefined, waiting);
+  const text = renderSubagentMail({
+    title: worker.title?.trim() || worker.id,
+    sessionId: worker.id,
+    kind,
+    body,
+    handoff: true,
+  });
+  for (const senderId of new Set(handed.map((message) => message.senderId))) {
+    const sender = await deps.sessions.get(senderId);
+    if (!sender || !isPeerMessage(worker, sender)) continue;
+    const depth = Math.max(...handed.filter((m) => m.senderId === senderId).map((m) => m.peerDepth!)) + 1;
+    const wakes = depth <= SESSION_MESSAGE_DEPTH_CAP;
+    const source = { actor: run.request.actor, ...(run.request.botActor ? { botActor: true } : {}), peerDepth: depth };
+    const turn = await parentTurn(deps, worker, sender, source, PEER_RETURN_WAKE, PEER_RETURN_DISPLAY);
+    const mail: ParentMail = {
+      id: `peer-return-${run.id}-${sender.id}`,
+      text,
+      peerDepth: depth,
+      peerReturn: true,
+      ...(wakes ? { wake: true } : {}),
+    };
+    await mailParent(deps, worker, sender, turn, mail, wakes ? messageWake(mail.id, "peerReturn") : undefined);
+  }
+}
+
+export async function sweepPeerReports(
+  deps: SubagentMailDeps & { runs: Pick<RunStore, "get"> },
+  report: (run: Run) => Promise<void>,
+): Promise<void> {
+  await claimThenBind(deps.mailbox.claimReportTenants, async () => {
+    for (let page = await deps.mailbox.reportsDue(); page.length;) {
+      const due = page.filter((message) => (message.reportAfter ?? 0) <= Date.now());
+      for (const runId of new Set(due.map((message) => message.consumedByRun))) {
+        const run = runId ? await deps.runs.get(runId) : null;
+        if (run && run.status !== "done" && run.status !== "failed") continue;
+        if (run) await report(run).catch(swallowAs("sessions: recover peer report", undefined));
+        else
+          await deps.mailbox.reported(
+            due.filter((message) => message.consumedByRun === runId).map((message) => message.id),
+          );
+      }
+      page = await deps.mailbox.reportsDue(page.at(-1)?.id);
+    }
+  });
 }
 
 export async function returnSubagentRun(

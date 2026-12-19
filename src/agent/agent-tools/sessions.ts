@@ -7,6 +7,16 @@ import { isolationLabel } from "../../sessions/child-isolation.ts";
 import type { ChildIsolationMode } from "../../types.ts";
 
 function deliveryOutcome(
+  result: { title: string; delivered: string; busy?: boolean; notWoken?: string; reportsBack?: true },
+  withText: boolean,
+): string {
+  const outcome = deliveryState(result, withText);
+  return result.reportsBack
+    ? `${outcome} When the turn that takes it up ends, its outcome comes back here and wakes this conversation.`
+    : outcome;
+}
+
+function deliveryState(
   result: { title: string; delivered: string; busy?: boolean; notWoken?: string },
   withText: boolean,
 ): string {
@@ -280,7 +290,7 @@ export function sessionTools(kit: ToolKit) {
       "Work with sessions, other conversations you can access (subagents are not sessions). " +
       "search: entries across conversations visible to everyone here, with sessionId/seq references. list: sessions you can see here, or pinned sessions for a given scope. read: a session's recent transcript. " +
       "pin/unpin: pin or unpin a session on a scope (default: this session, this conversation's scope; pass scope like persona:<id> for a bot). " +
-      "send_message: a private note delivered to another session as internal context. wake:true (default) hands over work that needs a turn: it wakes the session if idle, otherwise the session gets it at its next step as a task. Send replies, status reports and completion notes with wake:false, an FYI that wakes nothing. " +
+      "send_message: a private note delivered to another session as internal context. wake:true (default) hands over work that needs a turn: it wakes the session if idle, otherwise the session gets it at its next step as a task, and the outcome of the turn that takes it up comes back to you as a wake. Send FYIs and status notes with wake:false, which wakes nothing and reports nothing back. " +
       "new: a clean session starting with `text`. fork: copy this conversation's visible history into a new session, optionally running `text` there. " +
       "Create new/forked sessions only when the person asks for one (they appear under their name).",
     parameters: Type.Object({
@@ -314,8 +324,7 @@ export function sessionTools(kit: ToolKit) {
       title: Type.Optional(Type.String({ description: "new/fork: optional sidebar title." })),
       wake: Type.Optional(
         Type.Boolean({
-          description:
-            "send_message: true (default) for work that needs a turn; false for replies, status and completion notes.",
+          description: "send_message: true (default) for work that needs a turn; false for FYIs and status notes.",
         }),
       ),
       limit: Type.Optional(Type.Integer({ description: "read: default 30. search: default 20, max 100." })),

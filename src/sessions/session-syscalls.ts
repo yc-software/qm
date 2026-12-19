@@ -241,7 +241,7 @@ export function sessionContextOf(input: OrchestratorInput): SpawnMeta {
   };
 }
 
-const SESSION_MESSAGE_DEPTH_CAP = 8;
+export const SESSION_MESSAGE_DEPTH_CAP = 8;
 const READ_DEFAULT_LIMIT = 30;
 const SESSION_LIST_LIMIT = 50;
 const HIDDEN_PARENT =
@@ -283,6 +283,7 @@ type SessionWriteResult =
       delivered: "queued_turn" | "steered" | "interrupted" | "queued_message";
       busy?: boolean;
       notWoken?: string;
+      reportsBack?: true;
     }
   | { ok: false; message: string };
 
@@ -1065,7 +1066,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           return [];
         },
         async acknowledge(ids) {
-          await deps.mailbox?.acknowledge(binding.session.id, ids);
+          await deps.mailbox?.acknowledge(binding.session.id, ids, binding.request.runId);
         },
         async open(input) {
           if (binding.session.sideChat && !binding.session.sideChat.expanded)
@@ -1337,7 +1338,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                 ).catch((error: unknown) => ({ failed: errMessage(error) }));
                 if (typeof woken === "object") return leaveMail(woken.failed);
                 const delivered = woken === "woken" ? "queued_turn" : "queued_message";
-                return { ok: true, sessionId: target.id, title, delivered, busy: woken === "busy" };
+                return { ok: true, sessionId: target.id, title, delivered, busy: woken === "busy", reportsBack: true };
               }
               if (!target.parentSessionId || (target.id === binding.session.parentSessionId && !input.interrupt)) {
                 if (caller.readOnly) return leaveMail("a read-only subagent cannot start a turn in its parent");
