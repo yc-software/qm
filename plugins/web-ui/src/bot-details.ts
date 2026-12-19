@@ -238,7 +238,7 @@ export async function landOnMainChat(): Promise<void> {
   }
 }
 
-export function waitingSessions(sessions: readonly CoreSession[], live: ReadonlySet<string>): CoreSession[] {
+function waitingSessions(sessions: readonly CoreSession[], live: ReadonlySet<string>): CoreSession[] {
   return sessions.filter((session) => {
     const ind = rowIndicators(session, live);
     return Boolean(session.id) && !ind.working && ind.awaiting;

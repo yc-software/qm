@@ -754,12 +754,9 @@ export function createSessionMethods(
       if (!found || !sessionVisibleTo(viewer, found) || isPrivateWebRoomSession(found, audience)) return null;
       if (!audience.inOwnPrivate && found.scopeId !== audience.roomScope) return null;
       if (!(await allowedInRoomAudience(found, audience))) return null;
-      const cleared =
-        window?.beforeSeq === undefined && ownsMainChat(principalId, found, found.personaId)
-          ? await deps.sessions.clearedSeq(sessionId)
-          : -1;
+      const sinceClear = window?.beforeSeq === undefined && ownsMainChat(principalId, found, found.personaId);
       const readTranscript = (given: { limit?: number; beforeSeq?: number; sinceSeq?: number }) => {
-        const opts = cleared < 0 ? given : { ...given, sinceSeq: Math.max(given.sinceSeq ?? 0, cleared) };
+        const opts = { ...given, sinceClear };
         return participantSession
           ? transcripts.forViewer(sessionId, principalId, opts)
           : transcripts.forRender(sessionId, opts);

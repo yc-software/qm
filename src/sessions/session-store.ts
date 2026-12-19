@@ -67,6 +67,7 @@ export interface SessionPin extends NewSessionPin {
 export const isWebThread = (threadRef: string): boolean => threadRef.startsWith("web:");
 
 export interface GetItemsOptions {
+  sinceClear?: boolean;
   seqs?: readonly number[];
   targetSeqs?: readonly number[];
   messagesOnly?: boolean | "user" | "chat";
@@ -519,7 +520,6 @@ export interface SessionStore {
   screeningState(tenant: Tenant, sessionId: string, includeSpeakers: boolean): Promise<SessionScreeningState>;
   getItem(sessionId: string, seq: number): Promise<Item | undefined>;
   latestItemSeq(sessionId: string): Promise<number>;
-  clearedSeq(sessionId: string): Promise<number>;
   appendClear(writer: SessionWriter, marker: NewItem<"ContextCompaction">): Promise<boolean>;
   latestToolSteps(turnIds: readonly string[]): Promise<Map<string, ToolStep>>;
   goals(sessionIds: readonly string[]): Promise<Map<string, GoalRecord>>;

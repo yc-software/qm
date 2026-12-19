@@ -16,7 +16,7 @@ export const reportToMainChat = (mainChatId: string): string =>
 export const MAIN_CHAT_CLEARED =
   "The person cleared this chat here. Treat what follows as a fresh start. Earlier entries are kept, not deleted: reopen them with history only if they ask about something from before.";
 
-export const clearsChat = (item: Pick<Item, "kind" | "body">): boolean =>
+const clearsChat = (item: Pick<Item, "kind" | "body">): boolean =>
   item.kind === "ContextCompaction" && item.body.mode === "cleared";
 
 export const sinceCleared = <T extends Pick<Item, "kind" | "body">>(items: readonly T[]): T[] =>

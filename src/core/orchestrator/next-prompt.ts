@@ -27,7 +27,7 @@ const PROFILE_REPLY_TAIL_CHARS = 400;
 export function createNextPromptSuggester(deps: {
   agent: Pick<Agent, "suggestNextPrompt">;
   files: Pick<FileArtifactStore, "listOwnedByScopes" | "open" | "put" | "delete">;
-  sessions: Pick<SessionStore, "recentPrompts" | "clearedSeq">;
+  sessions: Pick<SessionStore, "recentPrompts">;
   transcripts: TranscriptSource;
   errors: Pick<ErrorLog, "record"> | undefined;
   now?: () => number;
@@ -91,9 +91,7 @@ export function createNextPromptSuggester(deps: {
       if (!complete) return null;
       const recent = await deps.transcripts.forViewer(session.id, principalId, {
         messagesOnly: true,
-        sinceSeq: ownsMainChat(principalId, session, session.personaId)
-          ? (await deps.sessions.clearedSeq(session.id)) + 1
-          : undefined,
+        sinceClear: ownsMainChat(principalId, session, session.personaId),
         limit: READ_ITEMS,
       });
       const transcript = renderNextPromptTranscript(recent.items);

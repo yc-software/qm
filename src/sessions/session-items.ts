@@ -103,7 +103,6 @@ export function createSessionItems(deps: {
   | "countItemsBefore"
   | "latestToolSteps"
   | "latestItemSeq"
-  | "clearedSeq"
   | "appendClear"
   | "goals"
   | "setGoal"
@@ -134,6 +133,9 @@ export function createSessionItems(deps: {
       params.push(rosterIds(principalId));
       sql += ` AND EXISTS (SELECT 1 FROM participants p WHERE p.session_id = i.session_id AND p.principal_id = ANY($${params.length}::text[]))`;
     }
+    if (opts?.sinceClear)
+      sql += ` AND i.seq >= (SELECT COALESCE(MAX(seq), 0) FROM items
+        WHERE tenant_id = ${TENANT} AND session_id = $1 AND kind = 'ContextCompaction' AND body @> '{"mode":"cleared"}')`;
     if (opts?.seqs) {
       if (!opts.seqs.length) return [];
       params.push(opts.seqs);
@@ -357,15 +359,6 @@ export function createSessionItems(deps: {
     async latestItemSeq(sessionId): Promise<number> {
       const rows = await q(
         `SELECT COALESCE(MAX(seq), -1) AS n FROM items WHERE tenant_id = ${TENANT} AND session_id = $1`,
-        [sessionId],
-      );
-      return Number(rows[0]?.n ?? -1);
-    },
-
-    async clearedSeq(sessionId): Promise<number> {
-      const rows = await q(
-        `SELECT COALESCE(MAX(seq), -1) AS n FROM items
-          WHERE tenant_id = ${TENANT} AND session_id = $1 AND kind = 'ContextCompaction' AND body @> '{"mode":"cleared"}'`,
         [sessionId],
       );
       return Number(rows[0]?.n ?? -1);
