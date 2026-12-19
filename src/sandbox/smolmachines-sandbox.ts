@@ -113,6 +113,7 @@ export function createSmolmachinesSandbox(opts: SmolmachinesSandboxOptions): San
   const defaultTimeoutSec = opts.defaultTimeoutSec ?? 600;
   const snapshotIntervalMs = opts.snapshotIntervalMs ?? 0;
   const store = opts.store;
+  const sizeByName = new Map<string, number>();
   const advisoryLock = opts.advisoryLock;
   const lifecycleKey = (scope: string): string => `smolmachines-provision:${prefix}:${scope}`;
   const egressProxyHost = opts.egressProxyUrl ? new URL(opts.egressProxyUrl).hostname : undefined;
@@ -181,9 +182,9 @@ export function createSmolmachinesSandbox(opts: SmolmachinesSandboxOptions): San
     name: string,
     ephemeral: boolean,
     scope?: string,
-    memoryGb?: number,
   ): Promise<{ info: MachineInfo; created: boolean }> {
-    const sized = { ...resources, ...(!ephemeral && memoryGb ? { memoryMb: memoryGb * 1024 } : {}) };
+    const memoryGb = ephemeral ? undefined : sizeByName.get(name);
+    const sized = { ...resources, ...(memoryGb ? { memoryMb: memoryGb * 1024 } : {}) };
     const res = await api("POST", "/v1/machines", {
       name,
       source: { type: "image", reference: (scope && (await opts.imageFor?.(scope))) || image },
@@ -386,16 +387,14 @@ export function createSmolmachinesSandbox(opts: SmolmachinesSandboxOptions): San
     name: string,
     scope: string,
     onStatus?: (text: string) => void,
-    memoryGb?: number,
   ): Promise<{ coldStart: boolean }> {
-    return advisoryLock.withLock(lifecycleKey(scope), () => initializeMachine(name, scope, onStatus, memoryGb));
+    return advisoryLock.withLock(lifecycleKey(scope), () => initializeMachine(name, scope, onStatus));
   }
 
   async function initializeMachine(
     name: string,
     scope: string,
     onStatus?: (text: string) => void,
-    memoryGb?: number,
   ): Promise<{ coldStart: boolean }> {
     const stored = await store.get(scope);
     if (idByName.has(name) && !stored?.initializationPending) return { coldStart: false };
@@ -418,7 +417,7 @@ export function createSmolmachinesSandbox(opts: SmolmachinesSandboxOptions): San
     await mergeStored(scope, { initializationPending: true, hydrationPending: !!restore });
     onStatus?.("Preparing the sandbox…");
     try {
-      const { info, created } = await createMachine(name, false, scope, memoryGb);
+      const { info, created } = await createMachine(name, false, scope);
       if (!created && restore && stored?.initializationPending)
         throw new Error(`smolmachines ${name}: replacement name still in use after incomplete initialization`);
       idByName.set(name, info.id);
@@ -461,8 +460,7 @@ export function createSmolmachinesSandbox(opts: SmolmachinesSandboxOptions): San
     exec: execRaw,
     writeAbsBytes,
     readAbsBytes,
-    ensureResident: (name, onStatus, memoryGb) =>
-      ensureMachine(name, base.scopeFor(name) ?? "default", onStatus, memoryGb),
+    ensureResident: (name, onStatus) => ensureMachine(name, base.scopeFor(name) ?? "default", onStatus),
     isProvisioned: (name) => idByName.has(name),
     async recreateScratch(name) {
       await deleteMachine(name).catch(swallowAs("smolmachines-sandbox: stale scratch delete", undefined));
@@ -543,7 +541,14 @@ export function createSmolmachinesSandbox(opts: SmolmachinesSandboxOptions): San
     listProcesses: procSessions.listProcesses,
     ...execFileOps,
     ...blobStaging,
-    provision: base.provision,
+    provision(scope, provOpts) {
+      if (!provOpts?.scratch) {
+        const name = sandboxScopeName(prefix, scope);
+        if (provOpts?.memoryGb) sizeByName.set(name, provOpts.memoryGb);
+        else sizeByName.delete(name);
+      }
+      return base.provision(scope, provOpts);
+    },
     run: base.run,
     writeFileBytes: base.writeFileBytes,
     writeFile: base.writeFile,

@@ -160,6 +160,7 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
   const checkpointIntervalMs = opts.checkpointIntervalMs ?? CHECKPOINT_INTERVAL_MS;
 
   const ensured = new Set<string>();
+  const sizeByName = new Map<string, number>();
   const appliedSize = new Map<string, number>();
   const egressPolicyByName = new Map<string, string>();
 
@@ -311,7 +312,8 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
     egressPolicyByName.set(name, want);
   }
 
-  async function applyResources(name: string, memoryGb?: number): Promise<void> {
+  async function applyResources(name: string): Promise<void> {
+    const memoryGb = sizeByName.get(name);
     if (memoryGb === undefined || appliedSize.get(name) === memoryGb) return;
     await attempt(`resources policy ${name}`, () =>
       sprite(name).updateResourcesPolicy({ memory: { limitMB: memoryGb * 1024 } }),
@@ -453,7 +455,7 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
     exec: execRaw,
     writeAbsBytes,
     readAbsBytes,
-    ensureResident(name, onStatus, memoryGb) {
+    ensureResident(name, onStatus) {
       return withLifecycle(name, async () => {
         const stored = await initializationStore.get(name);
         const pending = stored?.pending;
@@ -462,7 +464,7 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
         const exists = await spriteExists(name);
         const restore = homeRestoreFor(scope, homeSnapshots, stored?.hydrationPending, exists && pending);
         if (exists && (!pending || !restore)) {
-          await applyResources(name, memoryGb);
+          await applyResources(name);
           if (pending) await initializationStore.delete(name);
           ensured.add(name);
           return { coldStart: !!pending };
@@ -475,7 +477,7 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
         onStatus?.("Preparing the sandbox…");
         try {
           await attempt(`create ${name}`, () => client.createSprite(name, { waitForCapacity: true }));
-          await applyResources(name, memoryGb);
+          await applyResources(name);
           const hydrated = restore ? await restore(name) : false;
           await initializationStore.delete(name);
           ensured.add(name);
@@ -494,6 +496,7 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
     async recreateScratch(name) {
       if (await spriteExists(name)) await deleteSprite(name);
       await attempt(`create ${name}`, () => client.createSprite(name, { waitForCapacity: true }));
+      await applyResources(name);
       ensured.add(name);
     },
     deleteInstance: deleteSprite,
@@ -576,7 +579,14 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
     listProcesses: procSessions.listProcesses,
     ...execFileOps,
     ...blobStaging,
-    provision: base.provision,
+    async provision(scope, provOpts) {
+      if (!provOpts?.scratch) {
+        const name = nameFor(scope);
+        if (provOpts?.memoryGb) sizeByName.set(name, provOpts.memoryGb);
+        else sizeByName.delete(name);
+      }
+      return base.provision(scope, provOpts);
+    },
     run: base.run,
     writeFileBytes: base.writeFileBytes,
     writeFile: base.writeFile,
@@ -655,8 +665,16 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
         withLifecycle(name, async () => {
           await requireInitialized(name);
           if (memoryGb !== undefined) {
+            const previous = sizeByName.get(name);
+            sizeByName.set(name, memoryGb);
             appliedSize.delete(name);
-            await applyResources(name, memoryGb);
+            try {
+              await applyResources(name);
+            } catch (error) {
+              if (previous === undefined) sizeByName.delete(name);
+              else sizeByName.set(name, previous);
+              throw error;
+            }
           }
           forget(name);
           const s = sprite(name);
