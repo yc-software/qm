@@ -138,31 +138,33 @@ const withUser = (source: string, principal: string) =>
      FROM ${source} s LEFT JOIN user_links l ON l.tenant_id = $1 AND l.alias_id = ${fold(`s.${principal}`)}`;
 
 const activitySql = (days: boolean) => `
-  WITH principals AS MATERIALIZED (
-    SELECT principal_id, user_id, who, dense_rank() OVER (ORDER BY who, user_id)::int AS grp
-      FROM (${withUser(`(SELECT DISTINCT principal_id FROM participants WHERE tenant_id = $1 AND coalesce(btrim(principal_id), '') <> '')`, "principal_id")}) x
+  WITH counts AS (
+    SELECT principal_id, COUNT(*) AS sessions FROM participants WHERE tenant_id = $1 GROUP BY principal_id
   ), member AS (
-    SELECT grp, COUNT(*) AS sessions
-      FROM (SELECT pr.grp, p.session_id FROM participants p JOIN principals pr ON pr.principal_id = p.principal_id
-             WHERE p.tenant_id = $1 GROUP BY 1, 2) d
-     GROUP BY grp
+    SELECT who, user_id, array_agg(principal_id) AS aliases, MAX(sessions) AS sessions
+      FROM (${withUser("counts", "principal_id")}) x
+     WHERE btrim(principal_id) <> ''
+     GROUP BY who, user_id
   ), daily AS (
-    SELECT e.author, ${days ? "(e.created_at AT TIME ZONE 'UTC')::date" : "NULL::date"} AS day,
-           COUNT(*) AS turns, MAX(e.created_at) AS last_at
-      FROM items e
-     WHERE e.tenant_id = $1 AND ${authoredUserTurn("e")}
-     GROUP BY 1, 2
+    SELECT author, ${days ? "day" : "NULL::date AS day"}, turns FROM daily_user_turns WHERE tenant_id = $1 AND turns > 0
+  ), latest AS MATERIALIZED (
+    SELECT a.author, (SELECT e.created_at FROM items e
+      WHERE e.tenant_id = $1 AND e.author = a.author AND ${authoredUserTurn("e")}
+      ORDER BY e.created_at DESC LIMIT 1) AS last_at
+    FROM (SELECT DISTINCT author FROM daily) a
   ), per AS (
     SELECT who, user_id, SUM(turns) AS turns, MAX(last_at) AS last_at,
            array_agg(DISTINCT day - DATE '1970-01-01' ORDER BY day - DATE '1970-01-01')
              FILTER (WHERE day IS NOT NULL) AS days
-      FROM (${withUser("daily", "author")}) d
+      FROM (${withUser("(SELECT * FROM daily JOIN latest USING (author))", "author")}) d
      GROUP BY who, user_id
   )
   SELECT pe.user_id, coalesce(u.primary_alias, pe.who) AS principal_id, coalesce(u.kind, 'person') AS kind,
-         m.sessions, coalesce(per.turns, 0) AS turns, ${msOf("per.last_at")} AS last_at, per.days
-    FROM member m
-    JOIN (SELECT DISTINCT grp, who, user_id FROM principals) pe ON pe.grp = m.grp
+         CASE WHEN cardinality(pe.aliases) = 1 THEN pe.sessions ELSE
+           (SELECT COUNT(*) FROM (SELECT DISTINCT p.session_id FROM participants p
+             WHERE p.tenant_id = $1 AND p.principal_id = ANY(pe.aliases)) shared) END AS sessions,
+         coalesce(per.turns, 0) AS turns, ${msOf("per.last_at")} AS last_at, per.days
+    FROM member pe
     LEFT JOIN users u ON u.tenant_id = $1 AND u.id = pe.user_id
     LEFT JOIN per ON per.who = pe.who AND per.user_id IS NOT DISTINCT FROM pe.user_id`;
 

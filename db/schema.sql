@@ -46,6 +46,42 @@ CREATE FUNCTION public.acl_grants_bump_version() RETURNS trigger
       END
       $$;
 
+CREATE FUNCTION public.adjust_daily_user_turns() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+  item items%ROWTYPE;
+  remaining bigint;
+BEGIN
+  IF TG_OP = 'INSERT' THEN item := NEW; ELSE item := OLD; END IF;
+  INSERT INTO daily_user_turns (tenant_id, author, day, turns)
+  VALUES (item.tenant_id, item.author, (item.created_at AT TIME ZONE 'UTC')::date, CASE WHEN TG_OP = 'INSERT' THEN 1 ELSE -1 END)
+  ON CONFLICT (tenant_id, author, day) DO UPDATE SET turns = daily_user_turns.turns + EXCLUDED.turns
+  RETURNING turns INTO remaining;
+  IF remaining = 0 THEN
+    DELETE FROM daily_user_turns WHERE tenant_id = item.tenant_id AND author = item.author AND day = (item.created_at AT TIME ZONE 'UTC')::date;
+  END IF;
+  RETURN NULL;
+END $$;
+
+CREATE FUNCTION public.adjust_session_count() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+  tenant uuid;
+  remaining bigint;
+BEGIN
+  IF TG_OP = 'INSERT' THEN tenant := NEW.tenant_id; ELSE tenant := OLD.tenant_id; END IF;
+  INSERT INTO session_counts (tenant_id, sessions)
+  VALUES (tenant, CASE WHEN TG_OP = 'INSERT' THEN 1 ELSE -1 END)
+  ON CONFLICT (tenant_id) DO UPDATE SET sessions = session_counts.sessions + EXCLUDED.sessions
+  RETURNING sessions INTO remaining;
+  IF remaining = 0 THEN
+    DELETE FROM session_counts WHERE tenant_id = tenant;
+  END IF;
+  RETURN NULL;
+END $$;
+
 CREATE FUNCTION public.claim_ack_emoji() RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -1485,6 +1521,12 @@ CREATE FUNCTION public.qm_app_host_label(settings jsonb, name text) RETURNS text
   SELECT qm_tenant_handle(settings) || '-' || name
 $$;
 
+CREATE FUNCTION public.qm_authored_user_turn(author text, kind public.item_kind, body jsonb) RETURNS boolean
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    AS $$
+  SELECT author IS NOT NULL AND author NOT LIKE 'system:%' AND qm_user_turn(kind, body)
+$$;
+
 CREATE FUNCTION public.qm_boot_tenant() RETURNS uuid
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'public'
@@ -2018,6 +2060,29 @@ CREATE FUNCTION public.qm_tenants_with_slack() RETURNS SETOF uuid
     SET search_path TO 'public', 'pg_temp'
     AS $$ BEGIN RETURN QUERY SELECT DISTINCT tenant_id FROM slack_installation WHERE json->>'disabled' IS DISTINCT FROM 'true' AND tenant_id IN (SELECT qm_serving_tenants()); END $$;
 
+CREATE FUNCTION public.qm_user_turn(kind public.item_kind, body jsonb) RETURNS boolean
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    AS $$
+  SELECT kind IN ('UserMessage','SteeringMessage') AND NOT (body @> '{"overheard":true}')
+$$;
+
+CREATE FUNCTION public.remember_audit_resource() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  INSERT INTO audit_resources (tenant_id, action, resource)
+  SELECT DISTINCT tenant_id, action, resource FROM incoming i
+  WHERE octet_length(action) + octet_length(resource) <= 2000 OR NOT EXISTS (
+    SELECT FROM audit_resources r
+    WHERE r.tenant_id = i.tenant_id AND r.action = i.action AND md5(r.resource) = md5(i.resource) AND r.resource = i.resource
+      AND octet_length(r.action) + octet_length(r.resource) > 2000
+  )
+  ORDER BY 1, 2, 3
+  ON CONFLICT DO NOTHING;
+  RETURN NULL;
+END
+$$;
+
 CREATE FUNCTION public.retire_file_edit_blob() RETURNS trigger
     LANGUAGE plpgsql
     SET search_path TO 'public', 'pg_temp'
@@ -2253,6 +2318,12 @@ CREATE SEQUENCE public.audit_log_id_seq
     CACHE 1;
 
 ALTER SEQUENCE public.audit_log_id_seq OWNED BY public.audit_log.id;
+
+CREATE TABLE public.audit_resources (
+    tenant_id uuid NOT NULL,
+    action text NOT NULL,
+    resource text NOT NULL
+);
 
 CREATE TABLE public.auth_broker_sessions (
     token_hash text NOT NULL,
@@ -2515,6 +2586,13 @@ CREATE TABLE public.custom_model_providers (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
+);
+
+CREATE TABLE public.daily_user_turns (
+    tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
+    author text NOT NULL,
+    day date NOT NULL,
+    turns bigint NOT NULL
 );
 
 CREATE TABLE public.deactivated_principals (
@@ -3371,6 +3449,11 @@ CREATE TABLE public.security_postures (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
 
+CREATE TABLE public.session_counts (
+    tenant_id uuid NOT NULL,
+    sessions bigint NOT NULL
+);
+
 CREATE TABLE public.session_goals (
     session_id text NOT NULL,
     objective text NOT NULL,
@@ -3859,6 +3942,9 @@ ALTER TABLE ONLY public.crons
 ALTER TABLE ONLY public.custom_model_providers
     ADD CONSTRAINT custom_model_providers_pkey PRIMARY KEY (tenant_id, id);
 
+ALTER TABLE ONLY public.daily_user_turns
+    ADD CONSTRAINT daily_user_turns_pkey PRIMARY KEY (tenant_id, author, day);
+
 ALTER TABLE ONLY public.deactivated_principals
     ADD CONSTRAINT deactivated_principals_pkey PRIMARY KEY (tenant_id, id);
 
@@ -4141,6 +4227,9 @@ ALTER TABLE ONLY public.secret_drops
 ALTER TABLE ONLY public.security_postures
     ADD CONSTRAINT security_postures_pkey PRIMARY KEY (tenant_id, id);
 
+ALTER TABLE ONLY public.session_counts
+    ADD CONSTRAINT session_counts_pkey PRIMARY KEY (tenant_id);
+
 ALTER TABLE ONLY public.session_goals
     ADD CONSTRAINT session_goals_pkey PRIMARY KEY (tenant_id, session_id);
 
@@ -4318,9 +4407,23 @@ CREATE INDEX audit_log_by_at ON public.audit_log USING btree (at DESC);
 
 CREATE UNIQUE INDEX audit_log_by_idempotency_key ON public.audit_log USING btree (tenant_id, idempotency_key) WHERE (idempotency_key IS NOT NULL);
 
+CREATE INDEX audit_log_by_resource ON public.audit_log USING btree (tenant_id, action, resource, at DESC, id DESC) WHERE ((octet_length(action) + octet_length(resource)) <= 2000);
+
+CREATE INDEX audit_log_by_scope_action ON public.audit_log USING btree (tenant_id, scope_label, action, at DESC, id DESC);
+
 CREATE INDEX audit_log_by_scope_at ON public.audit_log USING btree (scope_label, at DESC);
 
+CREATE INDEX audit_log_by_scope_resource ON public.audit_log USING btree (tenant_id, scope_label, action, resource, at DESC, id DESC) WHERE (((octet_length(scope_label) + octet_length(action)) + octet_length(resource)) <= 2000);
+
 CREATE INDEX audit_log_resource_trgm ON public.audit_log USING gin (tenant_id, resource public.gin_trgm_ops);
+
+CREATE INDEX audit_resources_by_action ON public.audit_resources USING btree (tenant_id, action);
+
+CREATE UNIQUE INDEX audit_resources_compact ON public.audit_resources USING btree (tenant_id, action, resource) WHERE ((octet_length(action) + octet_length(resource)) <= 2000);
+
+CREATE INDEX audit_resources_long ON public.audit_resources USING btree (tenant_id, action, md5(resource)) WHERE ((octet_length(action) + octet_length(resource)) > 2000);
+
+CREATE INDEX audit_resources_trgm ON public.audit_resources USING gin (resource public.gin_trgm_ops);
 
 CREATE INDEX auth_broker_sessions_email ON public.auth_broker_sessions USING btree (email);
 
@@ -4528,6 +4631,8 @@ CREATE INDEX participants_archived_by_principal ON public.participants USING btr
 
 CREATE INDEX participants_by_principal ON public.participants USING btree (principal_id, session_id);
 
+CREATE INDEX participants_by_tenant_principal ON public.participants USING btree (tenant_id, principal_id);
+
 CREATE INDEX participants_pinned_or_archived_by_principal ON public.participants USING btree (principal_id, session_id) WHERE (pinned OR archived);
 
 CREATE INDEX persona_access_grantee ON public.persona_access USING btree (grantee_scope_id);
@@ -4660,6 +4765,8 @@ CREATE TRIGGER app_hosts_sync AFTER INSERT OR UPDATE OF json ON public.deploymen
 
 CREATE TRIGGER app_hosts_sync AFTER UPDATE OF settings ON public.tenants FOR EACH ROW EXECUTE FUNCTION public.qm_sync_tenant_app_hosts();
 
+CREATE TRIGGER audit_resources_insert AFTER INSERT ON public.audit_log REFERENCING NEW TABLE AS incoming FOR EACH STATEMENT EXECUTE FUNCTION public.remember_audit_resource();
+
 CREATE TRIGGER blobs_immutable BEFORE DELETE OR UPDATE ON public.blobs FOR EACH ROW EXECUTE FUNCTION public.forbid_mutation();
 
 CREATE TRIGGER blobs_no_truncate BEFORE TRUNCATE ON public.blobs FOR EACH STATEMENT EXECUTE FUNCTION public.forbid_mutation();
@@ -4670,15 +4777,21 @@ CREATE TRIGGER file_artifacts_retire_edit_blob AFTER DELETE OR UPDATE OF blob_ke
 
 CREATE TRIGGER items_append_only BEFORE UPDATE ON public.items FOR EACH ROW EXECUTE FUNCTION public.forbid_mutation();
 
+CREATE TRIGGER items_count_turn AFTER INSERT ON public.items FOR EACH ROW WHEN (public.qm_authored_user_turn(new.author, new.kind, new.body)) EXECUTE FUNCTION public.adjust_daily_user_turns();
+
 CREATE TRIGGER items_delete_through_session BEFORE DELETE ON public.items FOR EACH ROW EXECUTE FUNCTION public.forbid_direct_delete();
 
 CREATE TRIGGER items_no_truncate BEFORE TRUNCATE ON public.items FOR EACH STATEMENT EXECUTE FUNCTION public.forbid_mutation();
+
+CREATE TRIGGER items_remove_turn AFTER DELETE ON public.items FOR EACH ROW WHEN (public.qm_authored_user_turn(old.author, old.kind, old.body)) EXECUTE FUNCTION public.adjust_daily_user_turns();
 
 CREATE TRIGGER memory_facts_text_hash BEFORE INSERT OR UPDATE OF text ON public.memory_facts FOR EACH ROW EXECUTE FUNCTION public.memory_facts_text_hash();
 
 CREATE TRIGGER projects_read_only BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON public.projects FOR EACH STATEMENT EXECUTE FUNCTION public.qm_refuse_project_write();
 
 CREATE TRIGGER session_llm_requests_spend_dirty AFTER INSERT OR DELETE OR UPDATE OF created_at, session_id, model, usage_json ON public.session_llm_requests FOR EACH ROW EXECUTE FUNCTION public.invalidate_request_spend();
+
+CREATE CONSTRAINT TRIGGER sessions_count AFTER INSERT OR DELETE ON public.sessions DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.adjust_session_count();
 
 CREATE TRIGGER sessions_spend_dirty AFTER INSERT OR DELETE OR UPDATE OF id, scope_id, origin, thread_ref, parent_session_id ON public.sessions FOR EACH ROW EXECUTE FUNCTION public.invalidate_session_spend();
 
@@ -4729,6 +4842,9 @@ ALTER TABLE ONLY public.approvals
 
 ALTER TABLE ONLY public.audit_log
     ADD CONSTRAINT audit_log_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
+ALTER TABLE ONLY public.audit_resources
+    ADD CONSTRAINT audit_resources_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
 ALTER TABLE ONLY public.auto_pilot_reviews
     ADD CONSTRAINT auto_pilot_reviews_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
@@ -4804,6 +4920,9 @@ ALTER TABLE ONLY public.crons
 
 ALTER TABLE ONLY public.custom_model_providers
     ADD CONSTRAINT custom_model_providers_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
+ALTER TABLE ONLY public.daily_user_turns
+    ADD CONSTRAINT daily_user_turns_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
 ALTER TABLE ONLY public.deactivated_principals
     ADD CONSTRAINT deactivated_principals_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
@@ -5096,6 +5215,9 @@ ALTER TABLE ONLY public.secret_drops
 ALTER TABLE ONLY public.security_postures
     ADD CONSTRAINT security_postures_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
+ALTER TABLE ONLY public.session_counts
+    ADD CONSTRAINT session_counts_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
 ALTER TABLE ONLY public.session_goals
     ADD CONSTRAINT session_goals_session_id_fkey FOREIGN KEY (tenant_id, session_id) REFERENCES public.sessions(tenant_id, id) ON DELETE CASCADE;
 
@@ -5261,6 +5383,8 @@ ALTER TABLE public.approvals ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.audit_log ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.audit_resources ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.auto_pilot_reviews ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.aws_deploy_bodies ENABLE ROW LEVEL SECURITY;
@@ -5310,6 +5434,8 @@ ALTER TABLE public.cron_fires ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.crons ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.custom_model_providers ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE public.daily_user_turns ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.deactivated_principals ENABLE ROW LEVEL SECURITY;
 
@@ -5481,6 +5607,8 @@ ALTER TABLE public.secret_drops ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.security_postures ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.session_counts ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.session_goals ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.session_llm_requests ENABLE ROW LEVEL SECURITY;
@@ -5569,6 +5697,8 @@ CREATE POLICY tenant_isolation ON public.approvals USING ((tenant_id = public.qm
 
 CREATE POLICY tenant_isolation ON public.audit_log USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
+CREATE POLICY tenant_isolation ON public.audit_resources USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
 CREATE POLICY tenant_isolation ON public.auto_pilot_reviews USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.aws_deploy_bodies USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
@@ -5618,6 +5748,8 @@ CREATE POLICY tenant_isolation ON public.cron_fires USING ((tenant_id = public.q
 CREATE POLICY tenant_isolation ON public.crons USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.custom_model_providers USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
+CREATE POLICY tenant_isolation ON public.daily_user_turns USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.deactivated_principals USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
@@ -5789,6 +5921,8 @@ CREATE POLICY tenant_isolation ON public.secret_drops USING ((tenant_id = public
 
 CREATE POLICY tenant_isolation ON public.security_postures USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
+CREATE POLICY tenant_isolation ON public.session_counts USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
 CREATE POLICY tenant_isolation ON public.session_goals USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.session_llm_requests USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
@@ -5952,3 +6086,14 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0057-d
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0058-user-link-origin', '934c41147c8ecd4bdf1b2140e562d2b3d7909efcb6fe75cee4b1ade830385caf');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0059-ando-workspace', 'd7c6fdfa2c6ff3adb7ba11b8d4e91b80926a801b0a05b8dd69585e7869955be9');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0060-teams-tenant', 'c7d5347780196c2e8e2d87d04d42c11fa9e128cf93caf4a2b0e2f524c9e58dc4');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0061-daily-user-turns', '5a1142d5efdc6e8a40caa89e0d6f2e16af7f96bac277a2864318a6ddce18df63');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0062-backfill-daily-user-turns', 'f9b1eaadd5c5e873afb6420d6a85c4bdee128aa9ff2c5f69d0c70855a5622621');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0063-audit-resource-lookup', 'e271ef5c824f6759f0b795434d896d99c4b287736c8e1f544cbc6c99ac77d222');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0064-audit-resources', '0e1a38dfb1d961ef868509b2b60fcd5960e251f2cb733c4944da24920f319885');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0065-backfill-audit-resources', 'a8468f6b7eddeda2c04ff37d3d79dbf341a29e0b0671bd7adb964027059c382a');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0066-participants-tenant-principal', 'b5e93bdf96326931ea29a2fa203a824f51baf11276e3eb44601b101444177bfa');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0067-session-counts', '5dfde0eb5455c6072dce9e3397d128e587119f4446b0c609435a176b7a5f110d');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0068-backfill-session-counts', 'c3f7a184315d39ffe29a8a7913685735cd66815739052c4c2a93666aca2d0329');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0069-audit-resources-trgm', 'fa9dc028066ec697eb3d8f4d9ca927d42e20015566db8f2bb75df644b867fcd9');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0070-audit-log-scope-resource', '1319be8decb69ac8719560ede564f674663d88df5686de5f04d545c618952b82');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0071-audit-log-scope-action', '7eb959cece5582137f9dc25c45b2704651aea76bc23124dccc419c6c2d411be6');

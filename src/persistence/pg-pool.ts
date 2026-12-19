@@ -155,7 +155,11 @@ export interface PgQueryOptions {
 export interface TenantDb {
   q(text: string, params?: unknown[], options?: PgQueryOptions): Promise<Rows>;
   query(text: string, params?: unknown[], options?: PgQueryOptions): Promise<{ rows: Rows; rowCount: number }>;
-  transaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T>;
+  transaction<T>(fn: (client: PoolClient) => Promise<T>, options?: PgTransactionOptions): Promise<T>;
+}
+
+export interface PgTransactionOptions {
+  readOnlySnapshot?: boolean;
 }
 
 export interface PgPool {
@@ -250,12 +254,14 @@ async function runPgTransaction<T>(
   pool: Pool,
   tenant: string | undefined,
   fn: (client: PoolClient) => Promise<T>,
+  options: PgTransactionOptions = {},
 ): Promise<T> {
   const client = await pool.connect();
   let rollbackError: Error | undefined;
   try {
     const settings = tenantSettings(tenant);
-    await untraced(() => client.query("BEGIN"));
+    const begin = options.readOnlySnapshot ? "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY" : "BEGIN";
+    await untraced(() => client.query(begin));
     if (settings.length) await untraced(() => client.query(settingsQuery(settings)));
     const result = await fn(client);
     await untraced(() => client.query("COMMIT"));
@@ -597,10 +603,10 @@ export function createPgPool(connectionString: string): PgPool {
     return {
       query: scoped,
       q: async (text, params, options) => (await scoped(text, params, options)).rows,
-      async transaction(fn) {
+      async transaction(fn, options) {
         const id = explicitTenantId(tenant);
         const p = await pool();
-        return pinTenant(id, () => runPgTransaction(p, id, fn));
+        return pinTenant(id, () => runPgTransaction(p, id, fn, options));
       },
     };
   }

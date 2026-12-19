@@ -20,7 +20,7 @@ import { createSessionMeetings } from "./session-meetings.ts";
 import { createLlmCaptures } from "./llm-captures.ts";
 import { createSessionSearch } from "./session-search.ts";
 import { createSessionItems, lockSession } from "./session-items.ts";
-import { createSessionAdminReads } from "./session-admin-reads.ts";
+import { createSessionAdminReads, distinctKeys } from "./session-admin-reads.ts";
 import { createSessionParticipants, LISTED_SIDE_CHAT, participantSessionsSql } from "./session-participants.ts";
 import { LIST_COLUMNS, rowToParticipantSession, rowToSession } from "./session-rows.ts";
 import { cronIdOf, sessionOrigin } from "./session-store.ts";
@@ -79,7 +79,10 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
   }): Promise<Session[]> {
     if (!ids.length && !threadRefs.length) return [];
     return (
-      await q("SELECT * FROM sessions WHERE id = ANY($1::text[]) OR thread_ref = ANY($2::text[])", [ids, threadRefs])
+      await q(
+        `SELECT * FROM sessions WHERE tenant_id = ${TENANT} AND (id = ANY($1::text[]) OR thread_ref = ANY($2::text[]))`,
+        [ids, threadRefs],
+      )
     ).map(rowToSession);
   }
 
@@ -604,7 +607,10 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
     },
 
     async distinctScopes(): Promise<DistinctScope[]> {
-      const rows = await q("SELECT scope_id, MAX(channel_name) AS channel_name FROM sessions GROUP BY scope_id");
+      const rows = await q(`${distinctKeys("sessions")}
+        SELECT id AS scope_id, (SELECT channel_name FROM sessions
+          WHERE tenant_id = (SELECT ${TENANT}) AND scope_id = keys.id AND channel_name IS NOT NULL
+          ORDER BY channel_name DESC LIMIT 1) AS channel_name FROM keys`);
       return rows.map((r) => ({
         scopeId: r.scope_id as ScopeId,
         ...(r.channel_name != null ? { channelName: r.channel_name as string } : {}),
