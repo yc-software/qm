@@ -1547,7 +1547,10 @@ export function createSessionMethods(
     },
 
     async spawnSession(principalId, opts) {
-      const scope = isSharedChatScope(opts.scopeId) ? scopeId("personal", principalId) : opts.scopeId;
+      const parent = opts.parentSessionId ? await sessionForViewer(opts.parentSessionId, principalId) : undefined;
+      if (parent === null || parent?.type === "dm") return null;
+      let scope = parent?.scopeId ?? opts.scopeId;
+      if (!parent && isSharedChatScope(scope)) scope = scopeId("personal", principalId);
       const parsed = parseScopeId(scope);
       if (parsed.kind === "personal") {
         if (!samePerson(parsed.ref, principalId)) return null;
@@ -1562,6 +1565,12 @@ export function createSessionMethods(
       if (opts.threadRef && (session.type !== kind || session.scopeId !== scope || session.parentSessionId))
         return null;
       await deps.sessions.addParticipant(session.id, principalId);
+      if (parent)
+        await deps.advisoryLock.withLock("session-tree-admission", async () => {
+          await deps.sessions.setParentSession(session.id, parent.id);
+          const audience = (await deps.sessions.participantsOfMany([parent.id])).get(parent.id) ?? [];
+          await deps.sessions.addParticipants([session.id], audience);
+        });
       if (opts.title?.trim()) await deps.sessions.updateTitle(session.id, opts.title.trim());
       h.recordAudit({
         at: Date.now(),

@@ -12,13 +12,15 @@ import { personalScope } from "../src/types.ts";
 import { buildApp } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
+import { settle } from "./support/settle.ts";
+import type { Agent } from "../src/agent/agent.ts";
 
 const threadRef = "web:owner:6f0a9c1e-3b52-4c8e-9a41-7d2f5e8b1c03";
 const solo = { kind: "dm" as const, threadRef, audience: [] };
 const shared = { kind: "group" as const, channelRef: threadRef, threadRef, audience: [] };
 
-async function chatWith(name: string) {
-  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), name)) }));
+async function chatWith(name: string, agent?: Agent) {
+  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), name)) }), agent ? { agent } : {});
   await built.app.upsertDirectory(
     ["owner", "member", "outsider"].map((principalId) => ({
       principalId,
@@ -234,6 +236,37 @@ test("a subagent's pending approval moves with the chat, and sessions started fr
   await built.approvals.put("OWN", { ...(await built.approvals.get("HELD"))!, sessionId: session.id });
   const waits = async (who: string) => (await built.app.sessionRow(who, { id: session.id }))?.approvals?.pending;
   assert.deepEqual([await waits("owner"), await waits("member")], [1, undefined]);
+});
+
+test("a session the chat's bot starts stays in the chat, wears its bot, opens for its members and reports back", async (t) => {
+  const ran: string[] = [];
+  let started = "";
+  const agent: Agent = {
+    async runTurn(turn) {
+      ran.push(turn.session.id);
+      const opened = turn.input.includes("split it off")
+        ? await turn.tools.sessionSyscalls!.start!({ text: "do the work", title: "Work", fork: false })
+        : undefined;
+      if (opened?.ok) started = opened.sessionId;
+      return { reply: "done", modelCalls: 1 };
+    },
+  };
+  const { built, say, session } = await chatWith("shared-chat-start-", agent);
+  built.runtime.start();
+  t.after(() => built.runtime.stop());
+  await built.app.addSessionParticipants(tenant, session.id, "owner", ["member"], ["member"]);
+  const bot = (await built.app.personas!.create("owner", { name: "Ada" })) as { value: { id: string } };
+  await built.sessions.setPersona(session.id, bot.value.id);
+  await built.featureFlags.setEnabled("bot-first", personalScope("owner"), true, "admin");
+  assert.equal((await say("owner", shared, "split it off")).status, "ok");
+  const child = (await built.sessions.get(started))!;
+  assert.deepEqual(
+    [child.scopeId, child.parentSessionId, child.personaId],
+    [sharedChatScope(threadRef), session.id, bot.value.id],
+  );
+  assert.equal((await built.app.getSessionForViewer(child.id, { actorId: "member" }))?.session.id, child.id);
+  assert.equal(await built.app.getSessionForViewer(child.id, { actorId: "outsider" }), null);
+  await settle(async () => ran.lastIndexOf(session.id) > ran.indexOf(child.id) && ran.includes(child.id));
 });
 
 test("members open files attached in the chat, before and after it was shared", async () => {

@@ -43,7 +43,8 @@ import {
   type SteerDelivery,
   type SteerResult,
 } from "../runs/run-signal-store.ts";
-import type { SessionStore } from "./session-store.ts";
+import { isWebThread, type SessionStore } from "./session-store.ts";
+import { botFirstEnabled } from "./main-chat.ts";
 import type { SwarmService } from "../swarms/swarm-service.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { xmlAttrEscape, xmlEscape } from "../util/message-tag.ts";
@@ -309,7 +310,8 @@ interface SessionStartInput {
 }
 
 type SessionStartResult =
-  { ok: true; sessionId: string; title: string; refused?: string } | { ok: false; message: string };
+  | { ok: true; sessionId: string; title: string; refused?: string; besideChat?: boolean }
+  | { ok: false; message: string };
 
 interface SessionSummary {
   sessionId: string;
@@ -447,6 +449,8 @@ export interface SessionSyscallDeps {
         sessionSenderId?: string;
         delegatingRunId?: string;
         personaId?: string;
+        reportTo?: string;
+        parentSessionId?: string;
       },
     ): Promise<{ session: Session; refused?: string } | { error: string }>;
     listPins?(
@@ -1619,7 +1623,12 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           if (!input.fork && !text)
             return { ok: false, message: "new requires `text`: the new session's first message." };
           if (text && text.length > 16_000) return { ok: false, message: "text exceeds 16000 characters" };
-          const coordinated = binding.mainChat === true && !input.fork;
+          const besideChat =
+            !input.fork &&
+            binding.session.type !== "dm" &&
+            isWebThread(binding.session.threadRef) &&
+            (await botFirstEnabled(deps.featureFlags, binding.request.actor.id));
+          const coordinated = (binding.mainChat === true && !input.fork) || besideChat;
           const out = await conversations
             .start(binding.request.actor.id, {
               scopeId: binding.scopeId,
@@ -1629,6 +1638,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
               ...(input.fork ? { forkOf: binding.session.id } : {}),
               ...(text ? { text } : {}),
               ...(coordinated ? { reportTo: binding.session.id } : {}),
+              ...(besideChat ? { parentSessionId: binding.session.id } : {}),
               ...(input.title?.trim() ? { title: input.title.trim() } : {}),
               ...(coordinated && binding.request.personaId ? { personaId: binding.request.personaId } : {}),
             })
@@ -1639,6 +1649,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
             sessionId: out.session.id,
             title: out.session.title?.trim() || "Untitled",
             ...(out.refused ? { refused: out.refused } : {}),
+            ...(besideChat ? { besideChat } : {}),
           };
         },
       };

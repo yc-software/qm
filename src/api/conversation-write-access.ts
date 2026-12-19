@@ -71,8 +71,14 @@ export async function conversationWriteAccess(
   if (req.surface !== "web") return access;
   const threadRef = req.conversation.threadRef;
   const elsewhere = { ok: false as const, reason: "that conversation lives in a different context" };
-  if (isSharedChatScope(claimed) && isWebThread(threadRef) && claimed !== sharedChatScope(threadRef)) return elsewhere;
   const existing = await deps.sessions.getByThread(threadRef);
+  if (
+    isSharedChatScope(claimed) &&
+    isWebThread(threadRef) &&
+    claimed !== sharedChatScope(threadRef) &&
+    existing?.scopeId !== claimed
+  )
+    return elsewhere;
   if (existing) {
     const entering = isSharedChat(existing) && req.conversation.kind === "dm";
     if (existing.scopeId !== claimed && !entering) return elsewhere;

@@ -8,8 +8,8 @@ function mainChatFrame(sessionLink: string | undefined): string {
   return `\n\nThis is the person's main chat with you: one long-lived conversation above every session you have with them, which they see listed beside it. "Here" and "in flight" in their questions mean all of those sessions: check them with sessions list and read as needed. Do the work here by default. For a separate session, when asked or for a long-running independent project, use sessions new with a short outcome title and the whole ask; it reports back here as a message from that session, so don't poll it. Send further work on that project to its session with sessions send_message. Relay reports and status in a line or two per session under its title${linked}, or end the turn without replying when a report needs nothing from them.`;
 }
 
-const reportToMainChat = (mainChatId: string): string =>
-  `\n\nThis session was started from the person's main chat (session ${mainChatId}). Do the work and answer here as usual. When a turn the main chat asked for ends, your reply is passed back to it automatically, so don't message the main chat yourself.`;
+const reportsBack = (senderId: string): string =>
+  `\n\nThis session was started from another conversation (session ${senderId}). Do the work and answer here as usual. When a turn that conversation asked for ends, your reply is passed back to it automatically, so don't message it yourself.`;
 
 export async function mainChatTurnFrame(
   flags: Pick<FeatureFlagStore, "enabled"> | undefined,
@@ -17,7 +17,7 @@ export async function mainChatTurnFrame(
   turn: { mainChat: boolean; reportTo?: string; sessionLink?: string },
 ): Promise<string> {
   if (turn.mainChat) return mainChatFrame(turn.sessionLink);
-  return turn.reportTo && (await botFirstEnabled(flags, principalId)) ? reportToMainChat(turn.reportTo) : "";
+  return turn.reportTo && (await botFirstEnabled(flags, principalId)) ? reportsBack(turn.reportTo) : "";
 }
 
 export function reportContext(

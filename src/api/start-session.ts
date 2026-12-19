@@ -12,6 +12,7 @@ export async function startSession(
     forkOf?: string;
     text?: string;
     reportTo?: string;
+    parentSessionId?: string;
     title?: string;
     origin?: TurnOrigin;
     sessionSenderId?: string;
@@ -21,7 +22,11 @@ export async function startSession(
 ): Promise<{ session: Session; refused?: string } | { error: string }> {
   const out = input.forkOf
     ? await app.forkSession(input.forkOf, actorId)
-    : await app.spawnSession(actorId, { scopeId: input.scopeId, ...(input.title ? { title: input.title } : {}) });
+    : await app.spawnSession(actorId, {
+        scopeId: input.scopeId,
+        ...(input.title ? { title: input.title } : {}),
+        ...(input.parentSessionId ? { parentSessionId: input.parentSessionId } : {}),
+      });
   if (!out) return { error: "cannot start a session in this context" };
   if (input.forkOf && input.title) await sessions.updateTitle(out.session.id, input.title);
   if (input.personaId) {

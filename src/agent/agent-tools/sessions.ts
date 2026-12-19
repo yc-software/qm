@@ -403,7 +403,7 @@ export function sessionTools(kit: ToolKit) {
           callId,
           { tool: "sessions", action: p.action, sessionId: result.sessionId, title: result.title },
           text(
-            `${p.action === "fork" ? "Forked this conversation into" : "Started"} session "${result.title}" (sessionId ${result.sessionId}). It appears in the sidebar${outcome}.`,
+            `${p.action === "fork" ? "Forked this conversation into" : "Started"} session "${result.title}" (sessionId ${result.sessionId}). It appears ${result.besideChat ? "beside this conversation for everyone in it" : "in the sidebar"}${outcome}.`,
           ),
         );
       }
