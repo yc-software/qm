@@ -520,13 +520,19 @@ async function askedByMainChat(
   return false;
 }
 
-export async function relayToMainChat(
-  deps: SubagentMailDeps & { featureFlags?: Pick<FeatureFlagStore, "enabled"> },
-  run: Run,
-): Promise<void> {
-  if (!run.request.sessionSenderId || run.request.privateSessionMessage || run.result?.stopped) return;
-  if (isSubagentThreadRef(run.sessionId)) return;
-  const session = await deps.sessions.getByThread(run.sessionId);
+type RelayDeps = SubagentMailDeps & { featureFlags?: Pick<FeatureFlagStore, "enabled"> };
+
+const relayId = (run: Run) => `main-chat-relay-${run.id}`;
+
+const mayRelay = (run: Run): boolean =>
+  !!run.request.sessionSenderId &&
+  !run.request.privateSessionMessage &&
+  !run.result?.stopped &&
+  !isSubagentThreadRef(run.sessionId);
+
+export async function relayToMainChat(deps: RelayDeps, run: Run, known?: Session): Promise<void> {
+  if (!mayRelay(run)) return;
+  const session = known ?? (await deps.sessions.getByThread(run.sessionId));
   const mainId = session?.spawnMeta?.reportTo;
   if (!session?.spawnMeta || !mainId) return;
   if (!(await botFirstEnabled(deps.featureFlags, session.spawnMeta.actor.id))) return;
@@ -537,7 +543,7 @@ export async function relayToMainChat(
   const { kind, body } = mailOf(run, failed, undefined, failed ? 0 : await pendingWork(deps, session));
   const lead = RELAYED[kind];
   if (lead === undefined) return;
-  const id = `main-chat-relay-${run.id}`;
+  const id = relayId(run);
   const sent = await deps.mailbox.sentSince(session.id, mainId, run.startedAt ?? run.createdAt);
   if (sent.some((message) => message.id !== id)) return;
   const title = session.title?.trim() || session.id;
@@ -557,11 +563,21 @@ export async function relayToMainChat(
 }
 
 export async function relayRecentRuns(
-  deps: Parameters<typeof relayToMainChat>[0],
+  deps: RelayDeps & { sessions: Pick<SessionStore, "getMany"> },
   batch: readonly Run[],
 ): Promise<number> {
-  for (const run of batch)
-    await relayToMainChat(deps, run).catch(swallowAs("sessions: recover main chat relay", undefined));
+  const candidates = batch.filter(mayRelay);
+  if (!candidates.length) return 0;
+  const relayed = await deps.mailbox.existing(candidates.map(relayId));
+  const pending = candidates.filter((run) => !relayed.has(relayId(run)));
+  if (!pending.length) return 0;
+  const sessions = await deps.sessions.getMany({ ids: [], threadRefs: pending.map((run) => run.sessionId) });
+  const reporting = new Map(sessions.filter((s) => s.spawnMeta?.reportTo).map((s) => [s.threadRef, s]));
+  for (const run of pending) {
+    const session = reporting.get(run.sessionId);
+    if (session)
+      await relayToMainChat(deps, run, session).catch(swallowAs("sessions: recover main chat relay", undefined));
+  }
   return 0;
 }
 
