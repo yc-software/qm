@@ -1697,28 +1697,18 @@ export const botSessionFooter = (bot: string): TemplateResult | typeof nothing =
 export const scopeSessionFooter = (scopeId: string): TemplateResult | typeof nothing =>
   moreSessions(scopePager(scopeId));
 
-const waitingPager: ListPager = {
-  rows: [],
-  cursor: null,
-  loading: false,
-  seq: 0,
-  query: () => ({ status: "waiting" }),
-  draw: renderList,
-  notice: (message) => (sessionsNotice = message),
-  failure: "Failed to load what is waiting on you.",
-};
-
-export function loadWaitingSessions(): Promise<void> {
-  return loadPage(waitingPager, false);
-}
-
-export const waitingFooter = (): TemplateResult | typeof nothing =>
-  waitingPager.cursor ? showMoreFooter(waitingPager, "Show more") : nothing;
+export const sharedSessionFooter = (): TemplateResult | typeof nothing =>
+  moreSessions(
+    sessionPager("shared", () => ({
+      shared: true,
+      status: "active",
+      ...(sessionsState.webOnly ? { surface: "web" } : {}),
+    })),
+  );
 
 function resetBotPages(): void {
   for (const pager of sessionPagers.values()) resetPager(pager);
   sessionPagers.clear();
-  resetPager(waitingPager);
 }
 
 export function setWebOnly(webOnly: boolean): void {
@@ -2220,9 +2210,7 @@ async function runSessionsRefresh(
     if (overview) {
       replyPreviews.clear();
       for (const s of overview.sessions) if (s.replyPreview) replyPreviews.set(s.id, s.replyPreview);
-      const fresh = new Set(
-        [...page.sessions, ...(page.pinned ?? []), ...overview.sessions, ...waitingPager.rows].map((s) => s.id),
-      );
+      const fresh = new Set([...page.sessions, ...(page.pinned ?? []), ...overview.sessions].map((s) => s.id));
       const unreadBots = new Set(overview.sessions.filter((s) => s.unread).map((s) => s.personaId ?? s.type === "dm"));
       const refreshed = sessionsState.list.map((s) => {
         if (fresh.has(s.id) || s.parentSessionId || s.archived || !s.id || (surface && s.surface !== surface)) return s;
@@ -2392,6 +2380,11 @@ async function runTreeRefresh(rootId: string, t: TreeRefresh): Promise<void> {
 
 export function loadScopeSessions(scopeId: string): Promise<void> {
   return loadPage(scopePager(scopeId), false);
+}
+
+export async function loadScopeBots(scopeId: string): Promise<void> {
+  const page = await fetchSessionPage({ limit: SESSION_BATCH_SIZE, bot: BOT_OVERVIEW, scope: scopeId });
+  sessionsState.list = upsertSessions(sessionsState.list, page.sessions);
 }
 
 async function loadSessionNeighbors(s: CoreSession): Promise<void> {

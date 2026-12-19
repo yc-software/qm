@@ -58,10 +58,6 @@
   border-radius: 10px;
   background: var(--background);
 }
-.activity-card[data-state="waiting"] {
-  border-color: color-mix(in srgb, var(--awaiting-dot, var(--warning)) 45%, var(--border));
-  background: color-mix(in srgb, var(--awaiting-dot, var(--warning)) 6%, var(--background));
-}
 .activity-card-top {
   display: flex;
   align-items: center;

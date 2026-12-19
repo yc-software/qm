@@ -1041,6 +1041,7 @@ export function createSessionMethods(
         ...(query.scopeId ? { scopeId: query.scopeId } : {}),
         ...(query.titleQuery ? { titleQuery: query.titleQuery } : {}),
         ...(query.bot ? { bot: query.bot } : {}),
+        ...(query.shared ? { shared: true } : {}),
       };
       if (query.status === "waiting") {
         const pending = ((await deps.approvals?.all()) ?? []).filter((record) => record.blocksInput !== false);
@@ -1085,6 +1086,7 @@ export function createSessionMethods(
           sessionIds,
           ...(before ? { before } : {}),
           ...(query.surface ? { surface: query.surface } : {}),
+          ...(query.scopeId ? { scopeId: query.scopeId } : {}),
         });
         rows.push(...page.sessions);
         before = page.next ?? undefined;

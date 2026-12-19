@@ -135,7 +135,7 @@ test("Activity groups what needs the person, working bots, routines and today's 
       "Earlier today",
     ]);
     assert.deepEqual(texts('#main [aria-label="Needs you"] .activity-line > b'), ["Launch Desk needs you"]);
-    assert.deepEqual(texts("#main .activity-card .activity-text > b"), ["QM", "Launch Desk"]);
+    assert.deepEqual(texts("#main .activity-card .activity-text > b"), ["QM"]);
     assert.deepEqual(texts('#main [aria-label="Routines coming up"] .activity-line > b'), ["Monday sweep"]);
     assert.equal(
       document.querySelector('#sidebar-top [data-view="activity"]')?.getAttribute("aria-label"),

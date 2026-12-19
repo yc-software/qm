@@ -30,7 +30,7 @@ import { previewFile } from "./file-open.ts";
 import { groupAvatarStackTpl } from "./group-avatars";
 import { icon } from "./icons";
 import { chatRoom, onChatMembersChange, peopleNames, type ChatMember } from "./members";
-import { openSession, renderList, scopeSessionFooter, sessionTitle, startNewChat } from "./sessions";
+import { loadScopeBots, openSession, renderList, scopeSessionFooter, sessionTitle, startNewChat } from "./sessions";
 import { appState } from "./shell-state";
 import { tip } from "./tooltip";
 
@@ -74,18 +74,24 @@ function load(channel: Channel): void {
   loadedScope = scope;
   loadError = "";
   const user = appState.me?.user;
+  const failed = (source: string, fallback: string) => (error: unknown) => {
+    reportHandledError(source, error);
+    if (loadedScope !== scope || appState.me?.user !== user) return;
+    loadError = errMessage(error, fallback);
+    renderList();
+  };
   void fetchScopeResources(scope)
     .then((found) => {
       if (appState.me?.user !== user) return;
       resources.set(scope, found);
       if (loadedScope === scope) renderList();
     })
-    .catch((error: unknown) => {
-      reportHandledError("web:channel_resources", error);
-      if (loadedScope !== scope || appState.me?.user !== user) return;
-      loadError = errMessage(error, "Couldn't load what is shared here.");
-      renderList();
-    });
+    .catch(failed("web:channel_resources", "Couldn't load what is shared here."));
+  void loadScopeBots(scope)
+    .then(() => {
+      if (loadedScope === scope) renderList();
+    })
+    .catch(failed("web:channel_bots", "Couldn't load every bot here."));
 }
 
 function channelPeople(channel: Channel): readonly ChatMember[] {

@@ -213,6 +213,7 @@ export interface ParticipantPageQuery {
   titleQuery?: string;
   sessionIds?: readonly string[];
   bot?: string;
+  shared?: boolean;
 }
 
 export interface ParticipantPage {
@@ -544,7 +545,11 @@ export interface SessionStore {
   ): Promise<Session[]>;
   participantScopes(principalId: string): Promise<ParticipantScope[]>;
   listParticipantPage(principalId: string, query: ParticipantPageQuery): Promise<ParticipantPage>;
-  botOverviewIds(tenant: Tenant, principalId: string, query: { surface?: string }): Promise<string[]>;
+  botOverviewIds(
+    tenant: Tenant,
+    principalId: string,
+    query: { surface?: string; scopeId?: ScopeId },
+  ): Promise<string[]>;
   descendantsOf(rootIds: readonly string[]): Promise<SessionDescendant[]>;
   inheritedOrigin(session: Pick<Session, "id" | "parentSessionId">): Promise<SessionOrigin>;
   listDescendantsForParticipant(principalId: string, ids: readonly string[]): Promise<Session[]>;

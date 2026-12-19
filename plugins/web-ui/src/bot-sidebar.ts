@@ -1,5 +1,4 @@
 import { html, nothing, render, type TemplateResult } from "lit";
-import { SHARED_BOT } from "../../chassis/src/main-chat";
 import { repeat } from "lit/directives/repeat.js";
 import { ChevronDown, ChevronRight, EllipsisVertical, Lock, Plus, Search } from "lucide";
 import {
@@ -28,13 +27,13 @@ import { icon } from "./icons";
 import { plainText, whenLabel } from "./chat-row";
 import { activityOf } from "./session-list";
 import {
-  botSessionFooter,
   liveThreads,
   personaMenuPopover,
   renderList,
   replyPreviews,
   sessionRow,
   sessionsState,
+  sharedSessionFooter,
   showsUnread,
   toggleSessionMenu,
 } from "./sessions";
@@ -332,7 +331,7 @@ export function drawBotSidebar(host: HTMLElement, sessions: readonly CoreSession
         @dragleave=${unbot.dragleave}
         @drop=${unbot.drop}
       >
-        ${channelSections(channels, channel?.scopeId ?? null)} ${botSessionFooter(SHARED_BOT)}
+        ${channelSections(channels, channel?.scopeId ?? null)} ${sharedSessionFooter()}
       </div>
       ${
         strays.length

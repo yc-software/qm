@@ -188,8 +188,7 @@
   color: var(--foreground);
   font-weight: 500;
 }
-.channel-line-sub b[data-state="waiting"],
-.activity-state[data-state="waiting"] {
+.channel-line-sub b[data-state="waiting"] {
   color: var(--awaiting-dot, var(--warning));
 }
 

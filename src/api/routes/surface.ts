@@ -645,6 +645,7 @@ async function listSessions(ctx: ApiCtx): Promise<void> {
     ...(url.searchParams.get("scope") ? { scopeId: url.searchParams.get("scope")! } : {}),
     ...(url.searchParams.get("q")?.trim() ? { titleQuery: url.searchParams.get("q")!.trim() } : {}),
     ...(url.searchParams.get("bot") ? { bot: url.searchParams.get("bot")! } : {}),
+    ...(url.searchParams.get("shared") === "1" ? { shared: true } : {}),
   });
   const decisions = new Map<string, Promise<boolean>>();
   const decorate = (sessions: Session[]) =>
@@ -664,7 +665,11 @@ async function listBotOverview(ctx: ApiCtx, principalId: string): Promise<void> 
   if (!(await botFirstEnabled(ctx.deps.featureFlags, principalId)))
     return sendJson(ctx.res, 403, { error: "feature_disabled", message: "bot-first is not enabled for you" });
   const surface = ctx.url.searchParams.get("surface");
-  const rows = await ctx.app.botOverview(tenantOf(ctx), principalId, surface ? { surface } : {});
+  const scope = ctx.url.searchParams.get("scope");
+  const rows = await ctx.app.botOverview(tenantOf(ctx), principalId, {
+    ...(surface ? { surface } : {}),
+    ...(scope ? { scopeId: scope as ScopeId } : {}),
+  });
   const decisions = new Map<string, Promise<boolean>>();
   const sessions = ctx.deps.linkedWebContinuation
     ? await Promise.all(rows.map((session) => webSession(ctx, principalId, session, decisions)))

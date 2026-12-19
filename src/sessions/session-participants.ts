@@ -173,8 +173,8 @@ export function createSessionParticipants(
       );
     if (query.surface !== undefined) where.push(`s.surface = ${param(query.surface)}`);
     if (query.scopeId !== undefined) where.push(`s.scope_id = ${param(query.scopeId)}`);
+    if (query.shared) where.push("s.type <> 'dm'");
     if (query.bot === PERSONAL_BOT) where.push("s.persona_id IS NULL AND s.type = 'dm'");
-    else if (query.bot === SHARED_BOT) where.push("s.persona_id IS NULL AND s.type <> 'dm'");
     else if (query.bot !== undefined) where.push(`s.persona_id = ${param(query.bot)}`);
     if (query.meeting === true)
       where.push(`EXISTS (SELECT 1 FROM meetings m WHERE m.tenant_id = ${TENANT} AND m.session_id = p.session_id)`);
@@ -230,17 +230,19 @@ export function createSessionParticipants(
       mainChatThreadRef(principalId, ""),
     ];
     const surface = query.surface === undefined ? "" : ` AND s.surface = $${params.push(query.surface)}`;
+    const scope = query.scopeId === undefined ? "" : ` AND s.scope_id = $${params.push(query.scopeId)}`;
     const rows = await forTenant(tenant).q(
       `SELECT DISTINCT ON (c.bot, k.kind) c.id
          FROM (
            SELECT ${participantViewColumns(`s.id, s.thread_ref, s.type, s.scope_id, ${BOT_KEY}`, "$3", "$2", "$1")}
              FROM participants p JOIN sessions s ON s.tenant_id = p.tenant_id AND s.id = p.session_id
-            WHERE p.tenant_id = $1 AND ${listedChat("$2").join(" AND ")} AND NOT p.archived${surface}
+            WHERE p.tenant_id = $1 AND ${listedChat("$2").join(" AND ")} AND NOT p.archived${surface}${scope}
          ) c
         CROSS JOIN LATERAL (VALUES
           ('latest', true),
           ('unread', (starts_with(c.thread_ref, 'web:') AND c.agent_last_reply > COALESCE(c.p_read_at, 0)) OR c.p_mentions > 0),
-          ('main', c.thread_ref = $4 || c.bot AND c.type = 'dm' AND c.scope_id = $3)
+          ('main', c.thread_ref = $4 || c.bot AND c.type = 'dm' AND c.scope_id = $3),
+          ('work', NOT (c.thread_ref = $4 || c.bot AND c.type = 'dm' AND c.scope_id = $3))
         ) k(kind, hit)
         WHERE k.hit
         ORDER BY c.bot, k.kind, c.user_last_activity DESC, c.id DESC`,

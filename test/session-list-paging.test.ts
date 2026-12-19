@@ -108,20 +108,23 @@ test("the session list pages top-level chats newest first and keeps pinned, arch
   });
 });
 
-test("bot= lists only the personal, shared or one persona's chats", async () => {
+test("bot= lists only the personal or one persona's chats, and shared=1 every shared chat", async () => {
   await withServer(async (built, get) => {
     const [personal, persona] = [await chat(built, "web:U1:me", "Me"), await chat(built, "web:U1:p", "P")];
     await built.sessions.setPersona(persona.id, "p-1");
     const shared = await built.sessions.getOrCreateByThread("web:U1:g", "group", personalScope("U1"), undefined, "web");
     await built.sessions.addParticipant(shared.id, "U1", "Shared");
-    for (const [bot, want] of [
-      ["personal", personal],
-      ["shared", shared],
-      ["p-1", persona],
+    const led = await built.sessions.getOrCreateByThread("web:U1:led", "group", personalScope("U1"), undefined, "web");
+    await built.sessions.addParticipant(led.id, "U1", "Led");
+    await built.sessions.setPersona(led.id, "p-1");
+    for (const [filter, want] of [
+      ["bot=personal", [personal]],
+      ["bot=p-1", [led, persona]],
+      ["shared=1", [led, shared]],
     ] as const)
       assert.deepEqual(
-        ((await get(`/v1/sessions?principalId=U1&bot=${bot}`)).body as Page).sessions.map((s) => s.id),
-        [want.id],
+        ((await get(`/v1/sessions?principalId=U1&${filter}`)).body as Page).sessions.map((s) => s.id),
+        want.map((s) => s.id),
       );
   });
 });
@@ -172,6 +175,17 @@ test("bot=overview returns each bot's latest, unread, main and working rows past
         [unread.id, "hi"],
       ]),
     );
+    const earlier = await chat(built, "web:U1:earlier", "Earlier");
+    await built.sessions.setPersona(earlier.id, "p-2");
+    const opened = await chat(built, mainChatThreadRef("U1", "p-2"), "Main");
+    await built.sessions.setPersona(opened.id, "p-2");
+    const again = (await overview()).body.sessions.map((s) => s.id);
+    assert.ok(again.includes(earlier.id), "a bot's last work is listed when its main chat is newer");
+    const scoped = async (scope: string) =>
+      ((await get(`/v1/sessions?principalId=U1&bot=overview&scope=${encodeURIComponent(scope)}`)).body as Page)
+        .sessions;
+    assert.deepEqual((await scoped("channel:C404")).length, 0);
+    assert.deepEqual(new Set((await scoped(personalScope("U1"))).map((s) => s.id)), new Set(again));
   });
 });
 

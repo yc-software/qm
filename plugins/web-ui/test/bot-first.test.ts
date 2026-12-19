@@ -32,7 +32,7 @@ test("bot-first shows each bot's last reply, lists the main chat's work with the
           ],
           nextCursor: null,
         });
-      if (path.startsWith("/api/sessions?") && !path.includes("bot="))
+      if (path.startsWith("/api/sessions?") && !path.includes("bot=") && !path.includes("shared="))
         return Response.json({ sessions: [chat("draft")], nextCursor: "more" });
       if (path === "/api/sessions/main/children") return Response.json({ sessions: crew });
       if (path.startsWith("/api/sessions/main?")) return Response.json({ items: [] });

@@ -14,7 +14,7 @@ import {
   type BotWork,
   type RailBot,
 } from "./bot-details";
-import { BOT_STATE_LABELS, botStatus, isBusy, type BotCron, type BotState } from "./bot-presence";
+import { BOT_STATE_LABELS, botStatus, type BotCron, type BotState } from "./bot-presence";
 import { reportHandledError } from "./browser-errors";
 import { channelBotAvatar } from "./channels";
 import { liveTimer, plainText, syncLiveTimers, whenLabel } from "./chat-row";
@@ -27,7 +27,6 @@ import { fetchFacts, type Fact } from "./memory";
 import { activityOf, recencyGroup, rowIndicators } from "./session-list";
 import {
   liveThreads,
-  loadWaitingSessions,
   moreConversations,
   needsYou,
   openSession,
@@ -36,7 +35,6 @@ import {
   sessionTitle,
   showsUnread,
   shownSessions,
-  waitingFooter,
 } from "./sessions";
 import { appState, botRailLayout } from "./shell-state";
 import { renderSidebarTop, replacePanePreservingFocus, switchView } from "./shell";
@@ -188,7 +186,7 @@ function factRow(fact: Fact): TemplateResult {
 
 function drawActivity(needs: readonly CoreSession[], live: ReadonlySet<string>): void {
   if (appState.currentView !== "activity" || !appState.mainEl) return;
-  const work = botsOf(shownSessions(), live).filter((entry) => isBusy(entry.state));
+  const work = botsOf(shownSessions(), live).filter((entry) => entry.state === "working");
   const upcoming = botRoutines();
   const remembered = todaysFacts();
   const tabs: Array<[Filter, string, number | null]> = [
@@ -200,9 +198,7 @@ function drawActivity(needs: readonly CoreSession[], live: ReadonlySet<string>):
   ];
   const shows = (group: Filter): boolean => filter === "all" || filter === group;
   const groups = [
-    shows("needs") && needs.length
-      ? { label: "Needs you", body: html`${listRowsTpl(needs.map(needsRow))}${waitingFooter()}` }
-      : null,
+    shows("needs") && needs.length ? { label: "Needs you", body: listRowsTpl(needs.map(needsRow)) } : null,
     shows("working") && work.length
       ? {
           label: "Bots working now",
@@ -249,7 +245,7 @@ function drawActivity(needs: readonly CoreSession[], live: ReadonlySet<string>):
           ? listGroupsTpl(groups)
           : html`<div class="empty compact">Nothing needs you, and no bot is working.</div>`
       }
-      ${moreConversations()}`,
+      ${shows("needs") || shows("working") ? moreConversations() : nothing}`,
     host,
   );
   syncLiveTimers();
@@ -272,12 +268,7 @@ export async function renderActivity(): Promise<void> {
   notice = "";
   syncActivity();
   loadPersonalRoutines();
-  const [memory] = await Promise.allSettled([
-    fetchFacts(),
-    loadWaitingSessions(),
-    refreshSessions({ silent: true }),
-    ensureContexts(),
-  ]);
+  const [memory] = await Promise.allSettled([fetchFacts(), refreshSessions({ silent: true }), ensureContexts()]);
   if (seq !== appState.viewRenderSeq || appState.currentView !== "activity") return;
   if (memory.status === "fulfilled") facts = memory.value;
   else {
