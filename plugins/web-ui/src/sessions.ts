@@ -145,7 +145,7 @@ import { reportSessionSwitch } from "./browser-errors.ts";
 import { emptySelection, pruneSelection, selectionClick, type SessionSelection } from "./session-select";
 import { beginBotDrag, botDropHandlers, endBotDrag, SESSION_DRAG_TYPE } from "./bot-drop";
 import { drawBotSidebar } from "./bot-sidebar";
-import { closeBotDetails, resetBotRail, returnToMainChat } from "./bot-details";
+import { asksViewer, closeBotDetails, resetBotRail, returnToMainChat } from "./bot-details";
 import { syncActivity } from "./activity";
 import { glide, liveTimer, syncLiveTimers, whenLabel } from "./chat-row";
 import { SESSION_COLORS, sessionMenuTpl } from "./session-menu";
@@ -1286,8 +1286,10 @@ function groupedRows(list: RecentItem[], shownThreads: ReadonlySet<string>): Tem
   return html`${repeat(shown, itemKey, (item) => recentItem(item, shownThreads))}`;
 }
 
+const awaitsViewer = (s: CoreSession): boolean => !botRailLayout() || asksViewer(s);
+
 export function rowLead(s: CoreSession, ind: RowIndicators, source = true): TemplateResult | typeof nothing {
-  if (ind.awaiting)
+  if (ind.awaiting && awaitsViewer(s))
     return html`<span
       class="awaiting-mark"
       role="img"
@@ -1357,7 +1359,7 @@ export function sessionRow(s: CoreSession, projectChild = false, source = true):
     chatSurfaceOf(s)?.label ?? (surface === "core" ? surface : null),
     context,
     working ? "agent is working" : null,
-    s.awaitingInput ? "waiting for your reply" : null,
+    s.awaitingInput && awaitsViewer(s) ? "waiting for your reply" : null,
     readOnly ? "read-only" : null,
     showsUnread(s) ? "unread" : null,
     s.pinned ? "pinned" : null,

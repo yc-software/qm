@@ -1,7 +1,16 @@
 import type { TemplateResult } from "lit";
 import { SHARED_BOT } from "../../chassis/src/main-chat";
 import { isSharedChatScope } from "../../chassis/src/shared-chat-scope";
-import { botKeyIn, botsOf, PERSONAL_BOT, railAvatar, railBotOf, showBotDetails, type BotWork } from "./bot-details";
+import {
+  asksViewer,
+  botKeyIn,
+  botsOf,
+  PERSONAL_BOT,
+  railAvatar,
+  railBotOf,
+  showBotDetails,
+  type BotWork,
+} from "./bot-details";
 import { botAvatarTpl, botState } from "./bot-presence";
 import { contextsState, scopeGlyph, scopeTitle } from "./contexts";
 import type { CoreContext, CoreSession } from "./core-bridge";
@@ -113,7 +122,7 @@ export function channelBotAvatar(entry: Pick<BotWork, "bot" | "state">, size: nu
 
 export function sessionBotAvatar(session: CoreSession, live: ReadonlySet<string>, size: number): TemplateResult {
   const mark = rowIndicators(session, live);
-  const state = botState(mark.working, mark.awaiting, false);
+  const state = botState(mark.working, mark.awaiting && asksViewer(session), false);
   return channelBotAvatar({ bot: railBotOf(botKeyIn(session)), state }, size);
 }
 

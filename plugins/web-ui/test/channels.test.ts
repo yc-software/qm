@@ -129,7 +129,13 @@ test("the bots column lists channels with their busy bots, and a channel opens w
     assert.equal(panel.querySelector(".bot-details-name")?.textContent, "launch");
     assert.equal(panel.querySelector(".bot-details-attention")?.textContent?.trim(), "1 thing needs you");
     assert.deepEqual(texts("#bot-details .channel-line .tl"), ["QM", "Launch Desk", "Design Critic"]);
-    assert.deepEqual(texts("#bot-details .session-row[data-session-id] .tl"), ["post", "review", "draft"]);
+    assert.deepEqual(texts("#bot-details .session-row[data-session-id] .tl"), ["post", "draft", "review"]);
+    assert.deepEqual(
+      [...panel.querySelectorAll(".awaiting-mark")].map((mark) =>
+        mark.closest("[data-session-id]")?.getAttribute("data-session-id"),
+      ),
+      ["post"],
+    );
     assert.deepEqual(texts("#bot-details .channel-line .channel-line-sub"), [
       "Working · draft",
       "Needs you · post",

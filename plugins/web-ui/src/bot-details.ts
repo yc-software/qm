@@ -332,7 +332,7 @@ export function sessionRows(
   live: ReadonlySet<string>,
   inContext = false,
 ): TemplateResult[] {
-  const waiting = new Set(waitingSessions(sessions, live));
+  const waiting = new Set(waitingSessions(sessions, live).filter(asksViewer));
   return [...sessions]
     .sort((a, b) => Number(waiting.has(b)) - Number(waiting.has(a)) || activityOf(b) - activityOf(a))
     .map((session) => sessionRow(session, inContext));
