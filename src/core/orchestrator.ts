@@ -45,7 +45,7 @@ import {
   storedContext,
   hiddenFromBotWork,
 } from "../sessions/session-syscalls.ts";
-import { isMainChat, mainChatFrame, reportToMainChat } from "../sessions/main-chat.ts";
+import { botFirstEnabled, isMainChat, mainChatFrame, reportToMainChat } from "../sessions/main-chat.ts";
 import { webUiUrl } from "../util/conversation-links.ts";
 import {
   type DocumentInput,
@@ -1211,7 +1211,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       let modeFrame = applyPromptVars(frameMd, frameVars);
       if (mainChat) modeFrame += mainChatFrame(webUiUrl(deps.publicWebUrl, "/s/"));
       const reportTo = input.reportTo ?? storedSession?.spawnMeta?.reportTo;
-      if (reportTo && !mainChat) modeFrame += reportToMainChat(reportTo);
+      if (reportTo && !mainChat && (await botFirstEnabled(deps.featureFlags, actor.id)))
+        modeFrame += reportToMainChat(reportTo);
       if (delegateWork)
         modeFrame +=
           "\n\nKeep this conversation responsive. You cannot execute commands yourself. Delegate all substantial work (research, coding, computation, or multi-step investigations) with subagents open and a short colleague-to-colleague brief. Handle quick answers, status requests, and coordination yourself. Do not substitute other tools for command execution or do substantial work inline. After dispatching, end this turn promptly; subagent completion durably wakes you to collect and report the result. Do not wait or poll for subagents. Relay new user instructions to a still-running subagent with subagents send_message, or open a fresh one. Describe progress and results naturally without explaining the delegation machinery.";
@@ -1373,12 +1374,13 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         {
           ...(input.surfaceOrigin ? { surfaceBinding: input.surfaceOrigin } : {}),
           ...((ownsSessionContext(conversation.threadRef, input) && !isResumedRootSession) ||
-          (sessionTurn &&
-            isResumedRootSession &&
-            !storedSessionContext &&
-            !storedSession!.spawnMeta &&
-            !storedSession!.parentSessionId)
-            ? { context: sessionContextOf({ ...input, botActor: botRequest }) }
+          (input.reportTo && isResumedRootSession && !storedSessionContext)
+            ? {
+                context: {
+                  ...sessionContextOf({ ...input, botActor: botRequest }),
+                  ...(input.reportTo ? { reportTo: input.reportTo } : {}),
+                },
+              }
             : {}),
           ...sessionMode,
         },

@@ -215,7 +215,6 @@ const CARRIED_TURN_FIELDS = [
   "model",
   "thinkingLevel",
   "personaId",
-  "reportTo",
 ] as const;
 type CarriedTurnFields = Pick<SpawnMeta, (typeof CARRIED_TURN_FIELDS)[number] | "fastMode">;
 

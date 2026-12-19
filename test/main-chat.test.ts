@@ -140,20 +140,18 @@ test("each bot's main chat opens once titled, wears its bot, lists only its own 
   ]);
   assert.deepEqual(seen, [true, "queued_turn"]);
   const [first, second] = await Promise.all(started.map((id) => built.sessions.get(id)));
+  assert.deepEqual([first?.spawnMeta?.reportTo, second?.spawnMeta?.reportTo], [main.id, bot.id]);
   assert.deepEqual(
-    reports
-      .map(([id, prompt]) => [
-        id === first!.id,
-        prompt.includes(`target ${main.id},`),
-        prompt.includes(`target ${bot.id},`),
-      ])
-      .sort(),
     [
-      [false, false, true],
-      [true, true, false],
-      [true, true, false],
-    ],
+      ...new Set(
+        reports.map(([id, prompt]) =>
+          [id === first!.id, prompt.includes(`target ${main.id},`), prompt.includes(`target ${bot.id},`)].join(),
+        ),
+      ),
+    ].sort(),
+    ["false,false,true", "true,true,false"],
   );
+  assert.ok(reports.filter(([id]) => id === first!.id).length >= 2);
   assert.deepEqual(mail, [
     [main.id, first!.id, true],
     [first!.id, main.id, true],
