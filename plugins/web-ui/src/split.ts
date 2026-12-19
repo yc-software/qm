@@ -40,8 +40,8 @@ import { tip } from "./tooltip";
 import { personaName, sessionPersonaChip } from "./personas";
 import { botDetailsShown, botHeaderTpl, isMainChat, sessionBot, type RailBot } from "./bot-details";
 import { BotChip } from "./bot-header";
-import { channelHeaderTpl, channelPeople } from "./channel-details";
-import { channelBots, currentChannels, type Channel } from "./channels";
+import { channelHeaderTpl } from "./channel-details";
+import { currentChannels, sessionBotAvatar, type Channel } from "./channels";
 import { fireAndForgetMark } from "./fire-and-forget";
 import { icon } from "./icons";
 import { contextScope, contextsState, scopeCrumb } from "./contexts";
@@ -527,9 +527,21 @@ export function closeSessionSurfaces(sessionId: string): boolean {
   return true;
 }
 
+function besideParentPane(s: CoreSession): string | null {
+  if (!dockApi || !botRailLayout() || s.type === "dm" || !s.parentSessionId || paneShowing(s.id)) return null;
+  const parent = paneShowing(s.parentSessionId);
+  if (!parent) return null;
+  const sibling = dockApi.panels.find((p) => paneSession(p)?.parentSessionId === s.parentSessionId);
+  if (sibling) return sibling.id;
+  if (dockApi.panels.length >= MAX_PANES || dockApi.groups.length >= MAX_TILES) return null;
+  const fresh = addPane({ scopeId: s.scopeId }, { referencePanel: parent.id, direction: "right" });
+  fresh.api.setActive();
+  return fresh.id;
+}
+
 export function splitInterceptsOpen(s: CoreSession): Conversation | null {
   if (!splitState.active || appState.currentView !== "chats") return null;
-  const target = splitState.focusedId ?? dockApi?.panels[0]?.id ?? "";
+  const target = besideParentPane(s) ?? splitState.focusedId ?? dockApi?.panels[0]?.id ?? "";
   const panel = openTargetInPane(target, {
     ...sessionTarget(s.id, s.threadRef),
     params: { scopeId: s.scopeId },
@@ -820,7 +832,7 @@ function computeHeaderSignature(): string {
       const parent = session?.parentSessionId
         ? sessionsState.list.find((row) => row.id === session.parentSessionId)
         : undefined;
-      return `${p.id}|${session?.id ?? ""}|${paneCrumb(p) ?? ""}|${paneTitle(p)}|${paneIsWorking(p)}|${paneBackground(p)?.label ?? ""}|${paneKindBadge(p)}|${session?.parentSessionId ?? ""}|${parent?.title ?? ""}|${session?.personaId ? personaName(session.personaId) : ""}|${session?.fireAndForget ? "fire" : ""}|${paneHeaderExtraKey(session?.id)}|${paneLeadKey(p)}`;
+      return `${p.id}|${session?.id ?? ""}|${paneCrumb(p) ?? ""}|${paneTitle(p)}|${paneIsWorking(p)}|${paneBackground(p)?.label ?? ""}|${paneKindBadge(p)}|${session?.parentSessionId ?? ""}|${parent?.title ?? ""}|${session?.personaId ? personaName(session.personaId) : ""}|${session?.fireAndForget ? "fire" : ""}|${session?.awaitingInput ? "asks" : ""}|${paneHeaderExtraKey(session?.id)}|${paneLeadKey(p)}`;
     })
     .concat(botDetailsShown() ? "details" : "")
     .join("~");
@@ -896,7 +908,7 @@ function paneBot(panel: IDockviewPanel | null): RailBot | undefined {
 
 function paneLead(panel: IDockviewPanel | null): TemplateResult | typeof nothing {
   const channel = paneChannel(panel);
-  if (channel) return channelHeaderTpl(channel, liveThreads());
+  if (channel) return channelHeaderTpl(channel);
   const bot = paneBot(panel);
   return bot ? botHeaderTpl(bot) : nothing;
 }
@@ -904,8 +916,7 @@ function paneLead(panel: IDockviewPanel | null): TemplateResult | typeof nothing
 function paneLeadKey(panel: IDockviewPanel): string {
   const channel = paneChannel(panel);
   if (!channel) return paneBot(panel)?.name ?? "";
-  const bots = channelBots(channel, liveThreads()).map((entry) => `${entry.bot.key}:${entry.state}`);
-  return `${channel.name}|${bots.join(",")}|${channelPeople(channel).length}`;
+  return `${channel.name}|${channel.bots.map((entry) => `${entry.bot.key}:${entry.state}`).join(",")}`;
 }
 
 function paneTitle(panel: IDockviewPanel): string {
@@ -1259,10 +1270,12 @@ class PaneTab implements ITabRenderer {
     const sessionId = panelParams(panel).sessionId ?? paneSession(panel)?.id;
     const parent = sessionId ? sessionParent(sessionId) : undefined;
     const shown = headerSession(panel);
-    const named = !(shown && paneBot(panel) && isMainChat(shown));
+    const named = !(shown && paneBot(panel) && isMainChat(shown)) && paneChannel(panel)?.name !== title;
+    const sharedPane = shown && shown.type !== "dm" && botRailLayout() && (dockApi?.panels.length ?? 0) > 1;
     render(
       html`
-        ${working ? workingMark() : nothing}
+        ${sharedPane ? sessionBotAvatar(shown, liveThreads(), 18) : nothing}
+        ${working && !sharedPane ? workingMark() : nothing}
         ${
           crumb
             ? html`<span class="split-pane-crumb">${crumb}</span><span class="split-pane-crumb-sep">/</span>`

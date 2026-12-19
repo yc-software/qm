@@ -11,6 +11,7 @@ import { icon } from "./icons";
 import { activityOf, rowIndicators, sidebarSessions } from "./session-list";
 import {
   isActiveRow,
+  liveThreads,
   loadScopeSessions,
   openSession,
   renderList,
@@ -20,14 +21,20 @@ import {
   startNewChat,
 } from "./sessions";
 import { switchView } from "./shell";
+import { personasState } from "./shell-state";
 import { focusedPaneSession, singlePaneScopeId } from "./split";
-import { descendantsOf } from "./subagent-activity";
 import { tip } from "./tooltip";
 
-const WEEK_MS = 7 * 86_400_000;
+export const WEEK_MS = 7 * 86_400_000;
 const ROW_BOTS = 3;
 
 type Member = NonNullable<CoreContext["groupMembers"]>[number];
+
+export interface ChannelBot {
+  bot: RailBot;
+  state: BotState;
+  sessions: CoreSession[];
+}
 
 export interface Channel {
   scopeId: string;
@@ -36,85 +43,29 @@ export interface Channel {
   isPrivate: boolean;
   members: readonly Member[];
   sessions: CoreSession[];
+  work: CoreSession[];
+  bots: ChannelBot[];
   sessionCount: number;
   at: number;
 }
 
-export interface ChannelBot {
-  bot: RailBot;
-  state: BotState;
-  sessions: CoreSession[];
-}
-
-let quietOpen = false;
+const quietOpen = new Set<string>();
 
 function plainName(label: string): string {
   return label.startsWith("#") ? label.slice(1) : label;
 }
 
-export function channelsOf(contexts: readonly CoreContext[], sessions: readonly CoreSession[]): Channel[] {
-  const found = new Map<string, Channel>();
-  for (const context of contexts) {
-    if (context.kind === "personal") continue;
-    const people = (context.groupMembers ?? []).map((member) => member.displayName.split(" ")[0]!);
-    found.set(context.scopeId, {
-      scopeId: context.scopeId,
-      kind: context.kind,
-      name: people.length ? people.join(", ") : plainName(sharedContextLabel(context.scopeId, context.name) ?? ""),
-      isPrivate: context.isPrivate === true,
-      members: context.groupMembers ?? [],
-      sessions: [],
-      sessionCount: context.sessionCount,
-      at: context.lastActivityAt ?? 0,
-    });
-  }
-  for (const session of sidebarSessions(sessions)) {
-    if (session.type === "dm" || session.archived) continue;
-    let channel = found.get(session.scopeId);
-    if (!channel) {
-      channel = {
-        scopeId: session.scopeId,
-        kind: session.type,
-        name:
-          session.type === "channel" && session.channelName ? plainName(session.channelName) : sessionTitle(session),
-        isPrivate: false,
-        members: [],
-        sessions: [],
-        sessionCount: 0,
-        at: 0,
-      };
-      found.set(session.scopeId, channel);
-    }
-    channel.sessions.push(session);
-    channel.at = Math.max(channel.at, activityOf(session));
-  }
-  for (const channel of found.values()) {
-    channel.sessions.sort((a, b) => activityOf(b) - activityOf(a));
-    channel.sessionCount = Math.max(channel.sessionCount, channel.sessions.length);
-  }
-  return [...found.values()].sort((a, b) => b.at - a.at);
+export function railBotOf(key: string, bots: readonly RailBot[] = railBots()): RailBot {
+  return bots.find((bot) => bot.key === key) ?? { key, persona: null, name: "Bot" };
 }
 
-export function channelWork(channel: Channel, all: readonly CoreSession[] = sessionsState.list): CoreSession[] {
-  return channel.sessions.flatMap((root) => [
-    root,
-    ...descendantsOf(all, root.id)
-      .map(({ session }) => session)
-      .filter((session) => !session.archived),
-  ]);
-}
-
-export function channelBots(channel: Channel, live: ReadonlySet<string>, bots = railBots()): ChannelBot[] {
+function botsOf(work: readonly CoreSession[], live: ReadonlySet<string>, bots: readonly RailBot[]): ChannelBot[] {
   const found = new Map<string, ChannelBot>();
-  for (const session of channelWork(channel)) {
+  for (const session of work) {
     const key = session.personaId ?? PERSONAL_BOT;
     let entry = found.get(key);
     if (!entry) {
-      entry = {
-        bot: bots.find((bot) => bot.key === key) ?? { key, persona: null, name: "Bot" },
-        state: "resting",
-        sessions: [],
-      };
+      entry = { bot: railBotOf(key, bots), state: "resting", sessions: [] };
       found.set(key, entry);
     }
     entry.sessions.push(session);
@@ -131,11 +82,99 @@ export function channelBots(channel: Channel, live: ReadonlySet<string>, bots = 
   return [...found.values()].sort((a, b) => rank(b.state) - rank(a.state) || a.bot.name.localeCompare(b.bot.name));
 }
 
+function channelsOf(
+  contexts: readonly CoreContext[],
+  sessions: readonly CoreSession[],
+  live: ReadonlySet<string>,
+): Channel[] {
+  const found = new Map<string, Channel>();
+  for (const context of contexts) {
+    if (context.kind === "personal") continue;
+    const people = (context.groupMembers ?? []).map((member) => member.displayName.split(" ")[0]!);
+    found.set(context.scopeId, {
+      scopeId: context.scopeId,
+      kind: context.kind,
+      name: people.length ? people.join(", ") : plainName(sharedContextLabel(context.scopeId, context.name) ?? ""),
+      isPrivate: context.isPrivate === true,
+      members: context.groupMembers ?? [],
+      sessions: [],
+      work: [],
+      bots: [],
+      sessionCount: context.sessionCount,
+      at: context.lastActivityAt ?? 0,
+    });
+  }
+  const open = sessions.filter((session) => !session.archived);
+  for (const session of sidebarSessions(open)) {
+    if (session.type === "dm") continue;
+    let channel = found.get(session.scopeId);
+    if (!channel) {
+      channel = {
+        scopeId: session.scopeId,
+        kind: session.type,
+        name:
+          session.type === "channel" && session.channelName ? plainName(session.channelName) : sessionTitle(session),
+        isPrivate: false,
+        members: [],
+        sessions: [],
+        work: [],
+        bots: [],
+        sessionCount: 0,
+        at: 0,
+      };
+      found.set(session.scopeId, channel);
+    }
+    channel.sessions.push(session);
+    channel.at = Math.max(channel.at, activityOf(session));
+  }
+  const children = new Map<string, CoreSession[]>();
+  for (const session of open) {
+    if (!session.parentSessionId) continue;
+    const siblings = children.get(session.parentSessionId);
+    if (siblings) siblings.push(session);
+    else children.set(session.parentSessionId, [session]);
+  }
+  const bots = railBots();
+  for (const channel of found.values()) {
+    channel.sessions.sort((a, b) => activityOf(b) - activityOf(a));
+    channel.sessionCount = Math.max(channel.sessionCount, channel.sessions.length);
+    const seen = new Set<string>();
+    const queue = [...channel.sessions];
+    for (let session = queue.shift(); session; session = queue.shift()) {
+      if (seen.has(session.id)) continue;
+      seen.add(session.id);
+      channel.work.push(session);
+      queue.push(...(children.get(session.id) ?? []));
+    }
+    channel.bots = botsOf(channel.work, live, bots);
+  }
+  return [...found.values()].sort((a, b) => b.at - a.at);
+}
+
+let memo: { key: readonly unknown[]; channels: Channel[] } | null = null;
+
+export function currentChannels(): Channel[] {
+  const live = liveThreads();
+  const key = [sessionsState.list, contextsState.list, personasState.list, sessionsState.webOnly, [...live].join("|")];
+  if (memo && memo.key.every((part, i) => part === key[i])) return memo.channels;
+  const sessions = sessionsState.webOnly
+    ? sessionsState.list.filter((session) => session.surface === "web")
+    : sessionsState.list;
+  memo = { key, channels: channelsOf(contextsState.list, sessions, live) };
+  return memo.channels;
+}
+
 export function channelBotAvatar(entry: Pick<ChannelBot, "bot" | "state">, size: number): TemplateResult {
   const { bot, state } = entry;
   const shown = state === "resting" ? null : state;
   if (bot.persona || bot.key === PERSONAL_BOT) return railAvatar(bot, size, shown);
   return botAvatarTpl({ id: bot.key }, size, shown);
+}
+
+export function sessionBotAvatar(session: CoreSession, live: ReadonlySet<string>, size: number): TemplateResult {
+  const mark = rowIndicators(session, live);
+  const state = botState(mark.working, mark.awaiting, false);
+  return channelBotAvatar({ bot: railBotOf(session.personaId ?? PERSONAL_BOT), state }, size);
 }
 
 export function channelGlyph(channel: Pick<Channel, "kind" | "isPrivate">, size: number): TemplateResult {
@@ -168,8 +207,8 @@ export async function openChannel(channel: Channel): Promise<void> {
   }
 }
 
-function channelRow(channel: Channel, active: boolean, live: ReadonlySet<string>): TemplateResult {
-  const busy = channelBots(channel, live).filter((entry) => entry.state !== "resting");
+function channelRow(channel: Channel, active: boolean): TemplateResult {
+  const busy = channel.bots.filter((entry) => entry.state !== "resting");
   const unread = channel.sessions.filter(showsUnread).length;
   const group = channel.kind === "group";
   const label = `${group ? "Open" : "Open channel"} ${channel.name}${unread ? `, ${unread} unread` : ""}`;
@@ -191,20 +230,20 @@ function channelRow(channel: Channel, active: boolean, live: ReadonlySet<string>
   </button>`;
 }
 
-function isCurrent(channel: Channel, active: boolean, live: ReadonlySet<string>): boolean {
+function isCurrent(channel: Channel, active: boolean): boolean {
   return (
     active ||
     channel.at >= Date.now() - WEEK_MS ||
     channel.sessions.some(showsUnread) ||
-    channelBots(channel, live).some((entry) => entry.state !== "resting")
+    channel.bots.some((entry) => entry.state !== "resting")
   );
 }
 
 function section(
   title: string,
+  noun: string,
   channels: readonly Channel[],
   shown: string | null,
-  live: ReadonlySet<string>,
   action: TemplateResult | typeof nothing = nothing,
 ): TemplateResult | typeof nothing {
   if (!channels.length) return nothing;
@@ -212,11 +251,11 @@ function section(
     repeat(
       list,
       (channel) => channel.scopeId,
-      (channel) => channelRow(channel, channel.scopeId === shown, live),
+      (channel) => channelRow(channel, channel.scopeId === shown),
     );
-  const quiet = channels.filter((channel) => !isCurrent(channel, channel.scopeId === shown, live));
+  const quiet = channels.filter((channel) => !isCurrent(channel, channel.scopeId === shown));
   const current = channels.filter((channel) => !quiet.includes(channel));
-  const noun = title === "Channels" ? "channel" : "conversation";
+  const open = quietOpen.has(title);
   return html`<section class="channel-section" aria-label=${title}>
     <div class="channel-section-head">
       <h2>${title}</h2>
@@ -228,26 +267,22 @@ function section(
         ? html`<button
               class="archived-toggle"
               type="button"
-              aria-expanded=${quietOpen ? "true" : "false"}
+              aria-expanded=${open ? "true" : "false"}
               @click=${() => {
-                quietOpen = !quietOpen;
+                if (!quietOpen.delete(title)) quietOpen.add(title);
                 renderList();
               }}
             >
-              ${icon(quietOpen ? ChevronDown : ChevronRight, 14)}
+              ${icon(open ? ChevronDown : ChevronRight, 14)}
               <span>${quiet.length} more ${quiet.length === 1 ? noun : `${noun}s`} with no updates this week</span>
             </button>
-            ${quietOpen ? rows(quiet) : nothing}`
+            ${open ? rows(quiet) : nothing}`
         : nothing
     }
   </section>`;
 }
 
-export function channelSections(
-  channels: readonly Channel[],
-  shown: string | null,
-  live: ReadonlySet<string>,
-): unknown {
+export function channelSections(channels: readonly Channel[], shown: string | null): unknown {
   const used = channels.filter((channel) => channel.sessionCount > 0 || channel.scopeId === shown);
   const browse = html`<button
     class="icon-btn"
@@ -261,23 +296,16 @@ export function channelSections(
   return [
     section(
       "Channels",
+      "channel",
       used.filter((channel) => channel.kind === "channel"),
       shown,
-      live,
       browse,
     ),
     section(
       "Direct messages",
+      "conversation",
       used.filter((channel) => channel.kind === "group"),
       shown,
-      live,
     ),
   ];
-}
-
-export function currentChannels(sessions: readonly CoreSession[] = sessionsState.list): Channel[] {
-  return channelsOf(
-    contextsState.list,
-    sessions.filter((session) => !session.archived),
-  );
 }

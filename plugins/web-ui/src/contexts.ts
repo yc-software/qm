@@ -20,15 +20,7 @@ import { actionSnippet, fieldSelect, formatBytes, menuSelect, relTime } from "./
 import { chatSurfaceMark } from "./surface-mark";
 import { icon } from "./icons";
 import { appState, botRailLayout, replacePanePreservingFocus, switchView, syncUrlFromState } from "./shell";
-import {
-  groupDmTitle,
-  liveThreads,
-  loadScopeSessions,
-  openSession,
-  refreshSessions,
-  sessionsState,
-  startNewChat,
-} from "./sessions";
+import { groupDmTitle, loadScopeSessions, openSession, refreshSessions, sessionsState, startNewChat } from "./sessions";
 import { activityOf, sidebarSessions, surfaceOf } from "./session-list";
 import type { WebhookView } from "./webhooks";
 import type { CronView } from "./crons";
@@ -40,7 +32,7 @@ import { tip } from "./tooltip";
 import { scopeName } from "./scope-labels";
 import { groupAvatarStackTpl } from "./group-avatars";
 import { browseChannel, browsedScope } from "./channel-details";
-import { channelBotAvatar, channelBots, currentChannels, type Channel } from "./channels";
+import { channelBotAvatar, currentChannels, type Channel } from "./channels";
 
 interface ScopeFile {
   id: string;
@@ -290,7 +282,6 @@ function gridTpl(): TemplateResult {
     );
   };
   const contexts = contextsState.list.filter(matches);
-  const live = liveThreads();
   const channels = new Map(botRailLayout() ? currentChannels().map((channel) => [channel.scopeId, channel]) : []);
   const groupOf = (context: CoreContext) => (context.kind === "personal" ? "personal" : "shared");
   const groups = [
@@ -309,7 +300,7 @@ function gridTpl(): TemplateResult {
             <div class="project-group-head">
               ${g.label} <span class="project-group-count">· ${g.items.length}</span>
             </div>
-            ${g.items.map((context) => contextRow(context, channels.get(context.scopeId), live))}
+            ${g.items.map((context) => contextRow(context, channels.get(context.scopeId)))}
           </section>`,
       )}
     </div>`;
@@ -354,12 +345,12 @@ function gridTpl(): TemplateResult {
   `;
 }
 
-function contextRow(c: CoreContext, channel: Channel | undefined, live: ReadonlySet<string>): TemplateResult {
+function contextRow(c: CoreContext, channel: Channel | undefined): TemplateResult {
   const { title, glyph } = contextMeta(c);
   const count = c.sessionCount === 1 ? "1 conversation" : `${c.sessionCount} conversations`;
   const meta = [count, c.lastActivityAt ? `active ${relTime(c.lastActivityAt)}` : ""].filter(Boolean).join(" · ");
   const browsed = channel !== undefined && browsedScope() === c.scopeId;
-  const bots = channel ? channelBots(channel, live) : [];
+  const bots = channel?.bots ?? [];
   return html`
     <button
       class="context-row ${browsed ? "browsed" : ""}"

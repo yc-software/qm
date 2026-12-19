@@ -8,6 +8,10 @@
 .bot-rail .bot-shared {
   padding: 0;
 }
+.bot-strays {
+  padding: 0 8px;
+  contain: inline-size;
+}
 .channel-section-head {
   display: flex;
   align-items: center;
@@ -85,6 +89,7 @@
   margin-left: 3px;
 }
 .channel-row-tail .bot-presence,
+.split-pane-title > .bot-avatar .bot-presence,
 .pane-channel-chip .bot-presence {
   right: -2px;
   bottom: -2px;
@@ -236,7 +241,11 @@
   border-width: 1.5px;
 }
 .channel-row-tail .bot-presence::after,
+.split-pane-title > .bot-avatar .bot-presence::after,
 .pane-channel-chip .bot-presence::after,
 .context-row-bots .bot-presence::after {
   display: none;
+}
+.split-pane-title > .bot-avatar {
+  margin-right: 6px;
 }

@@ -2,8 +2,9 @@ import "./activity.css";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { Inbox } from "lucide";
 import { errMessage } from "../../chassis/src/errors";
-import { openBot, PERSONAL_BOT, railAvatar, railBots, type RailBot } from "./bot-details";
-import { BOT_STATE_LABELS, botAvatarTpl, type BotState } from "./bot-presence";
+import { openBot, PERSONAL_BOT, type RailBot } from "./bot-details";
+import { BOT_STATE_LABELS, type BotState } from "./bot-presence";
+import { channelBotAvatar, railBotOf } from "./channels";
 import { liveTimer, plainText, syncLiveTimers, whenLabel } from "./chat-row";
 import { contextsState, ensureContexts, scopeCrumb } from "./contexts";
 import type { CoreSession } from "./core-bridge";
@@ -61,13 +62,8 @@ export function resetActivity(): void {
   notice = "";
 }
 
-function botOf(key: string): RailBot {
-  return railBots().find((bot) => bot.key === key) ?? { key, persona: null, name: "Bot" };
-}
-
-function avatar(bot: RailBot, size: number, state: BotState | null = null): TemplateResult {
-  if (bot.persona || bot.key === PERSONAL_BOT) return railAvatar(bot, size, state);
-  return botAvatarTpl({ id: bot.key }, size, state);
+function avatar(bot: RailBot, size: number, state: BotState = "resting"): TemplateResult {
+  return channelBotAvatar({ bot, state }, size);
 }
 
 function liveSessions(): CoreSession[] {
@@ -105,7 +101,7 @@ function botWork(live: ReadonlySet<string>): BotWork[] {
     const key = session.personaId ?? PERSONAL_BOT;
     let entry = found.get(key);
     if (!entry) {
-      entry = { bot: botOf(key), working: [], waiting: [] };
+      entry = { bot: railBotOf(key), working: [], waiting: [] };
       found.set(key, entry);
     }
     (mark.working ? entry.working : entry.waiting).push(session);
@@ -124,7 +120,7 @@ function botRoutines(): BotRoutines[] {
     if (at === null) continue;
     const key = owner.get(cron.id) ?? PERSONAL_BOT;
     const entry = found.get(key);
-    if (!entry) found.set(key, { bot: botOf(key), next: cron, at, more: 0 });
+    if (!entry) found.set(key, { bot: railBotOf(key), next: cron, at, more: 0 });
     else {
       entry.more += 1;
       if (at < entry.at) Object.assign(entry, { next: cron, at });
@@ -146,7 +142,7 @@ function placeOf(session: CoreSession): string {
 }
 
 function needsRow(session: CoreSession): TemplateResult {
-  const bot = botOf(session.personaId ?? PERSONAL_BOT);
+  const bot = railBotOf(session.personaId ?? PERSONAL_BOT);
   const mentioned = showsUnread(session) && session.mentions;
   const preview = replyPreviews.get(session.id) ?? session.replyPreview ?? "";
   return html`<button class="list-row activity-row" type="button" @click=${() => void openSession(session)}>
@@ -225,7 +221,7 @@ function routineRow(entry: BotRoutines): TemplateResult {
 
 function factRow(fact: Fact): TemplateResult {
   return html`<button class="list-row activity-row" type="button" @click=${() => switchView("memory")}>
-    ${avatar(botOf(PERSONAL_BOT), 32)}
+    ${avatar(railBotOf(PERSONAL_BOT), 32)}
     <span class="activity-text">
       <span class="activity-line"><b>${brandName()} remembered</b></span>
       <span class="activity-preview" dir="auto">${fact.text}</span>

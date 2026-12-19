@@ -4,15 +4,7 @@ import { ChevronRight, Clock, FileText, MessagesSquare, Plus, Rocket, Settings2,
 import { botDetailsShown, showBotDetails } from "./bot-details";
 import { BOT_STATE_LABELS } from "./bot-presence";
 import { reportHandledError } from "./browser-errors";
-import {
-  channelBotAvatar,
-  channelBots,
-  channelGlyph,
-  channelWork,
-  openChannel,
-  type Channel,
-  type ChannelBot,
-} from "./channels";
+import { channelBotAvatar, channelGlyph, openChannel, type Channel, type ChannelBot } from "./channels";
 import { liveTimer, whenLabel } from "./chat-row";
 import {
   contextsState,
@@ -96,13 +88,13 @@ function load(channel: Channel): void {
       .catch((error: unknown) => reportHandledError("web:channel_sessions", error));
 }
 
-export function channelPeople(channel: Channel): readonly ChatMember[] {
+function channelPeople(channel: Channel): readonly ChatMember[] {
   return chatRoom(channel.scopeId, channel.sessions[0]?.id ?? null)?.members ?? [];
 }
 
 function visibility(channel: Channel): string {
   if (channel.kind === "group") return "Only the people here";
-  return channel.isPrivate ? "Private channel" : "Open channel";
+  return channel.isPrivate ? "Private channel" : "Public channel";
 }
 
 function waitingOf(work: readonly CoreSession[], live: ReadonlySet<string>): CoreSession[] {
@@ -253,9 +245,8 @@ function peopleTpl(people: readonly ChatMember[]): TemplateResult | typeof nothi
 }
 
 function detailsTpl(channel: Channel, live: ReadonlySet<string>): TemplateResult {
-  const work = channelWork(channel);
+  const { work, bots } = channel;
   const waiting = waitingOf(work, live);
-  const bots = channelBots(channel, live);
   const people = channelPeople(channel);
   const found = resources.get(channel.scopeId);
   const listed = contextsState.list.some((context) => context.scopeId === channel.scopeId);
@@ -345,10 +336,9 @@ export function drawChannelDetails(host: HTMLElement, channel: Channel, live: Re
   render(detailsTpl(channel, live), host);
 }
 
-export function channelHeaderTpl(channel: Channel, live: ReadonlySet<string>): TemplateResult {
+export function channelHeaderTpl(channel: Channel): TemplateResult {
   const open = botDetailsShown();
-  const bots = channelBots(channel, live);
-  const people = channelPeople(channel);
+  const { bots } = channel;
   return html`<button
     class="pane-bot pane-channel"
     type="button"
@@ -371,11 +361,6 @@ export function channelHeaderTpl(channel: Channel, live: ReadonlySet<string>): T
               >${bots.length} ${bots.length === 1 ? "bot" : "bots"}</span
             ></span
           >`
-        : nothing
-    }
-    ${
-      people.length
-        ? html`<span class="pane-channel-chip">${groupAvatarStackTpl(people)}<span>${people.length}</span></span>`
         : nothing
     }
   </button>`;

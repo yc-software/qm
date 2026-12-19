@@ -20,8 +20,7 @@ import {
 import { botDropHandlers, SESSION_DRAG_TYPE } from "./bot-drop";
 import { BOT_STATE_LABELS, type BotState } from "./bot-presence";
 import { browsedScope, drawChannelDetails } from "./channel-details";
-import { activeChannel, channelSections, channelsOf } from "./channels";
-import { contextsState } from "./contexts";
+import { activeChannel, channelSections, currentChannels, WEEK_MS } from "./channels";
 import type { CoreSession } from "./core-bridge";
 import { icon } from "./icons";
 import { plainText, whenLabel } from "./chat-row";
@@ -31,6 +30,7 @@ import {
   personaMenuPopover,
   renderList,
   replyPreviews,
+  sessionRow,
   sessionsState,
   showsUnread,
   toggleSessionMenu,
@@ -41,7 +41,6 @@ import { appState, personasState } from "./shell-state";
 import { tip } from "./tooltip";
 
 const AVATAR_SIZE = 32;
-const WEEK_MS = 7 * 86_400_000;
 
 interface Contact {
   bot: RailBot;
@@ -52,6 +51,7 @@ interface Contact {
 }
 
 let quietOpen = false;
+let straysOpen = false;
 let drawnNeeds = 0;
 
 function contactOf(bot: RailBot, sessions: readonly CoreSession[], live: ReadonlySet<string>): Contact {
@@ -141,6 +141,11 @@ function contactRow(contact: Contact, active: boolean): TemplateResult {
   `;
 }
 
+function toggleStrays(): void {
+  straysOpen = !straysOpen;
+  renderList();
+}
+
 function toggleQuiet(): void {
   quietOpen = !quietOpen;
   renderList();
@@ -164,7 +169,8 @@ export function drawBotSidebar(host: HTMLElement, sessions: readonly CoreSession
   }
   for (const [key, subagents] of subagentsByBot()) byBot.set(key, [...(byBot.get(key) ?? []), ...subagents]);
   const sessionsOf = (key: string): CoreSession[] => byBot.get(key) ?? [];
-  const channels = channelsOf(contextsState.list, sessions);
+  const strays = sessions.filter((session) => session.type === "dm" && !botKeyOf(session, known));
+  const channels = currentChannels();
   const details = appState.botDetailsEl;
   let channel = channels.find((candidate) => candidate.scopeId === browsedScope());
   if (!botOpening() && appState.currentView === "chats") channel = activeChannel(channels);
@@ -240,8 +246,22 @@ export function drawBotSidebar(host: HTMLElement, sessions: readonly CoreSession
         @dragleave=${unbot.dragleave}
         @drop=${unbot.drop}
       >
-        ${channelSections(channels, channel?.scopeId ?? null, live)}
+        ${channelSections(channels, channel?.scopeId ?? null)}
       </div>
+      ${
+        strays.length
+          ? html`<button
+                class="archived-toggle"
+                type="button"
+                aria-expanded=${straysOpen ? "true" : "false"}
+                @click=${toggleStrays}
+              >
+                ${icon(straysOpen ? ChevronDown : ChevronRight, 14)}
+                <span>Chats with other bots</span>
+              </button>
+              ${straysOpen ? html`<div class="bot-strays">${strays.map((session) => sessionRow(session))}</div>` : nothing}`
+          : nothing
+      }
       ${problem ? html`<div class="empty" role="alert" style="padding:16px">${problem}</div>` : nothing}
     `,
     host,
