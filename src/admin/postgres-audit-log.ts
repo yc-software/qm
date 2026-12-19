@@ -185,7 +185,11 @@ export function createPostgresAuditLog(connectionString: string): AuditLog {
             return Number(row!.n) < sample.length * 1.5;
           };
           if (!found.length) return [];
-          const long = found.some((key) => Buffer.byteLength(only) + Buffer.byteLength(key) > COMPACT_KEY_BYTES);
+          const scopeBytes = scopeLabel === undefined ? 0 : Buffer.byteLength(scopeLabel);
+          const long = found.some(
+            (key) => scopeBytes + Buffer.byteLength(only) + Buffer.byteLength(key) > COMPACT_KEY_BYTES,
+          );
+          const compact = scopeLabel === undefined ? COMPACT : `octet_length(scope_label) + ${COMPACT}`;
           const byKey =
             !long &&
             (found.length <= PROBED_KEYS ||
@@ -200,9 +204,9 @@ export function createPostgresAuditLog(connectionString: string): AuditLog {
             });
           }
           return windowed(
-            (params) => `resource = ANY($${params.push(found)}::text[]) AND ${COMPACT}`,
+            (params) => `resource = ANY($${params.push(found)}::text[]) AND ${compact}`,
             (params, page) => {
-              const where = `${filter(params)} AND resource = k.key AND ${COMPACT}`;
+              const where = `${filter(params)} AND resource = k.key AND ${compact}`;
               return `SELECT top.* FROM unnest($${params.push(found)}::text[]) k(key) CROSS JOIN LATERAL (
                 SELECT at, id FROM audit_log WHERE ${where} ${order} LIMIT ${page}
               ) top ${order} LIMIT ${page}`;

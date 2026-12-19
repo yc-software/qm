@@ -4413,7 +4413,7 @@ CREATE INDEX audit_log_by_scope_action ON public.audit_log USING btree (tenant_i
 
 CREATE INDEX audit_log_by_scope_at ON public.audit_log USING btree (scope_label, at DESC);
 
-CREATE INDEX audit_log_by_scope_resource ON public.audit_log USING btree (tenant_id, scope_label, action, resource, at DESC, id DESC) WHERE ((octet_length(action) + octet_length(resource)) <= 2000);
+CREATE INDEX audit_log_by_scope_resource ON public.audit_log USING btree (tenant_id, scope_label, action, resource, at DESC, id DESC) WHERE (((octet_length(scope_label) + octet_length(action)) + octet_length(resource)) <= 2000);
 
 CREATE INDEX audit_log_resource_trgm ON public.audit_log USING gin (tenant_id, resource public.gin_trgm_ops);
 
@@ -6095,5 +6095,5 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0066-p
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0067-session-counts', '5dfde0eb5455c6072dce9e3397d128e587119f4446b0c609435a176b7a5f110d');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0068-backfill-session-counts', 'c3f7a184315d39ffe29a8a7913685735cd66815739052c4c2a93666aca2d0329');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0069-audit-resources-trgm', 'fa9dc028066ec697eb3d8f4d9ca927d42e20015566db8f2bb75df644b867fcd9');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0070-audit-log-scope-resource', '51e1c38e61f591d57606f84a2a0d54ae4fd2adf39477b11be2b3fb28be47f579');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0070-audit-log-scope-resource', '1319be8decb69ac8719560ede564f674663d88df5686de5f04d545c618952b82');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0071-audit-log-scope-action', '7eb959cece5582137f9dc25c45b2704651aea76bc23124dccc419c6c2d411be6');

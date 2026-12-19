@@ -137,6 +137,13 @@ test("pg audit log: broad and sparse filters preserve ties, repeated keys and ot
       details,
     );
   }
+  const wide = scopeId("channel", "C".repeat(1990));
+  log.record(testTenant, { ...ev(20, action, wide), resource: "file-9", detail: "wide" });
+  const scoped = await log.tail(testTenant, { action, resourceContains: "file-9", limit: 5, scopeLabel: wide });
+  assert.deepEqual(
+    scoped.map((e) => e.detail),
+    ["wide"],
+  );
 });
 
 test("pg audit log: busy keys page exactly whether the recent rate predicts the page or not", { skip }, async () => {
