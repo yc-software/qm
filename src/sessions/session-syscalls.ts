@@ -45,7 +45,6 @@ import {
 import type { SessionStore } from "./session-store.ts";
 import type { SwarmService } from "../swarms/swarm-service.ts";
 import type { Tenant } from "../tenants/context.ts";
-import { reportToMainChat } from "./main-chat.ts";
 import { xmlAttrEscape, xmlEscape } from "../util/message-tag.ts";
 import { isPeerMessage, wakeOwnParent, wakePeer } from "./subagent-mail.ts";
 import {
@@ -216,6 +215,7 @@ const CARRIED_TURN_FIELDS = [
   "model",
   "thinkingLevel",
   "personaId",
+  "reportTo",
 ] as const;
 type CarriedTurnFields = Pick<SpawnMeta, (typeof CARRIED_TURN_FIELDS)[number] | "fastMode">;
 
@@ -1626,8 +1626,8 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
               sessionSenderId: binding.session.id,
               ...(binding.request.runId ? { delegatingRunId: binding.request.runId } : {}),
               ...(input.fork ? { forkOf: binding.session.id } : {}),
-              ...(text ? { text: coordinated ? text + reportToMainChat(binding.session.id) : text } : {}),
-              ...(text && coordinated ? { displayText: text } : {}),
+              ...(text ? { text } : {}),
+              ...(coordinated ? { reportTo: binding.session.id } : {}),
               ...(input.title?.trim() ? { title: input.title.trim() } : {}),
               ...(coordinated && binding.request.personaId ? { personaId: binding.request.personaId } : {}),
             })

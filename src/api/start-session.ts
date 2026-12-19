@@ -11,7 +11,7 @@ export async function startSession(
     scopeId: ScopeId;
     forkOf?: string;
     text?: string;
-    displayText?: string;
+    reportTo?: string;
     title?: string;
     origin?: TurnOrigin;
     sessionSenderId?: string;
@@ -48,7 +48,7 @@ export async function startSession(
       ...(out.session.channelName ? { channelName: out.session.channelName } : {}),
     },
     text: input.text,
-    ...(input.displayText ? { displayText: input.displayText } : {}),
+    ...(input.reportTo ? { reportTo: input.reportTo } : {}),
     ...(input.origin ? { origin: sessionTurnOrigin(input.origin, input.text) } : {}),
     ...(input.sessionSenderId ? { sessionSenderId: input.sessionSenderId } : {}),
     ...(input.delegatingRunId ? { delegatingRunId: input.delegatingRunId } : {}),

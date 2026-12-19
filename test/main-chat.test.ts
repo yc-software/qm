@@ -17,6 +17,7 @@ test("each bot's main chat opens once titled, wears its bot, lists only its own 
   const started: string[] = [];
   const starters = new Set<string>();
   const asked: string[] = [];
+  const reports: Array<[string, string]> = [];
   const seen: unknown[] = [];
   const mail: Array<[string, string, boolean]> = [];
   const listed = new Map<string, string[]>();
@@ -29,6 +30,7 @@ test("each bot's main chat opens once titled, wears its bot, lists only its own 
         mail.push([turn.session.id, got.senderId, got.peerDepth !== undefined]);
       if (started.includes(turn.session.id)) {
         asked.push(turn.input);
+        reports.push([turn.session.id, turn.systemPrompt]);
         if (asked.length === 1)
           seen.push((await calls.write({ peer: true, wake: true, target: mainId, text: "deployed" })).ok);
         return { reply: "checked", modelCalls: 1 };
@@ -138,6 +140,20 @@ test("each bot's main chat opens once titled, wears its bot, lists only its own 
   ]);
   assert.deepEqual(seen, [true, "queued_turn"]);
   const [first, second] = await Promise.all(started.map((id) => built.sessions.get(id)));
+  assert.deepEqual(
+    reports
+      .map(([id, prompt]) => [
+        id === first!.id,
+        prompt.includes(`target ${main.id},`),
+        prompt.includes(`target ${bot.id},`),
+      ])
+      .sort(),
+    [
+      [false, false, true],
+      [true, true, false],
+      [true, true, false],
+    ],
+  );
   assert.deepEqual(mail, [
     [main.id, first!.id, true],
     [first!.id, main.id, true],

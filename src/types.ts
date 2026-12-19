@@ -196,6 +196,7 @@ export interface SpawnMeta extends Pick<
   | "model"
   | "thinkingLevel"
   | "fastMode"
+  | "reportTo"
 > {
   personaVia?: string[];
   openFingerprint?: string;
@@ -480,6 +481,7 @@ export interface TurnRequestFields {
   midTurn?: "steer" | "queue";
   surfaceOrigin?: TurnSurfaceOrigin;
   sessionSenderId?: string;
+  reportTo?: string;
   delegatingRunId?: string;
   privateSessionMessage?: true;
   sessionMessageDepth?: number;
