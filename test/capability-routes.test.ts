@@ -178,6 +178,50 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
     assert.equal(cron.schedule.cron, "0 9 * * *");
   });
 
+  it("requires the same pending PR IDs on capability retries but not source creates", async () => {
+    const threadRef = "watch-collision";
+    const headers = await capHeader(capChannel("U1", { threadRef }));
+    const task = { schedule: { firstFireAt: Date.now() + 600000 }, action: "Check CI" };
+    const create = (fields: object) => post("/v1/crons", { ...task, ...fields }, headers);
+    const { cron: watch } = (await (await create({ watchKey: "github.com/example/app#42" })).json()) as any;
+    for (const spoof of [
+      { watchedHeadSha: "b".repeat(40) },
+      { directMergeClaimed: true },
+      { directMergeClaimed: false },
+    ]) {
+      assert.equal((await create({ ...spoof, watchKey: watch.watchKey })).status, 400);
+      assert.equal((await patch(`/v1/crons/${watch.id}`, { ...spoof, title: "Renamed" }, headers)).status, 400);
+    }
+    assert.deepEqual(await built.crons.get(watch.id), watch);
+    const collision = await create({});
+    assert.equal(collision.status, 400);
+    assert.ok((await collision.text()).includes(watch.id));
+    for (const distinctFromWatchIds of [
+      true,
+      [],
+      [1],
+      [watch.id, watch.id],
+      [watch.id + "-1"],
+      ["A".repeat(16)],
+      ["f".repeat(15)],
+    ]) {
+      const result = await create({ distinctFromWatchIds });
+      assert.equal(result.status, 400);
+      assert.equal(((await result.json()) as any).error, "bad_request");
+    }
+    assert.equal((await create({ action: "Check traffic", distinctFromWatchIds: [watch.id] })).status, 200);
+    assert.equal((await post("/v1/crons", task, await capHeader(capChannel("U2", { threadRef })))).status, 200);
+    const source = await built.app.createCron({
+      ...task,
+      owner: watch.owner,
+      createdBy: watch.owner,
+      ownerScopeId: watch.ownerScopeId,
+      sessionRef: threadRef,
+    });
+    assert.equal(source.watchKey, undefined);
+    await built.app.deleteCron(watch.id, { actorId: "U1" });
+  });
+
   it("accepts a brief title for agent-created crons and preserves title patches", async () => {
     const created = (await (
       await post(
