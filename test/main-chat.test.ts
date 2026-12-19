@@ -19,21 +19,27 @@ test("each bot's main chat opens once titled, wears its bot, lists only its own 
   const asked: string[] = [];
   const reports: Array<[string, string]> = [];
   const seen: unknown[] = [];
-  const mail: Array<[string, string, boolean]> = [];
+  const mail = new Map<string, string>();
   const listed = new Map<string, string[]>();
   let mainId = "";
   const recalled = new Map<string, string[]>();
   const agent: Agent = {
     async runTurn(turn) {
       const calls = turn.tools.sessionSyscalls!;
-      for (const got of (await calls.receive?.()) ?? [])
-        mail.push([turn.session.id, got.senderId, got.peerDepth !== undefined]);
+      const received = (await calls.receive?.()) ?? [];
+      for (const got of received)
+        mail.set(
+          got.id,
+          [turn.session.id, got.senderId, got.peerDepth !== undefined, got.text.includes("verified")].join(),
+        );
+      if (asked.length >= 2 && !started.includes(turn.session.id) && !turn.input.includes("check the deploy"))
+        return { reply: "noted", modelCalls: 1 };
       if (started.includes(turn.session.id)) {
         asked.push(turn.input);
         reports.push([turn.session.id, turn.systemPrompt]);
         if (asked.length === 1)
           seen.push((await calls.write({ peer: true, wake: true, target: mainId, text: "deployed" })).ok);
-        return { reply: "checked", modelCalls: 1 };
+        return { reply: "verified", modelCalls: 1 };
       }
       turns.push({ id: turn.session.id, delegateWork: turn.delegateWork });
       if (turn.mainChat)
@@ -145,17 +151,24 @@ test("each bot's main chat opens once titled, wears its bot, lists only its own 
     [
       ...new Set(
         reports.map(([id, prompt]) =>
-          [id === first!.id, prompt.includes(`target ${main.id},`), prompt.includes(`target ${bot.id},`)].join(),
+          [id === first!.id, prompt.includes(`(session ${main.id})`), prompt.includes(`(session ${bot.id})`)].join(),
         ),
       ),
     ].sort(),
     ["false,false,true", "true,true,false"],
   );
   assert.ok(reports.filter(([id]) => id === first!.id).length >= 2);
-  assert.deepEqual(mail, [
-    [main.id, first!.id, true],
-    [first!.id, main.id, true],
-  ]);
+  const relayed = [
+    [main.id, first!.id, true, false],
+    [first!.id, main.id, true, false],
+    [main.id, first!.id, true, true],
+    [bot.id, second!.id, true, true],
+  ].map((row) => row.join());
+  await settle(async () => mail.size >= relayed.length);
+  await web(first!.threadRef);
+  await settle(async () => !(await built.runs.inFlightForThread(first!.threadRef)).length);
+  await web(main.threadRef);
+  assert.deepEqual([...mail.values()].sort(), relayed.toSorted());
   const opening = (await built.runs.list()).find(
     (run) => run.sessionId === first?.threadRef && run.request.origin.kind === "direct",
   );

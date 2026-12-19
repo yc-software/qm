@@ -29,6 +29,12 @@ export function createSessionMailbox(backing: DurableMap<SessionMessage>) {
       const rows = await backing.select({ where: { field: "recipientId", anyOfFold: recipientIds } });
       return rows.filter((row) => !row.consumed).sort((a, b) => a.createdAt - b.createdAt);
     },
+    async sentSince(senderId: string, recipientId: string, since: number): Promise<SessionMessage[]> {
+      const rows = await backing.select({
+        where: { field: "recipientId", anyOfFold: [recipientId], and: { field: "senderId", anyOfFold: [senderId] } },
+      });
+      return rows.filter((row) => row.createdAt >= since);
+    },
     async unread(recipientId: string, id: string): Promise<boolean> {
       const row = await backing.get(id);
       return row?.recipientId === recipientId && !row.consumed;

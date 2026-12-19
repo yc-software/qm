@@ -66,6 +66,7 @@ import {
   stoppableRoot,
 } from "./sessions/session-syscalls.ts";
 import {
+  relayToMainChat,
   returnSubagentRun,
   settleTreeWakes,
   sweepUnreadMailWakes,
@@ -2767,6 +2768,9 @@ export function buildApp(
   runs.onTerminal((run) => {
     if (isSubagentThreadRef(run.sessionId)) void returnSessionRun(run).catch(swallowAs("sessions: return", undefined));
     void wakeForUnreadMail(subagentMail, run).catch(swallowAs("sessions: unread mail wake", undefined));
+    void relayToMainChat({ ...subagentMail, featureFlags }, run).catch(
+      swallowAs("sessions: main chat relay", undefined),
+    );
   });
   const sweepSessionReturns = async () => {
     let afterId: string | undefined;

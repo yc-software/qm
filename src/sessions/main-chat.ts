@@ -9,7 +9,7 @@ export function mainChatFrame(sessionLink: string | undefined): string {
 }
 
 export const reportToMainChat = (mainChatId: string): string =>
-  `\n\nThis session was started from the person's main chat. Do the work and answer here as usual. When you have a result, need a decision from them, or are blocked, also tell the main chat in a line or two with sessions send_message (target ${mainChatId}, wake true); the detail stays here.`;
+  `\n\nThis session was started from the person's main chat (session ${mainChatId}). Do the work and answer here as usual. When a turn the main chat asked for ends, your reply is passed back to it automatically, so don't message the main chat yourself.`;
 
 export const MAIN_CHAT_CLEARED =
   "The person cleared this chat here. Treat what follows as a fresh start. Earlier entries are kept, not deleted: reopen them with history only if they ask about something from before.";

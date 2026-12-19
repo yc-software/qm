@@ -20,13 +20,17 @@ import {
   isSidebarSession,
   isSubagentThreadRef,
   PARENT_INTERRUPT,
+  renderSubagentMessage,
   requiresDelegation,
   runStopped,
+  SESSION_MESSAGE_DEPTH_CAP,
   sparesDescendants,
   storedContext,
   treeSessions,
 } from "./session-syscalls.ts";
 import { snippet } from "../util/text.ts";
+import type { FeatureFlagStore } from "../feature-flags.ts";
+import { botFirstEnabled } from "./main-chat.ts";
 
 const MAIL_ERROR_CAP = 1_000;
 const COMPLETION_WAKE =
@@ -489,6 +493,66 @@ export async function deliverSubagentMail(deps: SubagentMailDeps, run: Run, quie
   const outcome = await mailParent(deps, child, parent, turn, mail, wakes ? wake : undefined);
   if (retired) await deps.sessions.setSpawnMeta(child.id, { ...child.spawnMeta, retired: true });
   return outcome === "settled";
+}
+
+const RELAYED: Partial<Record<SubagentMailKind, string>> = {
+  final_answer: "",
+  awaiting_input: "Waiting for approval: ",
+  errored: "Failed: ",
+  refused: "Refused: ",
+};
+
+async function askedByMainChat(
+  runs: SubagentMailDeps["runs"],
+  session: Session,
+  mainId: string,
+  request: OrchestratorInput,
+): Promise<boolean> {
+  const seen = new Set<string>();
+  for (let current: OrchestratorInput | undefined = request; current;) {
+    if (current.sessionSenderId === mainId) return true;
+    const id: string | undefined = current.delegatingRunId;
+    if (!id || seen.has(id)) return false;
+    seen.add(id);
+    const run: Run | null | undefined = await runs.get?.(id);
+    current = run?.sessionId === session.threadRef ? run.request : undefined;
+  }
+  return false;
+}
+
+export async function relayToMainChat(
+  deps: SubagentMailDeps & { featureFlags?: Pick<FeatureFlagStore, "enabled"> },
+  run: Run,
+): Promise<void> {
+  if (run.request.privateSessionMessage || run.result?.stopped || isSubagentThreadRef(run.sessionId)) return;
+  const session = await deps.sessions.getByThread(run.sessionId);
+  const mainId = session?.spawnMeta?.reportTo;
+  if (!session?.spawnMeta || !mainId) return;
+  if (!(await botFirstEnabled(deps.featureFlags, session.spawnMeta.actor.id))) return;
+  if (!(await askedByMainChat(deps.runs, session, mainId, run.request))) return;
+  const main = await deps.sessions.get(mainId);
+  if (!main) return;
+  const failed = run.status === "failed" || run.result?.status === "failed";
+  const { kind, body } = mailOf(run, failed, undefined, failed ? 0 : await pendingWork(deps, session));
+  const lead = RELAYED[kind];
+  if (lead === undefined) return;
+  const id = `main-chat-relay-${run.id}`;
+  const sent = await deps.mailbox.sentSince(session.id, mainId, run.startedAt ?? run.createdAt);
+  if (sent.some((message) => message.id !== id)) return;
+  const title = session.title?.trim() || session.id;
+  const mail = { id, text: renderSubagentMessage({ title, sessionId: session.id }, lead + body) };
+  const peerDepth = (run.request.sessionMessageDepth ?? 0) + 1;
+  if (peerDepth <= SESSION_MESSAGE_DEPTH_CAP) {
+    await wakePeer(deps, session, main, { ...run.request, runId: run.id, peerDepth }, mail);
+    return;
+  }
+  await deps.mailbox.send({
+    ...mail,
+    recipientId: mainId,
+    senderId: session.id,
+    actor: run.request.actor,
+    createdAt: Date.now(),
+  });
 }
 
 export async function returnSubagentRun(

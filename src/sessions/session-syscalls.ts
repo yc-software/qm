@@ -241,7 +241,7 @@ export function sessionContextOf(input: OrchestratorInput): SpawnMeta {
   };
 }
 
-const SESSION_MESSAGE_DEPTH_CAP = 8;
+export const SESSION_MESSAGE_DEPTH_CAP = 8;
 const READ_DEFAULT_LIMIT = 30;
 const SESSION_LIST_LIMIT = 50;
 const HIDDEN_PARENT =
@@ -497,7 +497,7 @@ function renderSubagentTask(input: { title: string; parentTitle: string; task: s
   ].join("\n");
 }
 
-function renderSubagentMessage(sender: { title: string; sessionId: string }, text: string): string {
+export function renderSubagentMessage(sender: { title: string; sessionId: string }, text: string): string {
   return [
     `<subagent-message from="${xmlAttrEscape(sender.title)}" fromSessionId="${sender.sessionId}">`,
     xmlEscape(text.trim()),
