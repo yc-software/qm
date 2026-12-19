@@ -76,6 +76,14 @@ async function sendFile(
   throw new ApiError(message, r.status);
 }
 
+export function pickFiles(picked: (files: File[]) => void): void {
+  const input = document.createElement("input");
+  input.type = "file";
+  input.multiple = true;
+  input.onchange = () => picked(Array.from(input.files ?? []));
+  input.click();
+}
+
 export async function droppedFiles(data: DataTransfer | null): Promise<{ files: File[]; troubles: string[] }> {
   const { files, folders } = dropContents(data);
   const troubles: string[] = [];

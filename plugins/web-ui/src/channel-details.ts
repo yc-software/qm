@@ -29,10 +29,11 @@ import {
   openContextDetail,
   type ScopeResourcesView,
 } from "./contexts";
+import type { CoreSession } from "./core-bridge";
 import { fileContentUrl } from "./core-fetch";
 import { UI_BASE } from "./deep-link";
 import { previewFile } from "./file-open.ts";
-import { uploadFile } from "./file-upload";
+import { pickFiles, uploadFile } from "./file-upload";
 import { groupAvatarStackTpl } from "./group-avatars";
 import { icon } from "./icons";
 import {
@@ -58,7 +59,8 @@ let loadedScope: string | null = null;
 let loadError = "";
 let watchingMembers = false;
 let browsed: string | null = null;
-let adding: { busy: boolean; confirm: { id: string; message: string } | null } | null = null;
+type Adding = { scope: string; busy: boolean; confirm: { id: string; message: string } | null };
+let adding: Adding | null = null;
 
 export function resetChannelDetails(): void {
   resources.clear();
@@ -70,6 +72,14 @@ export function resetChannelDetails(): void {
 
 export function channelResources(scopeId: string): ScopeResourcesView | undefined {
   return resources.get(scopeId);
+}
+
+export function channelLoadError(scopeId: string): string {
+  return loadedScope === scopeId ? loadError : "";
+}
+
+export function asksViewer(session: CoreSession): boolean {
+  return session.type === "dm" || Boolean(session.approvals?.pending);
 }
 
 export function browsedScope(): string | null {
@@ -122,9 +132,10 @@ async function loadResources(scope: string): Promise<void> {
 }
 
 async function addBot(scope: string, personaId: string, confirmed = false): Promise<void> {
-  adding = { busy: true, confirm: null };
+  adding = { scope, busy: true, confirm: null };
   loadError = "";
   renderList();
+  let next: Adding | null = null;
   try {
     await updatePersonaAccess(
       personaId,
@@ -133,32 +144,27 @@ async function addBot(scope: string, personaId: string, confirmed = false): Prom
         access.some((grant) => grant.scopeId === scope) ? null : [...access, { scopeId: scope, role: "read" as const }],
       confirmed,
     );
-    adding = null;
     await loadResources(scope);
   } catch (error) {
     const message = credentialExposureMessage(error);
-    adding = message ? { busy: false, confirm: { id: personaId, message } } : null;
-    if (!message) failed(scope, "web:channel_add_bot", "Couldn't add that bot.")(error);
+    if (message) next = { scope, busy: false, confirm: { id: personaId, message } };
+    else failed(scope, "web:channel_add_bot", "Couldn't add that bot.")(error);
   }
+  if (adding?.scope !== scope) return;
+  adding = next;
   renderList();
 }
 
 async function addChannelFiles(scope: string, files: readonly File[]): Promise<void> {
   loadError = "";
-  try {
-    await Promise.all(files.map((file) => uploadFile(file, scope)));
-  } catch (error) {
-    failed(scope, "web:channel_add_file", "Couldn't add that file.")(error);
-  }
+  const sent = await Promise.allSettled(files.map((file) => uploadFile(file, scope)));
+  for (const upload of sent)
+    if (upload.status === "rejected") failed(scope, "web:channel_add_file", "Couldn't add that file.")(upload.reason);
   await loadResources(scope).catch(failed(scope, "web:channel_resources", "Couldn't load what is shared here."));
 }
 
 export function pickChannelFiles(scope: string): void {
-  const input = document.createElement("input");
-  input.type = "file";
-  input.multiple = true;
-  input.addEventListener("change", () => void addChannelFiles(scope, [...(input.files ?? [])]));
-  input.click();
+  pickFiles((files) => void addChannelFiles(scope, files));
 }
 
 function channelRoom(channel: Channel): ChatRoom | null {
@@ -195,19 +201,19 @@ function visibility(channel: Channel): string {
 
 function botLine(entry: BotWork, people: readonly ChatMember[]): TemplateResult {
   const idle = entry.state === "resting" || entry.state === "scheduled";
+  const label =
+    entry.state === "waiting" && !asksViewer(entry.lead) ? "Waiting on someone" : BOT_STATE_LABELS[entry.state];
   return html`<button
     class="channel-line"
     type="button"
-    aria-label=${`${entry.bot.name}, ${BOT_STATE_LABELS[entry.state]}, ${sessionTitle(entry.lead)}`}
+    aria-label=${`${entry.bot.name}, ${label}, ${sessionTitle(entry.lead)}`}
     @click=${() => void openSession(entry.lead)}
   >
     ${channelBotAvatar(entry, 30)}
     <span class="channel-line-text">
       ${botNameTpl(entry.bot, people)}
       <span class="channel-line-sub" dir="auto"
-        >${idle ? nothing : html`<b data-state=${entry.state}>${BOT_STATE_LABELS[entry.state]}</b> · `}${sessionTitle(
-          entry.lead,
-        )}</span
+        >${idle ? nothing : html`<b data-state=${entry.state}>${label}</b> · `}${sessionTitle(entry.lead)}</span
       >
     </span>
   </button>`;
@@ -281,7 +287,13 @@ function peopleTpl(channel: Channel, room: ChatRoom | null): TemplateResult | ty
   </section>`;
 }
 
-function sharedBotLine(scope: string, bot: RailBot, people: readonly ChatMember[]): TemplateResult {
+function sharedBotLine(channel: Channel, bot: RailBot, people: readonly ChatMember[]): TemplateResult {
+  const scope = channel.scopeId;
+  const face = html`${channelBotAvatar({ bot, state: "resting" }, 30)}`;
+  if (!startsSessions(channel))
+    return html`<div class="channel-line channel-static">
+      ${face}<span class="channel-line-text">${botNameTpl(bot, people)}</span>
+    </div>`;
   return html`<button
     class="channel-line"
     type="button"
@@ -289,7 +301,7 @@ function sharedBotLine(scope: string, bot: RailBot, people: readonly ChatMember[
     @click=${() =>
       void openPersonaChat(bot.key, "", scope).catch(failed(scope, "web:channel_bot_session", "Couldn't start that."))}
   >
-    ${channelBotAvatar({ bot, state: "resting" }, 30)}
+    ${face}
     <span class="channel-line-text">
       ${botNameTpl(bot, people)}
       <span class="channel-line-sub">Start a session</span>
@@ -298,7 +310,7 @@ function sharedBotLine(scope: string, bot: RailBot, people: readonly ChatMember[
 }
 
 function addBotTpl(scope: string, choices: readonly RailBot[]): TemplateResult | typeof nothing {
-  if (!adding) return nothing;
+  if (adding?.scope !== scope) return nothing;
   const { busy, confirm } = adding;
   if (confirm)
     return exposureConfirmTpl(
@@ -347,9 +359,10 @@ function botsTpl(channel: Channel, found: ScopeResourcesView | undefined, people
           ? html`<button
               class="link-button"
               type="button"
-              aria-expanded=${adding ? "true" : "false"}
+              aria-expanded=${adding?.scope === channel.scopeId ? "true" : "false"}
               @click=${() => {
-                adding = adding ? null : { busy: false, confirm: null };
+                adding =
+                  adding?.scope === channel.scopeId ? null : { scope: channel.scopeId, busy: false, confirm: null };
                 renderList();
               }}
             >
@@ -359,7 +372,7 @@ function botsTpl(channel: Channel, found: ScopeResourcesView | undefined, people
       }
     </h3>
     ${addBotTpl(channel.scopeId, choices)} ${channel.bots.map((entry) => botLine(entry, people))}
-    ${shared.map((bot) => sharedBotLine(channel.scopeId, bot, people))}
+    ${shared.map((bot) => sharedBotLine(channel, bot, people))}
   </section>`;
 }
 
@@ -399,7 +412,7 @@ function detailsTpl(channel: Channel, live: ReadonlySet<string>): TemplateResult
           </button>`
         : nothing
     }
-    ${attentionTpl(waitingSessions(channel.work, live).length)} ${botsTpl(channel, found, people)}
+    ${attentionTpl(waitingSessions(channel.work, live).filter(asksViewer).length)} ${botsTpl(channel, found, people)}
     <section class="bot-details-section">
       <h3>
         Sessions${

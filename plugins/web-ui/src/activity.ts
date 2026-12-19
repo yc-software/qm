@@ -17,6 +17,7 @@ import {
 import { approvalAsk } from "./approval-call";
 import { BOT_STATE_LABELS, botStatus, type BotCron, type BotState } from "./bot-presence";
 import { reportHandledError } from "./browser-errors";
+import { asksViewer } from "./channel-details";
 import { channelBotAvatar } from "./channels";
 import { liveTimer, plainText, syncLiveTimers, whenLabel } from "./chat-row";
 import { ensureContexts, scopeCrumb } from "./contexts";
@@ -101,13 +102,14 @@ function askOf(session: CoreSession): PendingApproval | undefined {
   return ask && !more.length && approvalAsk(ask) ? ask : undefined;
 }
 
-async function approve(ask: PendingApproval): Promise<void> {
+async function approve(session: CoreSession, ask: PendingApproval): Promise<void> {
   deciding.add(ask.requestId);
   notice = "";
   syncActivity();
   try {
     const submitted = await resolveApproval({ requestId: ask.requestId, approved: true });
     if (submitted.status === "gone") notice = APPROVAL_GONE_MESSAGE;
+    asks.delete(session.id);
     await refreshSessions({ silent: true });
   } catch (error) {
     reportHandledError("web:activity_approve", error);
@@ -122,7 +124,9 @@ function avatar(bot: RailBot, size: number, state: BotState = "resting"): Templa
 }
 
 function sessionsNeedingYou(live: ReadonlySet<string>): CoreSession[] {
-  return needsYou(shownSessions(), live).sort((a, b) => activityOf(b) - activityOf(a));
+  return needsYou(shownSessions(), live)
+    .filter((session) => asksViewer(session) || (showsUnread(session) && !!session.mentions))
+    .sort((a, b) => activityOf(b) - activityOf(a));
 }
 
 export function activityBadge(): number {
@@ -173,7 +177,7 @@ function needsRow(session: CoreSession): TemplateResult {
             type="button"
             ?disabled=${deciding.has(ask.requestId)}
             aria-label=${`Approve: ${preview}`}
-            @click=${() => void approve(ask)}
+            @click=${() => void approve(session, ask)}
           >
             Approve
           </button>`

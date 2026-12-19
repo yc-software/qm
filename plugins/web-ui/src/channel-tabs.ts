@@ -1,7 +1,7 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { Files, MessageSquare, Rocket } from "lucide";
 import { openAppById } from "./apps-page";
-import { channelResources, pickChannelFiles } from "./channel-details";
+import { channelLoadError, channelResources, pickChannelFiles } from "./channel-details";
 import type { Channel } from "./channels";
 import { whenLabel } from "./chat-row";
 import type { ScopeResourcesView } from "./contexts";
@@ -63,17 +63,24 @@ function appRow(app: ScopeResourcesView["apps"][number]): TemplateResult {
       switchView("apps");
     }}
   >
-    <span class="list-row-title" dir="auto">${app.name}</span><span class="list-row-meta">${app.status}</span>
+    <span class="list-row-title" dir="auto">${app.name}</span
+    ><span class="list-row-meta">${app.status.charAt(0).toLocaleUpperCase() + app.status.slice(1)}</span>
   </button>`;
 }
 
 function panelTpl(channel: Channel, tab: Tab, found: ScopeResourcesView | undefined): TemplateResult {
+  const title = tab === "files" ? "Files" : "Apps";
+  const problem = channelLoadError(channel.scopeId);
+  const alert = problem ? html`<div class="status" role="alert">${problem}</div>` : nothing;
   if (!found)
-    return html`<div class="channel-tab-panel" role="tabpanel"><div class="empty compact">Loading…</div></div>`;
+    return html`<div class="channel-tab-panel" role="tabpanel" aria-label=${title}>
+      ${problem ? alert : html`<div class="empty compact">Loading…</div>`}
+    </div>`;
   const rows =
     tab === "files" ? [...found.files].sort((a, b) => b.createdAt - a.createdAt).map(fileRow) : found.apps.map(appRow);
   const none = tab === "files" ? "No files are shared here." : "No apps are shared here.";
-  return html`<div class="channel-tab-panel" role="tabpanel">
+  return html`<div class="channel-tab-panel" role="tabpanel" aria-label=${title}>
+    ${alert}
     ${
       tab === "files"
         ? html`<div class="channel-tab-actions">

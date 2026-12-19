@@ -33,7 +33,7 @@ import {
   uploadTile,
   watchFilePeeks,
 } from "./file-tile";
-import { droppedFiles, saveFileText, uploadFile, type FileUpload } from "./file-upload";
+import { droppedFiles, pickFiles, saveFileText, uploadFile, type FileUpload } from "./file-upload";
 import { carriesFiles } from "./folder-drop";
 import { icon } from "./icons";
 import { listBackLink, listGroupsTpl, listPageHeadTpl } from "./list-page";
@@ -154,7 +154,7 @@ function emptyTpl(filtered: boolean): TemplateResult {
     </div>`;
   const bot = personaFor(uploadScope());
   if (!canAdd()) return html`<div class="empty compact">${bot?.name ?? "This bot"} has no files yet.</div>`;
-  return html`<button class="files-empty" type="button" @click=${pickFiles}>
+  return html`<button class="files-empty" type="button" @click=${() => pickFiles(addFiles)}>
     <span class="files-fan" aria-hidden="true"><i></i><i></i><i></i></span>
     <strong>Nothing here yet</strong>
     <span
@@ -250,7 +250,7 @@ export function drawFiles(): void {
       ${bot ? html`<div class="files-back">${listBackLink(bot.name, () => viewPersona(bot.id))}</div>` : nothing}
       ${listPageHeadTpl({
         title: "Files",
-        ...(canAdd() ? { action: { label: "Add files", onClick: pickFiles } } : {}),
+        ...(canAdd() ? { action: { label: "Add files", onClick: () => pickFiles(addFiles) } } : {}),
         search: {
           value: filesFilters.query,
           placeholder: "Search files…",
@@ -460,14 +460,6 @@ function addFiles(
   drawFiles();
   filesHost?.scrollTo({ top: 0, behavior: "smooth" });
   void runUploads();
-}
-
-function pickFiles(): void {
-  const input = document.createElement("input");
-  input.type = "file";
-  input.multiple = true;
-  input.onchange = () => addFiles(Array.from(input.files ?? []));
-  input.click();
 }
 
 function onFileDrag(e: DragEvent): void {

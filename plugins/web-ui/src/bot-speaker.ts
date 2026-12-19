@@ -3,17 +3,34 @@ import { html, nothing, type TemplateResult } from "lit";
 import { botKeyIn, railBotOf, type RailBot } from "./bot-details";
 import { BOT_STATE_LABELS } from "./bot-presence";
 import { channelBotAvatar } from "./channels";
+import { projectIconUrl } from "./project-icon";
 import { sessionsState } from "./sessions";
-import { botRailLayout } from "./shell-state";
+import { botRailLayout, personasState } from "./shell-state";
 import { samePrincipal } from "./speaker-layout";
 
 export type TurnState = "working" | "waiting" | null;
 
-export function transcriptBot(sessionId: string | null, personaId: string | undefined): RailBot | undefined {
-  if (!botRailLayout()) return undefined;
+let resolved: { key: readonly unknown[]; bot: RailBot | undefined; asks: boolean } | null = null;
+
+function openSession(sessionId: string | null, personaId: string | undefined): NonNullable<typeof resolved> {
+  const key = [sessionId, personaId, sessionsState.list, personasState.list];
+  if (resolved?.key.every((part, i) => part === key[i])) return resolved;
   const session = sessionsState.list.find((row) => row.id === sessionId);
-  const key = personaId ?? (session && botKeyIn(session));
-  return key ? railBotOf(key) : undefined;
+  const bot = personaId ?? (session && botKeyIn(session));
+  resolved = { key, bot: bot ? railBotOf(bot) : undefined, asks: Boolean(session?.approvals?.pending) };
+  return resolved;
+}
+
+export function transcriptBot(sessionId: string | null, personaId: string | undefined): RailBot | undefined {
+  return botRailLayout() ? openSession(sessionId, personaId).bot : undefined;
+}
+
+export function asksViewerHere(sessionId: string | null): boolean {
+  return openSession(sessionId, undefined).asks;
+}
+
+export function botIconUrl(bot: RailBot | undefined): string | null {
+  return bot?.persona?.icon ? projectIconUrl(bot.persona.icon) : null;
 }
 
 export function askerBefore(
@@ -23,8 +40,13 @@ export function askerBefore(
 ): string {
   const at = messages.lastIndexOf(message);
   for (let i = (at < 0 ? messages.length : at) - 1; i >= 0; i--) {
-    const { role, speaker, speakerId } = messages[i] as { role?: string; speaker?: string; speakerId?: string };
-    if (role !== "user" && role !== "user-with-attachments") continue;
+    const { role, speaker, speakerId, overheard } = messages[i] as {
+      role?: string;
+      speaker?: string;
+      speakerId?: string;
+      overheard?: boolean;
+    };
+    if ((role !== "user" && role !== "user-with-attachments") || overheard) continue;
     if (samePrincipal(speakerId, viewer)) return "you";
     return speaker?.trim().split(" ")[0] ?? "";
   }
