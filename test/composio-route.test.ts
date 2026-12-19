@@ -1717,3 +1717,29 @@ test("each added account wakes the conversation it started from once; reconnects
     })),
   );
 });
+
+test("agent reconnects identify the active original even across connection pages", async () => {
+  const f = fixture();
+  await f.own();
+  f.link("ca_new");
+  const body = { toolkit: "gmail", replaces: "ca_old", callbackUrl: RETURN_URL };
+  const started = await f.invoke("/v1/composio/authorize", body, null, privateCap);
+  assert.equal(started.data.accountId, "ca_new");
+  const confirmed = { connected_account_id: "ca_new", toolkit_slug: "gmail" };
+  f.replies.push(confirmed, confirmed);
+  const callback = "/v1/composio/callback?session_uri=opaque";
+  assert.equal((await f.invoke(callback)).location, RETURN_URL);
+  assert.equal((await f.invoke(callback)).location, SETTINGS);
+  const user_id = composioUserId(orgId(), "alice");
+  const current = { id: "ca_new", user_id, status: "ACTIVE", toolkit: { slug: "gmail" } };
+  const old = { ...current, id: "ca_old" };
+  const list = async () => (await f.invoke("/v1/composio/connections", undefined, null, privateCap)).data.items;
+  f.replies.push({ items: [current, { ...old, status: "EXPIRED" }] }, { items: [current, old] });
+  assert.equal((await list())[0].replaces, undefined);
+  const [replacement, original] = await list();
+  assert.equal(replacement.replaces, "ca_old");
+  assert.equal(original.replaces, undefined);
+  f.replies.push({ items: [current], next_cursor: "more" }, { items: [old] });
+  assert.equal((await list())[0].replaces, "ca_old");
+  assert.equal(new URL(f.calls.at(-1)!.url).searchParams.get("connected_account_ids"), "ca_old");
+});

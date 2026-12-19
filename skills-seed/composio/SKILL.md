@@ -51,7 +51,7 @@ Some apps are served by one of the workspace's connectors instead of Composio. I
 A person can connect more than one account of an app, such as work and personal Gmail: in web chat through the card's Add account, elsewhere with another `authorize` call. A new account never replaces an existing one.
 
 - `connections` and `choose_account` give each account's `displayName` (the address or handle) when the provider reports one. Without it, ask the app's own profile endpoint through each account once.
-- Reads go to each account in turn, so a search covers all of them. A write uses the account the person means; ask when that's unclear.
+- Except when verifying a reconnect, reads go to each account in turn, so a search covers all of them. A write uses the account the person means; ask when that's unclear.
 
 ## Reconnect or disconnect an app
 
@@ -59,7 +59,7 @@ Each account in `connections` lists `missingScopes`: permissions the app's confi
 
 - When a tool fails with 403 or an insufficient-scope error and that account's `missingScopes` is non-empty, say so in one sentence and offer to reconnect instead of retrying.
 - In web chat, call `card` with kind `apps` and toolkit `twitter`. For a connected app it offers Reconnect and Disconnect, and removes the replaced account itself after a verified reconnect.
-- Elsewhere, `authorize` a new link (step 3 below) with `replaces` set to the old account ID, so it isn't announced as an added account. Once the new account ID is listed in `connections`, remove the old one with `apps("disconnect", {accountId})`, never before.
+- Elsewhere, pass the old ID as `replaces` to `authorize`. Keep the returned `accountId`. A pending `replaces` in `connections` records intent only. For reconnects, listing the new ID is insufficient. Verify the same identity and test access with a read using only the new ID (Gmail `--account`). Keep both connections on failure. Only after verification, use the new ID for subsequent calls and request approval to disconnect the old ID.
 - When asked to remove or reset a connection, call `apps("disconnect", {accountId})`; it raises an approval card to the user, only removes their own connections and can't be undone.
 
 ## Backend API
