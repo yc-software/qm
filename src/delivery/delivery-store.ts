@@ -39,6 +39,7 @@ export function turnDeliveryProvenance(input: {
 }
 
 type ClaimedDelivery = Delivery & { tenantId: string };
+export type DeliveryHead = Delivery & { firstClaim?: boolean };
 
 export interface EnqueueDeliveryInput {
   destination: Destination;
@@ -64,7 +65,7 @@ export interface DeliveryStore {
     type: string,
     target: string,
     ttlMs: number,
-  ): Promise<{ delivery: Delivery; heldUntil?: number } | null>;
+  ): Promise<{ delivery: DeliveryHead; heldUntil?: number } | null>;
   defer(tenant: Tenant, id: string, until: number): Promise<void>;
   pendingHeads(types: readonly string[]): Promise<Array<{ tenantId: string; type: string; target: string }>>;
   fail(id: string, reason: string, at: number): Promise<Delivery | null>;
@@ -215,7 +216,7 @@ export function createDeliveryStore(opts?: { maxAgeMs?: number }): DeliveryStore
       const heldUntil = claimedUntil.get(delivery.id) ?? 0;
       if (heldUntil > now) return { delivery, heldUntil };
       claimedUntil.set(delivery.id, now + ttlMs);
-      return { delivery };
+      return { delivery: { ...delivery, firstClaim: heldUntil === 0 } };
     },
     async defer(_tenant, id, until) {
       if (deliveries.get(id)?.deliveredAt === null) claimedUntil.set(id, until);
