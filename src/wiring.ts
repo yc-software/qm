@@ -66,6 +66,7 @@ import {
   stoppableRoot,
 } from "./sessions/session-syscalls.ts";
 import {
+  relayRecentRuns,
   relayToMainChat,
   returnSubagentRun,
   settleTreeWakes,
@@ -158,7 +159,7 @@ import { createLoopFireService, type LoopFireService } from "./loops/loop-fire.t
 import type { LoopServiceDeps } from "./api/routes/loops.ts";
 import { createPostgresDeliveryStore } from "./delivery/postgres-delivery-store.ts";
 import { createSlackDeliveryJobs } from "./slack/delivery-jobs.ts";
-import { wireRunResultDeliveries } from "./delivery/run-result-delivery.ts";
+import { sweepRecentTerminalRuns, wireRunResultDeliveries } from "./delivery/run-result-delivery.ts";
 import { adminSessionUrl } from "./util/admin-links.ts";
 import { uuidSchema } from "./util/ids.ts";
 import { withWebTranscriptDeliveries } from "./delivery/web-transcript-delivery.ts";
@@ -2765,12 +2766,11 @@ export function buildApp(
   let lastSignalPrune = 0;
   const returnSessionRun = (run: Run) =>
     advisoryLock.withLock("session-tree-admission", () => returnSubagentRun(subagentMail, run));
+  const mainChatRelay = { ...subagentMail, featureFlags };
   runs.onTerminal((run) => {
     if (isSubagentThreadRef(run.sessionId)) void returnSessionRun(run).catch(swallowAs("sessions: return", undefined));
     void wakeForUnreadMail(subagentMail, run).catch(swallowAs("sessions: unread mail wake", undefined));
-    void relayToMainChat({ ...subagentMail, featureFlags }, run).catch(
-      swallowAs("sessions: main chat relay", undefined),
-    );
+    void relayToMainChat(mainChatRelay, run).catch(swallowAs("sessions: main chat relay", undefined));
   });
   const sweepSessionReturns = async () => {
     let afterId: string | undefined;
@@ -2870,7 +2870,11 @@ export function buildApp(
     { label: "session-returns", immediate: true },
   );
   const runResultSweeper = createSweeper(
-    () => advisoryLock.tryWithLock("run-result-sweep", () => runResultRecovery.sweep()),
+    () =>
+      advisoryLock.tryWithLock("run-result-sweep", async () => {
+        await runResultRecovery.sweep();
+        await sweepRecentTerminalRuns(runs, (batch) => relayRecentRuns(mainChatRelay, batch));
+      }),
     60_000,
     { label: "run-results" },
   );

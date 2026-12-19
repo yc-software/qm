@@ -524,7 +524,8 @@ export async function relayToMainChat(
   deps: SubagentMailDeps & { featureFlags?: Pick<FeatureFlagStore, "enabled"> },
   run: Run,
 ): Promise<void> {
-  if (run.request.privateSessionMessage || run.result?.stopped || isSubagentThreadRef(run.sessionId)) return;
+  if (!run.request.sessionSenderId || run.request.privateSessionMessage || run.result?.stopped) return;
+  if (isSubagentThreadRef(run.sessionId)) return;
   const session = await deps.sessions.getByThread(run.sessionId);
   const mainId = session?.spawnMeta?.reportTo;
   if (!session?.spawnMeta || !mainId) return;
@@ -553,6 +554,15 @@ export async function relayToMainChat(
     actor: run.request.actor,
     createdAt: Date.now(),
   });
+}
+
+export async function relayRecentRuns(
+  deps: Parameters<typeof relayToMainChat>[0],
+  batch: readonly Run[],
+): Promise<number> {
+  for (const run of batch)
+    await relayToMainChat(deps, run).catch(swallowAs("sessions: recover main chat relay", undefined));
+  return 0;
 }
 
 export async function returnSubagentRun(
