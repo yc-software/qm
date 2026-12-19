@@ -3815,10 +3815,36 @@ export function assertAwsPublicRouting(
       throw new Error(`private ECS service ${name} is attached to a load balancer`);
     }
   }
+  const rules =
+    awsJson<{
+      Rules?: Array<{
+        RuleArn?: string;
+        Priority?: string;
+        IsDefault?: boolean;
+        Actions?: Array<{
+          Type?: string;
+          TargetGroupArn?: string;
+          ForwardConfig?: { TargetGroups?: Array<{ TargetGroupArn?: string; Weight?: number }> };
+        }>;
+        Conditions?: Array<{
+          Field?: string;
+          Values?: string[];
+          PathPatternConfig?: { Values?: string[] };
+          HostHeaderConfig?: { Values?: string[] };
+        }>;
+      }>;
+    }>(aws, ["elbv2", "describe-rules", "--listener-arn", listener.ListenerArn!]).Rules ?? [];
+  const operatorRules = aws.sharedAlb ? new Set<string>() : operatorManagedRules(aws, rules);
+  const operatorTargetArns = new Set(
+    rules.filter((rule) => operatorRules.has(rule.RuleArn ?? "")).flatMap((rule) => ruleTargetArns(rule.Actions)),
+  );
   if (
     !aws.sharedAlb &&
-    (targetGroups.length !== expectedTargetArns.size ||
-      targetGroups.some((group) => !group.TargetGroupArn || !expectedTargetArns.has(group.TargetGroupArn)))
+    targetGroups.some(
+      (group) =>
+        !group.TargetGroupArn ||
+        (!expectedTargetArns.has(group.TargetGroupArn) && !operatorTargetArns.has(group.TargetGroupArn)),
+    )
   ) {
     throw new Error("ALB has target groups for private or unknown services");
   }
@@ -3845,26 +3871,6 @@ export function assertAwsPublicRouting(
   ) {
     throw new Error("listener default does not route only to the core front door");
   }
-  const rules =
-    awsJson<{
-      Rules?: Array<{
-        RuleArn?: string;
-        Priority?: string;
-        IsDefault?: boolean;
-        Actions?: Array<{
-          Type?: string;
-          TargetGroupArn?: string;
-          ForwardConfig?: { TargetGroups?: Array<{ TargetGroupArn?: string; Weight?: number }> };
-        }>;
-        Conditions?: Array<{
-          Field?: string;
-          Values?: string[];
-          PathPatternConfig?: { Values?: string[] };
-          HostHeaderConfig?: { Values?: string[] };
-        }>;
-      }>;
-    }>(aws, ["elbv2", "describe-rules", "--listener-arn", listener.ListenerArn!]).Rules ?? [];
-  const operatorRules = aws.sharedAlb ? new Set<string>() : operatorManagedRules(aws, rules);
   let nonDefault = rules.filter((rule) => !rule.IsDefault && !operatorRules.has(rule.RuleArn ?? ""));
   if (aws.sharedAlb) {
     const hostname = new URL(config.publicUrl).hostname.toLowerCase();
@@ -3905,11 +3911,7 @@ export function assertAwsPublicRouting(
         if (values.length !== expectedHosts.length || expectedHosts.some((value) => !values.includes(value)))
           throw new Error("shared ALB front-door rule must match only this company and its configured app hostname");
       } else {
-        const referencesOwnTarget = rule.Actions?.some(
-          (action) =>
-            expectedTargetArns.has(action.TargetGroupArn ?? "") ||
-            action.ForwardConfig?.TargetGroups?.some((target) => expectedTargetArns.has(target.TargetGroupArn ?? "")),
-        );
+        const referencesOwnTarget = ruleTargetArns(rule.Actions).some((arn) => expectedTargetArns.has(arn));
         if (matchesHost || referencesOwnTarget) throw new Error("shared ALB has an overlapping company route");
       }
     }
@@ -4028,6 +4030,20 @@ export function assertAwsPublicRouting(
 }
 
 const AWS_OPERATOR_RULE_TAG = "qm:operator-managed";
+
+function ruleTargetArns(
+  actions: Array<{
+    TargetGroupArn?: string;
+    ForwardConfig?: { TargetGroups?: Array<{ TargetGroupArn?: string }> };
+  }> = [],
+): string[] {
+  return actions.flatMap((action) =>
+    [
+      action.TargetGroupArn,
+      ...(action.ForwardConfig?.TargetGroups ?? []).map((target) => target.TargetGroupArn),
+    ].filter((arn): arn is string => Boolean(arn)),
+  );
+}
 
 function operatorManagedRules(aws: AwsConfig, rules: Array<{ RuleArn?: string; IsDefault?: boolean }>): Set<string> {
   const arns = rules.filter((rule) => !rule.IsDefault && rule.RuleArn).map((rule) => rule.RuleArn!);
