@@ -212,7 +212,7 @@ export async function watchCreatedPull(
     ...(scope === "submit" || scope === "monitor" ? { everyMs: CHECK_INTERVAL, until: start + CI_WINDOW } : {}),
   });
   const submit = scope === "submit" || scope === "once";
-  const action = `Automatic follow-up for https://github.com/${slug}/pull/${number} (${review.subject.from}..${sha}). Verify Auto-pilot is still on, then read the auto-pilot skill's wake.md and follow its broker status check. Never submit on PR-only work; preserve explicitly requested read-only status checks. Disable without touching the PR on draft, hold, cancellation or uncertainty. Don't duplicate active work or a reported outcome.`;
+  const action = `Automatic follow-up for https://github.com/${slug}/pull/${number} (${review.subject.from}..${sha}). Verify Auto-pilot is still on and follow the auto-pilot skill's wake.md in full. On not_queued complete live PR and reviewThreads checks even on the last run. Respect each instruction's time scope. Never submit on PR-only work; preserve explicitly requested read-only status checks. Disable without touching the PR on draft, hold, cancellation or uncertainty. Don't duplicate active work or a reported outcome.`;
   const made = await deps.control
     .createCron(
       tenant,

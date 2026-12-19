@@ -2,6 +2,8 @@
 
 Verify Auto-pilot is on, this watch is active and unchanged, and check the latest messages in the originating session. Keep the last verified message ID in the cron note; read back to that ID, expanding only if needed. On cancellation, uncertainty or expiry stop. Recheck before acting. No wake inherits chat consent or expands the request. Only a matching keyed watch with `watchSubmitSha` equal to the reviewed head can submit. Any new user message since arming blocks submission; return to live chat.
 
+Apply the person's instructions to the turns they cover. A prohibition explicitly limited to the opening turn ends there; it grants no permission here. Honor continuing holds. A single scheduled check includes all its readiness reads, not just one request. Follow any requested first read before checking status.
+
 Check status through the credential broker, not `gh` or a direct GitHub request. Select the person's own `github` or `gh` handle in `execute.credentials` as in `approve.md`. POST JSON to `$AGENT_API_URL/v1/credentials/broker` with `x-agent-capability: $AGENT_CREDENTIAL_TOKEN` and `content-type: application/json`:
 
 ```json
@@ -16,8 +18,9 @@ Check status through the credential broker, not `gh` or a direct GitHub request.
 Omit `body`. Verify the broker response before proceeding. An empty or failed read is a blocker, not a merge result.
 
 - **Queued:** wait. Never resubmit. Only `merged` confirms delivery; then finish any remaining authorized steps per `approve.md` and `review.md`. Don't repeat a successful merge or publish.
-- **Open and not queued:** read `approve.md` and recheck step 2 live. **CLEAN alone is insufficient.** Before submitting, use the same credential broker for a read-only POST to `https://api.github.com/graphql`. Follow the `reviewThreads` procedure in `approve.md` on every page, sending the query and variables as a JSON string in `body`. Stop unless all threads are resolved on the reviewed head. The status GET does not return threads. Merge only this reviewed SHA if independently eligible without a human, never for PR-only or draft work. If a human is needed, stop and hand back to live chat for step 3.
+- **Open (`not_queued`):** even on the only or last run, read the live PR and recheck `approve.md` step 2, including CI, protection and reviews. **CLEAN alone is insufficient.** The status GET supplies neither threads nor queue policy. Use the same broker for the read-only GraphQL POST in `approve.md` (query and variables as a JSON string in `body`). Require resolved threads on every `reviewThreads` page on the reviewed head and check `isMergeQueueEnabled`.
+- **Submission:** only for authorized merge work with every gate passed, never PR-only, draft or read-only. If a human is needed, hand back to live chat for step 3. If the queue is enabled, submit only with a verified follow-up; never enqueue on the last run. If explicitly disabled, submit the eligible reviewed SHA directly once through the broker even on the last run and verify the result. Unknown queue policy blocks submission.
 - **Failed CI or queue removal** (`not_queued` after enqueue): inspect the latest run including reruns. Retry only confirmed transients within the authorized retry budget; record attempts in the cron note. Otherwise fix within scope and review the new head, or stop. A new head requires handoff to live chat; never change the watch’s submission limit. Never adopt someone else's push. Repeat all gates before requeueing.
-- **Still waiting:** leave the same watch armed, note queue state or progress, stay quiet if unchanged. On the final run stop; don't enqueue work you can't follow.
+- **Still waiting:** if another run remains, leave the same watch armed, note queue state or progress and stay quiet if unchanged. Otherwise report what's still outstanding.
 
-On completion, stop or blocker disable this watch, verify it stopped and report the result or the PR link, failed condition and smallest next step. Never reopen a closed PR.
+The scheduler retires the final run automatically. On earlier completion, stop or blocker disable this watch and verify it stopped. Report the result or the PR link, failed condition and smallest next step. Never reopen a closed PR.

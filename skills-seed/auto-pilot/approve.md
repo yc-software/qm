@@ -34,6 +34,7 @@ query Threads($owner: String!, $repo: String!, $number: Int!, $after: String) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
       headRefOid
+      isMergeQueueEnabled
       reviewThreads(first: 100, after: $after) {
         nodes {
           isResolved
