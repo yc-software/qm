@@ -62,6 +62,23 @@ test("next-prompt suggestions run only for people with the flag, on the session'
   assert.equal(markers.length, 1);
   assert.equal(typeof markers[0]!.body.lastUserAt, "number");
   assert.deepEqual(await built.app.suggestNextPrompt(testTenant, sessionId, "U1"), { suggestion: null });
+  let checks = 0;
+  const more = () => built.sessions.append({ sessionId }, { kind: "UserMessage", text: "one more thing" });
+  await more();
+  const late = async () => {
+    if (!checks++) await more();
+    return false;
+  };
+  assert.equal(
+    await built.sessions.appendClear(
+      testTenant,
+      { sessionId },
+      { text: "cleared", busy: late, carry: async () => ({}) },
+    ),
+    "cleared",
+  );
+  const marker = (await built.sessions.getItems(sessionId)).at(-1)!;
+  assert.deepEqual([checks, marker.kind, marker.throughSeq], [2, "ContextCompaction", marker.seq - 1]);
 
   assert.equal(
     await built.app.suggestNextPrompt(testTenant, sessionId, "stranger"),

@@ -1448,6 +1448,7 @@ export function createSessionMethods(
         };
       };
       const result = await deps.sessions.appendClear(
+        tenant,
         { sessionId: session.id },
         { text: MAIN_CHAT_CLEARED, busy, carry },
       );

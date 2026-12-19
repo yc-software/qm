@@ -521,6 +521,7 @@ export interface SessionStore {
   getItem(sessionId: string, seq: number): Promise<Item | undefined>;
   latestItemSeq(sessionId: string): Promise<number>;
   appendClear(
+    tenant: Tenant,
     writer: SessionWriter,
     clear: { text: string; busy: () => Promise<boolean>; carry: () => Promise<Record<string, unknown>> },
   ): Promise<"cleared" | "busy">;

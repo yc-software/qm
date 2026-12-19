@@ -305,27 +305,31 @@ export function createSessionItems(deps: {
       });
     },
 
-    async appendClear(writer, clear) {
-      return withSessionLock(writer, async (client) => {
+    async appendClear(tenant, writer, clear) {
+      const SEQS = `SELECT (SELECT MAX(seq) FROM items WHERE tenant_id = ${TENANT} AND session_id = $1) AS last, (${LAST_CLEAR}) AS cleared`;
+      for (;;) {
         const [busy, seqs, carry] = await Promise.all([
           clear.busy(),
-          client.query(
-            `SELECT (SELECT MAX(seq) FROM items WHERE tenant_id = ${TENANT} AND session_id = $1) AS last, (${LAST_CLEAR}) AS cleared`,
-            [writer.sessionId],
-          ),
+          db.forTenant(tenant).q(SEQS, [writer.sessionId]),
           clear.carry(),
         ]);
         if (busy) return "busy";
-        const { last, cleared } = seqs.rows[0] ?? {};
+        const { last, cleared } = seqs[0] ?? {};
         if (last == null || last === cleared) return "cleared";
-        await insertItems(
-          client,
-          writer.sessionId,
-          [{ kind: "ContextCompaction", text: clear.text, throughSeq: Number(last), body: { ...CLEARED, ...carry } }],
-          writer.turnId,
-        );
-        return "cleared";
-      });
+        const written = await withSessionLock(writer, async (client) => {
+          const now = (await client.query(SEQS, [writer.sessionId])).rows[0] ?? {};
+          if (now.last === now.cleared) return true;
+          if (now.last !== last) return false;
+          await insertItems(
+            client,
+            writer.sessionId,
+            [{ kind: "ContextCompaction", text: clear.text, throughSeq: Number(last), body: { ...CLEARED, ...carry } }],
+            writer.turnId,
+          );
+          return true;
+        });
+        if (written) return "cleared";
+      }
     },
 
     async appendEdit(writer, edit, replaces) {
