@@ -932,6 +932,12 @@ function paneLeadKey(panel: IDockviewPanel): string {
   return `${channel.name}|${channel.bots.map((entry) => `${entry.bot.key}:${entry.state}`).join(",")}`;
 }
 
+export function singlePaneElement(): HTMLElement | null {
+  const panel = dockApi?.panels.length === 1 ? dockApi.panels[0]! : null;
+  if (!panel || paneKindEntry(panelParams(panel))) return null;
+  return paneContents.get(panel.id)?.element ?? null;
+}
+
 function paneTitle(panel: IDockviewPanel): string {
   const params = panelParams(panel);
   const entry = paneKindEntry(params);

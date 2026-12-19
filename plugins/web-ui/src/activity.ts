@@ -14,12 +14,19 @@ import {
   type BotWork,
   type RailBot,
 } from "./bot-details";
+import { approvalAsk } from "./approval-call";
 import { BOT_STATE_LABELS, botStatus, type BotCron, type BotState } from "./bot-presence";
 import { reportHandledError } from "./browser-errors";
 import { channelBotAvatar } from "./channels";
 import { liveTimer, plainText, syncLiveTimers, whenLabel } from "./chat-row";
 import { ensureContexts, scopeCrumb } from "./contexts";
-import type { CoreSession } from "./core-bridge";
+import {
+  APPROVAL_GONE_MESSAGE,
+  fetchSessionApprovals,
+  resolveApproval,
+  type CoreSession,
+  type PendingApproval,
+} from "./core-bridge";
 import { describeSchedule, formatCronDateTime } from "./cron-format";
 import { cronTitle, openCronById } from "./crons";
 import { listGroupsTpl, listPageHeadTpl, listRowsTpl } from "./list-page";
@@ -62,6 +69,8 @@ let facts: Fact[] = [];
 let notice = "";
 let host: HTMLElement | null = null;
 let badge = 0;
+const asks = new Map<string, { at: number; pending: PendingApproval[] | null }>();
+const deciding = new Set<string>();
 
 export function resetActivity(): void {
   host = null;
@@ -69,6 +78,43 @@ export function resetActivity(): void {
   facts = [];
   notice = "";
   badge = 0;
+  asks.clear();
+  deciding.clear();
+}
+
+function loadAsks(needs: readonly CoreSession[]): void {
+  for (const session of needs) {
+    const at = session.approvals?.pending ? session.approvals.latestAt : undefined;
+    if (at === undefined || asks.get(session.id)?.at === at) continue;
+    asks.set(session.id, { at, pending: null });
+    void fetchSessionApprovals(session.id).then((found) => {
+      if (asks.get(session.id)?.at !== at) return;
+      asks.set(session.id, { at, pending: found?.approvals ?? [] });
+      syncActivity();
+    });
+  }
+}
+
+function askOf(session: CoreSession): PendingApproval | undefined {
+  const known = session.approvals?.pending ? asks.get(session.id) : undefined;
+  const [ask, ...more] = known?.at === session.approvals?.latestAt ? (known?.pending ?? []) : [];
+  return ask && !more.length && approvalAsk(ask) ? ask : undefined;
+}
+
+async function approve(ask: PendingApproval): Promise<void> {
+  deciding.add(ask.requestId);
+  notice = "";
+  syncActivity();
+  try {
+    const submitted = await resolveApproval({ requestId: ask.requestId, approved: true });
+    if (submitted.status === "gone") notice = APPROVAL_GONE_MESSAGE;
+    await refreshSessions({ silent: true });
+  } catch (error) {
+    reportHandledError("web:activity_approve", error);
+    notice = errMessage(error, "Could not send the approval.");
+  }
+  deciding.delete(ask.requestId);
+  syncActivity();
 }
 
 function avatar(bot: RailBot, size: number, state: BotState = "resting"): TemplateResult {
@@ -104,23 +150,37 @@ function placeOf(session: CoreSession): string {
 function needsRow(session: CoreSession): TemplateResult {
   const bot = railBotOf(botKeyIn(session));
   const mentioned = showsUnread(session) && session.mentions;
-  const preview = replyPreviews.get(session.id) ?? session.replyPreview ?? "";
-  return html`<button class="list-row activity-row" type="button" @click=${() => void openSession(session)}>
-    ${avatar(bot, 32, "waiting")}
-    <span class="activity-text">
-      <span class="activity-line"
-        ><b
-          >${
-            mentioned
-              ? `${session.mentions} ${session.mentions === 1 ? "mention" : "mentions"}`
-              : `${bot.name} needs you`
-          }</b
-        ><span dir="auto">${sessionTitle(session)} · ${placeOf(session)}</span></span
-      >
-      ${preview ? html`<span class="activity-preview" dir="auto">${plainText(preview)}</span>` : nothing}
-    </span>
+  const ask = askOf(session);
+  const preview = ask ? approvalAsk(ask) : plainText(replyPreviews.get(session.id) ?? session.replyPreview ?? "");
+  let lead = `${bot.name} needs you`;
+  if (ask) lead = `${bot.name} needs approval`;
+  else if (mentioned) lead = `${session.mentions} ${session.mentions === 1 ? "mention" : "mentions"}`;
+  return html`<div class="list-row activity-row">
+    <button class="activity-open" type="button" @click=${() => void openSession(session)}>
+      ${avatar(bot, 32, "waiting")}
+      <span class="activity-text">
+        <span class="activity-line"
+          ><b>${lead}</b><span dir="auto">${sessionTitle(session)} · ${placeOf(session)}</span></span
+        >
+        ${preview ? html`<span class="activity-preview" dir="auto">${preview}</span>` : nothing}
+        ${ask ? html`<code class="activity-command" dir="auto">${ask.command}</code>` : nothing}
+      </span>
+    </button>
+    ${
+      ask
+        ? html`<button
+            class="btn primary"
+            type="button"
+            ?disabled=${deciding.has(ask.requestId)}
+            aria-label=${`Approve: ${preview}`}
+            @click=${() => void approve(ask)}
+          >
+            Approve
+          </button>`
+        : nothing
+    }
     <span class="list-row-date">${whenLabel(activityOf(session))}</span>
-  </button>`;
+  </div>`;
 }
 
 function workCard(entry: BotWork, live: ReadonlySet<string>): TemplateResult {
@@ -205,6 +265,7 @@ function drawActivity(needs: readonly CoreSession[], live: ReadonlySet<string>):
     ["memory", "Memory", null],
   ];
   const shows = (group: Filter): boolean => filter === "all" || filter === group;
+  if (shows("needs")) loadAsks(needs);
   const groups = [
     shows("needs") && needs.length ? { label: "Needs you", body: listRowsTpl(needs.map(needsRow)) } : null,
     shows("working") && work.length

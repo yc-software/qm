@@ -57,6 +57,7 @@ interface ScopeSkill {
   status: string;
 }
 export interface ScopeResourcesView {
+  bots: Array<{ id: string; name: string }>;
   files: ScopeFile[];
   webhooks: WebhookView[];
   crons: CronView[];
@@ -722,6 +723,7 @@ export function openContextDetail(scopeId: string): void {
 export async function fetchScopeResources(scopeId: string): Promise<ScopeResourcesView> {
   const r = await api<ScopeResourcesView>(`/api/scope-resources?scope=${encodeURIComponent(scopeId)}`);
   return {
+    bots: r.bots ?? [],
     files: r.files ?? [],
     webhooks: r.webhooks ?? [],
     crons: r.crons ?? [],

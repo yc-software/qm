@@ -14,6 +14,7 @@ const post = row("post", {
   threadRef: "ch:C1:2",
   personaId: "desk",
   awaitingInput: true,
+  approvals: { pending: 1, latestAt: now },
   unread: true,
   lastActivityAt: now - 5000,
 });
@@ -44,8 +45,11 @@ const budget = row("budget", {
   lastActivityAt: now - 2000,
 });
 const review = row("review", { ...inLaunch, threadRef: "ch:C1:3", personaId: "critic", lastActivityAt: now - 9000 });
+const ask = { requestId: "ap1", sessionId: "post", command: "post --at mon", purpose: "Schedule the post" };
+const plan = { id: "f1", name: "plan.md", mimetype: "text/markdown", sizeBytes: 9, createdAt: now, openable: true };
 
-function multiplayer(session: CoreSession, path = "/", older = false) {
+function multiplayer(session: CoreSession, path = "/", older = false, sent: string[] = []) {
+  const granted = [{ id: "critic", name: "Design Critic" }];
   return harness({
     path,
     permissions: ["bot-first"],
@@ -53,6 +57,17 @@ function multiplayer(session: CoreSession, path = "/", older = false) {
     contexts,
     session,
     api: (request, init) => {
+      if (init?.method === "PUT" && request === "/api/personas/desk/access") {
+        sent.push(String(init.body));
+        granted.push({ id: desk.id, name: desk.name });
+        return Response.json({});
+      }
+      if (request === "/api/personas/desk") return Response.json({ persona: { ...desk, access: [] } });
+      if (request === "/api/sessions/post/approvals") return Response.json({ approvals: [ask] });
+      if (init?.method === "POST" && request === "/api/approvals/ap1") {
+        sent.push(String(init.body));
+        return Response.json({ status: "queued" });
+      }
       const saved = init?.method === "POST" && all.find((candidate) => request === `/api/sessions/${candidate.id}`);
       if (saved) return Response.json({ session: { ...saved, ...JSON.parse(String(init.body)) } });
       const read = all.find((candidate) => request.startsWith(`/api/sessions/${candidate.id}?`));
@@ -66,7 +81,7 @@ function multiplayer(session: CoreSession, path = "/", older = false) {
       if (request === "/api/personas") return Response.json({ personas: [desk, critic] });
       if (request === "/api/crons") return Response.json({ crons: [sweep], visible: [] });
       if (request.startsWith("/api/scope-resources"))
-        return Response.json({ files: [], crons: [sweep], webhooks: [], apps: [], skills: [], manageable: true });
+        return Response.json({ bots: granted, files: [plan], crons: [sweep], webhooks: [], apps: [], skills: [] });
       if (request === "/api/memory")
         return Response.json({ facts: [{ id: "f", text: "Keep announcements short.", createdAt: now }] });
       return undefined;
@@ -77,7 +92,8 @@ function multiplayer(session: CoreSession, path = "/", older = false) {
 const texts = (selector: string) => [...document.querySelectorAll(selector)].map((el) => el.textContent?.trim());
 
 test("the bots column lists channels with their busy bots, and a channel opens with its own details", async () => {
-  const h = await multiplayer(draft, "/", true);
+  const sent: string[] = [];
+  const h = await multiplayer(draft, "/", true, sent);
   try {
     h.releaseSessions();
     await h.boot();
@@ -112,6 +128,21 @@ test("the bots column lists channels with their busy bots, and a channel opens w
     assert.equal(rail.querySelector(".bot-contact-head.active"), null);
     assert.equal(document.querySelector("#main .pane-bot .pane-bot-name")?.textContent?.trim(), "launch");
     assert.ok(document.querySelector("#main .pane-bot")?.textContent?.includes("3 bots"));
+    const tab = (label: string) =>
+      [...document.querySelectorAll<HTMLButtonElement>('#main .channel-tabs [role="tab"]')].find((el) =>
+        el.textContent?.includes(label),
+      )!;
+    tab("Files").click();
+    assert.deepEqual(texts("#main .channel-tab-panel .list-row-title"), ["plan.md"]);
+    assert.equal(document.querySelector<HTMLElement>("#main .split-pane-chat")!.inert, true);
+    tab("Chat").click();
+    assert.equal(document.querySelector("#main .channel-tab-panel"), null);
+    const add = () =>
+      [...panel.querySelectorAll<HTMLButtonElement>("h3 button")].find((el) => el.textContent?.includes("Add a bot"));
+    add()!.click();
+    panel.querySelector<HTMLButtonElement>('[aria-label="Add Launch Desk"]')!.click();
+    await settle(() => !add());
+    assert.deepEqual(JSON.parse(sent[0]!), { access: [{ scopeId: "channel:C1", role: "read" }] });
     rail.querySelector<HTMLButtonElement>('[aria-label^="Open QM"]')!.click();
     await settle(() => panel.querySelector(".bot-main-chat.current") !== null);
     assert.equal(rail.querySelector(".channel-row.active"), null);
@@ -144,7 +175,8 @@ test("a session started from a shared chat opens beside it", async () => {
 });
 
 test("Activity groups what needs the person, working bots, routines and today's memories by bot", async () => {
-  const h = await multiplayer(draft, "/activity", true);
+  const sent: string[] = [];
+  const h = await multiplayer(draft, "/activity", true, sent);
   try {
     h.releaseSessions();
     await h.boot();
@@ -156,7 +188,9 @@ test("Activity groups what needs the person, working bots, routines and today's 
       "Routines coming up",
       "Earlier today",
     ]);
-    assert.deepEqual(texts('#main [aria-label="Needs you"] .activity-line > b'), ["Launch Desk needs you"]);
+    const lead = () => texts('#main [aria-label="Needs you"] .activity-line > b');
+    await settle(() => lead()[0] === "Launch Desk needs approval");
+    assert.deepEqual(texts('#main [aria-label="Needs you"] .activity-preview'), ["Schedule the post"]);
     assert.deepEqual(texts("#main .activity-card .activity-text > b"), ["QM"]);
     assert.deepEqual(texts('#main [aria-label="Routines coming up"] .activity-line > b'), ["Monday sweep"]);
     assert.equal(
@@ -173,6 +207,9 @@ test("Activity groups what needs the person, working bots, routines and today's 
     assert.deepEqual(texts("#main .list-group h2"), ["Earlier today"]);
     assert.equal(older(), false);
     tab("All").click();
+    document.querySelector<HTMLButtonElement>('#main [aria-label="Approve: Schedule the post"]')!.click();
+    await settle(() => sent.length === 1);
+    assert.deepEqual(JSON.parse(sent[0]!), { approved: true });
     document.querySelector<HTMLButtonElement>("#main .activity-card button")!.click();
     await settle(() => h.visibleConversation().state.sessionId === "draft");
     assert.equal(h.appState.currentView, "chats");

@@ -177,6 +177,8 @@ import {
   speakerKey,
 } from "./slack-view";
 import { fromSomeoneElse, samePrincipal, speakerLayout } from "./speaker-layout";
+import { askerBefore, botSpeakerTpl, transcriptBot, turnStateTpl, type TurnState } from "./bot-speaker";
+import type { RailBot } from "./bot-details";
 import { charForName } from "./emoji-picker";
 import { installMarkdownSanitizer } from "./markdown-sanitize";
 import { transcriptModel, defaultEffortForModel } from "./model-options";
@@ -445,8 +447,10 @@ export function createChatSurface(
     chatState.assistantSpeakerLabel = chatState.labelSpeakers ? brandName() : "";
   }
 
-  function assistantSpeaker(message: AgentMessage): { name: string; icon: string | undefined } {
+  function assistantSpeaker(message: AgentMessage): { name: string; icon: string | undefined; bot?: RailBot } {
     const name = chatState.assistantSpeakerLabel || brandName();
+    const bot = transcriptBot(chatState.sessionId, (message as AssistantWork).personaId);
+    if (bot) return { name: bot.name, icon: undefined, bot };
     if (chatState.forkSession?.surface !== "slack") return { name, icon: undefined };
     const persona = personaById((message as AssistantWork).personaId);
     const personaIcon = persona?.icon && projectIconUrl(persona.icon);
@@ -2153,10 +2157,10 @@ export function createChatSurface(
     const forkable = Boolean(!readOnly.active() && chatState.threadRef && chatState.sessionId && chatState.agent);
     const forking = pendingFork !== null;
     const speaker = speakerLabelFor(message);
-    const speakerLabel =
-      message.role === "assistant" && chatState.labelSpeakers
-        ? Object.values(assistantSpeaker(message)).join("\n")
-        : `${chatState.labelSpeakers}\n${chatState.groupLayout}\n${speaker ?? ""}\n${(speaker && !sentByViewer(message) && speakerMember(message)?.avatarUrl) || ""}\n${continuedSpeakerRows.has(message)}`;
+    const who = message.role === "assistant" && chatState.labelSpeakers ? assistantSpeaker(message) : null;
+    const speakerLabel = who
+      ? [who.name, who.icon, who.bot?.key, who.bot?.persona?.version].join("\n")
+      : `${chatState.labelSpeakers}\n${chatState.groupLayout}\n${speaker ?? ""}\n${(speaker && !sentByViewer(message) && speakerMember(message)?.avatarUrl) || ""}\n${continuedSpeakerRows.has(message)}`;
     const edited = Boolean((message as { edited?: boolean }).edited);
     const deleted = Boolean((message as { deleted?: boolean }).deleted);
     const day = new Date().toDateString();
@@ -2391,6 +2395,8 @@ export function createChatSurface(
         });
       const labeled = chatState.labelSpeakers;
       const speaker = assistantSpeaker(msg);
+      let turn: TurnState = isStreaming ? "working" : null;
+      if (work?.pendingApprovals?.length) turn = "waiting";
       const workBelow = workBelowReply();
       return html`
         <article
@@ -2405,7 +2411,20 @@ export function createChatSurface(
           ${
             labeled && !continuedSpeakerRows.has(message)
               ? html`<div class="speaker-label">
-                  ${brandMark(speaker.icon)}<span>${speaker.name}</span>${isReadOnlySlackView() ? appTag() : nothing}${speakerTime(msg)}
+                  ${
+                    speaker.bot
+                      ? botSpeakerTpl(speaker.bot, turn)
+                      : html`${brandMark(speaker.icon)}<span>${speaker.name}</span>${isReadOnlySlackView() ? appTag() : nothing}`
+                  }${speakerTime(msg)}${
+                    speaker.bot
+                      ? turnStateTpl(
+                          turn,
+                          turn === "working"
+                            ? askerBefore(chatState.agent?.state.messages ?? [], message, appState.me?.user)
+                            : "",
+                        )
+                      : nothing
+                  }
                 </div>`
               : nothing
           }

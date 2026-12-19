@@ -215,7 +215,7 @@ export function membersButtonTpl(scopeId: string | null, chat: Chat): TemplateRe
   </button>`;
 }
 
-function openMembersDialog(scopeId: string | null, chat: Chat): void {
+export function openMembersDialog(scopeId: string | null, chat: Chat): void {
   const opener = document.activeElement as HTMLElement | null;
   const dialog = document.createElement("dialog");
   dialog.className = "project-dialog members-dialog";

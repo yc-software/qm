@@ -20,6 +20,7 @@ import {
 import { botDropHandlers, SESSION_DRAG_TYPE } from "./bot-drop";
 import { BOT_STATE_LABELS, isBusy, type BotState } from "./bot-presence";
 import { browsedScope, drawChannelDetails } from "./channel-details";
+import { drawChannelTabs } from "./channel-tabs";
 import { activeChannel, channelBotAvatar, channelGlyph, currentChannels, openChannel, type Channel } from "./channels";
 import { groupAvatarStackTpl } from "./group-avatars";
 import type { CoreSession } from "./core-bridge";
@@ -278,6 +279,7 @@ export function drawBotSidebar(host: HTMLElement, sessions: readonly CoreSession
     closeBotDetails();
     drawChannelDetails(details, channel, live);
   } else shown = syncBotDetails(bots, sessionsOf);
+  drawChannelTabs(appState.currentView === "chats" ? channel : undefined);
   const problem = botOpenError() || notice;
   const unbot = botDropHandlers(null, (s) => s.type !== "dm" && known.has(s.personaId ?? ""));
   const contacts = bots

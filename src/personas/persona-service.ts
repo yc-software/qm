@@ -73,6 +73,7 @@ export interface PersonaService {
   get(id: string): Promise<Persona | null>;
   list(principalId: string, onlyScopes?: readonly ScopeId[]): Promise<PersonaResult<PersonaView[]>>;
   summaries(tenant: Tenant, principalId: string, contextScope?: ScopeId): Promise<PersonaSummary[]>;
+  grantedTo(tenant: Tenant, principalId: string, scope: ScopeId): Promise<PersonaSummary[]>;
   consultation: PersonaStore["consultation"];
   detail(principalId: string, id: string, onlyScopes?: readonly ScopeId[]): Promise<PersonaResult<PersonaDetail>>;
   validateAccess(access: unknown): { ok: true; entries: PersonaAccessEntry[] } | { ok: false; message: string };
@@ -365,6 +366,10 @@ export function createPersonaService(deps: {
     async summaries(tenant, principalId, contextScope) {
       const grantees = await granteeScopes(principalId, contextScope, tenant);
       return grantees.length ? store.summariesFor(tenant, grantees) : [];
+    },
+    async grantedTo(tenant, principalId, scope) {
+      const held = await granteeScopes(principalId, undefined, tenant);
+      return held.includes(scope) ? store.summariesFor(tenant, [scope]) : [];
     },
     detail(principalId, id, onlyScopes) {
       return guarded<PersonaDetail>(

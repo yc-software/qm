@@ -762,6 +762,7 @@ async function listScopeResources(ctx: ApiCtx): Promise<void> {
   const out = await app.listScopeResources(tenantOf(ctx), principalId, scope as ScopeId);
   if (!out) return sendJson(res, 404, { error: "not_found", message: "not a context you can see" });
   return sendJson(res, 200, {
+    bots: (await app.personas?.grantedTo(tenantOf(ctx), principalId, scope as ScopeId)) ?? [],
     files: out.files,
     crons: out.crons,
     webhooks: out.webhooks.map(redactWebhook),

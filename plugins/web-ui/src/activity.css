@@ -1,6 +1,35 @@
 .activity-row {
   justify-content: flex-start;
 }
+.activity-open {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.activity-open:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 4px;
+  border-radius: var(--radius-sm);
+}
+.activity-row > .btn {
+  flex: none;
+}
+.activity-command {
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-size: var(--font-12-5);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .activity-row .bot-avatar,
 .activity-card .bot-avatar {
   flex: none;

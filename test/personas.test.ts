@@ -960,7 +960,7 @@ test("one turn_start call routes a DM to the persona it is addressed to, alongsi
   );
 });
 
-test("a channel's grant follows its members, and a persona's own Slack app answers nobody else", async () => {
+test("a channel's grant follows its members, and a persona's own Slack app answers nobody else", async (t) => {
   const { built, personas } = setup();
   await built.directory.replaceChannels(
     [{ channelId: "C_LAB", name: "lab", isPrivate: false }],
@@ -984,6 +984,21 @@ test("a channel's grant follows its members, and a persona's own Slack app answe
   };
   assert.equal((await dm(CAROL)).persona?.id, ada.id);
   assert.equal(await personas.role(CAROL, ada.id), "read");
+  const server = createInsecureTestServer(built.app, testCore(built));
+  server.listen(0);
+  t.after(() => server.close());
+  const shared = async (who: string) => {
+    const port = (server.address() as AddressInfo).port;
+    const r = await fetch(`http://localhost:${port}/v1/scope-resources?scope=channel:C_LAB&principalId=${who}`);
+    return [r.status, ((await r.json()) as { bots?: { name: string }[] }).bots?.map((bot) => bot.name)];
+  };
+  assert.deepEqual(
+    [await shared(CAROL), await shared(BOB)],
+    [
+      [200, ["Ada"]],
+      [200, []],
+    ],
+  );
   const refused = await dm(BOB);
   assert.deepEqual([refused.status, refused.refusalKind], ["refused", "persona_access"]);
   assert.equal(await built.sessions.getByThread(`dm:D_${BOB}`), null);

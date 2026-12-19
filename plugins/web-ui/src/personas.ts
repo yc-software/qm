@@ -432,7 +432,7 @@ function syncPersonaUrl(personaId: string | null, push = false, manage = false):
   else history.replaceState(null, "", next);
 }
 
-async function fetchPersona(id: string): Promise<PersonaDetail> {
+export async function fetchPersona(id: string): Promise<PersonaDetail> {
   return (await api<{ persona: PersonaDetail }>(`/api/personas/${encodeURIComponent(id)}`)).persona;
 }
 

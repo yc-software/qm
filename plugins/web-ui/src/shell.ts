@@ -139,6 +139,7 @@ import { onPinsChange, pinDropHandlers, pinnedRows, pinsState, refreshPins } fro
 import { renderInbox, resetActiveInboxItem, resetInboxState, routeInboxHistory } from "./inbox";
 import { activityBadge, renderActivity, resetActivity } from "./activity";
 import { resetChannelDetails } from "./channel-details";
+import { resetChannelTabs } from "./channel-tabs";
 import { openSkillById, renderSkills, resetActiveSkill, routeSkillsHistory } from "./skills";
 import { watchAppPage } from "./app-page";
 import { applyTheme, renderSettings, loadOpenNewChat, watchSystemTheme } from "./settings";
@@ -366,6 +367,7 @@ export async function signOut(): Promise<void> {
   resetInboxState();
   resetActivity();
   resetChannelDetails();
+  resetChannelTabs();
   clearAllDrafts();
   exitSplitIfActive();
   mainConversation().resetChatState();
