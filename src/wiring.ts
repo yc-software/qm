@@ -2948,12 +2948,15 @@ export function buildApp(
             getCron: (id) => crons.get(id),
             getAsk: (id) => keychain.getAsk(id),
             getGrant: (id) => keychain.getGrant(id),
+            sessionTree: sessions,
           },
           ask,
           grant,
         )
     : undefined;
-  const dropResolution = keychain ? (drop: DropResolution) => fireDropResolution(triggerDeps, drop) : undefined;
+  const dropResolution = keychain
+    ? (drop: DropResolution) => fireDropResolution({ ...triggerDeps, sessionTree: sessions }, drop)
+    : undefined;
   const inboxClients =
     keychain &&
     createSourceClients({
