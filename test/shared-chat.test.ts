@@ -241,6 +241,7 @@ test("a subagent's pending approval moves with the chat, and sessions started fr
 test("a session the chat's bot starts stays in the chat, wears its bot, opens for its members and reports back", async (t) => {
   const ran: string[] = [];
   let started = "";
+  let refusal = "";
   const agent: Agent = {
     async runTurn(turn) {
       ran.push(turn.session.id);
@@ -248,6 +249,7 @@ test("a session the chat's bot starts stays in the chat, wears its bot, opens fo
         ? await turn.tools.sessionSyscalls!.start!({ text: "do the work", title: "Work", fork: false })
         : undefined;
       if (opened?.ok) started = opened.sessionId;
+      else if (opened) refusal = opened.message;
       return { reply: "done", modelCalls: 1 };
     },
   };
@@ -267,6 +269,15 @@ test("a session the chat's bot starts stays in the chat, wears its bot, opens fo
   assert.equal((await built.app.getSessionForViewer(child.id, { actorId: "member" }))?.session.id, child.id);
   assert.equal(await built.app.getSessionForViewer(child.id, { actorId: "outsider" }), null);
   await settle(async () => ran.lastIndexOf(session.id) > ran.indexOf(child.id) && ran.includes(child.id));
+  const aside = { surface: "web", actor: { externalId: "owner" }, conversation: shared, text: "split it off" };
+  await built.app.turn({ ...aside, origin: { kind: "human" }, privateSessionMessage: true });
+  assert.deepEqual([started, refusal], [child.id, "a read-only turn cannot create sessions."]);
+  assert.equal((await say("member", shared, "split it off")).status, "ok");
+  const own = (await built.sessions.get(started))!;
+  assert.deepEqual([own.type, own.scopeId, own.parentSessionId], ["dm", personalScope("member"), undefined]);
+  assert.equal(await built.app.getSessionForViewer(own.id, { actorId: "owner" }), null);
+  await built.app.removeSessionParticipant(tenant, session.id, "owner", "member");
+  assert.equal(await built.app.getSessionForViewer(child.id, { actorId: "member" }), null);
 });
 
 test("members open files attached in the chat, before and after it was shared", async () => {
