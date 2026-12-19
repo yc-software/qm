@@ -1,7 +1,7 @@
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { Cron, CronFireLogEntry, CronSchedule } from "../../triggers/types.ts";
-import { WATCH_KEY_MAX_LENGTH } from "../../cron/watch.ts";
+import { submissionHead, WATCH_KEY_MAX_LENGTH } from "../../cron/watch.ts";
 import { effectiveFire, isPullKey, WATCH_ID_LENGTH } from "../../auto-pilot/pull-watch.ts";
 import { intervalEnd } from "../../cron/schedule.ts";
 import { formatCronRuntime } from "../../cron/runtime.ts";
@@ -18,7 +18,7 @@ function fmtCronSchedule(c: { schedule: CronSchedule }): string {
   return "no schedule";
 }
 
-interface CronLike extends Pick<Cron, "watchKey" | "watchSubmitSha" | "watchedHeadSha"> {
+interface CronLike extends Pick<Cron, "watchKey" | "watchSubmitSha" | "watchedHeadSha" | "directMergeClaimed"> {
   runtime?: import("../agent.ts").RuntimeChoice | null;
   id: string;
   title?: string;
@@ -59,7 +59,8 @@ function fmtCronLine(c: CronLike, preview = false): string {
   if (c.archived) state = " [archived]";
   else if (c.enabled) state = "";
   let limit = "read-only";
-  if (c.watchSubmitSha) limit = `submit only ${c.watchSubmitSha}`;
+  if (submissionHead(c)) limit = `submit only ${c.watchSubmitSha}`;
+  else if (c.directMergeClaimed) limit += `, direct merge already attempted for ${c.watchSubmitSha}`;
   else if (c.watchKey && isPullKey(c.watchKey)) limit += `, head ${c.watchedHeadSha ?? "unverified"}`;
   const watch = c.watchKey ? ` [watch ${c.watchKey}, ${limit}]` : "";
   const dest = c.destination ? ` → ${c.destination.type}:${c.destination.target}` : "";

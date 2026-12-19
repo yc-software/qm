@@ -8,7 +8,7 @@ import {
 import { personalScope, scopeId as makeScopeId } from "../../types.ts";
 import { brokerConnectorCall } from "../connector-broker.ts";
 import { watchCreatedPull, watchFailure } from "../../auto-pilot/watch-created-pull.ts";
-import { watchSubmissionSchedule } from "../../auto-pilot/watch-submission.ts";
+import { watchSubmissionHold } from "../../auto-pilot/watch-submission.ts";
 import { sendJson } from "../http.ts";
 import { tenantOf, type ApiCtx, type Route } from "./route.ts";
 import { orgId as configOrgId } from "../../config.ts";
@@ -70,11 +70,14 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       orgScopeId: orgScope,
       reader,
       appBorrows: appBorrows(ctx),
-      scheduledSubmission: async (id, target) => {
+      scheduledSubmission: async (id, target, mode) => {
         const watch = await deps.crons.get(id);
-        const schedule = await watchSubmissionSchedule(watch, deps.sessions, capability!, target);
-        if (typeof schedule === "string") return schedule;
-        return { schedule, claimDirect: () => deps.crons.claimDirectMerge(watch!) };
+        const decision = await watchSubmissionHold(watch, deps.sessions, capability!, target);
+        if (decision !== true) return decision;
+        return (
+          (await deps.crons.admitWatchWrite(watch!, mode)) ||
+          "Watch changed, already attempted, or lacks queue follow-up. Check status; do not retry."
+        );
       },
       fetchImpl: deps.brokerFetch ?? realBrokerFetch,
       usage: deps.credentialUsage,

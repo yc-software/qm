@@ -8,7 +8,10 @@ import { brokerConnectorCall } from "../src/api/connector-broker.ts";
 import type { CapabilityClaims } from "../src/auth/capability-token.ts";
 import type { DecryptedServiceCredential, ServiceCredentialReader } from "../src/credentials/keychain.ts";
 import { createPostgresCredentialUsageSink } from "../src/admin/postgres-credential-usage-sink.ts";
-import { testDatabaseUrl } from "./support/test-database.ts";
+import { testDatabaseUrl, testMap } from "./support/test-database.ts";
+import { createCronStore } from "../src/cron/cron-store.ts";
+import { createPostgresCronFireStore } from "../src/cron/fire-store.ts";
+import type { CronSchedule } from "../src/triggers/types.ts";
 import type { ReviewRecord } from "../src/auto-pilot/review.ts";
 
 import { installPrincipalLinks } from "../src/directory/person.ts";
@@ -839,16 +842,28 @@ test("an armed turn merges through the broker only the head core cleared", async
   assert.deepEqual(await call("linear", "POST", "https://api.linear.app/graphql", '{"query":"mutation { a }"}'), ok);
 });
 
+async function scheduledWatch(watchSubmitSha: string, schedule: CronSchedule) {
+  const store = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
+  const watch = await store.create({
+    action: "Check",
+    owner: "U1",
+    createdBy: "U1",
+    ownerScopeId: personalScope("U1"),
+    sessionRef: "chat",
+    watchKey: "github.com/o/r#7",
+    watchSubmitSha,
+    schedule,
+  });
+  return { store, watch };
+}
+
 test("a scheduled merge must clear its current watch after GitHub checks and before the write", async () => {
   const sha = "a".repeat(40),
     from = "c".repeat(40);
-  const attempted = new Set<string>();
-  const run = async (
-    queueEnabled: boolean,
-    permission: { firstFireAt: number } | string,
-    watch = "abc",
-    timeout = false,
-  ) => {
+  const once = { firstFireAt: Date.now() };
+  const first = await scheduledWatch(sha, once);
+  const run = async (queueEnabled: boolean, permission: typeof first | string, timeout = false) => {
+    const watch = typeof permission === "string" ? first.watch.id : permission.watch.id;
     const cap = captureFetch(JSON.stringify(githubPull(sha, from, queueEnabled)));
     const result = await brokerCredentialCall(
       base({
@@ -866,35 +881,26 @@ test("a scheduled merge must clear its current watch after GitHub checks and bef
           return result;
         },
         reviews: clearedReview(sha, from),
-        scheduledSubmission: async (id, target) => {
+        scheduledSubmission: async (id, target, mode) => {
           assert.equal(id, watch);
           assert.equal(target.number, 7);
-          return typeof permission === "string"
-            ? permission
-            : {
-                schedule: permission,
-                claimDirect: async () => {
-                  if (attempted.has(id)) return false;
-                  attempted.add(id);
-                  return true;
-                },
-              };
+          if (typeof permission === "string") return permission;
+          return (await permission.store.admitWatchWrite(permission.watch, mode)) || "held";
         },
       }),
     );
     return [result.status, cap.calls.map((call) => call.method)];
   };
   assert.deepEqual(await run(false, "Watch stopped"), [403, ["POST"]]);
-  const once = { firstFireAt: Date.now() };
-  assert.deepEqual(await run(true, once), [403, ["POST"]]);
-  assert.equal(attempted.size, 0);
-  const raced = await Promise.all([run(false, once, "abc", true), run(false, once, "abc", true)]);
+  assert.deepEqual(await run(true, first), [403, ["POST"]]);
+  assert.equal((await first.store.get(first.watch.id))?.directMergeClaimed, undefined);
+  const raced = await Promise.all([run(false, first, true), run(false, first, true)]);
   assert.deepEqual(raced.sort(), [
     [403, ["POST"]],
     [502, ["POST", "PUT"]],
   ]);
-  assert.deepEqual(await run(false, once), [403, ["POST"]]);
-  assert.deepEqual(await run(false, once, "def"), [200, ["POST", "PUT"]]);
+  assert.deepEqual(await run(false, first), [403, ["POST"]]);
+  assert.deepEqual(await run(false, await scheduledWatch(sha, once)), [200, ["POST", "PUT"]]);
 });
 
 test("an armed merge is held with GitHub's reason unless the pull request is open at the reviewed head and base", async () => {
@@ -1148,15 +1154,16 @@ test("the broker queues a reviewed PR on a required queue without issuing a dire
   });
   assert.equal((await brokerCredentialCall({ ...options, reader: restricted })).status, 403);
   assert.equal((await queue(false)).status, 403);
-  const scheduled = (until: number) =>
-    brokerCredentialCall({
+  const scheduled = async (until: number) => {
+    const { store, watch } = await scheduledWatch(sha, { firstFireAt: Date.now(), everyMs: 60000, until });
+    const result = await brokerCredentialCall({
       ...options,
-      claims: { ...options.claims, threadRef: "cron:abc:fire:123" },
-      scheduledSubmission: async () => ({
-        schedule: { everyMs: 60000, until },
-        claimDirect: async () => assert.fail("queue path consumed a direct attempt"),
-      }),
+      claims: { ...options.claims, threadRef: `cron:${watch.id}:fire:123` },
+      scheduledSubmission: async (_id, _target, mode) => (await store.admitWatchWrite(watch, mode)) || "held",
     });
+    assert.equal((await store.get(watch.id))?.directMergeClaimed, undefined);
+    return result;
+  };
   assert.equal((await scheduled(Date.now() + 30000)).status, 403);
   assert.deepEqual(writes, []);
   assert.equal(((await scheduled(Date.now() + 120000)).json as { status: number }).status, 202);

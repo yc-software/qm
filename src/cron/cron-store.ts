@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { assertWatch, validateEdit } from "./watch.ts";
+import { assertWatch, submissionHead, validateEdit, type WatchWrite } from "./watch.ts";
 import { effectiveFire, isPullKey } from "../auto-pilot/pull-watch.ts";
 import type { Destination } from "../types.ts";
 import type { Cron, CronFireLogEntry, CronFireNote, CronSchedule, CronScript } from "../triggers/types.ts";
@@ -117,7 +117,7 @@ export interface CronStore {
   retireCompleted(fired: Pick<Cron, "id" | "schedule">): Promise<void>;
   markAttempted(id: string, at: number): Promise<void>;
   defer(id: string, until: number): Promise<void>;
-  claimDirectMerge(watch: Cron): Promise<boolean>;
+  admitWatchWrite(watch: Cron, mode: WatchWrite): Promise<boolean>;
   claimSlot(id: string, scheduledAt: number, at: number): Promise<boolean>;
   unclaimSlot(
     fired: Pick<Cron, "id" | "schedule">,
@@ -368,23 +368,20 @@ export function createCronStore(
         isDeepStrictEqual(cron.schedule, fired.schedule) ? { ...cron, enabled: false } : cron,
       );
     },
-    async claimDirectMerge(watch) {
-      let claimed = false;
+    async admitWatchWrite(watch, mode) {
+      let admitted = false;
       await backing.update(watch.id, (cron) => {
-        claimed = false;
-        if (
-          !cron.watchKey ||
-          !cron.watchSubmitSha ||
-          cron.directMergeClaimed ||
-          !hasPendingFire(cron) ||
-          (cron.schedule.until !== undefined && Date.now() > cron.schedule.until) ||
-          !isDeepStrictEqual(cron, watch)
-        )
-          return cron;
-        claimed = true;
-        return { ...cron, directMergeClaimed: true };
+        const now = Date.now();
+        admitted =
+          !!cron.watchKey &&
+          !!submissionHead(cron) &&
+          hasPendingFire(cron) &&
+          (cron.schedule.until === undefined || now <= cron.schedule.until) &&
+          (mode !== "queue" || advanceNextFireAt(cron.schedule, now) !== undefined) &&
+          isDeepStrictEqual(cron, watch);
+        return admitted && mode === "direct" ? { ...cron, directMergeClaimed: true } : cron;
       });
-      return claimed;
+      return admitted;
     },
     async claimSlot(id, scheduledAt, at) {
       let claimed = false;

@@ -75,15 +75,23 @@ export async function verifiedWatchSession(
   if (await sessions?.getForParticipant?.(origin.id, cron.owner)) return origin.id;
 }
 
+export type WatchWrite = "ready" | "queue" | "direct";
+
+export function submissionHead(cron: Pick<Cron, "directMergeClaimed" | "watchSubmitSha">) {
+  return cron.directMergeClaimed ? undefined : cron.watchSubmitSha;
+}
+
 export function watchInstructions(cron: Cron, originSession?: string, finalWatch?: boolean): string[] {
   if (!cron.watchKey) return [];
   return [
     originSession
       ? `Before acting read the originating conversation with sessions(action="read", target="${originSession}"). This fire's history is NOT the origin. Stop on cancellation, changed scope or uncertainty.`
       : "The originating conversation is unavailable. Do not act. Stop the watch and report the blocker.",
-    originSession && cron.watchSubmitSha
+    originSession && submissionHead(cron)
       ? `PR submission is limited to ${cron.watchSubmitSha}; recheck permission and eligibility.`
-      : "Do not submit a PR merge or mark a draft ready.",
+      : cron.directMergeClaimed
+        ? `Direct merge already attempted for ${cron.watchSubmitSha}. Read status only; never resubmit or enqueue.`
+        : "Do not submit a PR merge or mark a draft ready.",
     ...(finalWatch
       ? ["This is the last scheduled run. Report any outstanding blocker; no further wake is scheduled."]
       : []),

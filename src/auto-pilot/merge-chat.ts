@@ -101,6 +101,7 @@ export async function followUps(
 > {
   const { actor, conversation, text } = replied.request;
   const pages: Item[][] = [];
+  let lastUserItem: Item | undefined;
   for (let beforeSeq: number | undefined; ;) {
     signal?.throwIfAborted();
     const page = await sessions.getItems(sessionId, {
@@ -112,13 +113,13 @@ export async function followUps(
     const first = page[0]?.seq;
     if (first === undefined || (beforeSeq !== undefined && first >= beforeSeq))
       return { why: "Incomplete follow-up evidence" };
-    pages.push(page);
+    lastUserItem ??= page.at(-1);
+    pages.push(page.filter(spoke));
     if (first === reply.seq) break;
     if (page.length < CHAT_PAGE) return { why: "Missing original message" };
     beforeSeq = first;
   }
-  const items = pages.reverse().flat();
-  const [original, ...later] = items.filter(spoke);
+  const [original, ...later] = pages.reverse().flat();
   if (
     original?.kind !== "UserMessage" ||
     original.turnId !== replied.id ||
@@ -236,5 +237,5 @@ export async function followUps(
   );
   replies.unshift({ id: original.turnId, text: original.text, at: replied.createdAt, confirmed: true, queue: null });
   const evidence = replies.map(({ id, text, confirmed }) => ({ id, text, confirmed }));
-  return { evidence, inputs, lastUserItem: items.at(-1)!, completed };
+  return { evidence, inputs, lastUserItem: lastUserItem!, completed };
 }

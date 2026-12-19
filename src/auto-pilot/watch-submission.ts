@@ -6,12 +6,12 @@ import type { Cron } from "../triggers/types.ts";
 import type { MergeTarget } from "./merge-gate.ts";
 import { pullWatchKey } from "./pull-watch.ts";
 
-export async function watchSubmissionSchedule(
+export async function watchSubmissionHold(
   cron: Cron | null,
   sessions: SessionStore | undefined,
   actor: CapabilityClaims,
   target: MergeTarget,
-): Promise<Cron["schedule"] | string> {
+): Promise<true | string> {
   if (!cron || !hasPendingFire(cron)) return "The scheduled check is missing or stopped.";
   if (cron.owner !== actor.actorId || cron.ownerScopeId !== actor.scopeId) return "The watch owner or scope changed.";
   if (cron.directMergeClaimed) return "This watch already attempted a direct merge. Check its status; do not retry.";
@@ -24,7 +24,5 @@ export async function watchSubmissionSchedule(
   const [latest] = await sessions.getItems(session, { messagesOnly: "user", limit: 1 });
   if (!latest) return "The original request is missing.";
   if (cron.schedule.until !== undefined && Date.now() > cron.schedule.until) return "The submission window expired.";
-  return latest.createdAt < cron.createdAt
-    ? cron.schedule
-    : "The original conversation has new instructions. Reassess in live chat.";
+  return latest.createdAt < cron.createdAt || "The original conversation has new instructions. Reassess in live chat.";
 }

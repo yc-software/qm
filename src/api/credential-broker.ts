@@ -1,5 +1,4 @@
-import { advanceNextFireAt } from "../cron/schedule.ts";
-import type { CronSchedule } from "../triggers/types.ts";
+import type { WatchWrite } from "../cron/watch.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { isComposioHost, KeychainError } from "../credentials/keychain.ts";
 import { errMessage, swallow } from "../util/errors.ts";
@@ -360,10 +359,7 @@ export async function admitBrokerDailyCall(
 
 export async function brokerCredentialCall(opts: {
   tenant: Tenant;
-  scheduledSubmission?: (
-    id: string,
-    target: ReviewedTarget,
-  ) => Promise<{ schedule: CronSchedule; claimDirect: () => Promise<boolean> } | string>;
+  scheduledSubmission?: (id: string, target: ReviewedTarget, mode: WatchWrite) => Promise<true | string>;
   claims: CapabilityClaims;
   body: BrokerRequest;
   orgScopeId: ScopeId;
@@ -414,20 +410,16 @@ export async function brokerCredentialCall(opts: {
   }
   const policyDenial = brokerRequestDenial(rec, method, parsed, body.headers);
   if (policyDenial) return deny(policyDenial.status, policyDenial.code, policyDenial.message, policyDenial.host);
-  const request = async (
-    url: URL,
-    init: Parameters<BrokerFetch>[1],
-    claimDirect?: () => Promise<boolean>,
-  ): Promise<BrokerResult> => {
+  let scheduledWrite: { id: string; target: ReviewedTarget; mode: WatchWrite } | undefined;
+  const request = async (url: URL, init: Parameters<BrokerFetch>[1]): Promise<BrokerResult> => {
     const capDenial = await admitBrokerDailyCall(tenant, slug, rec, opts.usage);
     if (capDenial) return deny(capDenial.status, capDenial.code, capDenial.message, capDenial.host);
-    if (claimDirect && !(await claimDirect()))
-      return deny(
-        403,
-        "auto_pilot_merge_held",
-        "Could not claim the scheduled merge. Check its status; do not retry.",
-        rec.host,
-      );
+    if (scheduledWrite) {
+      const { id, target, mode } = scheduledWrite;
+      const decision = await opts.scheduledSubmission?.(id, target, mode);
+      if (decision !== true)
+        return deny(403, "auto_pilot_merge_held", decision ?? "Could not verify the PR watch.", rec.host);
+    }
     let resp: BrokerFetchResponse;
     try {
       resp = await fetchImpl(url.toString(), init);
@@ -548,15 +540,12 @@ export async function brokerCredentialCall(opts: {
     }
   }
   const cronId = cronIdOf(claims.threadRef);
-  let claimDirect;
-  if (merge && cronId) {
-    const watch = await opts.scheduledSubmission?.(cronId, merge.target);
-    if (!watch || typeof watch === "string")
-      return deny(403, "auto_pilot_merge_held", watch ?? "Could not verify the PR watch.", rec.host);
-    if (merge.queuePullId && advanceNextFireAt(watch.schedule, Date.now()) === undefined)
-      return deny(403, "auto_pilot_merge_held", "No scheduled follow-up remains to verify the queue.", rec.host);
-    claimDirect = watch.claimDirect;
-  }
+  if (merge && cronId)
+    scheduledWrite = {
+      id: cronId,
+      target: merge.target,
+      mode: merge.readyPullId ? "ready" : merge.queuePullId ? "queue" : "direct",
+    };
   let result: BrokerResult;
   let action = opts.approvedMerge ? "credential.broker.merge_consent" : undefined;
   if (merge?.readyPullId) {
@@ -566,15 +555,11 @@ export async function brokerCredentialCall(opts: {
     action ??= "credential.broker.merge_queue";
     result = await enqueuePull(github, merge.queuePullId, merge.target.sha);
   } else {
-    result = await request(
-      parsed,
-      {
-        method,
-        headers: brokerRequestHeaders(rec, callerHeaders(body.headers), actor),
-        ...(typeof body.body === "string" ? { body: body.body } : {}),
-      },
-      claimDirect,
-    );
+    result = await request(parsed, {
+      method,
+      headers: brokerRequestHeaders(rec, callerHeaders(body.headers), actor),
+      ...(typeof body.body === "string" ? { body: body.body } : {}),
+    });
   }
   if (merge && action) {
     const status = upstreamStatus(result);

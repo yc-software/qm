@@ -61,15 +61,22 @@ test("a direct merge claim survives a lost response, recovery and scheduler upda
   };
   const watch = await store.create(input);
   assert.equal(watch.directMergeClaimed, undefined);
-  assert.equal(await store.claimDirectMerge({ ...watch, owner: "other" }), false);
-  const attempts = await Promise.all([store.claimDirectMerge(watch), open().claimDirectMerge(watch)]);
+  assert.equal(await store.admitWatchWrite({ ...watch, owner: "other" }, "direct"), false);
+  const attempts = await Promise.all([store.admitWatchWrite(watch, "direct"), open().admitWatchWrite(watch, "direct")]);
   assert.deepEqual(attempts.sort(), [false, true]);
   const recovered = open();
   const patch = { title: "changed", directMergeClaimed: false };
   await recovered.updateLinked(watch.id, patch, {});
   const after = await recovered.create(input);
   assert.equal(after.directMergeClaimed, true);
-  assert.equal(await recovered.claimDirectMerge(after), false);
+  assert.equal(await recovered.admitWatchWrite(after, "direct"), false);
+  const repeat = await store.create({
+    ...input,
+    sessionRef: "other",
+    schedule: { everyMs: 60000, until: Date.now() + 180000 },
+  });
+  assert.equal(await recovered.admitWatchWrite(repeat, "direct"), true);
+  assert.equal(await store.admitWatchWrite(repeat, "queue"), false);
   await recovered.markFired(watch, Date.now());
   assert.equal((await store.get(watch.id))?.directMergeClaimed, true);
 });

@@ -85,6 +85,10 @@ test("cron details show verified read-only heads without implying submission", a
       assert.doesNotMatch(result, /submit only/);
       assert.ok(result.includes(new Date(3000).toISOString()));
     }
+    Object.assign(cron, { watchSubmitSha: sha, watchedHeadSha: undefined, directMergeClaimed: true });
+    const claimed = textOut(await call(tool("cron", tc), { action: "get", id: cron.id }));
+    assert.ok(claimed.includes(sha) && claimed.includes("read-only"));
+    assert.doesNotMatch(claimed, /submit only/);
     Object.assign(cron.schedule, { until: Date.now() + 60000 });
     cron.deferUntil = Date.now() + 120000;
     assert.doesNotMatch(textOut(await call(tool("cron", tc), { action: "get", id: cron.id })), /\(next /);
