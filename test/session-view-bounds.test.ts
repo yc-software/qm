@@ -151,6 +151,7 @@ test("incremental transcript reads bound entry storage and preserve windows and 
     assert.deepEqual(calls, [
       { limit: undefined, beforeSeq: undefined, sinceSeq: 490, transcript: true },
       { seqs: [narration.seq] },
+      { targetSeqs: [narration.seq] },
     ]);
     const viewerPage = (await built.app.getSessionForViewer(session.id, asU1, { sinceSeq: 490 }))!;
     assert.deepEqual(viewerPage.items, page.items);

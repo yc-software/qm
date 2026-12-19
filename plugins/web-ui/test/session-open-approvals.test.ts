@@ -71,7 +71,7 @@ test("approvals arriving mid-refresh wait for it instead of discarding its trans
     holdApprovals: true,
     approvals: () => [approval],
     api: (path) =>
-      refreshHeld && path === `/api/sessions/${SESSION.id}`
+      refreshHeld && path === `/api/sessions/${SESSION.id}?asStored=1`
         ? refreshHeld.then(() => Response.json({ session: SESSION, items: [reply] }))
         : undefined,
   });
@@ -80,7 +80,7 @@ test("approvals arriving mid-refresh wait for it instead of discarding its trans
     const conv = h.visibleConversation();
     refreshHeld = new Promise((resolve) => (releaseRefresh = resolve));
     conv.onDelivery(SESSION.threadRef);
-    await until(() => h.requests.includes(`/api/sessions/${SESSION.id}`));
+    await until(() => h.requests.includes(`/api/sessions/${SESSION.id}?asStored=1`));
     h.releaseApprovals();
     await new Promise((resolve) => setTimeout(resolve, 20));
 

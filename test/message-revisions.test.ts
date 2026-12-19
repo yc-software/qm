@@ -23,6 +23,7 @@ import { testDatabaseUrl } from "./support/test-database.ts";
 import { holdThread, testRuns } from "./support/live-run.ts";
 import { type Item, type NewItem, storedItem } from "../src/sessions/items.ts";
 import { personalScope } from "../src/types.ts";
+import { createTranscriptSource } from "../src/sessions/transcript-source.ts";
 
 const SCOPE = personalScope("alex@example.com") as ScopeId;
 const runs = testRuns();
@@ -398,4 +399,26 @@ test("imported agent posts receive attributed edits and deletions without creati
     reconstructMessagesFromHistory(entries).some((m) => m.role === "assistant"),
     false,
   );
+});
+
+test("transcript reads give an edited message its current text unless asked for stored rows", async () => {
+  const sessions = createPostgresSessionStore(testDatabaseUrl());
+  const session = await sessions.getOrCreateByThread("web:U7:edits", "dm", SCOPE);
+  const writer = { sessionId: session.id };
+  await sessions.append(writer, { kind: "UserMessage", text: "when do we ship?" });
+  const reply = await sessions.append(writer, { kind: "AgentMessage", text: "Ship Monday" });
+  await sessions.appendEdit(
+    writer,
+    { kind: "Retraction", targetSeq: reply.seq, body: { action: "edited", text: "Ship Tuesday" } },
+    reply.seq,
+  );
+  const source = createTranscriptSource(sessions);
+  const read = async (opts?: Parameters<typeof source.forRender>[1]) => {
+    const found = (await source.forRender(session.id, opts)).items.find((e) => e.seq === reply.seq);
+    return found?.text;
+  };
+  assert.equal(await read(), "Ship Tuesday");
+  assert.equal(await read({ messagesOnly: true }), "Ship Tuesday");
+  assert.equal(await read({ beforeSeq: reply.seq + 1 }), "Ship Tuesday");
+  assert.equal(await read({ asStored: true }), "Ship Monday");
 });

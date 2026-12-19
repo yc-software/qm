@@ -9,7 +9,7 @@ import { appShareScope } from "../deploy/email-access.ts";
 import { DeployAccessError } from "../deploy/deploy-service.ts";
 import { isSubagentThreadRef, LAST_SAID_SCAN, workingSessionThreadRefs } from "../sessions/session-syscalls.ts";
 import { ownsMainChat } from "../sessions/main-chat.ts";
-import { latestShownReply } from "../sessions/message-revisions.ts";
+import { latestShownReply, readCurrentText, withCurrentText } from "../sessions/message-revisions.ts";
 import { isSharedChatScope } from "../sessions/shared-chat.ts";
 import { sessionVisibleTo } from "../sessions/session-rows.ts";
 import type { ParticipantPageQuery, SessionSearchRoom, ToolStep } from "../sessions/session-store.ts";
@@ -81,6 +81,7 @@ interface TranscriptWindow {
   tailTurns?: number;
   sinceSeq?: number;
   beforeSeq?: number;
+  asStored?: boolean;
 }
 
 function tailWindowLimit(window?: TranscriptWindow): number | undefined {
@@ -480,7 +481,7 @@ export function createSessionMethods(
     resolveMissing: (seqs: number[]) => Promise<Item[]>,
   ): Promise<SessionPinView[]> => {
     if (!pins.length) return [];
-    const bySeq = new Map(visibleToReader.map((e) => [e.seq, e]));
+    const bySeq = new Map(withCurrentText(visibleToReader).map((e) => [e.seq, e]));
     const missing = [
       ...new Set(pins.flatMap((p) => (p.entrySeq !== undefined && !bySeq.has(p.entrySeq) ? [p.entrySeq] : []))),
     ];
@@ -488,7 +489,8 @@ export function createSessionMethods(
     return pins.map((p) => pinView(p, p.entrySeq !== undefined ? bySeq.get(p.entrySeq) : undefined));
   };
 
-  const storedItemsAt = (sessionId: string, seqs: number[]) => deps.sessions.getItems(sessionId, { seqs });
+  const storedItemsAt = async (sessionId: string, seqs: number[]) =>
+    readCurrentText(deps.sessions, sessionId, await deps.sessions.getItems(sessionId, { seqs }));
 
   const viewerStoredItemsAt = async (sessionId: string, principalId: string, seqs: number[]) => {
     if (!(await deps.sessions.participantsOf(sessionId)).some((id) => samePerson(id, principalId))) return [];
@@ -715,7 +717,7 @@ export function createSessionMethods(
       const session = await deps.sessions.get(sessionId);
       if (!session) return null;
       const [read, pinRecords] = await Promise.all([
-        readTailWindow((opts) => transcripts.forRender(sessionId, opts), window),
+        readTailWindow((opts) => transcripts.forRender(sessionId, { ...opts, asStored: window?.asStored }), window),
         deps.sessions.listPins(sessionId),
       ]);
       const all = read.items;
@@ -749,8 +751,8 @@ export function createSessionMethods(
       if (!(await allowedInRoomAudience(found, audience))) return null;
       const readTranscript = (opts: { limit?: number; beforeSeq?: number; sinceSeq?: number }) =>
         participantSession
-          ? transcripts.forViewer(sessionId, principalId, opts)
-          : transcripts.forRender(sessionId, opts);
+          ? transcripts.forViewer(sessionId, principalId, { ...opts, asStored: window?.asStored })
+          : transcripts.forRender(sessionId, { ...opts, asStored: window?.asStored });
       const [read, pinRecords, goals, latestPromptAt, run] = await Promise.all([
         readTailWindow(readTranscript, window),
         deps.sessions.listPins(sessionId),
@@ -1469,7 +1471,7 @@ export function createSessionMethods(
       if (!(await sessionForViewer(sessionId, principalId))) return null;
       const source = await deps.sessions.get(sessionId);
       if (!source || source.ephemeral) return null;
-      const visible = (await transcripts.forViewer(sessionId, principalId)).items;
+      const visible = (await transcripts.forViewer(sessionId, principalId, { asStored: true })).items;
       const upToSeq = opts?.upToSeq;
       const copied = upToSeq === undefined ? visible : visible.filter((item) => placedSeq(item) <= upToSeq);
       if (
@@ -1507,7 +1509,7 @@ export function createSessionMethods(
       });
       const stored = (await deps.sessions.get(forked.id)) ?? forked;
       const session = { ...stored, canContinue: await canContinueOnWeb(principalId, stored) };
-      return { session, items: (await transcripts.forRender(forked.id)).items };
+      return { session, items: (await transcripts.forRender(forked.id, { asStored: true })).items };
     },
 
     async spawnSession(principalId, opts) {

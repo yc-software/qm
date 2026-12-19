@@ -136,7 +136,7 @@ test("revisiting a session mounts from cache at once, then refreshes the tail in
 
   assert.deepEqual(
     requests.filter((path) => path.startsWith("/api/sessions/a?")),
-    ["/api/sessions/a?tailTurns=25"],
+    ["/api/sessions/a?tailTurns=25&asStored=1"],
   );
   assert.match(mounted(), /fresh answer/);
   assert.match(mounted(), /first answer/);
@@ -190,7 +190,7 @@ test("a read-only session mounts from cache and remounts with the refreshed tail
 test("a failed refresh keeps the cached view and drops the cache entry", async () => {
   transcripts.set("a", [entry(0, "first question"), entry(1, "first answer")]);
   await visitThenLeave("a");
-  failing.add("/api/sessions/a?tailTurns=25");
+  failing.add("/api/sessions/a?tailTurns=25&asStored=1");
 
   await sessions.openSession(session("a"));
   assert.match(mounted(), /first answer/);
@@ -222,7 +222,7 @@ test("a burst of nudges for a cached chat refreshes its tail once, a second late
   await new Promise((resolve) => setTimeout(resolve, 1_100));
   await settle();
 
-  assert.deepEqual(fetched(), ["/api/sessions/a?tailTurns=25"]);
+  assert.deepEqual(fetched(), ["/api/sessions/a?tailTurns=25&asStored=1"]);
   assert.deepEqual(
     cache.cachedTranscript("a").items.map((e: { seq: number }) => e.seq),
     [0, 1, 2, 3],
@@ -243,7 +243,7 @@ test("a refresh fetches only entries after the loaded window and keeps that wind
   await settle();
   assert.deepEqual(
     requests.filter((path) => path.startsWith("/api/sessions/a?")),
-    ["/api/sessions/a?sinceSeq=8"],
+    ["/api/sessions/a?sinceSeq=8&asStored=1"],
   );
   assert.match(mounted(), /message 2[\s\S]*late reply/);
   assert.equal(mounted().includes("message 7"), false);

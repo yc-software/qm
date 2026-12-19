@@ -272,7 +272,7 @@ function agentConversation(session: Session) {
 function transcriptWindow(
   url: URL,
   defaultTailTurns?: number,
-): { tailTurns?: number; sinceSeq?: number; beforeSeq?: number } | null {
+): { tailTurns?: number; sinceSeq?: number; beforeSeq?: number; asStored?: true } | null {
   const windowParam = (name: "tailTurns" | "sinceSeq" | "beforeSeq", min: number): number | undefined | null => {
     const raw = url.searchParams.get(name);
     if (raw === null) return undefined;
@@ -284,11 +284,11 @@ function transcriptWindow(
   const beforeSeq = windowParam("beforeSeq", 1);
   if (requestedTailTurns === null || sinceSeq === null || beforeSeq === null) return null;
   const tailTurns = requestedTailTurns ?? (sinceSeq === undefined ? defaultTailTurns : undefined);
-  if (tailTurns === undefined && sinceSeq === undefined && beforeSeq === undefined) return {};
   return {
     ...(tailTurns !== undefined ? { tailTurns } : {}),
     ...(sinceSeq !== undefined ? { sinceSeq } : {}),
     ...(beforeSeq !== undefined ? { beforeSeq } : {}),
+    ...(url.searchParams.get("asStored") === "1" ? { asStored: true } : {}),
   };
 }
 
