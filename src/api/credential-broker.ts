@@ -540,12 +540,12 @@ export async function brokerCredentialCall(opts: {
     }
   }
   const cronId = cronIdOf(claims.threadRef);
-  if (merge && cronId)
-    scheduledWrite = {
-      id: cronId,
-      target: merge.target,
-      mode: merge.readyPullId ? "ready" : merge.queuePullId ? "queue" : "direct",
-    };
+  if (merge && cronId) {
+    let mode: WatchWrite = "direct";
+    if (merge.readyPullId) mode = "ready";
+    else if (merge.queuePullId) mode = "queue";
+    scheduledWrite = { id: cronId, target: merge.target, mode };
+  }
   let result: BrokerResult;
   let action = opts.approvedMerge ? "credential.broker.merge_consent" : undefined;
   if (merge?.readyPullId) {
