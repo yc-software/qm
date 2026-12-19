@@ -76,6 +76,7 @@ export function asksViewer(session: CoreSession): boolean {
 }
 
 export function askedOnce(asking: readonly CoreSession[]): CoreSession[] {
+  if (asking.length < 2) return [...asking];
   const parents = new Map(sessionsState.list.map((row) => [row.id, row.parentSessionId]));
   const above = new Map(
     asking.map((session) => {
