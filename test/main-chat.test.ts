@@ -22,6 +22,8 @@ test("each bot's main chat opens once titled, wears its bot, lists only its own 
   const mail = new Map<string, string>();
   const listed = new Map<string, string[]>();
   let mainId = "";
+  let followUp = false;
+  const isMain = (turn: { session: Session }) => turn.session.threadRef.includes(":main:");
   const recalled = new Map<string, string[]>();
   const agent: Agent = {
     async runTurn(turn) {
@@ -30,8 +32,12 @@ test("each bot's main chat opens once titled, wears its bot, lists only its own 
       for (const got of received)
         mail.set(
           got.id,
-          [turn.session.id, got.senderId, got.peerDepth !== undefined, got.text.includes("verified")].join(),
+          [turn.session.id, got.senderId, got.peerDepth !== undefined, got.resultOf !== undefined].join(),
         );
+      if (followUp && turn.session.id === mainId) {
+        followUp = false;
+        await calls.write({ peer: true, wake: true, target: started[0]!, text: "and prod" });
+      }
       if (asked.length >= 2 && !started.includes(turn.session.id) && !turn.input.includes("check the deploy"))
         return { reply: "noted", modelCalls: 1 };
       if (started.includes(turn.session.id)) {
@@ -42,7 +48,7 @@ test("each bot's main chat opens once titled, wears its bot, lists only its own 
         return { reply: "verified", modelCalls: 1 };
       }
       turns.push({ id: turn.session.id, delegateWork: turn.delegateWork });
-      if (turn.mainChat)
+      if (isMain(turn))
         listed.set(
           turn.session.id,
           ((await calls.list!()) as { sessions: Array<{ sessionId: string }> }).sessions.map((s) => s.sessionId),
@@ -51,11 +57,11 @@ test("each bot's main chat opens once titled, wears its bot, lists only its own 
         turn.session.id,
         turn.history.flatMap((item) => (item.kind === "AgentMessage" ? [item.text ?? ""] : [])),
       );
-      if (turn.mainChat && !starters.has(turn.session.id)) {
+      if (isMain(turn) && !starters.has(turn.session.id)) {
         starters.add(turn.session.id);
         const tools = createAgentTools(
           { current: turn.tools },
-          { delegateWork: turn.delegateWork, mainChat: turn.mainChat, sessionTools: true },
+          { delegateWork: turn.delegateWork, sessionTools: true },
         );
         for (const name of ["execute", "code", "background", "subagents", "sessions"])
           assert.ok(
@@ -64,7 +70,7 @@ test("each bot's main chat opens once titled, wears its bot, lists only its own 
           );
         const opened = await calls.start!({ text: "check the deploy", title: "Deploy checked", fork: false });
         if (opened.ok) started.push(opened.sessionId);
-      } else if (turn.mainChat && asked.length === 1) {
+      } else if (isMain(turn) && asked.length === 1) {
         const sent = await calls.write({ peer: true, wake: true, target: started[0]!, text: "and staging" });
         seen.push(sent.ok && sent.delivered);
       }
@@ -162,6 +168,7 @@ test("each bot's main chat opens once titled, wears its bot, lists only its own 
     [main.id, first!.id, true, false],
     [first!.id, main.id, true, false],
     [main.id, first!.id, true, true],
+    [main.id, first!.id, true, true],
     [bot.id, second!.id, true, true],
   ].map((row) => row.join());
   await settle(async () => mail.size >= relayed.length);
@@ -169,6 +176,15 @@ test("each bot's main chat opens once titled, wears its bot, lists only its own 
   await settle(async () => !(await built.runs.inFlightForThread(first!.threadRef)).length);
   await web(main.threadRef);
   assert.deepEqual([...mail.values()].sort(), relayed.toSorted());
+  await settle(async () => (await built.runs.pendingReturns()).length === 0);
+  await built.featureFlags.setEnabled("bot-first", scope, false, "admin");
+  followUp = true;
+  await web(main.threadRef);
+  await settle(async () => asked.length >= 4 && !(await built.runs.inFlightForThread(first!.threadRef)).length);
+  await built.featureFlags.setEnabled("bot-first", scope, true, "admin");
+  await new Promise((r) => setTimeout(r, 1_500));
+  assert.equal((await built.runs.pendingReturns()).length, 0);
+  assert.equal(mail.size, relayed.length + 1);
   const opening = (await built.runs.list()).find(
     (run) => run.sessionId === first?.threadRef && run.request.origin.kind === "direct",
   );

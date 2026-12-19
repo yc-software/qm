@@ -87,6 +87,7 @@ export interface SubagentMailDeps {
   monitors?: Pick<MonitorStore, "ownedBy">;
   maxAttempts: number;
   prepareRequest?: (request: OrchestratorInput) => Promise<OrchestratorInput>;
+  featureFlags?: Pick<FeatureFlagStore, "enabled">;
 }
 
 type ParentMailDeps = Pick<SubagentMailDeps, "mailbox" | "runs" | "maxAttempts" | "prepareRequest">;
@@ -243,6 +244,11 @@ async function parentTurn(
     delete request[key];
   if (!originalParent) request.addressed = false;
   if (peer) request.sessionMessageDepth = source.peerDepth;
+  const reportTo = peer
+    ? parent.spawnMeta?.reportTo === child.id && child.id
+    : originalParent && initiatingRun?.request.reportTo;
+  delete request.reportTo;
+  if (reportTo) request.reportTo = reportTo;
   const prepared = deps.prepareRequest ? await deps.prepareRequest(request) : request;
   return { meta, prepared, ...(originalParent && initiatingRun ? { delegatingRunId: initiatingRun.id } : {}) };
 }
@@ -495,91 +501,44 @@ export async function deliverSubagentMail(deps: SubagentMailDeps, run: Run, quie
   return outcome === "settled";
 }
 
-const RELAYED: Partial<Record<SubagentMailKind, string>> = {
+const REPORTED: Partial<Record<SubagentMailKind, string>> = {
   final_answer: "",
   awaiting_input: "Waiting for approval: ",
   errored: "Failed: ",
   refused: "Refused: ",
 };
 
-async function askedByMainChat(
-  runs: SubagentMailDeps["runs"],
-  session: Session,
-  mainId: string,
-  request: OrchestratorInput,
-): Promise<boolean> {
-  const seen = new Set<string>();
-  for (let current: OrchestratorInput | undefined = request; current;) {
-    if (current.sessionSenderId === mainId) return true;
-    const id: string | undefined = current.delegatingRunId;
-    if (!id || seen.has(id)) return false;
-    seen.add(id);
-    const run: Run | null | undefined = await runs.get?.(id);
-    current = run?.sessionId === session.threadRef ? run.request : undefined;
-  }
-  return false;
-}
-
-type RelayDeps = SubagentMailDeps & { featureFlags?: Pick<FeatureFlagStore, "enabled"> };
-
-const RELAY_MAIL = "main-chat-relay-";
-const relayId = (run: Run) => `${RELAY_MAIL}${run.id}`;
-
-const mayRelay = (run: Run): boolean =>
-  !!run.request.sessionSenderId &&
-  !run.request.privateSessionMessage &&
-  !run.result?.stopped &&
-  !isSubagentThreadRef(run.sessionId);
-
-export async function relayToMainChat(deps: RelayDeps, run: Run, known?: Session): Promise<void> {
-  if (!mayRelay(run)) return;
-  const session = known ?? (await deps.sessions.getByThread(run.sessionId));
-  const mainId = session?.spawnMeta?.reportTo;
-  if (!session?.spawnMeta || !mainId) return;
-  if (!(await botFirstEnabled(deps.featureFlags, session.spawnMeta.actor.id))) return;
-  if (!(await askedByMainChat(deps.runs, session, mainId, run.request))) return;
+async function deliverReport(deps: SubagentMailDeps, run: Run, quiet: boolean): Promise<boolean> {
+  const mainId = run.request.reportTo;
+  if (!mainId || run.request.privateSessionMessage || run.result?.stopped) return true;
+  const session = await deps.sessions.getByThread(run.sessionId);
+  if (!session?.spawnMeta || session.spawnMeta.reportTo !== mainId) return true;
+  if (!(await botFirstEnabled(deps.featureFlags, session.spawnMeta.actor.id))) return true;
   const main = await deps.sessions.get(mainId);
-  if (!main) return;
+  if (!main) return true;
   const failed = run.status === "failed" || run.result?.status === "failed";
   const { kind, body } = mailOf(run, failed, undefined, failed ? 0 : await pendingWork(deps, session));
-  const lead = RELAYED[kind];
-  if (lead === undefined) return;
-  const id = relayId(run);
-  const sent = await deps.mailbox.sentSince(session.id, mainId, run.startedAt ?? run.createdAt);
-  if (sent.some((message) => !message.id.startsWith(RELAY_MAIL))) return;
+  const lead = REPORTED[kind];
+  if (lead === undefined) return true;
   const title = session.title?.trim() || session.id;
-  const mail = { id, text: renderSubagentMessage({ title, sessionId: session.id }, lead + body) };
   const peerDepth = (run.request.sessionMessageDepth ?? 0) + 1;
-  if (peerDepth <= SESSION_MESSAGE_DEPTH_CAP) {
-    await wakePeer(deps, session, main, { ...run.request, runId: run.id, peerDepth }, mail);
-    return;
-  }
-  await deps.mailbox.send({
-    ...mail,
-    recipientId: mainId,
-    senderId: session.id,
-    actor: run.request.actor,
-    createdAt: Date.now(),
-  });
-}
-
-export async function relayRecentRuns(
-  deps: RelayDeps & { sessions: Pick<SessionStore, "getMany"> },
-  batch: readonly Run[],
-): Promise<number> {
-  const candidates = batch.filter(mayRelay);
-  if (!candidates.length) return 0;
-  const relayed = await deps.mailbox.existing(candidates.map(relayId));
-  const pending = candidates.filter((run) => !relayed.has(relayId(run)));
-  if (!pending.length) return 0;
-  const sessions = await deps.sessions.getMany({ ids: [], threadRefs: pending.map((run) => run.sessionId) });
-  const reporting = new Map(sessions.filter((s) => s.spawnMeta?.reportTo).map((s) => [s.threadRef, s]));
-  for (const run of pending) {
-    const session = reporting.get(run.sessionId);
-    if (session)
-      await relayToMainChat(deps, run, session).catch(swallowAs("sessions: recover main chat relay", undefined));
-  }
-  return 0;
+  const wake = { dedupKey: returnWakeKey(run.id), text: COMPLETION_WAKE, displayText: `${title} reported back` };
+  const turn = await parentTurn(
+    deps,
+    session,
+    main,
+    { actor: run.request.actor, peerDepth },
+    wake.text,
+    wake.displayText,
+  );
+  const mail: ParentMail = {
+    id: `${RESULT_MAIL}${run.id}`,
+    text: renderSubagentMessage({ title, sessionId: session.id }, lead + body),
+    resultOf: run.id,
+    peerDepth,
+  };
+  const wakes = !quiet && peerDepth <= SESSION_MESSAGE_DEPTH_CAP;
+  return (await mailParent(deps, session, main, turn, mail, wakes ? wake : undefined)) === "settled";
 }
 
 export async function returnSubagentRun(
@@ -588,7 +547,10 @@ export async function returnSubagentRun(
   quiet = false,
 ): Promise<void> {
   try {
-    if (await deliverSubagentMail(deps, run, quiet)) await deps.runs.markReturned(run.id);
+    const delivered = isSubagentThreadRef(run.sessionId)
+      ? await deliverSubagentMail(deps, run, quiet)
+      : await deliverReport(deps, run, quiet);
+    if (delivered) await deps.runs.markReturned(run.id);
   } catch (error) {
     await deps.runs.deferReturn(run.id, 60_000);
     throw error;

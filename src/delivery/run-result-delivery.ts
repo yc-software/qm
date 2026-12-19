@@ -147,24 +147,6 @@ export interface RunResultRecovery {
   sweep(now?: number): Promise<number>;
 }
 
-export async function sweepRecentTerminalRuns(
-  runs: Pick<RunStore, "terminalFinished">,
-  visit: (batch: readonly Run[]) => Promise<number>,
-  now = Date.now(),
-): Promise<number> {
-  const before = now - RUN_RESULT_SWEEP_GRACE_MS;
-  let cursor = { finishedAt: now - RUN_RESULT_SWEEP_LOOKBACK_MS, id: "" };
-  let visited = 0;
-  for (;;) {
-    const batch = await runs.terminalFinished(cursor, before, RUN_RESULT_SWEEP_PAGE);
-    for (const [tenantId, group] of Map.groupBy(batch, (run) => run.tenantId))
-      visited += await withTenant(tenantId, () => visit(group));
-    const last = batch.at(-1);
-    if (!last || batch.length < RUN_RESULT_SWEEP_PAGE) return visited;
-    cursor = { finishedAt: last.finishedAt!, id: last.id };
-  }
-}
-
 export function wireRunResultDeliveries(
   runs: Pick<RunStore, "onTerminal" | "terminalFinished" | "inFlightForThread">,
   deliveries: Pick<DeliveryStore, "enqueue" | "existingKeys">,
@@ -197,6 +179,18 @@ export function wireRunResultDeliveries(
     return recovered;
   };
   return {
-    sweep: (now = Date.now()) => sweepRecentTerminalRuns(runs, recoverMissing, now),
+    async sweep(now = Date.now()) {
+      const before = now - RUN_RESULT_SWEEP_GRACE_MS;
+      let cursor = { finishedAt: now - RUN_RESULT_SWEEP_LOOKBACK_MS, id: "" };
+      let recovered = 0;
+      for (;;) {
+        const batch = await runs.terminalFinished(cursor, before, RUN_RESULT_SWEEP_PAGE);
+        for (const [tenantId, group] of Map.groupBy(batch, (run) => run.tenantId))
+          recovered += await withTenant(tenantId, () => recoverMissing(group));
+        const last = batch.at(-1);
+        if (!last || batch.length < RUN_RESULT_SWEEP_PAGE) return recovered;
+        cursor = { finishedAt: last.finishedAt!, id: last.id };
+      }
+    },
   };
 }

@@ -8,11 +8,15 @@ const PENDING_RETURNS = `SELECT * FROM (
            SELECT * FROM runs WHERE status IN ('done','failed') AND returned_at IS NULL
            AND session_id LIKE '${SUBAGENT_THREAD_PREFIX}%' AND id > $2
            UNION
+           SELECT * FROM runs WHERE status IN ('done','failed') AND returned_at IS NULL
+           AND report_to IS NOT NULL AND id > $2
+           UNION
            SELECT child.* FROM runs wake JOIN runs child
            ON child.tenant_id = wake.tenant_id AND child.id = substring(wake.idempotency_key FROM length('subagent-return:') + 1)
            WHERE wake.status = 'pending' AND wake.attempts = 0 AND wake.turn_user_seq IS NULL
            AND wake.idempotency_key LIKE 'subagent-return:%'
-           AND child.status IN ('done','failed') AND child.session_id LIKE '${SUBAGENT_THREAD_PREFIX}%'
+           AND child.status IN ('done','failed')
+           AND (child.session_id LIKE '${SUBAGENT_THREAD_PREFIX}%' OR child.report_to IS NOT NULL)
            AND child.id > $2
          ) pending`;
 

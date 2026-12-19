@@ -3,13 +3,35 @@ import { personalScope, type Session } from "../types.ts";
 import type { Item } from "./items.ts";
 import { clearsChat, mainChatBot, PERSONAL_BOT } from "../../plugins/chassis/src/main-chat.ts";
 
-export function mainChatFrame(sessionLink: string | undefined): string {
+function mainChatFrame(sessionLink: string | undefined): string {
   const linked = sessionLink ? `, linked as [title](${sessionLink}<sessionId>) so they can open it` : "";
   return `\n\nThis is the person's main chat with you: one long-lived conversation above every session you have with them, which they see listed beside it. "Here" and "in flight" in their questions mean all of those sessions: check them with sessions list and read as needed. Do the work here by default. For a separate session, when asked or for a long-running independent project, use sessions new with a short outcome title and the whole ask; it reports back here as a message from that session, so don't poll it. Send further work on that project to its session with sessions send_message. Relay reports and status in a line or two per session under its title${linked}, or end the turn without replying when a report needs nothing from them.`;
 }
 
-export const reportToMainChat = (mainChatId: string): string =>
+const reportToMainChat = (mainChatId: string): string =>
   `\n\nThis session was started from the person's main chat (session ${mainChatId}). Do the work and answer here as usual. When a turn the main chat asked for ends, your reply is passed back to it automatically, so don't message the main chat yourself.`;
+
+export async function mainChatTurnFrame(
+  flags: Pick<FeatureFlagStore, "enabled"> | undefined,
+  principalId: string,
+  turn: { mainChat: boolean; reportTo?: string; sessionLink?: string },
+): Promise<string> {
+  if (turn.mainChat) return mainChatFrame(turn.sessionLink);
+  return turn.reportTo && (await botFirstEnabled(flags, principalId)) ? reportToMainChat(turn.reportTo) : "";
+}
+
+export function reportContext(
+  input: { reportTo?: string },
+  stored: Pick<Session, "spawnMeta"> | null | undefined,
+  uncontextedRoot: boolean,
+): { reportTo?: string; opens: boolean; context: { reportTo?: string } } {
+  const reportTo = input.reportTo ?? stored?.spawnMeta?.reportTo;
+  return {
+    ...(reportTo ? { reportTo } : {}),
+    opens: Boolean(input.reportTo && uncontextedRoot),
+    context: reportTo ? { reportTo } : {},
+  };
+}
 
 export const MAIN_CHAT_CLEARED =
   "The person cleared this chat here. Treat what follows as a fresh start. Earlier entries are kept, not deleted: reopen them with history only if they ask about something from before.";

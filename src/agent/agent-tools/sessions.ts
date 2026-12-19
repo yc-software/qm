@@ -282,9 +282,7 @@ export function sessionTools(kit: ToolKit) {
       "pin/unpin: pin or unpin a session on a scope (default: this session, this conversation's scope; pass scope like persona:<id> for a bot). " +
       "send_message: a private note delivered to another session as internal context. wake:true (default) hands over work that needs a turn: it wakes the session if idle, otherwise the session gets it at its next step as a task. Send replies, status reports and completion notes with wake:false, an FYI that wakes nothing. " +
       "new: a clean session starting with `text`. fork: copy this conversation's visible history into a new session, optionally running `text` there. " +
-      (opts?.mainChat
-        ? "Work here by default. Use new for a separate project that needs its own thread or when asked; it reports back here. Fork only when asked."
-        : "Create new/forked sessions only when the person asks for one (they appear under their name)."),
+      "Create new/forked sessions only when the person asks for one (they appear under their name).",
     parameters: Type.Object({
       action: Type.Union([
         Type.Literal("list"),
