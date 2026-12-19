@@ -202,8 +202,8 @@ test("disabled swarms are absent from discovery and reject direct API calls", as
           ? { body: JSON.stringify({ action: "spawn", requestId: "disabled", text: "work" }) }
           : {}),
       });
-      assert.equal(response.status, 503);
-      assert.deepEqual(await response.json(), { error: "swarm service unavailable" });
+      assert.equal(response.status, 404);
+      assert.deepEqual(await response.json(), { error: "swarms are disabled" });
     }
   } finally {
     await close();
