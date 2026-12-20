@@ -50,7 +50,7 @@ A skill is a directory holding `SKILL.md` (YAML frontmatter with `name`, `descri
 - Text formats that core matches on. Changing one here breaks its reader:
   - The memory fact `Auto-pilot guardrail [<owner>/<repo>] <id> (<severity>): …`, built by `skills-seed/auto-pilot/scripts/validate-guardrails.mjs#Auto-pilot guardrail [` and searched for by `skills-seed/auto-pilot/engage.md#Auto-pilot guardrail <owner>/<repo>`, is selected by prefix in `src/auto-pilot/review.ts#repoFacts`.
   - The approval rule fact in `skills-seed/auto-pilot/approve.md#Auto-pilot approval [` is selected by prefix in `src/auto-pilot/approval-policy.ts#readApprovalPolicy`.
-  - The PR watch key format (`skills-seed/auto-pilot/approve.md#watchKey: "github.com/`) is compared exactly with the pull request's key, lower-cased, by `src/auto-pilot/watch-submission.ts#watchSubmissionHold`; a scheduled merge the auto-pilot gate inspects is refused from any other key.
+  - The PR watch key format (`skills-seed/auto-pilot/approve.md#watchKey: "github.com/`) is what `src/auto-pilot/watch-submission.ts#watchSubmissionHold` matches a scheduled merge against (rule: `src/auto-pilot/INDEX.md`).
   - The Files name `email-voice-profile.md` (`skills-seed/email-voice-profile/SKILL.md#that exact name`) is looked up by `src/loops/inbox-loop.ts#EMAIL_VOICE_PROFILE_NAME`.
   - The heading and field shape of `generic-guardrails.md` is parsed by `src/decisions/steer.ts#parseGuardrails` (see Traps).
 - The runner's last stdout line is `{"outcome":"done"…}` or `{"outcome":"signin_needed"…}` (`skills-seed/browse/browse-runner.py#signin_needed`); the `browse` body tells the model how to read it.

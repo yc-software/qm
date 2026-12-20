@@ -99,7 +99,7 @@ A cron is a stored trigger (`src/triggers/types.ts#export interface Cron extends
 - A manual fire (`runNow`) does not consult `skipFire` and does not advance the schedule or `lastFiredAt`, but it does disable a one-shot cron, which then never fires at its scheduled time.
 - A turn that returns `queued` (handed off because the process is shutting down) leaves its fire row `running`. `redriveHandedOffFires` fires such rows again with the same fire key once they are 60 s old, skipping loop crons and crons whose lifecycle lock is held.
 - `markFired`, `retireCompleted` and `unclaimSlot` do nothing when the cron's schedule changed during the fire (`isDeepStrictEqual` on the schedule).
-- Calendar schedules advance from the scheduled slot; interval schedules without `until` advance from the actual fire time, so they drift by the firing delay (`src/cron/cron-store.ts#advanceFrom`); with `until` they stay on the `firstFireAt` grid.
+- Calendar schedules advance from the scheduled slot; interval schedules without `until` advance from the actual fire time, so they drift by the firing delay (`src/cron/cron-store.ts#advanceFrom`).
 - `enqueueFire` returns without doing anything until the queue has started, so a `notifyChanged` before `start` is lost; `reconcile` enqueues every enabled cron due within 2 minutes on its next pass (`src/cron/scheduler.ts#async function reconcile`).
 - While the queue reports unhealthy (30 s after any pg-boss error, `src/cron/job-queue.ts#UNHEALTHY_AFTER_ERROR_MS`), the lease guard runs neither reconcile nor maintenance, and interval ticks do not start.
 - `deps.sweepAsks` is not about crons: wiring hangs unrelated maintenance on it (`src/wiring.ts#sweepAsks: async (now) =>`), so that work stops when the scheduler stops.
