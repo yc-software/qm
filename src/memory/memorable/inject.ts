@@ -38,14 +38,14 @@ export function memorableInject(
   argv: readonly string[],
   scopeId: string,
   task: string,
-  opts: { env: NodeJS.ProcessEnv; apiKey?: string },
+  env: NodeJS.ProcessEnv,
   timeoutMs: number,
 ): Promise<string | null> {
   return new Promise((resolve) => {
     const [cmd = "memorable", ...preArgs] = argv;
     const child = spawn(cmd, [...preArgs, "inject", "--scope", scopeId], {
       stdio: ["pipe", "pipe", "ignore"],
-      env: { ...opts.env, ...(opts.apiKey ? { MEMORABLE_API_KEY: opts.apiKey } : {}) },
+      env,
     });
     child.unref();
     let chunks: Buffer[] = [];
