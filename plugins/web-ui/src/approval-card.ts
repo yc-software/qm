@@ -3,7 +3,7 @@ import { repeat } from "lit/directives/repeat.js";
 import { Check, ChevronRight, Clock3, TriangleAlert, X } from "lucide";
 import { animateDetailsToggle } from "./details-motion";
 import { icon } from "./icons";
-import type { ApprovalDecision, PendingApproval } from "./core-bridge";
+import type { ApprovalAnswer, PendingApproval } from "./core-bridge";
 import {
   approvalAsk,
   approvalBatch,
@@ -35,7 +35,7 @@ export interface ApprovalCardOptions {
   busy: boolean;
   scope: GrantScope;
   setScope: (scope: GrantScope) => void;
-  decide: (decision: ApprovalDecision) => void;
+  decide: (decision: ApprovalAnswer) => void;
   approveAll: () => void;
   declineAll: () => void;
 }
