@@ -6,9 +6,6 @@ import { normalizeAllowFrom, parseAllowFrom } from "./allow-from.ts";
 import { trimTrailing, trimTrailingSlashes } from "../util/text.ts";
 import { errMessage } from "../util/errors.ts";
 
-export const NO_RETRY = { retryConfig: { retries: 0 } } as const;
-export const HISTORY_NO_RETRY = { ...NO_RETRY, rejectRateLimitedCalls: true } as const;
-
 function parseSlackHistoryLimit(value: string | undefined): number | undefined {
   if (!value?.trim()) return undefined;
   const limit = Number(value);
