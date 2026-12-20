@@ -13,7 +13,7 @@ import { deterministicCompactSummary, estimateHistoryTokens } from "../../src/ag
 import { countTokens } from "../../src/util/tokens.ts";
 import { recordStoppedTurn } from "../../src/agent/turn-support.ts";
 import { isAgentReply, isUserItem, type Item, type NewItem } from "../../src/sessions/items.ts";
-import type { ItemKind } from "../../src/sessions/items-schema.ts";
+import type { ItemKind } from "../../plugins/chassis/src/session-items.ts";
 import {
   SECURITY_SCREEN_STEP,
   SECURITY_SCREEN_SYSTEM_PROMPT,

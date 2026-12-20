@@ -12,7 +12,7 @@ import {
   ROOM_SOURCES_FIELD,
   stepMessage,
 } from "../sessions/items.ts";
-import type { ItemKind } from "../sessions/items-schema.ts";
+import type { ItemKind } from "../../plugins/chassis/src/session-items.ts";
 import { countTokens } from "../util/tokens.ts";
 import { DEFAULT_CRON_TIMEZONE } from "../cron/schedule.ts";
 import type { AuditEvent } from "../audit/audit-log.ts";

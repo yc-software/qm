@@ -35,7 +35,7 @@ import {
   PERSONAL_BOT,
 } from "../../../plugins/chassis/src/main-chat.ts";
 import type { Skill, SkillResolution } from "../../skills/skill-store.ts";
-import type { ItemKind } from "../../sessions/items-schema.ts";
+import type { ItemKind } from "../../../plugins/chassis/src/session-items.ts";
 import { compactItem } from "../../sessions/items.ts";
 import {
   defaultModel,
