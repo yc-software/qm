@@ -1,5 +1,15 @@
 const APP_LINK = /\[([^[\]\n]+)\]\((\/d\/[^\s)[]+)\)/g;
 
+export function codeFence(text: string): string {
+  let width = 3;
+  let run = 0;
+  for (const char of text) {
+    run = char === "`" ? run + 1 : 0;
+    width = Math.max(width, run + 1);
+  }
+  return "`".repeat(width);
+}
+
 export interface FencedCodeBlock {
   start: number;
   end: number;

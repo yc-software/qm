@@ -1,3 +1,11 @@
+import {
+  channelPair,
+  privateRoom,
+  publicRoom,
+  seedChannels,
+  seedMembers,
+  testMember,
+} from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { test, after } from "node:test";
@@ -162,17 +170,8 @@ test("retained cron runs are private to people who can manage the cron", async (
 });
 
 test("list splits owned crons from ones visible through shared scopes, and visibility never grants administration", async () => {
-  await built.app.upsertDirectory([
-    { principalId: "alice", displayName: "Alice", type: "internal" },
-    { principalId: "bob", displayName: "Bob", type: "internal" },
-  ]);
-  await built.app.upsertChannels(
-    [
-      { channelId: "C9", name: "general", isPrivate: false },
-      { channelId: "P1", name: "secret", isPrivate: true },
-    ],
-    [{ channelId: "P1", principalId: "bob" }],
-  );
+  await seedMembers(built.app, [testMember("alice", "Alice"), testMember("bob", "Bob")]);
+  await seedChannels(built.app, [publicRoom("C9", "general"), privateRoom("P1", "secret")], [channelPair("P1", "bob")]);
 
   const mk = (extra: Record<string, unknown>) =>
     built.app.createCron({
@@ -228,16 +227,11 @@ test("list splits owned crons from ones visible through shared scopes, and visib
 });
 
 test("a channel member sees a teammate's cron read-only via the web until the owner shares write access", async () => {
-  await built.app.upsertDirectory([
-    { principalId: "alice", displayName: "Alice", type: "internal" },
-    { principalId: "bob", displayName: "Bob", type: "internal" },
-  ]);
-  await built.app.upsertChannels(
-    [{ channelId: "PRIV", name: "secret", isPrivate: true }],
-    [
-      { channelId: "PRIV", principalId: "alice" },
-      { channelId: "PRIV", principalId: "bob" },
-    ],
+  await seedMembers(built.app, [testMember("alice", "Alice"), testMember("bob", "Bob")]);
+  await seedChannels(
+    built.app,
+    [privateRoom("PRIV", "secret")],
+    [channelPair("PRIV", "alice"), channelPair("PRIV", "bob")],
   );
   const privCron = await built.app.createCron({
     schedule: { everyMs: 3_600_000 },

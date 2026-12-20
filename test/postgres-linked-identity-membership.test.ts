@@ -1,3 +1,4 @@
+import { channelPair, seedChannels, seedMembers, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { test } from "node:test";
@@ -48,8 +49,8 @@ test(
           ownerScopeId: room,
         });
 
-      await built.app.upsertDirectory([{ principalId: email, displayName: "Person", type: "internal" }]);
-      await built.app.upsertChannels([channel], [{ channelId: "C-room", principalId: email }]);
+      await seedMembers(built.app, [testMember(email, "Person")]);
+      await seedChannels(built.app, [channel], [channelPair("C-room", email)]);
       await built.principalLinks.link({
         principalId: email,
         canonicalId: canonical,
@@ -69,11 +70,11 @@ test(
       assert.equal(await built.app.getCron(cron.id), null);
 
       const kept = await makeCron();
-      await built.app.upsertChannels([channel], []);
+      await seedChannels(built.app, [channel], []);
       assert.equal((await control.deleteCron(kept.id, claims(canonical))).ok, false, "removed from the room");
       assert.equal(await built.app.authorizesCapabilityScope({ actorId: canonical, scopeId: room }), false);
 
-      await built.app.upsertChannels([channel], [{ channelId: "C-room", principalId: email }]);
+      await seedChannels(built.app, [channel], [channelPair("C-room", email)]);
       await built.principalLinks.unlink(email);
       assert.equal((await control.deleteCron(kept.id, claims(canonical))).ok, false, "no longer the same person");
       assert.equal(await built.app.authorizesCapabilityScope({ actorId: canonical, scopeId: room }), false);

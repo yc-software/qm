@@ -5,7 +5,6 @@ import { createManagedAgentsSandbox } from "../src/sandbox/managed-agents-sandbo
 import { createSdkManagedAgentsClient } from "../src/sandbox/managed-agents-client.ts";
 import { scopeId } from "../src/types.ts";
 import { createPostgresMapFactory } from "../src/persistence/durable-map.ts";
-import { createMemorySnapshotStore } from "../src/sandbox/home-snapshot.ts";
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error("DATABASE_URL is required");
@@ -35,7 +34,6 @@ async function main(): Promise<void> {
     client,
     namePrefix: prefix,
     store: smokeMap("managed_agents"),
-    snapshots: createMemorySnapshotStore(),
   });
   const scope = scopeId("personal", "smoke");
 

@@ -48,13 +48,21 @@ export async function chatBefore(
       }
       const start = shown.findIndex((message) => message.turnId === questionRunId && message.role === "assistant");
       if (start < 0) return { why: "the question disappeared when reading the full turn" } as const;
-      const text = shown
-        .slice(start)
+      const context = shown.slice(start);
+      const text = context
         .map((message) => `${message.role === "assistant" ? "QM" : "Person"}: ${message.text}`)
         .join("\n\n");
-      return { text, questionRunId, sessionId: session.id, reply };
+      return {
+        text,
+        questionRunId,
+        posts: context
+          .slice(context.findLastIndex((m) => m.role === "user") + 1)
+          .filter((m) => m.turnId === questionRunId),
+        sessionId: session.id,
+        reply,
+      };
     }
-    if (!startSeq) return { why: "no visible merge question precedes the reply" } as const;
+    if (!startSeq) return { why: "no visible merge question or status precedes the reply" } as const;
     beforeSeq = startSeq;
     if (!page.length) span *= 2;
   }

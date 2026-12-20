@@ -1,6 +1,6 @@
 import type { Tenant } from "../tenants/context.ts";
 import { isComposioHost, KeychainError } from "../credentials/keychain.ts";
-import { errMessage } from "../util/errors.ts";
+import { errMessage, swallow } from "../util/errors.ts";
 import { PrivateNetworkAddressError, publicFetch } from "../util/network.ts";
 import { createExactSecretValueMasker } from "../security/secret-masking.ts";
 import { redactSecrets } from "../../plugins/chassis/src/redact-secrets.ts";
@@ -21,12 +21,14 @@ import {
   autoPilotMergeCheck,
   mergeStatus,
   type ChangesAt,
+  reviewedBase,
   reviewedHead,
   type ReviewedTarget,
 } from "../auto-pilot/merge-gate.ts";
 import { enqueuePull, markReady, type GitHubRequest } from "../auto-pilot/github-merge.ts";
 import { type ConsentCheck, describeMerge } from "../auto-pilot/merge-consent.ts";
 import type { ReviewStore } from "../auto-pilot/review.ts";
+import { cronIdOf } from "../sessions/session-store.ts";
 
 export interface BrokerFetchResponse {
   status: number;
@@ -75,6 +77,7 @@ export type BrokerAudit = (e: {
 export interface BrokerResult {
   status: number;
   json: unknown;
+  mergeContext?: ReviewedTarget;
   mergeConsent?: ReviewedTarget;
   changesAt?: ChangesAt;
   mergeQuestion?: ReviewedTarget;
@@ -355,6 +358,7 @@ export async function admitBrokerDailyCall(
 
 export async function brokerCredentialCall(opts: {
   tenant: Tenant;
+  scheduledSubmission?: (id: string, target: ReviewedTarget) => Promise<true | string>;
   claims: CapabilityClaims;
   body: BrokerRequest;
   orgScopeId: ScopeId;
@@ -364,6 +368,7 @@ export async function brokerCredentialCall(opts: {
   usage?: CredentialUsageSink;
   audit?: BrokerAudit;
   reviews?: Pick<ReviewStore, "get">;
+  approvalRevision?: (repo: string) => Promise<string>;
   approvedMerge?: ConsentCheck;
 }): Promise<BrokerResult> {
   const { tenant, claims, body, orgScopeId, reader, fetchImpl } = opts;
@@ -481,7 +486,20 @@ export async function brokerCredentialCall(opts: {
   }
   if (body.mergeStatusFor !== undefined) {
     if (method !== "GET") return deny(400, "bad_request", "Merge status is read-only. Use GET.", rec.host);
-    return mergeStatus(parsed, body.mergeStatusFor, github);
+    const status = await mergeStatus(parsed, body.mergeStatusFor, github);
+    if (!claims.autoPilot || !claims.chatReplyRunId || !("openTarget" in status) || !status.openTarget) return status;
+    const review = await reviewedHead(status.openTarget, opts.reviews);
+    if (typeof review === "string") {
+      swallow("auto-pilot: cannot bind PR context", review);
+      return status;
+    }
+    const mergeContext = { ...status.openTarget, from: review.subject.from! };
+    const compared = await reviewedBase(github, status.base, mergeContext, review.slug);
+    if (typeof compared === "string") {
+      swallow("auto-pilot: cannot bind PR context", compared);
+      return status;
+    }
+    return { status: status.status, json: status.json, mergeContext };
   }
   const merge =
     claims.autoPilot || opts.approvedMerge
@@ -492,6 +510,7 @@ export async function brokerCredentialCall(opts: {
           opts.reviews,
           github,
           opts.approvedMerge ? true : undefined,
+          opts.approvalRevision,
         )
       : null;
   if (typeof merge === "string") return deny(403, "auto_pilot_merge_held", merge, rec.host);
@@ -511,6 +530,12 @@ export async function brokerCredentialCall(opts: {
       const { error, message } = current.refusal;
       return { ...deny(error === "consent_used" ? 409 : 403, error, message, rec.host), json: current.refusal };
     }
+  }
+  const cronId = cronIdOf(claims.threadRef);
+  if (merge && cronId) {
+    const decision = await opts.scheduledSubmission?.(cronId, merge.target);
+    if (decision !== true)
+      return deny(403, "auto_pilot_merge_held", decision ?? "Could not verify the PR watch.", rec.host);
   }
   let result: BrokerResult;
   let action = opts.approvedMerge ? "credential.broker.merge_consent" : undefined;

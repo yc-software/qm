@@ -10,6 +10,40 @@ import { testDatabaseUrl, testMap } from "./support/test-database.ts";
 const base = { action: "x", owner: "U1", createdBy: "U1", ownerScopeId: scopeId("personal", "U1") };
 const ids = (cs: { id: string }[]) => cs.map((c) => c.id);
 
+test("concurrent watch handoffs reuse the first task without changing its deadline or reviving it", async () => {
+  const store = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
+  const watch = {
+    ...base,
+    watchKey: "example/app#12",
+    sessionRef: "chat",
+    schedule: { everyMs: 60_000, until: Date.now() + 180_000 },
+  };
+  await assert.rejects(store.create({ ...base, schedule: watch.schedule }), /watchKey/);
+  await assert.rejects(store.create({ ...watch, enabled: false }), /start enabled/);
+  const [first, second] = await Promise.all([
+    store.create(watch),
+    store.create({ ...watch, action: "other", schedule: { firstFireAt: Date.now() + 300_000 } }),
+  ]);
+  assert.deepEqual(first, second);
+  const watchSubmitSha = "a".repeat(40);
+  await assert.rejects(store.create({ ...watch, watchSubmitSha: "short" }), /watchSubmitSha/);
+  await assert.rejects(store.create({ ...watch, watchSubmitSha }), /submission/);
+  assert.deepEqual(await store.get(first.id), first);
+  for (const watchKey of ["", "x\ny", "x".repeat(257)])
+    await assert.rejects(store.create({ ...watch, watchKey }), /watchKey/);
+  assert.notEqual((await store.create({ ...watch, sessionRef: "elsewhere" })).id, first.id);
+  for (const action of ["!run echo ok", "!scratch echo ok"])
+    await assert.rejects(store.create({ ...watch, action }), /agent task/);
+  await assert.rejects(store.update(first.id, { schedule: { everyMs: 60_000 } }), /original schedule/);
+  await assert.rejects(
+    store.updateLinked(first.id, { schedule: { firstFireAt: Date.now() + 500_000 } }, {}),
+    /original schedule/,
+  );
+  await store.setEnabled(first.id, false);
+  await assert.rejects(store.create(watch), /stopped/);
+  await assert.rejects(store.create({ ...watch, schedule: { everyMs: 60_000 } }), /bounded/);
+});
+
 test("a recurring cron does NOT fire immediately — first fire is one interval out", async () => {
   const store = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
   const cron = await store.create({ ...base, schedule: { everyMs: 60_000 } });
@@ -113,13 +147,13 @@ test("a one-shot rescheduled during its own fire keeps the new schedule when the
   const store = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
   const cron = await store.create({ ...base, schedule: { firstFireAt: 5_000_000 } });
   await store.update(cron.id, { schedule: { firstFireAt: 8_000_000 }, enabled: true });
-  await store.retireOneShot(cron);
+  await store.retireCompleted(cron);
   await store.markFired(cron, 5_000_000, 5_000_000);
   const after = (await store.get(cron.id))!;
   assert.equal(after.enabled, true);
   assert.equal(after.nextFireAt, 8_000_000);
   assert.deepEqual(ids(await store.due(8_000_000)), [cron.id]);
-  await store.retireOneShot(after);
+  await store.retireCompleted(after);
   assert.equal((await store.get(cron.id))?.enabled, false);
 });
 

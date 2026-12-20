@@ -1,3 +1,12 @@
+import {
+  channelPair,
+  groupPair,
+  privateRoom,
+  storeChannels,
+  storeGroups,
+  storeMembers,
+  testMember,
+} from "./support/directory-fixtures.ts";
 import { randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { createServer } from "../src/api/server.ts";
@@ -31,9 +40,10 @@ async function fixture(t: TestContext, config: Partial<Config> = {}) {
   });
   let members = ["U1", "U2", "U3"];
   const roster = async () => {
-    await built.directory.replaceChannels(
-      [{ channelId: "C1", name: "engineering", isPrivate: true }],
-      members.map((principalId) => ({ channelId: "C1", principalId })),
+    await storeChannels(
+      built.directory,
+      [privateRoom("C1", "engineering")],
+      members.map((principalId) => channelPair("C1", principalId)),
     );
   };
   await roster();
@@ -187,8 +197,9 @@ test("sharing e2e: personal files follow the speaker into Open rooms but persona
     await b.config.setSoul(personalScope("U1"), `OWN_SOUL_U1\nEDIT_${origin.kind}`);
     assert.doesNotMatch(await b.turn("!sysprompt", false, "U1", bot), /EDIT_/);
   }
-  await b.directory.replace(
-    ["U1", "U2", "U3"].map((principalId) => ({ principalId, displayName: principalId, type: "internal" })),
+  await storeMembers(
+    b.directory,
+    ["U1", "U2", "U3"].map((principalId) => testMember(principalId, principalId)),
   );
   await b.memory.capture("channel:C1", ["ROOM_FROM_U1"], Date.now(), undefined, {
     mode: "automatic",
@@ -629,10 +640,7 @@ test("Open speaker keychain uses a disposable computer, follows the speaker, and
   assert.match(ambientPrompt, /### U2\n(?:(?!###)[\s\S])*`npm:/);
   assert.doesNotMatch(ambientPrompt, /### U1\n|Removed/);
   assert.match(await b.turn(`!run ${probe}`, true, "U2"), /^unset\|unset\|absent\|/);
-  await b.directory.replaceGroups([
-    { groupId: "G1", principalId: "U1" },
-    { groupId: "G1", principalId: "U2" },
-  ]);
+  await storeGroups(b.directory, [groupPair("G1", "U1"), groupPair("G1", "U2")]);
   for (const origin of [{ kind: "human" }, { kind: "ambient", live: true }] as const) {
     assert.equal(
       await b.turn(selected(), true, "U1", {

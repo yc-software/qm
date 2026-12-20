@@ -12,6 +12,7 @@ import { downloadModel } from "./transcription.mjs";
 import {
   automatic,
   local,
+  prompting,
   providerLabels,
   providerProblem,
   afterSettingsSaved,
@@ -44,6 +45,7 @@ const meetingOverAfterMicReleasedMs = 20_000;
 const detectionNoticeWaitsForCalendarTitleMs = 2_000;
 const heartbeatEvery = 30_000;
 const calendarEvery = 60_000;
+const promptingLabel = "Offer to Take Meeting Notes";
 const transient = new Set([408, 429, 500, 503, 504]);
 const unusableSegment = new Set([
   "bad_request",
@@ -73,6 +75,7 @@ let meetingEnded;
 let recording;
 let notes;
 let prompt;
+let promptLeaving = false;
 let promptHidden;
 let promptPending;
 let calendarPoll;
@@ -149,7 +152,7 @@ function render() {
     showPill({
       prompt: { title: prompt.title, ...(prompt.detail ? { detail: prompt.detail } : { start: prompt.start }) },
     });
-  else showPill(undefined);
+  else showPill(promptLeaving ? { leaving: true } : undefined);
 }
 
 function prepareModel() {
@@ -487,17 +490,28 @@ async function calendarEvent() {
 }
 
 function offer(next) {
-  if (recording || !enabled) return;
+  if (recording || !enabled || !prompting) return;
   clearTimeout(promptHidden);
   prompt = next;
+  promptLeaving = false;
   promptHidden = setTimeout(dismissPrompt, Math.max(0, next.hideAt - Date.now()));
   render();
 }
 
-function dismissPrompt() {
-  if (!prompt) return;
+function dismissPrompt(leaving = false) {
+  if (!prompt && !promptLeaving) return;
   clearTimeout(promptHidden);
+  promptLeaving = leaving && Boolean(prompt);
   prompt = undefined;
+  render();
+}
+
+async function setPrompting(on) {
+  await saveSettings(() => ({ prompting: on }));
+  if (!on) {
+    clearTimeout(promptPending);
+    dismissPrompt();
+  }
   render();
 }
 
@@ -512,7 +526,7 @@ async function takeNotes() {
 }
 
 async function checkCalendar() {
-  if (!enabled || recording) return;
+  if (!enabled || recording || !prompting) return;
   let found;
   try {
     found = await calendar();
@@ -541,6 +555,7 @@ function microphoneChanged(apps) {
   void afterSettingsSaved(async () => {
     if (meetingNow !== name || recording || !enabled) return;
     if (automatic && callApps.has(name)) return void startRecording(name);
+    if (!prompting) return;
     const event = await calendarEvent();
     if (meetingNow !== name || recording) return;
     if (prompt && event?.id === prompt.key) {
@@ -596,6 +611,15 @@ export function meetingMenu() {
       enabled: true,
       click: ({ checked }) => saveSettings(() => ({ automatic: checked })).then(render, settingNotSaved),
     },
+    {
+      id: "meeting-prompting",
+      label: promptingLabel,
+      type: "checkbox",
+      checked: prompting,
+      visible: enabled,
+      enabled: true,
+      click: ({ checked }) => setPrompting(checked).catch(settingNotSaved),
+    },
   ];
 }
 
@@ -614,7 +638,15 @@ export function configureMeetings(options) {
     open: () => recording?.path && openNotes(recording.path),
     stop: () => void stopRecording(),
     take: takeNotes,
-    dismiss: dismissPrompt,
+    dismiss: () => dismissPrompt(true),
+    gone: () => promptLeaving && dismissPrompt(),
+    never: () => {
+      dismissPrompt();
+      return setPrompting(false).then(
+        () => notify("QM won't offer to take meeting notes", `Turn this back on in File → ${promptingLabel}.`),
+        settingNotSaved,
+      );
+    },
   });
 }
 

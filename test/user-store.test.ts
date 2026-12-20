@@ -1,3 +1,4 @@
+import { storeMembers } from "./support/directory-fixtures.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -67,7 +68,7 @@ test("a user is a person until QM records it as an app by its own sign-in; then 
   const [bot, synced, pat, absent] = [unique("bot"), unique("synced"), unique("pat"), unique("absent")];
   const [split, kim] = [unique("split"), unique("kim")];
   for (const id of [bot, synced, pat]) await roster.record({ id, source: "turn", at: 1 });
-  await createPostgresDirectoryStore(url).replace([
+  await storeMembers(createPostgresDirectoryStore(url), [
     { principalId: kim, displayName: "Kim", type: "internal", isBot: false },
   ]);
   for (const [alias, person] of [
@@ -131,7 +132,8 @@ test("a link refuses an app user unless its directory row says it is a person, t
   await roster.markApps([app, sam]);
   const link = { principalId: app, canonicalId: pat, evidence: "admin", linkedBy: "", createdAt: Date.now() };
   await assert.rejects(roster.link(link), PrincipalLinkError);
-  await createPostgresDirectoryStore(url).replace(
+  await storeMembers(
+    createPostgresDirectoryStore(url),
     [app, sam].map((principalId) => ({ principalId, displayName: "Sam", type: "internal", isBot: false }) as const),
   );
   await roster.link(link);

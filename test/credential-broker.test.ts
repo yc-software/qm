@@ -57,6 +57,7 @@ function captureFetch(response = '{"ok":true}'): {
 
 const base = (over: Partial<Parameters<typeof brokerCredentialCall>[0]> = {}) => ({
   tenant: testTenant,
+  approvalRevision: async () => "current",
   claims: claims(["x-firehose"]),
   body: { credential: "x-firehose", method: "GET", url: "https://api.x.com/2/tweets/search/recent?query=ai" },
   orgScopeId: "org:default-org",
@@ -751,6 +752,7 @@ const clearedReview = (cleared: string, from: string) => ({
           subject: { kind: "commit", repo: "o/r", base: "main", from },
           verdict: "accept",
           findings: [],
+          approvalRevision: "current",
           tier: { label: "review", decision: "low-risk", reasons: [] },
           answer: "",
           model: "test",
@@ -837,10 +839,37 @@ test("an armed turn merges through the broker only the head core cleared", async
   assert.deepEqual(await call("linear", "POST", "https://api.linear.app/graphql", '{"query":"mutation { a }"}'), ok);
 });
 
+test("a scheduled merge must clear its current watch after GitHub checks and before the write", async () => {
+  const sha = "a".repeat(40),
+    from = "c".repeat(40);
+  const cap = captureFetch(JSON.stringify(githubPull(sha, from)));
+  const result = await brokerCredentialCall(
+    base({
+      claims: { ...claims(["github"]), autoPilot: true, threadRef: "cron:abc:fire:123" },
+      body: {
+        credential: "github",
+        method: "PUT",
+        url: "https://api.github.com/repos/o/r/pulls/7/merge",
+        body: JSON.stringify({ sha }),
+      },
+      reader: reader({ slug: "github", host: "api.github.com", allowedMethods: ["GET", "POST", "PUT"] }),
+      fetchImpl: cap.fetch,
+      reviews: clearedReview(sha, from),
+      scheduledSubmission: async (id, target) => {
+        assert.equal(id, "abc");
+        assert.equal(target.number, 7);
+        return "Watch stopped";
+      },
+    }),
+  );
+  assert.equal(result.status, 403);
+  assert.equal(cap.calls.length, 1);
+});
+
 test("an armed merge is held with GitHub's reason unless the pull request is open at the reviewed head and base", async () => {
   const head = "a".repeat(40);
   const from = "c".repeat(40);
-  const merge = async (pull: Record<string, unknown> | number, mergeBase = from) => {
+  const merge = async (pull: Record<string, unknown> | number, mergeBase = from, revision = "current") => {
     const urls: string[] = [];
     const fetchImpl: BrokerFetch = async (url) => {
       urls.push(url);
@@ -864,6 +893,7 @@ test("an armed merge is held with GitHub's reason unless the pull request is ope
         reader: reader({ slug: "github", host: "api.github.com", allowedMethods: ["GET", "PUT", "POST"] }),
         fetchImpl,
         reviews: clearedReview(head, from),
+        approvalRevision: async () => revision,
       }),
     );
     return {
@@ -875,6 +905,7 @@ test("an armed merge is held with GitHub's reason unless the pull request is ope
   const advanced = githubPull(head, "d".repeat(40));
   assert.equal((await merge(pr)).merged, true);
   assert.equal((await merge(advanced)).merged, true);
+  assert.equal((await merge(pr, from, "changed")).merged, false);
   const withFields = (fields: object) => ({
     data: { repository: { pullRequest: { ...pr.data.repository.pullRequest, ...fields } } },
   });
@@ -1026,6 +1057,18 @@ test("the broker queues a reviewed PR on a required queue without issuing a dire
     fetchImpl,
     reviews: clearedReview(sha, from),
   });
+  for (const approvalRevision of [
+    async () => "different",
+    async () => {
+      throw new Error("offline");
+    },
+  ]) {
+    const result = await brokerCredentialCall({ ...options, approvalRevision });
+    assert.equal(result.status, 403);
+    assert.match(JSON.stringify(result.json), /approval policy/);
+    assert.equal(result.mergeConsent, undefined);
+  }
+  assert.equal(writes.length, 0);
   const requiresConsent = {
     get: async (head: string) => {
       const review = await options.reviews!.get(head);

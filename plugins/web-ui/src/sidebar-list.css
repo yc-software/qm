@@ -694,15 +694,27 @@ a.chat-row-open {
   flex: none;
   flex-direction: column;
   box-sizing: border-box;
-  width: 304px;
+  width: var(--bot-rail-w, 272px);
+  min-width: 195px;
+  max-width: calc(100% - var(--rail-w) - 2 * var(--bot-details-w));
   min-height: 0;
-  padding: 6px 8px 12px;
+  padding: 0 8px 12px;
   overflow-y: auto;
   border-right: 1px solid var(--border);
   background: var(--list-bg);
 }
 .layout.bot-rail-shown .bot-rail {
   display: flex;
+}
+.bot-contacts,
+.bot-shared {
+  contain: inline-size;
+}
+.layout.bot-layout .sidebar {
+  --list-bg: var(--background);
+}
+.layout.bot-layout.bot-rail-shown .sidebar {
+  border-right-color: transparent;
 }
 .layout.bot-layout.sidebar-closed .brand {
   flex-direction: column;
@@ -724,34 +736,64 @@ html:not([data-brand-mark]) .layout.bot-layout.sidebar-closed .brand-mark {
   display: none;
 }
 .bot-inbox-top {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   display: flex;
+  flex: none;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin: 12px 4px 0 8px;
+  box-sizing: border-box;
+  height: 52px;
+  padding-left: 8px;
+  background: var(--list-bg);
 }
 .bot-inbox-top h2 {
   margin: 0;
-  font-size: var(--font-16);
-  font-weight: 650;
+  color: var(--muted-foreground);
+  font-size: var(--font-13);
+  font-weight: 500;
 }
-.bot-rail .list-search {
-  height: 34px;
-  margin: 10px 2px 0;
-  padding: 0 10px;
+.bot-inbox-top .icon-btn {
+  color: var(--muted-foreground);
+}
+@media (min-width: 861px) {
+  html[data-qm-desktop="darwin"] .layout.bot-layout.bot-rail-shown:not(.bannered) {
+    --rail-w: 56px;
+  }
+  html[data-qm-desktop="darwin"] .layout.bot-layout.bot-rail-shown.sidebar-closed:not(.bannered) .brand {
+    height: auto;
+    min-height: 0;
+    padding: 52px 0 2px;
+  }
+  html[data-qm-desktop="darwin"] .layout.bot-layout.bot-rail-shown:not(.bannered) .history-nav {
+    position: fixed;
+    top: 10px;
+    left: 90px;
+    z-index: 12;
+  }
+  html[data-qm-desktop="darwin"] .layout.bot-layout.bot-rail-shown:not(.bannered) .bot-inbox-top {
+    margin-left: 84px;
+    box-shadow: -84px 0 0 var(--list-bg);
+    -webkit-app-region: drag;
+    user-select: none;
+  }
+  html[data-qm-desktop="darwin"] .layout.bot-layout.bot-rail-shown:not(.bannered) .bot-inbox-top button {
+    -webkit-app-region: no-drag;
+  }
 }
 .bot-contacts {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
   min-width: 0;
-  margin-top: 8px;
 }
 .bot-contact-head {
   --row-solid: var(--list-bg);
   position: relative;
   min-width: 0;
-  border-radius: 10px;
+  border-radius: 8px;
   transition: background-color 0.14s ease;
 }
 .bot-contact-head:hover,
@@ -764,14 +806,20 @@ html:not([data-brand-mark]) .layout.bot-layout.sidebar-closed .brand-mark {
   --row-solid: var(--row-active);
   background: var(--row-active);
 }
+.bot-contact-head.session-drop-over,
+.bot-rail .archived-toggle.session-drop-over {
+  background: color-mix(in srgb, var(--primary) 9%, transparent);
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--primary) 40%, transparent);
+}
 .bot-contact-open {
   display: flex;
-  align-items: flex-start;
-  gap: 11px;
+  align-items: center;
+  gap: 8px;
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
-  padding: 9px 9px 10px 8px;
+  min-height: 46px;
+  padding: 5px 10px 5px 4px;
   border: 0;
   border-radius: inherit;
   background: transparent;
@@ -780,22 +828,21 @@ html:not([data-brand-mark]) .layout.bot-layout.sidebar-closed .brand-mark {
   text-align: left;
   cursor: pointer;
 }
-.bot-contact-open .bot-avatar {
-  --bot-presence-ring: var(--row-solid);
-  flex: none;
-  margin-top: 1px;
+.bot-rail .bot-avatar-tile,
+.bot-details .bot-avatar-tile {
+  background: none;
+  box-shadow: none;
 }
 .bot-contact-text {
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 1px;
   min-width: 0;
 }
 .bot-contact-top {
   display: flex;
-  align-items: baseline;
-  gap: 8px;
+  align-items: center;
+  gap: 6px;
   min-width: 0;
 }
 .bot-contact-name {
@@ -803,49 +850,47 @@ html:not([data-brand-mark]) .layout.bot-layout.sidebar-closed .brand-mark {
   min-width: 0;
   overflow: hidden;
   font-size: var(--font-14);
-  font-weight: 650;
+  font-weight: 500;
+  line-height: 1.4;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.bot-contact-head.unread .bot-contact-name {
+  font-weight: 650;
 }
 .bot-contact-when {
   flex: none;
   color: var(--muted-foreground);
-  font-size: var(--font-13);
+  font-size: var(--font-12);
 }
 .bot-contact-preview {
-  display: -webkit-box;
   overflow: hidden;
   color: var(--muted-foreground);
   font-size: var(--font-13);
-  line-height: 1.42;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  overflow-wrap: anywhere;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .bot-contact-head.unread .bot-contact-preview {
-  color: var(--foreground);
+  color: var(--row-quiet);
 }
-.bot-contact-lead {
-  color: var(--foreground);
-  font-weight: 650;
-}
-.bot-contact-lead.needs-you {
-  color: var(--awaiting-dot, var(--warning));
+.bot-contact-brand {
+  align-items: center;
+  justify-content: center;
 }
 .bot-contact-brand .brand-mark {
-  flex: 1 1 auto;
-  width: 100%;
-  height: 100%;
+  width: 62%;
+  height: 62%;
   border-radius: 29%;
 }
 .bot-contact-head > .bot-contact-menu {
-  top: 6px;
+  top: 50%;
   right: 6px;
   bottom: auto;
   padding: 0;
   border-radius: 6px;
   background: none;
+  transform: translateY(-50%);
 }
 .bot-contact-head:hover > .session-menu,
 .bot-contact-head:has(:focus-visible) > .session-menu,
@@ -853,7 +898,7 @@ html:not([data-brand-mark]) .layout.bot-layout.sidebar-closed .brand-mark {
   opacity: 1;
   pointer-events: auto;
 }
-.bot-contact-head:is(:hover, .menu-open, :has(:focus-visible)) .bot-contact-when {
+.bot-contact-head:is(:hover, .menu-open, :has(:focus-visible)) :is(.bot-contact-when, .row-lead) {
   visibility: hidden;
 }
 .bot-contact-head .session-menu-btn {

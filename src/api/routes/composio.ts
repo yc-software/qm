@@ -162,15 +162,23 @@ export function accountLabel(item: ComposioAccountRecord): { displayName?: strin
   return typeof name === "string" && name ? { displayName: name } : {};
 }
 
+export type OwnedAccount = { id: string; user_id: string };
+
+export function hasAccountOwner<T extends ComposioAccountRecord>(
+  item: T,
+  userIds: readonly string[],
+): item is T & OwnedAccount {
+  return typeof item.id === "string" && typeof item.user_id === "string" && userIds.includes(item.user_id);
+}
+
 export function usableAccount<T extends ComposioAccountRecord>(
   item: T | null | undefined,
   userIds: readonly string[],
-): item is T & { id: string; toolkit: { slug: string } } {
+): item is T & OwnedAccount & { toolkit: { slug: string } } {
   return (
     !!item &&
-    typeof item.id === "string" &&
+    hasAccountOwner(item, userIds) &&
     ACCOUNT_ID.test(item.id) &&
-    userIds.includes(String(item.user_id)) &&
     item.status === "ACTIVE" &&
     item.is_disabled !== true &&
     typeof item.toolkit?.slug === "string" &&
@@ -314,27 +322,18 @@ async function catalog(ctx: ApiCtx): Promise<void> {
   }
 }
 
-async function ownedAccount(
-  ctx: ApiCtx,
-  access: { key: string; principal: string },
-  accountId: string,
-): Promise<{ account: Record<string, unknown>; toolkit: string } | null> {
+async function ownedAccount(ctx: ApiCtx, access: { key: string; principal: string }, accountId: string) {
   const account = await request(ctx, access.key, `/connected_accounts/${encodeURIComponent(accountId)}`);
   const toolkit = (account.toolkit as { slug?: string } | undefined)?.slug;
   return account.id === accountId &&
-    typeof account.user_id === "string" &&
-    composioUserIds(access.principal).includes(account.user_id) &&
+    hasAccountOwner(account, composioUserIds(access.principal)) &&
     toolkit &&
     toolkit !== "composio"
     ? { account, toolkit }
     : null;
 }
 
-export async function activeOwnedAccount(
-  ctx: ApiCtx,
-  access: { key: string; principal: string },
-  accountId: string,
-): Promise<{ account: Record<string, unknown>; toolkit: string } | null> {
+export async function activeOwnedAccount(ctx: ApiCtx, access: { key: string; principal: string }, accountId: string) {
   const owned = await ownedAccount(ctx, access, accountId).catch(nullIfNotFound(access.key, `account ${accountId}`));
   return owned && owned.account.status === "ACTIVE" && owned.account.is_disabled !== true ? owned : null;
 }
@@ -757,7 +756,7 @@ async function completeSlack(ctx: ApiCtx): Promise<void> {
     const toolkit = account.toolkit as { slug?: string } | undefined;
     if (
       account.id !== proof.accountId ||
-      !composioUserIds(access.principal).includes(String(account.user_id)) ||
+      !hasAccountOwner(account, composioUserIds(access.principal)) ||
       toolkit?.slug !== "slack" ||
       account.is_disabled === true
     )
@@ -771,7 +770,8 @@ async function completeSlack(ctx: ApiCtx): Promise<void> {
         message: "Slack authorization has not completed. Try again after approving access.",
       });
     const result = await request(ctx, access.key, "/tools/execute/proxy", {
-      connected_account_id: proof.accountId,
+      connected_account_id: account.id,
+      user_id: account.user_id,
       endpoint: "https://slack.com/api/auth.test",
       method: "GET",
     });

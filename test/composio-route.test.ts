@@ -1,3 +1,4 @@
+import { storeMembers } from "./support/directory-fixtures.ts";
 import { Readable } from "node:stream";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
 import type { CapabilityClaims } from "../src/auth/capability-token.ts";
@@ -5,6 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { ServerResponse } from "node:http";
 import { composioRoutes, composioUserId } from "../src/api/routes/composio.ts";
+import { composioProxyRoutes } from "../src/api/routes/composio-proxy.ts";
 import { composioAuthorizeRoutes } from "../src/api/routes/composio-authorize.ts";
 import { composioCallbackRoutes } from "../src/api/routes/composio-callback.ts";
 import { connectorRoutes } from "../src/api/routes/connectors.ts";
@@ -113,9 +115,12 @@ function fixture() {
       capability,
       actor: actor ? { p: actor, exp: Date.now() + 60_000, ...(impersonating ? { imp: "admin" } : {}) } : null,
     } as ApiCtx;
-    const route = [...composioRoutes, ...composioAuthorizeRoutes, ...composioCallbackRoutes].find(
-      (r) => "path" in r && r.path === url.pathname,
-    )!;
+    const route = [
+      ...composioRoutes,
+      ...composioProxyRoutes,
+      ...composioAuthorizeRoutes,
+      ...composioCallbackRoutes,
+    ].find((r) => "path" in r && r.path === url.pathname)!;
     await route.handle(ctx);
     return { status, data: text ? JSON.parse(text) : null, text, location, headers };
   }
@@ -539,7 +544,7 @@ test("Slack connection links verified workspace identity to the web owner and pe
   f.deps.slackAccounts = testMap();
   f.deps.signingSecret = "qa-slack-link-secret";
   f.deps.directory = createPostgresDirectoryStore(testDatabaseUrl());
-  await f.deps.directory.replace([
+  await storeMembers(f.deps.directory, [
     { principalId: "work@example.test", slackId: "U123", displayName: "Alice", type: "internal" },
   ]);
   f.deps.slackEnvBotToken = "bot-test";
@@ -563,6 +568,7 @@ test("Slack connection links verified workspace identity to the web owner and pe
     f.replies.push({ items: [] });
     const linked = await f.invoke("/v1/composio/slack/complete", { ticket: started.data.ticket });
     assert.equal(linked.status, 200);
+    assert.equal(JSON.parse(String(f.calls[3]!.init?.body)).user_id, account.user_id);
     assert.equal(canonicalPerson("work@example.test"), "alice");
     assert.equal((await f.deps.slackAccounts.get("alice"))?.accountId, "ca_test");
     assert.deepEqual(wakes, [{ principal: "alice", connector: "slack", linkId: "composio:ca_test", sessionId: null }]);
@@ -623,7 +629,7 @@ test("Slack link rejects changed browser accounts, wrong owner, bots, other work
     f.deps.principalLinks = createPrincipalLinkService(testUserStore(), testAdvisoryLock());
     f.deps.slackAccounts = testMap();
     f.deps.directory = createPostgresDirectoryStore(testDatabaseUrl());
-    await f.deps.directory.replace([
+    await storeMembers(f.deps.directory, [
       { principalId: "work@example.test", slackId: "U123", displayName: "Alice", type: "internal" },
     ]);
     f.deps.slackEnvBotToken = "bot-test";
@@ -964,6 +970,12 @@ test("linked aliases can execute their existing accounts until the identity link
         arguments: execution.arguments,
       });
     }
+    const url = "https://gmail.googleapis.com/gmail/v1/users/me/profile";
+    for (const accountId of [account.id, undefined]) {
+      f.replies.push(accountId ? account : { items: [account] }, { status: 200, data: {} });
+      assert.equal((await f.invoke("/v1/composio/proxy", { url, accountId }, null, privateCap)).status, 200);
+      assert.equal(JSON.parse(String(f.calls.at(-1)!.init?.body)).user_id, aliasUserId);
+    }
     await links.unlink(aliasId);
     const before = f.calls.length;
     f.replies.push(account, gmailTool);
@@ -1235,6 +1247,7 @@ test("Slack replies use only the viewer's verified user connection and server-si
   });
   const request = JSON.parse(String(f.calls.at(-1)!.init!.body));
   assert.equal(request.connected_account_id, "ca_alice");
+  assert.equal(request.user_id, f.account.user_id);
   assert.equal(request.endpoint, "https://slack.com/api/chat.postMessage");
   assert.deepEqual(request.body, {
     channel: "C123",
@@ -1340,7 +1353,9 @@ async function nativeSlackFixture(linked = true) {
     createEnvSecretSource({ SLACK_OAUTH_CLIENT_ID: "native-client", SLACK_OAUTH_CLIENT_SECRET: "native-secret" }),
   );
   f.deps.directory = createPostgresDirectoryStore(testDatabaseUrl());
-  await f.deps.directory.replace([{ principalId: "alice", slackId: "U123", displayName: "Alice", type: "internal" }]);
+  await storeMembers(f.deps.directory, [
+    { principalId: "alice", slackId: "U123", displayName: "Alice", type: "internal" },
+  ]);
   f.deps.slackEnvBotToken = "workspace-bot";
   f.deps.slackEnvTenant = tenant.id;
   if (linked) await f.deps.connectorTokens!.setConnectorToken("slack.com", "alice", { accessToken: "alice-user" });
@@ -1445,7 +1460,7 @@ test("native Slack OAuth links a Slack identity with a different email, and repo
       }) as never;
     f.deps.principalLinks = createPrincipalLinkService(testUserStore(), testAdvisoryLock());
     installPrincipalLinks(f.deps.principalLinks);
-    await f.deps.directory!.replace([
+    await storeMembers(f.deps.directory!, [
       { principalId: "work@example.test", slackId: "U123", displayName: "Alice", type: "internal" },
     ]);
     if (scenario === "existing-key") await f.own("work@example.test");
@@ -1550,6 +1565,7 @@ test("a confirmed Slack send is distinguished from a failed transcript write", a
   const result = await f.invoke("/v1/composio/slack/reply", f.message);
   assert.equal(result.status, 502);
   assert.equal(result.data.error, "transcript_unavailable");
+  assert.deepEqual([result.data.sent, result.data.ts], [undefined, "123.789"]);
   assert.match(result.data.message, /Slack sent your message.*Do not resend/);
 });
 
@@ -1616,7 +1632,9 @@ test("apps a connector serves elsewhere link to their own connect page and repor
   assert.equal(bare.calls.length, 0);
 });
 
-test("native Slack replies upload attachments into the thread as the user", async () => {
+test("native Slack replies upload attachments into the thread as the user", async (t) => {
+  const logged: string[] = [];
+  t.mock.method(console, "error", (...args: unknown[]) => logged.push(args.map(String).join(" ")));
   const f = await nativeSlackFixture();
   const blobId = "a".repeat(32);
   f.deps.blobTransfer = {
@@ -1629,23 +1647,25 @@ test("native Slack replies upload attachments into the thread as the user", asyn
     uploaded.push(String(url));
     return new Response("OK");
   }) as typeof fetch;
+  const slotUrl = "https://files.slack.com/upload/1";
   try {
-    f.nativeReplies.push(
-      f.nativeIdentity,
-      { ok: true },
-      { ok: true, upload_url: "https://files.slack.com/upload/1", file_id: "F1" },
-      { ok: true },
-      { ok: true, file: { shares: { public: { C123: [{ ts: "123.999" }] } } } },
-    );
-    const result = await f.invoke("/v1/composio/slack/reply", {
-      ...f.message,
-      attachments: [{ name: "shot.png", blobId }],
-    });
-    assert.equal(result.data.ts, "123.999");
+    const slot = { ok: true, upload_url: slotUrl, file_id: "F1" };
+    const earlier = { ok: true, messages: [{ ts: "123.456" }], response_metadata: { next_cursor: "more" } };
+    const shared = { ok: true, messages: [{ ts: "123.999", files: [{ id: "F1" }] }] };
+    const reply = { ...f.message, attachments: [{ name: "shot.png", blobId }] };
+    f.nativeReplies.push(f.nativeIdentity, { ok: true }, slot, { ok: true }, earlier, shared);
+    assert.equal((await f.invoke("/v1/composio/slack/reply", reply)).data.ts, "123.999");
+    f.nativeReplies.push(f.nativeIdentity, { ok: true }, slot, { ok: true }, { ok: false, error: "missing_scope" });
+    const unseen = await f.invoke("/v1/composio/slack/reply", reply);
+    assert.deepEqual([unseen.status, unseen.data.error], [502, "slack_unavailable"]);
+    assert.match(logged.join("\n"), /file share lookup: missing_scope/);
   } finally {
     globalThis.fetch = realFetch;
   }
-  assert.deepEqual(uploaded, ["https://files.slack.com/upload/1"]);
+  assert.deepEqual(uploaded, [slotUrl, slotUrl]);
+  const [lookup, nextPage] = f.nativeCalls.filter((c) => c.method === "conversations.replies");
+  assert.partialDeepStrictEqual(lookup!.payload, { channel: "C123", ts: "123.456" });
+  assert.equal((nextPage!.payload as { cursor?: string }).cursor, "more");
   const complete = f.nativeCalls.find((c) => c.method === "files.completeUploadExternal")!;
   assert.equal(complete.token, "alice-user");
   assert.deepEqual(complete.payload, {
