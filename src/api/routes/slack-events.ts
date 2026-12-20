@@ -1,25 +1,11 @@
-import { request, type IncomingHttpHeaders, type OutgoingHttpHeaders } from "node:http";
+import { request } from "node:http";
 import { sendJson } from "../http.ts";
 import { relayStream } from "../../../plugins/chassis/src/http.ts";
+import { proxyHeaders } from "../../util/http-proxy.ts";
 import type { BaseCtx, Route } from "./route.ts";
-
-const HOP_BY_HOP = new Set([
-  "connection",
-  "keep-alive",
-  "proxy-authenticate",
-  "proxy-authorization",
-  "te",
-  "trailer",
-  "transfer-encoding",
-  "upgrade",
-]);
 
 function receiverPort(port: number | undefined): number | null {
   return typeof port === "number" && Number.isInteger(port) && port > 0 && port <= 65_535 ? port : null;
-}
-
-function responseHeaders(headers: IncomingHttpHeaders): OutgoingHttpHeaders {
-  return Object.fromEntries(Object.entries(headers).filter(([name]) => !HOP_BY_HOP.has(name.toLowerCase())));
 }
 
 async function proxySlackEvents(ctx: BaseCtx): Promise<void> {
@@ -36,8 +22,7 @@ async function proxySlackEvents(ctx: BaseCtx): Promise<void> {
       settled = true;
       resolve();
     };
-    const headers: OutgoingHttpHeaders = { ...ctx.req.headers, host: `127.0.0.1:${port}` };
-    for (const name of HOP_BY_HOP) delete headers[name];
+    const headers = { ...proxyHeaders(ctx.req.headers), host: `127.0.0.1:${port}` };
     const upstream = request(
       {
         host: "127.0.0.1",
@@ -47,7 +32,7 @@ async function proxySlackEvents(ctx: BaseCtx): Promise<void> {
         headers,
       },
       (upstreamRes) => {
-        ctx.res.writeHead(upstreamRes.statusCode ?? 502, responseHeaders(upstreamRes.headers));
+        ctx.res.writeHead(upstreamRes.statusCode ?? 502, proxyHeaders(upstreamRes.headers));
         upstreamRes.once("close", finish);
         relayStream(upstreamRes, ctx.res);
       },
