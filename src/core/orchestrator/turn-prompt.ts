@@ -13,7 +13,7 @@ import {
 } from "../../credentials/keychain.ts";
 import { loadProtocolFile } from "../../resolution/prompt-vars.ts";
 import { isolationBrief } from "../../sessions/child-isolation.ts";
-import { firedByPoll } from "../../triggers/run-trigger.ts";
+import { firedByWakeTrigger } from "../../triggers/run-trigger.ts";
 import type { ScopeId, Session } from "../../types.ts";
 import { isAgentReply, isNarration, isShownReply, typedBy, type Item, type NewItem } from "../../sessions/items.ts";
 import { singleLine, snippet } from "../../util/text.ts";
@@ -151,7 +151,7 @@ export async function appendTurnGuidance(turn: {
         "Core will deliver your final reply after you finish. Do not call Slack, email, chat, or other send APIs to deliver it yourself; put the exact message to send in your final reply.",
     );
   }
-  if (firedByPoll(input)) {
+  if (firedByWakeTrigger(input)) {
     turnEvents.push(
       "This turn was fired by a scheduled trigger, not a person typing. If there's nothing new worth reporting, call `finish_silently` to end the turn without sending anything.",
     );
@@ -179,7 +179,7 @@ export async function rewriteTargets(
   return spoken.filter((item) => {
     const source = sources.get(item.turnId!);
     if (delegatingRunId && item.turnId !== delegatingRunId && source?.delegatingRunId !== delegatingRunId) return false;
-    return !!source && samePerson(source.actorId, personId) && !firedByPoll(source);
+    return !!source && samePerson(source.actorId, personId) && !firedByWakeTrigger(source);
   });
 }
 

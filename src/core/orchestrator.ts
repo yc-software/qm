@@ -127,7 +127,7 @@ import {
 import { appEditTurnPolicy } from "./orchestrator/app-edit.ts";
 import { currentModelRequestContext, withModelRequestContext } from "../model/request-context.ts";
 import { supportsScopeProfile } from "../sandbox/sandbox.ts";
-import { firedByPoll } from "../triggers/run-trigger.ts";
+import { firedByWakeTrigger } from "../triggers/run-trigger.ts";
 import { turnScopeGrants } from "../credentials/keychain.ts";
 import { configuredConnectorProviders } from "../credentials/connector-status.ts";
 import { estimateCostUsd } from "../ratelimit/budget.ts";
@@ -2562,7 +2562,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           turnInput = `[system] This turn paused while another turn ran in this conversation. Continue this turn's original task from its recorded work without repeating completed actions, and follow any instruction given since that changes or cancels it. Original task: ${baseText}`;
         }
         if (cronScript?.escalation) turnInput = `${turnInput}\n\n${cronScript.escalation}`;
-        const isPollFire = firedByPoll(input);
+        const isPollFire = firedByWakeTrigger(input);
         const replyOptional = isPollFire || childWake || input.replyOptional === true;
         const sessionUsedTools = visibleHistory.some(
           (e) => e.kind === "ToolCall" && !(e.tool === "skill" || (e.tool === "skills" && e.body.action === "read")),
