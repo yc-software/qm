@@ -179,10 +179,7 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
   }
 
   async function readAbsBytes(id: string, absPath: string): Promise<Uint8Array | null> {
-    const res = await client.daemon(id, await resolveEndpoint(id), "/read", { path: absPath });
-    if (res.status === 404) return null;
-    if (res.status !== 200) throw new Error(`microVM read ${absPath} failed (${res.status}): ${res.text}`);
-    return Buffer.from((JSON.parse(res.text) as { b64: string }).b64, "base64");
+    return client.readAbs(id, await resolveEndpoint(id), absPath);
   }
 
   async function ensureRunning(id: string, observed?: Awaited<ReturnType<AwsMicrovmApi["getMicrovm"]>>): Promise<void> {
