@@ -613,13 +613,19 @@ describe("/v1/keychain/drops — mint, form, redeem", async () => {
     assert.match((JSON.parse(stdout) as { formPath: string }).formPath, /^\/drop\//);
   });
 
-  it("rejects a malformed fields[] at mint", async () => {
-    const bad = await post(
-      "/v1/keychain/drops",
-      { service: "x", purpose: "p", fields: [{ key: "not a valid env key" }] },
-      await capFor("U_A", scopeId("channel", "C1")),
-    );
-    assert.equal(bad.status, 400);
+  it("rejects at mint an env key the keychain would refuse at save", async () => {
+    for (const extra of [
+      { fields: [{ key: "not a valid env key" }] },
+      { fields: [{ key: "AGENT_API_TOKEN" }] },
+      { envKey: "AGENT_API_TOKEN" },
+    ]) {
+      const bad = await post(
+        "/v1/keychain/drops",
+        { service: "x", purpose: "p", ...extra },
+        await capFor("U_A", scopeId("channel", "C1")),
+      );
+      assert.equal(bad.status, 400, JSON.stringify(extra));
+    }
   });
 
   it("redeem rejects a missing secret and an unknown link", async () => {

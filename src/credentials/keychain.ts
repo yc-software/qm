@@ -516,7 +516,7 @@ function defaultEnvKey(service: string): string {
 
 const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-function isPersonalCredentialEnvKey(envKey: string): boolean {
+export function isPersonalCredentialEnvKey(envKey: string): boolean {
   return ENV_KEY_RE.test(envKey) && !envKey.startsWith("AGENT_");
 }
 
