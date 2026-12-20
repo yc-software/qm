@@ -20,7 +20,7 @@ import { hashId } from "../util/crypto.ts";
 import { mergeCredentialFiles, type CredentialFileMerge } from "./file-merge.ts";
 import { shq } from "../util/shell.ts";
 import { homeRelativePath } from "./paths.ts";
-import { envKey } from "./connector-token.ts";
+import { connectorEnvKey } from "./connector-token.ts";
 import { connectorHostLabel } from "../connectors/oauth.ts";
 import { credentialInjectionError, type CredentialInjection } from "./credential-injection.ts";
 import { claimThenBind } from "../tenants/claim.ts";
@@ -1109,7 +1109,7 @@ export function createKeychain(deps: {
       credentialId: cred.id,
       ownerId: cred.ownerId,
       service: cred.service,
-      env: [{ key: envKey(cred.host), value }],
+      env: [{ key: connectorEnvKey(cred.host), value }],
       ...extra,
     };
   }
@@ -1734,7 +1734,7 @@ export function createKeychain(deps: {
               credentialId: cred.id,
               ownerId: cred.ownerId,
               service: cred.service,
-              env: [{ key: envKey(cred.host), value }],
+              env: [{ key: connectorEnvKey(cred.host), value }],
               grantId: grant.id,
               purpose: grant.purpose,
             };
@@ -1847,7 +1847,7 @@ export function connectorLine(
   const account = accountType && accountType !== "default" ? ` (${accountType})` : "";
   return {
     label: `${connectorHostLabel(host)}${account}`,
-    use: `env \`${envKey(host)}\``,
+    use: `env \`${connectorEnvKey(host)}\``,
     expired,
     ...(expired && refreshError ? { refreshError } : {}),
   };

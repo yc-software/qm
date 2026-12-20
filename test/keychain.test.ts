@@ -33,7 +33,7 @@ import {
   type KeychainCredential,
 } from "../src/credentials/keychain.ts";
 import { type DurableMap, type DurableMapSelect } from "../src/persistence/durable-map.ts";
-import { envKey } from "../src/credentials/connector-token.ts";
+import { connectorEnvKey } from "../src/credentials/connector-token.ts";
 import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
 import { hashId } from "../src/util/crypto.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS, type CapabilityClaims } from "../src/auth/capability-token.ts";
@@ -308,7 +308,9 @@ test("materializeOwnById: the owner's own credential needs no grant — scope, o
   const cid = (await k.listConnectorsByOwners(["U1"])).get("U1")![0]!.credentialId;
   const conn = await k.materializeOwnById("U1", cid, personalScope("U1"));
   assert.ok(
-    conn.kind === "env" && conn.env[0]!.key === envKey("gmail.googleapis.com") && conn.env[0]!.value === "ya29.own",
+    conn.kind === "env" &&
+      conn.env[0]!.key === connectorEnvKey("gmail.googleapis.com") &&
+      conn.env[0]!.value === "ya29.own",
   );
 });
 
@@ -393,7 +395,7 @@ describe("connectors are grantable like any keychain record", () => {
     });
     const m = await materializeGrant(k, grant.id, G1, "carol@x");
     assert.equal(m.kind, "env");
-    assert.equal(envKey(GMAIL), "VAULT_TOKEN_GMAIL_GOOGLEAPIS_COM");
+    assert.equal(connectorEnvKey(GMAIL), "VAULT_TOKEN_GMAIL_GOOGLEAPIS_COM");
     assert.deepEqual(m.kind === "env" ? m.env : null, [
       { key: "VAULT_TOKEN_GMAIL_GOOGLEAPIS_COM", value: "ya29.alex" },
     ]);
