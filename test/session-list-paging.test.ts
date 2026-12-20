@@ -190,6 +190,47 @@ test("bot=overview returns each bot's latest, unread, main and working rows past
   });
 });
 
+test("posts=1 gives each channel row its opening, latest reply and reply count, only to participants with bot-first", async () => {
+  await withServer(async (built, get) => {
+    const thread = await built.sessions.getOrCreateByThread("web:C1:t", "channel", "channel:C1", "Launch");
+    await built.sessions.addParticipant(thread.id, "U1", "Launch");
+    await built.sessions.addParticipant(thread.id, "U2", "Launch");
+    const say = (kind: "UserMessage" | "AgentMessage", text: string, who?: string, body = {}) =>
+      built.sessions.append(
+        { sessionId: thread.id },
+        { kind, text, ...(who ? { author: who, body: { speakerId: who, name: `N${who}`, ...body } } : {}) },
+      );
+    await say("UserMessage", "heard", "U9", { overheard: true });
+    const opening = await say("UserMessage", "ship it?", "U1");
+    await say("AgentMessage", "on it");
+    await say("UserMessage", "me too", "U2");
+    const last = await say("AgentMessage", "shipped");
+    const posts = async (viewer: string) =>
+      ((await get(`/v1/sessions?principalId=${viewer}&scope=channel%3AC1&posts=1`)).body as { sessions: object[] })
+        .sessions;
+    assert.deepEqual(
+      (await posts("U1")).map((row) => "post" in row),
+      [false],
+    );
+    for (const viewer of ["U1", "U3"])
+      await built.featureFlags.setEnabled("bot-first", personalScope(viewer), true, "admin");
+    assert.deepEqual(
+      (await posts("U1")).map((row) => ("post" in row ? row.post : null)),
+      [
+        {
+          opening: { text: "ship it?", at: opening.createdAt, speakerId: "U1", speaker: "NU1" },
+          reply: { text: "shipped", at: last.createdAt },
+          replies: 3,
+          lastReplyAt: last.createdAt,
+          repliers: [{ id: "U2", name: "NU2" }],
+        },
+      ],
+    );
+    assert.deepEqual(await posts("U3"), []);
+    assert.equal((await built.sessions.channelPosts(testTenant, [thread.id], "U3")).size, 0);
+  });
+});
+
 test("a parent row counts its running subagents and its children load on demand", async () => {
   await withServer(async (built, get) => {
     const parent = await chat(built, "web:U1:parent", "Parent");

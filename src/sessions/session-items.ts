@@ -5,6 +5,7 @@ import { jsonbStringify, pgTextSafe } from "../util/text.ts";
 import type { GoalRecord } from "../agent/goal.ts";
 import { isRecallRoom } from "../types.ts";
 import type {
+  ChannelPost,
   GetItemsOptions,
   ScreenedLabels,
   SessionScreeningState,
@@ -94,6 +95,73 @@ function transcriptItemPredicate(alias: string): string {
   )`;
 }
 
+const POST_TEXT_LEN = 4000;
+const POST_REPLIERS = 3;
+const notHidden = (i: string): string => `${i}.hidden IS DISTINCT FROM true AND NOT (${i}.body @> '{"hidden":true}')`;
+const typedByPerson = (i: string): string =>
+  `${authoredUserTurn(i)} AND ${i}.variant IS NULL AND ${notHidden(i)} AND ${transcriptItemPredicate(i)}`;
+const shownReply = (i: string): string => `${i}.kind = 'AgentMessage' AND ${i}.variant IS NULL
+  AND btrim(COALESCE(${i}.text, '')) <> '' AND jsonb_typeof(${i}.body->'via') IS DISTINCT FROM 'string' AND ${notHidden(i)}
+  AND NOT EXISTS (SELECT 1 FROM items d WHERE d.tenant_id = ${i}.tenant_id AND d.session_id = ${i}.session_id
+    AND d.kind = 'Retraction' AND d.target_seq = ${i}.seq AND d.body @> '{"action":"deleted"}')`;
+const postItems = (i: string, after: string): string =>
+  `items ${i} WHERE ${i}.tenant_id = ${TENANT} AND ${i}.session_id = a.id AND ${i}.seq > ${after}`;
+const CHANNEL_POSTS = `SELECT a.id AS session_id, o.text AS opening, o.at AS opening_at, o.speaker_id, o.speaker,
+    r.text AS reply, r.at AS reply_at, n.replies, n.last_at, rp.repliers
+  FROM (
+    SELECT s.id, COALESCE((SELECT MAX(c.seq) FROM items c WHERE c.tenant_id = ${TENANT} AND c.session_id = s.id
+      AND c.kind = 'ContextCompaction' AND c.body @> '${JSON.stringify(CLEARED)}'), -1) AS cleared
+    FROM unnest($1::text[]) AS s(id)
+    WHERE EXISTS (SELECT 1 FROM participants p WHERE p.session_id = s.id AND p.principal_id = ANY($2::text[]))
+  ) a
+  LEFT JOIN LATERAL (
+    SELECT i.seq, left(COALESCE(NULLIF(i.body->>'display', ''), i.text, ''), ${POST_TEXT_LEN}) AS text,
+      ${msOf("i.created_at")} AS at, COALESCE(i.body->>'speakerId', i.author) AS speaker_id, i.body->>'name' AS speaker
+    FROM ${postItems("i", "a.cleared")} AND ${typedByPerson("i")} ORDER BY i.seq LIMIT 1
+  ) o ON true
+  LEFT JOIN LATERAL (
+    SELECT left(COALESCE((SELECT e.body->>'text' FROM items e WHERE e.tenant_id = i.tenant_id
+      AND e.session_id = i.session_id AND e.kind = 'Retraction' AND e.target_seq = i.seq
+      AND e.body @> '{"action":"edited"}' AND e.body->>'text' <> '' ORDER BY e.seq DESC LIMIT 1), i.text), ${POST_TEXT_LEN}) AS text,
+      ${msOf("i.created_at")} AS at
+    FROM ${postItems("i", "a.cleared")} AND ${shownReply("i")} ORDER BY i.seq DESC LIMIT 1
+  ) r ON true
+  LEFT JOIN LATERAL (
+    SELECT count(*) AS replies, ${msOf("max(i.created_at)")} AS last_at
+    FROM ${postItems("i", "o.seq")} AND ((${typedByPerson("i")}) OR (${shownReply("i")}))
+  ) n ON true
+  LEFT JOIN LATERAL (
+    SELECT json_agg(json_build_object('id', t.id, 'name', t.name) ORDER BY t.last DESC) AS repliers FROM (
+      SELECT COALESCE(i.body->>'speakerId', i.author) AS id, (array_agg(i.body->>'name' ORDER BY i.seq DESC))[1] AS name,
+        max(i.seq) AS last
+      FROM ${postItems("i", "o.seq")} AND ${typedByPerson("i")} GROUP BY 1 ORDER BY last DESC LIMIT ${POST_REPLIERS}
+    ) t
+  ) rp ON true`;
+
+function rowToPost(r: Record<string, unknown>): ChannelPost {
+  const repliers: unknown[] = Array.isArray(r.repliers) ? r.repliers : [];
+  return {
+    ...(r.opening_at != null
+      ? {
+          opening: {
+            text: String(r.opening),
+            at: Number(r.opening_at),
+            ...(r.speaker_id != null ? { speakerId: String(r.speaker_id) } : {}),
+            ...(r.speaker != null ? { speaker: String(r.speaker) } : {}),
+          },
+        }
+      : {}),
+    ...(r.reply_at != null ? { reply: { text: String(r.reply), at: Number(r.reply_at) } } : {}),
+    replies: Number(r.replies ?? 0),
+    ...(r.last_at != null ? { lastReplyAt: Number(r.last_at) } : {}),
+    repliers: repliers.flatMap((p) =>
+      p && typeof p === "object" && "id" in p
+        ? [{ id: String(p.id), ...("name" in p && p.name != null ? { name: String(p.name) } : {}) }]
+        : [],
+    ),
+  };
+}
+
 export function createSessionItems(deps: {
   db: PgPool;
   now: () => number;
@@ -119,6 +187,7 @@ export function createSessionItems(deps: {
   | "getItem"
   | "visibleItems"
   | "visibleItemsMany"
+  | "channelPosts"
   | "latestVisiblePromptAt"
   | "recentPrompts"
 > {
@@ -662,6 +731,12 @@ export function createSessionItems(deps: {
         else bySession.set(item.sessionId, [item]);
       }
       return bySession;
+    },
+
+    async channelPosts(tenant, sessionIds, principalId) {
+      if (!sessionIds.length) return new Map();
+      const rows = await db.forTenant(tenant).q(CHANNEL_POSTS, [[...new Set(sessionIds)], rosterIds(principalId)]);
+      return new Map(rows.map((r) => [String(r.session_id), rowToPost(r)]));
     },
 
     async recentPrompts(tenant, principalIds, limit) {

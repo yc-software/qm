@@ -30,6 +30,14 @@ export function contextSummary(item: Item): { throughSeq: number; text: string }
     : null;
 }
 
+export interface ChannelPost {
+  opening?: { text: string; at: number; speakerId?: string; speaker?: string };
+  reply?: { text: string; at: number };
+  replies: number;
+  lastReplyAt?: number;
+  repliers: Array<{ id: string; name?: string }>;
+}
+
 interface ContextWindow {
   items: Item[];
   totalItems: number;
@@ -589,6 +597,7 @@ export interface SessionStore {
   latestVisiblePromptAt(sessionId: string, principalId: string): Promise<number | undefined>;
   visibleItems(sessionId: string, principalId: string, opts?: GetItemsOptions): Promise<Item[]>;
   visibleItemsMany(sessionIds: readonly string[], principalId: string, limit: number): Promise<Map<string, Item[]>>;
+  channelPosts(tenant: Tenant, sessionIds: readonly string[], principalId: string): Promise<Map<string, ChannelPost>>;
 
   recentPrompts(
     tenant: Tenant,

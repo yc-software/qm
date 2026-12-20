@@ -27,6 +27,7 @@ import { SHARE_ERROR_STATUS } from "./sharing.ts";
 import type { ScopeId, Session } from "../../types.ts";
 import { parseScopeId, personalScope, scopeId as makeScopeId } from "../../types.ts";
 import { botFirstEnabled } from "../../sessions/main-chat.ts";
+import { withChannelPosts } from "./channel-posts.ts";
 import {
   BOT_OVERVIEW,
   MAIN_CHAT_TITLE,
@@ -650,9 +651,10 @@ async function listSessions(ctx: ApiCtx): Promise<void> {
   const decisions = new Map<string, Promise<boolean>>();
   const decorate = (sessions: Session[]) =>
     Promise.all(sessions.map((session) => webSession(ctx, principalId, session, decisions)));
-  const [sessions, pinned] = ctx.deps.linkedWebContinuation
+  const [listed, listedPinned] = ctx.deps.linkedWebContinuation
     ? await Promise.all([decorate(page.sessions), page.pinned && decorate(page.pinned)])
     : [page.sessions, page.pinned];
+  const [sessions, pinned] = await withChannelPosts(ctx, principalId, listed, listedPinned);
   return sendJson(res, 200, {
     sessions,
     ...(pinned ? { pinned } : {}),
