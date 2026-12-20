@@ -68,20 +68,6 @@ export interface AwsMicrovmApiOptions {
 export interface AwsMicrovmApi {
   listImages(nameFilter?: string): Promise<MicrovmImageSummary[]>;
   findImage(name: string): Promise<MicrovmImageSummary | null>;
-  createImage(input: {
-    name: string;
-    s3Uri: string;
-    baseImageArn: string;
-    buildRoleArn: string;
-    clientToken?: string;
-  }): Promise<MicrovmImageSummary>;
-  updateImage(input: {
-    imageIdentifier: string;
-    s3Uri: string;
-    baseImageArn: string;
-    buildRoleArn: string;
-    clientToken?: string;
-  }): Promise<MicrovmImageSummary>;
   runMicrovm(input: RunMicrovmInput): Promise<MicrovmDescription>;
   getMicrovm(id: string): Promise<MicrovmDescription>;
   tryGetMicrovm(id: string): Promise<MicrovmDescription | null>;
@@ -169,29 +155,6 @@ export function createMicrovmApi(opts: AwsMicrovmApiOptions): AwsMicrovmApi {
     },
     async findImage(name) {
       return (await api.listImages(name)).find((i) => i.name === name) ?? null;
-    },
-    async createImage({ name, s3Uri, baseImageArn, buildRoleArn, clientToken }) {
-      const { json } = await call<MicrovmImageSummary>("POST", `${API}/microvm-images`, {
-        name,
-        codeArtifact: { uri: s3Uri },
-        baseImageArn,
-        buildRoleArn,
-        ...(clientToken ? { clientToken } : {}),
-      });
-      return json;
-    },
-    async updateImage({ imageIdentifier, s3Uri, baseImageArn, buildRoleArn, clientToken }) {
-      const { json } = await call<MicrovmImageSummary>(
-        "PUT",
-        `${API}/microvm-images/${encodeURIComponent(imageIdentifier)}`,
-        {
-          codeArtifact: { uri: s3Uri },
-          baseImageArn,
-          buildRoleArn,
-          ...(clientToken ? { clientToken } : {}),
-        },
-      );
-      return json;
     },
     async runMicrovm(input) {
       const { json } = await call<MicrovmDescription>("POST", `${API}/microvms`, {
