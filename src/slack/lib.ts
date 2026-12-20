@@ -131,7 +131,7 @@ export {
   encodeDeliveryTarget,
   parseDeliveryTarget,
   openConversationFor,
-  deliveryCandidatesFor,
+  slackDeliveryCandidates,
   createDeliveryTracker,
   deliverWithRetry,
   batchPostMessageArgs,

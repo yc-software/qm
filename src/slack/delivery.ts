@@ -357,7 +357,7 @@ export function parseDeliveryTarget(target: string): { channel: string; threadTs
   return { channel: target.slice(0, i), threadTs: target.slice(i + 1) };
 }
 
-export function deliveryCandidatesFor(
+export function slackDeliveryCandidates(
   kind: "dm" | "channel" | "group",
   channel: string,
   replyThreadTs: string | undefined,

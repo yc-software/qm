@@ -7,7 +7,7 @@ import {
   botIdentityFromEnv,
   encodeDeliveryTarget,
   parseDeliveryTarget,
-  deliveryCandidatesFor,
+  slackDeliveryCandidates,
   createDeliveryTracker,
   deliverWithRetry,
   postWithVerify,
@@ -114,8 +114,8 @@ test("parseDeliveryTarget splits only on the first ':' and tolerates a bare chan
   assert.deepEqual(parseDeliveryTarget("C9"), { channel: "C9" });
 });
 
-test("deliveryCandidatesFor: a channel offers this-thread (default) and the-whole-channel", () => {
-  const cands = deliveryCandidatesFor("channel", "C123", "1699999999.001200", "eng");
+test("slackDeliveryCandidates: a channel offers this-thread (default) and the-whole-channel", () => {
+  const cands = slackDeliveryCandidates("channel", "C123", "1699999999.001200", "eng");
   assert.ok(cands);
   assert.equal(cands.length, 2);
   assert.deepEqual(cands[0], { target: "C123:1699999999.001200", label: "this thread" });
@@ -125,18 +125,18 @@ test("deliveryCandidatesFor: a channel offers this-thread (default) and the-whol
   assert.notEqual(cands[0]!.target, cands[1]!.target);
 });
 
-test("deliveryCandidatesFor: a DM has a single destination → no menu", () => {
-  assert.equal(deliveryCandidatesFor("dm", "D1", "1.2", undefined), undefined);
+test("slackDeliveryCandidates: a DM has a single destination → no menu", () => {
+  assert.equal(slackDeliveryCandidates("dm", "D1", "1.2", undefined), undefined);
 });
 
-test("deliveryCandidatesFor: missing channel name falls back to a generic label", () => {
-  const cands = deliveryCandidatesFor("channel", "C7", undefined, undefined);
+test("slackDeliveryCandidates: missing channel name falls back to a generic label", () => {
+  const cands = slackDeliveryCandidates("channel", "C7", undefined, undefined);
   assert.ok(cands);
   assert.equal(cands[1]!.label, "the whole channel");
 });
 
-test("deliveryCandidatesFor: a group DM offers this-thread and group-DM destinations", () => {
-  const cands = deliveryCandidatesFor("group", "G123", "1699999999.001200", undefined);
+test("slackDeliveryCandidates: a group DM offers this-thread and group-DM destinations", () => {
+  const cands = slackDeliveryCandidates("group", "G123", "1699999999.001200", undefined);
   assert.ok(cands);
   assert.deepEqual(cands[0], { target: "G123:1699999999.001200", label: "this thread" });
   assert.deepEqual(cands[1], { target: "G123", label: "the group DM" });

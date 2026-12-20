@@ -24,7 +24,7 @@ import {
   decodeSlackEntities,
   dedupeKey,
   dedupedRun,
-  deliveryCandidatesFor,
+  slackDeliveryCandidates,
   channelThreadRef,
   dmThreadRef,
   encodeDeliveryTarget,
@@ -447,7 +447,7 @@ export function createTurnHandler(deps: {
         },
         deliveryTarget: encodeDeliveryTarget(inc.channel, replyThreadTs),
         ...(() => {
-          const candidates = deliveryCandidatesFor(conversationKind, inc.channel, replyThreadTs, channelName);
+          const candidates = slackDeliveryCandidates(conversationKind, inc.channel, replyThreadTs, channelName);
           return candidates ? { deliveryCandidates: candidates } : {};
         })(),
         text: resolveMentions(turnText, nameById),
