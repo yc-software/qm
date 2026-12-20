@@ -5,7 +5,7 @@ import {
   createApprovalContinuation,
   createExpiredApprovalWake,
 } from "../src/triggers/approval-continuation.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore, type IdempotencyRecord } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import type { PendingApprovalRecord, Principal, TurnRequest, TurnResult } from "../src/types.ts";
@@ -32,7 +32,7 @@ function setup() {
   let finished!: () => void;
   const done = new Promise<void>((resolve) => (finished = resolve));
   const deps = {
-    deliveries: createDeliveryStore(),
+    deliveries: createMemoryDeliveryStore(),
     idempotency: createIdempotencyStore(testMap<IdempotencyRecord>()),
     identity: createIdentityService(testMap(), { externalMembers: testMap() }),
     run: async (req: TurnRequest) => {

@@ -21,7 +21,7 @@ import { createProcessReaper } from "../src/processes/process-reaper.ts";
 import { createPostgresLeaderLease } from "../src/persistence/leader-lease.ts";
 import { createMonitorStore, type MonitorStore } from "../src/monitors/monitor-store.ts";
 import { createMonitorPoller } from "../src/monitors/monitor-poller.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
 import { createSwarmService, type SwarmCaller } from "../src/swarms/swarm-service.ts";
 import { claimBarredBotJobs } from "../src/processes/job-computers.ts";
@@ -744,7 +744,7 @@ function jobPoller(f: Fixture, processes: ProcessRegistry, monitors: MonitorStor
     monitors,
     processes,
     sandbox: f.sandbox,
-    deliveries: createDeliveryStore(),
+    deliveries: createMemoryDeliveryStore(),
     idempotency: createIdempotencyStore(testMap()),
     identity: createIdentityService(testMap(), { externalMembers: testMap() }),
     sandboxResources: f.sandboxes,

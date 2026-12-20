@@ -9,7 +9,7 @@ import type { Server } from "node:http";
 import { type Core } from "../src/wiring.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
 import { createServer } from "../src/api/server.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { reachEnqueue } from "../src/reach/reach.ts";
 import { scopeId } from "../src/types.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS } from "../src/auth/capability-token.ts";
@@ -472,7 +472,7 @@ describe("POST /v1/reach with files", () => {
 
 describe("reachEnqueue cross-scope delivery", () => {
   it("a delivery composed in one scope carries text AND attachments into another (person-keyed parity, §10)", async () => {
-    const deliveries = createDeliveryStore();
+    const deliveries = createMemoryDeliveryStore();
     const d = await reachEnqueue({
       deliveries,
       destination: { type: "channel", target: "C-eng", audienceScopeId: scopeId("channel", "C-eng") },

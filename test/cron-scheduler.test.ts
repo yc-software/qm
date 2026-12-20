@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import { createScheduler } from "../src/cron/scheduler.ts";
 import { runNowSettled, settle } from "./support/settle.ts";
 import { createCronStore } from "../src/cron/cron-store.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import type { LeaderLease } from "../src/persistence/leader-lease.ts";
@@ -45,7 +45,7 @@ function schedulerWith(deps: Partial<Parameters<typeof createScheduler>[0]>) {
     run: async () => ({ status: "ok", reply: "OUT" }),
     ...deps,
     crons: deps.crons ?? createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) }),
-    deliveries: deps.deliveries ?? createDeliveryStore(),
+    deliveries: deps.deliveries ?? createMemoryDeliveryStore(),
     idempotency: deps.idempotency ?? createIdempotencyStore(testMap()),
     identity: deps.identity ?? createIdentityService(testMap(), { externalMembers: testMap() }),
   });
@@ -59,7 +59,7 @@ function agent(
   extra: Partial<Parameters<typeof createScheduler>[0]> = {},
 ) {
   const crons = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const identity = createIdentityService(testMap(), { externalMembers: testMap() });
   const calls: TurnRequest[] = [];
   const run = async (req: TurnRequest): Promise<TurnResult> => {
@@ -453,7 +453,7 @@ test("capped rotation is driven by durable attempt order, not tick arrival times
 test("a cron whose attempt marker cannot persist is held back and cannot starve the rest", async () => {
   const backing = testMap<Cron>();
   const crons = createCronStore(backing, { fires: createPostgresCronFireStore(testDatabaseUrl()) });
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const calls: TurnRequest[] = [];
   const run = async (req: TurnRequest): Promise<TurnResult> => {
     calls.push(req);
@@ -504,7 +504,7 @@ test("a cron whose attempt marker cannot persist is held back and cannot starve 
 test("capped rotation survives a scheduler restart mid-cycle", async () => {
   const backing = testMap<Cron>();
   const crons = createCronStore(backing, { fires: createPostgresCronFireStore(testDatabaseUrl()) });
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const calls: TurnRequest[] = [];
   const run = async (req: TurnRequest): Promise<TurnResult> => {
     calls.push(req);

@@ -9,7 +9,7 @@ import { createBackgroundBroker } from "../src/connectors/background-exec-broker
 import { createMonitorStore } from "../src/monitors/monitor-store.ts";
 import { createMonitorBroker, readBackgroundOutputTail } from "../src/monitors/monitor-broker.ts";
 import { createMonitorPoller } from "../src/monitors/monitor-poller.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { loadConfig } from "../src/config.ts";
@@ -68,7 +68,7 @@ const destination = { type: "smoke", target: "smoke-dm", audienceScopeId: scope 
 
 const registry = createPostgresProcessRegistry(databaseUrl);
 const monitors = createMonitorStore(smokeMap("monitors"));
-const deliveries = createDeliveryStore();
+const deliveries = createMemoryDeliveryStore();
 const broker = createBackgroundBroker({ sandbox: sb, registry, scopeId: scope, pollMs: 4000, ttlMaxMs: 60 * 60_000 });
 let h: Awaited<ReturnType<typeof sb.provision>> | undefined;
 const monitorBroker = createMonitorBroker({

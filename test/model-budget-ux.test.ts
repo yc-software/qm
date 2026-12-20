@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { handleModelBudgetCap } from "../src/core/orchestrator/model-budget.ts";
 import { MODEL_BUDGET_TEXT } from "../src/core/turn-error.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import type { AdminGrant, AdminService } from "../src/admin/admin-service.ts";
 import { withTenant } from "../src/tenants/context.ts";
 import { TEST_TENANT } from "./support/test-tenant.ts";
@@ -25,7 +25,7 @@ const userCreds = {} as NonNullable<Parameters<typeof handleModelBudgetCap>[0]["
 
 test("cap hit in DM tailors copy for admin vs member, notifies admins once per day, and shields external audiences", () =>
   withTenant(TEST_TENANT, async (tenant) => {
-    const deliveries = createDeliveryStore();
+    const deliveries = createMemoryDeliveryStore();
     const deps = { admin: fakeAdmin, deliveries, chatWebUrl: URL, userModelCredentials: userCreds };
 
     const adminMsg = await handleModelBudgetCap(deps, tenant, { kind: "dm" }, admin1, false, {
@@ -60,7 +60,7 @@ test("cap hit in DM tailors copy for admin vs member, notifies admins once per d
 
 test("cap hit after the workspace's own key also failed names the provider and why, and DMs admins with the fix link", () =>
   withTenant(TEST_TENANT, async (tenant) => {
-    const deliveries = createDeliveryStore();
+    const deliveries = createMemoryDeliveryStore();
     const cause = {
       ownKeyFailure: { provider: "openai", code: "account" as const, message: "You exceeded your current quota." },
       supportUrl: "https://example.slack.com/archives/C1",
