@@ -1,6 +1,7 @@
 import { html, nothing, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
 import { ArrowLeft, Plus, Search } from "lucide";
+import type { TabStarter } from "../../chassis/src/suggested-activities.ts";
 import { icon } from "./icons";
 import { scopeFilterControl } from "./contexts";
 
@@ -34,28 +35,24 @@ export function listGroupsTpl(groups: ListGroup[]): TemplateResult {
   </div>`;
 }
 
-export interface Starter {
-  icon: string;
-  title: string;
-  detail: string;
-  run: () => void;
-}
+export type Idea = TabStarter;
 
 export interface Starters {
   heading: string;
-  items: Starter[];
+  ideas: Idea[];
+  run: (idea: Idea) => void;
 }
 
 export function startersTpl(starters: Starters): TemplateResult {
   return html`<section class="starters" aria-label=${starters.heading}>
     <h2>${starters.heading}</h2>
     <div class="starter-grid">
-      ${starters.items.map(
-        (starter) =>
-          html`<button class="starter" type="button" @click=${starter.run}>
-            <span class="starter-icon" aria-hidden="true">${starter.icon}</span>
-            <span class="starter-title">${starter.title}</span>
-            <span class="starter-detail">${starter.detail}</span>
+      ${starters.ideas.map(
+        (idea) =>
+          html`<button class="starter" type="button" @click=${() => starters.run(idea)}>
+            <span class="starter-icon" aria-hidden="true">${idea.icon}</span>
+            <span class="starter-title">${idea.title}</span>
+            <span class="starter-detail">${idea.detail}</span>
           </button>`,
       )}
     </div>
@@ -84,8 +81,7 @@ function listBodyTpl(o: ListPageOpts): TemplateResult {
     return html`${o.rows.length ? listRowsTpl(o.rows) : nothing}${listGroupsTpl(
       groups.map((group) => ({ label: group.label, heading: group.heading, body: listRowsTpl(group.rows) })),
     )}${starters}`;
-  if (o.rows.length) return html`${listRowsTpl(o.rows)}${starters}`;
-  return o.starters ? html`${starters}` : html`<div class="empty compact">${o.empty}</div>`;
+  return html`${o.rows.length ? listRowsTpl(o.rows) : html`<div class="empty compact">${o.empty}</div>`}${starters}`;
 }
 
 export type ListPageHeadOpts = Pick<

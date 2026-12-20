@@ -1131,7 +1131,7 @@ test("New bot allows blank instructions, defaults to Only you, and hides Slack w
 
 test("a suggested bot opens the New bot form with its job written, and creates nothing until submitted", async () => {
   const { main } = await mountPage();
-  const { BOT_IDEAS } = await vite.ssrLoadModule("/src/tab-starters.ts");
+  const BOT_IDEAS = (await vite.ssrLoadModule("/src/tab-starters.ts")).ideasFor("bots");
   const search = main.querySelector<HTMLInputElement>(".list-search input")!;
   search.value = "Ada";
   search.dispatchEvent(new window.Event("input", { bubbles: true }));

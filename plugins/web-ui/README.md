@@ -82,6 +82,14 @@ for their own linked Slack account); an app's activity may name the organization
 activity it `replaces`. Ids are unique across the whole document, and any other field
 is refused. A rejected write names the path and the rule it broke.
 
+The same document may carry `tabs`: the organization's own suggestion cards for the
+Apps, Bots, Crons, Skills, Webhooks and Memory pages, keyed `apps`, `bots`, `crons`,
+`skills`, `webhooks` and `memory`. Each card has an `icon` (one emoji), a `title`, a
+one-line `detail` and the `prompt` it drafts. A bot card's prompt becomes the new
+bot's instructions, and a skill card's prompt finishes the sentence "Let's add a new
+skill: ". A page with cards of its own shows them in place of the built-in
+suggestions, and a page without keeps the built-in ones.
+
 The authenticated `/me` response supplies the configured fallback and whether generation is enabled.
 Fixed starters are organization-wide; keep them free of personal activity or credentials.
 

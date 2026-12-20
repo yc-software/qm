@@ -5,7 +5,8 @@ import { errMessage } from "../../chassis/src/errors";
 import { icon } from "./icons";
 import { appState, replacePanePreservingFocus } from "./shell";
 import { startersTpl } from "./list-page";
-import { ideaStarters, MEMORY_IDEAS, tabSubtitle } from "./tab-starters";
+import { draftIdea, ideasFor } from "./tab-starters";
+import { aboutTab } from "./browse";
 import { tip } from "./tooltip";
 import { brandName } from "./ui";
 
@@ -120,14 +121,15 @@ function drawMemory(loading = false): void {
   else if (!notice && !loading)
     body = startersTpl({
       heading: `Nothing remembered yet. ${brandName()} notes things as you work, or start here.`,
-      items: ideaStarters(MEMORY_IDEAS),
+      ideas: ideasFor("memory"),
+      run: draftIdea,
     });
   render(
     html`
       <div class="list-page-head">
         <div>
           <h1 class="pane-title">Memory</h1>
-          <div class="pane-subtitle">${tabSubtitle("memory")}</div>
+          <div class="pane-subtitle">${aboutTab("memory")}</div>
         </div>
         <label class="list-search"
           >${icon(Search, 16)}<input

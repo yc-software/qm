@@ -10,8 +10,8 @@ import { errMessage } from "../../chassis/src/errors";
 import { copyText, relTime } from "./ui";
 import { icon } from "./icons";
 import { listBackLink, listDivider, listPageTpl } from "./list-page";
-import { startChatWithDraft } from "./sessions";
-import { APP_IDEAS, ideaStarters, tabSubtitle } from "./tab-starters";
+import { draftIdea, ideasFor } from "./tab-starters";
+import { aboutTab } from "./browse";
 import { contextsState, ensureContexts, scopeChip } from "./contexts";
 import { appState } from "./shell";
 import { focusDialogCancel, restoreDialogFocus, trapDialogFocus } from "./dialog-focus";
@@ -315,7 +315,8 @@ function drawAppsPage(): void {
     sort: "newest",
     pinned,
   });
-  let empty = appTabEmptyMessage(selectedAppTab);
+  const nothingYet = appTabEmptyMessage(selectedAppTab);
+  let empty = nothingYet;
   if (!appList.length && appNotices.list) empty = appNotices.list;
   else if (appLoading && appList.length === 0) empty = "Loading apps…";
   else if (appQuery && inTab.length) empty = "No apps match your search.";
@@ -336,8 +337,7 @@ function drawAppsPage(): void {
     html`
       ${listPageTpl({
         title: "Apps",
-        subtitle: tabSubtitle("apps"),
-        action: { label: "New app", onClick: () => startChatWithDraft("Build me an app that ") },
+        subtitle: aboutTab("apps"),
         controls: appList.length ? listLayoutToggle(appsLayout, setAppsLayout) : undefined,
         search: {
           value: appQuery,
@@ -350,9 +350,9 @@ function drawAppsPage(): void {
         rows: content,
         empty,
         starters:
-          selectedAppTab !== "yours" || appQuery || appNotices.list || (appLoading && !appList.length)
-            ? undefined
-            : { heading: "Suggested apps", items: ideaStarters(APP_IDEAS) },
+          selectedAppTab === "yours" && !appQuery && empty === nothingYet
+            ? { heading: "Suggested apps", ideas: ideasFor("apps"), run: draftIdea }
+            : undefined,
       })}
       ${archiveCandidate ? archiveDialog(archiveCandidate) : nothing} ${appToast ? undoToast(appToast) : nothing}
     `,

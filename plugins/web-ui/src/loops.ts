@@ -3,10 +3,10 @@ import { html, nothing, render, type TemplateResult } from "lit";
 import { CheckCircle2, ChevronDown, ChevronRight, CornerUpLeft, Pause, Play, Zap } from "lucide";
 import { api } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
-import { brandName, fieldSelect } from "./ui";
+import { fieldSelect } from "./ui";
 import { icon } from "./icons";
 import { listBackLink, listPageTpl } from "./list-page";
-import { tabSubtitle } from "./tab-starters";
+import { aboutTab } from "./browse";
 import { appState, can } from "./shell";
 import { tip } from "./tooltip";
 
@@ -914,12 +914,12 @@ function paint(): void {
   render(
     listPageTpl({
       title: "Loops",
-      subtitle: tabSubtitle("loops"),
+      subtitle: aboutTab("loops"),
       rows: loopList.map(loopRow),
       empty: loopsLoading
         ? "Loading…"
-        : loopsNotice ||
-          `No loops yet. Describe a queue of work to ${brandName()} and it sets one up, starting with a shadow run you review.`,
+        : (loopsNotice ??
+          "No loops yet. Ask the agent to set one up. The define-loop skill walks through it, shadow run first."),
     }),
     loopsHost,
   );

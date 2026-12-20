@@ -8,7 +8,7 @@ import { connectorLogo } from "./connector-logo";
 import { deepLinkPath, isPlainLeftClick, UI_BASE } from "./deep-link";
 import { appState } from "./shell";
 import { listBackLink, listGroupsTpl, listPageTpl, listRowsTpl } from "./list-page";
-import { tabSubtitle } from "./tab-starters";
+import { aboutTab } from "./browse";
 import { tip } from "./tooltip";
 import { copyText } from "./ui";
 import { navigationInFlight } from "./url-history";
@@ -229,7 +229,7 @@ function indexTpl(items: KeychainItem[]): TemplateResult {
   else if (q) empty = "No matches.";
   return listPageTpl({
     title: "Keychain",
-    subtitle: tabSubtitle("keychain"),
+    subtitle: aboutTab("keychain"),
     action: { label: "Add credential", onClick: openDraft },
     search: items.length
       ? {

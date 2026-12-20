@@ -290,10 +290,10 @@ test("the Apps page offers suggested apps, and choosing one drafts that request 
   assert.equal(main.querySelector(".starter"), null);
   request("/api/apps").resolve({ apps: [] });
   await rendering;
-  const { APP_IDEAS } = await vite.ssrLoadModule("/src/tab-starters.ts");
+  const APP_IDEAS = (await vite.ssrLoadModule("/src/tab-starters.ts")).ideasFor("apps");
   const offered = [...main.querySelectorAll<HTMLButtonElement>(".starter")];
   assert.equal(offered.length, APP_IDEAS.length);
-  assert.doesNotMatch(main.textContent ?? "", /No apps of your own yet/);
+  assert.match(main.textContent ?? "", /No apps of your own yet/);
 
   const search = main.querySelector<HTMLInputElement>(".list-search input")!;
   search.value = "payroll";

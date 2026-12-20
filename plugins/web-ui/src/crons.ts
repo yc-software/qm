@@ -12,7 +12,8 @@ import { listBackLink, listPageTpl } from "./list-page";
 import { contextsState, ensureContexts, scopeChip } from "./contexts";
 import { appState } from "./shell";
 import { startNewChat } from "./sessions";
-import { CRON_IDEAS, ideaStarters, tabSubtitle } from "./tab-starters";
+import { draftIdea, ideasFor } from "./tab-starters";
+import { aboutTab } from "./browse";
 import { deepLinkPath, isPlainLeftClick, UI_BASE } from "./deep-link";
 import {
   cronNextFire,
@@ -276,15 +277,15 @@ function drawCronsPage(): void {
     rows.push(...archived.map(({ c, mine }) => cronPageRow(c, mine)));
     if (!archived.length) rows.push(cronEmptyRow("Nothing archived."));
   }
-  let empty = "No crons yet.";
+  const nothingYet = "No crons yet.";
+  let empty = nothingYet;
   if (cronsNotice) empty = cronsNotice;
   else if (cronsLoading && cronList.length === 0 && visibleCronList.length === 0) empty = "Loading crons…";
   else if (cronsScope) empty = "No crons in this context.";
   render(
     html`${listPageTpl({
       title: "Crons",
-      subtitle: tabSubtitle("crons"),
-      action: { label: "New cron", onClick: showNewCron },
+      subtitle: aboutTab("crons"),
       search: {
         value: cronsSearch,
         placeholder: "Search crons",
@@ -296,9 +297,9 @@ function drawCronsPage(): void {
       rows,
       empty,
       starters:
-        cronTab !== "yours" || cronsSearch || cronsNotice || (cronsLoading && !all.length)
-          ? undefined
-          : { heading: "Suggested crons", items: ideaStarters(CRON_IDEAS) },
+        cronTab === "yours" && !cronsSearch && empty === nothingYet
+          ? { heading: "Suggested crons", ideas: ideasFor("crons"), run: draftIdea }
+          : undefined,
     })}`,
     cronsPageHost,
   );

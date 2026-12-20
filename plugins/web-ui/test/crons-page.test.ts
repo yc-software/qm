@@ -272,7 +272,13 @@ test("the Crons page suggests things to schedule, under the list and when there 
   try {
     const empty = await openCronsPage();
     assert.ok(empty.querySelector(".starter"));
-    assert.doesNotMatch(empty.textContent ?? "", /No crons yet/);
+    assert.match(empty.textContent ?? "", /No crons yet/);
+
+    const { contextsState } = await vite.ssrLoadModule("/src/contexts.ts");
+    contextsState.selected = "channel:C1";
+    const scoped = await openCronsPage();
+    assert.equal(scoped.querySelector(".starter"), null);
+    assert.match(scoped.textContent ?? "", /No crons in this context/);
   } finally {
     crons.push(...kept);
   }

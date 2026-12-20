@@ -6,8 +6,9 @@ import { type CoreSession, type ProjectIcon } from "./core-bridge";
 import { api } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
 import { icon } from "./icons";
-import { listBackLink, listPageTpl } from "./list-page";
-import { BOT_IDEAS, ideaStarters, tabSubtitle, type Idea } from "./tab-starters";
+import { listBackLink, listPageTpl, type Idea } from "./list-page";
+import { ideasFor } from "./tab-starters";
+import { aboutTab } from "./browse";
 import { appState, personasState } from "./shell-state";
 import { watchBots } from "./bot-watch";
 import { openPersonaChat } from "./bot-chat";
@@ -190,7 +191,8 @@ function drawPersonasPage(): void {
     .filter((persona) => !term || `${persona.name} ${persona.description}`.toLowerCase().includes(term))
     .map((persona) => ({ persona, status: statusOf(persona) }))
     .sort((a, b) => (rank.get(a.persona.id) ?? Infinity) - (rank.get(b.persona.id) ?? Infinity));
-  let empty = "No bots yet. Create one to give QM a reusable role you can chat with anywhere.";
+  const nothingYet = "No bots yet.";
+  let empty = nothingYet;
   if (loading && !personasState.list.length) empty = "Loading bots…";
   else if (term && personasState.list.length) empty = "No bots match your search.";
   const rows = notice ? [html`<div class="action-notice" role="alert">${notice}</div>`] : [];
@@ -216,7 +218,7 @@ function drawPersonasPage(): void {
   render(
     listPageTpl({
       title: "Bots",
-      subtitle: tabSubtitle("bots"),
+      subtitle: aboutTab("personas"),
       action: { label: "New bot", onClick: () => newBot() },
       search: {
         value: query,
@@ -230,9 +232,9 @@ function drawPersonasPage(): void {
       rows,
       empty,
       starters:
-        term || notice || (loading && !personasState.list.length)
-          ? undefined
-          : { heading: "Suggested bots", items: ideaStarters(BOT_IDEAS, newBot) },
+        !term && !notice && empty === nothingYet
+          ? { heading: "Suggested bots", ideas: ideasFor("bots"), run: newBot }
+          : undefined,
     }),
     pageHost,
   );

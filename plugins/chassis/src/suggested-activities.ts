@@ -12,18 +12,32 @@ interface AppActivity extends SuggestedActivity {
   replaces?: string;
 }
 
+export const starterTabs = ["apps", "bots", "crons", "skills", "webhooks", "memory"] as const;
+export type StarterTab = (typeof starterTabs)[number];
+
+export interface TabStarter {
+  icon: string;
+  title: string;
+  detail: string;
+  prompt: string;
+}
+
 export interface ActivitySeeds {
   activities: SuggestedActivity[];
   apps: Record<string, AppActivity[]>;
+  tabs?: Partial<Record<StarterTab, TabStarter[]>>;
 }
 
-export function validIcon(value: string): boolean {
-  if ([...activityIcons, "yc"].includes(value)) return true;
+export function isEmoji(value: string): boolean {
   return (
     value.length <= 32 &&
     [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(value)].length === 1 &&
     /[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3]/u.test(value)
   );
+}
+
+export function validIcon(value: string): boolean {
+  return [...activityIcons, "yc"].includes(value) || isEmoji(value);
 }
 
 export function parseSuggestedActivities(value: string | undefined): SuggestedActivity[] {

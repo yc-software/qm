@@ -37,7 +37,7 @@ import { droppedFiles, saveFileText, uploadFile, type FileUpload } from "./file-
 import { carriesFiles } from "./folder-drop";
 import { icon } from "./icons";
 import { listBackLink, listGroupsTpl, listPageHeadTpl } from "./list-page";
-import { tabSubtitle } from "./tab-starters";
+import { aboutTab } from "./browse";
 import { browserRenderableImage } from "./media-layout";
 import { personaById, personaEditable, viewPersona } from "./personas";
 import { appState, syncUrlFromState } from "./shell";
@@ -251,7 +251,7 @@ export function drawFiles(): void {
       ${bot ? html`<div class="files-back">${listBackLink(bot.name, () => viewPersona(bot.id))}</div>` : nothing}
       ${listPageHeadTpl({
         title: "Files",
-        subtitle: tabSubtitle("files"),
+        subtitle: aboutTab("files"),
         ...(canAdd() ? { action: { label: "Add files", onClick: pickFiles } } : {}),
         search: {
           value: filesFilters.query,

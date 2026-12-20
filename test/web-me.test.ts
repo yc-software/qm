@@ -147,6 +147,9 @@ test("/me carries the activity seeds set on the organization, and a rejected wri
     apps: {
       gmail: [{ id: "g1", icon: "📥", title: "Find replies I owe", prompt: "Find replies I owe", replaces: "crm" }],
     },
+    tabs: {
+      crons: [{ icon: "⚓", title: "Pilot roster", detail: "Who is on watch today.", prompt: "Post the roster." }],
+    },
   };
   const resource = ADMIN_RESOURCES.find((entry) => entry.id === "activity-seeds")!;
   const write = (body: unknown, scope: string = orgScope()) =>
@@ -163,6 +166,7 @@ test("/me carries the activity seeds set on the organization, and a rejected wri
     JSON.stringify(await write({ seeds: { activities: [{ ...idea, replaces: "crm" }] } })),
     /activities\.0: .*replaces/,
   );
+  assert.match(JSON.stringify(await write({ seeds: { ...seeds, tabs: { crons: [idea] } } })), /seeds\.tabs\.crons\.0/);
   assert.match(JSON.stringify(await write({ seeds }, personalScope("bob@example.com"))), /org-wide/);
   assert.deepEqual((await me(cookie)).welcome, seeds);
   assert.deepEqual(await write({ seeds: null }), { ok: true });

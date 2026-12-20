@@ -6012,7 +6012,8 @@ a.connector-widget:focus-visible {
 .list-group:first-child {
   margin-top: 6px;
 }
-.list-group h2 {
+.list-group h2,
+.starters h2 {
   margin: 0;
   padding: 0 12px 5px;
   color: var(--muted-foreground);
@@ -6685,12 +6686,6 @@ a.file-card:hover {
 .starters {
   max-width: 960px;
   margin: 20px auto 16px;
-}
-.starters h2 {
-  margin: 0 0 10px;
-  color: var(--muted-foreground);
-  font-size: var(--font-13);
-  font-weight: 500;
 }
 .starter-grid {
   display: grid;

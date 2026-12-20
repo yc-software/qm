@@ -12,20 +12,19 @@ const { vite, close } = await browserEnv({
     if (path === "/api/memory") return Promise.resolve(Response.json({ facts }));
     if (path.startsWith("/api/skills")) return Promise.resolve(Response.json({ skills }));
     if (path === "/api/contexts") return Promise.resolve(Response.json({ contexts: [] }));
-    if (path === "/api/loops") return Promise.resolve(Response.json({ loops: [] }));
     if (path.startsWith("/api/runtime-config")) return Promise.resolve(Response.json(null));
     return Promise.resolve(Response.json({}));
   },
 });
 after(close);
 
-async function open(view: string, module: string, render: string): Promise<HTMLElement> {
+async function open(view: string, module: string, render: string, welcome?: unknown): Promise<HTMLElement> {
   document.body.innerHTML = '<div id="app"></div><main></main>';
   const main = document.querySelector("main")!;
   const { appState } = await vite.ssrLoadModule("/src/shell.ts");
   appState.currentView = view;
   appState.mainEl = main;
-  appState.me = { user: "tester", personalScope: "personal:tester", org: "test", permissions: ["loops"] };
+  appState.me = { user: "tester", personalScope: "personal:tester", org: "test", welcome };
   await (await vite.ssrLoadModule(module))[render]();
   return main;
 }
@@ -33,7 +32,7 @@ async function open(view: string, module: string, render: string): Promise<HTMLE
 const starters = (main: HTMLElement) => main.querySelectorAll<HTMLButtonElement>(".starter");
 
 test("an empty Memory page offers ways to start and drafts the chosen one; remembered facts replace them", async () => {
-  const { MEMORY_IDEAS } = await vite.ssrLoadModule("/src/tab-starters.ts");
+  const MEMORY_IDEAS = (await vite.ssrLoadModule("/src/tab-starters.ts")).ideasFor("memory");
   const main = await open("memory", "/src/memory.ts", "renderMemory");
   assert.equal(starters(main).length, MEMORY_IDEAS.length);
   starters(main)[0]!.click();
@@ -46,6 +45,26 @@ test("an empty Memory page offers ways to start and drafts the chosen one; remem
   assert.match(filled.textContent ?? "", /Ships on Fridays/);
 });
 
+test("an organization's own starters take the place of the built-in ones on that tab", async () => {
+  const own = {
+    icon: "⚓",
+    title: "Harbor pilots",
+    detail: "What we know about each pilot.",
+    prompt: "Recall the pilots.",
+  };
+  const welcome = { activities: [], apps: {}, tabs: { memory: [own] } };
+  facts = [];
+  const main = await open("memory", "/src/memory.ts", "renderMemory", welcome);
+  assert.deepEqual(
+    [...starters(main)].map((card) => card.querySelector(".starter-title")?.textContent),
+    [own.title],
+  );
+  starters(main)[0]!.click();
+  const { storedDraft, newChatDraftKey } = await vite.ssrLoadModule("/src/drafts.ts");
+  assert.equal(storedDraft(newChatDraftKey("tester")), own.prompt);
+  assert.ok(starters(await open("skills", "/src/skills.ts", "renderSkills", welcome)).length > 1);
+});
+
 test("Skills suggests teaching one until the person has a skill of their own", async () => {
   const builtin = { id: "s1", name: "coding", description: "Write code", scope: "org", scopeId: "org:test" };
   skills = [builtin];
@@ -55,9 +74,9 @@ test("Skills suggests teaching one until the person has a skill of their own", a
 
   skills = [builtin, { id: "s2", name: "triage", description: "Mine", scope: "personal", scopeId: "personal:tester" }];
   assert.equal(starters(await open("skills", "/src/skills.ts", "renderSkills")).length, 0);
-});
 
-test("an empty Loops page says how to get a first loop", async () => {
-  const main = await open("loops", "/src/loops.ts", "renderLoopsPage");
-  assert.match(main.textContent ?? "", /No loops yet/);
+  skills = [];
+  const none = await open("skills", "/src/skills.ts", "renderSkills");
+  assert.ok(starters(none).length > 0);
+  assert.match(none.textContent ?? "", /No skills yet/);
 });

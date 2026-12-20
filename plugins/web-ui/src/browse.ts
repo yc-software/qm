@@ -18,6 +18,7 @@ import { nextGridIndex } from "./grid-nav";
 import { ADMIN_HOME_URL, appState, can, switchView } from "./shell";
 import { icon } from "./icons";
 import type { View } from "./shell-state";
+import { brandName } from "./ui";
 
 interface Destination {
   view: View | null;
@@ -25,6 +26,7 @@ interface Destination {
   glyph: IconNode;
   label: string;
   blurb: string;
+  about: string;
 }
 
 const BROWSE_COLUMNS = 2;
@@ -34,25 +36,84 @@ const browseState = { open: false, sel: 0 };
 let host: HTMLDivElement | null = null;
 
 export function destinations(): Destination[] {
-  const to = (view: View, glyph: IconNode, label: string, blurb: string): Destination => ({
+  const qm = brandName();
+  const to = (view: View, glyph: IconNode, label: string, blurb: string, about = ""): Destination => ({
     view,
     href: deepLinkPath(UI_BASE, view, null),
     glyph,
     label,
     blurb,
+    about,
   });
   const list: Destination[] = [
     to("contexts", Boxes, "Contexts", "Channels, group chats, and workspace settings"),
-    to("files", Files, "Files", "Everything you and QM have shared"),
-    to("crons", Clock, "Crons", "Work that runs on a schedule"),
-    to("webhooks", Webhook, "Webhooks", "Inbound events that wake QM"),
-    to("keychain", KeyRound, "Keychain", "Connected accounts and credentials"),
-    to("apps", Rocket, "Apps", "What QM has shipped for you"),
-    to("memory", Brain, "Memory", "What QM remembers about your work"),
-    to("skills", Box, "Skills", "Reusable procedures QM can follow"),
-    to("personas", Bot, "Bots", "Reusable roles you can chat with"),
+    to(
+      "files",
+      Files,
+      "Files",
+      `Everything you and ${qm} have shared`,
+      `Files you've given ${qm} and the ones it has made for you.`,
+    ),
+    to(
+      "crons",
+      Clock,
+      "Crons",
+      "Work that runs on a schedule",
+      `Work ${qm} does on a schedule, whether or not you're around.`,
+    ),
+    to(
+      "webhooks",
+      Webhook,
+      "Webhooks",
+      `Inbound events that wake ${qm}`,
+      `Work ${qm} starts the moment something happens in another tool.`,
+    ),
+    to(
+      "keychain",
+      KeyRound,
+      "Keychain",
+      "Connected accounts and credentials",
+      `The accounts and keys ${qm} can use on your behalf, and who else may use them.`,
+    ),
+    to(
+      "apps",
+      Rocket,
+      "Apps",
+      `Web apps ${qm} builds and hosts for you`,
+      `Real web apps ${qm} builds and hosts for you: dashboards, trackers, internal tools. Describe one and get a link your team can open.`,
+    ),
+    to(
+      "memory",
+      Brain,
+      "Memory",
+      `What ${qm} remembers about your work`,
+      `What ${qm} has learned about you and your work, so you don't explain it twice. Edit or forget anything here.`,
+    ),
+    to(
+      "skills",
+      Box,
+      "Skills",
+      `Procedures you teach ${qm} once and call by name`,
+      `Show ${qm} how you like something done once, then call it by name in any chat.`,
+    ),
+    to(
+      "personas",
+      Bot,
+      "Bots",
+      `${qm} given one job to own, like your inbox`,
+      `A bot is ${qm} given one job to own, like your outreach or your inbox, with its own instructions, memory and logins.`,
+    ),
   ];
-  if (can("loops")) list.push(to("loops", Repeat, "Loops", "Standing work QM keeps pushing forward"));
+  if (can("loops"))
+    list.push(
+      to(
+        "loops",
+        Repeat,
+        "Loops",
+        `Standing work ${qm} keeps pushing forward`,
+        `Standing queues of work ${qm} clears on its own, starting with a shadow run you review.`,
+      ),
+    );
   if (can("admin") || can("owner")) {
     list.push({
       view: null,
@@ -60,9 +121,14 @@ export function destinations(): Destination[] {
       glyph: ShieldUser,
       label: "Admin",
       blurb: "Org settings, people, and policy",
+      about: "",
     });
   }
   return list;
+}
+
+export function aboutTab(view: View): string {
+  return destinations().find((d) => d.view === view)?.about ?? "";
 }
 
 const SIDEBAR_VIEWS: readonly View[] = ["personas", "apps"];

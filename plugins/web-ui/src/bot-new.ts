@@ -6,7 +6,7 @@ import { SLACK_CONVERSATIONS_CREATE_NAME_MAX, slackChannelSlug } from "../../cha
 import { type ProjectIcon } from "./core-bridge";
 import { api } from "./core-fetch";
 import { icon } from "./icons";
-import { listBackLink } from "./list-page";
+import { listBackLink, type Idea } from "./list-page";
 import { openProjectIconPicker, projectIconTpl } from "./project-icon";
 import { stopWatchingBots } from "./bot-watch";
 import { resetContextModel } from "./context-model";
@@ -505,7 +505,7 @@ function newBotFormTpl(
 export function showNewPersonaForm(
   host: HTMLElement | null,
   deps: {
-    idea?: { prompt: string; detail: string; icon: string };
+    idea?: Idea;
     onBack: () => void;
     onCreated: (created: PersonaView, flash?: string) => void;
   },

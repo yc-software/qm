@@ -6,7 +6,8 @@ import { errMessage } from "../../chassis/src/errors";
 import { actionSnippet, closeFormMenus, copyText, relTime, setFormMenuValue, toggleFormMenu } from "./ui";
 import { icon } from "./icons";
 import { listBackLink, listPageTpl } from "./list-page";
-import { ideaStarters, tabSubtitle, WEBHOOK_IDEAS } from "./tab-starters";
+import { draftIdea, ideasFor } from "./tab-starters";
+import { aboutTab } from "./browse";
 import { ensureContexts, scopeChip } from "./contexts";
 import { appState } from "./shell";
 import { deepLinkPath, isPlainLeftClick, UI_BASE } from "./deep-link";
@@ -160,7 +161,8 @@ function drawWebhooksPage(): void {
     )
     .sort((a, b) => b.createdAt - a.createdAt)
     .map((w) => webhookPageRow(w));
-  let empty = "No webhooks yet.";
+  const nothingYet = "No webhooks yet.";
+  let empty = nothingYet;
   if (webhooksNotice) empty = webhooksNotice;
   else if (webhooksLoading && webhookList.length === 0) empty = "Loading webhooks…";
   else if (webhooksScope) empty = "No webhooks in this context.";
@@ -169,7 +171,7 @@ function drawWebhooksPage(): void {
   render(
     listPageTpl({
       title: "Webhooks",
-      subtitle: tabSubtitle("webhooks"),
+      subtitle: aboutTab("webhooks"),
       scope: webhooksScope,
       onScope: (s) => {
         webhooksScope = s;
@@ -187,9 +189,9 @@ function drawWebhooksPage(): void {
       rows: [...noticeRow, ...rows],
       empty,
       starters:
-        webhookList.length || webhooksNotice || webhooksLoading
-          ? undefined
-          : { heading: "No webhooks yet. Start with one of these.", items: ideaStarters(WEBHOOK_IDEAS) },
+        !webhookList.length && empty === nothingYet
+          ? { heading: "Suggested webhooks", ideas: ideasFor("webhooks"), run: draftIdea }
+          : undefined,
     }),
     webhooksPageHost,
   );
