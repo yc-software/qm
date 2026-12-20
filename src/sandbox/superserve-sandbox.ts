@@ -6,7 +6,13 @@ import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { createKeyedQueue } from "../util/async.ts";
 import { swallowAs, errMessage } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
-import { nonInteractiveShellPrefix, inPreferredShell, turnEnv, LINK_DEV_FD_IF_MISSING } from "./sandbox-env.ts";
+import {
+  nonInteractiveShellPrefix,
+  inPreferredShell,
+  turnEnv,
+  LINK_DEV_FD_IF_MISSING,
+  WORKSPACE_BASENAME,
+} from "./sandbox-env.ts";
 import { createExecProcessSessions, type ExecProcessIo } from "./exec-process-session.ts";
 import { createLayerToolInstaller } from "./layer-tool-install.ts";
 import type { LayerInstallFile } from "../deployment/load-layer.ts";
@@ -44,7 +50,6 @@ import type {
 } from "./sandbox.ts";
 
 const DEFAULT_HOME_DIR = "/root";
-const WORKSPACE_BASENAME = "workspace";
 const DEFAULT_IDLE_PAUSE_SEC = 15 * 60;
 const DEFAULT_KEEP_WARM_SEC = 3600;
 const DEFAULT_RETENTION_SEC = 30 * 24 * 3600;
