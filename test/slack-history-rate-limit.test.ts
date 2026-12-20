@@ -121,6 +121,7 @@ for (const { managed, historyLimit } of [
 ]) {
   test(`surface history defaults for ${managed ? "shared" : "workspace-owned"} apps (override ${historyLimit ?? "unset"})`, async () => {
     const { createSurfaceContextFulfiller } = await import("../src/slack/surface-context.ts");
+    const { createSlackHistoryReader } = await import("../src/slack/history.ts");
     let outcome: any;
     const calls: any[] = [];
     const client = {
@@ -154,6 +155,15 @@ for (const { managed, historyLimit } of [
       } as unknown as import("../src/slack/conversation-view.ts").ConversationSerializer,
       botToken: "test",
       clientOptions: {},
+      readHistory: createSlackHistoryReader({
+        core: {} as import("../src/api/slack-core-client.ts").SlackCoreClient,
+        ids: {} as import("../src/slack/directory.ts").BotIdentity,
+        directory: {} as import("../src/slack/directory.ts").Directory,
+        externalParticipantsEnabled: async () => true,
+        externalAccess: true,
+        managed,
+        historyLimit,
+      }),
       historyRateLimitOptions: { managed },
       historyLimit,
     });
@@ -166,7 +176,7 @@ for (const { managed, historyLimit } of [
     assert.equal(outcome.result.hasMore, true);
     assert.ok(outcome.result.nextBefore);
     assert.ok(calls.every((args) => args.limit === (managed ? 15 : (historyLimit ?? 200))));
-    assert.equal(outcome.result.note, undefined);
+    assert.match(outcome.result.note, /truncated/);
     await fulfiller.fulfillSurfaceContext(client, {
       id: "test",
       query: { ...query, count: 5 },

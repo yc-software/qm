@@ -22,6 +22,7 @@ async function searchWith(error: string, viewerToken?: string): Promise<unknown>
         allInternalRosters: async () => new Map([["CINT", ["U1"]]]),
       } as never,
       serializer: {} as never,
+      readHistory: async () => ({ raw: [], hasMore: false }),
       externalParticipantsEnabled: async () => true,
       botToken: "xoxb-test",
       userToken: "xoxp-install",
@@ -181,6 +182,7 @@ test("live search enforces room visibility floor across public, private, group D
         }),
       } as never,
       serializer: { shapeRecentMessages: async (_c: unknown, raw: any[]) => raw } as never,
+      readHistory: async () => ({ raw: [{ ts: "9.0", user: "U1", text: "hist" }], hasMore: false }),
       externalParticipantsEnabled: async () => external,
       botToken: "xoxb-test",
       userToken: "xoxp-install",
@@ -189,10 +191,7 @@ test("live search enforces room visibility floor across public, private, group D
         retryConfig: { retries: 0 },
       },
     });
-    await f.fulfillSurfaceContext(
-      { conversations: { history: async () => ({ messages: [{ ts: "9.0", user: "U1", text: "hist" }] }) } },
-      { id: "r1", source: "slack", createdAt: Date.now(), status: "pending", query },
-    );
+    await f.fulfillSurfaceContext({}, { id: "r1", source: "slack", createdAt: Date.now(), status: "pending", query });
     return fulfilled[0];
   };
   try {
