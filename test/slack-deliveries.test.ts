@@ -527,7 +527,7 @@ test("calls held together reach Slack as one card, posted under the request it w
   const controls = (posts[0]!.blocks as Array<Record<string, any>>).at(-1)!.elements;
   assert.deepEqual(
     controls.map((button: any) => [button.text.text, button.value]),
-    ["Allow", "Decline", "Review details"].map((label) => [label, approvalCardValue("A2", ["A1", "A2"])]),
+    ["Allow once", "Deny", "Review details"].map((label) => [label, approvalCardValue("A2", ["A1", "A2"])]),
   );
 });
 

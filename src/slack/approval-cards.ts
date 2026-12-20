@@ -16,9 +16,12 @@ import {
   type CardButton,
   type PendingApproval,
   type ToolCallView,
+  APPROVAL_DECIDING_LABEL,
+  APPROVAL_DECISION_LABEL,
+  approvalButtons,
   approvalCardValue,
   replayableTurn,
-  argText,
+  argLines,
   toolCallView,
 } from "../surfaces/approval-cards.ts";
 
@@ -164,14 +167,11 @@ type Block = Record<string, unknown>;
 
 type ShownApproval = Pick<PendingApproval, "command"> & Partial<PendingApproval>;
 
-function argLines(args: Record<string, unknown>): string[] {
-  return Object.entries(args).map(([key, value]) => {
-    const text = argText(value);
-    return text.includes("\n")
-      ? `${escapeSlackText(key)}:\n\`\`\`${escapeSlackText(text.replaceAll("`", "'"))}\`\`\``
-      : `${escapeSlackText(key)}: ${inlineCode(escapeSlackText(text))}`;
-  });
-}
+const SLACK_ARG = {
+  key: escapeSlackText,
+  inline: (text: string) => inlineCode(escapeSlackText(text)),
+  block: (text: string) => `\`\`\`${escapeSlackText(text.replaceAll("`", "'"))}\`\`\``,
+};
 
 function toolLine(view: ToolCallView): string {
   return view.tool ? `${view.label} / ${view.tool}` : view.label;
@@ -210,7 +210,7 @@ interface ShownCall {
 function sentBlocks(p: ShownApproval, view: ToolCallView | null): Block[] {
   if (p.kind === "input") return [];
   if (!view) return slackSectionBlocks(p.command, { code: true });
-  const args = argLines(view.args).join("\n");
+  const args = argLines(view.args, SLACK_ARG).join("\n");
   if (args.length > INLINE_COMMAND_MAX) return slackSectionBlocks(JSON.stringify(view.args, null, 2), { code: true });
   return args ? [sectionBlock(args)] : [];
 }
@@ -276,9 +276,7 @@ function controls(cardId: string, calls: readonly ShownCall[], whole: boolean, a
     type: "actions",
     block_id: `${APPROVAL_BLOCK_PREFIX}${cardId || "unknown"}`.slice(0, 255),
     elements: [
-      { actionId: "hilo_allow_once", label: "Allow", value, style: "primary" as const },
-      ...(always ? [{ actionId: "hilo_allow_always", label: "Always allow", value }] : []),
-      { actionId: "hilo_deny", label: "Decline", value },
+      ...approvalButtons(value, { grantModes: { session: false, always } }),
       ...(whole ? [] : [{ actionId: "hilo_review", label: REVIEW, value }]),
     ].map(slackButton),
   };
@@ -419,18 +417,6 @@ export function parseApprovalReviewAt(raw: string | undefined): ApprovalReviewAt
   }
 }
 
-const DECIDING_LABEL: Record<ApprovalDecisionRecord["decision"], string> = {
-  deny: "Declining",
-  once: "Allowing",
-  always: "Always allowing",
-};
-
-const DECIDED_LABEL: Record<ApprovalDecisionRecord["decision"], string> = {
-  deny: "Declined",
-  once: "Allowed",
-  always: "Always allowed",
-};
-
 function decidedNames(approvals: readonly ShownApproval[]): string {
   const calls = approvals.map(shownCall);
   if (!calls.length) return "unknown command";
@@ -442,9 +428,9 @@ function decidedNames(approvals: readonly ShownApproval[]): string {
 
 export function decisionLine(record: ApprovalDecisionRecord, decided: string): string {
   const what = ` · ${decided}`;
-  let line = `${DECIDED_LABEL[record.decision]}${what}`;
+  let line = `${APPROVAL_DECISION_LABEL[record.decision]}${what}`;
   if (record.state === "inactive") line = `No longer active${what}`;
-  else if (record.state === "pending") line = `⏳ ${DECIDING_LABEL[record.decision]}${what}…`;
+  else if (record.state === "pending") line = `⏳ ${APPROVAL_DECIDING_LABEL[record.decision]}${what}…`;
   else if (record.decision !== "deny") line = `✅ ${line}`;
   return withinSlackText(line);
 }

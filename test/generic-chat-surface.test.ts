@@ -1223,8 +1223,8 @@ for (const origin of [undefined, "https://one.dev.example.test", "https://two.de
         [
           ["Allow once", "primary", ["5"]],
           ["Allow session", "default", ["5"]],
-          ["Allow always", "default", ["5"]],
-          ["Deny", "danger", ["5"]],
+          ["Always allow", "default", ["5"]],
+          ["Deny", "default", ["5"]],
         ],
       );
       const click = (eventId: string, user: Record<string, string>) =>
@@ -1300,7 +1300,7 @@ test("a credential request is a card its owner decides from the chat, and a deci
       actions.map((a) => [a.label, a.user_ids]),
       [
         ["Allow once", ["5"]],
-        ["Allow", ["5"]],
+        ["Always allow", ["5"]],
         ["Deny", ["5"]],
       ],
     );

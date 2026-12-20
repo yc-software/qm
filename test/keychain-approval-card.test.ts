@@ -151,9 +151,9 @@ test("the card links the conversation inline and omits command-policy fields", a
   const buttons = (shown: typeof card) =>
     (shown.blocks.at(-1) as any).elements.map((b: any) => [b.text.text, b.action_id, b.style]);
   const labels = [
-    ["Allow", "keychain_allow_once"],
+    ["Allow once", "keychain_allow_once"],
     ["Always allow", "keychain_allow_always"],
-    ["Decline", "keychain_deny"],
+    ["Deny", "keychain_deny"],
   ];
   const once = keychainApprovalMessage({ ...view, ask: { ...view.ask, requestedMode: "once" } }, origin);
   assert.deepEqual(buttons(once), [
@@ -183,7 +183,7 @@ test("the card links the conversation inline and omits command-policy fields", a
   assert.deepEqual(
     [ended("declined"), ended("expired")],
     [
-      "Declined · aws credential in the Reports conversation",
+      "Denied · aws credential in the Reports conversation",
       "No longer active · aws credential in the Reports conversation",
     ],
   );

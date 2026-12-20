@@ -9,6 +9,7 @@ import { errMessage, swallowAs } from "../util/errors.ts";
 import { approvalOriginUrl, contextBlock, decisionLine, slackButton, slackLink } from "./approval-cards.ts";
 import {
   KEYCHAIN_ACTION_IDS,
+  keychainButtons,
   keychainCardWording,
   keychainDecision,
   type ApprovalDecisionRecord,
@@ -36,9 +37,6 @@ export function keychainApprovalMessage(
       blocks: [decisionLine(decided, `${credential} ${slackLink(originUrl, where)}`), ...covers].map(contextBlock),
     };
   }
-  const always = ask.requestedMode !== "once";
-  const allow = { actionId: "keychain_allow_once", value: ask.id, label: "Allow" };
-  const allowAlways = { actionId: "keychain_allow_always", value: ask.id, label: "Always allow" };
   return {
     text: `Use your ${credential} ${where}?`,
     blocks: [
@@ -47,11 +45,7 @@ export function keychainApprovalMessage(
       {
         type: "actions",
         block_id: `keychain_ask:${ask.id}`,
-        elements: [
-          always ? allow : { ...allow, style: "primary" as const },
-          always ? { ...allowAlways, style: "primary" as const } : allowAlways,
-          { actionId: "keychain_deny", value: ask.id, label: "Decline" },
-        ].map(slackButton),
+        elements: keychainButtons(ask).map(slackButton),
       },
     ],
   };
