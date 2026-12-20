@@ -142,7 +142,7 @@ test("runHook: highest-probability option decides; observe rules never act; erro
 
   const failed = await runHook(tenant, [injection()], "tool_response", "x", fixed(new Error("down")), signal);
   assert.equal(failed.decisive?.action, "allow");
-  assert.equal(failed.results[0]?.error, "Error: down");
+  assert.equal(failed.results[0]?.error, "down");
   const caused = new Error("fetch failed", { cause: new Error("getaddrinfo ENOTFOUND gateway") });
   const malformed = createDecisionBackend({
     providers: () => [{ id: "oa", protocol: "decisions", baseUrl: "https://dec.example/v1", credential: "dec" }],
