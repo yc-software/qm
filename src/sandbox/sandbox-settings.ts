@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { SANDBOX_BACKEND_NAMES } from "../../cli/src/sandbox-providers.ts";
 import { parseRenderSandboxImage, RENDER_SANDBOX_TTL_SEC } from "./render-limits.ts";
 import type { LegacySandboxScopeDefaults } from "./sandbox-resource-upgrade.ts";
 import type { SandboxBackendName } from "./sandbox-routing.ts";
@@ -504,23 +505,10 @@ export function enabledSandboxBackends(config: SandboxSettings): SandboxBackendN
 
 function sandboxBackendEnvStrict(value: string | undefined, name = "SANDBOX_BACKEND"): SandboxBackendName {
   if (value === undefined || value.trim() === "") return "local";
-  const backend = value.trim();
-  if (
-    backend === "aws" ||
-    backend === "local" ||
-    backend === "sprites" ||
-    backend === "smolmachines" ||
-    backend === "e2b" ||
-    backend === "modal" ||
-    backend === "agent37" ||
-    backend === "superserve" ||
-    backend === "do-managed-agents" ||
-    backend === "porter" ||
-    backend === "render"
-  )
-    return backend;
+  const backend = SANDBOX_BACKEND_NAMES.find((n) => n === value.trim());
+  if (backend) return backend;
   throw new Error(
-    `${name}=${JSON.stringify(value)} is not recognized — use aws, local, sprites, smolmachines, e2b, modal, porter, agent37, superserve, do-managed-agents, or render, or unset it.`,
+    `${name}=${JSON.stringify(value)} is not recognized — use ${SANDBOX_BACKEND_NAMES.join(", ")}, or unset it.`,
   );
 }
 
@@ -570,9 +558,7 @@ export function sandboxSettings(env: NodeJS.ProcessEnv): SandboxSettings {
     );
   }
   if (env.NODE_ENV === "production" && !env.SANDBOX_BACKEND?.trim()) {
-    throw new Error(
-      "SANDBOX_BACKEND must be set explicitly in production — use sprites, smolmachines, e2b, modal, porter, agent37, superserve, do-managed-agents, render, aws, or local.",
-    );
+    throw new Error(`SANDBOX_BACKEND must be set explicitly in production — use ${SANDBOX_BACKEND_NAMES.join(", ")}.`);
   }
   const sandboxBackend = sandboxBackendEnvStrict(env.SANDBOX_BACKEND);
   if (sandboxBackend === "render" && !env.RENDER_WORKSPACE_ID?.trim())
