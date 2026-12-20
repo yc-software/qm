@@ -324,7 +324,7 @@ final class ChatModel {
       }
       if knownSession {
         let transcript: Transcript = try await client.fetch(
-          "api/sessions/\(conversation.id)", query: [.init(name: "tailTurns", value: "25")])
+          "api/sessions/\(conversation.id)", query: [.transcriptPage])
         guard current == generation, revision == transcriptRevision else { return false }
         var session = transcript.session ?? conversation
         if session.isSubagent {
@@ -840,9 +840,7 @@ final class ChatModel {
       while !Task.isCancelled {
         let page: Transcript = try await client.fetch(
           "api/sessions/\(conversation.id.apiComponent)",
-          query: [
-            .init(name: "beforeSeq", value: String(before)), .init(name: "tailTurns", value: "25"),
-          ])
+          query: [.init(name: "beforeSeq", value: String(before)), .transcriptPage])
         guard !Task.isCancelled else { return }
         let inherited = page.items.filter { ($0.seq ?? Int.max) <= boundary }
         loaded.insert(contentsOf: inherited, at: 0)
@@ -867,9 +865,7 @@ final class ChatModel {
     do {
       let page: Transcript = try await client.fetch(
         "api/sessions/\(conversation.id)",
-        query: [
-          .init(name: "beforeSeq", value: String(first)), .init(name: "tailTurns", value: "25"),
-        ])
+        query: [.init(name: "beforeSeq", value: String(first)), .transcriptPage])
       guard !Task.isCancelled else { return }
       let existing = Set(items.map(\.id))
       items.insert(contentsOf: page.items.filter { !existing.contains($0.id) }, at: 0)
