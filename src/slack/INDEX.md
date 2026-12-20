@@ -106,7 +106,7 @@ History, context and search
 
 ## Already here, don't rebuild
 
-- Post exactly once: `src/slack/delivery.ts#postWithVerify`. Find an earlier post by key: `src/slack/delivery.ts#findPostedByKey`. Retry bookkeeping for a queued action: `src/slack/delivery.ts#deliverWithRetry` with `src/slack/delivery.ts#createDeliveryTracker`. Rate-limit detection: `src/slack/delivery.ts#slackRetryAfterMs`.
+- Post exactly once: `src/slack/delivery.ts#postWithVerify`. Find an earlier post by key: `src/slack/delivery.ts#findPostedByKey`, built on the cursor-paging scan `src/slack/delivery.ts#findInConversation` (also used by `src/api/routes/slack-reply.ts#findInConversation`). Retry bookkeeping for a queued action: `src/slack/delivery.ts#deliverWithRetry` with `src/slack/delivery.ts#createDeliveryTracker`. Rate-limit detection: `src/slack/delivery.ts#slackRetryAfterMs`.
 - Target strings `channel` or `channel:threadTs`: `src/slack/delivery.ts#encodeDeliveryTarget`, `src/slack/delivery.ts#parseDeliveryTarget`. Thread refs: `dmThreadRef`, `channelThreadRef`, `parseSlackThreadRef`, `src/slack/message-gating.ts#slackThreadRefCandidates`. Email to Slack user id, and opening a DM or group DM: `src/slack/delivery.ts#slackUserIdFor`, `src/slack/delivery.ts#openConversationFor`.
 - Reply arguments with thread, unfurl and persona identity: `src/slack/delivery.ts#slackReplyArgs`; with the "Answered as" footer: `src/slack/delivery.ts#slackPersonaReplyArgs`.
 - Who is this Slack user: `classifyUserCached` on the `Directory`. Is this room all-internal: `src/slack/directory.ts#export async function isAllInternalRoom`. Audience and roster rules: `src/slack/identity.ts#computeChannelAudience`, `computePublishMembers`, `isSameWorkspaceChannel`, `isExternallyShared`.

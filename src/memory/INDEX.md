@@ -73,7 +73,7 @@ The service is built once at boot as nested wrappers, inside out: `createPostgre
   - `src/memory/memory-service.ts` has the interface and the notebook logic; `src/memory/postgres-memory-service.ts` is its Postgres store.
   - `src/memory/provider-config.ts` parses, `src/memory/provider-factory.ts` instantiates, `src/memory/provider-router.ts` routes.
   - `src/memory/policy.ts` is the deployment-wide modes; `src/memory/disclosure.ts` is the per-conversation filter.
-  - `src/memory/cross-scope.ts#readNotebook` returns text for the tool; `src/memory/memory-service.ts#readMemoryNotebook` returns facts or content.
+  - `src/memory/cross-scope.ts#readNotebook` returns text for the tool; `src/memory/memory-service.ts#readMemoryNotebook` returns facts or content. Its optional `NotebookHint` (tenant plus substrings) lets the Postgres store return only facts whose lowercased text contains one of the substrings (`src/memory/postgres-memory-service.ts#strpos`); the only caller passing one is `src/auto-pilot/approval-policy.ts#containsAny` (searched `src plugins cli scripts`). The hint is a pre-filter, not a guarantee: the router's and registry's `facts` drop it and other providers ignore it, so callers filter the result again.
   - `src/memory/strategies/per-turn.ts#parseFacts` parses model extraction output and has no importer outside tests; `src/api/routes/surface.ts#parseFacts` parses request bodies.
 
 ## Files

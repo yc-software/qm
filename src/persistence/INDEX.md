@@ -58,7 +58,7 @@ The storage layer under every store in `src/`. It owns the shared Postgres conne
 - Transactions that carry the tenant: `src/persistence/pg-pool.ts#withPgTransaction` uses the bound tenant; `forTenant(tenant).transaction` and `DurableMap.transaction(tenant, fn)` use an explicit token. `deleteIf` accepts a `client` to join an open transaction; every other map write opens its own.
 - TLS: `src/persistence/pg-pool.ts#pgConnectionOptions` turns a URL plus the configured CA into `pg` client options, for code that builds its own `pg` pool.
 - SQL helpers: `src/persistence/like.ts#likeContains` and `src/persistence/like.ts#likeEscape` for LIKE patterns; `src/persistence/full-text.ts#ftsAnyWordSql` builds a tsquery matching any stemmed English word of a parameter.
-- S3: `src/persistence/s3.ts#s3Client` (custom endpoint support), `src/persistence/s3.ts#isNoSuchKey`, `src/persistence/s3.ts#bodyToReadable`.
+- S3: `src/persistence/s3.ts#s3Client` (custom endpoint, named AWS profile, checksums only when required), `src/persistence/s3.ts#isNoSuchKey`, `src/persistence/s3.ts#bodyToReadable`.
 - Lookalikes: `pool()` is for ordinary queries and may go through the pooler; `sessionPool()` is for anything tied to one connection. `q` returns rows; `query` returns rows and `rowCount`. `migrateDatabase` opens its own one-connection pool and applies everything in `db/`; `applyPgMigrations` applies a given list on a given pool. The blob transfer store holds short-lived staging blobs; durable file bytes are a different store (`src/files/durable-byte-store.ts#createS3DurableByteStore`).
 
 ## Files
