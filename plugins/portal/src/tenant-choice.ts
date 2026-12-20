@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { signedHeaders, withSourceAuthNonce } from "../../chassis/src/core-client.ts";
-import { escapeHtml, json, readBody } from "../../chassis/src/http.ts";
+import { json, readBody } from "../../chassis/src/http.ts";
+import { escapeHtml } from "../../chassis/src/html-escape.ts";
 import { isTenantId } from "../../chassis/src/tenant.ts";
 import { clearCookie, open, readCookie, seal, setCookie } from "./session.ts";
 

@@ -9,7 +9,8 @@ import { browserErrorConfig } from "../../plugins/chassis/src/browser-error-conf
 import { injectBranding, type OrgBranding } from "../../plugins/chassis/src/branding.ts";
 import { isDnsLabel } from "../../plugins/chassis/src/dns-label.ts";
 import { linkedFileId } from "../../plugins/chassis/src/file-link.ts";
-import { escapeHtml, gzipAccepted, json, relayStream, sendBuffered } from "../../plugins/chassis/src/http.ts";
+import { gzipAccepted, json, relayStream, sendBuffered } from "../../plugins/chassis/src/http.ts";
+import { escapeHtml } from "../../plugins/chassis/src/html-escape.ts";
 import { readWebBundleLayout } from "../../cli/src/web-release.ts";
 import type { Config } from "../config.ts";
 import type { DirectoryStore } from "../directory/directory-store.ts";
