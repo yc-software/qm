@@ -55,6 +55,9 @@ const review = row("review", {
 const ask = { requestId: "ap1", sessionId: "post", command: "post --at mon", purpose: "Schedule the post" };
 const plan = { id: "f1", name: "plan.md", mimetype: "text/markdown", sizeBytes: 9, createdAt: now, openable: true };
 
+let held: Promise<void> | undefined;
+let lateContexts: Promise<void> | undefined;
+
 function multiplayer(session: CoreSession, path = "/", older = false, sent: string[] = [], botFirst = true) {
   const granted = [{ id: "critic", name: "Design Critic" }];
   return harness({
@@ -69,6 +72,7 @@ function multiplayer(session: CoreSession, path = "/", older = false, sent: stri
         granted.push({ id: desk.id, name: desk.name });
         return Response.json({});
       }
+      if (request === "/api/contexts" && lateContexts) return lateContexts.then(() => Response.json({ contexts }));
       if (request === "/api/personas/desk") return Response.json({ persona: { ...desk, access: [] } });
       if (request === "/api/sessions/post/approvals") return Response.json({ approvals: [ask] });
       if (init?.method === "POST" && request === "/api/approvals/ap1") {
@@ -80,7 +84,10 @@ function multiplayer(session: CoreSession, path = "/", older = false, sent: stri
       const read = all.find((candidate) => request.startsWith(`/api/sessions/${candidate.id}?`));
       const asked = item("UserMessage", { seq: 1, text: "Check the flags.", author: "ada" });
       const stored = { ...read, awaitingInput: undefined, approvals: undefined, subagents: undefined };
-      if (read) return Response.json({ session: stored, items: read === check ? [asked] : [] });
+      if (read)
+        return Promise.resolve(held).then(() =>
+          Response.json({ session: stored, items: read === check ? [asked] : [] }),
+        );
       if (request === "/api/sessions/check/participants")
         return Response.json({ chat: { members: [{ principalId: "ada", displayName: "Ada Reyes" }] } });
       const paged = request.startsWith("/api/sessions?") ? new URL(request, "http://test").searchParams : null;
@@ -260,14 +267,43 @@ test("a channel has its own address that back, forward and a direct visit restor
   } finally {
     await h.close();
   }
-  h = await multiplayer(draft, "/channel/C1");
+  h = await multiplayer(draft, "/s/post");
+  history.pushState(null, "", "/channel/C1");
+  let release = (): void => {};
   try {
     h.releaseSessions();
     await h.boot();
     await settle(() => heads().includes("launch"));
     assert.equal(location.pathname, "/channel/C1");
     assert.equal(document.querySelector("#main .conversation-error"), null);
+    held = new Promise<void>((resolve) => (release = resolve));
+    await move("back", "/s/post");
+    await settle(() => threads().includes("Session"));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(location.pathname, "/s/post");
+    release();
+    await settle(() => threads().includes("post"));
+    assert.equal(location.pathname, "/s/post");
   } finally {
+    release();
+    held = undefined;
+    await h.close();
+  }
+  h = await multiplayer(draft, "/s/post");
+  let arrive = (): void => {};
+  lateContexts = new Promise<void>((resolve) => (arrive = resolve));
+  try {
+    h.releaseSessions();
+    const booted = h.boot();
+    await settle(() => threads().includes("post"));
+    arrive();
+    await booted;
+    await settle(() => document.querySelector("#main .feed-post") !== null);
+    assert.notEqual(document.querySelector("#main .feed-post"), null);
+    assert.equal(location.pathname, "/s/post");
+  } finally {
+    arrive();
+    lateContexts = undefined;
     await h.close();
   }
   h = await multiplayer(draft, "/channel/GONE");

@@ -574,12 +574,20 @@ export function channelPageScope(): string | null {
 export function leaveChannelPage(): boolean {
   if (!channelPageScope()) return false;
   closeThreadPane();
+  startNewChatInCanvas();
+  sessionsState.openingKey = null;
+  renderList();
   return true;
 }
 
 export function threadPaneSessionId(): string | null {
   const panel = threadPane();
   return panel ? (panelParams(panel).sessionId ?? null) : null;
+}
+
+export function channelThreadOpening(): boolean {
+  if (!dockApi || !timelinePane()) return false;
+  return dockApi.panels.some((panel) => isThreadPane(panel) && !panelParams(panel).sessionId);
 }
 
 export function timelinePaneScope(): string | null {
@@ -1230,7 +1238,8 @@ class PaneContent implements IContentRenderer {
         return;
       }
       const context = scopeId ? contextsState.list.find((c) => c.scopeId === scopeId) : undefined;
-      conversation.newChat(context ? { scopeId: context.scopeId, name: context.name ?? null } : undefined);
+      const scoped = scopeId && (context || this.params.timeline);
+      conversation.newChat(scoped ? { scopeId, name: context?.name ?? null } : undefined);
       return;
     }
     const isCurrent = conversation.mountLoadingPane();
@@ -1440,8 +1449,11 @@ class PaneTab implements ITabRenderer {
       render(
         threadHeadTpl(headerSession(panel), () => {
           const navigation = channelPageScope() ? beginNavigation() : null;
-          closePanels([panel]);
-          if (navigation && endNavigation(navigation)) syncUrlFromState(undefined, "push");
+          try {
+            closePanels([panel]);
+          } finally {
+            if (navigation && endNavigation(navigation)) syncUrlFromState(undefined, "push");
+          }
         }),
         this.element,
       );

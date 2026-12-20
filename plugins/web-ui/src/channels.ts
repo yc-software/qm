@@ -21,6 +21,7 @@ import {
   isActiveRow,
   liveThreads,
   loadScopeSessions,
+  openNewChat,
   openSession,
   sessionsState,
   sessionTitle,
@@ -166,18 +167,20 @@ export async function openChannel(channel: Channel, historyMode: "push" | "repla
   const push = historyMode === "push";
   if (push) showBotDetails(true);
   const navigation = beginNavigation();
-  if (!push && appState.currentView !== "chats") switchView("chats", "replace");
-  const shown = startsSessions(channel) && openTimelineInCanvas(channel.scopeId);
-  const whole = endNavigation(navigation);
-  if (shown) {
-    syncUrlFromState(undefined, push && whole ? "push" : "replace");
-    return;
+  let shown = false;
+  try {
+    if (!push && appState.currentView !== "chats") switchView("chats", "replace");
+    shown = startsSessions(channel) && openTimelineInCanvas(channel.scopeId);
+  } finally {
+    const whole = endNavigation(navigation);
+    if (shown) syncUrlFromState(undefined, push && whole ? "push" : "replace");
   }
+  if (shown) return;
   let latest: CoreSession | undefined = channel.sessions[0];
   if (!latest) {
     await loadScopeSessions(channel.scopeId);
     latest = currentChannels().find((candidate) => candidate.scopeId === channel.scopeId)?.sessions[0];
   }
   if (latest) await openSession(latest, undefined, undefined, historyMode);
-  else if (startsSessions(channel)) startNewChat(channel.scopeId, channel.name);
+  else if (startsSessions(channel)) (push ? startNewChat : openNewChat)(channel.scopeId, channel.name);
 }

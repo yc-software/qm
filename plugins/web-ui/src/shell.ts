@@ -71,6 +71,7 @@ import {
 import {
   adoptRemoteSplit,
   channelPageScope,
+  channelThreadOpening,
   drawCanvas,
   exitSplitIfActive,
   focusedPaneConversation,
@@ -250,6 +251,7 @@ export function syncUrlFromState(sessionOverride?: string | null, historyMode: "
   const chatState = mainConversation().state;
   const fromState =
     sessionOverride !== undefined ? sessionOverride : (chatState.sessionId ?? chatState.rememberedSessionId);
+  if (appState.currentView === "chats" && channelThreadOpening()) return;
   const channel = appState.currentView === "chats" ? channelPageScope() : null;
   let sessionId = splitState.active ? singlePaneSessionId() : fromState;
   if (channel) sessionId = threadPaneSessionId();
@@ -289,9 +291,8 @@ async function restoreChatsEntry(sessionId: string | null, channelScope: string 
   if (channel) return openChannel(channel, "replace");
   if (!sessionId) {
     if (appState.currentView !== "chats") switchView("chats", "replace");
-    const onChannel = leaveChannelPage();
-    if (onChannel || (splitState.active ? singlePaneSessionId() : mainConversation().state.sessionId))
-      openNewChat(null, null);
+    if (leaveChannelPage()) return;
+    if (splitState.active ? singlePaneSessionId() : mainConversation().state.sessionId) openNewChat(null, null);
     return;
   }
   const conversation = focusedPaneConversation() ?? mainConversation();
