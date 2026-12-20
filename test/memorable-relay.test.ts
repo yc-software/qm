@@ -6,12 +6,9 @@ import { join } from "node:path";
 import { relayRecord } from "../src/memory/memorable/relay.ts";
 import type { MemorableCapture, MemorableWorkflow } from "../src/memory/memorable/capture.ts";
 
-const relay = (
-  bin: string[],
-  capture: MemorableCapture,
-  timeoutMs = 120_000,
-  opts: { env: NodeJS.ProcessEnv; apiKey?: string } = { env: { PATH: process.env.PATH } },
-) => relayRecord(bin, capture, timeoutMs, opts);
+type Opts = Parameters<typeof relayRecord>[3];
+const relay = (bin: string[], capture: MemorableCapture, timeoutMs = 120_000, opts: Opts = { env: process.env }) =>
+  relayRecord(bin, capture, timeoutMs, opts);
 
 const capture: MemorableCapture = {
   session_id: "s1",
@@ -141,7 +138,7 @@ test("relayRecord passes the environment it was given and nothing else", async (
   const before = process.env.QM_SECRET;
   process.env.QM_SECRET = "leaked";
   try {
-    await relay(bin, capture);
+    await relay(bin, capture, 120_000, { env: { PATH: process.env.PATH } });
   } finally {
     if (before === undefined) delete process.env.QM_SECRET;
     else process.env.QM_SECRET = before;

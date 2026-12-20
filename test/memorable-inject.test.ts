@@ -5,11 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { memorableInject } from "../src/memory/memorable/inject.ts";
 
-const inject = (
-  bin: string[],
-  task = "task",
-  opts: { env: NodeJS.ProcessEnv; apiKey?: string } = { env: { PATH: process.env.PATH } },
-) => memorableInject(bin, "personal:U1", task, opts, 15_000);
+type Opts = Parameters<typeof memorableInject>[3];
+const inject = (bin: string[], task = "task", opts: Opts = { env: process.env }) =>
+  memorableInject(bin, "personal:U1", task, opts, 15_000);
 
 function stub(script: string): string[] {
   const dir = mkdtempSync(join(tmpdir(), "memorable-inject-"));
