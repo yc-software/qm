@@ -73,6 +73,7 @@ const { vite, dom, close } = await browserEnv({
     const path = String(input);
     const method = init?.method ?? "GET";
     if (path.startsWith("/api/ui-state")) return json({});
+    if (path.startsWith("/api/memory/pages")) return json({ error: "not_found" }, 404);
     calls.push({ method, path, body: typeof init?.body === "string" ? JSON.parse(init.body) : null });
     if (path === "/api/personas" && method === "GET")
       return json({ personas: personas.map((p) => ({ ...p, pinnedSessions: personaPins[p.id] ?? [] })) });
