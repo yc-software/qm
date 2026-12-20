@@ -66,7 +66,7 @@ export class BlobHashMismatchError extends Error {
   }
 }
 
-const BLOB_ID = /^[0-9a-f]{32}$/;
+export const BLOB_ID = /^[0-9a-f]{32}$/;
 
 function newBlobId(): string {
   return randomBytes(16).toString("hex");
