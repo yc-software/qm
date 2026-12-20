@@ -7,7 +7,7 @@ export type Target = (typeof HOSTING_PROVIDER_IDS)[number];
 export const isTarget = (value: unknown): value is Target =>
   typeof value === "string" && (HOSTING_PROVIDER_IDS as readonly string[]).includes(value);
 
-export const DEPLOYABLE_SANDBOX_BACKENDS = {
+const DEPLOYABLE_SANDBOX_BACKENDS = {
   local: "Docker containers on the deployment host",
   sprites: "Fly Sprites",
   aws: "Lambda MicroVM sandboxes",
