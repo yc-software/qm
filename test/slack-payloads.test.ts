@@ -160,6 +160,7 @@ test("parseInteractionBody extracts the clicker, channel, and card message", () 
     type: "block_actions",
     user: { id: "U1", username: "josh" },
     channel: { id: "C1", name: "eng" },
+    container: { type: "message", is_ephemeral: true },
     message: { ts: "1723.0002", thread_ts: "1723.0001", text: "card", blocks: [{ type: "context" }, "stray"] },
     trigger_id: "T1",
     view: { id: "V1", private_metadata: "page 2", blocks: [] },
@@ -170,6 +171,7 @@ test("parseInteractionBody extracts the clicker, channel, and card message", () 
     messageTs: "1723.0002",
     messageThreadTs: "1723.0001",
     messageBlocks: [{ type: "context" }],
+    ephemeral: true,
     triggerId: "T1",
     view: { id: "V1", privateMetadata: "page 2" },
   });
