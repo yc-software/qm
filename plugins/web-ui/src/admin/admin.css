@@ -1063,7 +1063,6 @@
   color: var(--muted-foreground);
 }
 #app-view[data-subview="credentials"] #view-governance section.card:not(.sv-credentials),
-#app-view[data-subview="customize"] #view-governance section.card:not(.sv-customize),
 #app-view[data-subview="governance"] #view-governance section.card:not(.sv-governance) {
   display: none !important;
 }
@@ -1991,42 +1990,56 @@
   padding: 12px 0;
   border-color: color-mix(in srgb, var(--foreground) 8%, var(--background));
 }
-#app-view #view-governance .sv-customize > .head {
-  row-gap: 0;
-}
-#app-view #card-decisions .decision-form,
-#app-view #card-decisions .decision-option {
+#app-view .decision-form,
+#app-view .decision-option {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
   gap: 8px 12px;
   align-items: end;
   margin: 10px 0;
 }
-#app-view #card-decisions .decision-option,
-#app-view #card-decisions .decision-question {
+#app-view .settings-row > .decision-form {
+  flex: 1 1 100%;
+  margin: 0;
+}
+#app-view .decision-option,
+#app-view .decision-question {
   grid-column: 1 / -1;
 }
-#app-view #card-decisions .decision-option {
+#app-view .decision-option {
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 8px 10px;
 }
-#app-view #card-decisions textarea {
+#app-view .decision-form textarea {
   width: 100%;
   min-height: 60px;
 }
-#app-view #card-decisions .feature-flag-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 12px;
-  align-items: center;
+#app-view .decision-actions {
+  display: inline-flex;
+  gap: 8px;
 }
-#app-view #card-decisions .feature-flag-row code {
-  min-width: 0;
-  overflow-wrap: anywhere;
+#app-view #card-feature-flags .feature-flag-count {
+  margin: 0;
+  white-space: nowrap;
+}
+#app-view #card-feature-flags .feature-flag-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+}
+#app-view #card-feature-flags .feature-flag-toggle .icon {
+  transition: transform 0.15s ease;
+}
+#app-view #card-feature-flags .feature-flag-toggle[aria-expanded="true"] .icon {
+  transform: rotate(180deg);
 }
 #app-view #card-feature-flags .feature-flag-editor {
   display: grid;
+  flex: 1 1 100%;
   gap: 12px;
 }
 #app-view #card-feature-flags .project-member-results {
@@ -2051,41 +2064,21 @@
 #app-view #card-feature-flags .project-member-result > .inbox-avatar {
   display: none;
 }
-#app-view #view-governance .sv-customize .body label:not(.setting-toggle) {
-  font-size: var(--font-13);
-  font-weight: 400;
-}
-#app-view #view-governance .sv-customize .body input:not([type="checkbox"]):not([type="radio"]) {
-  max-width: none !important;
-  min-height: 34px;
-  padding: 7px 10px;
-  font: inherit;
-}
-#app-view #view-governance .sv-customize .setting-toggle {
-  align-items: flex-start;
-}
-#app-view #view-governance .sv-customize .setting-switch {
-  margin-top: 1px;
-}
-#app-view #view-governance .sv-customize .setting-copy strong,
-#app-view #view-governance .sv-customize .setting-copy small {
-  font-size: var(--font-13);
-  font-weight: 400;
-  line-height: 1.4;
-}
-#app-view #view-governance .sv-customize .setting-copy small {
-  margin-top: 4px;
-}
 #app-view #view-governance :is(.card, .parity-subsection) > .foot .status {
   font-size: var(--font-12-5);
 }
 #app-view .soul-preview-label {
   margin-bottom: 4px;
 }
-#app-view #card-soul.is-editing .soul-preview-body {
-  display: none;
+#app-view .soul-block {
+  flex: 1 1 100%;
+  min-width: 0;
 }
-#app-view #view-governance #card-soul .soul-preview,
+#app-view .soul-actions {
+  display: inline-flex;
+  gap: 8px;
+}
+#app-view #view-governance .soul-preview,
 #app-view #view-governance .soul-workbench textarea {
   width: 100%;
   min-height: 140px;
@@ -2116,13 +2109,7 @@
   background: transparent;
   font: inherit;
 }
-#app-view #card-soul:not(.is-editing) .soul-workbench {
-  display: none;
-}
-#app-view #card-soul.is-editing .soul-preview {
-  display: none;
-}
-#app-view #card-soul .soul-preview {
+#app-view .soul-preview {
   text-overflow: ellipsis;
 }
 #app-view .slack-workspace-name {
