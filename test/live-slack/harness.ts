@@ -436,9 +436,10 @@ export async function waitFor<T>(label: string, fn: () => Promise<T | undefined>
 }
 
 export async function principalOf(env: Env, actor: Actor): Promise<string> {
-  const r = await env.core
-    .resolveDirectory(actor.handle)
-    .catch(() => ({ members: [] as Array<{ principalId: string }> }));
+  const r = await env.core.resolveDirectory(actor.handle).catch((err: unknown) => {
+    console.error(`  ⚠️  directory lookup for @${actor.handle} failed, using the Slack id: ${errMessage(err)}`);
+    return { members: [] as Array<{ principalId: string }> };
+  });
   return r.members[0]?.principalId ?? actor.userId;
 }
 
