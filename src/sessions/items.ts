@@ -163,3 +163,4 @@ export const SEARCHABLE_ITEM = (col: string): string =>
 export const searchTypeExpr = (col: string): string =>
   `CASE WHEN ${col}.kind IN ${USER_KINDS} THEN 'user' WHEN ${col}.variant = 'narration' THEN 'text' ELSE 'assistant' END`;
 export const msOf = (col: string): string => `(EXTRACT(EPOCH FROM ${col}) * 1000)::bigint`;
+export const tsOf = (ms: string): string => `to_timestamp((${ms})::double precision / 1000)`;
