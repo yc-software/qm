@@ -17,7 +17,7 @@ import {
   envelopeStageFor,
   isGatedEnvelope,
 } from "../slack/deferred-ack.ts";
-import { sendJson } from "../api/http.ts";
+import { readRawBody, sendJson } from "../api/http.ts";
 import { errMessage, swallow, swallowAs } from "../util/errors.ts";
 import { publicFetch } from "../util/network.ts";
 import { slackAppIconPng } from "./slack-app-icon.ts";
@@ -231,18 +231,6 @@ function formatSlackError(method: string, data: SlackApiResult): string {
     .filter(Boolean)
     .join("; ");
   return details ? `${method}: ${data.error ?? "unknown"} (${details})` : `${method}: ${data.error ?? "unknown"}`;
-}
-
-async function readRawBody(req: IncomingMessage, maxBytes: number): Promise<string> {
-  const chunks: Buffer[] = [];
-  let total = 0;
-  for await (const chunk of req) {
-    const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : (chunk as Buffer);
-    total += buf.length;
-    if (total > maxBytes) throw new Error("request_body_too_large");
-    chunks.push(buf);
-  }
-  return Buffer.concat(chunks).toString("utf8");
 }
 
 function parseSlackPayload(rawBody: string, contentType: string): Record<string, unknown> {
