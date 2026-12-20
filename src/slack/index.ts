@@ -10,6 +10,7 @@ import { createSlackHistoryReader } from "./history.ts";
 import { reportFailure, swallow, swallowAs } from "../util/errors.ts";
 import { createEnvelopeStaging } from "./envelope-staging.ts";
 import { createSweeper } from "../util/sweeper.ts";
+import { createTtlRefresh } from "../util/async.ts";
 import bolt from "@slack/bolt";
 import { WebClient } from "@slack/web-api";
 import { createDeduper, createThreadTracker } from "./lib.ts";
@@ -130,22 +131,14 @@ export async function startSlackPlugin(
     identityMode: cfg.identityEmail === "0" ? "slack-id" : "email",
   };
 
-  const ACK_OVERRIDE_CACHE_MS = 60_000;
-  let ackOverrideCache: { names: string[] | null; fetchedAt: number } | undefined;
+  let ackOverride: string[] | null = null;
+  const refreshAckOverride = createTtlRefresh(60_000, async () => {
+    const names = await core.ackEmojiOverride();
+    ackOverride = names?.length ? names : null;
+  });
   function ackEmojiOverride(): readonly string[] | null {
-    if (!ackOverrideCache || Date.now() - ackOverrideCache.fetchedAt >= ACK_OVERRIDE_CACHE_MS) {
-      const prev = ackOverrideCache;
-      ackOverrideCache = { names: prev?.names ?? null, fetchedAt: Date.now() };
-      core
-        .ackEmojiOverride()
-        .then((names) => {
-          ackOverrideCache = { names: names?.length ? names : null, fetchedAt: Date.now() };
-        })
-        .catch((err) => {
-          swallow("slack: ack-emoji override read", err);
-        });
-    }
-    return ackOverrideCache.names;
+    refreshAckOverride().catch(swallowAs("slack: ack-emoji override read", undefined));
+    return ackOverride;
   }
 
   const EXTERNAL_PARTICIPANTS_CACHE_MS = 30_000;
