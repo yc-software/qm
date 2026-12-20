@@ -12,6 +12,7 @@ import { boundTenant, withTenant } from "../src/tenants/context.ts";
 import { describeTwoTenants } from "./support/two-tenants.ts";
 import type { DiscordLinks } from "../src/surfaces/discord/settings.ts";
 import type { UserLink } from "../src/identity/user-store.ts";
+import { settle } from "./support/settle.ts";
 
 function memoryLinks(): DiscordLinks {
   const tenants = new Map<string, Map<string, UserLink>>();
@@ -162,14 +163,6 @@ describeTwoTenants("Discord workspace setup and delivery boundaries", (db) => {
   });
 });
 
-async function until(check: () => boolean | Promise<boolean>) {
-  for (let i = 0; i < 150; i++) {
-    if (await check()) return;
-    await wait(15);
-  }
-  assert.fail("Discord Gateway state did not settle");
-}
-
 describeTwoTenants("Discord Gateway lifecycle", (db) => {
   it("isolates slow logins and stops on terminal failures without restarting on roster edits", async (t) => {
     const otherGuild = "1580720845825773720";
@@ -256,7 +249,7 @@ describeTwoTenants("Discord Gateway lifecycle", (db) => {
         owner.admin.connect(tenant, { guildId: otherGuild, botToken: "qa-stall", userMappings: [], updatedBy: email }),
       );
       owner.start();
-      await until(() => Boolean(available(guildId)));
+      await settle(() => Boolean(available(guildId)));
       assert.equal(await privateAllowed(guildId, discordUserId), true);
       validationBot = botUserId;
       const updated = await withTenant(good, (tenant) =>
@@ -266,12 +259,12 @@ describeTwoTenants("Discord Gateway lifecycle", (db) => {
       assert.equal(await privateAllowed(guildId, discordUserId), false);
       const healthy = clients.find((client) => client.token === "qa-live")!;
       healthy.events.emit(Events.ShardDisconnect, { code: 4014 });
-      await until(async () => {
+      await settle(async () => {
         const status = await withTenant(good, reader.admin.status);
         return "lastError" in status && status.lastError?.includes("Message Content Intent") === true;
       });
       assert.equal(available(guildId), undefined);
-      await until(() => clients.some((client) => client.token === "qa-stall" && client.closed));
+      await settle(() => clients.some((client) => client.token === "qa-stall" && client.closed));
       await wait(65);
       assert.equal(clients.filter((client) => client.token === "qa-live").length, 1);
       assert.equal(clients.filter((client) => client.token === "qa-stall").length, 1);

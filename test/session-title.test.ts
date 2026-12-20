@@ -16,6 +16,7 @@ import { testConfig } from "./support/test-config.ts";
 import { selectDefaultSandbox } from "./support/default-sandbox.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
 import { personalScope } from "../src/types.ts";
+import { settle } from "./support/settle.ts";
 
 function freshApp() {
   const dataDir = mkdtempSync(join(tmpdir(), "ap-title-"));
@@ -282,14 +283,10 @@ test("a first message titled NONE is retitled once from the first exchange", asy
     },
   });
   const callsFor = (text: string) => calls.filter((call) => call.includes(text));
-  const until = async (done: () => boolean | Promise<boolean>) => {
-    while (!(await done())) await new Promise((r) => setTimeout(r, 5));
-  };
-
   const found = await built.app.turn(dm("Plan the board review", "web:U1:retry-found"));
-  await until(async () => (await built.app.getSession(found.sessionId!))?.session.title === "Board review plan");
+  await settle(async () => (await built.app.getSession(found.sessionId!))?.session.title === "Board review plan");
   const none = await built.app.turn(dm("help me plan this out", "web:U1:retry-none"));
-  await until(async () => (await built.app.getSession(none.sessionId!))?.session.title === "Map viewer port plan");
+  await settle(async () => (await built.app.getSession(none.sessionId!))?.session.title === "Map viewer port plan");
 
   assert.equal(callsFor("plan this out").length, 2);
   assert.match(callsFor("plan this out")[1]!, /\n\nAssistant:\n/);
