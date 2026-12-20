@@ -863,7 +863,24 @@ html:not([data-brand-mark]) .layout.bot-layout.sidebar-closed .brand-mark {
   color: var(--muted-foreground);
   font-size: var(--font-12);
 }
+/* Unread dot sits at the right end of the preview line so it lines up on every row,
+   whatever the width of the timestamp above it. */
+.bot-contact-bottom {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.bot-contact-bottom > .row-lead {
+  flex: none;
+  width: auto;
+  height: auto;
+  margin-left: auto;
+  padding-right: 2px;
+}
 .bot-contact-preview {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   color: var(--muted-foreground);
   font-size: var(--font-13);

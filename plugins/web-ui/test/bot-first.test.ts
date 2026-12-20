@@ -69,6 +69,11 @@ test("bot-first shows each bot's last reply, lists the main chat's work with the
     sidebar.renderList();
     assert.ok(document.querySelector('#bot-rail .unread [aria-label="Open Editor, Working"]'));
     assert.ok(document.querySelector("#bot-rail .unread .unread-dot"));
+    assert.equal(
+      document.querySelector("#bot-rail .bot-contact-top .unread-dot"),
+      null,
+      "the dot sits on the preview line, not beside the time",
+    );
     assert.equal(document.querySelector("#bot-rail .working-mark"), null);
     const panel = document.querySelector("#bot-details")!;
     const titles = (within: string) => [...panel.querySelectorAll(`${within} .tl`)].map((el) => el.textContent?.trim());
