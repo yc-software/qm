@@ -14,8 +14,6 @@ import type { Tenant } from "../tenants/context.ts";
 import { markBotWork, unlessSlackListsAPerson } from "../triggers/trigger-store.ts";
 import { holdBotLoopShips } from "../loops/loop-store.ts";
 
-export { fold };
-
 type UserSource = "turn" | "invite" | "admin";
 type UserKind = "person" | "app";
 
