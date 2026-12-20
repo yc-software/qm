@@ -11,7 +11,7 @@ import type { LoopFireService } from "./loop-fire.ts";
 import { getVerifier, type VerifierInput } from "../webhooks/verifiers.ts";
 import { hashId } from "../util/crypto.ts";
 import { errMessage, swallow } from "../util/errors.ts";
-import { isObj } from "./sources/adapter.ts";
+import { isObj } from "../util/objects.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { withTenant } from "../tenants/context.ts";
 import { slackConversationRef } from "./sources/slack.ts";

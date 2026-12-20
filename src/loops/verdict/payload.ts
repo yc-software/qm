@@ -1,5 +1,5 @@
 import type { LoopSourcePayload } from "../types.ts";
-import { isObj } from "../sources/adapter.ts";
+import { isObj } from "../../util/objects.ts";
 import { transcriptWindow, type Conversation, type TranscriptMessage } from "./transcript.ts";
 
 export function waitingMessage(conversation: Conversation, waitingTs: string | null): TranscriptMessage | undefined {
