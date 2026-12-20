@@ -1,0 +1,111 @@
+import { html, nothing, type TemplateResult } from "lit";
+import { Lock, X } from "lucide";
+import { botDetailsShown, botKeyIn, railBotOf, showBotDetails } from "./bot-details";
+import { channelPeople, headerBots } from "./channel-details";
+import { postAsker } from "./channel-timeline";
+import { channelBotAvatar, channelGlyph, currentChannels, sessionBotAvatar, type Channel } from "./channels";
+import type { CoreSession } from "./core-bridge";
+import { groupAvatarStackTpl } from "./group-avatars";
+import { icon } from "./icons";
+import { liveThreads, sessionTitle } from "./sessions";
+import { tip } from "./tooltip";
+
+const HEADER_BOTS = 3;
+const HEADER_PEOPLE = 3;
+
+export function channelHeadKey(channel: Channel): string {
+  const bots = headerBots(channel).map((entry) => `${entry.bot.key}:${entry.state}`);
+  const people = channelPeople(channel).map((person) => person.principalId);
+  return `${channel.name}|${channel.isPrivate ? "private" : ""}|${bots.join(",")}|${people.join(",")}|${botDetailsShown()}`;
+}
+
+function toggleDetails(event: Event): void {
+  event.stopPropagation();
+  showBotDetails(!botDetailsShown());
+}
+
+function chipTpl(label: string, faces: unknown, text: string): TemplateResult {
+  return html`<button
+    class="channel-chip"
+    type="button"
+    aria-label=${label}
+    aria-expanded=${botDetailsShown() ? "true" : "false"}
+    aria-controls="bot-details"
+    ${tip(botDetailsShown() ? "Hide details" : "Show details")}
+    @pointerdown=${(event: Event) => event.stopPropagation()}
+    @click=${toggleDetails}
+  >
+    <span class="channel-chip-faces">${faces}</span><span>${text}</span>
+  </button>`;
+}
+
+export function channelHeadTpl(channel: Channel): TemplateResult {
+  const bots = headerBots(channel);
+  const people = channelPeople(channel);
+  return html`<span class="channel-head">
+    <span class="channel-head-glyph">${channelGlyph(channel, 17)}</span>
+    <b class="channel-head-name" dir="auto">${channel.name}</b>
+    ${channel.isPrivate ? html`<span class="context-lock" ${tip("Private channel")}>${icon(Lock, 13)}</span>` : nothing}
+    <span class="channel-head-chips">
+      ${
+        bots.length
+          ? chipTpl(
+              `${bots.length} ${bots.length === 1 ? "bot" : "bots"} here`,
+              bots.slice(0, HEADER_BOTS).map((entry) => channelBotAvatar(entry, 18)),
+              `${bots.length} ${bots.length === 1 ? "bot" : "bots"}`,
+            )
+          : nothing
+      }
+      ${
+        people.length
+          ? chipTpl(
+              `${people.length} ${people.length === 1 ? "person" : "people"} here`,
+              groupAvatarStackTpl(people.slice(0, HEADER_PEOPLE)),
+              String(people.length),
+            )
+          : nothing
+      }
+    </span>
+  </span>`;
+}
+
+export function threadHeadKey(session: CoreSession | undefined): string {
+  if (!session) return "";
+  return `${session.id}|${sessionTitle(session)}|${session.personaId ?? ""}|${postAsker(session)}|${session.working ? "w" : ""}${session.awaitingInput ? "a" : ""}`;
+}
+
+export function threadHeadTpl(session: CoreSession | undefined, close: () => void): TemplateResult {
+  const channel = session && currentChannels().find((candidate) => candidate.scopeId === session.scopeId);
+  const asker = session ? postAsker(session) : "";
+  const parent = session?.parentSessionId
+    ? channel?.work.find((candidate) => candidate.id === session.parentSessionId)
+    : undefined;
+  const from = parent ? sessionTitle(parent) : channel?.name;
+  return html`<span class="thread-head">
+    ${session ? sessionBotAvatar(session, liveThreads(), 32) : nothing}
+    <span class="thread-head-text">
+      <b class="thread-head-title" dir="auto">${session ? sessionTitle(session) : "Session"}</b>
+      <span class="thread-head-crumb" dir="auto"
+        >${session ? railBotOf(botKeyIn(session)).name : nothing}${asker ? ` · for ${asker}` : nothing}${
+          from
+            ? html` · from
+              ${channel && !parent ? html`<span class="thread-head-glyph">${channelGlyph(channel, 11)}</span>` : nothing}${from}`
+            : nothing
+        }</span
+      >
+    </span>
+    <button
+      class="icon-btn subtle thread-head-close"
+      type="button"
+      aria-label="Close session"
+      ${tip("Close")}
+      @pointerdown=${(event: Event) => event.stopPropagation()}
+      @click=${(event: Event) => {
+        event.stopPropagation();
+        close();
+      }}
+    >
+      ${icon(X, 17)}
+    </button>
+  </span>`;
+}

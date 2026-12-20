@@ -54,8 +54,8 @@ export function askerBefore(
   return "";
 }
 
-export function botSpeakerTpl(bot: RailBot, state: TurnState): TemplateResult {
-  return html`${channelBotAvatar({ bot, state: state ?? "resting" }, 18)}<span dir="auto">${bot.name}</span
+export function botSpeakerTpl(bot: RailBot, state: TurnState, size = 18): TemplateResult {
+  return html`${channelBotAvatar({ bot, state: state ?? "resting" }, size)}<span dir="auto">${bot.name}</span
     ><span class="bot-tag">Bot</span>`;
 }
 

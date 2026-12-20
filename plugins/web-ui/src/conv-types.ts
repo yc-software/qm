@@ -33,6 +33,8 @@ export interface ConvHost {
   inbox?: { context(): AssistantSidebarContext };
   outsideChats?: boolean;
   composerOnly?: boolean;
+  timeline?(): boolean;
+  threadOf?(): string | null;
   onState?(state: PaneState): void;
   onToolFinished?(): void;
   onExpand?(): void;
@@ -117,6 +119,7 @@ export interface ChatSurface {
   setTurnRuntime(runtime: TurnRuntime | null): void;
   requestBackgroundPanel(sessionId: string | null, threadRef: string | null): void;
   activePendingApprovals(): PendingApproval[];
+  composerPlaceholder(): string | undefined;
   decidedTogether(approval: PendingApproval): boolean;
   resolveCommandApproval(decision: ApprovalDecision): Promise<void>;
   notePendingSessionOnSend(): void;

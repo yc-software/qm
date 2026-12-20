@@ -41,8 +41,10 @@ import { tip } from "./tooltip";
 import { personaName, sessionPersonaChip } from "./personas";
 import { botDetailsShown, botHeaderTpl, isMainChat, sessionBot, type RailBot } from "./bot-details";
 import { BotChip } from "./bot-header";
-import { channelHeaderKey, channelHeaderTpl } from "./channel-details";
-import { channelOf, sessionBotAvatar, type Channel } from "./channels";
+import { channelHeadKey, channelHeadTpl, threadHeadKey, threadHeadTpl } from "./shared-header";
+import { notePosted, timelineChannel } from "./channel-timeline";
+import { channelOf, type Channel } from "./channels";
+import { messageText } from "./core-bridge";
 import { fireAndForgetMark } from "./fire-and-forget";
 import { icon } from "./icons";
 import { contextScope, contextsState, scopeCrumb } from "./contexts";
@@ -97,6 +99,7 @@ interface PaneParams {
   threadRef?: string;
   scopeId?: string;
   besideOf?: string;
+  timeline?: string;
   [kindParamsKey: string]: string | undefined;
 }
 
@@ -239,7 +242,9 @@ function buildDock(): DockviewApi {
   const guarded = new WeakSet<IDockviewGroupPanel>();
   api.onDidLayoutChange(() => {
     const wasSingle = host.classList.contains("single-pane");
-    host.classList.toggle("single-pane", api.panels.length === 1);
+    host.classList.toggle("single-pane", pagePanes());
+    host.classList.toggle("thread-open", threadPane() !== null);
+    for (const panel of api.panels) panel.group.element.classList.toggle("thread-group", isThreadPane(panel));
     if (wasSingle !== host.classList.contains("single-pane")) {
       for (const actions of groupActions) actions.draw();
       for (const tab of paneTabs) tab.draw();
@@ -529,32 +534,134 @@ export function closeSessionSurfaces(sessionId: string): boolean {
   return true;
 }
 
-function besideParentPane(s: CoreSession): string | null {
-  if (!dockApi || !botRailLayout() || s.type === "dm" || !s.parentSessionId || paneShowing(s.id)) return null;
-  const parent = paneShowing(s.parentSessionId);
-  if (!parent) return null;
-  const sibling = dockApi.panels.find((p) => paneSession(p)?.parentSessionId === s.parentSessionId);
-  if (sibling) return sibling.id;
+const THREAD_WIDTH = 430;
+const THREAD_MIN_WIDTH = 360;
+
+function isThreadPane(panel: IDockviewPanel): boolean {
+  return Boolean(panelParams(panel).besideOf);
+}
+
+function threadPane(): IDockviewPanel | null {
+  return dockApi?.panels.find(isThreadPane) ?? null;
+}
+
+function timelinePane(scopeId?: string): IDockviewPanel | null {
+  if (!dockApi || !botRailLayout()) return null;
+  return (
+    dockApi.panels.find((panel) => {
+      const shown = panelParams(panel).timeline;
+      return Boolean(shown) && (!scopeId || shown === scopeId);
+    }) ?? null
+  );
+}
+
+function pagePanes(): boolean {
+  const count = dockApi?.panels.length ?? 0;
+  return count === 1 || (count === 2 && botRailLayout() && threadPane() !== null);
+}
+
+function pagePanel(): IDockviewPanel | null {
+  if (!dockApi || !pagePanes()) return null;
+  return dockApi.panels.find((panel) => !isThreadPane(panel)) ?? null;
+}
+
+export function threadPaneSessionId(): string | null {
+  const panel = threadPane();
+  return panel ? (panelParams(panel).sessionId ?? null) : null;
+}
+
+export function timelinePaneScope(): string | null {
+  const panel = timelinePane();
+  return panel ? (panelParams(panel).timeline ?? null) : null;
+}
+
+export function closeThreadPane(): void {
+  const panel = threadPane();
+  if (panel) closePanels([panel]);
+}
+
+function sizeThreadPane(panel: IDockviewPanel): void {
+  panel.group.api.setConstraints({ minimumWidth: THREAD_MIN_WIDTH, maximumWidth: THREAD_WIDTH });
+  panel.group.api.setSize({ width: THREAD_WIDTH });
+}
+
+export function openTimelineInCanvas(scopeId: string): boolean {
+  if (!botRailLayout() || !mountRestoredCanvas() || !dockApi) return false;
+  if (appState.currentView !== "chats") switchView("chats");
+  if (!ensureCanvas() || !dockApi) return false;
+  const showing = timelinePane(scopeId);
+  if (showing) {
+    closeThreadPane();
+    activatePanel(showing);
+    return true;
+  }
+  const replaced = [...dockApi.panels];
+  const fresh = addPane({ scopeId, timeline: scopeId });
+  for (const panel of replaced) dockApi.removePanel(panel);
+  fresh.api.setActive();
+  persist();
+  return true;
+}
+
+const postedPanes = new WeakSet<IDockviewPanel>();
+
+function resetTimelinePane(panel: IDockviewPanel, sessionId: string): void {
+  const { timeline } = panelParams(panel);
+  if (!timeline || postedPanes.has(panel)) return;
+  postedPanes.add(panel);
+  const session = sessionsState.list.find((row) => row.id === sessionId);
+  const first = paneContents
+    .get(panel.id)
+    ?.conversation?.state.agent?.state.messages.find((message) => message.role.startsWith("user"));
+  if (session && first)
+    notePosted(session, {
+      text: messageText(first),
+      at: (first as { timestamp?: number }).timestamp ?? Date.now(),
+    });
+  queueMicrotask(() => {
+    if (!dockApi?.getPanel(panel.id)) return;
+    const fresh = addPane({ scopeId: timeline, timeline }, { referencePanel: panel.id, direction: "within" });
+    dockApi.removePanel(panel);
+    fresh.api.setActive();
+    persist();
+    renderList();
+  });
+}
+
+function besidePane(s: CoreSession): string | null {
+  if (!dockApi || !botRailLayout() || s.type === "dm" || paneShowing(s.id)) return null;
+  const timeline = timelinePane(s.scopeId);
+  const host = timeline ?? (s.parentSessionId ? paneShowing(s.parentSessionId) : null);
+  if (!host) return null;
+  if (isThreadPane(host)) return host.id;
+  const open = threadPane();
+  if (open) return open.id;
   if (dockApi.panels.length >= MAX_PANES || dockApi.groups.length >= MAX_TILES) return null;
   const fresh = addPane(
-    { scopeId: s.scopeId, besideOf: s.parentSessionId },
-    { referencePanel: parent.id, direction: "right" },
+    { scopeId: s.scopeId, besideOf: timeline ? s.scopeId : s.parentSessionId! },
+    { referencePanel: host.id, direction: "right" },
   );
+  sizeThreadPane(fresh);
   fresh.api.setActive();
   return fresh.id;
 }
 
 function leaveSessionPanes(s: CoreSession): void {
-  if (!dockApi || paneShowing(s.id) || (s.parentSessionId && paneShowing(s.parentSessionId))) return;
-  const beside = dockApi.panels.filter((panel) => panelParams(panel).besideOf);
+  if (!dockApi || paneShowing(s.id)) return;
+  if (s.type !== "dm" && (timelinePane(s.scopeId) || (s.parentSessionId && paneShowing(s.parentSessionId)))) return;
+  const beside = dockApi.panels.filter(isThreadPane);
   if (beside.length) closePanels(beside);
+  const timeline = timelinePane();
+  if (timeline) activatePanel(timeline);
 }
 
 export function splitInterceptsOpen(s: CoreSession): Conversation | null {
   if (!splitState.active || appState.currentView !== "chats") return null;
+  if (s.type !== "dm" && !paneShowing(s.id) && !timelinePane(s.scopeId) && timelineChannel(s.scopeId))
+    openTimelineInCanvas(s.scopeId);
   leaveSessionPanes(s);
   const focused = splitState.focusedId && dockApi?.getPanel(splitState.focusedId)?.id;
-  const beside = besideParentPane(s);
+  const beside = besidePane(s);
   const besideOf = beside ? dockApi?.getPanel(beside)?.params?.besideOf : undefined;
   const target = beside ?? (focused || dockApi?.activePanel?.id) ?? dockApi?.panels[0]?.id ?? "";
   const panel = openTargetInPane(target, {
@@ -903,12 +1010,12 @@ function headerSession(panel: IDockviewPanel): CoreSession | undefined {
 }
 
 export function singlePaneScopeId(): string | null {
-  const panel = dockApi?.panels.length === 1 ? dockApi.panels[0]! : null;
+  const panel = pagePanel();
   return panel && !paneKindEntry(panelParams(panel)) ? paneScopeId(panel) : null;
 }
 
 function paneChannel(panel: IDockviewPanel | null): Channel | undefined {
-  if (!panel || !botRailLayout() || dockApi?.panels.length !== 1 || paneKindEntry(panelParams(panel))) return undefined;
+  if (!panel || !botRailLayout() || panel !== pagePanel() || paneKindEntry(panelParams(panel))) return undefined;
   return channelOf(headerSession(panel), paneScopeId(panel));
 }
 
@@ -920,19 +1027,23 @@ function paneBot(panel: IDockviewPanel | null): RailBot | undefined {
 }
 
 function paneLead(panel: IDockviewPanel | null): TemplateResult | typeof nothing {
-  const channel = paneChannel(panel);
-  if (channel) return channelHeaderTpl(channel);
   const bot = paneBot(panel);
   return bot ? botHeaderTpl(bot) : nothing;
 }
 
+function sharedThread(panel: IDockviewPanel): boolean {
+  return botRailLayout() && pagePanes() && isThreadPane(panel);
+}
+
 function paneLeadKey(panel: IDockviewPanel): string {
   const channel = paneChannel(panel);
-  return channel ? channelHeaderKey(channel) : (paneBot(panel)?.name ?? "");
+  if (channel) return channelHeadKey(channel);
+  if (sharedThread(panel)) return threadHeadKey(headerSession(panel));
+  return paneBot(panel)?.name ?? "";
 }
 
 export function singlePaneElement(): HTMLElement | null {
-  const panel = dockApi?.panels.length === 1 ? dockApi.panels[0]! : null;
+  const panel = pagePanel();
   if (!panel || paneKindEntry(panelParams(panel))) return null;
   return paneContents.get(panel.id)?.element ?? null;
 }
@@ -1012,6 +1123,8 @@ class PaneContent implements IContentRenderer {
       density: () => this.density,
       onDensityChange: (handler) => this.redrawOnResize.push(handler),
       ensureDeliveryStream,
+      timeline: () => Boolean(this.params.timeline),
+      threadOf: threadPaneSessionId,
       onState: (paneState) => {
         notePaneSession(this.panelId, paneState.sessionId, paneState.threadRef);
         notifyPanesChanged();
@@ -1281,6 +1394,19 @@ class PaneTab implements ITabRenderer {
       );
       return;
     }
+    const channel = paneChannel(panel);
+    this.element.classList.toggle("shared-head", Boolean(channel) || sharedThread(panel));
+    if (channel && (panelParams(panel).timeline || !headerSession(panel)?.parentSessionId)) {
+      render(channelHeadTpl(channel), this.element);
+      return;
+    }
+    if (sharedThread(panel)) {
+      render(
+        threadHeadTpl(headerSession(panel), () => closePanels([panel])),
+        this.element,
+      );
+      return;
+    }
     const title = paneTitle(panel);
     const crumb = paneChannel(panel) ? null : paneCrumb(panel);
     const working = paneIsWorking(panel);
@@ -1288,13 +1414,10 @@ class PaneTab implements ITabRenderer {
     const sessionId = panelParams(panel).sessionId ?? paneSession(panel)?.id;
     const parent = sessionId ? sessionParent(sessionId) : undefined;
     const shown = headerSession(panel);
-    const wholeChannel = shown && paneChannel(panel) && isSharedChatScope(shown.scopeId) && !shown.parentSessionId;
-    const named = !(shown && paneBot(panel) && isMainChat(shown)) && !wholeChannel;
-    const sharedPane = shown && shown.type !== "dm" && botRailLayout() && (dockApi?.panels.length ?? 0) > 1;
+    const named = !(shown && paneBot(panel) && isMainChat(shown));
     render(
       html`
-        ${sharedPane ? sessionBotAvatar(shown, liveThreads(), 18) : nothing}
-        ${working && !sharedPane ? workingMark() : nothing}
+        ${working ? workingMark() : nothing}
         ${
           crumb
             ? html`<span class="split-pane-crumb">${crumb}</span><span class="split-pane-crumb-sep">/</span>`
@@ -1467,9 +1590,14 @@ class GroupActions implements IHeaderActionsRenderer {
     };
     const panel = activePanel();
     const scope = panel ? paneScopeId(panel) : null;
-    const single = dockApi?.panels.length === 1;
+    const single = pagePanes();
     const sessionId =
       panel && !paneKindEntry(panelParams(panel)) ? (panelParams(panel).sessionId ?? paneSession(panel)?.id) : null;
+    if (panel && (sharedThread(panel) || panelParams(panel).timeline)) {
+      this.element.classList.remove("menu-open");
+      render(nothing, this.element);
+      return;
+    }
     const maximized = props.api.isMaximized();
     BotChip.groups.get(props.group.id)?.draw(panel);
     if (single) this.menuOpen = false;
@@ -1626,6 +1754,10 @@ function notePaneSession(paneId: string, sessionId: string | null, threadRef: st
   if (!panel) return;
   const params = panelParams(panel);
   if (params.sessionId || (!sessionId && (!threadRef || threadRef === params.threadRef))) return;
+  if (params.timeline && sessionId) {
+    resetTimelinePane(panel, sessionId);
+    return;
+  }
   panel.api.updateParameters({
     ...(sessionId ? { sessionId } : {}),
     ...(threadRef ? { threadRef } : {}),

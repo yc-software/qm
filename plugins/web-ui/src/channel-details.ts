@@ -1,17 +1,15 @@
 import "./channels.css";
 import { html, nothing, render, type TemplateResult } from "lit";
-import { FileText, Lock, MessagesSquare, Plus, Rocket, Settings2, Users } from "lucide";
+import { Clock, FileText, Lock, MessagesSquare, Plus, Rocket, Settings2, Users } from "lucide";
 import { errMessage } from "../../chassis/src/errors";
 import { openPersonaChat } from "./bot-chat";
 import {
   askingSessions,
   attentionTpl,
   botDetailsShown,
-  detailsToggleTpl,
+  botKeyIn,
   detailsTopTpl,
   railBotOf,
-  routineRowsTpl,
-  sessionRows,
   showBotDetails,
   type BotWork,
   type RailBot,
@@ -20,8 +18,14 @@ import { credentialExposureMessage, exposureConfirmTpl, updatePersonaAccess } fr
 import { BOT_STATE_LABELS } from "./bot-presence";
 import { canSharePersona } from "./bot-types";
 import { reportHandledError } from "./browser-errors";
+import { postAsker } from "./channel-timeline";
 import { channelBotAvatar, channelGlyph, openChannel, startsSessions, type Channel } from "./channels";
-import { whenLabel } from "./chat-row";
+import { liveTimer, whenLabel } from "./chat-row";
+import type { CoreSession } from "./core-bridge";
+import { cronNextFire, describeSchedule, formatCronDateTime } from "./cron-format";
+import { cronTitle, openCronById } from "./crons";
+import { switchView } from "./shell";
+import { threadPaneSessionId } from "./split";
 import {
   contextsState,
   drawContexts,
@@ -44,15 +48,15 @@ import {
   type ChatRoom,
 } from "./members";
 import { fetchPersona } from "./personas";
-import { loadScopeBots, openSession, renderList, scopeSessionFooter, sessionTitle, startNewChat } from "./sessions";
-import { appState, personasState } from "./shell-state";
-import { rowIndicators } from "./session-list";
+import { loadScopeBots, openSession, renderList, rowLead, scopeSessionFooter, sessionTitle } from "./sessions";
+import { appState, orgName, personasState } from "./shell-state";
+import { activityOf, rowIndicators } from "./session-list";
 import { samePrincipal } from "./speaker-layout";
 import { tip } from "./tooltip";
 
-const HEADER_BOTS = 3;
 const NAMED_PEOPLE = 4;
 const LISTED_FILES = 4;
+const LISTED_SESSIONS = 8;
 
 const resources = new Map<string, ScopeResourcesView>();
 let loadedScope: string | null = null;
@@ -192,7 +196,7 @@ function sharedBots(channel: Channel, found: ScopeResourcesView | undefined): Ra
 function visibility(channel: Channel): string {
   if (channel.kind === "group") return "Only the people here";
   if (channel.isPrivate === undefined) return "";
-  return channel.isPrivate ? "Private channel" : "Public channel";
+  return channel.isPrivate ? "Private channel" : `Anyone at ${orgName()}`;
 }
 
 function botLine(entry: BotWork, people: readonly ChatMember[], live: ReadonlySet<string>): TemplateResult {
@@ -258,6 +262,60 @@ function sharedTpl(channel: Channel, found: ScopeResourcesView | undefined): Tem
   </section>`;
 }
 
+function sessionLine(session: CoreSession, live: ReadonlySet<string>): TemplateResult {
+  const mark = rowIndicators(session, live);
+  const asker = postAsker(session);
+  const open = threadPaneSessionId() === session.id;
+  return html`<div class="session-row ${open ? "active" : ""}" data-session-id=${session.id}>
+    <button
+      type="button"
+      class="session channel-session"
+      aria-current=${open ? "true" : nothing}
+      @click=${() => void openSession(session)}
+    >
+      <span class="row-lead">${rowLead(session, mark, false)}</span>
+      <span class="channel-line-text">
+        <span class="tl" dir="auto">${sessionTitle(session)}</span>
+        <span class="channel-line-sub" dir="auto"
+          >${railBotOf(botKeyIn(session)).name}${asker ? ` · for ${asker}` : nothing}</span
+        >
+      </span>
+      ${mark.working ? liveTimer(true, session.workingSince ?? activityOf(session)) : html`<span class="row-when">${whenLabel(activityOf(session))}</span>`}
+    </button>
+  </div>`;
+}
+
+function sessionLines(sessions: readonly CoreSession[], live: ReadonlySet<string>): TemplateResult[] {
+  const asking = new Set(askingSessions(sessions, live));
+  return [...sessions]
+    .filter((session) => session.id && !session.archived)
+    .sort((a, b) => Number(asking.has(b)) - Number(asking.has(a)) || activityOf(b) - activityOf(a))
+    .slice(0, LISTED_SESSIONS)
+    .map((session) => sessionLine(session, live));
+}
+
+function routineLine(cron: ScopeResourcesView["crons"][number]): TemplateResult {
+  const next = cronNextFire(cron);
+  return html`<div class="session-row">
+    <button
+      type="button"
+      class="session channel-session"
+      @click=${() => {
+        openCronById(cron.id);
+        switchView("crons");
+      }}
+    >
+      <span class="row-lead">${icon(Clock, 14)}</span>
+      <span class="channel-line-text">
+        <span class="tl" dir="auto">${cronTitle(cron)}</span>
+        <span class="channel-line-sub" dir="auto"
+          >${next === null ? describeSchedule(cron.schedule) : `Next ${formatCronDateTime(next, Date.now(), cron.schedule.timezone)}`}</span
+        >
+      </span>
+    </button>
+  </div>`;
+}
+
 function peopleTpl(channel: Channel, room: ChatRoom | null): TemplateResult | typeof nothing {
   const people = room?.members ?? [];
   if (!people.length) return nothing;
@@ -275,10 +333,10 @@ function peopleTpl(channel: Channel, room: ChatRoom | null): TemplateResult | ty
       }
     </h3>
     <div class="session-row">
-      <span class="session channel-static"
-        ><span class="row-lead">${icon(Users, 14)}</span
-        ><span class="tl" dir="auto">${peopleNames(named)}${rest > 0 ? ` +${rest}` : ""}</span
-        >${groupAvatarStackTpl(people)}</span
+      <span class="session channel-static channel-people"
+        >${groupAvatarStackTpl(people.slice(0, NAMED_PEOPLE))}<span class="tl" dir="auto"
+          >${peopleNames(named)}${rest > 0 ? ` +${rest}` : ""}</span
+        ></span
       >
     </div>
   </section>`;
@@ -383,13 +441,17 @@ function detailsTpl(channel: Channel, live: ReadonlySet<string>): TemplateResult
   const people = room?.members ?? [];
   const found = resources.get(channel.scopeId);
   const browsing = browsedScope() === channel.scopeId;
-  const routines = routineRowsTpl((found?.crons ?? []).filter((cron) => !cron.archived));
+  const routines = (found?.crons ?? [])
+    .filter((cron) => !cron.archived && cron.enabled)
+    .sort((a, b) => (cronNextFire(a) ?? Infinity) - (cronNextFire(b) ?? Infinity))
+    .map(routineLine);
+  const sessions = sessionLines(channel.work, live);
   return html`
     ${detailsTopTpl(
       html`<span class="channel-details-glyph">${channelGlyph(channel, 18)}</span>`,
       channel.name,
-      html`${channel.isPrivate ? html`${icon(Lock, 11)}` : nothing}${[
-        people.length ? `${people.length} people` : "",
+      html`${icon(channel.isPrivate ? Lock : Users, 11)}${[
+        people.length ? `${people.length} ${people.length === 1 ? "person" : "people"}` : "",
         visibility(channel),
       ]
         .filter(Boolean)
@@ -415,24 +477,14 @@ function detailsTpl(channel: Channel, live: ReadonlySet<string>): TemplateResult
         : nothing
     }
     ${attentionTpl(askingSessions(channel.work, live).length)} ${botsTpl(channel, found, people, live)}
-    <section class="bot-details-section">
-      <h3>
-        Sessions${
-          startsSessions(channel)
-            ? html`<button
-                class="session-menu-btn"
-                type="button"
-                aria-label=${`New session in ${channel.name}`}
-                ${tip("New session")}
-                @click=${() => startNewChat(channel.scopeId, channel.name)}
-              >
-                ${icon(Plus, 14)}
-              </button>`
-            : nothing
-        }
-      </h3>
-      ${sessionRows(channel.work, live, true)} ${scopeSessionFooter(channel.scopeId)}
-    </section>
+    ${
+      sessions.length
+        ? html`<section class="bot-details-section">
+            <h3>Sessions</h3>
+            ${sessions} ${scopeSessionFooter(channel.scopeId)}
+          </section>`
+        : nothing
+    }
     ${
       routines.length
         ? html`<section class="bot-details-section">
@@ -441,14 +493,19 @@ function detailsTpl(channel: Channel, live: ReadonlySet<string>): TemplateResult
           </section>`
         : nothing
     }
-    ${peopleTpl(channel, room)} ${sharedTpl(channel, found)}
+    ${peopleTpl(channel, room)} ${browsing ? sharedTpl(channel, found) : nothing}
     ${loadError ? html`<p class="status" role="alert">${loadError}</p>` : nothing}
   `;
 }
 
-export function drawChannelDetails(host: HTMLElement, channel: Channel, live: ReadonlySet<string>): void {
+export function drawChannelDetails(
+  host: HTMLElement,
+  channel: Channel,
+  live: ReadonlySet<string>,
+  covered = false,
+): void {
   load(channel);
-  if (!botDetailsShown()) {
+  if (covered || !botDetailsShown()) {
     host.hidden = true;
     return;
   }
@@ -457,28 +514,11 @@ export function drawChannelDetails(host: HTMLElement, channel: Channel, live: Re
   render(detailsTpl(channel, live), host);
 }
 
-function headerBots(channel: Channel): Array<Pick<BotWork, "bot" | "state">> {
+export function channelPeople(channel: Channel): readonly ChatMember[] {
+  return channelRoom(channel)?.members ?? [];
+}
+
+export function headerBots(channel: Channel): Array<Pick<BotWork, "bot" | "state">> {
   const shared = sharedBots(channel, resources.get(channel.scopeId));
   return [...channel.bots, ...shared.map((bot) => ({ bot, state: "resting" as const }))];
-}
-
-export function channelHeaderKey(channel: Channel): string {
-  return `${channel.name}|${headerBots(channel)
-    .map((entry) => `${entry.bot.key}:${entry.state}`)
-    .join(",")}`;
-}
-
-export function channelHeaderTpl(channel: Channel): TemplateResult {
-  const bots = headerBots(channel);
-  return detailsToggleTpl(
-    channel.name,
-    html`<span class="pane-channel-glyph">${channelGlyph(channel, 15)}</span>`,
-    bots.length
-      ? html`<span class="pane-channel-chip"
-          >${bots.slice(0, HEADER_BOTS).map((entry) => channelBotAvatar(entry, 18))}<span
-            >${bots.length} ${bots.length === 1 ? "bot" : "bots"}</span
-          ></span
-        >`
-      : nothing,
-  );
 }

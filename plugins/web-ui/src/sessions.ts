@@ -40,6 +40,7 @@ import {
 import {
   fetchSessionApprovals,
   fetchSessionChildren,
+  fetchChannelPosts,
   fetchSessionPage,
   fetchSessionRow,
   fetchTranscript,
@@ -2418,6 +2419,25 @@ export async function loadScopeBots(scopeId: string): Promise<void> {
     ...(sessionsState.webOnly ? { surface: "web" } : {}),
   });
   if (epoch === sessionPatchEpoch) sessionsState.list = upsertSessions(sessionsState.list, page.sessions);
+}
+
+export async function loadScopePosts(
+  scopeId: string,
+  before: string | null = null,
+): Promise<Awaited<ReturnType<typeof fetchChannelPosts>>> {
+  const epoch = sessionPatchEpoch;
+  const page = await fetchChannelPosts({
+    limit: SESSION_BATCH_SIZE,
+    scope: scopeId,
+    before,
+    ...(sessionsState.webOnly ? { surface: "web" } : {}),
+  });
+  if (epoch === sessionPatchEpoch)
+    sessionsState.list = upsertSessions(
+      sessionsState.list,
+      page.sessions.map(({ post: _post, ...session }) => session),
+    );
+  return page;
 }
 
 async function loadSessionNeighbors(s: CoreSession): Promise<void> {

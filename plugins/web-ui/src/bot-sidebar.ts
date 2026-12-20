@@ -1,7 +1,9 @@
 import { html, nothing, render, type TemplateResult } from "lit";
+import { live as liveValue } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
 import { ChevronDown, ChevronRight, EllipsisVertical, Lock, Plus, Search } from "lucide";
 import {
+  askingSessions,
   botKeyOf,
   botOpenError,
   botOpening,
@@ -26,7 +28,7 @@ import { groupAvatarStackTpl } from "./group-avatars";
 import type { CoreSession } from "./core-bridge";
 import { icon } from "./icons";
 import { plainText, whenLabel } from "./chat-row";
-import { activityOf } from "./session-list";
+import { activityOf, rowIndicators } from "./session-list";
 import {
   liveThreads,
   personaMenuPopover,
@@ -34,27 +36,32 @@ import {
   replyPreviews,
   sessionRow,
   sessionsState,
+  sessionTitle,
   sharedSessionFooter,
   showsUnread,
   toggleSessionMenu,
 } from "./sessions";
 import { switchView } from "./shell";
 import { appState, personasState } from "./shell-state";
+import { threadPaneSessionId } from "./split";
 import { tip } from "./tooltip";
 
-const AVATAR_SIZE = 32;
+const AVATAR_SIZE = 40;
 const ROW_BOTS = 3;
 const WEEK_MS = 7 * 86_400_000;
 
 interface Contact {
   bot: RailBot;
   said: string;
+  working: CoreSession | null;
+  asking: CoreSession | null;
   unread: boolean;
   at: number;
   presence: BotState;
 }
 
 const foldsOpen = new Set<string>();
+let query = "";
 
 function contactOf(bot: RailBot, sessions: readonly CoreSession[], live: ReadonlySet<string>): Contact {
   const recent = [...sessions].sort((a, b) => activityOf(b) - activityOf(a));
@@ -63,10 +70,24 @@ function contactOf(bot: RailBot, sessions: readonly CoreSession[], live: Readonl
   return {
     bot,
     said: [main, ...recent].map((session) => session && replyPreviews.get(session.id)).find(Boolean) ?? "",
+    working:
+      recent.find((session) => session !== main && rowIndicators(session, live).working) ??
+      recent.find((session) => rowIndicators(session, live).working) ??
+      null,
+    asking: askingSessions(sessions, live)[0] ?? null,
     unread: recent.some(showsUnread),
     at: spoken ? activityOf(spoken) : 0,
     presence: railPresence(bot, sessions, live),
   };
+}
+
+function previewTpl(contact: Contact): TemplateResult | typeof nothing {
+  const { asking, working, said } = contact;
+  if (asking)
+    return html`<b class="bot-contact-lead" data-state="waiting">${BOT_STATE_LABELS.waiting}</b> · ${sessionTitle(asking)}`;
+  if (working)
+    return html`<b class="bot-contact-lead" data-state="working">${BOT_STATE_LABELS.working}</b> · ${sessionTitle(working)}`;
+  return said ? html`${plainText(said)}` : nothing;
 }
 
 function contactRow(contact: Contact, active: boolean): TemplateResult {
@@ -94,7 +115,7 @@ function contactRow(contact: Contact, active: boolean): TemplateResult {
         aria-current=${active ? "page" : nothing}
         @click=${() => void openBot(bot)}
       >
-        ${railAvatar(bot, AVATAR_SIZE)}
+        ${railAvatar(bot, AVATAR_SIZE, contact.presence)}
         <span class="bot-contact-text">
           <span class="bot-contact-top">
             <span class="bot-contact-name" dir="auto"
@@ -113,11 +134,7 @@ function contactRow(contact: Contact, active: boolean): TemplateResult {
             }
             <time class="bot-contact-when">${contact.at ? whenLabel(contact.at) : nothing}</time>
           </span>
-          ${
-            contact.said
-              ? html`<span class="bot-contact-preview" dir="auto">${plainText(contact.said)}</span>`
-              : nothing
-          }
+          <span class="bot-contact-preview" dir="auto">${previewTpl(contact)}</span>
         </span>
       </button>
       ${
@@ -177,6 +194,7 @@ function channelRow(channel: Channel, active: boolean): TemplateResult {
   const unread = channel.sessions.filter(showsUnread).length;
   const group = channel.kind === "group";
   const label = `${group ? "Open" : "Open channel"} ${channel.name}${unread ? `, ${unread} unread` : ""}`;
+  const faces = group ? groupAvatarStackTpl(channel.members) : nothing;
   return html`<button
     class="channel-row ${active ? "active" : ""} ${unread ? "unread" : ""}"
     type="button"
@@ -184,51 +202,47 @@ function channelRow(channel: Channel, active: boolean): TemplateResult {
     aria-current=${active ? "page" : nothing}
     @click=${() => void openChannel(channel)}
   >
-    <span class="row-lead">${channelGlyph(channel, 15)}</span>
+    <span class="row-lead">${faces === nothing ? channelGlyph(channel, 16) : faces}</span>
     <span class="channel-row-name" dir="auto">${channel.name}</span>
     ${channel.isPrivate ? html`<span class="context-lock" ${tip("Private channel")}>${icon(Lock, 12)}</span>` : nothing}
     <span class="channel-row-tail">
-      ${groupAvatarStackTpl(channel.members)} ${busy.slice(0, ROW_BOTS).map((entry) => channelBotAvatar(entry, 18))}
+      ${busy.slice(0, ROW_BOTS).map((entry) => channelBotAvatar(entry, 18))}
       ${busy.length > ROW_BOTS ? html`<span class="channel-row-more">+${busy.length - ROW_BOTS}</span>` : nothing}
-      ${unread ? html`<span class="unread-dot" aria-hidden="true"></span>` : nothing}
+      ${unread ? html`<span class="channel-row-count" aria-hidden="true">${unread}</span>` : nothing}
     </span>
   </button>`;
 }
 
 function channelSection(
   title: string,
-  noun: string,
   channels: readonly Channel[],
   shown: string | null,
   action: TemplateResult | typeof nothing = nothing,
 ): TemplateResult | typeof nothing {
   if (!channels.length) return nothing;
-  const current = (channel: Channel): boolean =>
-    channel.scopeId === shown ||
-    updatedThisWeek(
-      channel.at,
-      channel.sessions.some(showsUnread),
-      channel.bots.some((entry) => isBusy(entry.state)),
-    );
-  const quiet = channels.filter((channel) => !current(channel));
-  const rows = (list: readonly Channel[]): unknown =>
-    repeat(
-      list,
-      (channel) => channel.scopeId,
-      (channel) => channelRow(channel, channel.scopeId === shown),
-    );
   return html`<section class="channel-section" aria-label=${title}>
     <div class="channel-section-head">
       <h2>${title}</h2>
       ${action}
     </div>
-    ${rows(channels.filter(current))}
-    ${quiet.length ? foldTpl(title, quietLabel(quiet.length, noun), () => rows(quiet)) : nothing}
+    ${repeat(
+      channels,
+      (channel) => channel.scopeId,
+      (channel) => channelRow(channel, channel.scopeId === shown),
+    )}
   </section>`;
 }
 
-function channelSections(channels: readonly Channel[], shown: string | null): unknown {
-  const used = channels.filter((channel) => channel.listed || channel.scopeId === shown);
+function matches(term: string, ...texts: Array<string | null | undefined>): boolean {
+  return !term || texts.some((text) => text?.toLowerCase().includes(term));
+}
+
+function channelSections(channels: readonly Channel[], shown: string | null, term: string): unknown {
+  const used = channels.filter(
+    (channel) =>
+      (channel.listed || channel.scopeId === shown) &&
+      matches(term, channel.name, ...channel.members.map((member) => member.displayName)),
+  );
   const browse = html`<button
     class="icon-btn"
     type="button"
@@ -241,18 +255,21 @@ function channelSections(channels: readonly Channel[], shown: string | null): un
   return [
     channelSection(
       "Channels",
-      "channel",
       used.filter((channel) => channel.kind === "channel"),
       shown,
       browse,
     ),
     channelSection(
       "Direct messages",
-      "conversation",
       used.filter((channel) => channel.kind === "group"),
       shown,
     ),
   ];
+}
+
+function onSearch(event: Event): void {
+  query = (event.currentTarget as HTMLInputElement).value;
+  renderList();
 }
 
 export function drawBotSidebar(host: HTMLElement, sessions: readonly CoreSession[], notice: string): void {
@@ -277,12 +294,15 @@ export function drawBotSidebar(host: HTMLElement, sessions: readonly CoreSession
   let shown: string | null = null;
   if (channel && details) {
     closeBotDetails();
-    drawChannelDetails(details, channel, live);
+    drawChannelDetails(details, channel, live, threadPaneSessionId() !== null);
   } else shown = syncBotDetails(bots, sessionsOf);
   drawChannelTabs(appState.currentView === "chats" ? channel : undefined);
   const problem = botOpenError() || notice;
   const unbot = botDropHandlers(null, (s) => s.type !== "dm" && known.has(s.personaId ?? ""));
+  const term = query.trim().toLowerCase();
+  const workspace = appState.me?.companyName?.trim();
   const contacts = bots
+    .filter((bot) => matches(term, bot.name))
     .map((bot) => contactOf(bot, sessionsOf(bot.key), live))
     .sort(
       (a, b) =>
@@ -291,6 +311,7 @@ export function drawBotSidebar(host: HTMLElement, sessions: readonly CoreSession
         b.at - a.at,
     );
   const current = (contact: Contact): boolean =>
+    Boolean(term) ||
     contact.bot.key === shown ||
     contact.bot.key === PERSONAL_BOT ||
     updatedThisWeek(contact.at, contact.unread, isBusy(contact.presence));
@@ -304,17 +325,22 @@ export function drawBotSidebar(host: HTMLElement, sessions: readonly CoreSession
   render(
     html`
       <div class="bot-inbox-top">
-        <h2>Bots</h2>
-        <button
-          class="icon-btn"
-          type="button"
-          aria-label="New bot"
-          ${tip("New bot")}
-          @click=${() => switchView("personas")}
-        >
-          ${icon(Plus, 16)}
+        <h2 dir="auto">${workspace || "Bots"}</h2>
+        <button class="btn" type="button" @click=${() => switchView("personas")}>
+          ${icon(Plus, 14)}<span>New bot</span>
         </button>
       </div>
+      <label class="list-search">
+        ${icon(Search, 15)}
+        <input
+          type="search"
+          aria-label="Search bots, channels and people"
+          placeholder="Search bots, channels and people"
+          .value=${liveValue(query)}
+          @input=${onSearch}
+        />
+      </label>
+      ${workspace ? html`<h3 class="bot-inbox-label">Bots</h3>` : nothing}
       <div class="bot-contacts">${rows(contacts.filter(current))}</div>
       ${
         quiet.length
@@ -333,7 +359,7 @@ export function drawBotSidebar(host: HTMLElement, sessions: readonly CoreSession
         @dragleave=${unbot.dragleave}
         @drop=${unbot.drop}
       >
-        ${channelSections(channels, channel?.scopeId ?? null)} ${sharedSessionFooter()}
+        ${channelSections(channels, channel?.scopeId ?? null, term)} ${sharedSessionFooter()}
       </div>
       ${
         strays.length

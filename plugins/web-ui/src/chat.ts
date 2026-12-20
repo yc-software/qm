@@ -209,7 +209,8 @@ import { filePreviewKind } from "./file-open";
 import { audioPlayer, dataUrl, mediaFeed, mediaKind, openMediaViewer, videoThumb, type MediaItem } from "./media";
 import { checkedReplyStep, createLiveStepLine, currentStep, preStepWork, THINKING_STEP } from "./live-step";
 import { appState, renderSidebarTop, syncUrlFromState } from "./shell";
-import { freshThreadRef } from "./shell-state";
+import { botRailLayout, freshThreadRef } from "./shell-state";
+import { channelTimelineTpl, channelWorkStripTpl, timelineChannel } from "./channel-timeline";
 import { contextScope, contextsState, scopeCrumb } from "./contexts";
 import { openContextPage, sessionTopbarTpl } from "./session-scope";
 import { setPaneHeaderExtra } from "./pane-header-extras";
@@ -341,7 +342,9 @@ export function createChatSurface(
   });
   const sideChats = createSideChatController(ctx);
   let pendingFork: { index: number } | null = null;
-  const transcriptViewport = createTranscriptViewport({ pinPrompt: pinLatestPrompt });
+  const transcriptViewport = createTranscriptViewport({
+    pinPrompt: () => !chatState.feedLayout && pinLatestPrompt(),
+  });
   const stopPrefsWatch = onChatPrefsChange(() => transcriptViewport.refresh());
   let preserveConnectionScroll = isConnectionReturn();
   let connectionReturnMessageCount: number | null = null;
@@ -383,6 +386,7 @@ export function createChatSurface(
     pinsExpanded: false,
     labelSpeakers: false,
     groupLayout: false,
+    feedLayout: false,
     assistantSpeakerLabel: "",
   };
 
@@ -460,6 +464,13 @@ export function createChatSurface(
         readOnly: readOnly.active(),
       }),
     );
+    chatState.feedLayout =
+      botRailLayout() &&
+      /^(channel|group):/.test(chatState.scopeId ?? "") &&
+      !ctx.inbox &&
+      !isSideChatSurface() &&
+      !readOnly.active();
+    if (chatState.feedLayout) Object.assign(chatState, { labelSpeakers: true, groupLayout: false });
     chatState.assistantSpeakerLabel = chatState.labelSpeakers ? brandName() : "";
   }
 
@@ -477,7 +488,12 @@ export function createChatSurface(
     if (!chatState.labelSpeakers) return undefined;
     const speaker = (message as { speaker?: string }).speaker;
     if (typeof speaker === "string" && speaker.trim()) return speaker.trim();
-    return isSideChatSurface() ? appState.me?.displayName || "You" : undefined;
+    if (chatState.feedLayout) return fromSomeoneElse(message, appState.me?.user) ? "Someone" : viewerName();
+    return isSideChatSurface() ? viewerName() : undefined;
+  }
+
+  function viewerName(): string {
+    return appState.me?.displayName || "You";
   }
 
   function sentByViewer(message: AgentMessage): boolean {
@@ -486,7 +502,9 @@ export function createChatSurface(
   }
 
   function speakerMember(message: AgentMessage): { principalId: string; avatarUrl?: string } | undefined {
-    const speakerId = (message as { speakerId?: string }).speakerId;
+    const speakerId =
+      (message as { speakerId?: string }).speakerId ??
+      (chatState.feedLayout && !fromSomeoneElse(message, appState.me?.user) ? appState.me?.user : undefined);
     if (!speakerId) return undefined;
     const member = contextsState.list
       .find((c) => c.scopeId === chatState.scopeId)
@@ -497,7 +515,7 @@ export function createChatSurface(
 
   function speakerTime(message: AgentMessage): TemplateResult | typeof nothing {
     const ts = (message as { timestamp?: number }).timestamp;
-    return (isSideChatSurface() || isReadOnlySlackView()) && ts !== undefined
+    return (chatState.feedLayout || isSideChatSurface() || isReadOnlySlackView()) && ts !== undefined
       ? html`<time class="speaker-time">${formatMessageTime(ts)}</time>`
       : nothing;
   }
@@ -1835,7 +1853,8 @@ export function createChatSurface(
       empty: !messages.length,
       draft: Boolean(ctx.composer.state.draft),
     });
-    const showWelcome = !chatState.ephemeral && !ctx.inbox && !editingApp && welcome.show;
+    const timeline = ctx.timeline?.() && !roSession ? timelineChannel(chatState.scopeId) : undefined;
+    const showWelcome = !chatState.ephemeral && !ctx.inbox && !editingApp && !timeline && welcome.show;
     let messageContent: Array<TemplateResult | typeof nothing> | TemplateResult | typeof nothing = nothing;
     const inheritedOffset = chatState.inheritedExpanded ? chatState.inheritedMessages.length : 0;
     if (messages.length) {
@@ -1848,7 +1867,7 @@ export function createChatSurface(
     }
     const tier = ctx.density();
     const glanceTier = tier === "card" || tier === "strip" ? tier : null;
-    const emptyChat = !messages.length && (showWelcome || !chatState.forkSession);
+    const emptyChat = !messages.length && !timeline && (showWelcome || !chatState.forkSession);
     const showSuggestions =
       !ctx.inbox &&
       emptyChat &&
@@ -1989,8 +2008,9 @@ export function createChatSurface(
             >
               ${pinnedStrip()}
               <div
-                class="message-stack ${emptyChat ? "empty-stack" : ""} ${sideChats.hasChats() ? "with-side-chats" : ""} ${chatState.groupLayout ? "group-chat" : ""}"
+                class="message-stack ${emptyChat ? "empty-stack" : ""} ${sideChats.hasChats() ? "with-side-chats" : ""} ${chatState.groupLayout ? "group-chat" : ""} ${chatState.feedLayout ? "feed-chat" : ""} ${timeline ? "timeline-stack" : ""}"
               >
+                ${timeline ? channelTimelineTpl(timeline, ctx.threadOf?.() ?? null) : nothing}
                 ${showWelcome ? welcomeGreeting(!messages.length) : nothing} ${inheritedHeader()}
                 ${chatState.earlierCount > 0 ? earlierNotice() : nothing} ${messageContent} ${waitingSteerRows(agent)}
                 ${glanceTier ? nothing : liveWorkStatus(agent)}
@@ -2002,7 +2022,8 @@ export function createChatSurface(
             </section>
             <div class="chat-bottom-dock">
               ${goalStrip(agent)} ${ctx.composer.queuedStrip(agent)} ${subagentStrip()}
-              ${swarmUi.strip(chatState.sessionId)} ${backgroundActivityStrip()}
+              ${timeline ? channelWorkStripTpl(timeline) : nothing} ${swarmUi.strip(chatState.sessionId)}
+              ${backgroundActivityStrip()}
               ${showWelcome && welcome.hideComposer ? nothing : ctx.composer.composerForm(agent)}
               ${ctx.pane ? nothing : suggestions} ${scrollBottomButton()}
             </div>
@@ -2026,6 +2047,13 @@ export function createChatSurface(
       }
     });
     if (!roSession) postCurrentPaneState();
+  }
+
+  function composerPlaceholder(): string | undefined {
+    if (!chatState.feedLayout) return undefined;
+    const timeline = ctx.timeline?.() ? timelineChannel(chatState.scopeId) : undefined;
+    if (timeline) return `Message ${timeline.kind === "channel" ? "#" : ""}${timeline.name}`;
+    return chatState.sessionId ? "Reply…" : undefined;
   }
 
   function listedSession(): CoreSession | undefined {
@@ -2175,8 +2203,8 @@ export function createChatSurface(
     const speaker = speakerLabelFor(message);
     const who = message.role === "assistant" && chatState.labelSpeakers ? assistantSpeaker(message) : null;
     const speakerLabel = who
-      ? [who.name, who.icon, who.bot?.key, who.bot?.persona?.version, botIconUrl(who.bot)].join("\n")
-      : `${chatState.labelSpeakers}\n${chatState.groupLayout}\n${speaker ?? ""}\n${(speaker && !sentByViewer(message) && speakerMember(message)?.avatarUrl) || ""}\n${continuedSpeakerRows.has(message)}`;
+      ? [who.name, who.icon, who.bot?.key, who.bot?.persona?.version, botIconUrl(who.bot), chatState.feedLayout].join("\n")
+      : `${chatState.labelSpeakers}\n${chatState.groupLayout}\n${chatState.feedLayout}\n${speaker ?? ""}\n${(speaker && !sentByViewer(message) && speakerMember(message)?.avatarUrl) || ""}\n${continuedSpeakerRows.has(message)}`;
     const edited = Boolean((message as { edited?: boolean }).edited);
     const deleted = Boolean((message as { deleted?: boolean }).deleted);
     const day = new Date().toDateString();
@@ -2429,7 +2457,7 @@ export function createChatSurface(
               ? html`<div class="speaker-label">
                   ${
                     speaker.bot
-                      ? botSpeakerTpl(speaker.bot, turn)
+                      ? botSpeakerTpl(speaker.bot, turn, chatState.feedLayout ? 36 : 18)
                       : html`${brandMark(speaker.icon)}<span>${speaker.name}</span>${isReadOnlySlackView() ? appTag() : nothing}`
                   }${speakerTime(msg)}${
                     speaker.bot
@@ -4198,6 +4226,7 @@ export function createChatSurface(
     setTurnRuntime,
     requestBackgroundPanel,
     activePendingApprovals,
+    composerPlaceholder,
     decidedTogether,
     resolveCommandApproval,
     notePendingSessionOnSend,

@@ -27,7 +27,7 @@ import {
   startNewChat,
 } from "./sessions";
 import { personasState } from "./shell-state";
-import { focusedPaneSession, singlePaneScopeId } from "./split";
+import { focusedPaneSession, openTimelineInCanvas, singlePaneScopeId, timelinePaneScope } from "./split";
 
 type Member = NonNullable<CoreContext["groupMembers"]>[number];
 
@@ -105,6 +105,8 @@ export function channelOf(session: CoreSession | undefined, openScope: string | 
 }
 
 export function activeChannel(): Channel | undefined {
+  const timeline = timelinePaneScope();
+  if (timeline) return currentChannels().find((channel) => channel.scopeId === timeline);
   const opening = sessionsState.openingKey;
   const session =
     (opening && sessionsState.list.find((row) => row.id === opening)) ||
@@ -134,6 +136,7 @@ export const startsSessions = (channel: Pick<Channel, "scopeId">): boolean => !i
 
 export async function openChannel(channel: Channel): Promise<void> {
   showBotDetails(true);
+  if (startsSessions(channel) && openTimelineInCanvas(channel.scopeId)) return;
   let latest: CoreSession | undefined = channel.sessions[0];
   if (!latest) {
     await loadScopeSessions(channel.scopeId);

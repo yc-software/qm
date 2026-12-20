@@ -137,6 +137,16 @@ export interface DeliveredFile {
   artifactId?: string;
 }
 
+export interface SessionPost {
+  opening?: { text: string; at: number; speakerId?: string; speaker?: string };
+  reply?: { text: string; at: number };
+  replies: number;
+  lastReplyAt?: number;
+  repliers: Array<{ id: string; name?: string }>;
+}
+
+export type PostedSession = CoreSession & { post?: SessionPost };
+
 export interface CoreSession {
   replyPreview?: string;
   id: string;
@@ -205,6 +215,15 @@ export function fetchSessionPage(query: SessionPageQuery): Promise<SessionPage> 
   if (query.scope) qs.set("scope", query.scope);
   if (query.q?.trim()) qs.set("q", query.q.trim());
   return api<SessionPage>(`/api/sessions?${qs.toString()}`);
+}
+
+export function fetchChannelPosts(
+  query: Pick<SessionPageQuery, "limit" | "before" | "surface"> & { scope: string },
+): Promise<{ sessions: PostedSession[]; nextCursor: string | null }> {
+  const qs = new URLSearchParams({ limit: String(query.limit), scope: query.scope, posts: "1" });
+  if (query.before) qs.set("before", query.before);
+  if (query.surface) qs.set("surface", query.surface);
+  return api(`/api/sessions?${qs.toString()}`);
 }
 
 export async function fetchSessionChildren(id: string): Promise<CoreSession[] | null> {

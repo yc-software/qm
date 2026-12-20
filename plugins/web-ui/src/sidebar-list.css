@@ -694,7 +694,7 @@ a.chat-row-open {
   flex: none;
   flex-direction: column;
   box-sizing: border-box;
-  width: var(--bot-rail-w, 272px);
+  width: var(--bot-rail-w, 300px);
   min-width: 195px;
   max-width: calc(100% - var(--rail-w) - 2 * var(--bot-details-w));
   min-height: 0;
@@ -745,18 +745,45 @@ html:not([data-brand-mark]) .layout.bot-layout.sidebar-closed .brand-mark {
   justify-content: space-between;
   gap: 8px;
   box-sizing: border-box;
-  height: 52px;
-  padding-left: 8px;
+  height: 58px;
+  padding: 0 4px 0 8px;
   background: var(--list-bg);
 }
 .bot-inbox-top h2 {
+  min-width: 0;
   margin: 0;
-  color: var(--muted-foreground);
-  font-size: var(--font-13);
+  overflow: hidden;
+  font-size: var(--font-15);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bot-inbox-top .btn {
+  flex: none;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 8px;
+  font-size: 12px;
   font-weight: 500;
 }
-.bot-inbox-top .icon-btn {
+.bot-rail .list-search {
+  flex: none;
+  max-width: none;
+  height: 34px;
+  margin: 0 4px 8px;
+  padding: 0 10px;
+  border-radius: 10px;
+}
+.bot-rail .list-search input {
+  font-size: var(--font-13);
+}
+.bot-inbox-label {
+  margin: 0;
+  padding: 4px 10px 3px;
   color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 500;
 }
 @media (min-width: 861px) {
   html[data-qm-desktop="darwin"] .layout.bot-layout.bot-rail-shown:not(.bannered) {
@@ -793,7 +820,7 @@ html:not([data-brand-mark]) .layout.bot-layout.sidebar-closed .brand-mark {
   --row-solid: var(--list-bg);
   position: relative;
   min-width: 0;
-  border-radius: 8px;
+  border-radius: 10px;
   transition: background-color 0.14s ease;
 }
 .bot-contact-head:hover,
@@ -814,12 +841,11 @@ html:not([data-brand-mark]) .layout.bot-layout.sidebar-closed .brand-mark {
 .bot-contact-open {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 11px;
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
-  min-height: 46px;
-  padding: 5px 10px 5px 4px;
+  padding: 8px;
   border: 0;
   border-radius: inherit;
   background: transparent;
@@ -828,15 +854,15 @@ html:not([data-brand-mark]) .layout.bot-layout.sidebar-closed .brand-mark {
   text-align: left;
   cursor: pointer;
 }
-.bot-rail .bot-avatar-tile,
-.bot-details .bot-avatar-tile {
-  background: none;
-  box-shadow: none;
+.bot-contact-open .bot-avatar {
+  --bot-presence-ring: var(--row-solid);
+  flex: none;
 }
 .bot-contact-text {
   display: flex;
   flex: 1;
   flex-direction: column;
+  gap: 1px;
   min-width: 0;
 }
 .bot-contact-top {
@@ -849,7 +875,7 @@ html:not([data-brand-mark]) .layout.bot-layout.sidebar-closed .brand-mark {
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  font-size: var(--font-14);
+  font-size: var(--font-13-5);
   font-weight: 500;
   line-height: 1.4;
   text-overflow: ellipsis;
@@ -861,26 +887,32 @@ html:not([data-brand-mark]) .layout.bot-layout.sidebar-closed .brand-mark {
 .bot-contact-when {
   flex: none;
   color: var(--muted-foreground);
-  font-size: var(--font-12);
+  font-size: 11.5px;
 }
 .bot-contact-preview {
+  min-height: 1.4em;
   overflow: hidden;
   color: var(--muted-foreground);
-  font-size: var(--font-13);
+  font-size: var(--font-12-5);
   line-height: 1.4;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.bot-contact-head.unread .bot-contact-preview {
+.bot-contact-lead {
   color: var(--row-quiet);
+  font-weight: 500;
+}
+.bot-contact-lead[data-state="waiting"] {
+  color: var(--awaiting-dot, var(--warning));
 }
 .bot-contact-brand {
   align-items: center;
   justify-content: center;
 }
 .bot-contact-brand .brand-mark {
-  width: 62%;
-  height: 62%;
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
   border-radius: 29%;
 }
 .bot-contact-head > .bot-contact-menu {

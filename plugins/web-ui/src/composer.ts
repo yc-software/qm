@@ -752,6 +752,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     const attachingDisabled = inputBlocked;
     let placeholder =
       options.placeholder ??
+      ctx.chat.composerPlaceholder() ??
       (appEditSlug(ctx.chat.state.threadRef, appState.me?.user) ? "Describe a change…" : "Ask anything");
     if (inputBlocked) placeholder = runtimePending ? "Loading runtime…" : "Sending your decision…";
     else if (declinedByReply(docked).length) placeholder = "Or say what to change";
