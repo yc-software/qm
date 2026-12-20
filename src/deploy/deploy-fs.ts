@@ -1,9 +1,14 @@
+import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import { trimTrailing, trimTrailingSlashes } from "../util/text.ts";
 
 export function bytes(data: string | Uint8Array): Uint8Array {
   return typeof data === "string" ? Buffer.from(data, "utf8") : data;
+}
+
+export function gitBlobSha(data: Uint8Array): string {
+  return createHash("sha1").update(`blob ${data.byteLength}\0`).update(data).digest("hex");
 }
 
 function isGitMetadataComponent(part: string): boolean {
