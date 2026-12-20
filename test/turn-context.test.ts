@@ -72,6 +72,7 @@ async function fixture() {
     directory: {
       get: async () => null,
       resolveChannel: async () => ({ kind: "none" as const }),
+      groupRosters: async () => new Map(),
       memberRecallRooms: async (_tenant: typeof tenant, actorId: string) => {
         if (!member || actorId !== "alice") return new Map();
         const postures = await Promise.all(
