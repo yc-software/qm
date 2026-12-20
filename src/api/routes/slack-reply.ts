@@ -1,4 +1,4 @@
-import { BLOB_ID } from "../../persistence/blob-transfer.ts";
+import { BLOB_ID } from "../../auth/capability-token.ts";
 import { nativeSlackConfigured, nativeSlackConnection } from "./slack-native.ts";
 import { composioSlackConnection, hasSlackAccount } from "./slack-composio.ts";
 import { parseSlackThreadRef } from "../../slack/message-gating.ts";
