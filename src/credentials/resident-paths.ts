@@ -8,11 +8,7 @@ import {
   type CredentialPathSpec,
 } from "../../cli/src/credential-paths.ts";
 
-export {
-  DISPLACED_DIR_REL,
-  builtInCredentialPaths,
-  type CredentialPathSpec,
-} from "../../cli/src/credential-paths.ts";
+export { DISPLACED_DIR_REL, builtInCredentialPaths, type CredentialPathSpec } from "../../cli/src/credential-paths.ts";
 
 export const EPHEMERAL_CRED_DIR = "/tmp/agent-creds";
 
