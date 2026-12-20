@@ -12,7 +12,6 @@ import { linkedFileId } from "../../plugins/chassis/src/file-link.ts";
 import { escapeHtml, gzipAccepted, json, relayStream, sendBuffered } from "../../plugins/chassis/src/http.ts";
 import { readWebBundleLayout } from "../../cli/src/web-release.ts";
 import type { Config } from "../config.ts";
-import type { DirectoryStore } from "../directory/directory-store.ts";
 import { s3Client } from "../persistence/s3.ts";
 import { appHostLabel, appNameFromLabel } from "../tenants/app-handle.ts";
 import type { Tenant } from "../tenants/context.ts";
@@ -143,7 +142,7 @@ export function createWebShell(
   config: Config & { publicPort: number },
   env: NodeJS.ProcessEnv,
   branding: () => Promise<OrgBranding>,
-  tenantForAppHost: DirectoryStore["tenantForAppHost"],
+  tenantForAppHost: (label: string) => Promise<string | undefined>,
   releases: WebReleases = bundledReleases(webReleaseStore(config)),
 ): WebShell {
   const csp = spaCsp(env, "'self'");
@@ -246,7 +245,7 @@ export function createWebShell(
       if (req.method !== "GET" || path.startsWith("/api/")) return json(res, 404, { error: "not found" });
       if (path === "/manifest.webmanifest") return manifest(res);
       if (linkedFileId(path.split("/").slice(1), url.searchParams)) return document(res, csp, "file.html");
-      if (tenant && tenantForAppHost && appsDomain && (path === "/app-edit" || path === "/app-share")) {
+      if (tenant && appsDomain && (path === "/app-edit" || path === "/app-share")) {
         const slug = (url.searchParams.get("slug") ?? "").toLowerCase();
         const handle = tenantAppHandle();
         if (isDnsLabel(slug)) {

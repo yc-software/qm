@@ -164,7 +164,7 @@ async function orgTenant(ctx: ApiCtx): Promise<void> {
 
 async function appHostTenant(ctx: ApiCtx, host: string): Promise<string | undefined> {
   const label = labelOfAppHost(host, ctx.deps.deployAppsDomain);
-  return label && !label.includes(".") ? ctx.deps.directory.tenantForAppHost?.(label) : undefined;
+  return label && !label.includes(".") ? ctx.deps.sessions.tenantLookup.tenantFor("app_host", label) : undefined;
 }
 
 async function hostTenant(ctx: ApiCtx): Promise<void> {

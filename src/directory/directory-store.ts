@@ -149,7 +149,6 @@ export interface DirectoryStore {
   tenantsForPrincipal?(principal: string): Promise<SignInTenant[]>;
   setAppHandle?(handle: string): Promise<"ok" | "taken" | "app_taken">;
   setTeamsBot?(tenant: Tenant, bot: TeamsBot | null): Promise<"ok" | "taken">;
-  tenantForAppHost?(label: string): Promise<string | undefined>;
 }
 
 export const MAX_CANDIDATES = 10;

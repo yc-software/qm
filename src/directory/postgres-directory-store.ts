@@ -60,11 +60,6 @@ export function createPostgresDirectoryStore(connectionString: string): Director
   const pg = createPgPool(connectionString);
   const { q } = pg;
 
-  async function tenantFrom(lookup: "qm_tenant_for_app_handle" | "qm_tenant_for_app_host", key: string) {
-    const rows = await q(`SELECT ${lookup}($1)::text AS id`, [key]);
-    return typeof rows[0]?.id === "string" ? rows[0].id : undefined;
-  }
-
   async function membersMatching(ids: readonly string[]): Promise<DirectoryMember[]> {
     const emails = ids.map(foldPrincipalId).filter((id) => id.includes("@"));
     return (
@@ -266,8 +261,6 @@ export function createPostgresDirectoryStore(connectionString: string): Director
       ]);
       return branded(rows);
     },
-
-    tenantForAppHost: (label) => tenantFrom("qm_tenant_for_app_host", label),
 
     async setTeamsBot(tenant, bot) {
       const db = pg.forTenant(tenant);
