@@ -2,7 +2,7 @@ import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from "node
 import { join, relative, sep } from "node:path";
 import { isDeploymentJunkFile } from "../../cli/src/deployment-files.ts";
 import type { ScopeId } from "../types.ts";
-import { parseSeedSkillFrontmatter } from "./frontmatter.ts";
+import { parseSkillFrontmatter } from "../../cli/src/frontmatter.ts";
 import {
   foreignSkillCollision,
   safeSkillFilePath,
@@ -69,10 +69,6 @@ function readSkillFiles(skillDir: string): SkillFile[] {
   });
 }
 
-export function parseSeedSkill(raw: string, sourcePath: string): SkillManifest {
-  return parseSeedSkillFrontmatter(raw, sourcePath);
-}
-
 export type UpsertOutcome = "installed" | "updated" | "skipped" | "foreign";
 
 export function upsertSeedSkill(
@@ -125,8 +121,10 @@ export function readSeedSkills(dir: string, createdBy: string, reviewer: string)
       if (isDeploymentJunkFile(entry)) return [];
       const skillPath = join(dir, entry, "SKILL.md");
       if (!existsSync(skillPath) || !statSync(skillPath).isFile()) return [];
-      const manifest = parseSeedSkill(readFileSync(skillPath, "utf8"), skillPath);
-      manifest.files = readSkillFiles(join(dir, entry));
+      const manifest = {
+        ...parseSkillFrontmatter(readFileSync(skillPath, "utf8"), skillPath),
+        files: readSkillFiles(join(dir, entry)),
+      };
       return [{ manifest, createdBy, reviewer }];
     });
 }

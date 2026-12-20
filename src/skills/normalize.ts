@@ -1,4 +1,4 @@
-import { parseFrontmatter } from "./frontmatter.ts";
+import { parseFrontmatter } from "../../cli/src/frontmatter.ts";
 import type { SkillManifest } from "./skill-store.ts";
 
 export interface PackConfig {
