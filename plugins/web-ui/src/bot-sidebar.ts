@@ -70,10 +70,7 @@ function contactOf(bot: RailBot, sessions: readonly CoreSession[], live: Readonl
   return {
     bot,
     said: [main, ...recent].map((session) => session && replyPreviews.get(session.id)).find(Boolean) ?? "",
-    working:
-      recent.find((session) => session !== main && rowIndicators(session, live).working) ??
-      recent.find((session) => rowIndicators(session, live).working) ??
-      null,
+    working: recent.find((session) => session !== main && rowIndicators(session, live).working) ?? null,
     asking: askingSessions(sessions, live)[0] ?? null,
     unread: recent.some(showsUnread),
     at: spoken ? activityOf(spoken) : 0,
@@ -84,9 +81,11 @@ function contactOf(bot: RailBot, sessions: readonly CoreSession[], live: Readonl
 function previewTpl(contact: Contact): TemplateResult | typeof nothing {
   const { asking, working, said } = contact;
   if (asking)
-    return html`<b class="bot-contact-lead" data-state="waiting">${BOT_STATE_LABELS.waiting}</b> · ${sessionTitle(asking)}`;
+    return html`<b class="bot-contact-lead" data-state="waiting">${BOT_STATE_LABELS.waiting}</b> ·
+      ${sessionTitle(asking)}`;
   if (working)
-    return html`<b class="bot-contact-lead" data-state="working">${BOT_STATE_LABELS.working}</b> · ${sessionTitle(working)}`;
+    return html`<b class="bot-contact-lead" data-state="working">${BOT_STATE_LABELS.working}</b> ·
+      ${sessionTitle(working)}`;
   return said ? html`${plainText(said)}` : nothing;
 }
 
@@ -95,6 +94,7 @@ function contactRow(contact: Contact, active: boolean): TemplateResult {
   const persona = bot.persona;
   const menuKey = `bot:${bot.key}`;
   const menuOpen = sessionsState.openMenuId === menuKey;
+  const preview = previewTpl(contact);
   const state = [active ? "active" : "", menuOpen ? "menu-open" : "", contact.unread ? "unread" : ""];
   const drop = persona
     ? botDropHandlers(persona.id)
@@ -134,7 +134,7 @@ function contactRow(contact: Contact, active: boolean): TemplateResult {
             }
             <time class="bot-contact-when">${contact.at ? whenLabel(contact.at) : nothing}</time>
           </span>
-          <span class="bot-contact-preview" dir="auto">${previewTpl(contact)}</span>
+          ${preview === nothing ? nothing : html`<span class="bot-contact-preview" dir="auto">${preview}</span>`}
         </span>
       </button>
       ${
@@ -301,6 +301,7 @@ export function drawBotSidebar(host: HTMLElement, sessions: readonly CoreSession
   const unbot = botDropHandlers(null, (s) => s.type !== "dm" && known.has(s.personaId ?? ""));
   const term = query.trim().toLowerCase();
   const workspace = appState.me?.companyName?.trim();
+  const searches = channels.some((entry) => entry.listed) ? "Search bots, channels and people" : "Search bots";
   const contacts = bots
     .filter((bot) => matches(term, bot.name))
     .map((bot) => contactOf(bot, sessionsOf(bot.key), live))
@@ -334,8 +335,8 @@ export function drawBotSidebar(host: HTMLElement, sessions: readonly CoreSession
         ${icon(Search, 15)}
         <input
           type="search"
-          aria-label="Search bots, channels and people"
-          placeholder="Search bots, channels and people"
+          aria-label=${searches}
+          placeholder=${searches}
           .value=${liveValue(query)}
           @input=${onSearch}
         />

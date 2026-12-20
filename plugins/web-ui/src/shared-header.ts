@@ -7,6 +7,7 @@ import { channelBotAvatar, channelGlyph, currentChannels, sessionBotAvatar, type
 import type { CoreSession } from "./core-bridge";
 import { groupAvatarStackTpl } from "./group-avatars";
 import { icon } from "./icons";
+import { openMembersDialog, type ChatMember } from "./members";
 import { liveThreads, sessionTitle } from "./sessions";
 import { tip } from "./tooltip";
 
@@ -39,6 +40,25 @@ function chipTpl(label: string, faces: unknown, text: string): TemplateResult {
   </button>`;
 }
 
+function peopleChipTpl(channel: Channel, people: readonly ChatMember[]): TemplateResult {
+  const count = people.length;
+  const label = `${count} ${count === 1 ? "person" : "people"} here. View members`;
+  return html`<button
+    class="channel-chip"
+    type="button"
+    aria-label=${label}
+    aria-haspopup="dialog"
+    ${tip("View members")}
+    @pointerdown=${(event: Event) => event.stopPropagation()}
+    @click=${(event: Event) => {
+      event.stopPropagation();
+      openMembersDialog(channel.scopeId, { sessionId: channel.sessions[0]?.id ?? null, title: channel.name });
+    }}
+  >
+    <span class="channel-chip-faces">${groupAvatarStackTpl(people.slice(0, HEADER_PEOPLE))}</span><span>${count}</span>
+  </button>`;
+}
+
 export function channelHeadTpl(channel: Channel): TemplateResult {
   const bots = headerBots(channel);
   const people = channelPeople(channel);
@@ -56,15 +76,7 @@ export function channelHeadTpl(channel: Channel): TemplateResult {
             )
           : nothing
       }
-      ${
-        people.length
-          ? chipTpl(
-              `${people.length} ${people.length === 1 ? "person" : "people"} here`,
-              groupAvatarStackTpl(people.slice(0, HEADER_PEOPLE)),
-              String(people.length),
-            )
-          : nothing
-      }
+      ${people.length ? peopleChipTpl(channel, people) : nothing}
     </span>
   </span>`;
 }

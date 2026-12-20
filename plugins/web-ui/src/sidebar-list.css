@@ -890,7 +890,6 @@ html:not([data-brand-mark]) .layout.bot-layout.sidebar-closed .brand-mark {
   font-size: 11.5px;
 }
 .bot-contact-preview {
-  min-height: 1.4em;
   overflow: hidden;
   color: var(--muted-foreground);
   font-size: var(--font-12-5);

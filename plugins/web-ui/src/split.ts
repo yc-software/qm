@@ -2,7 +2,6 @@ import { openSessionShare } from "./session-share";
 import { preserveTranscriptScroll } from "./transcript-viewport";
 import { swallow, swallowAs } from "../../chassis/src/errors.ts";
 import { html, nothing, render, type TemplateResult } from "lit";
-import { isSharedChatScope } from "../../chassis/src/shared-chat-scope";
 import { ref } from "lit/directives/ref.js";
 import { Archive, ArrowUpLeft, ChevronDown, Columns2, Eraser, Link, Maximize2, Rows2, Shrink, X } from "lucide";
 import {
@@ -71,7 +70,6 @@ import {
   clearMainChatById,
   workingMark,
   backgroundIcons,
-  liveThreads,
 } from "./sessions";
 import { conversationBackground, type RowIndicators } from "./session-list";
 import { onPaneHeaderExtrasChange, paneHeaderExtra, paneHeaderExtraKey } from "./pane-header-extras";
@@ -1731,7 +1729,10 @@ class GroupActions implements IHeaderActionsRenderer {
             </span>`
       }
       ${
-        panel && !paneKindEntry(panelParams(panel)) && !paneHeaderExtraKey(sessionId ?? undefined)
+        panel &&
+        !paneKindEntry(panelParams(panel)) &&
+        !paneHeaderExtraKey(sessionId ?? undefined) &&
+        !paneChannel(panel)
           ? membersButtonTpl(scope, { sessionId: sessionId ?? null, title: paneSession(panel)?.title?.trim() ?? "" })
           : nothing
       }

@@ -250,9 +250,12 @@ function threadTpl(
     ${
       state?.state === "waiting"
         ? html`<span class="feed-thread-state">${BOT_STATE_LABELS.waiting} · ${sessionTitle(session)}</span>`
-        : post?.lastReplyAt
-          ? html`<span class="feed-thread-when">Last reply ${formatMessageTime(post.lastReplyAt)}</span>`
-          : nothing
+        : nothing
+    }
+    ${
+      state?.state !== "waiting" && post?.lastReplyAt
+        ? html`<span class="feed-thread-when">Last reply ${formatMessageTime(post.lastReplyAt)}</span>`
+        : nothing
     }
   </button>`;
 }
@@ -269,6 +272,16 @@ function openTpl(session: CoreSession): TemplateResult {
       ${icon(PanelRightOpen, 15)}
     </button>
   </span>`;
+}
+
+function botBodyTpl(
+  session: CoreSession,
+  post: SessionPost | undefined,
+  working: boolean,
+): TemplateResult | typeof nothing {
+  if (working) return workTpl(session);
+  if (post?.reply) return html`<div class="feed-text" dir="auto">${markdown(post.reply.text)}</div>`;
+  return post?.opening ? nothing : html`<div class="feed-text" dir="auto">${sessionTitle(session)}</div>`;
 }
 
 function postTpl(
@@ -304,9 +317,7 @@ function postTpl(
         ? html`<article class="feed-row">
             ${faceTpl({ id: opening.speakerId, name: author }, channel)}
             <div class="feed-body">
-              <div class="feed-who">
-                <b dir="auto">${author}</b><time>${formatMessageTime(opening.at)}</time>
-              </div>
+              <div class="feed-who"><b dir="auto">${author}</b><time>${formatMessageTime(opening.at)}</time></div>
               <div class="feed-text" dir="auto">${markdown(opening.text)}</div>
               ${replied ? nothing : thread}
             </div>
@@ -322,16 +333,7 @@ function postTpl(
                 <b dir="auto">${bot.name}</b><span class="bot-tag">Bot</span
                 ><time>${formatMessageTime(post?.reply?.at ?? activityOf(session))}</time>${chip}
               </div>
-              ${
-                mark.working
-                  ? workTpl(session)
-                  : post?.reply
-                    ? html`<div class="feed-text" dir="auto">${markdown(post.reply.text)}</div>`
-                    : opening
-                      ? nothing
-                      : html`<div class="feed-text" dir="auto">${sessionTitle(session)}</div>`
-              }
-              ${thread}
+              ${botBodyTpl(session, post, mark.working)} ${thread}
             </div>
           </article>`
         : nothing
@@ -398,10 +400,20 @@ export function channelTimelineTpl(channel: Channel, openSessionId: string | nul
     void load(channel, timeline, timeline.next);
     redraw();
   };
-  return html`<div class="channel-feed" role="feed" aria-label=${`${channel.name} timeline`} aria-busy=${timeline.loading}>
+  return html`<div
+    class="channel-feed"
+    role="feed"
+    aria-label=${`${channel.name} timeline`}
+    aria-busy=${timeline.loading}
+  >
     ${
       timeline.next
-        ? html`<button class="link-button feed-earlier" type="button" ?disabled=${timeline.loading} @click=${loadEarlier}>
+        ? html`<button
+            class="link-button feed-earlier"
+            type="button"
+            ?disabled=${timeline.loading}
+            @click=${loadEarlier}
+          >
             Show earlier
           </button>`
         : nothing

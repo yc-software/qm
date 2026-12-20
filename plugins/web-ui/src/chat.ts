@@ -2203,7 +2203,9 @@ export function createChatSurface(
     const speaker = speakerLabelFor(message);
     const who = message.role === "assistant" && chatState.labelSpeakers ? assistantSpeaker(message) : null;
     const speakerLabel = who
-      ? [who.name, who.icon, who.bot?.key, who.bot?.persona?.version, botIconUrl(who.bot), chatState.feedLayout].join("\n")
+      ? [who.name, who.icon, who.bot?.key, who.bot?.persona?.version, botIconUrl(who.bot), chatState.feedLayout].join(
+          "\n",
+        )
       : `${chatState.labelSpeakers}\n${chatState.groupLayout}\n${chatState.feedLayout}\n${speaker ?? ""}\n${(speaker && !sentByViewer(message) && speakerMember(message)?.avatarUrl) || ""}\n${continuedSpeakerRows.has(message)}`;
     const edited = Boolean((message as { edited?: boolean }).edited);
     const deleted = Boolean((message as { deleted?: boolean }).deleted);

@@ -526,7 +526,9 @@
   min-width: 0;
   max-width: none;
 }
-.split-canvas.single-pane .dv-tabs-and-actions-container:has(.shared-head) > :is(.dv-void-container, .dv-left-actions-container) {
+.split-canvas.single-pane
+  .dv-tabs-and-actions-container:has(.shared-head)
+  > :is(.dv-void-container, .dv-left-actions-container) {
   display: none;
 }
 .split-canvas.single-pane.thread-open > .split-dock .thread-group {
