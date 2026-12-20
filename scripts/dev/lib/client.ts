@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { readState } from "./lease.ts";
 import { bestEffort, sleep } from "./util.ts";
-import type { BootPhaseEvent } from "./types.ts";
+import type { BootPhaseEvent, StatusReport } from "./types.ts";
 
 export function resolveSocketPath(lock: string): string {
   const state = readState(lock);
@@ -42,14 +42,18 @@ export function supervisorRequest(
   });
 }
 
-export async function supervisorReachable(socketPath: string): Promise<boolean> {
-  if (!existsSync(socketPath)) return false;
+export async function supervisorStatus(socketPath: string, timeoutMs = 3000): Promise<Partial<StatusReport> | null> {
+  if (!existsSync(socketPath)) return null;
   try {
-    const res = await supervisorRequest(socketPath, "GET", "/status", undefined, 3000);
-    return res.status === 200;
+    const res = await supervisorRequest(socketPath, "GET", "/status", undefined, timeoutMs);
+    return res.status === 200 && res.body && typeof res.body === "object" ? (res.body as Partial<StatusReport>) : null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+export async function supervisorReachable(socketPath: string): Promise<boolean> {
+  return (await supervisorStatus(socketPath)) !== null;
 }
 
 export async function waitForSupervisor(socketPath: string, timeoutMs = 20_000): Promise<boolean> {
