@@ -1,5 +1,6 @@
 import { openDesktopBrowser } from "../../../chassis/src/desktop-browser.ts";
 import { returnToHost } from "../host-return.ts";
+import { connectorName } from "../keychain-state.ts";
 import { SettingState } from "./setting-state.ts";
 
 const SLACK_ERRORS: Record<string, string> = {
@@ -14,7 +15,6 @@ export type Api = (
   body?: unknown,
 ) => Promise<{ ok: boolean; status?: number; data?: any }>;
 export const context = { api: (async () => ({ ok: false })) as Api, orgScope: () => "" };
-export const connectorName = (id: string) => (id === "x" ? "X" : id.charAt(0).toUpperCase() + id.slice(1));
 export class SlackSetting extends SettingState {
   scope = "";
   collect() {
