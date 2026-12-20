@@ -3,7 +3,14 @@ import { userFacingFailureClause } from "../../core/failure-copy.ts";
 import type { KeychainApprovalView, KeychainApprovals } from "../../credentials/keychain-approval.ts";
 import { samePerson } from "../../directory/person.ts";
 import { automationDestination } from "../../core/turn-origin.ts";
-import { isSystemActor, type ActorAssertion, type Delivery, type Destination, type TurnRequest } from "../../types.ts";
+import {
+  isSystemActor,
+  type ActorAssertion,
+  type Delivery,
+  type Destination,
+  type PendingApproval,
+  type TurnRequest,
+} from "../../types.ts";
 import { errMessage } from "../../util/errors.ts";
 import {
   APPROVAL_ACTION_IDS,
@@ -23,7 +30,6 @@ import {
   toolCallView,
   type ApprovalDecision,
   type CardButton,
-  type PendingApproval,
 } from "../approval-cards.ts";
 import type { SurfaceAction } from "../contract.ts";
 import { codeFence } from "../../util/markdown.ts";

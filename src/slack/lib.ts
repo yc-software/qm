@@ -71,7 +71,6 @@ export {
   approvalCardDestination,
   approvalMessage,
   approvalDecisionMessage,
-  type StoredApproval,
   recoveredApprovalContext,
   createApprovalRegistry,
   withOrigin,
