@@ -99,7 +99,7 @@ describeTwoTenants("Discord workspace setup and delivery boundaries", (db) => {
           unansweredReply: async () => {},
           guestReply: async () => {},
           onAction: async () => {},
-          registerGroup: async (_group, roster) => {
+          registerGroup: async (_tenant, _group, roster) => {
             rosters.push(roster);
           },
           turns: {

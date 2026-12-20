@@ -1,3 +1,4 @@
+import { seedMembers, testMember } from "./support/directory-fixtures.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import "./support/auto-fake-sprites.ts";
 
@@ -208,10 +209,7 @@ test("regenerateTitle retitles from the visible transcript; a stranger gets null
   assert.equal(await app.regenerateTitle(sid, "intruder"), null);
   assert.equal(await app.regenerateTitle("does-not-exist", "U1"), null);
 
-  await app.upsertDirectory([
-    { principalId: "U1", displayName: "One", type: "internal" },
-    { principalId: "U2", displayName: "Two", type: "internal" },
-  ]);
+  await seedMembers(app, [testMember("U1", "One"), testMember("U2", "Two")]);
   const shared = (await app.spawnSession("U1", { scopeId: personalScope("U1") }))!.session;
   assert.equal((await app.addSessionParticipants(testTenant, shared.id, "U1", ["U2"], ["U2"])).status, "ok");
   await app.turn({

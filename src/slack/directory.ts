@@ -1,3 +1,4 @@
+import type { Tenant } from "../tenants/context.ts";
 import { companySlackActor, type ExternalSlackAccess } from "./external-access.ts";
 import {
   type ActorAssertion,
@@ -146,6 +147,7 @@ export interface Directory {
 }
 
 export function createDirectory(deps: {
+  tenant: Tenant;
   externalAccess?: ExternalSlackAccess;
   core: SlackCoreClient;
   ids: BotIdentity;
@@ -540,35 +542,38 @@ export function createDirectory(deps: {
         swallowAs("slack: bots.info for the app icon", undefined),
       );
     try {
-      const applied = await core.pushDirectory({
-        members,
-        membersSyncedAt: snap.fetchedAt,
-        ...(fetched
-          ? {
-              channels: fetched.channels,
-              partialChannels: fetched.partialChannels,
-              channelMembers: fetched.channelMembers,
-              channelRosterIds: fetched.channelRosterIds,
-              channelRevocations: fetched.channelRevocations,
-              channelsSyncedAt: fetched.fetchedAt,
-              ...(fetched.groupMembers
-                ? {
-                    groupMembers: fetched.groupMembers,
-                    groupIds: fetched.groupIds,
-                    groupRosterIds: fetched.groupRosterIds,
-                    groupObservedIds: fetched.groupObservedIds,
-                    groupsSyncedAt: fetched.groupsFetchedAt,
-                  }
-                : {}),
-            }
-          : {}),
-        ...(ids.ownWorkspaceUrl ? { workspaceUrl: ids.ownWorkspaceUrl } : {}),
-        ...(appIconUrl ? { appIconUrl } : {}),
-      });
+      const applied = await core.pushDirectory(
+        {
+          members,
+          membersSyncedAt: snap.fetchedAt,
+          ...(fetched
+            ? {
+                channels: fetched.channels,
+                partialChannels: fetched.partialChannels,
+                channelMembers: fetched.channelMembers,
+                channelRosterIds: fetched.channelRosterIds,
+                channelRevocations: fetched.channelRevocations,
+                channelsSyncedAt: fetched.fetchedAt,
+                ...(fetched.groupMembers
+                  ? {
+                      groupMembers: fetched.groupMembers,
+                      groupIds: fetched.groupIds,
+                      groupRosterIds: fetched.groupRosterIds,
+                      groupObservedIds: fetched.groupObservedIds,
+                      groupsSyncedAt: fetched.groupsFetchedAt,
+                    }
+                  : {}),
+              }
+            : {}),
+          ...(ids.ownWorkspaceUrl ? { workspaceUrl: ids.ownWorkspaceUrl } : {}),
+          ...(appIconUrl ? { appIconUrl } : {}),
+        },
+        deps.tenant,
+      );
       if (
         applied &&
         fetched?.listing &&
-        !(await core.pushDirectory({ channels: fetched.listing, channelsSyncedAt: fetched.fetchedAt }))
+        !(await core.pushDirectory({ channels: fetched.listing, channelsSyncedAt: fetched.fetchedAt }, deps.tenant))
       )
         return false;
       if (applied && fetched?.fullRosterFetchedAt !== undefined) lastFullRosterFetchAt = fetched.fullRosterFetchedAt;
@@ -787,6 +792,7 @@ export function createDirectory(deps: {
       if (info?.is_mpim) {
         if (
           !(await core.registerGroupRoster(
+            deps.tenant,
             channel,
             membership.publishMembers?.map((member) => member.externalId),
             groupObservedAt,
@@ -798,15 +804,18 @@ export function createDirectory(deps: {
       if (!info?.name || typeof info.is_private !== "boolean" || info.is_member === false || observedAt === undefined)
         return { audience: [actor, externalMarker()] };
       const memberIds = membership.directoryMemberIds;
-      const applied = await core.pushDirectory({
-        channels: [
-          { channelId: channel, name: info.name, isPrivate: info.is_private, isExternal: isExternallyShared(info) },
-        ],
-        channelMembers: (memberIds ?? []).map((principalId) => ({ channelId: channel, principalId })),
-        channelRosterIds: memberIds ? [channel] : [],
-        channelsSyncedAt: observedAt,
-        partialChannels: true,
-      });
+      const applied = await core.pushDirectory(
+        {
+          channels: [
+            { channelId: channel, name: info.name, isPrivate: info.is_private, isExternal: isExternallyShared(info) },
+          ],
+          channelMembers: (memberIds ?? []).map((principalId) => ({ channelId: channel, principalId })),
+          channelRosterIds: memberIds ? [channel] : [],
+          channelsSyncedAt: observedAt,
+          partialChannels: true,
+        },
+        deps.tenant,
+      );
       if (!applied) throw new Error("Slack channel membership was not persisted before admission");
     }
     return membership;

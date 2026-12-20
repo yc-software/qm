@@ -1,3 +1,4 @@
+import { seedMembers, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -34,7 +35,7 @@ test("a fire-and-forget web session keeps its brief on later turns and sends its
   const ongoing = (await turn(handedOff, "hello")).sessionId!;
   assert.ok((await turn(handedOff, "!sysprompt", true)).reply?.includes(`https://qm.example.com/s/${ongoing}`));
   assert.equal(await archived(ongoing), true, "handing off a chat that has messages archives it too");
-  await built.app.upsertDirectory([{ principalId: user, displayName: "Ada", type: "internal" }]);
+  await seedMembers(built.app, [testMember(user, "Ada")]);
   const reach = { senderId: user, senderScope: scopeId("personal", user), recipient: "Ada", text: "need a login" };
   await built.app.reachNow({ ...reach, tenant: ambientTenant(), sessionId: first.sessionId! });
   assert.equal(await archived(first.sessionId!), false, "messaging the person brings the session back");

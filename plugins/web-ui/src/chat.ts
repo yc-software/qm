@@ -7,6 +7,7 @@ import { viaLine } from "./via-label.ts";
 import { replyVersions, replyVersionsPanel, replyVersionsToggle, rowEntrySeqs } from "./reply-versions.ts";
 import { messageEntrySeqs, highlightMessage } from "./message-link.ts";
 import { appEditSlug } from "../../chassis/src/app-edit";
+import { clearsChat } from "../../chassis/src/main-chat";
 import { isConnectionReturn } from "./connection-return";
 import "./onboarding-welcome";
 import { MODEL_BUDGET_SPENT } from "./model-connect";
@@ -382,7 +383,7 @@ export function createChatSurface(
   let liveRow: AgentMessage | undefined;
   let replyDrafts = new Set<Item>();
   let slackReactions = collectReactions([], messageText);
-  const slackOutbox = new SlackOutbox();
+  const slackOutbox = new SlackOutbox(() => (chatState.host ? drawActiveChat() : readOnly.returnFailedSlackReplies()));
   const steerMessageCache = new WeakMap<WorkBlock["activity"], Array<{ seq: number; message: AgentMessage }>>();
 
   function prepareMessageRows(messages: AgentMessage[], live: AgentMessage | undefined): void {
@@ -563,6 +564,7 @@ export function createChatSurface(
     sideChats.dispose();
     transcriptViewport.dispose();
     transcriptRefreshGeneration++;
+    readOnly.returnFailedSlackReplies();
     readOnly.clear();
     preserveOutgoingWorkingDot(null);
     detachActiveChat();
@@ -923,11 +925,19 @@ export function createChatSurface(
   const stopAvatarWatch = onSpeakerAvatars(() => {
     drawActiveChat();
   });
-  const onPageHide = () => cleanupEphemeral(true);
+  const onPageHide = (): void => {
+    cleanupEphemeral(true);
+    readOnly.returnFailedSlackReplies();
+  };
   window.addEventListener("pagehide", onPageHide);
+  const holdUpdateWhileSlackSends = (event: Event): void => {
+    if (slackOutbox.sending()) event.preventDefault();
+  };
+  window.addEventListener("qm:prepare-update", holdUpdateWhileSlackSends);
 
   function dispose(): void {
     window.removeEventListener("pagehide", onPageHide);
+    window.removeEventListener("qm:prepare-update", holdUpdateWhileSlackSends);
     syncSubagentRowsRefresh(null);
     redrawHooks.delete(redrawForConnector);
     stopAvatarWatch();
@@ -1476,6 +1486,7 @@ export function createChatSurface(
 
   const readOnly = createReadOnlySession({
     slackOutbox,
+    inPane: () => Boolean(ctx.pane),
     resolvingApprovals: chatState.resolvingApprovals,
     loadApprovals,
     onRedraw: () => drawActiveChat(),
@@ -1658,9 +1669,11 @@ export function createChatSurface(
   }
 
   function earlierNotice(): TemplateResult {
+    const first = chatState.loadedPage?.page.items[0];
     return html`<div class="earlier-messages">
       <button
         class="earlier-messages-btn"
+        ?data-manual=${!!first && clearsChat(first)}
         ?disabled=${chatState.loadingEarlier}
         @click=${() => void loadEarlierMessages()}
       >
@@ -2092,6 +2105,7 @@ export function createChatSurface(
   }
 
   async function retryFailedSend(message: AgentMessage, index: number): Promise<void> {
+    if (readOnly.retrySlackMessage(message)) return;
     const agent = chatState.agent;
     if (!agent || agent.state.isStreaming || agent.state.messages[index] !== message) return;
     const failed = message as AgentMessage & { sendFailure?: string };
@@ -2230,11 +2244,18 @@ export function createChatSurface(
         userAttachmentBadge(attachment, attachments),
       );
       const failure = sendFailure
-        ? html`<div class="send-failure">
+        ? html`<div class="send-failure" role="alert">
             <span>${sendFailure}</span>
             <button class="btn compact" type="button" @click=${() => void retryFailedSend(message, index)}>
               ${icon(RefreshCw, 12)} Retry
             </button>
+            ${
+              readOnly.editableSlackMessage(message)
+                ? html`<button class="btn compact" type="button" @click=${() => readOnly.editSlackMessage(message)}>
+                    Edit
+                  </button>`
+                : nothing
+            }
           </div>`
         : nothing;
       if (ctx.inbox)
@@ -2249,7 +2270,7 @@ export function createChatSurface(
         });
       return html`
         <article
-          class="message-row user-row ${speaker && !sentByViewer(message) ? "named-user-row" : ""} ${inline ? "steered-row" : ""} ${fromSomeoneElse(message, appState.me?.user) ? "others-row" : ""} ${continuedSpeakerRows.has(message) ? "continued-row" : ""} ${slackOutbox.sending(message) ? "sending-row" : ""}"
+          class="message-row user-row ${speaker && !sentByViewer(message) ? "named-user-row" : ""} ${inline ? "steered-row" : ""} ${fromSomeoneElse(message, appState.me?.user) ? "others-row" : ""} ${continuedSpeakerRows.has(message) ? "continued-row" : ""} ${slackOutbox.holds(message) ? "sending-row" : ""}"
           data-index=${index}
           data-entry-seqs=${messageEntrySeqs(message).join(" ")}
         >

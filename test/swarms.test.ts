@@ -472,7 +472,7 @@ test("failed participant writes retain every sibling write before session cleanu
   const sweep = fixture.service.sweep();
   try {
     await entered;
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await until(async () => (await fixture.store.get(fixture.root.id))!.members[1]!.cleanupPending === true);
     await createSwarmService(fixture.serviceOptions).sweep();
     const session = (await fixture.sessions.getByThread(member!.threadRef))!;
     assert.ok(session);

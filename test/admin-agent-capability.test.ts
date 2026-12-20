@@ -1,3 +1,4 @@
+import { channelPair, groupPair, publicRoom, storeChannels, storeGroups } from "./support/directory-fixtures.ts";
 import { createAdminCall } from "../src/tools/admin.ts";
 import { createAgentTools } from "../src/agent/agent-tools.ts";
 import type { ToolContext } from "../src/tools/primitives.ts";
@@ -41,12 +42,10 @@ async function start() {
       apiBaseUrl: "http://core.example.test",
     }),
   );
-  await built.directory.replaceChannels(
-    [{ channelId: "C1", name: "agent-admin", isPrivate: false }],
-    [
-      { channelId: "C1", principalId: "admin-alice" },
-      { channelId: "C1", principalId: "U1" },
-    ],
+  await storeChannels(
+    built.directory,
+    [publicRoom("C1", "agent-admin")],
+    [channelPair("C1", "admin-alice"), channelPair("C1", "U1")],
   );
   const signOff = signOffs(built.sessions);
   const keychain = createKeychain({
@@ -673,10 +672,7 @@ for (const room of [scopeId("channel", "C1"), scopeId("group", "G1")]) {
   test(`Open admin reads and writes from ${room} preserve authority checks and posture vetoes`, async () => {
     const s = await start();
     try {
-      await s.built.directory.replaceGroups([
-        { groupId: "G1", principalId: "admin-alice" },
-        { groupId: "G1", principalId: "U1" },
-      ]);
+      await storeGroups(s.built.directory, [groupPair("G1", "admin-alice"), groupPair("G1", "U1")]);
       await s.built.config.setSharingPosture(ORG, "open");
       const cap = await capFor("admin-alice", { scope: room });
       const headers = { "x-agent-capability": cap, "content-type": "application/json" };
@@ -754,10 +750,7 @@ for (const room of [scopeId("personal", "admin-alice"), scopeId("channel", "C1")
   test(`retired bulk import is equally unsupported from ${room}`, async () => {
     const s = await start();
     try {
-      await s.built.directory.replaceGroups([
-        { groupId: "G1", principalId: "admin-alice" },
-        { groupId: "G1", principalId: "U1" },
-      ]);
+      await storeGroups(s.built.directory, [groupPair("G1", "admin-alice"), groupPair("G1", "U1")]);
       const cap = await capFor("admin-alice", { scope: room });
       for (const posture of ["isolated", "open"] as const) {
         await s.built.config.setSharingPosture(ORG, posture);
@@ -906,9 +899,10 @@ test("a guest in the room: a person's turn without an internal audience gets a t
       });
       assert.equal(turn.status, "ok", JSON.stringify(turn));
     };
-    await s.built.directory.replaceChannels(
-      ["C1", "C2"].map((channelId) => ({ channelId, name: channelId, isPrivate: false })),
-      ["C1", "C2"].map((channelId) => ({ channelId, principalId: "admin-alice" })),
+    await storeChannels(
+      s.built.directory,
+      ["C1", "C2"].map((channelId) => publicRoom(channelId, channelId)),
+      ["C1", "C2"].map((channelId) => channelPair(channelId, "admin-alice")),
     );
     await turnIn("C1", [{ externalId: "admin-alice" }, { externalId: "U1" }]);
     await turnIn("C2", [{ externalId: "admin-alice" }, { externalId: "visitor", isExternalGuest: true }]);

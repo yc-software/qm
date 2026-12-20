@@ -1,3 +1,4 @@
+import { seedMembers, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
@@ -141,10 +142,7 @@ test("a wake's reply in a web conversation replaces the agent's reply since the 
   const afterNarration = await subagentReply(newer);
   assert.deepEqual(afterNarration.body.supersedes, [answered.seq], "the newer task leaves the late result alone");
 
-  await built.app.upsertDirectory([
-    { principalId: "U1", displayName: "First", type: "internal" },
-    { principalId: "U2", displayName: "Second", type: "internal" },
-  ]);
+  await seedMembers(built.app, [testMember("U1", "First"), testMember("U2", "Second")]);
   const spawned = (await built.app.spawnSession("U1", { scopeId: personalScope("U1") }))!.session;
   assert.equal((await built.app.addSessionParticipants(testTenant, spawned.id, "U1", ["U2"], ["U2"])).status, "ok");
   const chat = { kind: "group" as const, channelRef: spawned.threadRef, threadRef: spawned.threadRef };

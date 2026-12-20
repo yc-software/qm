@@ -27,7 +27,13 @@ import { SHARE_ERROR_STATUS } from "./sharing.ts";
 import type { ScopeId, Session } from "../../types.ts";
 import { parseScopeId, personalScope, scopeId as makeScopeId } from "../../types.ts";
 import { botFirstEnabled } from "../../sessions/main-chat.ts";
-import { BOT_OVERVIEW, mainChatBot, mainChatThreadRef, PERSONAL_BOT } from "../../../plugins/chassis/src/main-chat.ts";
+import {
+  BOT_OVERVIEW,
+  MAIN_CHAT_TITLE,
+  mainChatBot,
+  mainChatThreadRef,
+  PERSONAL_BOT,
+} from "../../../plugins/chassis/src/main-chat.ts";
 import type { Skill, SkillResolution } from "../../skills/skill-store.ts";
 import type { ItemKind } from "../../sessions/items-schema.ts";
 import { compactItem } from "../../sessions/items.ts";
@@ -125,6 +131,22 @@ async function detachSession(ctx: ApiCtx): Promise<void> {
   return sendJson(res, 200, out);
 }
 
+async function clearMainChat(ctx: ApiCtx): Promise<void> {
+  const { res, app, body } = ctx;
+  const principalId = (body as { principalId?: unknown }).principalId;
+  if (typeof principalId !== "string" || !principalId) {
+    return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
+  }
+  const out = await app.clearMainChat(tenantOf(ctx), ctx.params.id!, principalId);
+  if (!out) return sendJson(res, 404, { error: "not_found" });
+  if (!out.cleared)
+    return sendJson(res, 409, {
+      error: "busy",
+      message: "Finish any work, approvals or goals in this chat, then try clearing it again.",
+    });
+  return sendJson(res, 200, out);
+}
+
 async function cancelSessionGoal(ctx: ApiCtx): Promise<void> {
   const { res, app, body } = ctx;
   const principalId = (body as { principalId?: unknown }).principalId;
@@ -197,6 +219,7 @@ async function spawnMainChat(
     return sendJson(res, 404, { error: "not_found", message: "no such bot" });
   const out = await app.spawnSession(principalId, { scopeId: scope, threadRef });
   if (!out) return sendJson(res, 403, { error: "forbidden", message: "you can't start a conversation there" });
+  if (!out.session.title) await deps.sessions.updateTitle(out.session.id, MAIN_CHAT_TITLE);
   if ((out.session.personaId ?? null) !== personaId) {
     const worn = await app.personas?.assign(principalId, out.session, personaId);
     if (worn?.status !== "ok") return sendJson(res, 404, { error: "not_found", message: "no such bot" });
@@ -1651,6 +1674,7 @@ export const surfaceRoutes: ReadonlyArray<Route<ApiCtx>> = [
     { method: "POST", path: "/v1/sessions", browser: true, auth: "source", handle: spawnWebSession },
     { method: "POST", path: "/v1/sessions/:id/fork", browser: true, auth: "source", handle: forkSession },
     { method: "POST", path: "/v1/sessions/:id/detach", browser: true, auth: "source", handle: detachSession },
+    { method: "POST", path: "/v1/sessions/:id/clear", browser: true, auth: "source", handle: clearMainChat },
     { method: "POST", path: "/v1/sessions/:id/goal/cancel", browser: true, auth: "source", handle: cancelSessionGoal },
     { method: "POST", path: "/v1/sessions/:id/goal/resume", browser: true, auth: "source", handle: resumeSessionGoal },
     { method: "POST", path: "/v1/sessions/:id", browser: true, auth: "source", handle: patchSession },

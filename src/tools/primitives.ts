@@ -60,6 +60,7 @@ import type { MonitorBroker, BackgroundWatchResult, BackgroundUnwatchResult } fr
 import { appEntrypoint, type DeployService, type DeployFile, type ExpectedApp } from "../deploy/deploy-service.ts";
 import { appUrlOf, isPublicApp } from "../deploy/deploy-store.ts";
 import { carriesGitMetadata } from "../deploy/deploy-fs.ts";
+import { approvalMemory, readApprovalPolicy } from "../auto-pilot/approval-policy.ts";
 import { createAutoPilot, type AutoPilot, type AutoPilotTurn } from "../auto-pilot/service.ts";
 import type { LiveEditSaved } from "../deploy/live-edits.ts";
 import { createAppFiles, type AppFiles } from "./app-files.ts";
@@ -239,6 +240,7 @@ export interface ToolContext extends SurfaceToolDeps {
   sessionSyscalls?: SessionSyscalls;
   humanTurn?: boolean;
   toolOutput?: Pick<ToolOutputStore, "inlineTokens" | "save">;
+  scratchAvailable: boolean;
   execute(
     command: string,
     opts?: {
@@ -832,6 +834,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     tracePhase("exec.credentials", () => materializeCredentials(...args));
 
   const context: ToolContext = {
+    scratchAvailable: Boolean(deps.provisionScratch),
     ...(deps.admin ? { admin: deps.admin } : {}),
     ...(deps.selfApi ? { selfApi: deps.selfApi } : {}),
     ...(deps.toolOutput ? { toolOutput: deps.toolOutput } : {}),
@@ -1579,20 +1582,15 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       collect: async (dir, sandboxId) =>
         filesUnder(await collectTree(deps.sandbox, (await machine(sandboxId)).handle, dir), dir),
       ownNotebook: async () => (await context.memoryRead()) ?? "",
-      approvalFacts: async () => {
-        if (!memory) throw new Error("memory is not available on this turn");
-        const access = deps.memoryAccess;
-        const orgs = (access?.read ?? []).filter((scope) => scope.startsWith("org:"));
-        const scopes = [...new Set([...(access?.write ? [access.write] : []), ...orgs])];
-        const notebooks = await Promise.all(
-          scopes.map(async (scope) => {
-            const read = await readMemoryNotebook(memory, scope);
-            const texts = "facts" in read ? read.facts.map((fact) => fact.text) : read.content.split("\n");
-            return texts.map((text) => ({ text, org: scope.startsWith("org:") }));
-          }),
-        );
-        return notebooks.flat();
-      },
+      approvalPolicy: (repo) =>
+        readApprovalPolicy(
+          deps.tenant,
+          repo,
+          deps.controlClaims,
+          memory,
+          deps.config,
+          approvalMemory(deps.memoryAccess, deps.memoryScopeId),
+        ),
       searchMemory: async (query, limit) => {
         const found = await context.memorySearch(query, limit);
         if (!found) throw new Error("memory is not available on this turn");

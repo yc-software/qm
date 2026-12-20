@@ -405,7 +405,7 @@ async function fixture(
 ) {
   const core = new FakeCore();
   core.externalParticipants = options.externalParticipants ?? false;
-  const started = withTenant(TENANT, () =>
+  const started = withTenant(TENANT, (tenant) =>
     startSlackPlugin(
       {
         botToken: "xoxb-test",
@@ -421,7 +421,7 @@ async function fixture(
         ...(options.personaApp ? { accountId: `persona:${options.personaApp}`, personaId: options.personaApp } : {}),
       },
       core,
-      TENANT,
+      tenant,
     ),
   );
   const app = FakeApp.instances.at(-1)!;

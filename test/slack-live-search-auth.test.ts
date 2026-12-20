@@ -1,3 +1,4 @@
+import { testTenant } from "./support/test-tenant.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
@@ -370,6 +371,7 @@ test("live search enforces room visibility floor across public, private, group D
 test("directory internalChannelMembers reuses one conversations.members fetch for guest and audience checks", async () => {
   let memberPages = 0;
   const dir = createDirectory({
+    tenant: testTenant,
     core: {} as never,
     ids: {
       ownTeamId: "T1",

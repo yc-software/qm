@@ -1,3 +1,12 @@
+import {
+  channelPair,
+  privateRoom,
+  publicRoom,
+  seedChannels,
+  seedMembers,
+  testChannel,
+  testMember,
+} from "./support/directory-fixtures.ts";
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
@@ -38,7 +47,7 @@ describe("GET /v1/directory/resolve (agent looks up a teammate's mention id)", a
     });
     await new Promise<void>((resolve) => server.listen(0, resolve));
     base = `http://localhost:${(server.address() as AddressInfo).port}`;
-    await built.app.upsertDirectory([
+    await seedMembers(built.app, [
       { principalId: "carol@acme.com", displayName: "Carol Example", type: "internal", slackId: "U0CAROL" },
       { principalId: "alice@acme.com", displayName: "Alice", type: "internal", slackId: "U0ALICE" },
       { principalId: "jordan@acme.com", displayName: "Jordan", type: "internal", slackId: "U0JORDAN" },
@@ -53,10 +62,7 @@ describe("GET /v1/directory/resolve (agent looks up a teammate's mention id)", a
   const get = (path: string) => fetch(`${base}${path}`, { headers: { "x-agent-capability": cap } });
 
   it("membership reads require source authentication and report only persisted channel members", async () => {
-    await built.app.upsertChannels(
-      [{ channelId: "CPUBLIC", name: "public", isPrivate: false }],
-      [{ channelId: "CPUBLIC", principalId: "carol@acme.com" }],
-    );
+    await seedChannels(built.app, [publicRoom("CPUBLIC", "public")], [channelPair("CPUBLIC", "carol@acme.com")]);
     for (const [channel, principal, member] of [
       ["CPUBLIC", "carol@acme.com", true],
       ["CPUBLIC", "alice@acme.com", false],
@@ -72,18 +78,16 @@ describe("GET /v1/directory/resolve (agent looks up a teammate's mention id)", a
   });
 
   it("channel lookup offers public channels and private ones the person is in, exact name first, then prefix matches", async () => {
-    await built.app.upsertChannels(
+    await seedChannels(
+      built.app,
       [
-        { channelId: "CPUBLIC", name: "public", isPrivate: false },
-        { channelId: "CPUB", name: "pub", isPrivate: false },
-        { channelId: "CLAUNCH", name: "launch-pub", isPrivate: false },
-        { channelId: "CSECRET", name: "pub-secret", isPrivate: true },
-        { channelId: "COTHER", name: "pub-other-team", isPrivate: true },
+        publicRoom("CPUBLIC", "public"),
+        publicRoom("CPUB", "pub"),
+        publicRoom("CLAUNCH", "launch-pub"),
+        privateRoom("CSECRET", "pub-secret"),
+        privateRoom("COTHER", "pub-other-team"),
       ],
-      [
-        { channelId: "CSECRET", principalId: "carol@acme.com" },
-        { channelId: "COTHER", principalId: "alice@acme.com" },
-      ],
+      [channelPair("CSECRET", "carol@acme.com"), channelPair("COTHER", "alice@acme.com")],
     );
     const path = `/v1/directory/channels?principalId=${encodeURIComponent("carol@acme.com")}&q=%23pub`;
     assert.equal((await fetch(`${base}${path}`)).status, 401);
@@ -107,13 +111,13 @@ describe("GET /v1/directory/resolve (agent looks up a teammate's mention id)", a
   });
 
   it("recovers the mention id from the principal id in slack-id identity mode (no slackId field)", async () => {
-    await built.app.upsertDirectory([{ principalId: "U0SLACKID", displayName: "Morgan", type: "internal" }]);
+    await seedMembers(built.app, [testMember("U0SLACKID", "Morgan")]);
     const res = await get("/v1/directory/resolve?q=Morgan");
     assert.equal(res.status, 200);
     const { matches } = (await res.json()) as { matches: Array<{ principalId: string; slackId?: string }> };
     assert.equal(matches.length, 1);
     assert.equal(matches[0]!.slackId, "U0SLACKID");
-    await built.app.upsertDirectory([
+    await seedMembers(built.app, [
       { principalId: "carol@acme.com", displayName: "Carol Example", type: "internal", slackId: "U0CAROL" },
       { principalId: "alice@acme.com", displayName: "Alice", type: "internal", slackId: "U0ALICE" },
       { principalId: "jordan@acme.com", displayName: "Jordan", type: "internal", slackId: "U0JORDAN" },
@@ -122,13 +126,13 @@ describe("GET /v1/directory/resolve (agent looks up a teammate's mention id)", a
   });
 
   it("does not fabricate a mention id from a principal id that isn't Slack-id-shaped", async () => {
-    await built.app.upsertDirectory([{ principalId: "USER123", displayName: "Pat", type: "internal" }]);
+    await seedMembers(built.app, [testMember("USER123", "Pat")]);
     const res = await get("/v1/directory/resolve?q=Pat");
     assert.equal(res.status, 200);
     const { matches } = (await res.json()) as { matches: Array<{ principalId: string; slackId?: string }> };
     assert.equal(matches.length, 1);
     assert.equal(matches[0]!.slackId, undefined, "a too-short id (U+6) must not be mistaken for a mention handle");
-    await built.app.upsertDirectory([
+    await seedMembers(built.app, [
       { principalId: "carol@acme.com", displayName: "Carol Example", type: "internal", slackId: "U0CAROL" },
       { principalId: "alice@acme.com", displayName: "Alice", type: "internal", slackId: "U0ALICE" },
       { principalId: "jordan@acme.com", displayName: "Jordan", type: "internal", slackId: "U0JORDAN" },
@@ -172,7 +176,7 @@ describe("GET /v1/directory/resolve (agent looks up a teammate's mention id)", a
         body: raw,
       });
     };
-    await built.app.upsertChannels([{ channelId: "C_OTHER", name: "other" }], [], 10);
+    await seedChannels(built.app, [testChannel("C_OTHER", "other")], [], 10);
     const body = {
       channels: [{ channelId: "C_LIVE", name: "live", isPrivate: true }],
       channelMembers: [{ channelId: "C_LIVE", principalId: "U1" }],
@@ -293,14 +297,11 @@ describe("qualification membership readiness with signed portal identity enforce
     const portalSecret = "readiness-portal-key-distinct-from-source";
     const originalPortalSecret = process.env.PORTAL_IDENTITY_SECRET;
     const app = buildApp(testConfig({ signingSecret: SECRET }));
-    await app.app.upsertDirectory([
+    await seedMembers(app.app, [
       { principalId: process.env.LIVE_E2E_ADMIN_PRINCIPAL || "admin-alice", displayName: "Admin", type: "internal" },
       { principalId: "qa@example.com", displayName: "QA", type: "internal", slackId: "UQA" },
     ]);
-    await app.app.upsertChannels(
-      [{ channelId: "CQA", name: "qa", isPrivate: false }],
-      [{ channelId: "CQA", principalId: "qa@example.com" }],
-    );
+    await seedChannels(app.app, [publicRoom("CQA", "qa")], [channelPair("CQA", "qa@example.com")]);
     const server = createServer(app.app, {
       ...testCore(app),
       replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),

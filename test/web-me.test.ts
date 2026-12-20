@@ -1,3 +1,5 @@
+import { storeMembers, testMember } from "./support/directory-fixtures.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import "./support/auto-fake-sprites.ts";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
@@ -50,7 +52,7 @@ async function me(cookie: string, at = base): Promise<Record<string, unknown>> {
 }
 
 test("/me describes the signed-in person, the company and the web app's settings, in the relay's shape", async () => {
-  await built.app.setDirectoryWorkspace({
+  await built.app.setDirectoryWorkspace(testTenant, {
     workspaceUrl: "https://acme.slack.com",
     appIconUrl: "https://avatars.slack-edge.com/app_72.png",
   });
@@ -190,19 +192,19 @@ test("/me carries the activity seeds set on the organization, and a rejected wri
 
 test("/me names another person in the directory as the teammate, skipping the asker, bots and guests", async () => {
   const cookie = browserSessionCookie("bob@example.com", { name: "Bob" });
-  await built.directory.replace([
-    { principalId: "bob@example.com", displayName: "Bob", type: "internal" },
+  await storeMembers(built.directory, [
+    testMember("bob@example.com", "Bob"),
     { principalId: "BOT", displayName: "Abe Bot", type: "internal", isBot: true },
     { principalId: "guest@example.com", displayName: "Ada Guest", type: "guest" },
   ]);
   assert.equal((await me(cookie)).teammate, undefined);
-  await built.directory.replace([
-    { principalId: "bob@example.com", displayName: "Bob", type: "internal" },
-    { principalId: "zoe@example.com", displayName: "Zoe Park", type: "internal" },
-    { principalId: "cy@example.com", displayName: " Cy Lin ", type: "internal" },
+  await storeMembers(built.directory, [
+    testMember("bob@example.com", "Bob"),
+    testMember("zoe@example.com", "Zoe Park"),
+    testMember("cy@example.com", " Cy Lin "),
   ]);
   assert.equal((await me(cookie)).teammate, "Cy Lin");
-  await built.directory.replace([]);
+  await storeMembers(built.directory, []);
 });
 
 test("/me says whether the person ever typed in a web chat, not on other chat hosts or in prompts QM wrote", async () => {

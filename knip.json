@@ -47,6 +47,8 @@
         "test/**/*.test.mjs",
         "runtime.js",
         "runtime-preload.cjs",
+        "live.js",
+        "live-preload.cjs",
         "recorder.js",
         "recorder-preload.cjs",
         "pill.js",

@@ -1,5 +1,6 @@
 import { isAgentReply, type Item, proseText } from "./items.ts";
 import { answersPersonInChat, isPersonAuthored, isSessionTurn, sessionTurnOrigin } from "../core/turn-origin.ts";
+import type { FeatureFlagStore } from "../feature-flags.ts";
 import type { ScopePinResult } from "../api/app-types.ts";
 import type { SessionMailbox, SessionMessage } from "./session-mailbox.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
@@ -241,7 +242,7 @@ export function sessionContextOf(input: OrchestratorInput): SpawnMeta {
   };
 }
 
-const SESSION_MESSAGE_DEPTH_CAP = 8;
+export const SESSION_MESSAGE_DEPTH_CAP = 8;
 const READ_DEFAULT_LIMIT = 30;
 const SESSION_LIST_LIMIT = 50;
 const HIDDEN_PARENT =
@@ -318,7 +319,7 @@ interface SessionSummary {
   pinned?: boolean;
 }
 
-type SessionListResult = { ok: true; sessions: SessionSummary[] } | { ok: false; message: string };
+type SessionListResult = { ok: true; sessions: SessionSummary[]; omitted?: number } | { ok: false; message: string };
 
 type SessionPinActionResult =
   { ok: true; scopeId: ScopeId; sessionId: string; pinned: boolean } | { ok: false; message: string };
@@ -395,6 +396,7 @@ export interface SessionSyscallsFactory {
 
 export interface SessionSyscallDeps {
   mailbox: SessionMailbox;
+  featureFlags?: Pick<FeatureFlagStore, "enabled">;
   enabled?: (actorId: string) => Promise<boolean>;
   sessions: Pick<
     SessionStore,
@@ -439,10 +441,12 @@ export interface SessionSyscallDeps {
         scopeId: ScopeId;
         forkOf?: string;
         text?: string;
+        displayText?: string;
         title?: string;
         origin?: OrchestratorInput["origin"];
         sessionSenderId?: string;
         delegatingRunId?: string;
+        personaId?: string;
       },
     ): Promise<{ session: Session; refused?: string } | { error: string }>;
     listPins?(
@@ -495,7 +499,7 @@ function renderSubagentTask(input: { title: string; parentTitle: string; task: s
   ].join("\n");
 }
 
-function renderSubagentMessage(sender: { title: string; sessionId: string }, text: string): string {
+export function renderSubagentMessage(sender: { title: string; sessionId: string }, text: string): string {
   return [
     `<subagent-message from="${xmlAttrEscape(sender.title)}" fromSessionId="${sender.sessionId}">`,
     xmlEscape(text.trim()),
@@ -1164,7 +1168,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                 personaVia: via,
                 ...(binding.request.surfaceOrigin ? { surfaceOrigin: binding.request.surfaceOrigin } : {}),
                 ...(isolation ? { isolation } : {}),
-                ...(binding.mainChat || input.persistent ? { persistent: true } : {}),
+                ...(input.persistent ? { persistent: true } : {}),
               };
               if (!existing?.spawnMeta) {
                 await deps.sessions.setParentSession(child.id, binding.session.id);
@@ -1571,7 +1575,11 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           ]);
           const pinnedIds = new Set(pinViews.flatMap((view) => view?.sessions.map((s) => s.id) ?? []));
           const candidates = allListed.filter(
-            (s) => s.scopeId === binding.scopeId && isSidebarSession(s) && !s.archived,
+            (s) =>
+              s.scopeId === binding.scopeId &&
+              isSidebarSession(s) &&
+              !s.archived &&
+              (!binding.mainChat || s.personaId === binding.request.personaId),
           );
           const visible = await filterByParticipants(candidates, audience.members);
           const recent = visible
@@ -1585,7 +1593,8 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
             current: session.id === binding.session.id,
             ...(pinnedIds.has(session.id) ? { pinned: true } : {}),
           }));
-          return { ok: true, sessions };
+          const omitted = visible.length - recent.length;
+          return { ok: true, sessions, ...(omitted > 0 ? { omitted } : {}) };
         },
         async pin(input) {
           return mutatePin("pin", input);
@@ -1610,6 +1619,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           if (!input.fork && !text)
             return { ok: false, message: "new requires `text`: the new session's first message." };
           if (text && text.length > 16_000) return { ok: false, message: "text exceeds 16000 characters" };
+          const coordinated = binding.mainChat === true && !input.fork;
           const out = await conversations
             .start(binding.request.actor.id, {
               scopeId: binding.scopeId,
@@ -1618,7 +1628,9 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
               ...(binding.request.runId ? { delegatingRunId: binding.request.runId } : {}),
               ...(input.fork ? { forkOf: binding.session.id } : {}),
               ...(text ? { text } : {}),
+              ...(coordinated ? { reportTo: binding.session.id } : {}),
               ...(input.title?.trim() ? { title: input.title.trim() } : {}),
+              ...(coordinated && binding.request.personaId ? { personaId: binding.request.personaId } : {}),
             })
             .catch((error: unknown) => ({ error: errMessage(error) }));
           if ("error" in out) return { ok: false, message: out.error };

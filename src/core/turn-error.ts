@@ -32,14 +32,27 @@ export type ProviderErrorCode =
   | "transient"
   | "unknown";
 
+export interface OwnKeyFailure {
+  provider: string;
+  code: ProviderErrorCode;
+  message: string;
+}
+
 export class ProviderTurnError extends Error {
   readonly code: ProviderErrorCode;
   readonly retryable: boolean;
   readonly status?: number;
   readonly raw: string;
+  readonly ownKeyFailure?: OwnKeyFailure;
   constructor(
     message: string,
-    info: { code: ProviderErrorCode; retryable: boolean; status?: number | undefined; raw: string },
+    info: {
+      code: ProviderErrorCode;
+      retryable: boolean;
+      status?: number | undefined;
+      raw: string;
+      ownKeyFailure?: OwnKeyFailure | undefined;
+    },
   ) {
     super(message);
     this.name = "ProviderTurnError";
@@ -47,6 +60,7 @@ export class ProviderTurnError extends Error {
     this.retryable = info.retryable;
     if (info.status !== undefined) this.status = info.status;
     this.raw = info.raw;
+    if (info.ownKeyFailure) this.ownKeyFailure = info.ownKeyFailure;
   }
 }
 

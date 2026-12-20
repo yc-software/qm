@@ -500,6 +500,7 @@ function settingsNav(section: string): TemplateResult {
         (group) => html`
           <div class="settings-nav-label">${group.label}</div>
           ${group.views
+            .filter((view) => can("admin") || OWNER_VIEWS.has(view))
             .filter((view) => view !== "connectors" || !appState.me?.appConnections)
             .map((view) => navItem(view, section))}
         `,
