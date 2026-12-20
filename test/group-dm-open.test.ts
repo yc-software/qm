@@ -1,3 +1,4 @@
+import { storeGroups } from "./support/directory-fixtures.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -563,7 +564,7 @@ describe("directory resolution by Slack id", () => {
 describe("directory group upsert", () => {
   it("makes a just-opened group resolvable and its members visible at once", async () => {
     const store = createPostgresDirectoryStore(testDatabaseUrl());
-    await store.replaceGroups([]);
+    await storeGroups(store, []);
     assert.equal((await store.resolveGroupByParticipants(["a", "b"], "slack")).kind, "none");
 
     await store.upsertGroup(testTenant, "C-new", ["a", "b"], "slack");

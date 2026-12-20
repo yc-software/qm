@@ -1,3 +1,4 @@
+import { channelPair, privateRoom, storeChannels, storeMembers, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import { testTenant } from "./support/test-tenant.ts";
 
@@ -250,15 +251,16 @@ test("without control/controlClaims wired, every control method returns CONTROL_
 test("native publish and setAppPublic fail closed once a guest joins the room mid-turn", async () => {
   const { built, control } = build();
   const c1 = scopeId("channel", "C1");
-  await built.directory.replace([
-    { principalId: "U1", displayName: "U1", type: "internal" },
-    { principalId: "U2", displayName: "U2", type: "internal" },
+  await storeMembers(built.directory, [
+    testMember("U1"),
+    testMember("U2"),
     { principalId: "G1", displayName: "Guest", type: "guest" },
   ]);
   const sync = (ids: string[]) =>
-    built.directory.replaceChannels(
-      [{ channelId: "C1", name: "eng", isPrivate: true }],
-      ids.map((principalId) => ({ channelId: "C1", principalId })),
+    storeChannels(
+      built.directory,
+      [privateRoom("C1", "eng")],
+      ids.map((principalId) => channelPair("C1", principalId)),
       Date.now(),
       ["C1"],
       [],

@@ -1,4 +1,4 @@
-import { seedMembers } from "./support/directory-fixtures.ts";
+import { channelPair, privateRoom, publicRoom, seedMembers, storeChannels } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import { test, mock, type TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -64,9 +64,10 @@ async function fixture(t: TestContext) {
     })),
   );
   const roster = (ids: string[]) =>
-    b.directory.replaceChannels(
-      [{ channelId: "public-room", name: "public-room", isPrivate: false }],
-      ids.map((principalId) => ({ channelId: "public-room", principalId })),
+    storeChannels(
+      b.directory,
+      [publicRoom("public-room", "public-room")],
+      ids.map((principalId) => channelPair("public-room", principalId)),
     );
   await roster(["alice", "bob"]);
   await b.config.setSharingPosture("org:default-org", "open");
@@ -312,9 +313,10 @@ for (const isPrivate of [false, true]) {
     test(`HTTP Open cron opt-out stops owner credentials before materialization (${isPrivate ? "private" : "public"}, ${veto})`, async (t) => {
       const b = await fixture(t);
       assert.ok(b.keychain);
-      await b.directory.replaceChannels(
+      await storeChannels(
+        b.directory,
         [{ channelId: "public-room", name: "public-room", isPrivate }],
-        ["alice", "bob"].map((principalId) => ({ channelId: "public-room", principalId })),
+        ["alice", "bob"].map((principalId) => channelPair("public-room", principalId)),
       );
       const credential = await b.keychain.save({
         ownerId: "alice",
@@ -355,9 +357,10 @@ for (const isPrivate of [false, true]) {
 test("HTTP private channel cron runs without its owner's keychain once the conversation isn't Open", async (t) => {
   const b = await fixture(t);
   assert.ok(b.keychain);
-  await b.directory.replaceChannels(
-    [{ channelId: "public-room", name: "private-room", isPrivate: true }],
-    ["alice", "bob"].map((principalId) => ({ channelId: "public-room", principalId })),
+  await storeChannels(
+    b.directory,
+    [privateRoom("public-room", "private-room")],
+    ["alice", "bob"].map((principalId) => channelPair("public-room", principalId)),
   );
   await b.config.setSharingPosture("org:default-org", "isolated");
   const credential = await b.keychain.save({

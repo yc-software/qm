@@ -1,4 +1,4 @@
-import { seedMembers } from "./support/directory-fixtures.ts";
+import { channelPair, seedMembers, storeChannels } from "./support/directory-fixtures.ts";
 import { execFile } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -425,9 +425,10 @@ test("room/shared-chat Git URLs enforce live roomAudience, shared-chat scopeVers
       { principalId: "G1", displayName: "Guest", type: "guest" },
     ]);
     const seed = (members: string[], opts: { isPrivate?: boolean; isExternal?: boolean; rosterKnown?: boolean } = {}) =>
-      f.directory.replaceChannels(
+      storeChannels(
+        f.directory,
         [{ channelId: "C1", name: "priv", isPrivate: opts.isPrivate ?? true, isExternal: opts.isExternal ?? false }],
-        members.map((principalId) => ({ channelId: "C1", principalId })),
+        members.map((principalId) => channelPair("C1", principalId)),
         undefined,
         opts.rosterKnown === false ? [] : ["C1"],
       );
@@ -478,7 +479,7 @@ test("room/shared-chat Git URLs enforce live roomAudience, shared-chat scopeVers
       ["guest-joined", () => seed(["U1", "U2", "G1"])],
       ["unconfirmed", () => seed(["U1", "U2"], { rosterKnown: false })],
       ["external", () => seed(["U1", "U2"], { isExternal: true })],
-      ["deleted", () => f.directory.replaceChannels([], [], undefined, [])],
+      ["deleted", () => storeChannels(f.directory, [], [], undefined, [])],
       ["actor-left", () => seed(["U2"])],
     ];
     for (const [label, mutate] of cases) {
