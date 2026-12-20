@@ -111,7 +111,7 @@ export interface SlackCoreClient {
   ackRunDelivery(runId: string): Promise<void>;
   reportRunEditRef(runId: string, editRef: string): Promise<void>;
   getApproval(requestId: string): Promise<StoredApprovalView | null>;
-  pushDirectory(body: DirectoryPush): Promise<boolean>;
+  pushDirectory(body: DirectoryPush, tenant: Tenant): Promise<boolean>;
   registerGroupRoster(
     tenant: Tenant,
     groupId: string,
@@ -344,9 +344,12 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
       };
     },
 
-    async pushDirectory(body) {
+    async pushDirectory(body, tenant) {
       if (body.workspaceUrl)
-        await deps.app.setDirectoryWorkspace({ workspaceUrl: body.workspaceUrl, appIconUrl: body.appIconUrl ?? null });
+        await deps.app.setDirectoryWorkspace(tenant, {
+          workspaceUrl: body.workspaceUrl,
+          appIconUrl: body.appIconUrl ?? null,
+        });
       let applied = true;
       if (body.members) applied = (await deps.app.upsertDirectory(body.members, body.membersSyncedAt)) && applied;
       if (body.channels) {

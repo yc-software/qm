@@ -41,7 +41,7 @@ export function createDirectorySync(
   pg: PgPool,
   orgId: string,
 ): Pick<DirectoryStore, "replace" | "replaceChannels" | "setWorkspace" | "replaceGroups" | "upsertGroup"> {
-  const { q, pool } = pg;
+  const { pool } = pg;
 
   async function swapIfChanged(
     hashCol: string,
@@ -248,12 +248,12 @@ export function createDirectorySync(
       );
     },
 
-    async setWorkspace(meta) {
-      await q(
-        `INSERT INTO directory_meta (org_id, workspace_url, app_icon_url, updated_at) VALUES ($1, $2, $3, $4)
+    async setWorkspace(tenant, meta) {
+      await pg.forTenant(tenant).query(
+        `INSERT INTO directory_meta (tenant_id, org_id, workspace_url, app_icon_url, updated_at) VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (tenant_id, org_id) DO UPDATE SET workspace_url = EXCLUDED.workspace_url,
            app_icon_url = COALESCE(EXCLUDED.app_icon_url, directory_meta.app_icon_url), updated_at = EXCLUDED.updated_at`,
-        [orgId, meta.workspaceUrl, meta.appIconUrl, Date.now()],
+        [tenant.id, orgId, meta.workspaceUrl, meta.appIconUrl, Date.now()],
       );
     },
 

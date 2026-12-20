@@ -66,7 +66,8 @@ function fixture(t: TestContext) {
         registerGroupRoster: (tenant, id, ids, at) => store.upsertGroup(tenant, id, ids, "slack", at),
         holdDirectorySync: async (_team: string, fn: (lost: Promise<void>) => Promise<boolean>) =>
           fn(new Promise(() => {})),
-        pushDirectory: async (body: Parameters<SlackCoreClient["pushDirectory"]>[0]) => {
+        pushDirectory: async (body, tenant) => {
+          assert.equal(tenant, testTenant);
           if (state.rejectPush) {
             pushes.push(body);
             return false;
