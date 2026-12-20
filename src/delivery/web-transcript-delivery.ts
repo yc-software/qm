@@ -39,10 +39,32 @@ function classify(d: Delivery): Disposition {
 
 const transcribed = (type: string): boolean => type === "web";
 
-function viaBody(d: Delivery, via: string): Record<string, unknown> {
-  const sourceTitle = d.provenance?.sourceTitle?.trim();
+export function viaBody(
+  d: Delivery,
+  via: string,
+  fallbackTitle?: string,
+): { via: string; sourceTitle?: string; sourceId?: string } {
+  const sourceTitle = d.provenance?.sourceTitle?.trim() || fallbackTitle?.trim();
   const sourceId = d.provenance?.sourceId;
   return { via, ...(sourceTitle ? { sourceTitle } : {}), ...(sourceId ? { sourceId } : {}) };
+}
+
+export async function appendAndAnnounce(
+  sessions: Pick<SessionStore, "appendDelivery" | "participantsOf">,
+  states: Pick<SessionStateBus, "emit"> | undefined,
+  session: { id: string; threadRef: string },
+  turnId: string,
+  item: NewItem,
+): Promise<void> {
+  if (!(await sessions.appendDelivery({ sessionId: session.id, turnId }, item)) || !states) return;
+  const participants = await sessions.participantsOf(session.id);
+  states.emit({
+    threadRef: session.threadRef,
+    sessionId: session.id,
+    state: "idle",
+    at: Date.now(),
+    ...(participants.length ? { participants } : {}),
+  });
 }
 
 export function withWebTranscriptDeliveries(
@@ -92,18 +114,7 @@ export function withWebTranscriptDeliveries(
         },
       };
     }
-    const inserted = await sessions.appendDelivery({ sessionId: session.id, turnId }, item);
-    if (!inserted) return true;
-    if (states) {
-      const participants = await sessions.participantsOf(session.id);
-      states.emit({
-        threadRef: session.threadRef,
-        sessionId: session.id,
-        state: "idle",
-        at: Date.now(),
-        ...(participants.length ? { participants } : {}),
-      });
-    }
+    await appendAndAnnounce(sessions, states, session, turnId, item);
     return true;
   };
 

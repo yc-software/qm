@@ -281,6 +281,25 @@ test("the agent's own Slack posts replayed as overheard entries never become use
   assert.equal(forkCutSeq(items, live, 2), 5);
 });
 
+test("the agent's Slack post from another conversation shows as a reply labeled with where it came from", () => {
+  const body = { overheard: true, sourceRole: "agent", via: "conversation", sourceTitle: "Release desktop" };
+  const items: Item[] = [
+    item("UserMessage", { seq: 1, createdAt: 1, text: "merge it?", body: { name: "Alice Example" } }),
+    item("UserMessage", {
+      seq: 2,
+      createdAt: 2,
+      text: "Merged.",
+      externalId: "2.0",
+      body: { ...body, personaId: "p1" },
+    }),
+  ];
+  const [, posted] = itemsToMessages(items, MODEL) as Array<Record<string, unknown>>;
+  assert.deepEqual(
+    [posted?.role, posted?.content, posted?.via, posted?.viaTitle, posted?.personaId],
+    ["assistant", [{ type: "text", text: "Merged." }], "conversation", "Release desktop", "p1"],
+  );
+});
+
 test("a message_revision marker renders as a system note and badges the original bubble", () => {
   const items: Item[] = [
     item("UserMessage", { createdAt: 100, text: "original", externalId: "100.1", body: { name: "Alice Example" } }),

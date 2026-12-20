@@ -2394,6 +2394,18 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
     pending = [];
     deliveryFiles = [];
   };
+  const flushViaPost = (
+    e: Item,
+    text: string,
+    timing?: { startedAt?: number; finishedAt?: number },
+    stopped = false,
+  ): void => {
+    flushWork(text, e.createdAt, true, timing, stopped, [e.seq]);
+    const delivered = out.at(-1) as AssistantWork;
+    delivered.via = e.body.via as string;
+    if (typeof e.body.sourceTitle === "string") delivered.viaTitle = e.body.sourceTitle;
+    if (typeof e.body.sourceId === "string" && e.body.sourceId) delivered.viaId = e.body.sourceId;
+  };
   for (const e of items) {
     if (e.turnId !== turn.id) turn = { id: e.turnId, start: out.length };
     const text = e.text ?? "";
@@ -2444,6 +2456,10 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
         posted = false;
         spillHeldPosts();
         flushWork("", e.createdAt);
+        if (typeof e.body.via === "string" && text.trim()) {
+          flushViaPost(e, text);
+          tagPersona(e, out.slice(-1));
+        }
         continue;
       }
       const steered = e.kind === "SteeringMessage";
@@ -2474,11 +2490,7 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
       if (typeof e.body.via === "string" && text.trim()) {
         spillHeldPosts();
         flushWork("", e.createdAt);
-        flushWork(text, e.createdAt, true, timing, stopped, [e.seq]);
-        const delivered = out.at(-1) as AssistantWork;
-        delivered.via = e.body.via;
-        if (typeof e.body.sourceTitle === "string") delivered.viaTitle = e.body.sourceTitle;
-        if (typeof e.body.sourceId === "string" && e.body.sourceId) delivered.viaId = e.body.sourceId;
+        flushViaPost(e, text, timing, stopped);
       } else if (text || pending.length || heldPosts.size || stopped) {
         spillHeldPosts();
         if (posted && text) {

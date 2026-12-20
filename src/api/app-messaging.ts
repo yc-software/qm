@@ -26,6 +26,7 @@ import {
 } from "../reach/reach.ts";
 import { signInMembers } from "../directory/sign-in-members.ts";
 import { hasRevisionEvents, recordMessageRevisions } from "../slack/message-revisions.ts";
+import { recordSlackPostInThreadSession } from "../delivery/slack-thread-echo.ts";
 import { answerWebContextRequest } from "./web-context.ts";
 import { availableRuntimeError, validateRuntimeChoice } from "./runtime-config.ts";
 import { assertWatch, verifiedWatchSession } from "../cron/watch.ts";
@@ -492,6 +493,10 @@ export function createMessagingMethods(
     },
     async ackDelivery(id, slackApiMs, messageTs) {
       await deps.deliveries.ack(id, Date.now(), slackApiMs, messageTs);
+      if (messageTs)
+        void recordSlackPostInThreadSession(deps, id, messageTs).catch(
+          reportFailureAs("delivery: thread session echo", undefined),
+        );
     },
     async failDelivery(id, reason) {
       const approvalId = (await deps.deliveries.get(id))?.destination.commandApprovalId;
@@ -694,6 +699,9 @@ export function createMessagingMethods(
       if (input.sessionId && extra.recipient)
         await surfaceFiredSession(deps.sessions, input.sessionId, extra.recipient.principalId);
       const sender = await deps.directory.get(input.senderId).catch(() => null);
+      const sourceSession =
+        input.sessionId && baseDestination.type === "slack" ? await deps.sessions.get(input.sessionId) : null;
+      const idempotencyKey = `reach:${randomUUID()}`;
       const { persona } = input.currentDestination ?? {};
       if (persona) baseDestination = wornOn(baseDestination, persona, slackAppOf(input.currentDestination!));
       const delivery = await reachEnqueue({
@@ -707,7 +715,19 @@ export function createMessagingMethods(
           ),
         ),
         text: input.text ?? "",
-        idempotencyKey: `reach:${randomUUID()}`,
+        idempotencyKey,
+        ...(sourceSession
+          ? {
+              provenance: {
+                trigger: "conversation",
+                surface: input.turn?.surface ?? sourceSession.surface ?? "unknown",
+                fireKey: idempotencyKey,
+                sourceScopeId: sourceSession.scopeId,
+                sourceThreadRef: sourceSession.threadRef,
+                sourceSessionId: sourceSession.id,
+              },
+            }
+          : {}),
         ...(input.attachments?.length ? { attachments: input.attachments } : {}),
         ...(!input.react && !input.delete && sender?.displayName ? { attributeAs: sender.displayName } : {}),
       });
