@@ -16,7 +16,7 @@ import { tracePhase } from "../../../plugins/chassis/src/error-reporting.ts";
 import { isObj } from "../../util/objects.ts";
 import { GOAL_INBOX_POLL_MS, goalInboxHeld, GOAL_SWARM_HELD_NOTE, takeGoalMessages } from "../goal.ts";
 import {
-  toolLabelOf,
+  screenReleaseKey,
   toolResultProvenance,
   unscreenedNotice,
   UNSCREENED_PREFIX,
@@ -236,7 +236,7 @@ export function createRecorder(ref: ToolContextRef) {
                 command: tool,
                 reason: "Security screen quarantined this tool's output — release it to the agent?",
                 kind: "approval",
-                approvalKey: `security-screen-release:${toolLabelOf(tool)}`,
+                approvalKey: screenReleaseKey(tool),
                 grantModes: { session: false, always: false },
               });
             ref.pausedOnApproval = true;
