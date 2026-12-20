@@ -6,7 +6,7 @@
   --feed-gap: 12px;
   --feed-indent: calc(var(--feed-face) + var(--feed-gap));
   --feed-text: color-mix(in srgb, var(--foreground) 88%, var(--muted-foreground));
-  --feed-tint: color-mix(in srgb, var(--awaiting-dot, var(--warning)) 7%, var(--background));
+  --feed-tint: color-mix(in srgb, var(--awaiting-dot, var(--warning)) 4.5%, var(--background));
 }
 .thread-group .split-pane-chat:has(.feed-chat) {
   --chat-pad: 18px;
@@ -639,6 +639,23 @@
   border-bottom: 1px solid var(--split-strip-line, var(--border));
 }
 
+.split-pane-chat:has(.feed-chat) .composer-wrap {
+  border-radius: 16px;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.05);
+}
+.split-pane-chat:has(.feed-chat) .chat-bottom-dock > .channel-strip {
+  width: min(var(--content-w), calc(100% - 32px));
+  margin: 0 auto -1px;
+  padding: 7px 12px;
+  border: 1px solid var(--border);
+  border-bottom: 0;
+  border-radius: 12px 12px 0 0;
+  background: var(--background);
+}
+.split-pane-chat:has(.feed-chat) .chat-bottom-dock > .channel-strip + .composer-wrap {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
 .split-pane-chat:has(.feed-chat) .composer-approval-panel.docked {
   --ask: var(--awaiting-dot, var(--warning));
   padding: 10px 12px 12px;
