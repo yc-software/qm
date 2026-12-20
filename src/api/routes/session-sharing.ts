@@ -1,6 +1,7 @@
 import { collectBytes } from "../../util/bytes.ts";
 import { randomUUID } from "node:crypto";
 import {
+  openSessionShare,
   sharedMessages,
   type SessionShare,
   type SharedAttachment,
@@ -105,15 +106,20 @@ async function createShare(ctx: ApiCtx): Promise<void> {
 
 async function openShare(ctx: ApiCtx, external: boolean): Promise<SessionShare | 403 | 404> {
   const { deps, app, params, url } = ctx;
-  const share = await deps.sessionShares.get(params.token!);
-  if (!share || share.audience !== (external ? "external" : "internal")) return 404;
-  await deps.identity.refresh();
+  const share = await openSessionShare(
+    {
+      shares: deps.sessionShares,
+      identity: deps.identity,
+      canViewSession: (sessionId, principalId) => app.canViewSessionSnapshot(sessionId, principalId),
+    },
+    params.token!,
+    external ? "external" : "internal",
+  );
+  if (!share) return 404;
   if (!external) {
     const viewer = ctx.actor?.p ?? url.searchParams.get("viewer");
     if (!viewer || !deps.identity.isInternal(deps.identity.classify(viewer))) return 403;
   }
-  if (!deps.identity.isInternal(deps.identity.classify(share.createdBy))) return 404;
-  if (!(await app.canViewSessionSnapshot(share.sessionId, share.createdBy))) return 404;
   return share;
 }
 

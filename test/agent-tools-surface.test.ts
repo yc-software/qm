@@ -48,10 +48,13 @@ test("the surface tool registers only when surfaceTools is on, and post/read_thr
   assert.equal(posted.body.deliveryId, "d1");
   assert.equal(posted.tool, "slack");
 
+  const elsewhere = textOut(await call(slack, { action: "read_thread", channel: "D9", ts: "1.1" }));
+  assert.match(elsewhere, /^\[not read\]/, "a thread elsewhere is refused, not answered with this one");
   await call(slack, { action: "read_thread" });
-  const read = emitted.find((e) => e.kind === "ToolResult" && e.body.action === "read_thread")!;
-  assert.equal(read.body.ok, true);
-  assert.equal(read.body.count, 0);
+  const reads = emitted.filter((e) => e.kind === "ToolResult" && e.body.action === "read_thread");
+  assert.equal(reads.length, 2);
+  assert.equal(reads[1]!.body.ok, true);
+  assert.equal(reads[1]!.body.count, 0);
 });
 
 test("finish_silently leaves waiting mail unread on any surface", async () => {

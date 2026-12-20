@@ -86,7 +86,7 @@ import {
 } from "./sandbox/sandbox-resources.ts";
 import { createModelVerifier, type ModelVerifier } from "./model/model-verification.ts";
 import { createAwsRoleBroker, type AwsRoleBroker } from "./auth/aws-role-broker.ts";
-import type { SessionShare, SessionShareStore } from "./sessions/session-share.ts";
+import { openSessionShare, type SessionShare, type SessionShareStore } from "./sessions/session-share.ts";
 import { createModelOverlayStore } from "./model/model-overlay-store.ts";
 import { mkdirSync } from "node:fs";
 import type { StagedEnvelope } from "./slack/envelope-staging.ts";
@@ -2261,6 +2261,7 @@ export function buildApp(
       ? (await personalRuntimeAccess({ deps: runtimeDeps }, actorId))?.authorize
       : undefined;
   };
+  const sessionShares = artifactMap<SessionShare>("session_shares");
   const sessionMailbox = createSessionMailbox(artifactMap<SessionMessage>("session_mailbox", ["recipientId", "wake"]));
   const sessionSyscalls = createSessionSyscalls({
     personas,
@@ -2277,6 +2278,16 @@ export function buildApp(
     authorize: (target, request) => canActInScope(request, target.scopeId),
     reaches: (target, request, from) => ambientWakeReaches(sessions, request, target, from),
     roomAudience: (capability) => app.roomAudience(capability),
+    openInternalShare: (token) =>
+      openSessionShare(
+        {
+          shares: sessionShares,
+          identity,
+          canViewSession: (sessionId, principalId) => app.canViewSessionSnapshot(sessionId, principalId),
+        },
+        token,
+        "internal",
+      ),
     conversations: {
       search: (input) => app.searchConversations(input),
       list: (viewer) => app.listSessions(viewer),
@@ -3556,7 +3567,7 @@ export function buildApp(
     drain,
     uiState,
     ...(apns ? { apns } : {}),
-    sessionShares: artifactMap<SessionShare>("session_shares"),
+    sessionShares,
     sessionShareBytes:
       config.snapshotStore === "s3" && config.s3Bucket
         ? createS3DurableByteStore({

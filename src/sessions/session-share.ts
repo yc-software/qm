@@ -1,5 +1,6 @@
 import { isAgentReply, isHidden, isOverheard, isUserItem, type Item } from "./items.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
+import type { IdentityService } from "../identity/identity-service.ts";
 
 export interface SharedAttachment {
   id: string;
@@ -25,6 +26,22 @@ export interface SessionShare {
 }
 
 export type SessionShareStore = DurableMap<SessionShare>;
+
+export async function openSessionShare(
+  deps: {
+    shares: Pick<SessionShareStore, "get">;
+    identity: Pick<IdentityService, "refresh" | "isInternal" | "classify">;
+    canViewSession(sessionId: string, principalId: string): Promise<boolean>;
+  },
+  token: string,
+  audience: SessionShare["audience"],
+): Promise<SessionShare | null> {
+  const share = await deps.shares.get(token);
+  if (!share || share.audience !== audience) return null;
+  await deps.identity.refresh();
+  if (!deps.identity.isInternal(deps.identity.classify(share.createdBy))) return null;
+  return (await deps.canViewSession(share.sessionId, share.createdBy)) ? share : null;
+}
 
 interface ProjectedMessage {
   turnId?: string;

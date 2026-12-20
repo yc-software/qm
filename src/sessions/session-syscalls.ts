@@ -10,6 +10,8 @@ import type { CapabilityClaims } from "../auth/capability-token.ts";
 import { selfReadAudience } from "../auth/self-read-audience.ts";
 import { sleep } from "../util/async.ts";
 import { pgTextSafe, snippet } from "../util/text.ts";
+import { linkedConversation } from "../util/conversation-links.ts";
+import type { SessionShare } from "./session-share.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
 import { randomUUID } from "node:crypto";
@@ -431,6 +433,7 @@ export interface SessionSyscallDeps {
   validateRuntime?: (input: SessionOpenInput, scopeId: ScopeId) => Promise<void>;
   defaultModel?: (scopeId: ScopeId) => Promise<string>;
   roomAudience: (capability: CapabilityClaims) => Promise<{ internalRoom: boolean; members: Principal[] }>;
+  openInternalShare?: (token: string) => Promise<SessionShare | null>;
   conversations?: {
     search?: CoreSearch["search"];
     list(viewer: CapabilityClaims): Promise<Session[]>;
@@ -458,6 +461,12 @@ export interface SessionSyscallDeps {
     pin?(tenant: Tenant, scope: ScopeId, sessionId: string, viewer: CapabilityClaims): Promise<ScopePinResult>;
     unpin?(tenant: Tenant, scope: ScopeId, sessionId: string, viewer: CapabilityClaims): Promise<ScopePinResult>;
   };
+}
+
+function renderedLines(lines: readonly string[], maxChars: number): string {
+  const rendered = lines.join("\n");
+  if (!rendered) return "[no readable entries yet]";
+  return rendered.length > maxChars ? `…${rendered.slice(rendered.length - maxChars)}` : rendered;
 }
 
 function autoTitle(task: string): string {
@@ -766,7 +775,8 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
 
       async function resolveTarget(ref: string, writing = false, current?: Session): Promise<Session | string> {
         const missing = missingTarget(ref);
-        const trimmed = ref.trim();
+        const link = linkedConversation(ref);
+        const trimmed = link && "sessionId" in link ? link.sessionId : ref.trim();
         if (!trimmed) return missing;
         const visible = (session: Session | null) =>
           session && sessionVisibleTo(binding.request, session) ? session : null;
@@ -1453,10 +1463,35 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
             const swarmRefusal = sidebarRefusal();
             if (swarmRefusal) return { ok: false, message: swarmRefusal };
           }
-          const target = await resolveTarget(input.target, false, current);
-          if (typeof target === "string") return { ok: false, message: target };
           const limit = Math.min(Math.max(1, input.limit ?? READ_DEFAULT_LIMIT), 200);
           const maxChars = Math.min(Math.max(200, input.maxChars ?? READ_DEFAULT_MAX_CHARS), READ_MAX_CHARS_CEILING);
+          const link = linkedConversation(input.target);
+          if (link && "shareToken" in link) {
+            if (binding.request.actor.type !== "internal" || !(await liveAudience()))
+              return {
+                ok: false,
+                message: "internal share links open only in a conversation where everyone is internal.",
+              };
+            const share = await deps.openInternalShare?.(link.shareToken);
+            if (!share)
+              return {
+                ok: false,
+                message: `no internal share matches "${input.target}", or its creator can no longer see that conversation.`,
+              };
+            return {
+              ok: true,
+              mode: "transcript",
+              sessionId: link.shareToken,
+              title: "Shared conversation",
+              status: "idle",
+              rendered: renderedLines(
+                share.messages.slice(-limit).map((message) => `${message.role} ${message.text}`),
+                maxChars,
+              ),
+            };
+          }
+          const target = await resolveTarget(input.target, false, current);
+          if (typeof target === "string") return { ok: false, message: target };
           if (!(await deps.sessions.getForParticipant(target.id, binding.request.actor.id)))
             return { ok: false, message: missingTarget(input.target) };
           if (deps.reaches && !(await deps.reaches(target, binding.request, binding.session)))
@@ -1475,8 +1510,6 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
             if (!text) continue;
             lines.push(`${item.kind}#${item.seq} ${snippet(text, 300)}`);
           }
-          let rendered = lines.join("\n");
-          if (rendered.length > maxChars) rendered = `…${rendered.slice(rendered.length - maxChars)}`;
           const activity = await sessionActivity(deps, target);
           return {
             ok: true,
@@ -1485,7 +1518,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
             title: visibleTitle(target),
             status: activity?.status ?? "idle",
             ...(activity && !input.peer ? { activity } : {}),
-            rendered: rendered || "[no readable entries yet]",
+            rendered: renderedLines(lines, maxChars),
           };
         },
         async liveSubagents() {
