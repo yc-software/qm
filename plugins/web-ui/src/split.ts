@@ -41,7 +41,7 @@ import { personaName, sessionPersonaChip } from "./personas";
 import { botDetailsShown, botHeaderTpl, isMainChat, sessionBot, type RailBot } from "./bot-details";
 import { BotChip } from "./bot-header";
 import { channelHeadKey, channelHeadTpl, threadHeadKey, threadHeadTpl } from "./shared-header";
-import { notePosted, timelineChannel } from "./channel-timeline";
+import { notePosted, timelineChannel, timelineKey } from "./channel-timeline";
 import { channelOf, type Channel } from "./channels";
 import { messageText } from "./core-bridge";
 import { fireAndForgetMark } from "./fire-and-forget";
@@ -241,7 +241,9 @@ function buildDock(): DockviewApi {
   api.onDidLayoutChange(() => {
     const wasSingle = host.classList.contains("single-pane");
     host.classList.toggle("single-pane", pagePanes());
-    host.classList.toggle("thread-open", threadPane() !== null);
+    const threaded = threadPane() !== null;
+    if (host.classList.contains("thread-open") !== threaded) queueMicrotask(renderList);
+    host.classList.toggle("thread-open", threaded);
     for (const panel of api.panels) panel.group.element.classList.toggle("thread-group", isThreadPane(panel));
     if (wasSingle !== host.classList.contains("single-pane")) {
       for (const actions of groupActions) actions.draw();
@@ -573,6 +575,28 @@ export function timelinePaneScope(): string | null {
   return panel ? (panelParams(panel).timeline ?? null) : null;
 }
 
+let drawnTimeline = "";
+
+export function redrawTimelinePane(): void {
+  const panel = timelinePane();
+  const conversation = panel && paneContents.get(panel.id)?.conversation;
+  if (!panel || !conversation) {
+    drawnTimeline = "";
+    return;
+  }
+  const channel = timelineChannel(panelParams(panel).timeline);
+  const thread = threadPaneSessionId() ?? "";
+  const key = `${panel.id}|${thread}|${appState.me?.user ?? ""}|${channel ? timelineKey(channel) : ""}`;
+  if (key === drawnTimeline) return;
+  const opened = thread && !drawnTimeline.startsWith(`${panel.id}|${thread}|`);
+  drawnTimeline = key;
+  conversation.redraw();
+  if (opened)
+    requestAnimationFrame(() =>
+      paneContents.get(panel.id)?.element.querySelector(".feed-post.active")?.scrollIntoView({ block: "nearest" }),
+    );
+}
+
 export function closeThreadPane(): void {
   const panel = threadPane();
   if (panel) closePanels([panel]);
@@ -591,13 +615,15 @@ export function openTimelineInCanvas(scopeId: string): boolean {
   if (showing) {
     closeThreadPane();
     activatePanel(showing);
-    return true;
+  } else {
+    const replaced = [...dockApi.panels];
+    const fresh = addPane({ scopeId, timeline: scopeId });
+    for (const panel of replaced) dockApi.removePanel(panel);
+    fresh.api.setActive();
+    persist();
   }
-  const replaced = [...dockApi.panels];
-  const fresh = addPane({ scopeId, timeline: scopeId });
-  for (const panel of replaced) dockApi.removePanel(panel);
-  fresh.api.setActive();
-  persist();
+  sessionsState.openingKey = null;
+  renderList();
   return true;
 }
 

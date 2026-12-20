@@ -1,6 +1,6 @@
 import "./channels.css";
 import { html, nothing, render, type TemplateResult } from "lit";
-import { Clock, FileText, Lock, MessagesSquare, Plus, Rocket, Settings2, Users } from "lucide";
+import { Check, Clock, FileText, Lock, MessagesSquare, Plus, Rocket, Settings2, Users } from "lucide";
 import { errMessage } from "../../chassis/src/errors";
 import { openPersonaChat } from "./bot-chat";
 import {
@@ -18,8 +18,8 @@ import { credentialExposureMessage, exposureConfirmTpl, updatePersonaAccess } fr
 import { BOT_STATE_LABELS } from "./bot-presence";
 import { canSharePersona } from "./bot-types";
 import { reportHandledError } from "./browser-errors";
-import { postAsker } from "./channel-timeline";
-import { channelBotAvatar, channelGlyph, openChannel, startsSessions, type Channel } from "./channels";
+import { postAsker, timelinePeople } from "./channel-timeline";
+import { channelBotAvatar, channelGlyph, channelTitle, openChannel, startsSessions, type Channel } from "./channels";
 import { liveTimer, whenLabel } from "./chat-row";
 import type { CoreSession } from "./core-bridge";
 import { cronNextFire, describeSchedule, formatCronDateTime } from "./cron-format";
@@ -39,14 +39,7 @@ import { previewFile } from "./file-open.ts";
 import { pickFiles, uploadFile } from "./file-upload";
 import { groupAvatarStackTpl } from "./group-avatars";
 import { icon } from "./icons";
-import {
-  chatRoom,
-  onChatMembersChange,
-  openMembersDialog,
-  peopleNames,
-  type ChatMember,
-  type ChatRoom,
-} from "./members";
+import { chatRoom, openMembersDialog, peopleNames, type ChatMember, type ChatRoom } from "./members";
 import { fetchPersona } from "./personas";
 import { loadScopeBots, openSession, renderList, rowLead, scopeSessionFooter, sessionTitle } from "./sessions";
 import { appState, orgName, personasState } from "./shell-state";
@@ -61,7 +54,6 @@ const LISTED_SESSIONS = 8;
 const resources = new Map<string, ScopeResourcesView>();
 let loadedScope: string | null = null;
 let loadError = "";
-let watchingMembers = false;
 let browsed: string | null = null;
 type Adding = { scope: string; busy: boolean; confirm: { id: string; message: string } | null };
 let adding: Adding | null = null;
@@ -94,12 +86,6 @@ export function browseChannel(scopeId: string | null): void {
 }
 
 function load(channel: Channel): void {
-  if (!watchingMembers) {
-    watchingMembers = true;
-    onChatMembersChange(() => {
-      if (loadedScope) renderList();
-    });
-  }
   if (loadedScope === channel.scopeId) return;
   const scope = channel.scopeId;
   loadedScope = scope;
@@ -266,6 +252,7 @@ function sessionLine(session: CoreSession, live: ReadonlySet<string>): TemplateR
   const mark = rowIndicators(session, live);
   const asker = postAsker(session);
   const open = threadPaneSessionId() === session.id;
+  const lead = rowLead(session, mark, false);
   return html`<div class="session-row ${open ? "active" : ""}" data-session-id=${session.id}>
     <button
       type="button"
@@ -273,7 +260,9 @@ function sessionLine(session: CoreSession, live: ReadonlySet<string>): TemplateR
       aria-current=${open ? "true" : nothing}
       @click=${() => void openSession(session)}
     >
-      <span class="row-lead">${rowLead(session, mark, false)}</span>
+      <span class="row-lead"
+        >${lead === nothing ? html`<span class="channel-rested">${icon(Check, 13)}</span>` : lead}</span
+      >
       <span class="channel-line-text">
         <span class="tl" dir="auto">${sessionTitle(session)}</span>
         <span class="channel-line-sub" dir="auto"
@@ -308,16 +297,19 @@ function routineLine(cron: ScopeResourcesView["crons"][number]): TemplateResult 
       <span class="row-lead">${icon(Clock, 14)}</span>
       <span class="channel-line-text">
         <span class="tl" dir="auto">${cronTitle(cron)}</span>
-        <span class="channel-line-sub" dir="auto"
-          >${next === null ? describeSchedule(cron.schedule) : `Next ${formatCronDateTime(next, Date.now(), cron.schedule.timezone)}`}</span
-        >
+        <span class="channel-line-sub" dir="auto">${describeSchedule(cron.schedule)}</span>
       </span>
+      ${
+        next === null
+          ? nothing
+          : html`<span class="row-when">${formatCronDateTime(next, Date.now(), cron.schedule.timezone)}</span>`
+      }
     </button>
   </div>`;
 }
 
 function peopleTpl(channel: Channel, room: ChatRoom | null): TemplateResult | typeof nothing {
-  const people = room?.members ?? [];
+  const people = channelPeople(channel);
   if (!people.length) return nothing;
   const named = people.slice(0, NAMED_PEOPLE).map((person) => ({ displayName: person.displayName.split(" ")[0]! }));
   const rest = people.length - named.length;
@@ -445,11 +437,14 @@ function detailsTpl(channel: Channel, live: ReadonlySet<string>): TemplateResult
     .filter((cron) => !cron.archived && cron.enabled)
     .sort((a, b) => (cronNextFire(a) ?? Infinity) - (cronNextFire(b) ?? Infinity))
     .map(routineLine);
-  const sessions = sessionLines(channel.work, live);
+  const sessions = sessionLines(
+    startsSessions(channel) ? channel.work : channel.work.filter((session) => session.parentSessionId),
+    live,
+  );
   return html`
     ${detailsTopTpl(
       html`<span class="channel-details-glyph">${channelGlyph(channel, 18)}</span>`,
-      channel.name,
+      channelTitle(channel),
       html`${icon(channel.isPrivate ? Lock : Users, 11)}${[
         people.length ? `${people.length} ${people.length === 1 ? "person" : "people"}` : "",
         visibility(channel),
@@ -515,7 +510,8 @@ export function drawChannelDetails(
 }
 
 export function channelPeople(channel: Channel): readonly ChatMember[] {
-  return channelRoom(channel)?.members ?? [];
+  const listed = channelRoom(channel)?.members ?? channel.members;
+  return listed.length ? listed : timelinePeople(channel);
 }
 
 export function headerBots(channel: Channel): Array<Pick<BotWork, "bot" | "state">> {

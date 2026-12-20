@@ -8,6 +8,7 @@ import {
   PERSONAL_BOT,
   railAvatar,
   railBotOf,
+  railBots,
   showBotDetails,
   type BotWork,
 } from "./bot-details";
@@ -26,7 +27,9 @@ import {
   shownSessions,
   startNewChat,
 } from "./sessions";
-import { personasState } from "./shell-state";
+import { chatRoom } from "./members";
+import { appState, personasState } from "./shell-state";
+import { samePrincipal } from "./speaker-layout";
 import { focusedPaneSession, openTimelineInCanvas, singlePaneScopeId, timelinePaneScope } from "./split";
 
 type Member = NonNullable<CoreContext["groupMembers"]>[number];
@@ -133,6 +136,29 @@ export function channelGlyph(channel: Pick<Channel, "scopeId" | "name">, size: n
 }
 
 export const startsSessions = (channel: Pick<Channel, "scopeId">): boolean => !isSharedChatScope(channel.scopeId);
+
+type Titled = Pick<Channel, "scopeId" | "kind" | "name" | "members" | "sessions">;
+
+export function channelOthers(channel: Titled): readonly Member[] {
+  if (channel.kind !== "group") return [];
+  const viewer = appState.me?.user;
+  const room = chatRoom(channel.scopeId, channel.sessions[0]?.id ?? null);
+  return (room?.members ?? channel.members).filter((member) => !samePrincipal(member.principalId, viewer));
+}
+
+export function mentionNames(scopeId: string | null): string[] {
+  const channel = currentChannels().find((candidate) => candidate.scopeId === scopeId);
+  const room = channel && chatRoom(channel.scopeId, channel.sessions[0]?.id ?? null);
+  const people = (room?.members ?? channel?.members ?? []).map((member) => member.displayName);
+  return [...railBots().map((bot) => bot.name), ...people, ...people.map((name) => name.split(" ")[0]!)];
+}
+
+export function channelTitle(channel: Titled): string {
+  const others = channelOthers(channel);
+  if (!others.length) return channel.name;
+  if (others.length === 1) return others[0]!.displayName;
+  return others.map((member) => member.displayName.split(" ")[0]).join(", ");
+}
 
 export async function openChannel(channel: Channel): Promise<void> {
   showBotDetails(true);

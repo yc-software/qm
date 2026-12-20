@@ -41,7 +41,7 @@
   background: transparent;
   color: var(--row-quiet);
   font: inherit;
-  font-size: var(--font-13-5);
+  font-size: 13.5px;
   text-align: left;
   cursor: pointer;
   transition: background-color 0.14s ease;
@@ -160,7 +160,7 @@
 }
 .channel-line-by {
   color: var(--muted-foreground);
-  font-size: var(--font-12-5);
+  font-size: 11.5px;
 }
 .channel-line:disabled {
   cursor: default;
@@ -183,7 +183,7 @@
   background: none;
   color: var(--foreground);
   font: inherit;
-  font-size: var(--session-title-size);
+  font-size: 13px;
   line-height: 1.35;
   text-align: left;
   text-decoration: none;
@@ -212,7 +212,7 @@
 }
 .channel-line-sub {
   color: var(--muted-foreground);
-  font-size: var(--font-12-5);
+  font-size: 12px;
 }
 .channel-line-sub:empty {
   display: none;

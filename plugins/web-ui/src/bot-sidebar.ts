@@ -2,8 +2,10 @@ import { html, nothing, render, type TemplateResult } from "lit";
 import { live as liveValue } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
 import { ChevronDown, ChevronRight, EllipsisVertical, Lock, Plus, Search } from "lucide";
+import { SHARED_BOT } from "../../chassis/src/main-chat";
 import {
   askingSessions,
+  botKeyIn,
   botKeyOf,
   botOpenError,
   botOpening,
@@ -23,7 +25,16 @@ import { botDropHandlers, SESSION_DRAG_TYPE } from "./bot-drop";
 import { BOT_STATE_LABELS, isBusy, type BotState } from "./bot-presence";
 import { browsedScope, drawChannelDetails } from "./channel-details";
 import { drawChannelTabs } from "./channel-tabs";
-import { activeChannel, channelBotAvatar, channelGlyph, currentChannels, openChannel, type Channel } from "./channels";
+import {
+  activeChannel,
+  channelBotAvatar,
+  channelGlyph,
+  channelOthers,
+  channelTitle,
+  currentChannels,
+  openChannel,
+  type Channel,
+} from "./channels";
 import { groupAvatarStackTpl } from "./group-avatars";
 import type { CoreSession } from "./core-bridge";
 import { icon } from "./icons";
@@ -42,8 +53,9 @@ import {
   toggleSessionMenu,
 } from "./sessions";
 import { switchView } from "./shell";
-import { appState, personasState } from "./shell-state";
-import { threadPaneSessionId } from "./split";
+import { onChatMembersChange } from "./members";
+import { appState, botRailLayout, personasState } from "./shell-state";
+import { redrawTimelinePane, threadPaneSessionId } from "./split";
 import { tip } from "./tooltip";
 
 const AVATAR_SIZE = 40;
@@ -63,18 +75,28 @@ interface Contact {
 const foldsOpen = new Set<string>();
 let query = "";
 
-function contactOf(bot: RailBot, sessions: readonly CoreSession[], live: ReadonlySet<string>): Contact {
+onChatMembersChange(() => {
+  if (botRailLayout()) renderList();
+});
+
+function contactOf(
+  bot: RailBot,
+  sessions: readonly CoreSession[],
+  live: ReadonlySet<string>,
+  shared: readonly CoreSession[],
+): Contact {
   const recent = [...sessions].sort((a, b) => activityOf(b) - activityOf(a));
   const main = mainChatOf(bot.key, sessions);
   const spoken = recent.find((session) => session !== main || replyPreviews.has(session.id));
+  const everywhere = [...recent, ...shared];
   return {
     bot,
     said: [main, ...recent].map((session) => session && replyPreviews.get(session.id)).find(Boolean) ?? "",
-    working: recent.find((session) => session !== main && rowIndicators(session, live).working) ?? null,
-    asking: askingSessions(sessions, live)[0] ?? null,
+    working: everywhere.find((session) => session !== main && rowIndicators(session, live).working) ?? null,
+    asking: askingSessions(everywhere, live)[0] ?? null,
     unread: recent.some(showsUnread),
     at: spoken ? activityOf(spoken) : 0,
-    presence: railPresence(bot, sessions, live),
+    presence: railPresence(bot, everywhere, live),
   };
 }
 
@@ -191,10 +213,11 @@ function quietLabel(count: number, noun: string): string {
 
 function channelRow(channel: Channel, active: boolean): TemplateResult {
   const busy = channel.bots.filter((entry) => isBusy(entry.state));
-  const unread = channel.sessions.filter(showsUnread).length;
+  const unread = active ? 0 : channel.sessions.filter(showsUnread).length;
   const group = channel.kind === "group";
-  const label = `${group ? "Open" : "Open channel"} ${channel.name}${unread ? `, ${unread} unread` : ""}`;
-  const faces = group ? groupAvatarStackTpl(channel.members) : nothing;
+  const name = channelTitle(channel);
+  const label = `${group ? "Open" : "Open channel"} ${name}${unread ? `, ${unread} unread` : ""}`;
+  const faces = group ? groupAvatarStackTpl(channelOthers(channel)) : nothing;
   return html`<button
     class="channel-row ${active ? "active" : ""} ${unread ? "unread" : ""}"
     type="button"
@@ -203,7 +226,7 @@ function channelRow(channel: Channel, active: boolean): TemplateResult {
     @click=${() => void openChannel(channel)}
   >
     <span class="row-lead">${faces === nothing ? channelGlyph(channel, 16) : faces}</span>
-    <span class="channel-row-name" dir="auto">${channel.name}</span>
+    <span class="channel-row-name" dir="auto">${name}</span>
     ${channel.isPrivate ? html`<span class="context-lock" ${tip("Private channel")}>${icon(Lock, 12)}</span>` : nothing}
     <span class="channel-row-tail">
       ${busy.slice(0, ROW_BOTS).map((entry) => channelBotAvatar(entry, 18))}
@@ -241,7 +264,7 @@ function channelSections(channels: readonly Channel[], shown: string | null, ter
   const used = channels.filter(
     (channel) =>
       (channel.listed || channel.scopeId === shown) &&
-      matches(term, channel.name, ...channel.members.map((member) => member.displayName)),
+      matches(term, channel.name, ...channelOthers(channel).map((member) => member.displayName)),
   );
   const browse = html`<button
     class="icon-btn"
@@ -255,7 +278,7 @@ function channelSections(channels: readonly Channel[], shown: string | null, ter
   return [
     channelSection(
       "Channels",
-      used.filter((channel) => channel.kind === "channel"),
+      used.filter((channel) => channel.kind === "channel").sort((a, b) => a.name.localeCompare(b.name)),
       shown,
       browse,
     ),
@@ -296,15 +319,18 @@ export function drawBotSidebar(host: HTMLElement, sessions: readonly CoreSession
     closeBotDetails();
     drawChannelDetails(details, channel, live, threadPaneSessionId() !== null);
   } else shown = syncBotDetails(bots, sessionsOf);
-  drawChannelTabs(appState.currentView === "chats" ? channel : undefined);
+  const thread = threadPaneSessionId() !== null;
+  drawChannelTabs(appState.currentView === "chats" && !thread ? channel : undefined);
+  redrawTimelinePane();
   const problem = botOpenError() || notice;
   const unbot = botDropHandlers(null, (s) => s.type !== "dm" && known.has(s.personaId ?? ""));
   const term = query.trim().toLowerCase();
   const workspace = appState.me?.companyName?.trim();
+  const brandWork = channels.flatMap((entry) => entry.work).filter((session) => botKeyIn(session) === SHARED_BOT);
   const searches = channels.some((entry) => entry.listed) ? "Search bots, channels and people" : "Search bots";
   const contacts = bots
     .filter((bot) => matches(term, bot.name))
-    .map((bot) => contactOf(bot, sessionsOf(bot.key), live))
+    .map((bot) => contactOf(bot, sessionsOf(bot.key), live, bot.key === PERSONAL_BOT ? brandWork : []))
     .sort(
       (a, b) =>
         Number(b.bot.key === PERSONAL_BOT) - Number(a.bot.key === PERSONAL_BOT) ||

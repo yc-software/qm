@@ -6,7 +6,8 @@ import { errMessage } from "../../chassis/src/errors";
 import { asksViewer, botKeyIn, railBotOf } from "./bot-details";
 import { BOT_STATE_LABELS, botState, type BotState } from "./bot-presence";
 import { reportHandledError } from "./browser-errors";
-import { channelBotAvatar, currentChannels, startsSessions, type Channel } from "./channels";
+import { channelBotAvatar, channelTitle, currentChannels, startsSessions, type Channel } from "./channels";
+import { allConversations } from "./conversations";
 import { liveTimer } from "./chat-row";
 import { stopThreadRun, type CoreSession, type SessionPost } from "./core-bridge";
 import { icon } from "./icons";
@@ -44,15 +45,20 @@ interface Timeline {
 
 const timelines = new Map<string, Timeline>();
 const stopping = new Set<string>();
-let redraw: () => void = () => {};
 
 export function resetChannelTimelines(): void {
   timelines.clear();
   stopping.clear();
 }
 
-export function onTimelineChange(draw: () => void): void {
-  redraw = draw;
+function redraw(): void {
+  for (const conversation of allConversations()) if (conversation.state.host) conversation.redraw();
+}
+
+export function timelineKey(channel: Channel): string {
+  const timeline = timelines.get(channel.scopeId);
+  const posts = [...(timeline?.posts ?? [])].map(([id, post]) => `${id}:${post.replies}:${post.reply?.at ?? 0}`);
+  return `${stampOf(channel, liveThreads())}|${posts.join(",")}|${[...stopping].join(",")}|${timeline?.loading}`;
 }
 
 export function timelineChannel(scopeId: string | null | undefined): Channel | undefined {
@@ -99,7 +105,11 @@ async function load(channel: Channel, timeline: Timeline, before: string | null 
   timeline.loading = true;
   try {
     const page = await loadScopePosts(channel.scopeId, before);
-    if (appState.me?.user !== user || timelines.get(channel.scopeId) !== timeline) return;
+    if (timelines.get(channel.scopeId) !== timeline) return;
+    if (appState.me?.user !== user) {
+      timeline.stamp = null;
+      return;
+    }
     for (const session of page.sessions) if (session.post) timeline.posts.set(session.id, session.post);
     if (before || timeline.next === null || !timeline.earlier) timeline.next = page.nextCursor;
     timeline.error = "";
@@ -118,7 +128,7 @@ async function load(channel: Channel, timeline: Timeline, before: string | null 
 function sync(channel: Channel, live: ReadonlySet<string>): Timeline {
   const timeline = timelineOf(channel.scopeId);
   const stamp = stampOf(channel, live);
-  if (timeline.stamp === stamp || timeline.loading) return timeline;
+  if (timeline.stamp === stamp || timeline.loading || !appState.me) return timeline;
   if (timeline.stamp === null) {
     timeline.stamp = stamp;
     void load(channel, timeline);
@@ -238,9 +248,12 @@ function threadTpl(
   post: SessionPost | undefined,
   state: ReturnType<typeof stateOf>,
   bot: TemplateResult | typeof nothing,
+  collapsed: boolean,
+  cut: boolean,
 ): TemplateResult | typeof nothing {
   const replies = post?.replies ?? 0;
-  if (state?.state === "working" || (replies < 2 && state?.state !== "waiting")) return nothing;
+  const linked = replies > 1 || state?.state === "waiting" || (cut && replies > 0);
+  if (collapsed ? !replies && !state : state?.state === "working" || !linked) return nothing;
   const faces = (post?.repliers ?? [])
     .slice(0, FACES)
     .map((person) => faceTpl({ id: person.id, name: nameOf(channel, session, person.id, person.name) }, channel));
@@ -248,12 +261,14 @@ function threadTpl(
     <span class="feed-thread-faces">${bot}${faces}</span>
     ${replies ? html`<span class="feed-thread-count">${replies} ${replies === 1 ? "reply" : "replies"}</span>` : nothing}
     ${
-      state?.state === "waiting"
-        ? html`<span class="feed-thread-state">${BOT_STATE_LABELS.waiting} · ${sessionTitle(session)}</span>`
+      state && state.state !== "resting"
+        ? html`<span class="feed-thread-state" data-state=${state.state}
+            >${state.label} · ${sessionTitle(session)}</span
+          >`
         : nothing
     }
     ${
-      state?.state !== "waiting" && post?.lastReplyAt
+      (!state || state.state === "resting") && post?.lastReplyAt
         ? html`<span class="feed-thread-when">Last reply ${formatMessageTime(post.lastReplyAt)}</span>`
         : nothing
     }
@@ -274,13 +289,20 @@ function openTpl(session: CoreSession): TemplateResult {
   </span>`;
 }
 
+function leadOf(text: string): { lead: string; cut: boolean } {
+  const whole = text.trim();
+  const lead = whole.split("\n\n")[0]!.trimEnd();
+  return { lead, cut: lead.length < whole.length };
+}
+
 function botBodyTpl(
   session: CoreSession,
   post: SessionPost | undefined,
   working: boolean,
 ): TemplateResult | typeof nothing {
   if (working) return workTpl(session);
-  if (post?.reply) return html`<div class="feed-text" dir="auto">${markdown(post.reply.text)}</div>`;
+  if (post?.reply)
+    return html`<div class="feed-text feed-reply" dir="auto">${markdown(leadOf(post.reply.text).lead)}</div>`;
   return post?.opening ? nothing : html`<div class="feed-text" dir="auto">${sessionTitle(session)}</div>`;
 }
 
@@ -297,14 +319,17 @@ function postTpl(
   const presence = botState(mark.working, state?.state === "waiting", false);
   const opening = post?.opening;
   const asker = askerOf(post);
-  const chip = state
-    ? html`<span class="bot-turn-state" data-state=${state.state}
-        >${state.state === "working" && asker ? `${state.label} for ${asker}` : state.label}</span
-      >`
-    : nothing;
+  const chip =
+    state && state.state !== "waiting"
+      ? html`<span class="bot-turn-state" data-state=${state.state}
+          >${state.state === "working" && asker ? `${state.label} for ${asker}` : state.label}</span
+        >`
+      : nothing;
   const replied = mark.working || Boolean(post?.reply) || Boolean(state);
+  const collapsed = open && Boolean(opening);
   const mini = replied ? channelBotAvatar({ bot, state: presence }, 18) : nothing;
-  const thread = threadTpl(channel, session, post, state, mini);
+  const cut = !mark.working && Boolean(post?.reply) && leadOf(post!.reply!.text).cut;
+  const thread = threadTpl(channel, session, post, state, mini, collapsed, cut);
   const author = opening ? nameOf(channel, session, opening.speakerId, opening.speaker) : "";
   return html`<section
     class="feed-post ${open ? "active" : ""}"
@@ -319,13 +344,13 @@ function postTpl(
             <div class="feed-body">
               <div class="feed-who"><b dir="auto">${author}</b><time>${formatMessageTime(opening.at)}</time></div>
               <div class="feed-text" dir="auto">${markdown(opening.text)}</div>
-              ${replied ? nothing : thread}
+              ${replied && !collapsed ? nothing : thread}
             </div>
           </article>`
         : nothing
     }
     ${
-      replied || !opening
+      (replied || !opening) && !collapsed
         ? html`<article class="feed-row">
             ${channelBotAvatar({ bot, state: presence }, 36)}
             <div class="feed-body">
@@ -339,6 +364,25 @@ function postTpl(
         : nothing
     }
   </section>`;
+}
+
+export function timelinePeople(channel: Channel): Array<{ principalId: string; displayName: string }> {
+  const seen = new Map<string, { principalId: string; displayName: string }>();
+  const add = (session: CoreSession, id: string | undefined, name: string | undefined): void => {
+    if (id && !seen.has(id)) seen.set(id, { principalId: id, displayName: nameOf(channel, session, id, name) });
+  };
+  const posts = timelines.get(channel.scopeId)?.posts;
+  for (const session of channel.sessions) {
+    const post = posts?.get(session.id);
+    add(session, post?.opening?.speakerId, post?.opening?.speaker);
+    for (const person of post?.repliers ?? []) add(session, person.id, person.name);
+  }
+  return [...seen.values()];
+}
+
+export function threadPlaceholder(session: CoreSession | undefined): string {
+  if (!session || !rowIndicators(session, liveThreads()).working) return "Reply…";
+  return `Reply, or steer ${railBotOf(botKeyIn(session)).name}…`;
 }
 
 export function channelWorkStripTpl(channel: Channel): TemplateResult | typeof nothing {
@@ -403,7 +447,7 @@ export function channelTimelineTpl(channel: Channel, openSessionId: string | nul
   return html`<div
     class="channel-feed"
     role="feed"
-    aria-label=${`${channel.name} timeline`}
+    aria-label=${`${channelTitle(channel)} timeline`}
     aria-busy=${timeline.loading}
   >
     ${
@@ -425,7 +469,7 @@ export function channelTimelineTpl(channel: Channel, openSessionId: string | nul
     )}
     ${
       !rows.length && !timeline.loading
-        ? html`<p class="feed-empty">Nothing has been posted in ${channel.name} yet.</p>`
+        ? html`<p class="feed-empty">Nothing has been posted in ${channelTitle(channel)} yet.</p>`
         : nothing
     }
     ${timeline.error ? html`<p class="status" role="alert">${timeline.error}</p>` : nothing}

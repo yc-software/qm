@@ -210,7 +210,9 @@ import { audioPlayer, dataUrl, mediaFeed, mediaKind, openMediaViewer, videoThumb
 import { checkedReplyStep, createLiveStepLine, currentStep, preStepWork, THINKING_STEP } from "./live-step";
 import { appState, renderSidebarTop, syncUrlFromState } from "./shell";
 import { botRailLayout, freshThreadRef } from "./shell-state";
-import { channelTimelineTpl, channelWorkStripTpl, timelineChannel } from "./channel-timeline";
+import { channelTimelineTpl, channelWorkStripTpl, threadPlaceholder, timelineChannel } from "./channel-timeline";
+import { channelOf, channelTitle, mentionNames, startsSessions } from "./channels";
+import { decorateMentions } from "./mentions";
 import { contextScope, contextsState, scopeCrumb } from "./contexts";
 import { openContextPage, sessionTopbarTpl } from "./session-scope";
 import { setPaneHeaderExtra } from "./pane-header-extras";
@@ -2038,6 +2040,7 @@ export function createChatSurface(
     requestAnimationFrame(() => {
       if (chatState.host !== host || chatState.agent !== agent || !host.isConnected) return;
       decorateTextCodeBlocks(host);
+      if (chatState.feedLayout) decorateMentions(host, mentionNames(chatState.scopeId));
       if (roSession) {
         if (opts.forceScroll) scrollToBottom();
         transcriptViewport.sync(host.querySelector<HTMLElement>(".chat-scroll"));
@@ -2052,8 +2055,11 @@ export function createChatSurface(
   function composerPlaceholder(): string | undefined {
     if (!chatState.feedLayout) return undefined;
     const timeline = ctx.timeline?.() ? timelineChannel(chatState.scopeId) : undefined;
-    if (timeline) return `Message ${timeline.kind === "channel" ? "#" : ""}${timeline.name}`;
-    return chatState.sessionId ? "Reply…" : undefined;
+    if (timeline) return `Message ${timeline.kind === "channel" ? "#" : ""}${channelTitle(timeline)}`;
+    if (!chatState.sessionId) return undefined;
+    const session = listedSession();
+    const room = session && !session.parentSessionId ? channelOf(session, null) : undefined;
+    return room && !startsSessions(room) ? `Message ${channelTitle(room)}` : threadPlaceholder(session);
   }
 
   function listedSession(): CoreSession | undefined {
