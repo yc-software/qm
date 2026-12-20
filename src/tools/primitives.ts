@@ -27,12 +27,7 @@ import { DROPPED_PROXY_ENV } from "../sandbox/sandbox-env.ts";
 import { interpolateSplitEnv } from "../deployment/deployment-layer.ts";
 import type { CredentialPathSpec } from "../credentials/resident-paths.ts";
 import type { ComputerStatus, ExecResult, Sandbox, SandboxHandle } from "../sandbox/sandbox.ts";
-import {
-  CapabilityUnsupportedError,
-  execFailureDetail,
-  hasParentPathSegment,
-  supportsAgentComputerExport,
-} from "../sandbox/sandbox.ts";
+import { CapabilityUnsupportedError, hasParentPathSegment, supportsAgentComputerExport } from "../sandbox/sandbox.ts";
 import type {
   ApprovalGrantModes,
   ApprovalGrantOffer,
@@ -1138,10 +1133,12 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         );
       const size = await deps.sandbox.run(handle, `wc -c < ${shq(posixJoin(handle.rootDir, rel))}`);
       if (size.code !== 0)
-        throw new Error(`no file at ${input.path} in the computer's workspace: ${execFailureDetail(size, 120)}`);
+        throw new Error(
+          `no file at ${input.path} in the computer's workspace: ${size.stderr.trim() || `exit ${size.code}`}`,
+        );
       const sizeBytes = Number(size.stdout.trim());
       if (!Number.isFinite(sizeBytes))
-        throw new Error(`could not size ${input.path} on the computer: ${JSON.stringify(size.stdout.slice(0, 200))}`);
+        throw new Error(`could not size ${input.path} on the computer: ${JSON.stringify(size.stdout)}`);
       if (sizeBytes > MAX_ATTACHMENT_BYTES) throw tooLargeToSave(source, sizeBytes);
       const found = await deps.sandbox.readFileBytes(handle, rel);
       if (!found) throw new Error(`no file at ${input.path} in the computer's workspace`);
