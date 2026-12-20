@@ -17,6 +17,12 @@ const baseCron = {
   createdAt: Date.UTC(2026, 0, 1, 8),
 };
 
+test("an interval shows its end and no phantom next run after the last slot", () => {
+  const schedule = { everyMs: 600_000, until: Date.UTC(2026, 0, 1, 10) };
+  assert.equal(describeSchedule(schedule), `Every 10 minutes until ${formatCronDateTime(schedule.until)}`);
+  assert.equal(cronNextFire({ ...baseCron, schedule, lastFiredAt: schedule.until }), null);
+});
+
 test("recurring schedule detail shows first run before the first fire", () => {
   const detail = cronScheduleDetail({
     ...baseCron,

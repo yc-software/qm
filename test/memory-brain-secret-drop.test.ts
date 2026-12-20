@@ -1,3 +1,4 @@
+import { channelPair, publicRoom, seedMembers, storeChannels, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { test } from "node:test";
@@ -171,10 +172,10 @@ async function setup(
 
 test("an org admin's brain link saves the client secret core-only, from a shared chat whose members change and from a DM", async (t) => {
   const { built, mint, servedSecret } = await setup(t);
-  await built.app.upsertDirectory([
-    { principalId: "admin-alice", displayName: "Alice", type: "internal" },
-    { principalId: "member-bob", displayName: "Bob", type: "internal" },
-    { principalId: "member-carol", displayName: "Carol", type: "internal" },
+  await seedMembers(built.app, [
+    testMember("admin-alice", "Alice"),
+    testMember("member-bob", "Bob"),
+    testMember("member-carol", "Carol"),
   ]);
   const spawned = await built.app.spawnSession("admin-alice", { scopeId: personalScope("admin-alice") });
   assert.ok(spawned);
@@ -229,7 +230,7 @@ test("an org admin's brain link saves the client secret core-only, from a shared
 
 test("a brain link has its own link audience, so a core without brain links refuses it instead of saving the secret into a keychain", async (t) => {
   const { built, mint, servedSecret } = await setup(t);
-  await built.app.upsertDirectory([{ principalId: "admin-alice", displayName: "Alice", type: "internal" }]);
+  await seedMembers(built.app, [testMember("admin-alice", "Alice")]);
   const link = await mint("admin-alice", { memoryBrain: "acme-personal", purpose: "connect Acme personal memory" });
   assert.equal(link.status, 200);
   const claims = await verifyCapabilityToken(link.token, SECRET);
@@ -307,10 +308,7 @@ test("an unfilled brain link is never a pending sibling of a keychain drop in th
       fired?.();
     },
   });
-  await built.directory.replaceChannels(
-    [{ channelId: "C1", name: "drops", isPrivate: false }],
-    [{ channelId: "C1", principalId: "admin-alice" }],
-  );
+  await storeChannels(built.directory, [publicRoom("C1", "drops")], [channelPair("C1", "admin-alice")]);
   const channel = scopeId("channel", "C1");
   const brainLink = await mint("admin-alice", { memoryBrain: "acme-personal", purpose: "p" }, channel);
   assert.equal(brainLink.status, 200);

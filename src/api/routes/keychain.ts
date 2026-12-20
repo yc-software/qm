@@ -28,6 +28,7 @@ import {
 } from "./shared.ts";
 import { swallowAs } from "../../util/errors.ts";
 import { cronIdOf } from "../../sessions/session-store.ts";
+import { decisionRecipient } from "../../triggers/keychain-ask.ts";
 import { connectorHostLabel } from "../../connectors/oauth.ts";
 import type { DirectoryMember } from "../../directory/directory-store.ts";
 
@@ -418,10 +419,9 @@ const createAsk = keychainRoute(async (ctx, kc, capability) => {
   const humanOrigin = runRequest?.origin.kind === "human" ? runRequest.origin : undefined;
   const requesterMessageTs = humanOrigin?.messageTs;
   const author = runRequest?.surfaceOrigin?.author;
+  const ownerSpoke = !!humanOrigin && samePerson(runRequest?.actor.id, cred.ownerId);
   const ownerSurfaceUser =
-    humanOrigin && samePerson(runRequest?.actor.id, cred.ownerId) && author?.id
-      ? { surface: author.surface, account: author.account, id: author.id }
-      : undefined;
+    ownerSpoke && author?.id ? { surface: author.surface, account: author.account, id: author.id } : undefined;
   const { ask, existing } = await kc.createAsk({
     credentialId: cred.id,
     requesterId: actorId,
@@ -429,6 +429,7 @@ const createAsk = keychainRoute(async (ctx, kc, capability) => {
     ...(requesterSeq != null ? { requesterSeq } : {}),
     ...(requesterMessageTs ? { requesterMessageTs } : {}),
     ...(ownerSurfaceUser ? { ownerSurfaceUser } : {}),
+    ...(ownerSpoke ? { ownerSpoke } : {}),
     ...(requesterDestination ? { requesterDestination } : {}),
     ...(capability.threadRef ? { requesterThreadRef: capability.threadRef } : {}),
     purpose: b.purpose,
@@ -459,7 +460,23 @@ const createAsk = keychainRoute(async (ctx, kc, capability) => {
       scopeLabel: capability.scopeId,
     });
   }
-  return sendJson(res, 200, { ask, existing });
+  const recipient = ask.status === "pending" && (await decisionRecipient(deps.sessions, ask.requesterThreadRef));
+  const told =
+    recipient === null
+      ? "No session is woken when the owner approves or denies."
+      : "When the owner approves or denies, the main conversation is told, not this session.";
+  return sendJson(res, 200, {
+    ask,
+    existing,
+    ...(ask.status === "pending"
+      ? {
+          message:
+            recipient && !recipient.subagent
+              ? "Requested. Don't wait for it: carry on with anything that doesn't need this credential, or end your turn. You'll be woken in this session when the owner approves or denies."
+              : `Requested. Don't wait for it: finish what doesn't need this credential and report back. ${told}`,
+        }
+      : {}),
+  });
 });
 
 const listAsks = keychainRoute(async ({ res }, kc, { actorId, scopeId }) => {

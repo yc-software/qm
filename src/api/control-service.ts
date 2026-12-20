@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { canReconfigureCron } from "../../plugins/chassis/src/cron.ts";
 import type { Destination } from "../types.ts";
 import type { Cron, CronFireLogEntry, CronSchedule, CronScript, Webhook } from "../triggers/types.ts";
 import { cronScriptFrom, scriptTrialRefusal } from "../cron/script.ts";
@@ -58,6 +59,8 @@ import { ambientTenant, type Tenant } from "../tenants/context.ts";
 import { isOwnScopeBotWork, loadsScopeContext } from "../resolution/context-filter.ts";
 
 export interface CronCreateRequest {
+  watchKey?: string;
+  watchSubmitSha?: string;
   runtime?: Cron["runtime"];
   schedule: CronSchedule;
   title?: string;
@@ -274,7 +277,7 @@ async function canShareArtifact(
   actor: ActingClaims,
 ): Promise<boolean> {
   if (type === "deploy") return app.canManageApp(home.id, actor);
-  if (type === "cron") return cron !== null && administersCron(app, cron, actor);
+  if (type === "cron") return cron !== null && canReconfigureCron(cron) && administersCron(app, cron, actor);
   if (!(await personOrOwningBot(actor, () => app.samePerson(home.createdBy, actor.actorId)))) return false;
   return (
     (await managesHome(app, type, home, actor)) ||
@@ -495,6 +498,20 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     if (!(await mayChange(app, cron, capability))) return { ok: false, code: "forbidden", message: "not your cron" };
     return { ok: true, cron, ownFire };
   }
+  async function authorizedCronRun(id: string, capability: CapabilityClaims) {
+    const auth = await authorizedCron(id, capability);
+    if (!auth.ok || parseScopeId(auth.cron.ownerScopeId).kind !== "personal") return auth;
+    if (
+      capability.audienceScopeId !== auth.cron.ownerScopeId ||
+      !selfReadAudience(capability, capability.actorId).inOwnPrivate
+    )
+      return {
+        ok: false,
+        code: "forbidden",
+        message: "Use the cron owner's private conversation for runs and run history.",
+      } as const;
+    return auth;
+  }
   async function authorizedWebhook(
     id: string,
     capability: CapabilityClaims,
@@ -639,6 +656,8 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       }
 
       const input: CreateCronInput = {
+        ...(req.watchKey !== undefined ? { watchKey: req.watchKey } : {}),
+        ...(req.watchSubmitSha !== undefined ? { watchSubmitSha: req.watchSubmitSha } : {}),
         schedule: withDefaultTimezone(req.schedule, capability),
         ...(req.runtime !== undefined ? { runtime: req.runtime } : {}),
         ...(req.action !== undefined ? { action: req.action } : {}),
@@ -688,7 +707,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     },
 
     async getCronRuns(id, req, capability) {
-      const auth = await authorizedCron(id, capability);
+      const auth = await authorizedCronRun(id, capability);
       if (!auth.ok) return auth;
       const { cron } = auth;
       if (req.limit !== undefined && (!Number.isSafeInteger(req.limit) || req.limit < 1)) {
@@ -812,7 +831,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     },
 
     async runCron(id, capability) {
-      const auth = await authorizedCron(id, capability);
+      const auth = await authorizedCronRun(id, capability);
       if (!auth.ok) return auth;
       const { cron } = auth;
       if (!scheduler)
@@ -1037,6 +1056,11 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
           message: "a Slack bot's work cannot share or move anything into a person's own library",
         };
       const toKind = parseScopeId(toScope).kind;
+      const reachesTarget = async () =>
+        (await app.belongsToScope(capability.actorId, toScope)) ||
+        (req.type === "deploy" &&
+          (toKind === "channel" || toKind === "group" || toKind === "team") &&
+          (await asOrgAdmin(app, capability)));
 
       const isOrg = toKind === "org";
       const orgSkillCede = isOrg && req.type === "skill" && !remove;
@@ -1075,7 +1099,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       if (
         !remove &&
         (toKind === "channel" || toKind === "group" || toKind === "team" || toKind === "persona") &&
-        !(await app.belongsToScope(capability.actorId, toScope))
+        !(await reachesTarget())
       ) {
         return {
           ok: false,
@@ -1134,7 +1158,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
 
         if (req.move) {
           const deployPersonTransfer = req.type === "deploy" && toKind === "personal" && personAuthority;
-          if (!deployPersonTransfer && !(await app.belongsToScope(capability.actorId, toScope))) {
+          if (!deployPersonTransfer && !(await reachesTarget())) {
             return {
               ok: false,
               code: "forbidden",

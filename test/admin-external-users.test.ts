@@ -1,3 +1,4 @@
+import { storeMembers, testMember } from "./support/directory-fixtures.ts";
 import { randomUUID } from "node:crypto";
 import { signedHeaders, withSourceAuthNonce } from "../plugins/chassis/src/core-client.ts";
 import { mintSignedPayload, verifySignedPayload } from "../src/auth/signed-token.ts";
@@ -233,7 +234,7 @@ test("an address that already belongs to an org member cannot be invited", async
     const alice = s.built.admin.resolveActor(ALICE)!;
     for (const principalId of ["ceo@other.example", "anyone@corp.example"])
       await s.built.admin.createGrant(tenant, alice, { principalId, role: "org_admin", scopeId: ORG });
-    await s.built.directory.replace([{ principalId: "dana@slack.example", displayName: "Dana", type: "internal" }]);
+    await storeMembers(s.built.directory, [testMember("dana@slack.example", "Dana")]);
     const dm: TurnRequest = {
       surface: "test",
       actor: { externalId: "seen@elsewhere.example" },
@@ -259,7 +260,7 @@ test("an address that already belongs to an org member cannot be invited", async
     assert.deepEqual((await roster(s.base)).externalUsers, []);
 
     assert.equal((await invite(s.base, { email: "pat@partner.example", expiresAt })).status, 200);
-    await s.built.directory.replace([{ principalId: "pat@partner.example", displayName: "Pat", type: "internal" }]);
+    await storeMembers(s.built.directory, [testMember("pat@partner.example", "Pat")]);
     const resend = await invite(s.base, { email: "pat@partner.example", expiresAt, resendInvite: true });
     assert.equal(resend.status, 200, "an invited guest synced into the directory can still be re-invited");
     await s.built.admin.createGrant(tenant, alice, {

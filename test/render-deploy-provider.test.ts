@@ -705,8 +705,10 @@ test("Render keeps waiting endpoint requests while an apply or an archive starts
   for (const operation of ["apply", "destroy"] as const) {
     const provider = f.restart(sha);
     const held = f.holdServiceRead();
+    const reads = mock.method(f.store, "get");
     const waiting = [provider.resolveEndpoint!(d, v1), provider.resolveEndpoint!(d, v1)];
-    await held.reached;
+    reads.mock.restore();
+    await Promise.all([held.reached, ...reads.mock.calls.map((call) => call.result)]);
     const running = operation === "apply" ? provider.apply(d, { ...v1, version: 2 }) : provider.destroy(d);
     held.release();
     for (const endpoint of await Promise.all(waiting)) assert.deepEqual(endpoint, live);

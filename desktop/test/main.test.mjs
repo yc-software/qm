@@ -139,6 +139,7 @@ test(
             Object.assign(template, {
               popup: ({ window }) => (contextMenu = { template, window }),
             }),
+          getApplicationMenu: () => ({ getMenuItemById: (id) => menu[0].submenu.find((item) => item.id === id) }),
           setApplicationMenu: (template) => {
             menu = template;
           },

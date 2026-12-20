@@ -1,3 +1,11 @@
+import {
+  channelPair,
+  groupPair,
+  privateRoom,
+  publicRoom,
+  storeChannels,
+  storeGroups,
+} from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { test } from "node:test";
@@ -98,12 +106,10 @@ test("GET /v1/skills returns metadata only; authorized detail fetch returns the 
 test("GET /v1/skills marks a private-channel skill editable for a member and not for a non-member", async () => {
   const srv = start();
   try {
-    await srv.directory.replaceChannels(
-      [{ channelId: "C9", name: "avery-jordan", isPrivate: true }],
-      [
-        { channelId: "C9", principalId: "avery" },
-        { channelId: "C9", principalId: "jordan" },
-      ],
+    await storeChannels(
+      srv.directory,
+      [privateRoom("C9", "avery-jordan")],
+      [channelPair("C9", "avery"), channelPair("C9", "jordan")],
     );
     await publish(srv.skills, scopeId("channel", "C9"), "team-thing", "shared in the channel");
 
@@ -620,12 +626,10 @@ test("POST /v1/skills via a capability token authors as the token's own principa
 test("POST /v1/skills via a capability token from a private-channel scope homes the skill there, authored by the actor", async () => {
   const srv = await startSecure();
   try {
-    await srv.directory.replaceChannels(
-      [{ channelId: "C9", name: "avery-jordan", isPrivate: true }],
-      [
-        { channelId: "C9", principalId: "avery" },
-        { channelId: "C9", principalId: "jordan" },
-      ],
+    await storeChannels(
+      srv.directory,
+      [privateRoom("C9", "avery-jordan")],
+      [channelPair("C9", "avery"), channelPair("C9", "jordan")],
     );
     const res = await fetch(`${srv.base}/v1/skills`, {
       method: "POST",
@@ -709,12 +713,10 @@ test("PUT /v1/skills/:id via a capability token cannot edit another scope's skil
 });
 
 async function seedChannelSkill(srv: Awaited<ReturnType<typeof startSecure>>) {
-  await srv.directory.replaceChannels(
-    [{ channelId: "C9", name: "avery-jordan", isPrivate: true }],
-    [
-      { channelId: "C9", principalId: "avery" },
-      { channelId: "C9", principalId: "jordan" },
-    ],
+  await storeChannels(
+    srv.directory,
+    [privateRoom("C9", "avery-jordan")],
+    [channelPair("C9", "avery"), channelPair("C9", "jordan")],
   );
   const res = await fetch(`${srv.base}/v1/skills`, {
     method: "POST",
@@ -807,10 +809,7 @@ test("an author who LEAVES a private channel loses inline CRUD on its skill (mem
   const srv = await startSecure();
   try {
     const id = await seedChannelSkill(srv);
-    await srv.directory.replaceChannels(
-      [{ channelId: "C9", name: "avery-jordan", isPrivate: true }],
-      [{ channelId: "C9", principalId: "jordan" }],
-    );
+    await storeChannels(srv.directory, [privateRoom("C9", "avery-jordan")], [channelPair("C9", "jordan")]);
     const edit = await fetch(`${srv.base}/v1/skills/${id}`, {
       method: "PUT",
       headers: { "content-type": "application/json", "x-agent-capability": await srv.cap("avery") },
@@ -854,10 +853,7 @@ test("management tracks CURRENT directory membership, not a stale session — a 
 test("a shared-scope skill cannot be created/edited/deleted by a token without the person's authority", async () => {
   const srv = await startSecure();
   try {
-    await srv.directory.replaceChannels(
-      [{ channelId: "C9", name: "avery-jordan", isPrivate: true }],
-      [{ channelId: "C9", principalId: "avery" }],
-    );
+    await storeChannels(srv.directory, [privateRoom("C9", "avery-jordan")], [channelPair("C9", "avery")]);
     const withoutAuthority = await srv.cap("avery", scopeId("channel", "C9"), false);
     const create = await fetch(`${srv.base}/v1/skills`, {
       method: "POST",
@@ -979,10 +975,7 @@ test("a PERSONAL-scope token without the person's authority may still edit + del
 test("a group-DM skill is editable by any group member (the group-DM analog of a private channel)", async () => {
   const srv = await startSecure();
   try {
-    await srv.directory.replaceGroups([
-      { groupId: "G7", principalId: "ann" },
-      { groupId: "G7", principalId: "bob" },
-    ]);
+    await storeGroups(srv.directory, [groupPair("G7", "ann"), groupPair("G7", "bob")]);
     const created = await fetch(`${srv.base}/v1/skills`, {
       method: "POST",
       headers: {
@@ -1031,10 +1024,7 @@ test("POST /v1/skills refuses to home a skill directly in an org or team scope (
 test("GET /v1/skills shows a group-DM skill to a member known only via directory membership", async () => {
   const srv = start();
   try {
-    await srv.directory.replaceGroups([
-      { groupId: "G7", principalId: "ann" },
-      { groupId: "G7", principalId: "bob" },
-    ]);
+    await storeGroups(srv.directory, [groupPair("G7", "ann"), groupPair("G7", "bob")]);
     await publish(srv.skills, scopeId("group", "G7"), "grouped", "shared in the group DM");
     const forBob = (await (await fetch(`${srv.base}/v1/skills?principalId=bob`)).json()) as { skills: SkillView[] };
     const g = forBob.skills.find((s) => s.name === "grouped");
@@ -1087,9 +1077,10 @@ test("an ORG- or TEAM-homed skill is never inline-managed, even by its author (p
 test("a PUBLIC channel (self-joinable) stays owner-only — a non-author member cannot edit it", async () => {
   const srv = await startSecure();
   try {
-    await srv.directory.replaceChannels(
-      [{ channelId: "CPUB", name: "general", isPrivate: false }],
-      ["owner", "rando"].map((principalId) => ({ channelId: "CPUB", principalId })),
+    await storeChannels(
+      srv.directory,
+      [publicRoom("CPUB", "general")],
+      ["owner", "rando"].map((principalId) => channelPair("CPUB", principalId)),
     );
     const created = await fetch(`${srv.base}/v1/skills`, {
       method: "POST",
@@ -1246,9 +1237,10 @@ test("skill detail and restore capability calls hide other principals' skills an
 test("only a token with the person's authority can restore an archived channel skill, not a Slack bot's turn", async () => {
   const srv = await startSecure();
   try {
-    await srv.directory.replaceChannels(
-      [{ channelId: "C9", name: "eng", isPrivate: true }],
-      ["U1", "U2", "release-bot"].map((principalId) => ({ channelId: "C9", principalId })),
+    await storeChannels(
+      srv.directory,
+      [privateRoom("C9", "eng")],
+      ["U1", "U2", "release-bot"].map((principalId) => channelPair("C9", principalId)),
     );
     const skill = await srv.skills.create({
       scopeId: scopeId("channel", "C9"),
@@ -1277,12 +1269,10 @@ test("only a token with the person's authority can restore an archived channel s
 test("the skills tool saves a skill into the turn's scope and edits it through the skill API", async () => {
   const srv = await startSecure();
   try {
-    await srv.directory.replaceChannels(
-      [{ channelId: "C9", name: "avery-jordan", isPrivate: true }],
-      [
-        { channelId: "C9", principalId: "avery" },
-        { channelId: "C9", principalId: "jordan" },
-      ],
+    await storeChannels(
+      srv.directory,
+      [privateRoom("C9", "avery-jordan")],
+      [channelPair("C9", "avery"), channelPair("C9", "jordan")],
     );
     const skills = skillsTool(createSelfApiCall(srv.base, await srv.cap("avery", scopeId("channel", "C9"))));
     const saved = await skills({
@@ -1325,10 +1315,7 @@ test("the skills tool saves a skill into the turn's scope and edits it through t
 test("the skills tool cannot save or edit where the skill API refuses", async () => {
   const srv = await startSecure();
   try {
-    await srv.directory.replaceChannels(
-      [{ channelId: "C9", name: "avery-jordan", isPrivate: true }],
-      [{ channelId: "C9", principalId: "avery" }],
-    );
+    await storeChannels(srv.directory, [privateRoom("C9", "avery-jordan")], [channelPair("C9", "avery")]);
     const withoutAuthorityTool = skillsTool(
       createSelfApiCall(srv.base, await srv.cap("avery", scopeId("channel", "C9"), false)),
     );
@@ -1419,10 +1406,7 @@ test("a turn's skills tool saves with that turn's own capability, and read-only 
   const realFetch = globalThis.fetch;
   globalThis.fetch = (input, init) => realFetch(String(input).replace("http://core.example.test", base), init);
   try {
-    await built.directory.replaceChannels(
-      [{ channelId: "C9", name: "avery-jordan", isPrivate: true }],
-      [{ channelId: "C9", principalId: "avery" }],
-    );
+    await storeChannels(built.directory, [privateRoom("C9", "avery-jordan")], [channelPair("C9", "avery")]);
     const avery = { externalId: "avery" };
     const turn = (readOnly: boolean, label = readOnly ? "read" : "write") =>
       built.app.turn({

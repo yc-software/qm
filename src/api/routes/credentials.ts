@@ -7,12 +7,16 @@ import {
 } from "../credential-broker.ts";
 import { personalScope, scopeId as makeScopeId } from "../../types.ts";
 import { brokerConnectorCall } from "../connector-broker.ts";
+import { watchSubmissionHold } from "../../auto-pilot/watch-submission.ts";
 import { sendJson } from "../http.ts";
 import { tenantOf, type ApiCtx, type Route } from "./route.ts";
 import { orgId as configOrgId } from "../../config.ts";
 import { appCredentialGrants } from "../../deploy/app-credentials.ts";
 import type { BaseCtx } from "./route.ts";
 import { brokerCredentialReader, personalCredentialId } from "../../credentials/personal-git.ts";
+import { readApprovalPolicy } from "../../auto-pilot/approval-policy.ts";
+import { memoryForRequest } from "./memory-access.ts";
+import { recordMergeContext } from "../../auto-pilot/merge-context.ts";
 import { chatMergeConsent, type ConsentCheck } from "../../auto-pilot/merge-consent.ts";
 
 export function appBorrows(ctx: BaseCtx): (deployment: string, slug: string) => Promise<boolean> {
@@ -56,16 +60,32 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       orgScopeId: orgScope,
       reader,
       appBorrows: appBorrows(ctx),
+      scheduledSubmission: async (id, target) =>
+        watchSubmissionHold(await app.getCron(id), deps.sessions, capability!, target),
       fetchImpl: deps.brokerFetch ?? realBrokerFetch,
       usage: deps.credentialUsage,
       audit,
+      approvalRevision: async (repo) =>
+        (
+          await readApprovalPolicy(
+            tenantOf(ctx),
+            repo,
+            capability!,
+            await memoryForRequest(ctx, "read"),
+            deps.config,
+            capability?.memory,
+          )
+        ).revision,
       ...(deps.autoPilotReviews ? { reviews: deps.autoPilotReviews } : {}),
       ...(approvedMerge ? { approvedMerge } : {}),
     });
   const result = await call();
-  const target = result.mergeQuestion ?? result.mergeConsent;
-  if (!target || !deps.mergeQuestions || typeof slug !== "string" || !personalCredentialId(slug) || !capability)
+  if (!deps.mergeQuestions || typeof slug !== "string" || !personalCredentialId(slug) || !capability)
     return sendJson(res, result.status, result.json);
+  if (result.mergeContext)
+    await recordMergeContext(tenantOf(ctx), deps.mergeQuestions, deps, capability, result.mergeContext);
+  const target = result.mergeQuestion ?? result.mergeConsent;
+  if (!target) return sendJson(res, result.status, result.json);
   const decision = await chatMergeConsent(
     tenantOf(ctx),
     {

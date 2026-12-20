@@ -108,17 +108,90 @@ body {
   display: none;
 }
 .prompt {
-  gap: 10px;
-  padding: 7px 8px 7px 16px;
+  --resize: 0.51s 0.05s cubic-bezier(0.6, 0, 0.12, 1);
+  --fade: cubic-bezier(0.4, 0, 0.2, 1);
+  position: relative;
+  justify-content: center;
+  height: 42px;
+  padding: 0;
+  overflow: hidden;
   cursor: default;
+  interpolate-size: allow-keywords;
+  transition:
+    width var(--resize),
+    height var(--resize);
+}
+.prompt.leaving {
+  height: 34px;
+  animation: leave 0.3s 3.39s cubic-bezier(0.5, 0, 0.9, 0.55) forwards;
+}
+.prompt:has(.never:hover),
+.prompt:has(.never:hover) .left {
+  animation-play-state: paused;
+}
+@keyframes leave {
+  to {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.965);
+  }
 }
 .mark {
+  position: absolute;
+  top: calc(50% - 6px);
+  left: 14px;
+  width: 12px;
+  height: 12px;
+  overflow: visible;
+  transition: left var(--resize);
+}
+.leaving .mark {
+  left: 12px;
+}
+.mark circle {
+  r: 3.25px;
+  fill: none;
+  stroke: transparent;
+  stroke-width: 1.5px;
+  transition:
+    r var(--resize),
+    stroke 0.32s var(--fade);
+}
+.mark .left {
+  stroke: #ff8a65;
+  stroke-dasharray: 1 2;
+  transform: scaleX(-1) rotate(-90deg);
+  transform-origin: center;
+}
+.leaving .mark circle {
+  r: 5.25px;
+  stroke: rgba(255, 255, 255, 0.13);
+}
+.leaving .mark .left {
+  stroke: #aaa;
+  animation: drain 3.23s 0.16s linear forwards;
+}
+@keyframes drain {
+  to {
+    stroke-dashoffset: 1;
+  }
+}
+.offer {
   flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  border: 1.5px solid #ff8a65;
+  display: flex;
+  align-items: center;
+  gap: 10px;
   box-sizing: border-box;
+  max-width: calc(100vw - 20px);
+  padding: 0 9px 0 34px;
+  transition:
+    opacity 0.15s var(--fade),
+    filter 0.15s var(--fade),
+    visibility 0.15s;
+}
+.leaving .offer {
+  opacity: 0;
+  filter: blur(2.5px);
+  visibility: hidden;
 }
 .what {
   display: flex;
@@ -154,6 +227,36 @@ body {
 .take:hover {
   background: #e8e8e8;
 }
+.never {
+  position: absolute;
+  inset: 0;
+  width: max-content;
+  height: 34px;
+  margin: auto;
+  padding: 0 15px 0 32px;
+  border: 0;
+  background: transparent;
+  color: #e4e4e4;
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  opacity: 0;
+  filter: blur(2.5px);
+  visibility: hidden;
+  transition:
+    opacity 0.32s var(--fade),
+    filter 0.32s var(--fade),
+    visibility 0.32s;
+}
+.leaving .never {
+  opacity: 1;
+  filter: none;
+  visibility: visible;
+  transition-delay: 0.09s;
+}
+.never:hover {
+  color: #fff;
+}
 .dismiss {
   flex: none;
   position: relative;
@@ -163,22 +266,37 @@ body {
   border: 0;
   border-radius: 50%;
   background: transparent;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.2);
   cursor: pointer;
+  transition:
+    background 0.14s var(--fade),
+    box-shadow 0.14s var(--fade),
+    transform 0.14s var(--fade);
 }
 .dismiss:hover {
-  background: #2a2a2a;
+  background: rgba(255, 255, 255, 0.085);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.36);
+}
+.dismiss:active {
+  background: rgba(255, 255, 255, 0.155);
+  transform: scale(0.9);
 }
 .dismiss::before,
 .dismiss::after {
   content: "";
   position: absolute;
-  top: 11px;
-  left: 6px;
-  width: 12px;
-  height: 1.5px;
+  top: 11.375px;
+  left: 6.5px;
+  width: 11px;
+  height: 1.25px;
   border-radius: 1px;
-  background: #888;
+  background: #8e8e8e;
   transform: rotate(45deg);
+  transition: background 0.14s var(--fade);
+}
+.dismiss:hover::before,
+.dismiss:hover::after {
+  background: #ececec;
 }
 .dismiss::after {
   transform: rotate(-45deg);

@@ -87,7 +87,7 @@ export function sessionTools(kit: ToolKit) {
       isolation: Type.Optional(
         Type.Union([Type.Literal("shared"), Type.Literal("worktree"), Type.Literal("sandbox")], {
           description:
-            "open: where its commands run. shared: your computer and starting directory. worktree: a new directory of its own on your computer (a git worktree on a new branch if your starting directory is a git repository). sandbox: a new computer of its own, created on first use; retire it with the sandbox tool once its work is saved. Default: worktree when your own commands start in a subagent directory, otherwise shared. Check the Sandboxes line in the environment: when the default is crowded or saturated, prefer sandbox.",
+            "open: where its commands run. shared: your computer and starting directory. worktree: a new directory of its own on your computer (a git worktree on a new branch if your starting directory is a git repository). sandbox: a new computer of its own, created on first use; retire it with the sandbox tool once its work is saved. Default: worktree when your own commands start in a subagent directory, otherwise shared. If the Sandboxes line in the environment reports memory, disk, io or CPU pressure, prefer sandbox.",
         }),
       ),
       thinkingLevel: Type.Optional(
@@ -364,7 +364,11 @@ export function sessionTools(kit: ToolKit) {
         return recordResult(
           callId,
           { tool: "sessions", action: "list", count: result.sessions.length, ...(p.scope ? { scope: p.scope } : {}) },
-          text(lines.length ? lines.join("\n") : empty),
+          text(
+            lines.length
+              ? [...lines, ...(result.omitted ? [`[${result.omitted} older sessions not shown]`] : [])].join("\n")
+              : empty,
+          ),
         );
       }
       if (p.action === "pin" || p.action === "unpin") {

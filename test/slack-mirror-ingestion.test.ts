@@ -1,3 +1,4 @@
+import { testTenant } from "./support/test-tenant.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import bolt from "@slack/bolt";
@@ -340,7 +341,7 @@ test("unavailable room authorization retries; genuine room denial never ingests"
 });
 
 test("strict directory roster distinguishes unavailable members from denied rooms", async () => {
-  const directory = createDirectory({ core: {} as any, ids });
+  const directory = createDirectory({ tenant: testTenant, core: {} as any, ids });
   const client = {
     conversations: { members: {} },
     paginate: async function* () {
@@ -416,7 +417,7 @@ test("self message deletions reach the mirror without dispatch", async () => {
 });
 
 test("strict roster rejects incomplete user classification rather than treating it as denied", async () => {
-  const directory = createDirectory({ core: {} as any, ids });
+  const directory = createDirectory({ tenant: testTenant, core: {} as any, ids });
   const client = {
     conversations: { members: {} },
     users: {

@@ -138,7 +138,7 @@ export interface DeliveredFile {
 }
 
 export interface CoreSession {
-  mainChatPreview?: string;
+  replyPreview?: string;
   id: string;
   type: "dm" | "channel" | "group";
   scopeId: string;
@@ -490,6 +490,10 @@ export async function suggestNextPrompt(id: string): Promise<{ suggestion: strin
   return api<{ suggestion: string | null }>(`/api/sessions/${encodeURIComponent(id)}/next-prompt`, {
     method: "POST",
   });
+}
+
+export async function clearMainChat(id: string): Promise<void> {
+  await api(`/api/sessions/${encodeURIComponent(id)}/clear`, { method: "POST" });
 }
 
 export async function detachSession(id: string): Promise<{ detached: true }> {

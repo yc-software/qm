@@ -15,7 +15,7 @@ import { adminPermissions } from "./admin/scope-config.ts";
 import { inboxPreviewEnabled } from "./loops.ts";
 import { webNotificationsOn } from "../../notifications/reply-notifications.ts";
 import { personalScope, scopeId } from "../../types.ts";
-import { voiceUsable } from "./voice.ts";
+import { webVoiceCredential } from "./voice.ts";
 import { personIds } from "../../directory/person.ts";
 import { isUsableComposioKey } from "../../credentials/keychain.ts";
 import { botFirstEnabled } from "../../sessions/main-chat.ts";
@@ -45,10 +45,7 @@ async function permissionsOf(ctx: ApiCtx, user: string): Promise<string[]> {
         ),
     inboxPreviewEnabled(ctx.deps, user).catch(swallowAs("web: /me inbox preview flag", false)),
     webNotificationsOn(ctx.deps, user).catch(swallowAs("web: /me notifications flag", false)),
-    voiceUsable(ctx) &&
-      ctx.deps.featureFlags
-        ?.enabled("web_voice", scopeId("personal", user))
-        .catch(swallowAs("web: /me voice flag", false)),
+    webVoiceCredential(ctx),
     botFirstEnabled(ctx.deps.featureFlags, user).catch(swallowAs("web: /me bot-first flag", false)),
   ]);
   const permissions = [...(admin?.permissions ?? [])];

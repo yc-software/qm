@@ -335,6 +335,7 @@ interface CreateAskInput {
   requesterSeq?: number;
   requesterMessageTs?: string;
   ownerSurfaceUser?: Pick<SurfaceUser, "surface" | "account" | "id">;
+  ownerSpoke?: boolean;
   purpose: string;
   requestedMode?: GrantMode;
   botActor?: boolean;
@@ -1439,13 +1440,11 @@ export function createKeychain(deps: {
         const a = await freshAsk(rec, t);
         if (askTask(a) !== task) continue;
         if (a.status === "pending") return { ask: a, existing: true };
-        if (a.status === "approved") break;
-        if (a.status === "declined" || a.status === "expired") {
-          throw new KeychainError(
-            409,
-            "the owner declined or did not answer this task's earlier request, so it isn't asked again; the owner can still share it from their own conversation",
-          );
-        }
+        if (a.status === "approved" || input.ownerSpoke) break;
+        throw new KeychainError(
+          409,
+          `the owner ${a.status === "declined" ? "declined" : "did not answer"} this task's earlier request, so it isn't asked again; if the owner asks here to share it, file a new ask while handling their message and their card is the consent`,
+        );
       }
       const ask: KeychainAsk = {
         id: randomBytes(6).toString("hex"),
@@ -1939,6 +1938,7 @@ export async function turnScopeGrants(
   scopeId: ScopeId,
   personaScope: ScopeId | undefined,
   botActor: boolean,
+  keep: (row: Awaited<ReturnType<Keychain["grantsForScope"]>>[number]) => boolean = () => true,
 ): Promise<Array<Awaited<ReturnType<Keychain["grantsForScope"]>>[number] & { grantScope: ScopeId }>> {
   const rows = (
     await Promise.all(
@@ -1948,7 +1948,9 @@ export async function turnScopeGrants(
         ).map((row) => ({ ...row, grantScope })),
       ),
     )
-  ).flat();
+  )
+    .flat()
+    .filter(keep);
   return rows.filter((row, i) => rows.findIndex((r) => r.credential.id === row.credential.id) === i);
 }
 
@@ -1960,7 +1962,7 @@ export function unsharedCredentials(
   keychain: Pick<KeychainManifestInput, "entriesByOwner" | "connectorsByOwner">,
   shared: ReadonlySet<string>,
   now: number = Date.now(),
-): Array<{ owner: string; service: string }> {
+): Array<{ owner: string; service: string; handle: string }> {
   const owners: KeychainManifestInput["members"] = [
     ...(turn.ownerConnections ? [] : [{ id: turn.actorId }]),
     ...(turn.keychainMembers ?? []).filter((p) => !samePerson(p.id, turn.actorId)),
@@ -1969,11 +1971,11 @@ export function unsharedCredentials(
     [
       ...(keychain.entriesByOwner.get(owner.id) ?? [])
         .filter((c) => !shared.has(c.id) && grantable(c) && !credExpired(c, now))
-        .map((c) => c.service),
+        .map((c) => ({ service: c.service, handle: credentialHandle(c) })),
       ...(keychain.connectorsByOwner?.get(owner.id) ?? [])
         .filter((c) => !shared.has(c.credentialId) && liveConnector(c))
-        .map((c) => connectorHostLabel(c.host)),
-    ].map((service) => ({ owner: owner.displayName ?? owner.id, service })),
+        .map((c) => ({ service: connectorHostLabel(c.host), handle: connectorHandle(c.host, c.accountType) })),
+    ].map((row) => ({ owner: owner.displayName ?? owner.id, ...row })),
   );
 }
 
@@ -2080,7 +2082,7 @@ export function renderKeychainManifest(
   if (!owners.length) lines.push("No credentials currently shared with this conversation.");
   if (input.unshared)
     lines.push(
-      `${input.unshared} ${input.unshared === 1 ? "credential is owned by someone" : "credentials are owned by people"} here but not shared. Before saying a service isn't connected or asking for a new key, check \`GET /v1/keychain/unshared\`. If someone has what you need, request access using the request-access skill.`,
+      `${input.unshared} ${input.unshared === 1 ? "credential is owned by someone" : "credentials are owned by people"} here but not shared. Before saying a service isn't connected or asking for a new key, check \`GET /v1/keychain/unshared\`. When a request needs one of them or works on someone's account (their inbox, calendar, a key), filing an ask with the request-access skill is how you ask the owner, so file it right away rather than turning the request down, offering to, or asking them in chat to share (from a subagent if you can't run commands here; standing for ongoing work). An ask grants nothing by itself, even for private data like someone's DMs: it puts an approval card in front of the owner, their only way to consent. Nothing typed in chat counts, whoever types it.`,
     );
   return { text: lines.join("\n"), entries: manifestEntries };
 }

@@ -1,29 +1,31 @@
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import type { CronFireLogEntry } from "../../triggers/types.ts";
+import type { CronFireLogEntry, CronSchedule } from "../../triggers/types.ts";
+import { WATCH_KEY_MAX_LENGTH } from "../../cron/watch.ts";
+import { intervalEnd } from "../../cron/schedule.ts";
 import { formatCronRuntime } from "../../cron/runtime.ts";
 import { CRON_FIRE_NOTE_MAX_CHARS } from "../../api/control-service.ts";
 import { utcMinute } from "../../util/time.ts";
 import { text, type ToolKit } from "./kit.ts";
 import { listOrder, pageOf, previewText, previewTrims } from "./listing.ts";
 
-function fmtCronSchedule(c: {
-  schedule: { cron?: string; timezone?: string; everyMs?: number; firstFireAt?: number };
-}): string {
+function fmtCronSchedule(c: { schedule: CronSchedule }): string {
   const s = c.schedule;
   if (s.cron) return `${s.cron}${s.timezone ? ` (${s.timezone})` : ""}`;
-  if (s.everyMs != null) return `every ${Math.max(1, Math.round(s.everyMs / 60_000))}m`;
+  if (s.everyMs != null) return `every ${Math.max(1, Math.round(s.everyMs / 60_000))}m${intervalEnd(s)}`;
   if (s.firstFireAt != null) return `once at ${new Date(s.firstFireAt).toISOString()}`;
   return "no schedule";
 }
 
 interface CronLike {
+  watchKey?: string;
+  watchSubmitSha?: string;
   runtime?: import("../agent.ts").RuntimeChoice | null;
   id: string;
   title?: string;
   enabled: boolean;
   archived?: boolean;
-  schedule: { cron?: string; timezone?: string; everyMs?: number; firstFireAt?: number };
+  schedule: CronSchedule;
   action?: string;
   message?: string;
   nextFireAt?: number;
@@ -56,6 +58,9 @@ function fmtCronLine(c: CronLike, preview = false): string {
   let state = " [paused]";
   if (c.archived) state = " [archived]";
   else if (c.enabled) state = "";
+  const watch = c.watchKey
+    ? ` [watch ${c.watchKey}, ${c.watchSubmitSha ? `submit only ${c.watchSubmitSha}` : "read-only"}]`
+    : "";
   const dest = c.destination ? ` → ${c.destination.type}:${c.destination.target}` : "";
   const next = c.nextFireAt ? ` (next ${new Date(c.nextFireAt).toISOString()})` : "";
   const note =
@@ -68,7 +73,7 @@ function fmtCronLine(c: CronLike, preview = false): string {
     !preview && c.botActor
       ? `\n    bot-made: bot work made or edited this ${c.loopId ? "loop" : "cron"}, so it carries no person's authority; its owner can recreate it to run it as themselves`
       : "";
-  return `${c.id}${c.title ? ` "${c.title}"` : ""} — ${fmtCronSchedule(c)}${dest}${state}${next}${what ? `\n    ${what}` : ""}${runtime}${script}${authority}${preview ? "" : fmtSharing(c)}${note}`;
+  return `${c.id}${c.title ? ` "${c.title}"` : ""} — ${fmtCronSchedule(c)}${dest}${state}${watch}${next}${what ? `\n    ${what}` : ""}${runtime}${script}${authority}${preview ? "" : fmtSharing(c)}${note}`;
 }
 
 function fmtCronCreated(r: {
@@ -109,7 +114,7 @@ export function cronTools(kit: ToolKit) {
     name: "cron",
     label: "cron",
     description:
-      "Schedule future or recurring work and manage it. Confirm the timing with the user before creating. One job = one cron: list first and patch an existing one rather than creating a second.\n" +
+      "Schedule future or recurring work and manage it. Confirm the timing with the user before creating. One job = one cron: use watchKey for a bounded watch; otherwise list first and patch an existing job.\n" +
       'create: always set `title`, a distinctive 2-5 word label for what the cron is FOR (e.g. "Gmail unread digest"), never the command or a generic word. ' +
       "Give either `task` (a prompt re-evaluated at each fire) or `text` (exact words to relay). " +
       "When a cron posts something the user reads for its content, like a digest or report, show them a sample right after creating it (a test run, or a preview of what a fire would post, with anything consequential stubbed) so they approve the format before the first real fire; watches, reminders and follow-ups need no demo. When a task runs a script, first run that exact command once end to end without marking its work done by other means. " +
@@ -143,6 +148,20 @@ export function cronTools(kit: ToolKit) {
         Type.Literal("note"),
       ]),
       id: Type.Optional(Type.String({ description: "The cron id (all actions except create/list)." })),
+      watchSubmitSha: Type.Optional(
+        Type.String({
+          description:
+            "create with watchKey: immutable full reviewed head for authorized PR submission only. Omit for PR-only or draft work.",
+        }),
+      ),
+      watchKey: Type.Optional(
+        Type.String({
+          minLength: 1,
+          maxLength: WATCH_KEY_MAX_LENGTH,
+          description:
+            "create: stable printable ASCII key without spaces for one bounded task requiring a final report. Silence on the last check sends a missing-result notice. Reuses the original watch unchanged; check returned task and schedule. No scripts.",
+        }),
+      ),
       title: Type.Optional(
         Type.String({
           description: 'create/patch: distinctive 2-5 word label for what it is FOR, e.g. "Gmail unread digest".',
@@ -160,9 +179,15 @@ export function cronTools(kit: ToolKit) {
                 description: "Interval in ms for sub-day polling; >= 24h rejected.",
               }),
             ),
+            until: Type.Optional(
+              Type.Integer({
+                description:
+                  "With watchKey and everyMs only: last allowed scheduled slot (inclusive epoch ms). Late delivery is possible.",
+              }),
+            ),
             firstFireAt: Type.Optional(Type.Integer({ description: "Epoch ms for a one-shot; past times rejected." })),
           },
-          { description: "create/patch: {cron,timezone} | {everyMs} | {firstFireAt}." },
+          { description: "create/patch: {cron,timezone} | {everyMs,until?} | {firstFireAt}." },
         ),
       ),
       task: Type.Optional(
@@ -275,6 +300,8 @@ export function cronTools(kit: ToolKit) {
             );
           }
           const r = await tc.cronCreate({
+            ...(params.watchKey !== undefined ? { watchKey: params.watchKey } : {}),
+            ...(params.watchSubmitSha !== undefined ? { watchSubmitSha: params.watchSubmitSha } : {}),
             schedule: params.schedule,
             ...(params.runtime !== undefined ? { runtime: params.runtime } : {}),
             ...(params.title !== undefined ? { title: params.title } : {}),
@@ -302,12 +329,14 @@ export function cronTools(kit: ToolKit) {
             {
               tool: "cron",
               id: r.cron.id,
-              created: true,
+              ...(params.watchKey === undefined ? { created: true } : {}),
               ...(r.recipient ? { recipient: r.recipient } : {}),
               ...(r.channel ? { channel: r.channel } : {}),
               ...(r.group ? { group: r.group } : {}),
             },
-            text(fmtCronCreated(r)),
+            text(
+              params.watchKey === undefined ? fmtCronCreated(r) : `Watch (created or reused) ${fmtCronLine(r.cron)}`,
+            ),
           );
         }
         case "list": {

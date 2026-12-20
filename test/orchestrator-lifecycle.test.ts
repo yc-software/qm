@@ -1,3 +1,4 @@
+import { channelPair, storeChannels, storeMembers, testChannel, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -479,17 +480,8 @@ test("public text phases reach run activity with exact stream offsets but are no
 
 test("an isolated channel environment does not disclose the actor's private sandbox", async () => {
   const built = freshApp({ sharingPosture: "isolated" });
-  await built.directory.replace([
-    { principalId: "U1", displayName: "One", type: "internal" },
-    { principalId: "U2", displayName: "Two", type: "internal" },
-  ]);
-  await built.directory.replaceChannels(
-    [{ channelId: "C1", name: "team" }],
-    [
-      { channelId: "C1", principalId: "U1" },
-      { channelId: "C1", principalId: "U2" },
-    ],
-  );
+  await storeMembers(built.directory, [testMember("U1", "One"), testMember("U2", "Two")]);
+  await storeChannels(built.directory, [testChannel("C1", "team")], [channelPair("C1", "U1"), channelPair("C1", "U2")]);
   const privateName = "PRIVATE-ACQUISITION-REVIEW";
   const personal = await built.sandboxResources.create("U1", personalScope("U1"), "sprites", privateName);
   await selectComputer(built, "U1", "channel:C1");

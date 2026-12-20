@@ -17,6 +17,7 @@ import { promisify } from "node:util";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { callComputer, registerComputerRuntime, stopComputer } from "./runtime.mjs";
+import { liveWindow } from "./live-window.mjs";
 import { installationProver } from "./installation.mjs";
 import {
   registerComputerPermissions,
@@ -276,6 +277,13 @@ async function showInstance(url) {
   const trusted = (requestingUrl) => requestingUrl !== "about:blank" && internalUrl(requestingUrl, origin);
   const allowed = (permission, requestingUrl) => ALLOWED_PERMISSIONS.has(permission) && trusted(requestingUrl);
   let voice = false;
+  const liveItem = process.platform === "darwin" ? Menu.getApplicationMenu().getMenuItemById("live-control") : null;
+  let permissionCheck;
+  const disableLive = () => {
+    permissionCheck = undefined;
+    if (liveItem && mainWindow === window) liveItem.enabled = false;
+  };
+  disableLive();
   const voiceOn = async () => {
     try {
       const response = await session.fetch(new URL("/me", origin).href, {
@@ -299,6 +307,7 @@ async function showInstance(url) {
       return true;
     return systemPreferences.askForMediaAccess("microphone");
   };
+  liveWindow.configure(instanceRequest, microphone, handleComputerReply, voiceOn);
   session.setPermissionRequestHandler((_contents, permission, callback, details) => {
     const audioOnly = details.mediaTypes?.length > 0 && details.mediaTypes.every((type) => type === "audio");
     if (permission === "media" && audioOnly && trusted(details.requestingUrl))
@@ -365,6 +374,8 @@ async function showInstance(url) {
       }
     };
     page.webContents.on("render-process-gone", (_event, details) => {
+      if (page === window) disableLive();
+      liveWindow.close();
       stopComputer();
       console.error("QM desktop renderer gone", details);
       if (details?.reason !== "clean-exit") scheduleRetry(page.webContents.getURL());
@@ -375,6 +386,8 @@ async function showInstance(url) {
         retryUrl = undefined;
         clearTimeout(retryTimer);
         retryTimer = undefined;
+        if (page === window) disableLive();
+        liveWindow.close();
         stopComputer();
       }
     });
@@ -387,6 +400,12 @@ async function showInstance(url) {
     page.webContents.on("did-finish-load", () => {
       if (loadFailed) return;
       loaded = true;
+      if (page === window && liveItem) {
+        const check = (permissionCheck = voiceOn());
+        void check.then((enabled) => {
+          if (window === mainWindow && permissionCheck === check) liveItem.enabled = enabled;
+        });
+      }
       retryUrl = undefined;
       retryDelay = 1000;
     });
@@ -444,6 +463,8 @@ async function showInstance(url) {
     window.setFullScreen(false);
   });
   window.on("closed", () => {
+    disableLive();
+    liveWindow.close();
     stopComputer();
     for (const child of children) if (!child.isDestroyed()) child.destroy();
     if (mainWindow === window) mainWindow = undefined;
@@ -507,7 +528,7 @@ async function start() {
   };
   const checkForUpdates = startUpdates(
     async () => {
-      if (isRecording()) return false;
+      if (isRecording() || liveWindow.active()) return false;
       if (!(await pagesReady())) return false;
       lockWindows(true);
       if (!(await pagesReady())) return false;
@@ -565,6 +586,7 @@ async function start() {
   });
   ipcMain.handle("qm:computer-call", (event, args, clientId, deadline) => {
     assertWorkspace(event);
+    if (liveWindow.active()) throw new Error("End Live Control before starting a desktop turn.");
     if (!Number.isFinite(deadline)) throw new Error("Invalid computer deadline");
     return callComputer(args, deskOwner(event, clientId), deadline);
   });
@@ -632,6 +654,16 @@ async function start() {
             visible: process.platform === "darwin",
             click: () => {
               void showComputerPermissions().catch((error) => dialog.showErrorBox("Computer access", error.message));
+            },
+          },
+          {
+            id: "live-control",
+            label: "Live Control…",
+            enabled: false,
+            visible: process.platform === "darwin",
+            click: () => {
+              if (!mainWindow) return showSetup();
+              void liveWindow.open(stopComputer).catch((error) => dialog.showErrorBox("Live Control", error.message));
             },
           },
           { label: "Change Instance…", accelerator: "CmdOrCtrl+,", click: showSetup },
@@ -722,6 +754,7 @@ async function start() {
 
 app.on("before-quit", (event) => {
   quitting = true;
+  liveWindow.close();
   stopComputer();
   if (!isRecording()) return;
   event.preventDefault();

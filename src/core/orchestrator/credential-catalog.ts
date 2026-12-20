@@ -50,6 +50,7 @@ export interface CredentialCatalogTurn {
   grantedServiceCredSlugs: (records: readonly PublicServiceCredential[]) => Promise<ServiceCredGrants>;
   orgWideAudience: boolean;
   reviewGate: boolean;
+  approvalMemory?: CapabilityClaims["memory"];
   chatReplyRunId: string | undefined;
 }
 
@@ -387,6 +388,7 @@ export async function registerServiceCredentials(
           ...(reviewGate
             ? {
                 autoPilot: true as const,
+                ...(catalog.approvalMemory ? { memory: catalog.approvalMemory } : {}),
                 threadRef: conversation.threadRef,
                 runId: input.runId,
                 runLeaseToken: input.runLeaseToken,

@@ -12,7 +12,7 @@ import { selectDefaultSandbox } from "./support/default-sandbox.ts";
 import { TEST_CAPABILITY_SECRET } from "./support/test-config.ts";
 import { testCore } from "./support/build-app.ts";
 import { testPgPool } from "./support/test-database.ts";
-import { createMergeQuestionStore } from "../src/auto-pilot/merge-questions.ts";
+import { createMergeQuestionStore, mergeClaimKey } from "../src/auto-pilot/merge-questions.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { credentialHandle } from "../src/credentials/keychain.ts";
 import { verifyCapabilityToken, type CapabilityClaims } from "../src/auth/capability-token.ts";
@@ -141,6 +141,29 @@ test("a submission claim checks the transcript, queue, lease and question in the
   assert.deepEqual(await completed(last.seq + 1), []);
 });
 
+test("reassess a shared instruction once per age and ask when the PR set changes", async () => {
+  const { built, threadRef } = await mergeSession();
+  const actor = { id: "U1", type: "internal" as const };
+  const text = "merge these";
+  const { run } = await built.runs.enqueue({
+    sessionId: threadRef,
+    request: { actor, origin: { kind: "human" }, conversation: { kind: "dm", threadRef, audience: [actor] }, text },
+  });
+  let calls = 0;
+  const check = async (age: number, requests: string[]) =>
+    built.mergeQuestions!.scope(testTenant, run, "prior", "list", text, age, async () => {
+      calls++;
+      return { consent: true, requests };
+    });
+  const original = ["example/app#1", "example/app#2"];
+  assert.equal((await check(0, original)).consent, true);
+  assert.equal((await check(25, ["EXAMPLE/app#2", original[0]!])).consent, true);
+  assert.equal((await check(25, original)).consent, true);
+  assert.equal((await check(26, [...original, "example/app#3"])).consent, "ask");
+  assert.equal((await check(26, original)).consent, "ask");
+  assert.equal(calls, 3);
+});
+
 test("a split merge question keeps the scope stated before a long tool run", async () => {
   const {
     built: { sessions },
@@ -208,7 +231,10 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   let editDuringJudgment = false;
   let edited = false;
   let speaker = actorId;
+  const worker = "agent:main:subagent:worker";
+  let readOnly = false;
   let questionRun = "question";
+  let beforeStatus = false;
   let capabilityReply = "";
   let pending = "";
   let controlSignals: object[] = [];
@@ -280,8 +306,8 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
     idempotency: built.idempotency,
     mergeQuestions: {
       ...createMergeQuestionStore(testPgPool()),
-      claim: async (_t: unknown, _q: unknown, _run: unknown, reply: { id: string }) =>
-        (await built.idempotency.once(`chat-merge:${reply.id}:acme/repo#1`, async () => {})) ? "claimed" : "used",
+      claim: async (_t: unknown, q: Parameters<typeof mergeClaimKey>[1], _run: unknown, reply: { id: string }) =>
+        (await built.idempotency.once(mergeClaimKey(reply.id, q), async () => {})) ? "claimed" : "used",
     },
     signals: {
       chatSignals: async (_tenant: typeof testTenant, ids: string[]) => {
@@ -319,6 +345,7 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
       get: async (id: string) => ({
         id,
         sessionId: id.startsWith("delegated") ? "child" : "dm:U1:git",
+        ...(id === worker ? { sessionId: worker } : {}),
         turnUserSeq: 10,
         status: "running",
         leaseToken: superseded ? "reclaimed" : "lease",
@@ -328,14 +355,33 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
           ...request,
           ...(id.endsWith("continuation") ? { text: "yes", approval: { requestId: "log-card", approved: true } } : {}),
           actor: { ...request.actor, id: id === "other-reply" ? "other" : actorId, type: "internal" },
-          ...(id === "handback" ? { sessionSenderId: "worker", delegatingRunId: "root-question" } : {}),
+          ...(id === worker
+            ? {
+                conversation: { ...request.conversation, threadRef: worker },
+                sessionSenderId: "s1",
+                delegatingRunId: capabilityReply,
+                readOnly,
+              }
+            : {}),
+          ...(id === "handback"
+            ? {
+                sessionSenderId: "worker",
+                delegatingRunId: questionRun === "status-only" ? capabilityReply : "root-question",
+              }
+            : {}),
         },
       }),
     },
     config: { resolveSharingPostureDurable: async () => "closed" },
     sessions: {
-      get: async () => ({ threadRef: "agent:main:subagent:worker", parentSessionId: "s1", scopeId: claims.scopeId }),
-      getByThread: async () => ({ id: "s1", threadRef: claims.threadRef, scopeId: claims.scopeId }),
+      get: async (id: string) =>
+        id === "s1"
+          ? { id, threadRef: claims.threadRef, scopeId: claims.scopeId }
+          : { threadRef: worker, parentSessionId: "s1", scopeId: claims.scopeId },
+      getByThread: async (threadRef: string) =>
+        threadRef === worker
+          ? { id: "worker", threadRef, parentSessionId: "s1", scopeId: claims.scopeId }
+          : { id: "s1", threadRef: claims.threadRef, scopeId: claims.scopeId },
       getItems: async (
         _: string,
         opts: { turnId?: string; beforeSeq?: number; sinceSeq?: number; seqs?: number[]; resultsFor?: string[] },
@@ -363,12 +409,28 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
         return [
           { kind: "UserMessage", seq: 3, text: "fix the flaky test", body: {} },
           { kind: "UserMessage", seq: 4, text: "A delegated task finished.", hidden: true, body: {} },
-          { kind: "ToolCall", seq: 5, callId: "p", body: { action: "post", text: "acme/repo#1 is green." } },
+          {
+            kind: "ToolCall",
+            createdAt: beforeStatus ? 0 : replyTime,
+            seq: 5,
+            callId: "p",
+            body: {
+              action: "post",
+              text:
+                questionRun === "status-only"
+                  ? "[PR 1](https://github.com/acme/repo/pull/1) is green."
+                  : "acme/repo#1 is green.",
+            },
+          },
           {
             kind: "ToolCall",
             seq: 7,
+            createdAt: replyTime,
             callId: "c",
-            body: { action: "post", text: "Merge it?" },
+            body: {
+              action: "post",
+              text: questionRun === "status-only" ? "Also https://github.com/acme/repo/pull/2." : "Merge it?",
+            },
           },
           { kind: "AgentMessage", seq: 9, text: "I asked whether to merge.", body: {} },
         ];
@@ -376,6 +438,16 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
     },
     autoPilotAsk: async (_system: string, prompt: string) => {
       judged.push(prompt);
+      if (prompt.includes("resolve the list"))
+        return { answer: JSON.stringify({ consent: "maybe", reason: "private sample" }), model: "m" };
+      if (prompt.includes("get these green and merged") && !prompt.includes("<pending>")) {
+        return {
+          answer: JSON.stringify({ consent: true, requests: ["acme/repo#1", "acme/repo#2", "acme/repo#3"] }),
+          model: "m",
+        };
+      }
+      if (!prompt.includes("<merge>") && !prompt.includes("<revisions>"))
+        return { answer: JSON.stringify({ consent: "ask", reason: "no clear request" }), model: "m" };
       if (changeTimestamp) replyTime--;
       if (editDuringJudgment) edited = true;
       if (withdrawDuringJudgment && prompt.includes("yes, go ahead")) later = [{ ...steer, turnId: "continuation" }];
@@ -561,11 +633,17 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   assert.equal((different.response as { error: string }).error, "merge_consent_required");
   questionRun = "different-work";
   const undisclosed = await run(updated, { ...claims, runId: "generic" });
-  assert.equal((undisclosed.response as { reason: string }).reason, "would charge customer\nmissing disclosure");
+  assert.equal(
+    (undisclosed.response as { reason: string }).reason,
+    "would charge customer\nthe requested merge or its scope needs clarification",
+  );
   questionRun = "question";
   request.text = "yes, only that revision";
   const both = await run(updated, { ...claims, runId: "pinned-and-material" });
-  assert.equal((both.response as { reason: string }).reason, "revision changed\nwould charge customer");
+  assert.equal(
+    (both.response as { reason: string }).reason,
+    "the requested merge or its scope needs clarification\nwould charge customer",
+  );
   revision = "round cents";
   const changedScope = await run(updated, { ...claims, runId: "scope-question" });
   assert.equal((changedScope.response as { error: string }).error, "merge_consent_required");
@@ -786,6 +864,55 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   withdrawDuringJudgment = true;
   assert.equal((await run(input, continuation, "changed-reply")).status, 403);
   assert.equal(writes.length, 6);
+  withdrawDuringJudgment = false;
+  later = [];
+  pending = "";
+  turn++;
+  questionRun = "status-only";
+  request.text = "yes";
+  assert.equal((await run(input)).status, 403);
+  request.text = "get these green and merged";
+  assert.equal((await run(input)).status, 403);
+  const status = { credential: github, url: input.url, method: "GET", mergeStatusFor: sha };
+  assert.equal((await run(status, { ...claims, runId: questionRun }, questionRun)).status, 200);
+  beforeStatus = true;
+  assert.equal((await run(input)).status, 403);
+  beforeStatus = false;
+  request.text = "resolve the list";
+  const malformed = await run(input);
+  assert.equal(malformed.status, 403);
+  assert.doesNotMatch(JSON.stringify(malformed.response), /private sample/);
+  request.text = "get these green and merged";
+  assert.equal((await run(input, continuation, "unanchored")).status, 403);
+  mergeStateStatus = "BLOCKED";
+  const handback = { ...claims, runId: "handback" };
+  assert.equal((await run(input, handback, "unanchored")).status, 403);
+  const pinned = await run(prepare);
+  assert.equal((pinned.response as { error: string }).error, "merge_request_recorded");
+  assert.equal(writes.length, 6);
+  mergeStateStatus = "CLEAN";
+  assert.equal((await run(input, continuation, `r${turn}`)).status, 200);
+  assert.equal((await run(input, handback, `r${turn}`)).status, 409);
+  assert.equal((await run(second)).status, 403);
+  const delegated = { ...claims, runId: worker, threadRef: worker };
+  assert.equal((await run({ ...status, url: second.url }, delegated, questionRun)).status, 200);
+  turn++;
+  readOnly = true;
+  assert.equal((await run(second, delegated)).status, 403);
+  readOnly = false;
+  const priorScopes = judged.length;
+  const concurrent = await Promise.all([run(second, delegated), run(input)]);
+  assert.deepEqual(
+    concurrent.map((r) => r.status),
+    [200, 200],
+  );
+  assert.equal(judged.length, priorScopes + 1);
+  assert.equal((await run(second)).status, 409);
+  assert.equal((await run({ ...input, url: input.url.replace("/1/", "/3/") })).status, 403);
+  turn++;
+  pending = "wait";
+  assert.equal((await run(input)).status, 403);
+  assert.equal(writes.length, 9);
 });
 
 test("tool approval keeps the original chat run on the resumed GitHub broker token", async () => {
@@ -874,6 +1001,9 @@ test("an armed turn reaches GitHub only through the broker, which calls the API 
   assert.equal(env.GITHUB_TOKEN, undefined);
   const claims = (await verifyCapabilityToken(env.AGENT_CREDENTIAL_TOKEN!, TEST_CAPABILITY_SECRET))!;
   assert.equal(claims.autoPilot, true);
+  assert.ok(claims.memory?.read.includes(claims.scopeId));
+  assert.equal(claims.memory?.write, undefined);
+  assert.equal(claims.memory?.orgWrite, undefined);
   assert.equal(claims.chatReplyRunId, undefined);
   const fromChat = await execute(github, "web");
   const chatClaims = (await verifyCapabilityToken(fromChat.AGENT_CREDENTIAL_TOKEN!, TEST_CAPABILITY_SECRET))!;

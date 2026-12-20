@@ -29,7 +29,7 @@ export async function moveGatewayDefaultsToProvider(
   const onGatewayFlags = await Promise.all(
     uniqueIds.map(async (id) => {
       const model = resolveModel(routes.servedId(id));
-      return !!model && !!(await routes.companyGateway(model))?.models[model.id];
+      return !!model && !!(await routes.companyGateway())?.models[model.id];
     }),
   );
   const gatewayIds = new Set(uniqueIds.filter((_, i) => onGatewayFlags[i]));
