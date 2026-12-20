@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { parseScopeId, type ScopeId } from "../types.ts";
 import { dateStr } from "./notebook.ts";
 
@@ -80,10 +79,6 @@ type Shown = Pick<MemoryFact, "text" | "createdAt">;
 
 export function renderFacts(facts: readonly Shown[]): string {
   return facts.map((fact) => `- (${dateStr(fact.createdAt)}) ${fact.text}`).join("\n");
-}
-
-export function factHash(text: string): string {
-  return createHash("sha256").update(text).digest("hex");
 }
 
 export interface MemorySource {
