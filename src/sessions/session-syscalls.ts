@@ -311,7 +311,7 @@ interface SessionStartInput {
 type SessionStartResult =
   { ok: true; sessionId: string; title: string; refused?: string } | { ok: false; message: string };
 
-interface SessionSummary {
+interface SessionListEntry {
   sessionId: string;
   title: string;
   status: SessionStatus;
@@ -319,7 +319,7 @@ interface SessionSummary {
   pinned?: boolean;
 }
 
-type SessionListResult = { ok: true; sessions: SessionSummary[]; omitted?: number } | { ok: false; message: string };
+type SessionListResult = { ok: true; sessions: SessionListEntry[]; omitted?: number } | { ok: false; message: string };
 
 type SessionPinActionResult =
   { ok: true; scopeId: ScopeId; sessionId: string; pinned: boolean } | { ok: false; message: string };
@@ -1577,7 +1577,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
             .sort((a, b) => (b.lastActivityAt ?? b.createdAt) - (a.lastActivityAt ?? a.createdAt))
             .slice(0, SESSION_LIST_LIMIT);
           const active = await deps.runs.activeForThreads(recent.map((session) => session.threadRef));
-          const sessions: SessionSummary[] = recent.map((session) => ({
+          const sessions: SessionListEntry[] = recent.map((session) => ({
             sessionId: session.id,
             title: session.title?.trim() || "Untitled",
             status: runState(active.get(session.threadRef)),
