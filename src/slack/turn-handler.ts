@@ -40,7 +40,7 @@ import {
   stageSlackFiles,
 } from "./lib.ts";
 import { isOwnSlackMessage } from "./message-gating.ts";
-import type { GatewayContext } from "../types.ts";
+import type { ConversationKind, GatewayContext } from "../types.ts";
 import type { AckGate } from "./deferred-ack.ts";
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
 import type { TurnFlow } from "../surfaces/turn-flow.ts";
@@ -54,7 +54,7 @@ import type { SlackHistoryMessage, SlackMessageEvent, SlackReactionEvent } from 
 import { slackMessageContent } from "./message-content.ts";
 import type { AckEmojiPicker } from "./ack-emoji.ts";
 import { slackSurfaceOrigin } from "../surfaces/slack/adapter.ts";
-import { type SlackConversationKind, conversationPlaceLabel } from "./messaging.ts";
+import { conversationPlaceLabel } from "./messaging.ts";
 import { personalScope } from "../types.ts";
 import type { SlackStatusCard } from "./session-status.ts";
 
@@ -107,16 +107,12 @@ export function botAuthoredActor(
   return inc.botAuthored && unresolved && !actor.isBot ? { ...actor, isBot: true } : actor;
 }
 
-function channelType(kind: SlackConversationKind, conversationKind: SlackConversationKind): string {
+function channelType(kind: ConversationKind, conversationKind: ConversationKind): string {
   if (kind === "dm") return "im";
   return conversationKind === "group" ? "mpim" : "channel";
 }
 
-function channelLocation(
-  conversationKind: SlackConversationKind,
-  channelName: string | undefined,
-  channel: string,
-): string {
+function channelLocation(conversationKind: ConversationKind, channelName: string | undefined, channel: string): string {
   if (conversationKind === "group") return "a group direct message";
   return channelName ? `#${channelName}` : `channel ${channel}`;
 }
@@ -252,7 +248,7 @@ export function createTurnHandler(deps: {
     let channelInfo: ChannelMeta | undefined;
     let channelObservedAt: number | undefined;
     let slackIdsByPrincipal: Map<string, string> | undefined;
-    let conversationKind: SlackConversationKind = inc.kind;
+    let conversationKind: ConversationKind = inc.kind;
     let allowedTs: Set<string> = new Set();
 
     if (inc.kind === "dm") {

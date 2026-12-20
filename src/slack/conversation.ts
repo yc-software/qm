@@ -1,5 +1,5 @@
 import { resolveMentions } from "./mrkdwn.ts";
-import type { OverheardMessage } from "../types.ts";
+import type { ConversationKind, OverheardMessage } from "../types.ts";
 export { resolveMentions } from "./mrkdwn.ts";
 import { encodeTs } from "./reactions.ts";
 import { summarizeReactions, type ReactionTally } from "../surfaces/reactions.ts";
@@ -83,7 +83,7 @@ function arrangeForDisplay(messages: readonly RecentMessage[]): Array<{ message:
 
 export interface ConversationView {
   contextNote?: string;
-  channel: { kind: "dm" | "channel" | "group"; isPrivate?: boolean };
+  channel: { kind: ConversationKind; isPrivate?: boolean };
   messages: readonly RecentMessage[];
   here: { kind: "thread"; youOpenedIt: boolean; openerText?: string } | { kind: "top-level" };
   nameById?: ReadonlyMap<string, string>;

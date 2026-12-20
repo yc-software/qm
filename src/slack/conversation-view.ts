@@ -13,7 +13,7 @@ import {
   recentWindow,
 } from "./lib.ts";
 import type { BotIdentity, Directory } from "./directory.ts";
-import type { SlackConversationKind } from "./messaging.ts";
+import type { ConversationKind } from "../types.ts";
 import { slackBotName, slackCustomBotName, type SlackHistoryMessage } from "./payloads.ts";
 import { slackMessageContent } from "./message-content.ts";
 import { isBotAuthored, slackFileName, writtenByAny } from "./message-gating.ts";
@@ -57,7 +57,7 @@ export interface ConversationSerializer {
     ctx: {
       audience: ActorAssertion[];
       isPrivate?: boolean;
-      kind?: SlackConversationKind;
+      kind?: ConversationKind;
       slackIdsByPrincipal?: ReadonlyMap<string, string>;
     },
   ): Promise<{ view: ConversationView; threadFiles?: SlackFile[] }>;
@@ -193,7 +193,7 @@ export function createConversationSerializer(deps: {
     ctx: {
       audience: ActorAssertion[];
       isPrivate?: boolean;
-      kind?: SlackConversationKind;
+      kind?: ConversationKind;
       slackIdsByPrincipal?: ReadonlyMap<string, string>;
     },
   ): Promise<{ view: ConversationView; threadFiles?: SlackFile[] }> {

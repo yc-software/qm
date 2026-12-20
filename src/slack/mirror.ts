@@ -9,6 +9,7 @@ import { isAllInternalRoom, type BotIdentity, type Directory } from "./directory
 import { botIdentityArgs } from "./delivery.ts";
 import { slackBotName, slackCustomBotName, type SlackMessageEvent } from "./payloads.ts";
 import { MAX_NAME_LOOKUPS } from "./conversation-view.ts";
+import type { ConversationKind } from "../types.ts";
 
 export interface Mirror {
   mirrorMessageEvent(
@@ -20,7 +21,7 @@ export interface Mirror {
       handled?: boolean;
       ambientClaimed?: boolean;
       containerName?: string;
-      kind?: "channel" | "dm" | "group";
+      kind?: ConversationKind;
     },
   ): Promise<void>;
   mirrorDeletionEvent(
@@ -39,7 +40,7 @@ export function slackMessageToIngestEvent(
     handled?: boolean;
     ambientClaimed?: boolean;
     containerName?: string;
-    kind?: "channel" | "dm" | "group";
+    kind?: ConversationKind;
     siblings?: readonly BotIdentity[];
   } = {},
 ): IngestEvent {
@@ -136,7 +137,7 @@ export function createMirror(deps: {
       handled?: boolean;
       ambientClaimed?: boolean;
       containerName?: string;
-      kind?: "channel" | "dm" | "group";
+      kind?: ConversationKind;
     } = {},
   ): Promise<void> {
     if (isOwnStatusCard(m, ids.botUserId, ids.ownBotId)) return;
