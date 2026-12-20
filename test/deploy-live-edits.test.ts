@@ -44,7 +44,7 @@ function harness(opts: { liveEdits?: boolean } = {}) {
     apply: async () => {
       throw new Error("git-backed versions are reconciled");
     },
-    reconcile: async (_d, version) => {
+    applyBundle: async (_d, version) => {
       if (version.entrypoint === state.failEntrypoint) throw new Error("build failed: cannot find module 'left-pad'");
       state.reconciles.push({ commit: version.commit, entrypoint: version.entrypoint });
       state.body = true;

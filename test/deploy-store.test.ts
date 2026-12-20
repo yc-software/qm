@@ -86,7 +86,7 @@ test("addVersionFromCommit registers a pushed commit as a new version inheriting
   assert.equal((await s.get(d.id))!.versions.length, 2);
 });
 
-test("a provider without reconcile receives durable Git contents after a push", async () => {
+test("a provider without applyBundle receives durable Git contents after a push", async () => {
   const root = mkdtempSync(join(tmpdir(), "from-commit-apply-"));
   const deployStore = createDeployStore(testDeployBackings({ git: { repoRoot: join(root, "repos") } }));
   const applied: string[] = [];
