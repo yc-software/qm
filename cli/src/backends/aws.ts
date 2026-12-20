@@ -1,7 +1,7 @@
 import { awsCoreHostnames, awsPortalAppsDomain, validAlbHostname } from "../aws-routing.ts";
 import { sandboxProviderBuildContext } from "../sandbox-providers.ts";
 import https from "node:https";
-import { createHash, createHmac, randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { lookup, resolveCname } from "node:dns/promises";
 import {
@@ -84,6 +84,7 @@ import { assertTerraformScaffoldSupportsConfig, awsObjectStoreBucket, terraformV
 import {
   currentDeploymentLayerState,
   deploymentLayerBody,
+  signingHeaders,
   syncDeploymentLayerBody,
   type DeploymentLayerSyncResult,
   httpDeploymentLayerTransport,
@@ -2961,29 +2962,19 @@ function awsLiveSessionRequest(config: QmConfig): (body: string) => Promise<{ st
   url.pathname = `${trimTrailingSlashes(url.pathname)}/v1/deployment/live-session`;
   url.search = "";
   url.hash = "";
-  return (body) => {
-    const timestamp = Math.floor(Date.now() / 1000);
-    const signature = createHmac("sha256", signing)
-      .update(`v0:${timestamp}:POST\n${url.pathname}\n${body}`)
-      .digest("hex");
-    return awsCoreRequest(
+  return (body) =>
+    awsCoreRequest(
       config,
       url,
       {
         method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "x-timestamp": String(timestamp),
-          "x-signature": `v0=${signature}`,
-          authorization: `Bearer ${control}`,
-        },
+        headers: { ...signingHeaders(signing, "POST", url.pathname, body), authorization: `Bearer ${control}` },
         body,
         redirect: "error",
         signal: AbortSignal.timeout(600_000),
       },
       65_536,
     );
-  };
 }
 
 export function awsBackgroundWorkBootState(config: QmConfig): { enabled: boolean; deploymentId?: string } | undefined {
