@@ -1,6 +1,5 @@
 import { spawn } from "node:child_process";
 
-const INJECT_TIMEOUT_MS = 15_000;
 const MAX_INJECTION_CHARS = 8_000;
 const MAX_TASK_CHARS = 16_000;
 const MAX_STDOUT_BYTES = 256 * 1024;
@@ -39,14 +38,14 @@ export function memorableInject(
   argv: readonly string[],
   scopeId: string,
   task: string,
-  opts?: { env: NodeJS.ProcessEnv; apiKey?: string },
-  timeoutMs: number = INJECT_TIMEOUT_MS,
+  opts: { env: NodeJS.ProcessEnv; apiKey?: string },
+  timeoutMs: number,
 ): Promise<string | null> {
   return new Promise((resolve) => {
     const [cmd = "memorable", ...preArgs] = argv;
     const child = spawn(cmd, [...preArgs, "inject", "--scope", scopeId], {
       stdio: ["pipe", "pipe", "ignore"],
-      ...(opts ? { env: { ...opts.env, ...(opts.apiKey ? { MEMORABLE_API_KEY: opts.apiKey } : {}) } } : {}),
+      env: { ...opts.env, ...(opts.apiKey ? { MEMORABLE_API_KEY: opts.apiKey } : {}) },
     });
     child.unref();
     let chunks: Buffer[] = [];
