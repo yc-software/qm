@@ -15,9 +15,8 @@ import { WebClient } from "@slack/web-api";
 import { createDeduper, createThreadTracker } from "./lib.ts";
 import { installDevIntrospection } from "./dev-introspection.ts";
 import { setDefaultBotIdentity, createSurfaceHeaderEnsurer, type SurfaceHeaderClient } from "./delivery.ts";
+import { SLACK_CLIENT_OPTIONS } from "./web-client.ts";
 import {
-  NO_RETRY,
-  HISTORY_NO_RETRY,
   type SlackPluginConfig,
   normalizeSlackApiUrl,
   slackAccountConfigsFromEnv,
@@ -88,15 +87,14 @@ export async function startSlackPlugin(
   const APP_TOKEN = cfg.appToken;
   const SLACK_API_URL = cfg.apiUrl ? normalizeSlackApiUrl(cfg.apiUrl) : undefined;
   const TRUSTED_FILE_HOST = SLACK_API_URL ? new URL(SLACK_API_URL).hostname : undefined;
-  const CLIENT_OPTIONS = {
-    ...NO_RETRY,
-    attachOriginalToWebAPIRequestError: false,
+  const DELIVERY_CLIENT_OPTIONS = {
+    ...SLACK_CLIENT_OPTIONS,
     ...(SLACK_API_URL ? { slackApiUrl: SLACK_API_URL } : {}),
   } as const;
+  const CLIENT_OPTIONS = { ...DELIVERY_CLIENT_OPTIONS, rejectRateLimitedCalls: false } as const;
   const IDENTITY_TOKENS: Record<string, string | undefined> = {
     copilot: cfg.copilotBotToken,
   };
-  const DELIVERY_CLIENT_OPTIONS = { ...CLIENT_OPTIONS, rejectRateLimitedCalls: true } as const;
   const deliveryClient = new WebClient(BOT_TOKEN, DELIVERY_CLIENT_OPTIONS);
   const identityClients = new Map<string, WebClient>();
   function clientForIdentity(identity: string): WebClient {
@@ -260,6 +258,9 @@ export async function startSlackPlugin(
         externalParticipantsEnabled,
         siblings,
       });
+  const statusClient = Object.assign(new WebClient(BOT_TOKEN, { ...DELIVERY_CLIENT_OPTIONS, timeout: 5_000 }), {
+    personaId: cfg.personaId,
+  });
   const historyRateLimitOptions = {
     managed: Boolean(cfg.installationId && cfg.sharedServiceUrl?.trim()),
     ...(cfg.webUiPublicUrl
@@ -268,23 +269,22 @@ export async function startSlackPlugin(
   };
   const rateLimitNotice = createSlackRateLimitNotice({
     ...historyRateLimitOptions,
-    client: new WebClient(BOT_TOKEN, { ...CLIENT_OPTIONS, ...HISTORY_NO_RETRY, timeout: 5000 }),
+    client: statusClient,
   });
-  const historyApi = new WebClient(BOT_TOKEN, { ...CLIENT_OPTIONS, ...HISTORY_NO_RETRY });
   const historyClient = {
     conversations: Object.fromEntries(
       (["history", "replies"] as const).map((method) => [
         method,
         async (args: any) => {
           try {
-            return await historyApi.conversations[method](args);
+            return await deliveryClient.conversations[method](args);
           } catch (error) {
             await rateLimitNotice.observe(error);
             throw error;
           }
         },
       ]),
-    ) as Pick<typeof historyApi.conversations, "history" | "replies">,
+    ) as Pick<typeof deliveryClient.conversations, "history" | "replies">,
   };
   const readHistory = createSlackHistoryReader({
     historyLimit: cfg.historyLimit,
@@ -355,10 +355,6 @@ export async function startSlackPlugin(
         }
       })();
     });
-  const statusClient = Object.assign(
-    new WebClient(BOT_TOKEN, { ...CLIENT_OPTIONS, timeout: 5_000, rejectRateLimitedCalls: true }),
-    { personaId: cfg.personaId },
-  );
   const statusAccount = () => `${ids.ownTeamId}:${ids.botUserId}`;
   const statusCard = (channel: string, threadTs: string) =>
     core.sessionStatus?.card(statusClient, statusAccount(), channel, threadTs);
