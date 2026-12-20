@@ -1,8 +1,14 @@
 import type { ScopeId } from "../types.ts";
 import { withBoundSourceEvidence } from "./disclosure.ts";
 import { readMemoryNotebook, type MemoryService, type MemoryRecallContext } from "./memory-service.ts";
-import { RECALL_MAX_CHARS } from "./notebook.ts";
-import { factLine, fromOtherSession, normalizeClaim, type MemoryCandidate, type MemorySource } from "./facts.ts";
+import {
+  RECALL_MAX_CHARS,
+  factLine,
+  fromOtherSession,
+  normalizeClaim,
+  type MemoryCandidate,
+  type MemorySource,
+} from "./facts.ts";
 import { quotedData, untrustedText } from "../util/text.ts";
 import { scopeLabel } from "../types.ts";
 
