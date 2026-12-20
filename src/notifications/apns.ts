@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { ApnsClient, ApnsError, Errors, Host, Notification } from "apns2";
-import { canonicalPerson, foldPrincipalId } from "../directory/person.ts";
+import { canonicalPerson, personKey } from "../directory/person.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import { errMessage } from "../util/errors.ts";
 import { fitReplyNotice, type AddressedReplyNotice, type ReplyNotice } from "./reply-notifications.ts";
@@ -41,7 +41,6 @@ const APNS_PAYLOAD_LIMIT_BYTES = 4096;
 export const WEB_ACTIVE_QUIET_MS = 10 * 60_000;
 const DEAD_TOKEN_REASONS = new Set<string>([Errors.badDeviceToken, Errors.deviceTokenNotForTopic, Errors.unregistered]);
 
-const personKey = (principalId: string): string => foldPrincipalId(canonicalPerson(principalId));
 const bytes = (value: unknown): number => Buffer.byteLength(JSON.stringify(value), "utf8");
 
 function apnsNotification(device: ApnsDeviceRecord, threadRef: string, notice: ReplyNotice): Notification {
