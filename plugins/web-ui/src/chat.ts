@@ -133,6 +133,7 @@ import {
   type TurnRuntime,
   type WorkBlock,
   deleteEphemeralSession,
+  isSharedScopeId,
   onChatPrefsChange,
   pinLatestPrompt,
   switchedDefault,
@@ -468,7 +469,7 @@ export function createChatSurface(
     );
     chatState.feedLayout =
       botRailLayout() &&
-      /^(channel|group):/.test(chatState.scopeId ?? "") &&
+      isSharedScopeId(chatState.scopeId ?? "") &&
       !ctx.inbox &&
       !isSideChatSurface() &&
       !readOnly.active();
