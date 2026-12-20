@@ -214,10 +214,6 @@ export function userPromptText(payload: {
     .join("\n\n");
 }
 
-function itemText(e: Item): string {
-  return (e.text ?? "").trim();
-}
-
 function itemStep(e: Item): ReplayStep | null {
   const message = stepMessage(e);
   if (!message || typeof message.id !== "string") return null;
@@ -411,12 +407,12 @@ export function reconstructMessagesFromHistory(
           });
       }
     } else if (isAgentReply(e)) {
-      const t = itemText(e);
+      const t = (e.text ?? "").trim();
       const via = typeof e.body.via === "string" ? e.body.via : undefined;
       if (t && via) raw.push(userMsg(messageTag({ from: "agent", via }, t), e.createdAt));
       else if (t) raw.push(legacyAssistant([{ type: "text", text: t }], e.createdAt));
     } else if (e.kind === "AgentMessage" && e.variant === "files_delivered") {
-      const t = itemText(e);
+      const t = (e.text ?? "").trim();
       if (t) raw.push(userMsg(deliveryNote(t), e.createdAt));
     } else if (e.kind === "Retraction") {
       const revision = messageRevision(e);
