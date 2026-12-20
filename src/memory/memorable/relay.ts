@@ -26,7 +26,7 @@ export function relayRecord(
   argv: readonly string[],
   capture: MemorableCapture,
   timeoutMs: number,
-  opts: { env: NodeJS.ProcessEnv; apiKey?: string },
+  env: NodeJS.ProcessEnv,
 ): Promise<RelayOutcome> {
   return new Promise((resolve) => {
     const workflows = capture.workflows.filter(worthOffering).map((workflow) => ({
@@ -46,7 +46,7 @@ export function relayRecord(
     const [cmd = "memorable", ...preArgs] = argv;
     const child = spawn(cmd, [...preArgs, "record", "--scope", capture.scope_id, "-"], {
       stdio: ["pipe", "pipe", "pipe"],
-      env: { ...opts.env, ...(opts.apiKey ? { MEMORABLE_API_KEY: opts.apiKey } : {}) },
+      env,
     });
     child.unref();
     let settled = false;
