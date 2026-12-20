@@ -1,5 +1,5 @@
 import { resolveMentions } from "./mrkdwn.ts";
-import type { ConversationKind, OverheardMessage } from "../types.ts";
+import type { ConversationKind, ConversationTurn, OverheardMessage } from "../types.ts";
 export { resolveMentions } from "./mrkdwn.ts";
 import { encodeTs } from "./reactions.ts";
 import { summarizeReactions, type ReactionTally } from "../surfaces/reactions.ts";
@@ -89,13 +89,7 @@ export interface ConversationView {
   nameById?: ReadonlyMap<string, string>;
 }
 
-export interface ConversationTurn {
-  role: "user" | "bot" | "assistant";
-  name?: string;
-  text: string;
-}
-
-export type { OverheardMessage } from "../types.ts";
+export type { ConversationTurn, OverheardMessage } from "../types.ts";
 
 export interface RenderedConversation {
   header: string;
