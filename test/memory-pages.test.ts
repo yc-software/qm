@@ -112,11 +112,11 @@ test("a forget edit rewrites pages now, scrubs their history, and stays in force
   for (const version of [1, 2]) assert.equal(await store.get(bot, team.slug, version), undefined);
   assert.equal(await store.get(bot, leave.slug, 1), undefined);
   assert.deepEqual(
-    (await store.revisions(bot, team.slug)).map((r) => [r.version, r.source, r.by]),
+    (await store.revisions(bot, team.slug)).map((r) => [r.version, r.source, r.by, r.forgotten]),
     [
-      [3, "edit", "U-owner"],
-      [2, "tool", "U1"],
-      [1, "tool", "U1"],
+      [3, "edit", "U-owner", undefined],
+      [2, "tool", "U1", true],
+      [1, "tool", "U1", true],
     ],
   );
 

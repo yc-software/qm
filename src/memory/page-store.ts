@@ -221,7 +221,7 @@ function tenantPages(pg: ReturnType<typeof createPgPool>, token: Tenant): PageSt
     async revisions(scope, slug) {
       return (
         await tdb.q(
-          `SELECT version, at, by, op, source FROM memory_page_revisions
+          `SELECT version, at, by, op, source, op <> 'delete' AND body = '' AS forgotten FROM memory_page_revisions
             WHERE tenant_id = $1 AND scope_id = $2 AND slug = $3 ORDER BY version DESC`,
           [tenant, scope, slug],
         )
@@ -231,6 +231,7 @@ function tenantPages(pg: ReturnType<typeof createPgPool>, token: Tenant): PageSt
         by: (row.by as string | null) ?? null,
         op: row.op as PageOp,
         source: row.source as PageSource,
+        ...(row.forgotten ? { forgotten: true as const } : {}),
       }));
     },
     async changedSince(scope, since) {

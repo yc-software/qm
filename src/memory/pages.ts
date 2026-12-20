@@ -40,6 +40,7 @@ export interface PageRevision {
   by: string | null;
   op: PageOp;
   source: PageSource;
+  forgotten?: true;
 }
 
 export class PageChanged extends Error {}

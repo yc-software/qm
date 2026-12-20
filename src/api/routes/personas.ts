@@ -134,11 +134,12 @@ async function getPersona(ctx: ApiCtx): Promise<void> {
   if (result.status !== "ok") return respond(ctx, result, "persona");
   const home = scopeId("persona", result.value.id);
   const viewer = ctx.capability ?? { actorId: principalId };
-  const [access, visibleSkills, cronsMap, pinnedMap] = await Promise.all([
+  const [access, visibleSkills, cronsMap, pinnedMap, memoryPages] = await Promise.all([
     labelPersonaAccess(ctx, principalId, result.value.access),
     ctx.app.listVisibleSkills(principalId, isOwnScopeBotWork(ctx.capability)),
     cronsByPersona(ctx, personas, principalId, scope, new Set([result.value.id])),
     ctx.app.listScopePinsBatch(tenantOf(ctx), [home], viewer),
+    ctx.deps.featureFlags.enabled("bot_memory", home),
   ]);
   const skills = visibleSkills
     .flatMap((row) => row.shadowed.concat(row.skill ?? []))
@@ -147,7 +148,14 @@ async function getPersona(ctx: ApiCtx): Promise<void> {
     .sort((a, b) => a.name.localeCompare(b.name));
   const crons = cronsMap.get(result.value.id) ?? [];
   const pinnedSessions = pinnedMap.get(home) ?? [];
-  respond(ctx, { status: "ok", value: { ...result.value, access, skills, crons, pinnedSessions } }, "persona");
+  respond(
+    ctx,
+    {
+      status: "ok",
+      value: { ...result.value, access, skills, crons, pinnedSessions, ...(memoryPages ? { memoryPages } : {}) },
+    },
+    "persona",
+  );
 }
 
 async function cronsByPersona(
