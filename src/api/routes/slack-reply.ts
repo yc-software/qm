@@ -1,3 +1,4 @@
+import { BLOB_ID } from "../../persistence/blob-transfer.ts";
 import { nativeSlackConfigured, nativeSlackConnection } from "./slack-native.ts";
 import { composioSlackConnection, hasSlackAccount } from "./slack-composio.ts";
 import { parseSlackThreadRef } from "../../slack/message-gating.ts";
@@ -10,7 +11,6 @@ import { activePrincipal } from "./shared.ts";
 import type { ApiCtx } from "./route.ts";
 
 const MAX_SLACK_FILES = 10;
-const BLOB_ID = /^[0-9a-f]{32}$/;
 
 function slackFiles(raw: unknown): { name: string; blobId: string }[] | null {
   if (raw === undefined) return [];

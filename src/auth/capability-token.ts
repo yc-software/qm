@@ -1,3 +1,4 @@
+import { BLOB_ID } from "../persistence/blob-transfer.ts";
 import { promisify } from "node:util";
 import { deflateRaw, inflateRaw } from "node:zlib";
 import { orgId as configOrgId } from "../config.ts";
@@ -279,8 +280,6 @@ export async function verifyCapabilityToken(
   } else if (!Number.isSafeInteger(claims.exp) || now >= claims.exp) return null;
   return claims;
 }
-
-const BLOB_ID = /^[0-9a-f]{32}$/;
 
 export async function verifyBlobTransferCapability(
   token: string,
