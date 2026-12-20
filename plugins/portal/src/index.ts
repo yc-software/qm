@@ -582,23 +582,6 @@ async function handleConsentRedeem(
   }
 }
 
-function readRequestBody(req: IncomingMessage, maxBytes = 64 * 1024): Promise<string> {
-  return new Promise((resolve, reject) => {
-    let b = "";
-    let over = false;
-    req.on("data", (c) => {
-      if (over) return;
-      b += c;
-      if (b.length > maxBytes) {
-        over = true;
-        reject(new Error("body too large"));
-      }
-    });
-    req.on("end", () => !over && resolve(b));
-    req.on("error", reject);
-  });
-}
-
 async function handleSecretDrop(
   req: IncomingMessage,
   res: ServerResponse,
@@ -608,9 +591,11 @@ async function handleSecretDrop(
   let rawBody = "";
   if (isPost) {
     try {
-      rawBody = await readRequestBody(req);
-    } catch {
-      return json(res, 413, { error: "too_large", message: "that value is too large" });
+      rawBody = await readBody(req, 64 * 1024);
+    } catch (error) {
+      if (error instanceof PayloadTooLargeError)
+        return json(res, 413, { error: "too_large", message: "that value is too large" });
+      throw error;
     }
   }
   const path = withSourceAuthNonce(o.corePath, CORE_SIGNING_SECRET);
