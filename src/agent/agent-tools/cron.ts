@@ -1,7 +1,8 @@
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import type { CronFireLogEntry, CronSchedule } from "../../triggers/types.ts";
-import { WATCH_KEY_MAX_LENGTH } from "../../cron/watch.ts";
+import type { Cron, CronFireLogEntry, CronSchedule } from "../../triggers/types.ts";
+import { submissionHead, WATCH_KEY_MAX_LENGTH } from "../../cron/watch.ts";
+import { effectiveFire, isPullKey, WATCH_ID_LENGTH } from "../../auto-pilot/pull-watch.ts";
 import { intervalEnd } from "../../cron/schedule.ts";
 import { formatCronRuntime } from "../../cron/runtime.ts";
 import { CRON_FIRE_NOTE_MAX_CHARS } from "../../api/control-service.ts";
@@ -17,9 +18,7 @@ function fmtCronSchedule(c: { schedule: CronSchedule }): string {
   return "no schedule";
 }
 
-interface CronLike {
-  watchKey?: string;
-  watchSubmitSha?: string;
+interface CronLike extends Pick<Cron, "watchKey" | "watchSubmitSha" | "watchedHeadSha" | "directMergeClaimed"> {
   runtime?: import("../agent.ts").RuntimeChoice | null;
   id: string;
   title?: string;
@@ -29,6 +28,7 @@ interface CronLike {
   action?: string;
   message?: string;
   nextFireAt?: number;
+  deferUntil?: number;
   destination?: { type: string; target: string };
   lastFireNote?: { text: string; at: number; by?: string };
   script?: { command: string };
@@ -58,11 +58,15 @@ function fmtCronLine(c: CronLike, preview = false): string {
   let state = " [paused]";
   if (c.archived) state = " [archived]";
   else if (c.enabled) state = "";
-  const watch = c.watchKey
-    ? ` [watch ${c.watchKey}, ${c.watchSubmitSha ? `submit only ${c.watchSubmitSha}` : "read-only"}]`
-    : "";
+  let limit = "read-only";
+  if (submissionHead(c)) limit = `submit only ${c.watchSubmitSha}`;
+  else if (c.directMergeClaimed) limit += `, direct merge already attempted for ${c.watchSubmitSha}`;
+  else if (c.watchKey && isPullKey(c.watchKey)) limit += `, head ${c.watchedHeadSha ?? "unverified"}`;
+  const watch = c.watchKey ? ` [watch ${c.watchKey}, ${limit}]` : "";
   const dest = c.destination ? ` → ${c.destination.type}:${c.destination.target}` : "";
-  const next = c.nextFireAt ? ` (next ${new Date(c.nextFireAt).toISOString()})` : "";
+  let fire = c.nextFireAt;
+  if (c.watchKey && isPullKey(c.watchKey)) fire = c.enabled && !c.archived ? effectiveFire(c) : undefined;
+  const next = fire ? ` (next ${new Date(fire).toISOString()})` : "";
   const note =
     !preview && c.lastFireNote && Number.isFinite(c.lastFireNote.at)
       ? `\n    shift-change note (${utcMinute(c.lastFireNote.at)}${c.lastFireNote.by ? `, by ${c.lastFireNote.by}` : ""}): ${c.lastFireNote.text}`
@@ -148,6 +152,14 @@ export function cronTools(kit: ToolKit) {
         Type.Literal("note"),
       ]),
       id: Type.Optional(Type.String({ description: "The cron id (all actions except create/list)." })),
+      distinctFromWatchIds: Type.Optional(
+        Type.Array(Type.String({ minLength: WATCH_ID_LENGTH, maxLength: WATCH_ID_LENGTH, pattern: "^[0-9a-f]+$" }), {
+          minItems: 1,
+          uniqueItems: true,
+          description:
+            "Create retry only: exact pending watch IDs returned for unrelated work. Never for another check of those PRs.",
+        }),
+      ),
       watchSubmitSha: Type.Optional(
         Type.String({
           description:
@@ -300,6 +312,7 @@ export function cronTools(kit: ToolKit) {
             );
           }
           const r = await tc.cronCreate({
+            ...(params.distinctFromWatchIds !== undefined ? { distinctFromWatchIds: params.distinctFromWatchIds } : {}),
             ...(params.watchKey !== undefined ? { watchKey: params.watchKey } : {}),
             ...(params.watchSubmitSha !== undefined ? { watchSubmitSha: params.watchSubmitSha } : {}),
             schedule: params.schedule,
@@ -376,10 +389,21 @@ export function cronTools(kit: ToolKit) {
           const r = await tc.cronGet(id);
           if (isUnavailable(r)) return unavailable(callId, "cron");
           if (!r.ok) return recordResult(callId, { tool: "cron", error: r.code }, text(`[error] ${r.message}`), true);
-          return recordResult(callId, { tool: "cron", id }, text(fmtCronLine(r.cron)), false, undefined, false, {
-            provenance: "external",
-            source: "shared crons",
-          });
+          let origin = "";
+          if (r.cron.watchKey && isPullKey(r.cron.watchKey))
+            origin = r.watchHere ? "[same requester, scope and session] " : "[different watch origin] ";
+          return recordResult(
+            callId,
+            { tool: "cron", id },
+            text(origin + fmtCronLine(r.cron)),
+            false,
+            undefined,
+            false,
+            {
+              provenance: "external",
+              source: "shared crons",
+            },
+          );
         }
         case "runs": {
           const id = needId();
