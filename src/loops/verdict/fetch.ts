@@ -15,7 +15,7 @@ import { perTenant } from "../../tenants/cache.ts";
 import {
   newestTs,
   TRANSCRIPT_TAIL,
-  type Conversation,
+  type VerdictTranscript,
   type Participant,
   type TranscriptMessage,
 } from "./transcript.ts";
@@ -30,7 +30,7 @@ export interface SourceClientDeps {
 }
 
 type FetchOutcome =
-  | { kind: "conversation"; conversation: Conversation }
+  | { kind: "conversation"; conversation: VerdictTranscript }
   | { kind: "skipped"; reason: "not_connected" | "not_inbox" | "bad_item" }
   | { kind: "skipped"; reason: "source_gone"; message: string };
 
@@ -73,7 +73,7 @@ const DAY_TTL = 24 * 60 * 60 * 1000;
 const SOURCE_TIMEOUT_MS = 10_000;
 const SLACK_PAGE = 200;
 
-export function changedSinceLastLook(item: Pick<LoopItem, "verdict">, conversation: Conversation): boolean {
+export function changedSinceLastLook(item: Pick<LoopItem, "verdict">, conversation: VerdictTranscript): boolean {
   const newest = newestTs(conversation);
   return newest !== undefined && newest !== item.verdict?.lastSeenTs;
 }
