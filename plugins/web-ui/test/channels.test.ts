@@ -333,9 +333,12 @@ test("the contexts list shows each channel's bots and opens its details beside t
     assert.equal(shared()!.getAttribute("aria-pressed"), "true");
     assert.deepEqual(texts("#main .pane-title"), ["Browse"]);
     assert.deepEqual(texts("#main .browse-tabs [aria-current]"), ["Channels1"]);
+    const columnShown = () => document.querySelector(".layout")!.classList.contains("bot-rail-shown");
+    assert.equal(columnShown(), false);
     panel.querySelector<HTMLButtonElement>(".bot-main-chat")!.click();
     await settle(() => texts("#main .channel-head-name").includes("launch"));
     assert.equal(h.appState.currentView, "chats");
+    assert.equal(columnShown(), true);
     assert.deepEqual(texts("#main .channel-head-name"), ["launch"]);
   } finally {
     await h.close();

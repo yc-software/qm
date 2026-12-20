@@ -747,6 +747,7 @@ function renderSidebarFooter(): void {
 
 export function renderSidebarTop(): void {
   syncDocumentTitle();
+  syncSidebarLayout();
   if (!appState.topEl) return;
   const highlighted = (v: View) => v !== "chats" && appState.currentView === v;
   const navRow = (v: View, glyph: IconNode, label: string, waiting = 0) =>
@@ -1083,7 +1084,7 @@ function navExpanded(): boolean {
 }
 
 function botRailShown(): boolean {
-  return sidebarOpen && botRailLayout();
+  return sidebarOpen && botRailLayout() && appState.currentView !== "contexts";
 }
 
 function syncSidebarLayout(): void {

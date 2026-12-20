@@ -96,6 +96,7 @@
   overflow: visible;
 }
 .activity-pane .list-rows {
+  margin-top: 0;
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: 12px;
@@ -164,6 +165,9 @@
   border: 1px solid color-mix(in srgb, var(--working-dot, #2f81f7) 32%, var(--border));
   border-radius: 12px;
   background: var(--background);
+}
+.activity-card .activity-line {
+  gap: 5px;
 }
 .activity-card-top {
   display: flex;
