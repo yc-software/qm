@@ -382,7 +382,7 @@ export interface SessionSyscalls {
   write(input: SessionWriteInput): Promise<SessionWriteResult>;
   read(input: SessionReadInput): Promise<SessionReadResult>;
   liveSubagents?(): Promise<string>;
-  search?(input: { query: string; limit?: number }): ReturnType<CoreSearch["search"]>;
+  search?(input: { query: string; limit?: number; offset?: number }): ReturnType<CoreSearch["search"]>;
   list?(input?: { scope?: ScopeId }): Promise<SessionListResult>;
   start?(input: SessionStartInput): Promise<SessionStartResult>;
   pin?(input: { target?: string; scope?: ScopeId }): Promise<SessionPinActionResult>;
@@ -1529,6 +1529,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
             query: input.query,
             principals,
             ...(input.limit !== undefined ? { limit: input.limit } : {}),
+            ...(input.offset !== undefined ? { offset: input.offset } : {}),
             botActor: caller.botActor,
             capability: binding.capability,
           });

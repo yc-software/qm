@@ -2052,7 +2052,7 @@ test("pg search: globally limits indexed hits across sessions", { skip }, async 
       expected.push({ sessionId: session.id, seq: entry.seq });
     }
   }
-  expected.sort((a, b) => a.sessionId.localeCompare(b.sessionId) || b.seq - a.seq);
+  expected.sort((a, b) => b.seq - a.seq || a.sessionId.localeCompare(b.sessionId));
   for (const limit of [1, 5, 12, 20]) {
     const hits = await store.searchEntries("ULIMITSEARCH", "doc lim", limit);
     assert.deepEqual(
@@ -2060,6 +2060,18 @@ test("pg search: globally limits indexed hits across sessions", { skip }, async 
       expected.slice(0, limit),
     );
   }
+  const page = await store.searchEntries("ULIMITSEARCH", "doc lim", 5, undefined, undefined, false, 5);
+  assert.deepEqual(
+    page.map(({ sessionId, seq }) => ({ sessionId, seq })),
+    expected.slice(5, 10),
+    "each chat's best match leads, and every match is reachable by paging",
+  );
+  await raw.query("ANALYZE items");
+  assert.deepEqual(
+    (await store.searchEntries("ULIMITSEARCH", "doc lim", 20)).map(({ sessionId, seq }) => ({ sessionId, seq })),
+    expected,
+    "once the words are known to be common, walking the viewer's chats ranks the same rows",
+  );
 });
 
 test(

@@ -25,20 +25,21 @@ async function seed(sessions: SessionStore, threadRef: string, principal: string
   return s.id;
 }
 
-test("session store: searchEntries matches user and assistant text, newest first", async () => {
+test("session store: searchEntries matches user and assistant text, exact phrases first", async () => {
   const store = createPostgresSessionStore(testDatabaseUrl());
   const id = await seed(store, "web:U1:a", "U1", [
     "can you refresh the memo board?",
     "Done — the memo board refresh is pushed.",
+    "the board read every memo twice",
     "unrelated chatter",
   ]);
 
   const hits = await store.searchEntries("U1", "memo board");
-  assert.equal(hits.length, 2);
-  assert.equal(hits[0]!.sessionId, id);
-  assert.equal(hits[0]!.type, "assistant", "assistant reply is found too");
-  assert.equal(hits[1]!.author, "josh", "user hits carry the author");
-  assert.ok(hits[0]!.createdAt >= hits[1]!.createdAt, "newest first");
+  assert.equal(hits.length, 3);
+  assert.ok(hits.every((h) => h.sessionId === id && h.chatMatches === 3));
+  assert.deepEqual(hits.map((h) => h.type).sort(), ["assistant", "user", "user"], "assistant reply is found too");
+  assert.equal(hits[2]!.text, "the board read every memo twice", "the exact phrase outranks scattered words");
+  assert.equal(hits.find((h) => h.type === "user")!.author, "josh", "user hits carry the author");
 
   assert.deepEqual(await store.searchEntries("U1", "memo missing"), [], "every term must match");
   assert.deepEqual(await store.searchEntries("U1", "  "), [], "blank query matches nothing");
@@ -105,7 +106,7 @@ test("app.searchSessions decorates hits with session metadata and enforces visib
   assert.equal(hits[0]!.title, "Trip planning");
   assert.equal(typeof hits[0]!.seq, "number");
   assert.ok(hits[0]!.snippet.toLowerCase().includes("zanzibar"));
-  assert.equal(hits[1]!.author, "josh");
+  assert.equal(hits.find((h) => h.entryType === "user")!.author, "josh");
 
   assert.deepEqual(await app.searchSessions({ actorId: "U1" }, ""), [], "empty query is empty, not an error");
 });

@@ -32,10 +32,11 @@ function conversationBackend(
     createIntersectionBackend({
       name: "conversations",
       key: (hit) => hit.id,
-      searchForPrincipal: async (principal, { query, limit, botActor, principals }) =>
+      searchForPrincipal: async (principal, { query, limit, offset, botActor, principals }) =>
         (
           await app.searchSessions({ actorId: principal.id, botActor }, query, {
             limit,
+            offset,
             room,
             shared: principals.length > 1 || room !== undefined,
           })
@@ -48,6 +49,7 @@ function conversationBackend(
             snippet: hit.snippet,
             ...(url ? { url } : {}),
             createdAt: hit.createdAt,
+            ...(hit.score !== undefined ? { score: hit.score } : {}),
             metadata: {
               sessionId: hit.sessionId,
               seq: hit.seq,
@@ -56,6 +58,7 @@ function conversationBackend(
               ...(hit.surface ? { surface: hit.surface } : {}),
               ...(hit.channelName ? { channelName: hit.channelName } : {}),
               ...(hit.author ? { author: hit.author } : {}),
+              ...(hit.chatMatches ? { chatMatches: hit.chatMatches } : {}),
             },
           };
         }),

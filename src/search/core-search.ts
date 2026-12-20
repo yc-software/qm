@@ -22,6 +22,7 @@ export interface SearchRequest {
   query: string;
   principals: readonly Principal[];
   limit: number;
+  offset?: number;
   botActor?: boolean;
   ownScopeBotWork?: boolean;
   capability?: CapabilityClaims;

@@ -253,6 +253,8 @@ export interface EntrySearchHit extends Pick<Session, "scopeId" | "title" | "cha
   author?: string;
   text: string;
   createdAt: number;
+  score: number;
+  chatMatches: number;
 }
 
 export interface SessionSummary {
@@ -598,6 +600,7 @@ export interface SessionStore {
     botActor?: boolean,
     room?: SessionSearchRoom,
     shared?: boolean,
+    offset?: number,
   ): Promise<EntrySearchHit[]>;
 
   searchSessionTitles(
