@@ -9,6 +9,7 @@ import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { WorkAdmissionClosed, type AdmittedWork } from "../util/admitted-work.ts";
 import { errMessage, reportFailure, reportFailureAs } from "../util/errors.ts";
+import { isObj } from "../util/objects.ts";
 
 export type DeliverResult =
   { status: 202 } | { status: 200; body: string } | { status: 401; reason?: string } | { status: 404 };
@@ -28,8 +29,6 @@ export interface WebhookReceiverDeps extends TriggerDeps {
 const MAX_EVENT_CHARS = 16_000;
 const REDRIVE_GRACE_MS = 60_000;
 const REDRIVE_MAX_AGE_MS = 24 * 60 * 60_000;
-
-const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
 
 function parseBody(headers: VerifierInput["headers"], rawBody: string): unknown {
   const ctRaw = headers["content-type"];
