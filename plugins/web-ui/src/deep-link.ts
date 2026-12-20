@@ -29,6 +29,13 @@ export function deepLinkPath(
   return sessionId ? `${b}/s/${encodeURIComponent(sessionId)}` : `${b}/`;
 }
 
+export function channelPath(base: string, scopeId: string): string {
+  const b = base.replace(/\/$/, "");
+  const ref = scopeId.startsWith("channel:") ? scopeId.slice("channel:".length) : "";
+  const plain = ref !== "" && !ref.includes(".") && encodeURIComponent(ref) === ref;
+  return plain ? `${b}/channel/${ref}` : `${b}/channel?scope=${encodeURIComponent(scopeId)}`;
+}
+
 function decodeSegment(seg: string): string | null {
   if (!seg) return null;
   try {
@@ -46,7 +53,7 @@ export function parseDeepLink(
   base: string,
   pathname: string,
   search: string,
-): { view: string | null; session: string | null; item: string | null; file?: string; sub?: string } {
+): { view: string | null; session: string | null; item: string | null; file?: string; sub?: string; channel?: string } {
   const params = new URLSearchParams(search);
   const b = base.replace(/\/$/, "");
   const rel = pathname.startsWith(b) ? pathname.slice(b.length) : pathname;
@@ -54,14 +61,17 @@ export function parseDeepLink(
   const pathView = decodeSegment(segments[0] ?? "");
   const sessionRoute = pathView === "s" || pathView === "c" || pathView === "sessions";
   const sessionSeg = sessionRoute ? decodeSegment(segments[1] ?? "") : null;
+  const channelRoute = pathView === "channel";
+  const channelRef = channelRoute ? decodeSegment(segments[1] ?? "") : null;
+  const channel = channelRef ? `channel:${channelRef}` : channelRoute && params.get("scope");
   const viewFor = (): string | null => {
     if (pathView === "bots") return "personas";
-    if (sessionRoute) return "chats";
+    if (sessionRoute || channelRoute) return "chats";
     return pathView;
   };
   let view = params.get("view") ?? viewFor();
   if (view === "connectors") view = "keychain";
-  const item = sessionRoute || pathView === "files" ? null : decodeSegment(segments[1] ?? "");
+  const item = sessionRoute || channelRoute || pathView === "files" ? null : decodeSegment(segments[1] ?? "");
   const sub = pathView === "bots" && segments[2] === "manage" ? "manage" : undefined;
   const file = linkedFileId(segments, params);
   return {
@@ -70,6 +80,7 @@ export function parseDeepLink(
     item,
     ...(sub ? { sub } : {}),
     ...(file ? { file } : {}),
+    ...(channel ? { channel } : {}),
   };
 }
 

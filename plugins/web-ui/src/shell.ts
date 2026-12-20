@@ -59,6 +59,7 @@ import { clearAllDrafts, newChatDraftKey, saveDraft } from "./drafts";
 import { canFire, FIRE_AND_FORGET } from "./fire-and-forget";
 import { closeQuickFire, openQuickFire, quickFireOpen, quickFireShown, trackQuickFireKey } from "./quick-fire";
 import {
+  channelPath,
   deepLinkPath,
   fileLinkTarget,
   hashTarget,
@@ -69,17 +70,20 @@ import {
 } from "./deep-link";
 import {
   adoptRemoteSplit,
+  channelPageScope,
   drawCanvas,
   exitSplitIfActive,
   focusedPaneConversation,
   fetchRemoteSplit,
   focusedPaneSession,
+  leaveChannelPage,
   loadPersistedSplit,
   mountRestoredCanvas,
   notifyPanesChanged,
   restoredCanvasNeedsSessionList,
   splitState,
   singlePaneSessionId,
+  threadPaneSessionId,
 } from "./split";
 import { activityOf } from "./session-list";
 import { replaceChildrenPreservingFocus } from "./pane-focus";
@@ -140,7 +144,8 @@ import { renderInbox, resetActiveInboxItem, resetInboxState, routeInboxHistory }
 import { activityBadge, renderActivity, resetActivity } from "./activity";
 import { resetChannelDetails } from "./channel-details";
 import { resetChannelTabs } from "./channel-tabs";
-import { resetChannelTimelines } from "./channel-timeline";
+import { resetChannelTimelines, timelineChannel } from "./channel-timeline";
+import { openChannel } from "./channels";
 import { openSkillById, renderSkills, resetActiveSkill, routeSkillsHistory } from "./skills";
 import { watchAppPage } from "./app-page";
 import { applyTheme, renderSettings, loadOpenNewChat, watchSystemTheme } from "./settings";
@@ -245,8 +250,13 @@ export function syncUrlFromState(sessionOverride?: string | null, historyMode: "
   const chatState = mainConversation().state;
   const fromState =
     sessionOverride !== undefined ? sessionOverride : (chatState.sessionId ?? chatState.rememberedSessionId);
-  const sessionId = splitState.active ? singlePaneSessionId() : fromState;
-  let next = deepLinkPath(UI_BASE, appState.currentView, sessionId, contextsState.selected, viewUrlItem());
+  const channel = appState.currentView === "chats" ? channelPageScope() : null;
+  let sessionId = splitState.active ? singlePaneSessionId() : fromState;
+  if (channel) sessionId = threadPaneSessionId();
+  let next =
+    channel && !sessionId
+      ? channelPath(UI_BASE, channel)
+      : deepLinkPath(UI_BASE, appState.currentView, sessionId, contextsState.selected, viewUrlItem());
   const filesOwner = appState.currentView === "files" ? filesOwnerShown() : null;
   if (filesOwner) next += `?owner=${encodeURIComponent(filesOwner)}`;
   const linked = parseDeepLink(UI_BASE, location.pathname, location.search);
@@ -274,10 +284,14 @@ function openViewAt(view: View, item: string | null, historyMode: "push" | "repl
   if (view === "inbox") routeInboxHistory(item);
 }
 
-async function restoreChatsEntry(sessionId: string | null): Promise<void> {
+async function restoreChatsEntry(sessionId: string | null, channelScope: string | null = null): Promise<void> {
+  const channel = sessionId ? undefined : timelineChannel(channelScope);
+  if (channel) return openChannel(channel, "replace");
   if (!sessionId) {
     if (appState.currentView !== "chats") switchView("chats", "replace");
-    if (splitState.active ? singlePaneSessionId() : mainConversation().state.sessionId) openNewChat(null, null);
+    const onChannel = leaveChannelPage();
+    if (onChannel || (splitState.active ? singlePaneSessionId() : mainConversation().state.sessionId))
+      openNewChat(null, null);
     return;
   }
   const conversation = focusedPaneConversation() ?? mainConversation();
@@ -1231,7 +1245,7 @@ window.addEventListener("popstate", () => {
   if (!appState.me) return;
   cancelNavigation();
   const routed = ["crons", "webhooks", "inbox", "skills", "personas", "keychain"];
-  const { view: linkedView, session, item } = parseDeepLink(UI_BASE, location.pathname, location.search);
+  const { view: linkedView, session, item, channel } = parseDeepLink(UI_BASE, location.pathname, location.search);
   const view = isView(linkedView) ? linkedView : "chats";
   if (view === appState.currentView && routed.includes(view)) {
     if (view === "crons") routeCronsHistory(item);
@@ -1243,7 +1257,7 @@ window.addEventListener("popstate", () => {
     return;
   }
   if (view !== "chats") openViewAt(view, item, "replace");
-  else void restoreChatsEntry(session);
+  else void restoreChatsEntry(session, channel ?? null);
 });
 
 document.addEventListener("visibilitychange", reloadIntoServedRelease);
@@ -1318,6 +1332,7 @@ export async function boot(): Promise<void> {
     view: wanted,
     session: sessionFromUrl,
     item: wantedItem,
+    channel: wantedChannel,
   } = parseDeepLink(UI_BASE, location.pathname, location.search);
   if (wanted === "app-share") {
     await import("./app-share-embed")
@@ -1440,7 +1455,8 @@ export async function boot(): Promise<void> {
     if (!viewIntent) await restore;
   }
 
-  const bareEntry = !viewIntent && !explicitChat && !connectedProvider;
+  const channelLink = !viewIntent && !explicitChat && botRailLayout() ? (wantedChannel ?? null) : null;
+  const bareEntry = !viewIntent && !explicitChat && !connectedProvider && !channelLink;
   if (restoreLast && bareEntry && !restoredCanvasNeedsSessionList()) mountRestoredCanvas(true);
 
   if (linkedSession) {
@@ -1484,6 +1500,14 @@ export async function boot(): Promise<void> {
   }
 
   await sessions;
+
+  if (channelLink) {
+    await ensureContexts();
+    const channel = timelineChannel(channelLink);
+    if (channel) await openChannel(channel, "replace");
+    else showConversationError(!contextsState.loaded);
+    return;
+  }
 
   if (prefill !== null) {
     history.replaceState(null, "", deepLinkPath(UI_BASE, "chats", null));

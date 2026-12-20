@@ -30,7 +30,9 @@ import {
 import { chatRoom } from "./members";
 import { appState, personasState } from "./shell-state";
 import { samePrincipal } from "./speaker-layout";
+import { syncUrlFromState, switchView } from "./shell";
 import { focusedPaneSession, openTimelineInCanvas, singlePaneScopeId, timelinePaneScope } from "./split";
+import { beginNavigation, endNavigation } from "./url-history";
 
 type Member = NonNullable<CoreContext["groupMembers"]>[number];
 
@@ -160,14 +162,22 @@ export function channelTitle(channel: Titled): string {
   return others.map((member) => member.displayName.split(" ")[0]).join(", ");
 }
 
-export async function openChannel(channel: Channel): Promise<void> {
-  showBotDetails(true);
-  if (startsSessions(channel) && openTimelineInCanvas(channel.scopeId)) return;
+export async function openChannel(channel: Channel, historyMode: "push" | "replace" = "push"): Promise<void> {
+  const push = historyMode === "push";
+  if (push) showBotDetails(true);
+  const navigation = beginNavigation();
+  if (!push && appState.currentView !== "chats") switchView("chats", "replace");
+  const shown = startsSessions(channel) && openTimelineInCanvas(channel.scopeId);
+  const whole = endNavigation(navigation);
+  if (shown) {
+    syncUrlFromState(undefined, push && whole ? "push" : "replace");
+    return;
+  }
   let latest: CoreSession | undefined = channel.sessions[0];
   if (!latest) {
     await loadScopeSessions(channel.scopeId);
     latest = currentChannels().find((candidate) => candidate.scopeId === channel.scopeId)?.sessions[0];
   }
-  if (latest) await openSession(latest);
+  if (latest) await openSession(latest, undefined, undefined, historyMode);
   else if (startsSessions(channel)) startNewChat(channel.scopeId, channel.name);
 }

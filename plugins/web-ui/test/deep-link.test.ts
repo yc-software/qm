@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  channelPath,
   deepLinkPath,
   fileLinkTarget,
   hashTarget,
@@ -36,6 +37,17 @@ test("non-chat views are path-addressed regardless of any session", () => {
 
 test("the contexts view carries its open scope", () => {
   assert.equal(deepLinkPath("", "contexts", null, "channel:C1"), "/contexts?scope=channel%3AC1");
+});
+
+test("a channel has its own address, by id when the id is plain and by scope otherwise", () => {
+  const chats = { view: "chats", session: null, item: null };
+  assert.equal(channelPath("", "channel:C1"), "/channel/C1");
+  assert.equal(channelPath("/web-ui/", "channel:C1"), "/web-ui/channel/C1");
+  assert.equal(channelPath("", "group:G1"), "/channel?scope=group%3AG1");
+  assert.equal(channelPath("", "channel:19:a@thread.v2"), "/channel?scope=channel%3A19%3Aa%40thread.v2");
+  assert.deepEqual(parseDeepLink("", "/channel/C1", ""), { ...chats, channel: "channel:C1" });
+  assert.deepEqual(parseDeepLink("/web-ui", "/web-ui/channel", "?scope=group%3AG1"), { ...chats, channel: "group:G1" });
+  assert.deepEqual(parseDeepLink("", "/channel", ""), chats);
 });
 
 test("a non-root base is prefixed, with or without its trailing slash", () => {

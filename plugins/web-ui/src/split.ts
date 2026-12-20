@@ -50,6 +50,7 @@ import { contextScope, contextsState, scopeCrumb } from "./contexts";
 import type { DensityTier } from "./density";
 import { appState, botRailLayout } from "./shell-state";
 import { renderSidebarTop, switchView, syncDocumentTitle, syncUrlFromState } from "./shell";
+import { beginNavigation, endNavigation } from "./url-history";
 import {
   createConversation,
   disposeConversation,
@@ -563,6 +564,17 @@ function pagePanes(): boolean {
 function pagePanel(): IDockviewPanel | null {
   if (!dockApi || !pagePanes()) return null;
   return dockApi.panels.find((panel) => !isThreadPane(panel)) ?? null;
+}
+
+export function channelPageScope(): string | null {
+  const page = botRailLayout() ? pagePanel() : null;
+  return (page && panelParams(page).timeline) || null;
+}
+
+export function leaveChannelPage(): boolean {
+  if (!channelPageScope()) return false;
+  closeThreadPane();
+  return true;
 }
 
 export function threadPaneSessionId(): string | null {
@@ -1426,7 +1438,11 @@ class PaneTab implements ITabRenderer {
     }
     if (sharedThread(panel)) {
       render(
-        threadHeadTpl(headerSession(panel), () => closePanels([panel])),
+        threadHeadTpl(headerSession(panel), () => {
+          const navigation = channelPageScope() ? beginNavigation() : null;
+          closePanels([panel]);
+          if (navigation && endNavigation(navigation)) syncUrlFromState(undefined, "push");
+        }),
         this.element,
       );
       return;

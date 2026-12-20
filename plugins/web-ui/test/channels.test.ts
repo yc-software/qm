@@ -55,11 +55,11 @@ const review = row("review", {
 const ask = { requestId: "ap1", sessionId: "post", command: "post --at mon", purpose: "Schedule the post" };
 const plan = { id: "f1", name: "plan.md", mimetype: "text/markdown", sizeBytes: 9, createdAt: now, openable: true };
 
-function multiplayer(session: CoreSession, path = "/", older = false, sent: string[] = []) {
+function multiplayer(session: CoreSession, path = "/", older = false, sent: string[] = [], botFirst = true) {
   const granted = [{ id: "critic", name: "Design Critic" }];
   return harness({
     path,
-    permissions: ["bot-first"],
+    permissions: botFirst ? ["bot-first"] : [],
     listSessions: all,
     contexts,
     session,
@@ -213,6 +213,80 @@ test("the bots column lists channels with their busy bots, and a channel opens a
     launch.click();
     await settle(() => authors().includes("Tester"));
     assert.equal(document.querySelector("#main .pane-bot"), null);
+  } finally {
+    await h.close();
+  }
+});
+
+test("a channel has its own address that back, forward and a direct visit restore", async () => {
+  const heads = () => texts("#main .channel-head-name");
+  const threads = () => texts("#main .thread-head-title");
+  const move = async (step: "back" | "forward", path: string) => {
+    const popped = new Promise((resolve) => window.addEventListener("popstate", resolve, { once: true }));
+    history[step]();
+    await popped;
+    await settle(() => location.pathname === path);
+  };
+  let h = await multiplayer(draft);
+  try {
+    h.releaseSessions();
+    await h.boot();
+    await h.sessionsReady();
+    const start = history.length;
+    const launch = () => document.querySelector<HTMLButtonElement>('#bot-rail [aria-label^="Open channel launch"]');
+    await settle(() => launch() !== null);
+    launch()!.click();
+    await settle(() => heads().includes("launch") && location.pathname === "/channel/C1");
+    assert.equal(history.length, start + 1);
+    await settle(() => document.querySelector("#main .feed-work .btn") !== null);
+    [...document.querySelectorAll<HTMLButtonElement>("#main .feed-work .btn")]
+      .find((button) => button.textContent?.includes("Open session"))!
+      .click();
+    await settle(() => threads().includes("draft") && location.pathname === "/s/draft");
+    assert.equal(history.length, start + 2);
+    document.querySelector<HTMLButtonElement>("#main .thread-head-close")!.click();
+    await settle(() => threads().length === 0 && location.pathname === "/channel/C1");
+    assert.equal(history.length, start + 3);
+    await move("back", "/s/draft");
+    await settle(() => threads().includes("draft"));
+    await move("back", "/channel/C1");
+    await settle(() => threads().length === 0);
+    assert.deepEqual(heads(), ["launch"]);
+    await move("back", "/");
+    await settle(() => heads().length === 0);
+    await move("forward", "/channel/C1");
+    await settle(() => heads().includes("launch"));
+    assert.equal(history.length, start + 3);
+  } finally {
+    await h.close();
+  }
+  h = await multiplayer(draft, "/channel/C1");
+  try {
+    h.releaseSessions();
+    await h.boot();
+    await settle(() => heads().includes("launch"));
+    assert.equal(location.pathname, "/channel/C1");
+    assert.equal(document.querySelector("#main .conversation-error"), null);
+  } finally {
+    await h.close();
+  }
+  h = await multiplayer(draft, "/channel/GONE");
+  try {
+    h.releaseSessions();
+    await h.boot();
+    await settle(() => document.querySelector("#main .conversation-error") !== null);
+    assert.deepEqual(heads(), []);
+  } finally {
+    await h.close();
+  }
+  h = await multiplayer(draft, "/channel/C1", false, [], false);
+  try {
+    h.releaseSessions();
+    await h.boot();
+    await h.sessionsReady();
+    await settle(() => location.pathname !== "/channel/C1");
+    assert.deepEqual(heads(), []);
+    assert.equal(document.querySelector("#main .conversation-error"), null);
   } finally {
     await h.close();
   }
