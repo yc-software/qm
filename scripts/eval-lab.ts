@@ -9,8 +9,9 @@ const [action, input, output, prior, ...extra] = process.argv.slice(2);
 const usage =
   "npm run eval:lab -- plan SUITE | run SUITE NEW_DIR [RESUME_FROM] | status DIR | report DIR | compare DIR_A DIR_B";
 function summary(run: Run) {
+  const byModel = Map.groupBy(run.samples, (s) => s.model);
   return run.models.map((model) => {
-    const rows = run.samples.filter((s) => s.model === model);
+    const rows = byModel.get(model) ?? [];
     const counts = Object.fromEntries(
       Object.entries(Object.groupBy(rows, (s) => s.status)).map(([status, items]) => [status, items!.length]),
     );
@@ -19,11 +20,11 @@ function summary(run: Run) {
 }
 if (!input || extra.length) throw new Error(usage);
 if (action === "compare" && output && !prior) {
-  process.stdout.write(renderReport(compare(input, output)));
+  process.stdout.write(renderReport(await compare(input, output)));
 } else if (action === "report" && !output) {
-  process.stdout.write(renderReport(load(input).run));
+  process.stdout.write(renderReport((await load(input)).run));
 } else if (action === "status" && !output) {
-  const { run } = load(input);
+  const { run } = await load(input);
   console.log(JSON.stringify({ name: run.name, revision: run.revision, summary: summary(run), samples: run.samples }));
 } else if ((action === "plan" && !output) || (action === "run" && output)) {
   const suite = suiteSchema.parse(JSON.parse(readFileSync(input, "utf8")));

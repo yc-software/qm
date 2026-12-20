@@ -1,6 +1,5 @@
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
-import { appendFile, writeFile, rename } from "node:fs/promises";
-import { createKeyedQueue } from "../../src/util/async.ts";
+import { appendFile, mkdir, readFile, readdir, writeFile, rename } from "node:fs/promises";
+import { createKeyedQueue, forEachConcurrent } from "../../src/util/async.ts";
 import { join } from "node:path";
 import { z } from "zod";
 import { graded, plan, sampleSchema, suiteSchema, type Run } from "./run.ts";
@@ -13,23 +12,24 @@ const manifest = z.strictObject({
 });
 type Manifest = z.infer<typeof manifest>;
 
-export function load(dir: string) {
-  const meta = manifest.parse(JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")));
+export async function load(dir: string) {
+  const meta = manifest.parse(JSON.parse(await readFile(join(dir, "manifest.json"), "utf8")));
+  const files = new Set(await readdir(dir));
   const run = plan(meta.suite, meta.revision);
-  for (const [index, expected] of run.samples.entries()) {
-    const path = join(dir, `${index}.json`);
-    if (!existsSync(path)) continue;
-    const sample = sampleSchema.parse(JSON.parse(readFileSync(path, "utf8")));
-    const journal = join(dir, `${index}.jsonl`);
-    if (sample.status === "running" && existsSync(journal)) {
-      const lines = readFileSync(journal, "utf8").split("\n").slice(0, -1);
+  const indices = [...run.samples.keys()].filter((i) => files.has(`${i}.json`));
+  await forEachConcurrent(indices, meta.suite.concurrency, async (index) => {
+    const expected = run.samples[index]!;
+    const sample = sampleSchema.parse(JSON.parse(await readFile(join(dir, `${index}.json`), "utf8")));
+    const journal = `${index}.jsonl`;
+    if (sample.status === "running" && files.has(journal)) {
+      const lines = (await readFile(join(dir, journal), "utf8")).split("\n").slice(0, -1);
       sample.events = sampleSchema.shape.events.parse(lines.map((line) => JSON.parse(line)));
       sample.durationMs = sample.events.at(-1)?.atMs ?? 0;
     }
     if (sample.model !== expected.model || sample.repeat !== expected.repeat || sample.task !== expected.task)
       throw new Error(`Mismatched sample ${index}`);
     run.samples[index] = sample;
-  }
+  });
   return { meta, run };
 }
 
@@ -37,7 +37,7 @@ export async function createArchive(dir: string, suite: Manifest["suite"], revis
   const run = plan(suite, revision);
   const meta: Manifest = { suite, revision, startedAt: new Date().toISOString() };
   if (prior) {
-    const source = load(prior);
+    const source = await load(prior);
     if (
       source.meta.revision !== revision ||
       revision.endsWith("-dirty") ||
@@ -49,7 +49,7 @@ export async function createArchive(dir: string, suite: Manifest["suite"], revis
       if (graded(sample)) run.samples[index] = sample;
     }
   }
-  mkdirSync(dir, { mode: 0o700 });
+  await mkdir(dir, { mode: 0o700 });
   async function write(file: string, data: unknown) {
     const path = join(dir, file);
     await writeFile(path + ".tmp", JSON.stringify(data), { mode: 0o600, flag: "wx" });
@@ -65,15 +65,16 @@ export async function createArchive(dir: string, suite: Manifest["suite"], revis
     }
     return queue(index, () => write(`${index}.json`, sample));
   }
-  for (const [index, sample] of run.samples.entries())
-    if (sample.status !== "pending") await write(`${index}.json`, sample);
+  if (prior)
+    await forEachConcurrent([...run.samples.entries()], suite.concurrency, async ([index, sample]) => {
+      if (graded(sample)) await write(`${index}.json`, sample);
+    });
   await write("manifest.json", meta);
   return { run, save };
 }
 
-export function compare(left: string, right: string): Run {
-  const a = load(left),
-    b = load(right);
+export async function compare(left: string, right: string): Promise<Run> {
+  const [a, b] = await Promise.all([load(left), load(right)]);
   const { models: baseline, ...first } = a.meta.suite;
   const { models: candidate, ...second } = b.meta.suite;
   if (baseline.length !== 1 || candidate.length !== 1 || JSON.stringify(first) !== JSON.stringify(second))

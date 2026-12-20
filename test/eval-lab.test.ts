@@ -35,7 +35,7 @@ test("validates tasks and rejects ambiguous sample identities", () => {
     { tasks: [...suite.tasks, ...suite.tasks] },
     { repeats: 0 },
     { timeoutMs: 2 ** 31 },
-    { timeoutMs: undefined, maxCalls: undefined },
+    { maxCalls: 0 },
     { tasks: [{ ...suite.tasks[0], checks: [] }] },
     { concurency: 3 },
   ])
@@ -97,7 +97,7 @@ test("interrupt, inspect in flight, resume without retrying graded failures, com
     async ({ onEvent, files }) => {
       onEvent({ kind: "user", text: "read" });
       await flushed;
-      const snapshot = load(first).run.samples[0]!;
+      const snapshot = (await load(first)).run.samples[0]!;
       assert.equal(snapshot.status, "running");
       assert.equal(snapshot.events[0]!.text, "read");
       return { reply: "wrong", files };
@@ -110,7 +110,7 @@ test("interrupt, inspect in flight, resume without retrying graded failures, com
     stop.signal,
   );
   assert.deepEqual(
-    load(first).run.samples.map((s) => s.status),
+    (await load(first)).run.samples.map((s) => s.status),
     ["fail", "pending"],
   );
   await assert.rejects(createArchive(second, serial, "b", first), /identical/);
@@ -125,18 +125,18 @@ test("interrupt, inspect in flight, resume without retrying graded failures, com
     b.save,
     new AbortController().signal,
   );
-  const rows = load(second).run.samples;
+  const rows = (await load(second)).run.samples;
   assert.deepEqual(
     rows.map((s) => s.status),
     ["fail", "error"],
   );
   assert.match(rows[1]!.error!, /bad provider/);
   assert.ok(!rows[1]!.error!.includes("private-value"));
-  assert.equal(load(first).run.samples[1]!.status, "pending");
+  assert.equal((await load(first)).run.samples[1]!.status, "pending");
   const third = join(root, "third");
   await createArchive(third, serial, "b");
   assert.deepEqual(
-    compare(second, third).samples.map((s) => s.model),
+    (await compare(second, third)).samples.map((s) => s.model),
     ["A · A", "A · A", "B · A", "B · A"],
   );
 });

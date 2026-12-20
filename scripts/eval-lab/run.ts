@@ -40,7 +40,6 @@ export const suiteSchema = z
     maxCalls: positive.optional(),
     tasks: z.array(taskSchema).nonempty(),
   })
-  .refine((s) => s.timeoutMs !== undefined || s.maxCalls !== undefined, "Specify a time or call budget for paid runs")
   .refine((s) => new Set(s.models).size === s.models.length, "Duplicate model")
   .refine((s) => new Set(s.tasks.map((t) => t.id)).size === s.tasks.length, "Duplicate task id");
 type Suite = z.infer<typeof suiteSchema>;

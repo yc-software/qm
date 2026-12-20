@@ -27,7 +27,7 @@ For a harness comparison, run the **same one-model suite** in two clean checkout
 
 ## Write a suite
 
-Start with [workspace.json](workspace.json). Set `repeats`, `concurrency` and at least one per-sample spending guard: `timeoutMs` (up to Node’s timer maximum of 2,147,483,647 ms) or `maxCalls`. There are no implicit suite budgets. The example tests whether short tasks finish within two minutes and eight model requests, allowing for multiple reads, writes and corrections. Change those targets for your workload. The call limit counts QM model requests across turns, not transport retries. Cancellation is cooperative. Each task has a unique `id`, ordered `prompts`, optional initial text `files` keyed by exact path, and one or more `checks`. All checks must pass:
+Start with [workspace.json](workspace.json). Set `repeats` and `concurrency`. For paid runs set per-sample `timeoutMs` (up to Node’s timer maximum of 2,147,483,647 ms) and `maxCalls`. Both are optional; omitting them leaves only QM’s own turn limits and no suite-level spend cap. The example tests whether short tasks finish within two minutes and eight model requests, allowing for multiple reads, writes and corrections. Change those targets for your workload. The call limit counts QM model requests across turns, not transport retries. Cancellation is cooperative. Each task has a unique `id`, ordered `prompts`, optional initial text `files` keyed by exact path, and one or more `checks`. All checks must pass:
 
 | Check       | Fields           | Observation                                                |
 | ----------- | ---------------- | ---------------------------------------------------------- |
