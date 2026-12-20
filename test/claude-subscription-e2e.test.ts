@@ -6,16 +6,12 @@ import { testConfig } from "./support/test-config.ts";
 import { createAgent } from "../src/agent/agent-run.ts";
 import { createModelRoutes } from "../src/model/model-route.ts";
 import { claudeSubscriptionHeaders } from "../src/model/claude-subscription.ts";
+import { sse } from "./support/anthropic-sse.ts";
 
 const SUBSCRIPTION_TOKEN = "sk-ant-oat01-personal-e2e";
 
-function sse(events: unknown[]): Response {
-  const body = events.map((e) => `event: ${(e as { type: string }).type}\ndata: ${JSON.stringify(e)}\n\n`).join("");
-  return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
-}
-
 function message(model: string, blocks: unknown[], stop: string): Response {
-  const events: unknown[] = [
+  const events: Array<Record<string, unknown>> = [
     {
       type: "message_start",
       message: {

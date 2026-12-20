@@ -19,7 +19,7 @@ import type { Session } from "../src/types.ts";
 import { buildApp } from "../src/wiring.ts";
 import { testConfig, TEST_CAPABILITY_SECRET } from "./support/test-config.ts";
 import { settle } from "./support/settle.ts";
-import { anthropicStream, contextHeaders, recordRequests } from "./support/gateway-stream.ts";
+import { anthropicStream, contextHeaders, recordRequests } from "./support/anthropic-sse.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
 
 const gateway = {

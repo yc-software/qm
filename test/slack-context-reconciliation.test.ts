@@ -5,31 +5,7 @@ import { buildApp } from "../src/wiring.ts";
 import { testConfig } from "./support/test-config.ts";
 import type { TurnRequest } from "../src/types.ts";
 import { isUserItem } from "../src/sessions/items.ts";
-
-function reply(): Response {
-  const events = [
-    {
-      type: "message_start",
-      message: {
-        id: "msg_test",
-        type: "message",
-        role: "assistant",
-        content: [],
-        model: "claude-test",
-        stop_reason: null,
-        usage: { input_tokens: 5, output_tokens: 0 },
-      },
-    },
-    { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
-    { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Acknowledged." } },
-    { type: "content_block_stop", index: 0 },
-    { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 3 } },
-    { type: "message_stop" },
-  ];
-  return new Response(events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(""), {
-    headers: { "content-type": "text/event-stream" },
-  });
-}
+import { sse, textReplyEvents } from "./support/anthropic-sse.ts";
 
 for (const warm of [false, true]) {
   test(`${warm ? "existing" : "fresh"} human thread includes the approval referent in the provider request and deduplicates after agent reset`, async () => {
@@ -44,7 +20,7 @@ for (const warm of [false, true]) {
     const originalFetch = globalThis.fetch;
     globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
       requests.push(String(init?.body));
-      return reply();
+      return sse(textReplyEvents("Acknowledged."));
     }) as typeof fetch;
     const base: TurnRequest = {
       surface: "slack",

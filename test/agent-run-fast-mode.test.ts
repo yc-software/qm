@@ -18,7 +18,7 @@ import {
   wantsFastMode,
 } from "../src/model/model-runtime.ts";
 import { personalScope } from "../src/types.ts";
-import { sse } from "./support/gateway-stream.ts";
+import { sse } from "./support/anthropic-sse.ts";
 
 test("modelSupportsFastMode allows only the documented direct Opus ids", () => {
   for (const id of ["claude-opus-5-5", "claude-opus-5"]) {

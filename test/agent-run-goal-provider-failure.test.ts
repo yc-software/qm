@@ -7,6 +7,7 @@ import { ProviderTurnError } from "../src/core/turn-error.ts";
 import type { AgentTurnInput } from "../src/agent/agent.ts";
 import { storedItem, type Item } from "../src/sessions/items.ts";
 import { personalScope } from "../src/types.ts";
+import { sse, textReplyEvents } from "./support/anthropic-sse.ts";
 
 const sessionGoals = new Map<string, GoalRecord>();
 const savedGoal = (sessionId: string) => sessionGoals.get(sessionId) ?? null;
@@ -70,38 +71,6 @@ test("an active goal stops continuing once a model round fails at the provider",
   }
 });
 
-function textStream(text: string, stopReason = "end_turn"): Response {
-  const event = (name: string, data: unknown) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`;
-  return new Response(
-    event("message_start", {
-      type: "message_start",
-      message: {
-        id: "m",
-        type: "message",
-        role: "assistant",
-        content: [],
-        model: "x",
-        stop_reason: null,
-        usage: { input_tokens: 5, output_tokens: 0 },
-      },
-    }) +
-      event("content_block_start", {
-        type: "content_block_start",
-        index: 0,
-        content_block: { type: "text", text: "" },
-      }) +
-      event("content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } }) +
-      event("content_block_stop", { type: "content_block_stop", index: 0 }) +
-      event("message_delta", {
-        type: "message_delta",
-        delta: { stop_reason: stopReason },
-        usage: { output_tokens: 3 },
-      }) +
-      event("message_stop", { type: "message_stop" }),
-    { status: 200, headers: { "content-type": "text/event-stream" } },
-  );
-}
-
 test("a refused goal round falls back to another model and the goal keeps going", async () => {
   const agent = createAgent({ routes: createModelRoutes({ apiKey: "sk-test" }) });
   const controller = new AbortController();
@@ -112,8 +81,8 @@ test("a refused goal round falls back to another model and the goal keeps going"
     const model = (JSON.parse(String(init?.body ?? "{}")) as { model: string }).model;
     models.push(model);
     if (models.length >= 5) controller.abort();
-    if (models.length >= 2 && model === models[0]) return textStream("", "refusal");
-    return textStream(`reply ${models.length}`);
+    if (models.length >= 2 && model === models[0]) return sse(textReplyEvents("", { stopReason: "refusal" }));
+    return sse(textReplyEvents(`reply ${models.length}`));
   }) as typeof globalThis.fetch;
   try {
     await agent.runTurn(goalTurn("goal-refusal-fallback", controller.signal, items)).catch(() => undefined);
@@ -141,8 +110,8 @@ test("a goal never falls back to a model that already refused in the same turn",
     if (models.length >= 8) controller.abort();
     const latest = JSON.stringify(request.messages.at(-1));
     if (models.length === 1 || latest.includes("could not answer this request"))
-      return textStream(`reply ${models.length}`);
-    return textStream("", "refusal");
+      return sse(textReplyEvents(`reply ${models.length}`));
+    return sse(textReplyEvents("", { stopReason: "refusal" }));
   }) as typeof globalThis.fetch;
   try {
     const outcome = await agent.runTurn(goalTurn("goal-refusal-alternation", controller.signal, items)).then(

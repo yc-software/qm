@@ -20,7 +20,7 @@ import type { DetectInput, TurnLlmRequestRecord } from "../src/agent/agent.ts";
 import { testConfig } from "./support/test-config.ts";
 import { ProviderTurnError } from "../src/core/turn-error.ts";
 import { transportFromModel } from "../src/agent/provider-payload.ts";
-import { anthropicStream } from "./support/gateway-stream.ts";
+import { anthropicStream } from "./support/anthropic-sse.ts";
 import { countTempDirs } from "./support/temp-dirs.ts";
 
 test("toPiMessage gives assistant seeds a usage block so Pi's pre-prompt compaction check can't crash", () => {

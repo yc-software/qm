@@ -8,7 +8,7 @@ import { createAgent, stableCwd } from "../src/agent/agent-run.ts";
 import { createModelRoutes } from "../src/model/model-route.ts";
 import type { AgentTurnInput } from "../src/agent/agent.ts";
 import { countTempDirs } from "./support/temp-dirs.ts";
-import { sse, textReplyEvents } from "./support/gateway-stream.ts";
+import { sse, textReplyEvents } from "./support/anthropic-sse.ts";
 
 function recordingTurn(
   systemPrompt: string,

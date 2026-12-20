@@ -10,13 +10,9 @@ import { testConfig, TEST_CAPABILITY_SECRET } from "./support/test-config.ts";
 import { stopAtEnd } from "./support/build-app.ts";
 import { COMPANY_CHATGPT_CREDENTIAL, saveCompanyChatGPTLogin } from "./support/company-chatgpt-login.ts";
 import { personalScope } from "../src/types.ts";
+import { sse } from "./support/anthropic-sse.ts";
 
 type Upstream = { host: string; headers: Headers; body: Record<string, unknown> };
-
-function sse(events: Array<Record<string, unknown>>): Response {
-  const body = events.map((e) => `event: ${e.type as string}\ndata: ${JSON.stringify(e)}\n\n`).join("");
-  return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
-}
 
 function anthropicToolResult(input: Record<string, unknown>): Response {
   const usage = { input_tokens: 10, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };

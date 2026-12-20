@@ -14,7 +14,7 @@ import {
   CONTROL_PLANE_AUD,
 } from "../src/auth/capability-token.ts";
 import { testConfig, TEST_CAPABILITY_SECRET } from "./support/test-config.ts";
-import { anthropicStream } from "./support/gateway-stream.ts";
+import { anthropicStream } from "./support/anthropic-sse.ts";
 import type { ProvisionOptions } from "../src/sandbox/sandbox.ts";
 import { personalScope } from "../src/types.ts";
 

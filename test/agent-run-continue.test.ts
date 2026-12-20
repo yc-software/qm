@@ -7,7 +7,7 @@ import { INTERRUPTED_TOOL_RESULT } from "../src/agent/context-compaction.ts";
 import { storedItem, type Item, type NewItem } from "../src/sessions/items.ts";
 import type { ToolContext } from "../src/tools/primitives.ts";
 import { personalScope } from "../src/types.ts";
-import { sse, textReplyEvents } from "./support/gateway-stream.ts";
+import { sse, textReplyEvents } from "./support/anthropic-sse.ts";
 
 type Sink = {
   entries: Item[];

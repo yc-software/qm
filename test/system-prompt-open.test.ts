@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { createMockAgent } from "./support/mock-agent.ts";
 import { createAgent } from "../src/agent/agent-run.ts";
 import { createModelRoutes } from "../src/model/model-route.ts";
-import { anthropicStream, contextHeaders, recordRequests } from "./support/gateway-stream.ts";
+import { anthropicStream, contextHeaders, recordRequests } from "./support/anthropic-sse.ts";
 import { settle } from "./support/settle.ts";
 import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
 import { withModelRequestContext } from "../src/model/request-context.ts";

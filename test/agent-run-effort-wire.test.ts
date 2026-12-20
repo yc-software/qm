@@ -6,7 +6,7 @@ import { createModelRoutes } from "../src/model/model-route.ts";
 import { getRequiredModel, modelRequestOverrides } from "../src/model/pi-models.ts";
 import type { AgentTurnInput } from "../src/agent/agent.ts";
 import { personalScope } from "../src/types.ts";
-import { sseBody } from "./support/gateway-stream.ts";
+import { sseBody } from "./support/anthropic-sse.ts";
 
 for (const [modelId, upper, allowed, off, minimal] of [
   ["gpt-5.4", "xhigh", ["none", "low", "medium", "high", "xhigh"], "none", "low"],

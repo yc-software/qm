@@ -13,7 +13,7 @@ import { createRuntimeService } from "../src/agent/runtime-control.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
 import { createAgent } from "../src/agent/agent-run.ts";
 import { createModelRoutes } from "../src/model/model-route.ts";
-import { recordRequests } from "./support/gateway-stream.ts";
+import { recordRequests } from "./support/anthropic-sse.ts";
 import { createCronStore } from "../src/cron/cron-store.ts";
 import type { Sandbox } from "../src/sandbox/sandbox.ts";
 import { createKeychain } from "../src/credentials/keychain.ts";

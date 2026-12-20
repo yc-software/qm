@@ -16,6 +16,7 @@ import { testConfigStore } from "./support/test-database.ts";
 import { orgScope } from "../src/config.ts";
 import { personalScope } from "../src/types.ts";
 import { withModelRequestContext } from "../src/model/request-context.ts";
+import { sse } from "./support/anthropic-sse.ts";
 
 const GATEWAY = {
   url: "https://gateway.example/v1",
@@ -28,11 +29,6 @@ const HISTORY = [
   { seq: 1, kind: "UserMessage", text: "hello", body: {}, createdAt: 1 },
   { seq: 2, kind: "AgentMessage", text: "hi", body: {}, createdAt: 2 },
 ] as unknown as Item[];
-
-function sse(events: Array<Record<string, unknown>>): Response {
-  const body = events.map((e) => `event: ${e.type as string}\ndata: ${JSON.stringify(e)}\n\n`).join("");
-  return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
-}
 
 function anthropicReply(text: string, stopReason = "end_turn"): Response {
   const usage = { input_tokens: 10, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };

@@ -9,7 +9,7 @@ import { isAgentReply, stepMessage, storedItem, type Item } from "../src/session
 import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
 import { NeedsApproval } from "../src/tools/primitives.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
-import { sse, sseBody, textReplyEvents } from "./support/gateway-stream.ts";
+import { sse, sseBody, textReplyEvents } from "./support/anthropic-sse.ts";
 import { personalScope } from "../src/types.ts";
 
 const RUN_ID = "00000000-0000-4000-8000-000000000001";

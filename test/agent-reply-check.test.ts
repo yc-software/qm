@@ -8,7 +8,7 @@ import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-st
 import { reconstructMessagesFromHistory } from "../src/agent/replay.ts";
 import { forModelContext } from "../src/agent/context-compaction.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
-import { sse, textReplyEvents } from "./support/gateway-stream.ts";
+import { sse, textReplyEvents } from "./support/anthropic-sse.ts";
 import { personalScope } from "../src/types.ts";
 
 type Sink = { entries: Item[] };

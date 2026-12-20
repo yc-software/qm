@@ -11,7 +11,7 @@ import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts
 import type { Agent } from "../src/agent/agent.ts";
 import { createAgent } from "../src/agent/agent-run.ts";
 import { createModelRoutes } from "../src/model/model-route.ts";
-import { anthropicStream } from "./support/gateway-stream.ts";
+import { anthropicStream } from "./support/anthropic-sse.ts";
 import { createDeployStore } from "../src/deploy/deploy-store.ts";
 import { createDockerDeployProvider } from "../src/deploy/docker-deploy-provider.ts";
 import { createDeployService } from "../src/deploy/deploy-service.ts";
