@@ -210,6 +210,9 @@ test("the bots column lists channels with their busy bots, and a channel opens a
     await settle(() => panel.querySelector(".bot-main-chat.current") !== null);
     assert.equal(rail.querySelector(".channel-row.active"), null);
     assert.equal(document.querySelector("#main .pane-bot .pane-bot-name")?.textContent?.trim(), "QM");
+    launch.click();
+    await settle(() => authors().includes("Tester"));
+    assert.equal(document.querySelector("#main .pane-bot"), null);
   } finally {
     await h.close();
   }

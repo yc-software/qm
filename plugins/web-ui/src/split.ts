@@ -1617,13 +1617,13 @@ class GroupActions implements IHeaderActionsRenderer {
     const single = pagePanes();
     const sessionId =
       panel && !paneKindEntry(panelParams(panel)) ? (panelParams(panel).sessionId ?? paneSession(panel)?.id) : null;
+    BotChip.groups.get(props.group.id)?.draw(panel);
     if (panel && (sharedThread(panel) || panelParams(panel).timeline)) {
       this.element.classList.remove("menu-open");
       render(nothing, this.element);
       return;
     }
     const maximized = props.api.isMaximized();
-    BotChip.groups.get(props.group.id)?.draw(panel);
     if (single) this.menuOpen = false;
     const closeMenu = (): void => {
       this.menuOpen = false;
