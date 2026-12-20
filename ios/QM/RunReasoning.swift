@@ -10,12 +10,11 @@ struct RunReasoning: Decodable, Identifiable {
 
 extension Item {
   var stepID: String? { body?.wire?.message?.id }
-  var stepIndex: Int? { step }
 
   var reasoningID: String? { kind == "Reasoning" ? stepIdentity : nil }
 
   var stepIdentity: String? {
-    guard let id = stepID, let index = stepIndex
+    guard let id = stepID, let index = step
     else { return nil }
     return "\(id):\(index)"
   }
