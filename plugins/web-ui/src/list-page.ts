@@ -34,6 +34,34 @@ export function listGroupsTpl(groups: ListGroup[]): TemplateResult {
   </div>`;
 }
 
+export interface Starter {
+  icon: string;
+  title: string;
+  detail: string;
+  run: () => void;
+}
+
+export interface Starters {
+  heading: string;
+  items: Starter[];
+}
+
+export function startersTpl(starters: Starters): TemplateResult {
+  return html`<section class="starters" aria-label=${starters.heading}>
+    <h2>${starters.heading}</h2>
+    <div class="starter-grid">
+      ${starters.items.map(
+        (starter) =>
+          html`<button class="starter" type="button" @click=${starter.run}>
+            <span class="starter-icon" aria-hidden="true">${starter.icon}</span>
+            <span class="starter-title">${starter.title}</span>
+            <span class="starter-detail">${starter.detail}</span>
+          </button>`,
+      )}
+    </div>
+  </section>`;
+}
+
 export interface ListPageOpts {
   title: string;
   subtitle?: string;
@@ -46,15 +74,18 @@ export interface ListPageOpts {
   rows: TemplateResult[];
   groups?: Array<{ label: string; heading?: TemplateResult; rows: TemplateResult[] }>;
   empty: string | TemplateResult;
+  starters?: Starters;
 }
 
 function listBodyTpl(o: ListPageOpts): TemplateResult {
   const groups = (o.groups ?? []).filter((group) => group.rows.length);
+  const starters = o.starters ? startersTpl(o.starters) : nothing;
   if (groups.length)
     return html`${o.rows.length ? listRowsTpl(o.rows) : nothing}${listGroupsTpl(
       groups.map((group) => ({ label: group.label, heading: group.heading, body: listRowsTpl(group.rows) })),
-    )}`;
-  return o.rows.length ? listRowsTpl(o.rows) : html`<div class="empty compact">${o.empty}</div>`;
+    )}${starters}`;
+  if (o.rows.length) return html`${listRowsTpl(o.rows)}${starters}`;
+  return o.starters ? html`${starters}` : html`<div class="empty compact">${o.empty}</div>`;
 }
 
 export type ListPageHeadOpts = Pick<

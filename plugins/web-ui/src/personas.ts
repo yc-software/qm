@@ -7,6 +7,7 @@ import { api } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
 import { icon } from "./icons";
 import { listBackLink, listPageTpl } from "./list-page";
+import { BOT_IDEAS, ideaStarters, tabSubtitle, type Idea } from "./tab-starters";
 import { appState, personasState } from "./shell-state";
 import { watchBots } from "./bot-watch";
 import { openPersonaChat } from "./bot-chat";
@@ -203,20 +204,20 @@ function drawPersonasPage(): void {
         )}
       </div>`,
     );
+  const newBot = (idea?: Idea) =>
+    showNewPersonaForm(paneHost(), {
+      idea,
+      onBack: backToList,
+      onCreated: (created, flash = "") => {
+        setPersonaList([...personasState.list.filter((p) => p.id !== created.id), created]);
+        void openPersona(created.id, flash, { push: true });
+      },
+    });
   render(
     listPageTpl({
       title: "Bots",
-      action: {
-        label: "New bot",
-        onClick: () =>
-          showNewPersonaForm(paneHost(), {
-            onBack: backToList,
-            onCreated: (created, flash = "") => {
-              setPersonaList([...personasState.list.filter((p) => p.id !== created.id), created]);
-              void openPersona(created.id, flash, { push: true });
-            },
-          }),
-      },
+      subtitle: tabSubtitle("bots"),
+      action: { label: "New bot", onClick: () => newBot() },
       search: {
         value: query,
         placeholder: "Search bots",
@@ -228,6 +229,10 @@ function drawPersonasPage(): void {
       filters: rosterSummary(personasState.list.map(statusOf)),
       rows,
       empty,
+      starters:
+        term || notice || (loading && !personasState.list.length)
+          ? undefined
+          : { heading: "Suggested bots", items: ideaStarters(BOT_IDEAS, newBot) },
     }),
     pageHost,
   );
