@@ -140,6 +140,7 @@ import { renderInbox, resetActiveInboxItem, resetInboxState, routeInboxHistory }
 import { activityBadge, renderActivity, resetActivity } from "./activity";
 import { resetChannelDetails } from "./channel-details";
 import { resetChannelTabs } from "./channel-tabs";
+import { resetChannelTimelines } from "./channel-timeline";
 import { openSkillById, renderSkills, resetActiveSkill, routeSkillsHistory } from "./skills";
 import { watchAppPage } from "./app-page";
 import { applyTheme, renderSettings, loadOpenNewChat, watchSystemTheme } from "./settings";
@@ -368,6 +369,7 @@ export async function signOut(): Promise<void> {
   resetActivity();
   resetChannelDetails();
   resetChannelTabs();
+  resetChannelTimelines();
   clearAllDrafts();
   exitSplitIfActive();
   mainConversation().resetChatState();

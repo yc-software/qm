@@ -253,7 +253,7 @@ export function botDetailsShown(): boolean {
   return detailsOpen;
 }
 
-export function detailsToggleTpl(name: string, lead: TemplateResult, tail: unknown = nothing): TemplateResult {
+function detailsToggleTpl(name: string, lead: TemplateResult, tail: unknown = nothing): TemplateResult {
   return html`<button
     class="pane-bot"
     type="button"
@@ -327,11 +327,7 @@ export function waitingSessions(sessions: readonly CoreSession[], live: Readonly
   });
 }
 
-export function sessionRows(
-  sessions: readonly CoreSession[],
-  live: ReadonlySet<string>,
-  inContext = false,
-): TemplateResult[] {
+function sessionRows(sessions: readonly CoreSession[], live: ReadonlySet<string>, inContext = false): TemplateResult[] {
   const waiting = new Set(waitingSessions(sessions, live).filter(asksViewer));
   return [...sessions]
     .sort((a, b) => Number(waiting.has(b)) - Number(waiting.has(a)) || activityOf(b) - activityOf(a))
@@ -408,7 +404,7 @@ export function loadPersonalRoutines(): void {
     .catch((error: unknown) => swallow("web-ui: load personal routines", error));
 }
 
-export function routineRowsTpl(routines: readonly BotCron[]): TemplateResult[] {
+function routineRowsTpl(routines: readonly BotCron[]): TemplateResult[] {
   return routines
     .filter((cron) => cron.enabled)
     .sort((a, b) => (cronNextFire(a) ?? Infinity) - (cronNextFire(b) ?? Infinity))

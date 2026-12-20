@@ -597,7 +597,7 @@ export function redrawTimelinePane(): void {
     );
 }
 
-export function closeThreadPane(): void {
+function closeThreadPane(): void {
   const panel = threadPane();
   if (panel) closePanels([panel]);
 }
