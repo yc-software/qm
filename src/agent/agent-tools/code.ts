@@ -278,7 +278,11 @@ export function codeTools(kit: ToolKit) {
     }),
     execute: (callId, params) =>
       settle(callId, { tool: "code", action: "read", path: params.path }, async (attached) => {
-        if (parkedOutputKey(params.path) && ref.current) {
+        if (
+          parkedOutputKey(params.path) &&
+          ref.current &&
+          (await sh(`[ -e ${shq(params.path)} ]`, params.sandbox_id)).code !== 0
+        ) {
           const parked = await ref.current.read(params.path, ref.abortSignal, params.sandbox_id);
           return { result: parked.content ?? parked.error ?? `no such file: ${params.path}` };
         }

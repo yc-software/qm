@@ -220,7 +220,7 @@ test("the coding skill and AGENTS.md attach on a turn's first computer call, unl
   }
 });
 
-test("read fetches a parked tool output onto the computer instead of reading the disk", async () => {
+test("read fetches a parked tool output onto the computer once, then pages the copy", async () => {
   const m = await machine();
   try {
     const asked: string[] = [];
@@ -233,7 +233,13 @@ test("read fetches a parked tool output onto the computer instead of reading the
       "[copied the full output to /w/tool-output/toolu_1 on the computer]",
     );
     assert.deepEqual(asked, ["tool-output/toolu_1"]);
-    assert.deepEqual(m.scripts, []);
+    await mkdir(join(m.dir, "tool-output"));
+    await writeFile(join(m.dir, "tool-output", "toolu_1"), "row 1\nrow 2\n");
+    assert.equal(
+      await m.call("read", { path: "tool-output/toolu_1", offset: 2 }),
+      "[tool-output/toolu_1 lines 2-2 of 2]\n2\trow 2",
+    );
+    assert.deepEqual(asked, ["tool-output/toolu_1"]);
   } finally {
     await m.done();
   }

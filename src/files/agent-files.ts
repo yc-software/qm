@@ -83,7 +83,7 @@ export function createAgentFiles(deps: AgentFilesDeps) {
           tryDecodeUtf8(file.bytes) ??
           `[binary file ${file.name}, Files ID ${id}; send it by ID or download it onto a computer with ${fileContentRequest(id)}]`,
         sourceScopeId: file.ownerScopeId,
-        ...(shared ? { shared: true } : {}),
+        ...(shared || file.ownerScopeId !== home ? { shared: true } : {}),
       };
     },
 
