@@ -304,3 +304,7 @@ final class SameOriginRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     }?.value
   }
 }
+
+extension URLQueryItem {
+  static let transcriptPage = URLQueryItem(name: "tailTurns", value: "25")
+}
