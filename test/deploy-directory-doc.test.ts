@@ -23,7 +23,7 @@ test("every ENFORCED deployment-contract clause names a verifier and its impleme
       ["../src/api/routes/deployment-layer.ts", /PUT.*\/v1\/deployment-layer/],
     ],
     "sandbox.approvals-tighten": [
-      ["../cli/src/tool-descriptor.ts", /ApprovalDecision\s*=\s*"require_approval"\s*\|\s*"deny"/],
+      ["../cli/src/tool-descriptor.ts", /ToolApprovalDecision\s*=\s*"require_approval"\s*\|\s*"deny"/],
       ["../src/policy/command-policy.ts", /function evaluateCommand/],
     ],
     "runtime.layer-resolved": [
