@@ -1,3 +1,4 @@
+import { seedMembers, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import { testTenant } from "./support/test-tenant.ts";
 
@@ -36,12 +37,12 @@ async function setup() {
       apiBaseUrl: "http://core.example.test",
     }),
   );
-  await built.app.upsertDirectory([
-    { principalId: ANN, displayName: "Ann", type: "internal" },
-    { principalId: BOB, displayName: "Bob", type: "internal" },
-    { principalId: CY, displayName: "Cy", type: "internal" },
-    { principalId: DAN, displayName: "Dan", type: "internal" },
-    { principalId: ADMIN, displayName: "Alice Admin", type: "internal" },
+  await seedMembers(built.app, [
+    testMember(ANN, "Ann"),
+    testMember(BOB, "Bob"),
+    testMember(CY, "Cy"),
+    testMember(DAN, "Dan"),
+    testMember(ADMIN, "Alice Admin"),
   ]);
   const personas = built.app.personas!;
   const ada = ok(await personas.create(ANN, { name: "Ada" }));
@@ -122,10 +123,7 @@ test("a persona's last active owner leaving hands it to the default admin, and o
 
 test("offboarding skips a leaving default admin, and a persona with an owner who stays is not handed over", async () => {
   const { built, personas } = await setup();
-  await built.app.upsertDirectory([
-    ...(await built.directory.list()),
-    { principalId: "admin-bob", displayName: "Bob Admin", type: "internal" },
-  ]);
+  await seedMembers(built.app, [...(await built.directory.list()), testMember("admin-bob", "Bob Admin")]);
   const solo = ok(await personas.create(ADMIN, { name: "Solo" }));
   const shared = ok(await personas.create(CY, { name: "Shared" }));
   ok(

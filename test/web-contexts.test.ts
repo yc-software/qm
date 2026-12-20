@@ -1,3 +1,11 @@
+import {
+  channelPair,
+  privateRoom,
+  publicRoom,
+  seedChannels,
+  seedMembers,
+  testMember,
+} from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { test } from "node:test";
@@ -41,12 +49,10 @@ test("GET /v1/contexts: personal always; public channels and current private mem
     assert.equal(before[0]!.scopeId, personalScope("alice"));
     assert.equal(before[0]!.kind, "personal");
 
-    await s.built.app.upsertChannels(
-      [
-        { channelId: "C1", name: "eng", isPrivate: false },
-        { channelId: "C2", name: "sekrit", isPrivate: true },
-      ],
-      [{ channelId: "C2", principalId: "alice" }],
+    await seedChannels(
+      s.built.app,
+      [publicRoom("C1", "eng"), privateRoom("C2", "sekrit")],
+      [channelPair("C2", "alice")],
     );
 
     const alice = await contexts(s.base, "alice");
@@ -68,16 +74,11 @@ test("GET /v1/contexts: personal always; public channels and current private mem
 test("web turns into a shared scope are membership-checked; sessions then count toward the context", async () => {
   const s = start();
   try {
-    await s.built.app.upsertDirectory([
-      { principalId: "alice", displayName: "Alice", type: "internal" },
-      { principalId: "bob", displayName: "Bob", type: "internal" },
-    ]);
-    await s.built.app.upsertChannels(
-      [
-        { channelId: "C1", name: "eng", isPrivate: false },
-        { channelId: "C2", name: "sekrit", isPrivate: true },
-      ],
-      [{ channelId: "C2", principalId: "alice" }],
+    await seedMembers(s.built.app, [testMember("alice", "Alice"), testMember("bob", "Bob")]);
+    await seedChannels(
+      s.built.app,
+      [publicRoom("C1", "eng"), privateRoom("C2", "sekrit")],
+      [channelPair("C2", "alice")],
     );
 
     const aliceOk = await webTurn(s.base, "alice", { kind: "channel", threadRef: "web:alice:t1", channelRef: "C2" });
@@ -174,12 +175,10 @@ test("prior participation never authorizes a shared scope after directory member
 test("a web turn can't pair an authorized scope claim with a thread living elsewhere", async () => {
   const s = start();
   try {
-    await s.built.app.upsertChannels(
-      [{ channelId: "C2", name: "sekrit", isPrivate: true }],
-      [
-        { channelId: "C2", principalId: "alice" },
-        { channelId: "C2", principalId: "carol" },
-      ],
+    await seedChannels(
+      s.built.app,
+      [privateRoom("C2", "sekrit")],
+      [channelPair("C2", "alice"), channelPair("C2", "carol")],
     );
 
     assert.equal((await webTurn(s.base, "alice", { kind: "dm", threadRef: "web:alice:p1" })).status, 200);

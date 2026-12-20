@@ -1,3 +1,4 @@
+import { seedMembers, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { describe, it, before, after } from "node:test";
@@ -439,10 +440,10 @@ describe("/v1/keychain/drops — mint, form, redeem", async () => {
   });
 
   it("a shared-chat roster change refuses an unredeemed drop on every attempt", async () => {
-    await built.app.upsertDirectory([
-      { principalId: "U_CHAT_OWNER", displayName: "Owner", type: "internal" },
-      { principalId: "U_CHAT_MEMBER", displayName: "Member", type: "internal" },
-      { principalId: "U_CHAT_EXTRA", displayName: "Extra", type: "internal" },
+    await seedMembers(built.app, [
+      testMember("U_CHAT_OWNER", "Owner"),
+      testMember("U_CHAT_MEMBER", "Member"),
+      testMember("U_CHAT_EXTRA", "Extra"),
     ]);
     const spawned = await built.app.spawnSession("U_CHAT_OWNER", { scopeId: personalScope("U_CHAT_OWNER") });
     assert.ok(spawned);

@@ -1,3 +1,11 @@
+import {
+  groupPair,
+  publicRoom,
+  seedChannels,
+  seedGroups,
+  seedMembers,
+  testMember,
+} from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import assert from "node:assert/strict";
@@ -64,13 +72,13 @@ async function token(actorId: string, scopeId: CapabilityClaims["scopeId"], scop
 
 test("shared-chat trigger access follows current membership while Slack-group owner access is unchanged", async (t) => {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "shared-chat-trigger-auth-")) }));
-  await built.app.upsertDirectory([
-    { principalId: "owner", displayName: "Owner", type: "internal" },
-    { principalId: "member", displayName: "Member", type: "internal" },
-    { principalId: "teammate", displayName: "Teammate", type: "internal" },
+  await seedMembers(built.app, [
+    testMember("owner", "Owner"),
+    testMember("member", "Member"),
+    testMember("teammate", "Teammate"),
   ]);
-  await built.app.upsertGroups([{ groupId: "G-slack", principalId: "member" }]);
-  await built.app.upsertChannels([{ channelId: "C-public", name: "public", isPrivate: false }], []);
+  await seedGroups(built.app, [groupPair("G-slack", "member")]);
+  await seedChannels(built.app, [publicRoom("C-public", "public")], []);
   const chat = (await built.app.spawnSession("owner", { scopeId: personalScope("owner") }))!.session;
   assert.equal(
     (await built.app.addSessionParticipants(testTenant, chat.id, "owner", ["teammate"], ["teammate"])).status,
