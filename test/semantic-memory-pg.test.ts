@@ -1,10 +1,11 @@
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { createPostgresMemoryService } from "../src/memory/postgres-memory-service.ts";
 import { createPostgresVectorStore, type MemoryVectorStore } from "../src/memory/postgres-vector-store.ts";
 import { createSemanticMemoryService } from "../src/memory/semantic-recall.ts";
+import { createMemoryVectorIndexer } from "../src/memory/vector-indexer.ts";
 import { factHash, type MemoryFact } from "../src/memory/facts.ts";
 import { personalScope } from "../src/types.ts";
 
@@ -19,14 +20,24 @@ const write = (
 ) =>
   store.put(facts.map((fact) => ({ scope, model, factId: fact.id, hash: factHash(fact.text), vector: vector(fact) })));
 
+function pgFixture(t: TestContext, prefix: string) {
+  const index = createPostgresVectorStore(url!);
+  t.after(() => index.close());
+  return { scope: `personal:${prefix}-${randomUUID()}`, base: createPostgresMemoryService(url!), index };
+}
+
+async function pgClient(t: TestContext) {
+  const client = new pg.Client({ connectionString: url! });
+  await client.connect();
+  t.after(() => client.end());
+  return client;
+}
+
 test(
   "Postgres native cosine persists across instances and treats edited/deleted facts as unindexed/gone",
   { skip: !url },
   async (t) => {
-    const scope = `personal:semantic-${randomUUID()}`;
-    const base = createPostgresMemoryService(url!);
-    const index = createPostgresVectorStore(url!);
-    t.after(() => index.close());
+    const { scope, base, index } = pgFixture(t, "semantic");
     await base.capture(scope, ["original browser preference"], Date.now());
     const facts = await base.facts!(scope);
     await write(index, scope, facts);
@@ -37,13 +48,7 @@ test(
     const calls: string[][] = [];
     const memory = createSemanticMemoryService(
       base,
-      async () => ({
-        id: "test-v1",
-        async embed(texts) {
-          calls.push(texts);
-          return texts.map(() => [1, 0]);
-        },
-      }),
+      async () => ({ id: "test-v1", embed: async (texts) => (calls.push(texts), texts.map(() => [1, 0])) }),
       secondIndex,
     );
     assert.match((await memory.recall(scope, { query: "verify" }))[0]!.text, /original/);
@@ -85,10 +90,7 @@ test(
 );
 
 test("native cosine returns one stable ranking and excludes other scopes/models", { skip: !url }, async (t) => {
-  const scope = `personal:ranking-${randomUUID()}`;
-  const base = createPostgresMemoryService(url!);
-  const index = createPostgresVectorStore(url!);
-  t.after(() => index.close());
+  const { scope, base, index } = pgFixture(t, "ranking");
   await base.capture(scope, ["first", "second"], 1000);
   const facts = await base.facts!(scope);
   await write(index, scope, facts, "rank-model", () => [3, 4]);
@@ -107,10 +109,7 @@ test("native cosine returns one stable ranking and excludes other scopes/models"
 });
 
 test("model and dimension drift fall back until reindexed", { skip: !url }, async (t) => {
-  const scope = `personal:width-${randomUUID()}`;
-  const base = createPostgresMemoryService(url!);
-  const index = createPostgresVectorStore(url!);
-  t.after(() => index.close());
+  const { scope, base, index } = pgFixture(t, "width");
   await base.capture(scope, ["real embedding width"], 1000);
   const facts = await base.facts!(scope);
   const wide = [1, 0, 0];
@@ -127,7 +126,10 @@ test("model and dimension drift fall back until reindexed", { skip: !url }, asyn
     ),
   );
   assert.ok(
-    !(await index.missing("wide-model", 256, 2, undefined, facts[0]!.id)).some((row) => row.factId === facts[0]!.id),
+    !(await index.missing("wide-model", 256, 2, undefined, facts[0]!.id)).some((row) => row.factId === facts[0]!.id) &&
+      !(await index.missing("wide-model", 256, 2, undefined, undefined, String(BigInt(facts[0]!.id) - 1n))).some(
+        (row) => row.factId === facts[0]!.id,
+      ),
   );
   await write(index, scope, facts, "wide-model", () => [1, 0]);
   assert.equal(
@@ -150,24 +152,15 @@ const storedVectors = async (client: pg.Client, scope: string, model: string) =>
   ).rows as { fact_id: string; fact_hash: string; dimensions: number; embedding: string }[];
 
 test("put waits on in-flight edits and never writes stale or deleted fact vectors", { skip: !url }, async (t) => {
-  const scope = `personal:race-${randomUUID()}`;
+  const { scope, base, index } = pgFixture(t, "race");
   const model = `race-${randomUUID()}`;
-  const base = createPostgresMemoryService(url!);
-  const index = createPostgresVectorStore(url!);
-  const client = new pg.Client({ connectionString: url! });
-  await client.connect();
-  t.after(async () => {
-    await client.end();
-    await index.close();
-  });
+  const client = await pgClient(t);
   await base.capture(scope, ["race alpha", "race beta"], 1000);
   const [alpha, beta] = await base.facts!(scope);
   await client.query("BEGIN");
   await client.query("UPDATE memory_facts SET text = 'race alpha edited' WHERE id = $1", [alpha!.id]);
   let settled = false;
-  const pending = write(index, scope, [alpha!, beta!], model).finally(() => {
-    settled = true;
-  });
+  const pending = write(index, scope, [alpha!, beta!], model).finally(() => (settled = true));
   await new Promise((resolve) => setTimeout(resolve, 300));
   assert.equal(settled, false);
   await client.query("COMMIT");
@@ -193,16 +186,9 @@ test("put waits on in-flight edits and never writes stale or deleted fact vector
 });
 
 test("prune deletes stale model, hash, deleted, and dimension rows in bounded batches", { skip: !url }, async (t) => {
-  const scope = `personal:prune-${randomUUID()}`;
+  const { scope, base, index } = pgFixture(t, "prune");
   const model = `prune-${randomUUID()}`;
-  const base = createPostgresMemoryService(url!);
-  const index = createPostgresVectorStore(url!);
-  const client = new pg.Client({ connectionString: url! });
-  await client.connect();
-  t.after(async () => {
-    await client.end();
-    await index.close();
-  });
+  const client = await pgClient(t);
   await base.capture(scope, ["prune keep", "prune edit", "prune delete", "prune wide", "prune unknown width"], 1000);
   const [keep, edit, gone, wide, unknown] = await base.facts!(scope);
   await write(index, scope, [keep!, edit!, gone!, unknown!], model);
@@ -234,15 +220,8 @@ test(
   "stored fact hashes match factHash and the ranked search covers only the requested facts",
   { skip: !url },
   async (t) => {
-    const scope = `personal:hash-${randomUUID()}`;
-    const base = createPostgresMemoryService(url!);
-    const index = createPostgresVectorStore(url!);
-    const client = new pg.Client({ connectionString: url! });
-    await client.connect();
-    t.after(async () => {
-      await client.end();
-      await index.close();
-    });
+    const { scope, base, index } = pgFixture(t, "hash");
+    const client = await pgClient(t);
     await base.capture(scope, ["café ☃ naïve", "second", "third", "fourth"], 1000);
     const facts = await base.facts!(scope);
     await base.edit!(scope, [{ id: facts[1]!.id, text: "second — edited ✓" }]);
@@ -272,10 +251,7 @@ test(
 );
 
 test("search returns the nearest facts within the limit and follows re-embedded vectors", { skip: !url }, async (t) => {
-  const scope = `personal:sketch-${randomUUID()}`;
-  const base = createPostgresMemoryService(url!);
-  const index = createPostgresVectorStore(url!);
-  t.after(() => index.close());
+  const { scope, base, index } = pgFixture(t, "sketch");
   await base.capture(
     scope,
     Array.from({ length: 12 }, (_, i) => `sketch fact ${i}`),
@@ -297,10 +273,7 @@ test("search returns the nearest facts within the limit and follows re-embedded 
 });
 
 test("unindexed facts never crowd indexed matches out of the candidate pool", { skip: !url }, async (t) => {
-  const scope = `personal:unindexed-${randomUUID()}`;
-  const base = createPostgresMemoryService(url!);
-  const index = createPostgresVectorStore(url!);
-  t.after(() => index.close());
+  const { scope, base, index } = pgFixture(t, "unindexed");
   await base.capture(
     scope,
     Array.from({ length: 11 }, (_, i) => `pending fact ${i}`),
@@ -322,4 +295,89 @@ test("unindexed facts never crowd indexed matches out of the candidate pool", { 
     [facts[0]!.id, facts[11]!.id],
   );
   assert.ok(Math.abs(strict[1]!.score - 0.2) < 1e-9);
+});
+
+test("indexer refreshes earlier edits during trickle and backs off failing batches", { skip: !url }, async (t) => {
+  const { scope, base, index } = pgFixture(t, "trickle");
+  const model = `trickle-${randomUUID()}`;
+  let [now, start, poison, delay, retryDelay, abort30] = [1000, 1000, true, 0, 0, false];
+  let timeoutCtl = new AbortController();
+  const origTimeout = AbortSignal.timeout;
+  AbortSignal.timeout = () => (timeoutCtl = new AbortController()).signal;
+  t.after(() => (AbortSignal.timeout = origTimeout));
+  const [errors, failSizes] = [[] as unknown[], [] as number[]];
+  const embedder = {
+    id: model,
+    embed: async (texts: string[], signal?: AbortSignal) => {
+      if (texts[0] === "Memory index dimension probe." || texts[0] === "aisle") return [[1, 0]];
+      const isPoison = texts.some((x) => x.startsWith("poison "));
+      if (poison && isPoison) throw (failSizes.push(texts.length), new Error("poison"));
+      const ms = isPoison ? retryDelay : delay;
+      if (abort30 && now - start + ms >= 30_000)
+        await (timeoutCtl.abort(new DOMException("Timeout", "TimeoutError")), signal?.throwIfAborted());
+      return ((now += ms), texts.map((text) => (text.includes("aisle") ? [1, 0] : [0.6, 0.8])));
+    },
+  };
+  const indexer = createMemoryVectorIndexer({
+    claim: () => index.claimTenants(),
+    resolve: async () => ({ store: index, embedder }),
+    leaderLease: { hold: async (_k, fn) => fn(new Promise<void>(() => {})) },
+    now: () => now,
+    onError: (error) => void errors.push(error),
+  });
+  const step = async (text?: string, ms = 30_000) => {
+    now = start = start + ms;
+    if (text) await base.capture(scope, [text], now);
+    await indexer.tick();
+  };
+  const missingIds = async () =>
+    (await index.missing(model, 256, 2)).filter((r) => r.scope === scope).map((r) => r.factId);
+  const recall = createSemanticMemoryService(base, async () => embedder, index);
+  const top = async () => (await recall.recall(scope, { query: "aisle" }))[0]!.text;
+  await step("prefers window seats");
+  const [first] = await base.facts!(scope);
+  const editFirst = (text: string) => base.edit!(scope, [{ id: first!.id, text }]);
+  await editFirst("prefers aisle seats");
+  for (let i = 1; i <= 5; i++) await step(`distractor ${i}`);
+  const find = async (text: string) => (await base.facts!(scope)).find((f) => f.text === text)!;
+  const ranked = await index.search({ scope, model, vector: [1, 0], ids: ids(await base.facts!(scope)), limit: 3 });
+  assert.ok(
+    ranked[0]!.factId === first!.id && Math.abs(ranked[0]!.score - 1) < 1e-9 && /aisle seats/.test(await top()),
+  );
+  await step("poison fact", 5_000);
+  const bad = await find("poison fact");
+  for (let i = 0; i <= 11; i++) await step(i ? `good fact ${i}` : undefined);
+  assert.deepEqual([await missingIds(), errors.length >= 2 && errors.length <= 3], [[bad.id], true]);
+  for (let i = 1; i <= 2; i++) await (await step(), step(`minute ${i}`));
+  [poison] = [
+    false,
+    assert.deepEqual(await missingIds(), [bad.id]),
+    await editFirst("prefers quiet bulkhead aisle seats"),
+  ];
+  await step("continuing arrival", 10 * 60_000);
+  assert.deepEqual([await missingIds(), /quiet bulkhead aisle/.test(await top())], [[], true]);
+  await (await step("after recovery 1", 5_000),
+  await editFirst("prefers front aisle seats"),
+  step("after recovery 2", 5_000));
+  assert.match(await top(), /front aisle/);
+  [delay, retryDelay, poison] = [22_000, 22_000, true];
+  await step("poison slow");
+  const badSlow = await find("poison slow");
+  for (let i = 1; i <= 12; i++) await step(i <= 11 ? `slow good ${i}` : undefined);
+  assert.deepEqual([await missingIds(), failSizes.every((n) => n === 1)], [[badSlow.id], true]);
+  [poison] = [false, await editFirst("prefers slow aisle seats")];
+  await (await step("slow rec 1", 10 * 60_000), await step("slow rec 2"), step("slow rec 3"));
+  assert.deepEqual([await missingIds(), /slow aisle/.test(await top())], [[], true]);
+  [delay, retryDelay, abort30, poison] = [15_000, 18_000, true, true];
+  [poison] = [false, await step("poison abort"), await editFirst("prefers aborted-handoff aisle seats")];
+  for (let i = 1; i <= 7; i++) await step(`med rec ${i}`);
+  assert.deepEqual([await missingIds(), /aborted-handoff aisle/.test(await top())], [[], true]);
+  [delay, retryDelay, abort30, poison] = [0, 0, false, true];
+  await (await base.capture(scope, ["poison p1", ...Array.from({ length: 63 }, (_, i) => `pad ${i}`)], now),
+  await step(),
+  step("fact 65 initial"));
+  const f65 = await find("fact 65 initial");
+  await base.edit!(scope, [{ id: f65.id, text: "fact 65 edited aisle" }]);
+  for (let i = 0; i < 30; i++) await step();
+  assert.ok(!(await missingIds()).includes(f65.id) && /fact 65 edited aisle/.test(await top()));
 });

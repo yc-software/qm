@@ -45,6 +45,7 @@ export interface MemoryVectorStore {
     dimensions?: number,
     signal?: AbortSignal,
     afterId?: string,
+    upToId?: string,
   ): Promise<Array<{ scope: string; factId: string; hash: string; text: string }>>;
   prune(model: string, limit: number, dimensions?: number, signal?: AbortSignal): Promise<number>;
   claimTenants(): Promise<ClaimedRow[]>;
@@ -165,7 +166,7 @@ export function createPostgresVectorStore(connectionString: string): MemoryVecto
         { signal, timeoutMs: 5000 },
       );
     },
-    async missing(model, limit, dimensions, signal, afterId) {
+    async missing(model, limit, dimensions, signal, afterId, upToId) {
       const rows = await (
         await db()
       ).q(
@@ -174,9 +175,11 @@ export function createPostgresVectorStore(connectionString: string): MemoryVecto
            ON v.scope_id = f.scope_id AND v.fact_id = f.id AND v.model = $1
            AND v.fact_hash = f.text_hash
            AND ($3::integer IS NULL OR v.dimensions = $3)
-         WHERE f.deleted_at IS NULL AND v.fact_id IS NULL AND ($4::bigint IS NULL OR f.id > $4)
+         WHERE f.deleted_at IS NULL AND v.fact_id IS NULL
+           AND ($4::bigint IS NULL OR f.id > $4)
+           AND ($5::bigint IS NULL OR f.id <= $5)
          ORDER BY f.id LIMIT $2`,
-        [model, batchSize(limit), vectorWidth(dimensions), afterId ?? null],
+        [model, batchSize(limit), vectorWidth(dimensions), afterId ?? null, upToId ?? null],
         { signal, timeoutMs: 5000 },
       );
       return rows.map((row) => ({
