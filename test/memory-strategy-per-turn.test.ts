@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createMemoryStrategy, parseMemoryStrategyKind } from "../src/memory/strategy.ts";
-import { createPerTurnStrategy, MEMORY_EXTRACTION_PROMPT, parseFacts } from "../src/memory/strategies/per-turn.ts";
+import { createPerTurnStrategy, MEMORY_EXTRACTION_PROMPT } from "../src/memory/strategies/per-turn.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
 import type { ModelUtilities } from "../src/agent/agent.ts";
 import { createPostgresMemoryService } from "../src/memory/postgres-memory-service.ts";
@@ -43,16 +43,6 @@ test("per-turn via oneShot sends the extraction prompt + the exact user/reply fr
   assert.doesNotMatch(body, /not a bullet/);
 });
 
-test("parseFacts: JSON array in, empty/malformed out", () => {
-  assert.deepEqual(parseFacts(JSON.stringify([{ text: "a", sensitivity: "ordinary" }, { text: "b" }, { text: "" }])), [
-    "a",
-    "b",
-  ]);
-  assert.deepEqual(parseFacts("[]"), []);
-  assert.deepEqual(parseFacts(""), []);
-  assert.deepEqual(parseFacts("not json"), []);
-});
-
 test("per-turn swallows extraction failures and captures nothing", async () => {
   const agent: ModelUtilities = {
     oneShot: () => Promise.reject(new Error("model down")),
@@ -63,14 +53,21 @@ test("per-turn swallows extraction failures and captures nothing", async () => {
   assert.equal(await memory.read(SCOPE), "", "nothing captured");
 });
 
-test("per-turn does not capture when the model returns []", async () => {
-  const agent: ModelUtilities = {
-    oneShot: () => Promise.resolve("[]"),
-  };
-  const { memory } = freshMemory();
-  const strategy = createPerTurnStrategy({ agent, memory });
-  await strategy.onTurnEnd!({ scopeId: SCOPE, input: "hi", reply: "hello" });
-  assert.equal(await memory.read(SCOPE), "");
+test("per-turn captures entries with text and nothing from empty or malformed output", async () => {
+  const mixed = JSON.stringify([{ text: "a", sensitivity: "ordinary" }, { text: "b" }, { text: "" }]);
+  const cases: Array<[string, string[]]> = [
+    [mixed, ["a", "b"]],
+    ["[]", []],
+    ["", []],
+    ["not json", []],
+  ];
+  for (const [out, expected] of cases) {
+    const { memory } = freshMemory();
+    const strategy = createPerTurnStrategy({ agent: { oneShot: () => Promise.resolve(out) }, memory });
+    await strategy.onTurnEnd!({ scopeId: SCOPE, input: "hi", reply: "hello" });
+    const body = await memory.read(SCOPE);
+    assert.deepEqual(body ? body.split("\n").map((line) => line.replace(/^- \(\S+\) /, "")) : [], expected, out);
+  }
 });
 
 test("MEMORY_STRATEGY parsing: per-turn is the default, agent-only disables post-turn extraction", () => {
