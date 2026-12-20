@@ -1,6 +1,7 @@
 export { refusalDelivery, postThenAckRunDelivery, refusalNote } from "../surfaces/refusals.ts";
 export { inlineCode, clip, sleep } from "./util.ts";
 export { safeChunks } from "./safe-cut.ts";
+export type { ActorAssertion } from "../types.ts";
 export {
   decodeSlackEntities,
   neutralizeMassMentions,
@@ -14,7 +15,6 @@ export {
   blocksWithContext,
 } from "./mrkdwn.ts";
 export {
-  type ActorAssertion,
   type SlackUser,
   type SlackIdentityMode,
   type CachedUser,

@@ -116,7 +116,7 @@ export async function startSlackPlugin(
   const ENVELOPE_REPLAY_RETRY_NUM = 99;
   const configuredActorGate = createActorGate(cfg.allowFrom);
   const allowActor = cfg.externalAccess
-    ? (actor: import("./identity.ts").ActorAssertion) =>
+    ? (actor: import("../types.ts").ActorAssertion) =>
         !actor.isExternalGuest && !actor.isBot && (!configuredActorGate || configuredActorGate(actor))
     : configuredActorGate;
   const denyResponder = allowActor ? createDenyResponder(cfg.denyMessage) : undefined;
