@@ -40,7 +40,11 @@ function agent(opts: { access?: SandboxAccessPlan; extra?: Partial<ToolContextDe
     },
     run: async (h: SandboxHandle, command: string) => {
       const hit = [...disks.get(h.id)!.entries()].find(([path]) => command.endsWith(`/${path}'`));
-      return { stdout: hit ? `${hit[1].length}\n` : "", stderr: "", code: hit ? 0 : 1 };
+      return {
+        stdout: hit ? `${hit[1].length}\n` : "",
+        stderr: hit ? "" : "No such file or directory",
+        code: hit ? 0 : 1,
+      };
     },
     writeFile: async (h: SandboxHandle, path: string, data: string) => {
       disks.get(h.id)!.set(path, data);
@@ -159,7 +163,10 @@ test("an absolute path outside the workspace reads nothing and says so", async (
       outsideWorkspace: true,
     });
   assert.deepEqual(await h.ctx.read("/workspace/absent.md", undefined, "sb1"), { content: null, sourceScopeId: null });
-  await assert.rejects(h.ctx.saveFile({ path: "/etc/notes.md", sandboxId: "sb1" }), /no file at \/etc\/notes\.md/);
+  await assert.rejects(
+    h.ctx.saveFile({ path: "/etc/notes.md", sandboxId: "sb1" }),
+    /\/etc\/notes\.md is not in the computer's workspace/,
+  );
 });
 
 test("a computer that acts as its creator refuses command credentials", async () => {

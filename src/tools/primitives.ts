@@ -27,7 +27,12 @@ import { DROPPED_PROXY_ENV } from "../sandbox/sandbox-env.ts";
 import { interpolateSplitEnv } from "../deployment/deployment-layer.ts";
 import type { CredentialPathSpec } from "../credentials/resident-paths.ts";
 import type { ComputerStatus, ExecResult, Sandbox, SandboxHandle } from "../sandbox/sandbox.ts";
-import { CapabilityUnsupportedError, hasParentPathSegment, supportsAgentComputerExport } from "../sandbox/sandbox.ts";
+import {
+  CapabilityUnsupportedError,
+  execFailureDetail,
+  hasParentPathSegment,
+  supportsAgentComputerExport,
+} from "../sandbox/sandbox.ts";
 import type {
   ApprovalGrantModes,
   ApprovalGrantOffer,
@@ -1127,11 +1132,16 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         return agentFiles.save({ name: source, data: Buffer.from(input.data ?? ""), fromComputer: false });
       const { handle } = await machine(input.sandboxId);
       const rel = input.path.startsWith("/") ? workspacePathOf(handle.rootDir, input.path) : input.path;
-      const size =
-        rel === null ? null : await deps.sandbox.run(handle, `wc -c < ${shq(posixJoin(handle.rootDir, rel))}`);
-      const sizeBytes = size?.code === 0 ? Number(size.stdout.trim()) : null;
-      if (sizeBytes !== null && sizeBytes > MAX_ATTACHMENT_BYTES) throw tooLargeToSave(source, sizeBytes);
-      const found = sizeBytes === null || rel === null ? null : await deps.sandbox.readFileBytes(handle, rel);
+      if (rel === null)
+        throw new Error(
+          `${input.path} is not in the computer's workspace; copy it into the workspace, then save that copy`,
+        );
+      const size = await deps.sandbox.run(handle, `wc -c < ${shq(posixJoin(handle.rootDir, rel))}`);
+      if (size.code !== 0)
+        throw new Error(`no file at ${input.path} in the computer's workspace: ${execFailureDetail(size, 120)}`);
+      const sizeBytes = Number(size.stdout.trim());
+      if (sizeBytes > MAX_ATTACHMENT_BYTES) throw tooLargeToSave(source, sizeBytes);
+      const found = await deps.sandbox.readFileBytes(handle, rel);
       if (!found) throw new Error(`no file at ${input.path} in the computer's workspace`);
       return agentFiles.save({ name: source, data: found, fromComputer: true });
     },
