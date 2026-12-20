@@ -5,6 +5,7 @@ import { scopeId } from "../types.ts";
 import { isTenantId, withTenant } from "./context.ts";
 import { TENANT_SETTING_KEYS, tenantSettingsSchema, type TenantSettings } from "./settings.ts";
 import { errMessage } from "../util/errors.ts";
+import { validEmail } from "../identity/external-members.ts";
 
 type Db = Pick<PgPool, "q">;
 
@@ -73,8 +74,7 @@ async function setTenantSetting(db: Db, tenant: string, key: string, json: strin
 
 async function addTenantMember(db: Db, tenant: string, email: string, admin: boolean): Promise<void> {
   const principal = email.trim().toLowerCase();
-  if (!/^[^@\s,;<>"]+@[^@\s,;<>"]+\.[^@\s,;<>"]+$/.test(principal) || principal.length > 254)
-    throw new TenantCommandError("expected an email address");
+  if (!validEmail(principal)) throw new TenantCommandError("expected an email address");
   const org = orgId();
   await withTenant(tenantArg(tenant), async () => {
     if (!(await db.q("SELECT 1 FROM tenants WHERE id = qm_bound_tenant()")).length)
