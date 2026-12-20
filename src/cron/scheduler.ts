@@ -21,6 +21,7 @@ import { advanceNextFireAt, firesAtMostDaily, isOneShotSchedule, recoverNextFire
 import { cronQueueMisconfigured, fireJobStartsAt, type CronFireJob, type CronJobQueue } from "./job-queue.ts";
 import { hashId } from "../util/crypto.ts";
 import { utcMinute } from "../util/time.ts";
+import { flatText } from "../util/text.ts";
 import { errMessage, reportFailure, reportFailureAs } from "../util/errors.ts";
 import { sleep } from "../util/async.ts";
 import { TransientTurnFailure } from "../core/turn-error.ts";
@@ -128,13 +129,9 @@ export function cronFireReadsNotes(cron: Pick<Cron, "schedule" | "action" | "loo
   return !isOneShotSchedule(cron.schedule);
 }
 
-export function flattenFireNote(text: string): string {
-  return text.replace(/\s+/g, " ").trim();
-}
-
 function fireNoteLine(note: CronFireNote | undefined): string[] {
   if (!note || !Number.isFinite(note.at)) return [];
-  const text = flattenFireNote(note.text);
+  const text = flatText(note.text);
   if (!text || echoesCronContextMarkers(text)) return [];
   return [
     note.by

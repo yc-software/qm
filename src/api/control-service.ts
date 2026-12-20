@@ -25,11 +25,11 @@ import {
   cronFireReadsNotes,
   describeRunNowRefusal,
   echoesCronContextMarkers,
-  flattenFireNote,
   type Scheduler,
   type ScriptTrialCron,
 } from "../cron/scheduler.ts";
 import { DEFAULT_CRON_TIMEZONE } from "../cron/schedule.ts";
+import { flatText } from "../util/text.ts";
 import { personaOwner } from "../personas/persona-owner.ts";
 import { canAdministerLoop } from "./loop-administration.ts";
 import { resolveCapabilityDestination } from "./capability-destination.ts";
@@ -808,7 +808,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     },
 
     async noteCron(id, text, capability) {
-      const flattened = flattenFireNote(text);
+      const flattened = flatText(text);
       if (!flattened)
         return { ok: false, code: "bad_request", message: "the note is empty — say what the next fire should know" };
       const length = [...flattened].length;
