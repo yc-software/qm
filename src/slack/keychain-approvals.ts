@@ -12,11 +12,17 @@ import {
   slackRetryAfterMs,
   slackUserIdFor,
 } from "./delivery.ts";
-import { clip } from "./util.ts";
-import { parseScopeId, type Destination } from "../types.ts";
-import { samePerson } from "../directory/person.ts";
+import type { Destination } from "../types.ts";
+import { attestableAudience, samePerson } from "../directory/person.ts";
 import { errMessage, swallow, swallowAs } from "../util/errors.ts";
-import { approvalOriginUrl, contextBlock, decisionLine, slackButton, slackLink } from "./approval-cards.ts";
+import {
+  approvalOriginUrl,
+  contextBlock,
+  decisionLine,
+  slackButton,
+  slackLink,
+  withinSlackText,
+} from "./approval-cards.ts";
 import {
   KEYCHAIN_ACTION_IDS,
   keychainCardWording,
@@ -69,12 +75,9 @@ export function keychainApprovalMessage(
 
 type SlackMessage = { text: string; blocks: Array<Record<string, unknown>> };
 
-const SLACK_SECTION_MAX_CHARS = 3_000;
-
 function seenByOthers(destination: Pick<Destination, "type" | "target" | "audienceScopeId">, ownerId: string): boolean {
   if (destination.type === "principal") return !samePerson(destination.target, ownerId);
-  const audience = destination.audienceScopeId ? parseScopeId(destination.audienceScopeId) : null;
-  return !(audience?.kind === "personal" && samePerson(audience.ref, ownerId));
+  return !attestableAudience(ownerId, destination.audienceScopeId);
 }
 
 function waitingMessage(view: KeychainApprovalView, owner: string): SlackMessage {
@@ -102,7 +105,7 @@ async function askedWith(client: any, view: KeychainApprovalView): Promise<Array
         .map((line) => `> ${line}`)
         .join("\n")}`
     : "";
-  return [{ type: "section", text: { type: "mrkdwn", text: clip(`${who} asked:${quote}`, SLACK_SECTION_MAX_CHARS) } }];
+  return [{ type: "section", text: { type: "mrkdwn", text: withinSlackText(`${who} asked:${quote}`) } }];
 }
 
 async function settle(

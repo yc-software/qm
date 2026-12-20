@@ -226,7 +226,7 @@ function shownCall(p: ShownApproval): ShownCall {
   return { p, view, ask, read: said ? read : "", name, sent: sentBlocks(p, view) };
 }
 
-function withinSlackText(text: string): string {
+export function withinSlackText(text: string): string {
   return clip(text, SLACK_TEXT_MAX_CHARS - 2);
 }
 
