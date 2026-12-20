@@ -296,7 +296,7 @@ export const emoji = {
       } else
         this.error =
           result.status === 404
-            ? "Slack isn't connected on this deployment, so no emoji can be listed. Set SLACK_BOT_TOKEN on the core service (or complete the Slack installation on this page); on deployments where the token lives with the Slack plugin, the catalog appears after the plugin next starts and publishes it."
+            ? "No emoji catalog yet. Connect Slack on this page; once connected, the Slack bot publishes the catalog when it starts (it needs the emoji:read scope)."
             : "Couldn't load emoji from Slack" +
               (result.data?.message ? " (" + result.data.message + ")" : "") +
               ". Check the bot token and try again.";

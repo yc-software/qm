@@ -8,15 +8,20 @@ function unifiedToChar(unified: string): string {
   return String.fromCodePoint(...unified.split("-").map((h) => parseInt(h, 16)));
 }
 
+const byOrder = [...emojiData].sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
+
+export const STANDARD_EMOJI: [name: string, char: string, category: string][] = byOrder
+  .filter((e) => e.category !== "Component" && e.unified)
+  .map((e) => [e.short_name, unifiedToChar(e.unified), e.category]);
+
 function buildMap(): Record<string, string> {
-  const data = [...emojiData].sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
   const map = new Map<string, string>();
   const add = (raw: string | null | undefined, name: string): void => {
     if (!raw) return;
     const key = withoutVariationSelector(unifiedToChar(raw));
     if (key && !map.has(key)) map.set(key, name);
   };
-  for (const e of data) {
+  for (const e of byOrder) {
     add(e.unified, e.short_name);
     add(e.non_qualified, e.short_name);
   }

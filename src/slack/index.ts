@@ -561,27 +561,24 @@ export async function startSlackPlugin(
     `[slack-plugin] account ${ACCOUNT_LABEL} connected as @${auth.user} (bot ${ids.botUserId}) in team ${auth.team} (${ids.ownTeamId}); in-process core`,
   );
 
-  ackEmoji.refreshAckEmoji(app.client);
   ackEmojiOverride();
 
-  const EMOJI_CATALOG_REFRESH_MS = 6 * 60 * 60_000;
-  const publishEmojiCatalog = (): void => {
-    if (stopped) return;
-    void Promise.resolve(app.client.emoji.list())
-      .then((res: { emoji?: Record<string, string> }) => {
-        const emoji: Record<string, string> = {};
-        for (const [name, url] of Object.entries(res.emoji ?? {})) {
-          if (typeof url === "string" && !url.startsWith("alias:")) emoji[name] = url;
-        }
-        return core.publishEmojiCatalog(emoji);
-      })
-      .catch(swallowAs("slack: emoji catalog publish", undefined));
-  };
-  let emojiCatalogTimer: NodeJS.Timeout | undefined;
-  if (CORE_SINGLETON) {
-    publishEmojiCatalog();
-    emojiCatalogTimer = setInterval(publishEmojiCatalog, EMOJI_CATALOG_REFRESH_MS);
-  }
+  const emojiCatalogSweep = createSweeper(
+    () =>
+      Promise.resolve(app.client.emoji.list())
+        .then((res: { emoji?: Record<string, string> }) => {
+          const emoji: Record<string, string> = {};
+          for (const [name, url] of Object.entries(res.emoji ?? {})) {
+            if (typeof url === "string" && !url.startsWith("alias:")) emoji[name] = url;
+          }
+          ackEmoji.setCustomEmoji(emoji);
+          if (CORE_SINGLETON) return core.publishEmojiCatalog(emoji);
+        })
+        .catch(swallowAs("slack: emoji catalog refresh", undefined)),
+    6 * 60 * 60_000,
+    { label: "slack emoji catalog", immediate: true },
+  );
+  emojiCatalogSweep.start();
 
   statusSweep.start();
   const stopServingDeliveries =
@@ -619,7 +616,7 @@ export async function startSlackPlugin(
       if (accounts.get(ACCOUNT_LABEL)?.client === app.client) accounts.delete(ACCOUNT_LABEL);
       await statusSweep.stop();
       await replaySweeper?.stop();
-      if (emojiCatalogTimer) clearInterval(emojiCatalogTimer);
+      await emojiCatalogSweep.stop();
       stopServingDeliveries();
       unsubscribeContextRequests();
       try {
