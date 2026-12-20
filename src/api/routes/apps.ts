@@ -15,7 +15,7 @@ import { spawn } from "node:child_process";
 import { basename, dirname } from "node:path";
 import { appView, type App, type DeployInput, type RedeployInput } from "../app.ts";
 import { errMessage, reportFailureAs, swallowAs } from "../../util/errors.ts";
-import { relayStream } from "../../../plugins/chassis/src/http.ts";
+import { PayloadTooLargeError, readBodyBytes, relayStream } from "../../../plugins/chassis/src/http.ts";
 import { escapeHtml } from "../../../plugins/chassis/src/html-escape.ts";
 import { canonicalPayload } from "../../../plugins/chassis/src/source-auth-sign.ts";
 import { frameAncestorsDirective, sendJson, UNTRUSTED_CONTENT_SANDBOX_CSP, verifyOrReject } from "../http.ts";
@@ -578,20 +578,14 @@ async function proxyReach(
     return;
   }
   if (/(?:^|,)\s*chunked\s*$/i.test(String(req.headers["transfer-encoding"] ?? ""))) {
-    const chunks: Buffer[] = [];
-    let size = 0;
     try {
-      for await (const chunk of req) {
-        size += (chunk as Buffer).length;
-        if (size > PROXY_BUFFER_MAX_BYTES)
-          return sendJson(res, 413, { error: "payload_too_large", message: "request body too large" });
-        chunks.push(chunk as Buffer);
-      }
-    } catch {
+      bufferedBody = await readBodyBytes(req, PROXY_BUFFER_MAX_BYTES);
+    } catch (e) {
+      if (e instanceof PayloadTooLargeError)
+        return sendJson(res, 413, { error: "payload_too_large", message: "request body too large" });
       res.destroy();
       return;
     }
-    bufferedBody = Buffer.concat(chunks);
     headers["content-length"] = String(bufferedBody.length);
   }
   if (res.destroyed) return;
@@ -1163,12 +1157,6 @@ function rejectGitAuth(res: BaseCtx["res"], message = "app git token required"):
   res.end(r.body);
 }
 
-async function readRequestBytes(req: BaseCtx["req"]): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of req) chunks.push(Buffer.from(chunk as Buffer));
-  return Buffer.concat(chunks);
-}
-
 function gitQueryString(url: URL): string {
   const qs = new URLSearchParams(url.searchParams);
   qs.delete("token");
@@ -1272,7 +1260,7 @@ async function serveAppGit(ctx: BaseCtx): Promise<void> {
   const repoPath = await ctx.app.appGitRepoPath(parts.id);
   if (!repoPath) return sendJson(ctx.res, 404, { error: "not_found" });
   try {
-    const body = ctx.method === "POST" ? await readRequestBytes(ctx.req) : Buffer.alloc(0);
+    const body = ctx.method === "POST" ? await readBodyBytes(ctx.req) : Buffer.alloc(0);
     const runBackend = () =>
       runGitHttpBackend({
         repoPath,
