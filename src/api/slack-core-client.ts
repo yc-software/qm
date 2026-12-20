@@ -51,11 +51,10 @@ import { slackConversationRef } from "../loops/sources/slack.ts";
 import { ambientTenant, type Tenant } from "../tenants/context.ts";
 import type { DeliveryLane, SlackDeliveryJobs } from "../slack/delivery-jobs.ts";
 
-interface StoredApprovalView extends Omit<PendingApproval, "reason"> {
+export interface StoredApprovalView extends Omit<PendingApproval, "reason"> {
   batch?: PendingApproval[];
   createdAt?: number;
   reason?: string;
-  sessionId?: string;
   request?: Record<string, unknown>;
 }
 

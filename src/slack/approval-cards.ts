@@ -469,61 +469,26 @@ export function approvalDecisionMessage(
   };
 }
 
-export interface StoredApproval {
-  requestId: string;
-  command: string;
-  reason?: string;
-  purpose?: string;
-  summary?: string;
-  kind?: "approval" | "input";
-  grantModes?: { session: boolean; always: boolean };
-  grantCovers?: string;
-  grantCaution?: string;
-  call?: PendingApproval["call"];
-  request?: Record<string, unknown>;
-  batch?: PendingApproval[];
-}
-
-export function storedApprovalCalls(stored: StoredApproval): PendingApproval[] {
-  const { batch, request: _request, ...own } = stored;
+export function storedApprovalCalls(stored: StoredApprovalView): PendingApproval[] {
+  const { batch, request: _request, createdAt: _createdAt, ...own } = stored;
   return batch && batch.length > 1 ? batch : [{ ...own, reason: own.reason ?? NO_REASON }];
 }
 
-export interface RecoveredApprovalContext {
+export type RecoveredApprovalContext = Omit<PendingApproval, "requestId"> & {
   requesterId: string;
   channel: string;
   replyThreadTs?: string;
   threadOnly: boolean;
   approvalChannel: string;
-  command: string;
-  reason: string;
-  purpose?: string;
-  summary?: string;
-  kind?: "approval" | "input";
-  grantModes?: { session: boolean; always: boolean };
-  grantCovers?: string;
-  grantCaution?: string;
-  call?: PendingApproval["call"];
   turn: Record<string, unknown>;
-}
+};
 
 export function recoveredApprovalContext(
-  stored: Pick<
-    StoredApproval,
-    | "command"
-    | "reason"
-    | "purpose"
-    | "summary"
-    | "kind"
-    | "grantModes"
-    | "grantCovers"
-    | "grantCaution"
-    | "call"
-    | "request"
-  >,
+  stored: Omit<StoredApprovalView, "requestId"> & { requestId?: string },
   click: { channel: string; threadTs?: string },
 ): RecoveredApprovalContext | null {
-  const req = stored.request as
+  const { requestId: _requestId, batch: _batch, createdAt: _createdAt, request, ...approval } = stored;
+  const req = request as
     | (Record<string, unknown> & {
         actor?: { externalId?: unknown };
         conversation?: { kind?: unknown };
@@ -545,15 +510,8 @@ export function recoveredApprovalContext(
     ...(origin.threadTs ? { replyThreadTs: origin.threadTs } : {}),
     threadOnly: kind === "channel",
     approvalChannel: click.channel,
-    command: stored.command,
-    reason: stored.reason ?? NO_REASON,
-    ...(stored.purpose ? { purpose: stored.purpose } : {}),
-    ...(stored.summary ? { summary: stored.summary } : {}),
-    ...(stored.kind ? { kind: stored.kind } : {}),
-    ...(stored.grantModes ? { grantModes: stored.grantModes } : {}),
-    ...(stored.grantCovers ? { grantCovers: stored.grantCovers } : {}),
-    ...(stored.grantCaution ? { grantCaution: stored.grantCaution } : {}),
-    ...(stored.call ? { call: stored.call } : {}),
+    ...approval,
+    reason: approval.reason ?? NO_REASON,
     turn,
   };
 }

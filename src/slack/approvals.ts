@@ -8,7 +8,6 @@ import { repliesOffSlack, turnFailureText } from "../surfaces/turn-flow.ts";
 import type { PendingApproval, WornPersona } from "../types.ts";
 import { slackSectionBlocks } from "./mrkdwn.ts";
 import {
-  type StoredApproval,
   approvalDecisionMessage,
   approvalMessage,
   batchPostMessageArgs,
@@ -37,8 +36,7 @@ import {
 } from "../surfaces/approval-cards.ts";
 import { stripAckPrefix } from "../core/orchestrator/turn-helpers.ts";
 import { parseBlockAction, parseInteractionBody } from "./payloads.ts";
-import type { SlackCoreClient } from "../api/slack-core-client.ts";
-import type { TurnResult } from "../types.ts";
+import type { SlackCoreClient, StoredApprovalView } from "../api/slack-core-client.ts";
 import { userFacingFailureClause } from "../core/failure-copy.ts";
 import type { CoreTurnBody, TurnFlow } from "../surfaces/turn-flow.ts";
 import type { Directory } from "./directory.ts";
@@ -62,22 +60,13 @@ interface ActionArgs {
   client: any;
 }
 
-interface SlackApprovalContext {
+interface SlackCardContext {
   requesterId: string | undefined;
   channel: string;
   replyThreadTs?: string;
   triggerTs?: string;
   threadOnly: boolean;
   approvalChannel: string;
-  command: string;
-  reason: string;
-  purpose?: string;
-  summary?: string;
-  kind?: "approval" | "input";
-  grantModes?: { session: boolean; always: boolean };
-  grantCovers?: string;
-  grantCaution?: string;
-  call?: { tool: string; input: Record<string, unknown> };
   turn: Omit<CoreTurnBody, "approval">;
   allowedTs?: Set<string>;
   slackIdsByPrincipal?: ReadonlyMap<string, string>;
@@ -85,11 +74,10 @@ interface SlackApprovalContext {
   recovered?: boolean;
 }
 
+type SlackApprovalContext = Omit<PendingApproval, "requestId"> & SlackCardContext;
+
 export interface Approvals {
-  rememberSlackApprovals(
-    approvals: NonNullable<TurnResult["pendingApprovals"]>,
-    ctx: Omit<SlackApprovalContext, "command" | "reason">,
-  ): void;
+  rememberSlackApprovals(approvals: NonNullable<TurnResult["pendingApprovals"]>, ctx: SlackCardContext): void;
   registerActions(app: { action(pattern: RegExp, handler: (args: any) => Promise<void>): void }): void;
 }
 
@@ -136,33 +124,19 @@ export function createApprovals(deps: {
   const pendingSlackApprovals = createApprovalRegistry<SlackApprovalContext>();
   const byApproval = createKeyedQueue<string>();
 
-  function rememberSlackApprovals(
-    approvals: NonNullable<TurnResult["pendingApprovals"]>,
-    ctx: Omit<SlackApprovalContext, "command" | "reason">,
-  ): void {
-    for (const approval of approvals) {
-      pendingSlackApprovals.remember(approval.requestId, {
-        ...ctx,
-        command: approval.command,
-        reason: approval.reason,
-        ...(approval.purpose ? { purpose: approval.purpose } : {}),
-        ...(approval.summary ? { summary: approval.summary } : {}),
-        ...(approval.kind ? { kind: approval.kind } : {}),
-        ...(approval.grantModes ? { grantModes: approval.grantModes } : {}),
-        ...(approval.grantCovers ? { grantCovers: approval.grantCovers } : {}),
-        ...(approval.grantCaution ? { grantCaution: approval.grantCaution } : {}),
-        ...(approval.call ? { call: approval.call } : {}),
-      });
-    }
+  function rememberSlackApprovals(approvals: NonNullable<TurnResult["pendingApprovals"]>, ctx: SlackCardContext): void {
+    for (const { requestId, ...approval } of approvals)
+      pendingSlackApprovals.remember(requestId, { ...ctx, ...approval });
   }
 
-  type StoredApprovalFetch = { state: "found"; stored: StoredApproval } | { state: "gone" } | { state: "unavailable" };
+  type StoredApprovalFetch =
+    { state: "found"; stored: StoredApprovalView } | { state: "gone" } | { state: "unavailable" };
 
   async function fetchStoredApproval(requestId: string): Promise<StoredApprovalFetch> {
     try {
       const stored = await core.getApproval(requestId);
       if (!stored) return { state: "gone" };
-      return { state: "found", stored: stored as StoredApproval };
+      return { state: "found", stored };
     } catch (err) {
       console.error("[slack-plugin] approval recovery fetch failed:", errMessage(err));
       return { state: "unavailable" };
@@ -221,17 +195,8 @@ export function createApprovals(deps: {
       ctx = pendingSlackApprovals.get(cardId);
       console.log(`[slack-plugin] recovered approval ${cardId} from core (in-memory context was lost)`);
     } else if (rebuilt && ctx) {
-      ctx = {
-        ...ctx,
-        requesterId: rebuilt.requesterId,
-        turn: rebuilt.turn as SlackApprovalContext["turn"],
-        ...(rebuilt.kind ? { kind: rebuilt.kind } : {}),
-        ...(rebuilt.grantModes ? { grantModes: rebuilt.grantModes } : {}),
-        ...(rebuilt.grantCovers ? { grantCovers: rebuilt.grantCovers } : {}),
-        ...(rebuilt.grantCaution ? { grantCaution: rebuilt.grantCaution } : {}),
-        ...(rebuilt.call ? { call: rebuilt.call } : {}),
-        recovered: true,
-      };
+      const { channel: _c, replyThreadTs: _r, threadOnly: _t, approvalChannel: _a, turn, ...fresh } = rebuilt;
+      ctx = { ...ctx, ...fresh, turn: turn as SlackApprovalContext["turn"], recovered: true };
     }
     if (!ctx) return { state: "gone" };
 

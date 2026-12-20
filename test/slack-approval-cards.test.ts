@@ -84,6 +84,7 @@ test("recoveredApprovalContext carries the durable summary through a restart", (
       command: "rm -rf build",
       reason: "recursive delete",
       summary: "Deletes the entire build/ directory and everything inside it.",
+      summaryDetail: "Removes 412 files.",
       request: {
         surface: "slack",
         actor: { externalId: "U2" },
@@ -95,6 +96,8 @@ test("recoveredApprovalContext carries the durable summary through a restart", (
   );
   assert.ok(ctx);
   assert.equal(ctx!.summary, "Deletes the entire build/ directory and everything inside it.");
+  assert.equal(ctx?.summaryDetail, "Removes 412 files.");
+  assert.equal(ctx && "request" in ctx, false);
 });
 
 test("a recovered approval from a linked principal is answerable by the Slack user who asked", () => {

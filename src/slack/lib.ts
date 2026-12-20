@@ -64,7 +64,6 @@ export {
 export {
   approvalMessage,
   approvalDecisionMessage,
-  type StoredApproval,
   recoveredApprovalContext,
   createApprovalRegistry,
   withOrigin,
