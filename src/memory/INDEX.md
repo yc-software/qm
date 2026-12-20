@@ -73,7 +73,7 @@ The service is built once at boot as nested wrappers, inside out: `createPostgre
   - `src/memory/memory-service.ts` has the interface and the notebook logic; `src/memory/postgres-memory-service.ts` is its Postgres store.
   - `src/memory/provider-config.ts` parses, `src/memory/provider-factory.ts` instantiates, `src/memory/provider-router.ts` routes.
   - `src/memory/policy.ts` is the deployment-wide modes; `src/memory/disclosure.ts` is the per-conversation filter.
-  - `src/memory/cross-scope.ts#readNotebook` returns text for the tool; `src/memory/memory-service.ts#readMemoryNotebook` returns facts or content.
+  - `src/memory/cross-scope.ts#readNotebook` returns text for the tool; `src/memory/memory-service.ts#readMemoryNotebook` returns facts or content. Its optional `NotebookHint` (tenant plus substrings) lets the Postgres store return only facts whose lowercased text contains one of the substrings (`src/memory/postgres-memory-service.ts#strpos`); the only caller passing one is `src/auto-pilot/approval-policy.ts#containsAny` (searched `src plugins cli scripts`). The hint is a pre-filter, not a guarantee: the router's and registry's `facts` drop it and other providers ignore it, so callers filter the result again.
   - `src/memory/strategies/per-turn.ts#parseFacts` parses model extraction output and has no importer outside tests; `src/api/routes/surface.ts#parseFacts` parses request bodies.
 
 ## Files
@@ -83,7 +83,7 @@ The service is built once at boot as nested wrappers, inside out: `createPostgre
 | `src/memory/bench.ts`                   | Memory strategy benchmark helpers: `parseBenchConversation`, `replayConversation`, `JUDGE_PROMPT`, `renderJudgeInput`, `MEMORY_AXES`, `DEFAULT_STRATEGY_FLOORS`.                                           |
 | `src/memory/brain-card.ts`              | `brainCards`: calls each bound brain's `volunteer_context` tool and returns page-reference cards. Also `isPage`.                                                                                           |
 | `src/memory/classification.ts`          | Sensitivity labelling by a one-shot model call: `SENSITIVITY_PROMPT`, `classifyFacts`, `parseSensitivity`, and the `classifiedMemory` wrapper around capture and edit.                                     |
-| `src/memory/cross-scope.ts`             | Multi-scope recall and search: `recallAcrossScopes`, `searchAcrossScopes`, `searchNotebooks`, `readNotebook`, `renderRecall`, `renderCards`, `canReadNotebook`, `RECALL_CHECKED`.                          |
+| `src/memory/cross-scope.ts`             | Multi-scope recall and search: `recallAcrossScopes`, `searchAcrossScopes`, `searchNotebooks`, `readNotebook`, `renderRecall`, `renderCards`, `canReadNotebook`.                                            |
 | `src/memory/disclosure.ts`              | Who may see which fact: `memoryDisclosurePolicy`, `disclosedMemory`, `boundSourceReadable`, `withBoundSourceEvidence`, `MemoryRecallWithheld`, `MemoryDisclosureDenied`.                                   |
 | `src/memory/facts.ts`                   | Fact, provenance and candidate types; `captureProvenance`, `mergeProvenance`, `stricterSensitivity`, `renderFacts`, `factLine`, `factHash`, `normalizeClaim`, `MemoryFactsMissing`, `MemoryForgetRefused`. |
 | `src/memory/mcp-memory-provider.ts`     | `createMcpMemoryProvider`: a `MemoryService` over a remote MCP server (recall, write, forget, lookup tools, scope reads). Also `lookupText`, `SCOPE_READ_LOOKUPS`.                                         |

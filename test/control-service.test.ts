@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Core } from "../src/wiring.ts";
 import { buildApp } from "./support/build-app.ts";
-import { createControlService, type ControlService } from "../src/api/control-service.ts";
+import { createControlService } from "../src/api/control-service.ts";
 import { scopeId, type ScopeId, personalScope } from "../src/types.ts";
 import { CAPABILITY_TTL_MS, type CapabilityClaims } from "../src/auth/capability-token.ts";
 import { watchSubmissionHold } from "../src/auto-pilot/watch-submission.ts";
@@ -76,10 +76,10 @@ async function joinC9(built: Core, principalId: string): Promise<void> {
   await seedChannels(built.app, [testChannel("C9", "eng")], [channelPair("C9", principalId)]);
 }
 
-function setup(): { built: Core; control: ControlService } {
+function setup() {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "control-svc-")), signingSecret: SECRET }));
   const control = createControlService(built.app, built.scheduler);
-  return { built, control };
+  return { built, control: { ...control, createCron: control.createCron.bind(control, testTenant) } };
 }
 
 test("a later message in the original session holds a scheduled submission even while the watch is enabled", async () => {
@@ -113,11 +113,13 @@ test("a later message in the original session holds a scheduled submission even 
       sha: "a".repeat(40),
     });
   assert.equal(await allowed(), true);
+  assert.match(String(await allowed(42, { ...made.cron, directMergeClaimed: true })), /already attempted/);
   const interval = { ...made.cron, schedule: { everyMs: 60_000, until: Date.now() - 1 } };
   assert.match(String(await allowed(42, interval)), /expired/);
   assert.match(String(await allowed(43)), /different pull request/);
   const { watchSubmitSha: _head, ...readOnly } = made.cron;
   assert.match(String(await allowed(42, readOnly)), /read-only/);
+  assert.match(String(await allowed(42, { ...readOnly, watchedHeadSha: "a".repeat(40) })), /read-only/);
   assert.match(String(await allowed(42, { ...made.cron, watchSubmitSha: "b".repeat(40) })), /different head/);
   assert.match(String(await allowed(42, { ...made.cron, lastFiredAt: Date.now() })), /stopped/);
   assert.match(String(await allowed(42, { ...made.cron, nextFireAt: undefined })), /stopped/);

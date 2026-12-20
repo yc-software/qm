@@ -18,6 +18,8 @@ import { credentialHandle } from "../src/credentials/keychain.ts";
 import { verifyCapabilityToken, type CapabilityClaims } from "../src/auth/capability-token.ts";
 import { brokerGitHttp } from "../src/api/git-http-broker.ts";
 import type { ApiCtx, BaseCtx } from "../src/api/routes/route.ts";
+import { orgScope } from "../src/config.ts";
+import { createControlService } from "../src/api/control-service.ts";
 import { credentialRoutes } from "../src/api/routes/credentials.ts";
 import { withoutGitHubTokens } from "../src/core/orchestrator/credential-catalog.ts";
 import { personalCredentialId } from "../src/credentials/personal-git.ts";
@@ -88,6 +90,304 @@ async function mergeSession() {
   const { id: sessionId } = await built.sessions.getOrCreateByThread(threadRef, "dm", scope, undefined, "web");
   return { built, sessionId, threadRef };
 }
+
+test("a live personal PR creation arms one bounded watch only for the author's reviewed head", async (t) => {
+  const { built, github, execute } = await setup();
+  await execute(github, "web");
+  const who = { id: "U1", type: "internal" as const };
+  const threadRef = "dm:U1:git",
+    scope = scopeId("personal", who.id),
+    sha = "b".repeat(40);
+  const { run } = await built.runs.enqueue({
+    sessionId: threadRef,
+    request: {
+      actor: who,
+      surface: "web",
+      origin: { kind: "human" },
+      conversation: { kind: "dm", threadRef, audience: [who] },
+      text: "Deliver the change",
+    },
+  });
+  const live = await built.runs.claimById(run.id, "worker", 60000);
+  assert.ok(live?.leaseToken);
+  const session = await built.sessions.getByThread(threadRef);
+  assert.ok(session);
+  const item = await built.sessions.append(
+    { sessionId: session.id, turnId: run.id },
+    { kind: "UserMessage", text: run.request.text, body: { speakerId: who.id } },
+  );
+  await built.runs.noteTurnUserSeq(run.id, item.seq);
+  const capability: CapabilityClaims = {
+    memory: { read: [scope, orgScope()] },
+    actorId: who.id,
+    scopeId: scope,
+    audienceScopeId: scope,
+    internalAudience: true,
+    personAuthority: true,
+    autoPilot: true,
+    credentials: [github],
+    threadRef,
+    runId: run.id,
+    chatReplyRunId: run.id,
+    runLeaseToken: live.leaseToken,
+    exp: Date.now() + 60000,
+  };
+  const repo = { full_name: "Acme/Repo" };
+  const pull = { state: "open", draft: false, number: 42, base: { repo }, head: { repo, sha } };
+  const body = { method: "POST", url: "https://api.github.com/repos/acme/repo/pulls", credential: github };
+  let answer = "stop";
+  let steer = false;
+  let client = new AbortController();
+  let calls = 0;
+  let classified: unknown;
+  const send = async (extra = {}, claims = {}, status = 201) => {
+    const text = JSON.stringify({ ...pull, ...extra });
+    let returned: { body: string; watchId?: string; watchUnavailable?: true } | undefined;
+    await credentialRoutes[0]!.handle({
+      tenant: testTenant,
+      body,
+      req: { signal: client.signal },
+      capability: { ...capability, ...claims },
+      app: built.app,
+      deps: {
+        ...built,
+        control: createControlService(built.app, built.scheduler),
+        autoPilotAsk:
+          answer === "absent"
+            ? undefined
+            : async (_system: string, prompt: string) => {
+                calls++;
+                classified = JSON.parse(prompt).target;
+                if (answer === "offline")
+                  throw new Error("private reviewer error", { cause: new Error("private nested cause") });
+                if (answer === "disconnect") client.abort();
+                if (steer) {
+                  steer = false;
+                  const request: TurnRequest = {
+                    actor: { externalId: who.id },
+                    conversation: { kind: "dm", threadRef, audience: [] },
+                    surface: "web",
+                    origin: { kind: "human" },
+                    text: "Hold this PR",
+                  };
+                  await built.signals.send(run.id, { kind: "steer", text: request.text, ts: "hold", request });
+                }
+                return { answer, model: "test" };
+              },
+        brokerFetch: async () => ({ status, text: async () => text }),
+      },
+      res: { writeHead: () => {}, getHeader: () => undefined, end: (s: string) => (returned = JSON.parse(s)) },
+    } as unknown as ApiCtx);
+    assert.equal(returned?.body, text);
+    assert.ok(!(returned.watchId && returned.watchUnavailable));
+    return returned.watchId ?? returned.watchUnavailable;
+  };
+  const jobs = () => built.crons.ownedBy(scope);
+  const review = async (by: string, revision = sha) =>
+    built.autoPilotReviews!.put(revision, {
+      id: revision,
+      by,
+      at: Date.now(),
+      subject: { kind: "commit", repo: "acme/repo", base: "origin/main", from: "c".repeat(40) },
+      verdict: "accept",
+      findings: [],
+      answer: "",
+      model: "test",
+    });
+  await send();
+  await review("other");
+  assert.equal(await send(), undefined);
+  await review(who.id);
+  assert.equal(await send({ draft: true }), undefined);
+  for (const missing of [{ draft: undefined }, { state: undefined }, { base: undefined }, { head: { sha } }])
+    assert.equal(await send(missing), true);
+  await send({ head: { sha, repo: { full_name: "someone/repo" } } });
+  assert.equal(await send({}, { runLeaseToken: "stale" }), true);
+  await send({}, { chatReplyRunId: "different" });
+  await send({}, { autoPilot: undefined });
+  await send({}, {}, 422);
+  assert.equal(calls, 0);
+  assert.equal(await send(), undefined);
+  assert.equal(calls, 1);
+  assert.equal((await jobs()).length, 0);
+  answer = "submit";
+  const ids = await Promise.all([send(), send()]);
+  const watches = await jobs();
+  assert.equal(watches.length, 1);
+  const watch = watches[0]!;
+  assert.deepEqual(ids, [watch.id, watch.id]);
+  assert.equal(watch.sessionRef, threadRef);
+  assert.equal(watch.watchKey, "github.com/acme/repo#42");
+  assert.equal(watch.watchSubmitSha, sha);
+  assert.equal(watch.nextFireAt, watch.createdAt + 600_000);
+  const manual = await built.crons.create({
+    ...watch,
+    watchKey: "github.com/acme/repo#80",
+    schedule: { firstFireAt: Date.now() + 60_000, everyMs: 600_000, until: Date.now() + 1260_000 },
+  });
+  assert.equal(await send({ number: 80 }), true);
+  assert.deepEqual(await built.crons.get(manual.id), manual);
+  await built.crons.delete(manual.id);
+  assert.ok(watch.schedule.until! > watch.nextFireAt!);
+  assert.ok(watch.schedule.until! <= watch.createdAt + 30 * 60_000);
+  answer = "once";
+  assert.equal(await send(), true);
+  assert.deepEqual(await built.crons.get(watch.id), watch);
+  answer = "submit";
+  await built.crons.update(watch.id, { enabled: false });
+  assert.equal(await send(), true);
+  assert.equal((await jobs())[0]?.enabled, false);
+  answer = "unknown";
+  assert.equal(await send({ number: 43 }), true);
+  answer = "unavailable";
+  assert.equal(await send({ number: 43 }), true);
+  assert.equal((await jobs()).length, 1);
+  answer = "read";
+  const readIds = await Promise.all([send({ number: 43 }), send({ number: 43 })]);
+  const uncertain = (await jobs()).find((job) => job.watchKey === "github.com/acme/repo#43");
+  assert.ok(uncertain);
+  assert.equal(uncertain.watchSubmitSha, undefined);
+  assert.equal(uncertain.schedule.everyMs, undefined);
+  assert.equal(uncertain.watchedHeadSha, sha);
+  assert.deepEqual(readIds, [uncertain.id, uncertain.id]);
+  assert.equal(await send({ number: 43 }), uncertain.id);
+  const otherHead = "d".repeat(40);
+  await review(who.id, otherHead);
+  assert.equal(await send({ number: 43, head: { sha: otherHead, repo } }), true);
+  answer = "once";
+  assert.equal(await send({ number: 43 }), true);
+  assert.deepEqual(await built.crons.get(uncertain.id), uncertain);
+  answer = "read";
+  const edited = await built.crons.update(uncertain.id, { action: "Different task" });
+  assert.equal(await send({ number: 43 }), true);
+  assert.deepEqual(await built.crons.get(uncertain.id), edited);
+  answer = "once";
+  await send({ number: 44 });
+  const once = (await jobs()).find((job) => job.watchKey === "github.com/acme/repo#44");
+  assert.deepEqual(classified, { owner: "acme", repo: "repo", number: 44, sha });
+  assert.equal(once?.watchSubmitSha, sha);
+  assert.equal(once?.watchedHeadSha, undefined);
+  assert.equal(once?.schedule.everyMs, undefined);
+  const childRef = `agent:main:subagent:${randomUUID()}`;
+  const child = await built.sessions.getOrCreateByThread(childRef, "dm", scope);
+  const opened = await built.runs.enqueue({
+    sessionId: childRef,
+    request: {
+      ...run.request,
+      origin: { kind: "automation" },
+      sessionSenderId: session.id,
+      delegatingRunId: run.id,
+      conversation: { ...run.request.conversation, threadRef: childRef },
+    },
+  });
+  const worker = await built.runs.claimById(opened.run.id, "other-worker", 60000);
+  assert.ok(worker?.leaseToken);
+  const delegated = { threadRef: childRef, runId: opened.run.id, runLeaseToken: worker.leaseToken };
+  answer = "monitor";
+  await send({ number: 45 }, delegated);
+  assert.equal((await jobs()).length, 3);
+  await built.sessions.setParentSession(child.id, session.id);
+  await send({ number: 45 }, delegated);
+  const monitored = (await jobs()).find((job) => job.watchKey === "github.com/acme/repo#45");
+  assert.equal(monitored?.sessionRef, threadRef);
+  assert.equal(monitored?.watchSubmitSha, undefined);
+  assert.equal(monitored?.schedule.everyMs, 600000);
+  assert.ok(monitored);
+  const childControl = createControlService(built.app, built.scheduler);
+  const childClaims = { ...capability, ...delegated };
+  const same = await childControl.getCron(monitored.id, childClaims);
+  assert.ok(same.ok && same.watchHere);
+  const stale = await childControl.getCron(monitored.id, { ...childClaims, runLeaseToken: "stale" });
+  assert.ok(stale.ok && !stale.watchHere);
+  const wrong = await childControl.getCron(monitored.id, { ...childClaims, chatReplyRunId: "other" });
+  assert.ok(wrong.ok && !wrong.watchHere);
+  const extraCheck = { action: "Check again", schedule: { firstFireAt: Date.now() + 600000 } };
+  const unverified = await childControl.createCron(testTenant, extraCheck, { ...childClaims, chatReplyRunId: "other" });
+  assert.ok(!unverified.ok && !unverified.message.includes(monitored.id));
+  const collision = await childControl.createCron(testTenant, extraCheck, childClaims);
+  assert.ok(!collision.ok && collision.message.includes(monitored.id));
+  assert.equal(
+    (await childControl.createCron(testTenant, { ...extraCheck, watchKey: "github.com/Acme/Repo#45" }, childClaims)).ok,
+    false,
+  );
+  for (const independent of [
+    { ...extraCheck, watchKey: "github.com/acme/repo#81" },
+    { ...extraCheck, watchKey: monitored.watchKey, schedule: { firstFireAt: Date.now() + 3600000 } },
+  ]) {
+    const childJob = await childControl.createCron(testTenant, independent, childClaims);
+    assert.ok(childJob.ok && childJob.cron.sessionRef === childRef);
+    if (independent.watchKey !== monitored.watchKey) {
+      const sibling = await built.sessions.getOrCreateByThread(`agent:main:subagent:${randomUUID()}`, "dm", scope);
+      await built.sessions.setParentSession(sibling.id, session.id);
+      const other = await built.crons.create({
+        ...childJob.cron,
+        sessionRef: sibling.threadRef,
+        watchKey: "github.com/acme/repo#82",
+      });
+      const replay = await childControl.createCron(testTenant, independent, childClaims);
+      assert.ok(replay.ok && replay.cron.id === childJob.cron.id);
+      const duplicate = await childControl.createCron(
+        testTenant,
+        { ...extraCheck, action: "Inspect PR #81", session: false },
+        childClaims,
+      );
+      const pending: string[] = [childJob.cron.id, monitored.id, uncertain.id, once.id];
+      assert.ok(
+        !duplicate.ok && pending.every((id) => duplicate.message.includes(id)) && !duplicate.message.includes(other.id),
+      );
+      const distinct = (distinctFromWatchIds: string[]) =>
+        childControl.createCron(
+          testTenant,
+          { ...extraCheck, action: "Check a delivery", distinctFromWatchIds },
+          childClaims,
+        );
+      assert.equal((await distinct(pending.slice(1))).ok, false);
+      assert.equal((await distinct([...pending, other.id])).ok, false);
+      const delivery = await distinct(pending);
+      assert.ok(delivery.ok && delivery.cron.sessionRef === childRef && !delivery.cron.watchKey);
+      await built.crons.delete(delivery.cron.id);
+      await built.crons.delete(other.id);
+    }
+    await built.crons.delete(childJob.cron.id);
+  }
+  await built.crons.defer(monitored.id, monitored.createdAt + 31 * 60_000);
+  assert.equal(await send({ number: 45 }, delegated), true);
+  const deferred = await childControl.createCron(testTenant, extraCheck, childClaims);
+  assert.ok(!deferred.ok && !deferred.message.includes(monitored.id) && deferred.message.includes(uncertain.id));
+  await built.signals.send(opened.run.id, { kind: "abort", reason: USER_STOP });
+  assert.equal(await send({ number: 77 }, delegated), undefined);
+  answer = "offline";
+  const warnings = t.mock.method(console, "warn", () => {});
+  assert.equal(await send({ number: 47 }), true);
+  const log = JSON.stringify(warnings.mock.calls.map((c) => c.arguments));
+  warnings.mock.restore();
+  assert.match(log, /classification: Error/);
+  assert.doesNotMatch(log, /private reviewer|private nested/);
+  assert.equal((await jobs()).length, 4);
+  await built.sessions.appendMany(
+    { sessionId: session.id, turnId: run.id },
+    Array.from({ length: 101 }, () => ({ kind: "UserMessage" as const, hidden: true, text: "Tool receipt", body: {} })),
+  );
+  const before = calls;
+  steer = true;
+  answer = "submit";
+  await send({ number: 46 });
+  assert.equal(calls, before + 1);
+  assert.equal((await jobs()).length, 4);
+  answer = "disconnect";
+  assert.equal(await send({ number: 48 }), true);
+  assert.ok(client.signal.aborted);
+  assert.equal((await jobs()).length, 4);
+  answer = "absent";
+  await send({ number: 51 });
+  assert.equal((await jobs()).length, 4);
+  client = new AbortController();
+  assert.equal(await send({ number: 49 }), true);
+  await built.signals.send(run.id, { kind: "abort", reason: USER_STOP });
+  answer = "submit";
+  assert.equal(await send({ number: 50 }), undefined);
+  assert.equal((await jobs()).length, 4);
+});
 
 test("a submission claim checks the transcript, queue, lease and question in the same statement", async () => {
   const { built, sessionId, threadRef } = await mergeSession();

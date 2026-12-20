@@ -36,7 +36,7 @@ export async function claimManagedCron<T extends ManagedCronClaim>(
   deps: ManagedCronDeps<T>,
   key: string,
   initial: T,
-  input: Omit<CreateCronInput, "watchKey" | "watchSubmitSha">,
+  input: Omit<CreateCronInput, "watchKey" | "watchSubmitSha" | "watchedHeadSha" | "watchCreatedAt">,
   fields: (cron: Cron) => Partial<T> = () => ({}),
 ): Promise<T> {
   const existing = await deps.store.get(key);

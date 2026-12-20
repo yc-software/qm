@@ -7,6 +7,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp } from "./support/build-app.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { createControlService } from "../src/api/control-service.ts";
 import { cronIsActive } from "../src/cron/cron-store.ts";
 import { scopeId, type TurnRequest } from "../src/types.ts";
@@ -40,7 +41,11 @@ async function setup() {
   const control = createControlService(built.app, built.scheduler);
   const session = await built.app.turn(dm("watch CI for me", THREAD));
   await built.app.turn(dm("unrelated", "web:U1:other"));
-  return { built, control, sessionId: session.sessionId! };
+  return {
+    built,
+    control: { ...control, createCron: control.createCron.bind(control, testTenant) },
+    sessionId: session.sessionId!,
+  };
 }
 
 const watch = { schedule: { everyMs: 600_000 }, action: "check CI", title: "CI watch" };

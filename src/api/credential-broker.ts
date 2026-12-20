@@ -1,6 +1,7 @@
+import type { WatchWrite } from "../cron/watch.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { isComposioHost, KeychainError } from "../credentials/keychain.ts";
-import { errMessage, swallow } from "../util/errors.ts";
+import { errMessage, errorCategory, swallow } from "../util/errors.ts";
 import { PrivateNetworkAddressError, publicFetch } from "../util/network.ts";
 import { createExactSecretValueMasker } from "../security/secret-masking.ts";
 import { redactSecrets } from "../../plugins/chassis/src/redact-secrets.ts";
@@ -338,7 +339,10 @@ export async function admitBrokerDailyCall(
     if (!usage) throw new Error("no usage ledger");
     admitted = await usage.admitDailyCall(tenant, slug, rec.maxRequestsPerDay);
   } catch (err) {
-    console.error(`[credential-broker] daily cap check failed for ${slug}:`, errMessage(err));
+    console.error(
+      `[credential-broker] daily cap check failed for ${slug}:`,
+      usage ? errorCategory(err) : "no usage ledger",
+    );
     return {
       status: 503,
       code: "daily_cap_unavailable",
@@ -358,7 +362,7 @@ export async function admitBrokerDailyCall(
 
 export async function brokerCredentialCall(opts: {
   tenant: Tenant;
-  scheduledSubmission?: (id: string, target: ReviewedTarget) => Promise<true | string>;
+  scheduledSubmission?: (id: string, target: ReviewedTarget, mode: WatchWrite) => Promise<true | string>;
   claims: CapabilityClaims;
   body: BrokerRequest;
   orgScopeId: ScopeId;
@@ -409,9 +413,16 @@ export async function brokerCredentialCall(opts: {
   }
   const policyDenial = brokerRequestDenial(rec, method, parsed, body.headers);
   if (policyDenial) return deny(policyDenial.status, policyDenial.code, policyDenial.message, policyDenial.host);
+  let scheduledWrite: { id: string; target: ReviewedTarget; mode: WatchWrite } | undefined;
   const request = async (url: URL, init: Parameters<BrokerFetch>[1]): Promise<BrokerResult> => {
     const capDenial = await admitBrokerDailyCall(tenant, slug, rec, opts.usage);
     if (capDenial) return deny(capDenial.status, capDenial.code, capDenial.message, capDenial.host);
+    if (scheduledWrite) {
+      const { id, target, mode } = scheduledWrite;
+      const decision = await opts.scheduledSubmission?.(id, target, mode);
+      if (decision !== true)
+        return deny(403, "auto_pilot_merge_held", decision ?? "Could not verify the PR watch.", rec.host);
+    }
     let resp: BrokerFetchResponse;
     try {
       resp = await fetchImpl(url.toString(), init);
@@ -533,9 +544,10 @@ export async function brokerCredentialCall(opts: {
   }
   const cronId = cronIdOf(claims.threadRef);
   if (merge && cronId) {
-    const decision = await opts.scheduledSubmission?.(cronId, merge.target);
-    if (decision !== true)
-      return deny(403, "auto_pilot_merge_held", decision ?? "Could not verify the PR watch.", rec.host);
+    let mode: WatchWrite = "direct";
+    if (merge.readyPullId) mode = "ready";
+    else if (merge.queuePullId) mode = "queue";
+    scheduledWrite = { id: cronId, target: merge.target, mode };
   }
   let result: BrokerResult;
   let action = opts.approvedMerge ? "credential.broker.merge_consent" : undefined;

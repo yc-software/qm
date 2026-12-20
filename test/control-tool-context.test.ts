@@ -3,6 +3,7 @@ import "./support/auto-fake-sprites.ts";
 import { testTenant } from "./support/test-tenant.ts";
 
 import { test } from "node:test";
+import { Check } from "typebox/value";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -20,6 +21,7 @@ import { CAPABILITY_TTL_MS, type CapabilityClaims } from "../src/auth/capability
 import type { Sandbox, SandboxHandle } from "../src/sandbox/sandbox.ts";
 import { testConfig } from "./support/test-config.ts";
 import { createAgentTools } from "../src/agent/agent-tools.ts";
+import { call, textOut } from "./support/agent-tools-fixtures.ts";
 import { createSurfaceToolDeps, type SurfaceToolsContext } from "../src/surfaces/surface-tools.ts";
 import { createPostgresChannelPolicyStore } from "../src/surface-cache/channel-policy-store.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
@@ -76,6 +78,105 @@ test("createToolContext.cronCreate creates a real cron through the shared servic
   assert.ok(stored);
   assert.equal(stored.owner, "U1");
   assert.equal(stored.title, "digest");
+});
+
+test("one-shot agent tasks must distinguish exactly the pending PR watches in their originating chat", async (t) => {
+  const { built, control } = build();
+  const actor = { ...claims("U1"), threadRef: "chat" };
+  const ctx = ctxFor({ control, controlClaims: actor });
+  const tool = createAgentTools({ current: ctx }, { controlTools: true }).find((x) => x.name === "cron")!;
+  const now = Date.now();
+  let clock = now;
+  t.mock.method(Date, "now", () => clock);
+  const schedule = { firstFireAt: now + 600000 };
+  const watch = async (n: number) => {
+    const r = await ctx.cronCreate({
+      action: "Check CI",
+      schedule,
+      watchKey: `github.com/example/app#${n}`,
+      watchSubmitSha: "a".repeat(40),
+    });
+    assert.ok(r.ok);
+    return r.cron;
+  };
+  const create = async (task: string, offset: number, distinctFromWatchIds?: string[]) =>
+    textOut(
+      await call(tool, {
+        action: "create",
+        task,
+        title: "Check status",
+        schedule: { firstFireAt: schedule.firstFireAt + offset },
+        distinctFromWatchIds,
+      }),
+    );
+  const first = await watch(43);
+  assert.match(textOut(await call(tool, { action: "get", id: first.id })), /same requester, scope and session/);
+  const elsewhere = await control.getCron(first.id, { ...actor, threadRef: "elsewhere" });
+  assert.ok(elsewhere.ok && !elsewhere.watchHere);
+  const valid = (id: string) => Check(tool.parameters, { action: "create", distinctFromWatchIds: [id] });
+  assert.ok(valid(first.id));
+  for (const id of ["A".repeat(16), "z".repeat(16), first.id + "-1", first.id.slice(1)]) assert.ok(!valid(id));
+  clock += 7114;
+  assert.ok((await create("Check https://github.com/example/app/pull/43", 3657)).includes(first.id));
+  assert.deepEqual(await built.app.listCrons(), [first]);
+  const second = await watch(44);
+  clock += 7467;
+  const duplicate = await create(
+    "Inspect example/app PR #44. PUT https://api.github.com/repos/example/app/pulls/44/merge",
+    3053,
+  );
+  for (const w of [first, second]) {
+    assert.ok(duplicate.includes(w.id) && duplicate.includes(w.watchKey!));
+    assert.deepEqual(await built.app.getCron(w.id), w);
+  }
+  const other = "Check a delivery";
+  for (const ids of [undefined, [first.id], [first.id, first.id], [first.id, second.id, "0".repeat(16)]])
+    assert.match(await create(other, 0, ids), /\[error\]/);
+  assert.equal((await built.app.listCrons()).length, 2);
+  assert.match(await create(other, 0, [second.id, first.id]), /Created cron/);
+  const saved = (await built.app.listCrons()).find((c) => c.action === other)!;
+  assert.equal(saved.watchKey, undefined);
+  assert.equal(saved.watchSubmitSha, undefined);
+  assert.ok(!("distinctFromWatchIds" in saved));
+  assert.equal((await ctx.cronCreate({ action: "Recheck", schedule, session: false })).ok, false);
+  assert.ok((await ctx.cronCreate({ text: "Exact reminder", schedule })).ok);
+  assert.ok((await ctx.cronCreate({ action: "!run echo ok", schedule })).ok);
+  assert.ok((await ctx.cronCreate({ action: "Check another system", schedule, watchKey: "deployment:42" })).ok);
+  assert.deepEqual(await watch(43), first);
+  assert.ok((await ctx.cronCreate({ action: "Recurring", schedule: { everyMs: 60000 } })).ok);
+  assert.ok((await ctx.cronCreate({ action: "Later", schedule: { firstFireAt: now + 3600000 } })).ok);
+  assert.ok(
+    (await control.createCron(testTenant, { action: "Other session", schedule }, { ...actor, threadRef: "another" }))
+      .ok,
+  );
+  assert.ok(
+    (await control.createCron(testTenant, { action: "Other actor", schedule }, { ...claims("U2"), threadRef: "chat" }))
+      .ok,
+  );
+  const wrongTenant = { ...actor, tenant: "00000000-0000-4000-8000-555555555555" };
+  for (const watchKey of [undefined, first.watchKey]) {
+    const result = await control.createCron(testTenant, { action: "Cross tenant", schedule, watchKey }, wrongTenant);
+    assert.ok(!result.ok && result.code === "forbidden" && !result.message.includes(first.id));
+  }
+  assert.deepEqual(await built.app.getCron(first.id), first);
+  await built.app.setCronEnabled(first.id, false);
+  assert.match(await create("Distinct", 0, [first.id, second.id]), /\[error\]/);
+  assert.match(await create("Distinct", 0, [second.id]), /Created cron/);
+  const stopped = await create("Recheck", 0);
+  assert.ok(stopped.includes(second.id) && !stopped.includes(first.id));
+  clock += 3600000;
+  assert.match(await create("Stale", 3600000, [second.id]), /\[error\]/);
+  assert.match(await create("No conflicts", 3600000), /Created cron/);
+  const until = clock + 600000;
+  const late = await ctx.cronCreate({
+    action: "Last slot",
+    watchKey: "github.com/example/app#45",
+    schedule: { firstFireAt: until, everyMs: 600000, until },
+  });
+  assert.ok(late.ok);
+  clock = until + 250;
+  const sameSlot = await ctx.cronCreate({ action: "Late check", schedule: { firstFireAt: clock + 1000 } });
+  assert.ok(!sameSlot.ok && sameSlot.message.includes(late.cron.id));
 });
 
 test("webhook registration through the tool needs the owner's authority and a sign-off, and refused calls leave no effects", async () => {

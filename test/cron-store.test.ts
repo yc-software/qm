@@ -1,11 +1,13 @@
 import { test } from "node:test";
+import pg from "pg";
 import assert from "node:assert/strict";
 import { createCronStore, FIRE_RETENTION_MS, STRANDED_FIRE_NOTE } from "../src/cron/cron-store.ts";
-import { type DurableMap } from "../src/persistence/durable-map.ts";
+import { createPostgresMap, type DurableMap } from "../src/persistence/durable-map.ts";
 import { scopeId } from "../src/types.ts";
 import type { Cron } from "../src/triggers/types.ts";
 import { createPostgresCronFireStore, FIRE_RETENTION_KEEP_PER_CRON } from "../src/cron/fire-store.ts";
-import { testDatabaseUrl, testMap } from "./support/test-database.ts";
+import { testTenant } from "./support/test-tenant.ts";
+import { testDatabaseUrl, testMap, testPgPool } from "./support/test-database.ts";
 
 const base = { action: "x", owner: "U1", createdBy: "U1", ownerScopeId: scopeId("personal", "U1") };
 const ids = (cs: { id: string }[]) => cs.map((c) => c.id);
@@ -28,6 +30,7 @@ test("concurrent watch handoffs reuse the first task without changing its deadli
   const watchSubmitSha = "a".repeat(40);
   await assert.rejects(store.create({ ...watch, watchSubmitSha: "short" }), /watchSubmitSha/);
   await assert.rejects(store.create({ ...watch, watchSubmitSha }), /submission/);
+  await assert.rejects(store.create({ ...watch, watchedHeadSha: watchSubmitSha }), /unverified read-only head/);
   assert.deepEqual(await store.get(first.id), first);
   for (const watchKey of ["", "x\ny", "x".repeat(257)])
     await assert.rejects(store.create({ ...watch, watchKey }), /watchKey/);
@@ -42,6 +45,85 @@ test("concurrent watch handoffs reuse the first task without changing its deadli
   await store.setEnabled(first.id, false);
   await assert.rejects(store.create(watch), /stopped/);
   await assert.rejects(store.create({ ...watch, schedule: { everyMs: 60_000 } }), /bounded/);
+});
+
+test("a direct merge claim survives a lost response, recovery and scheduler updates", async () => {
+  const backing = testMap<Cron>();
+  const open = () => createCronStore(backing, { fires: createPostgresCronFireStore(testDatabaseUrl()) });
+  const store = open();
+  const input = {
+    ...base,
+    watchKey: "github.com/example/app#42",
+    watchSubmitSha: "a".repeat(40),
+    sessionRef: "chat",
+    schedule: { firstFireAt: Date.now() },
+    directMergeClaimed: true,
+  };
+  const watch = await store.create(input);
+  assert.equal(watch.directMergeClaimed, undefined);
+  assert.equal(await store.admitWatchWrite({ ...watch, owner: "other" }, "direct"), false);
+  const attempts = await Promise.all([store.admitWatchWrite(watch, "direct"), open().admitWatchWrite(watch, "direct")]);
+  assert.deepEqual(attempts.sort(), [false, true]);
+  const recovered = open();
+  const patch = { title: "changed", directMergeClaimed: false };
+  await recovered.updateLinked(watch.id, patch, {});
+  const after = await recovered.create(input);
+  assert.equal(after.directMergeClaimed, true);
+  assert.equal(await recovered.admitWatchWrite(after, "direct"), false);
+  const repeat = await store.create({
+    ...input,
+    sessionRef: "other",
+    schedule: { everyMs: 60000, until: Date.now() + 180000 },
+  });
+  assert.equal(await recovered.admitWatchWrite(repeat, "direct"), true);
+  assert.equal(await store.admitWatchWrite(repeat, "queue"), false);
+  await recovered.markFired(watch, Date.now());
+  assert.equal((await store.get(watch.id))?.directMergeClaimed, true);
+});
+
+test("pending watch lookup reads one scoped batch regardless of repeated keys and unrelated history", async (t) => {
+  const store = createCronStore(createPostgresMap<Cron>(testPgPool(), "crons"), {
+    fires: createPostgresCronFireStore(testDatabaseUrl()),
+  });
+  const since = Date.now();
+  const create = (n: number, sessionRef = "chat") =>
+    store.create({
+      ...base,
+      sessionRef,
+      watchKey: `github.com/example/app#${n}`,
+      schedule: { firstFireAt: since + 600000 },
+    });
+  const query = t.mock.method(pg.Client.prototype, "query");
+  const read = async (count: number, refs = ["chat"]) => {
+    query.mock.resetCalls();
+    const rows = await store.pendingWatches(testTenant, base.ownerScopeId, base.owner, refs, since);
+    assert.equal(rows.length, count);
+    assert.ok(rows.every((row) => !("action" in row)));
+    return query.mock.callCount();
+  };
+  await create(1);
+  const one = await read(1);
+  assert.ok(one > 0);
+  for (let i = 1; i <= 10; i++) {
+    await create(i);
+    await create(i, "other");
+  }
+  assert.equal(await read(10), one);
+  assert.equal(await read(20, ["chat", "other"]), one);
+  assert.deepEqual(
+    await store.pendingWatches(testTenant, base.ownerScopeId, base.owner, ["chat"], since + 3600000),
+    [],
+  );
+  const bounded = {
+    ...base,
+    sessionRef: "short",
+    watchKey: "github.com/example/app#11",
+    schedule: { everyMs: 600000, until: since + 900000 },
+  };
+  const short = await store.create(bounded);
+  await store.defer(short.id, since + 1200000);
+  await assert.rejects(store.create(bounded), /expired/);
+  assert.deepEqual(await store.pendingWatches(testTenant, base.ownerScopeId, base.owner, ["short"], since), []);
 });
 
 test("a recurring cron does NOT fire immediately — first fire is one interval out", async () => {

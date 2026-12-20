@@ -20,18 +20,29 @@ export async function liveBrokerRun(
     : undefined;
 }
 
-export async function brokerChatRun(
-  deps: { runs: Pick<RunStore, "get">; sessions: Pick<SessionStore, "get" | "getByThread"> },
-  live: Run,
-  replyId: string,
-) {
+type BrokerChatDeps = {
+  runs: Pick<RunStore, "get">;
+  sessions: Pick<SessionStore, "get" | "getByThread">;
+};
+
+export async function delegatedChatRun(deps: BrokerChatDeps, live: Run, replyId?: string) {
+  if (!isSubagentThreadRef(live.sessionId)) return;
+  if (live.request.approval) return null;
+  const delegation = await delegatedAuthorization(live.request, deps);
+  if (delegation && !delegation.readOnly && !delegation.chatReplyRunId && !replyId) return null;
+  if (
+    !delegation?.chatReplyRunId ||
+    delegation.readOnly ||
+    (replyId !== undefined && delegation.chatReplyRunId !== replyId)
+  )
+    return;
+  return originalChatReply(deps.runs, live, delegation.chatReplyRunId);
+}
+
+export async function brokerChatRun(deps: BrokerChatDeps, live: Run, replyId: string) {
   if (live.request.approval) return;
-  if (live.id !== replyId) {
-    if (!isSubagentThreadRef(live.sessionId)) return;
-    const delegation = await delegatedAuthorization(live.request, deps);
-    if (delegation?.chatReplyRunId !== replyId || delegation.readOnly) return;
-  }
-  return originalChatReply(deps.runs, live, replyId);
+  if (live.id === replyId) return originalChatReply(deps.runs, live, replyId);
+  return delegatedChatRun(deps, live, replyId);
 }
 
 export async function originalChatReply(runs: Pick<RunStore, "get">, live: Run, replyId: string) {
