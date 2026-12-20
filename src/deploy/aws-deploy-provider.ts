@@ -4,6 +4,7 @@ import { AssumeRoleCommand, STSClient } from "@aws-sdk/client-sts";
 import type { PublishedApp, AppVersion } from "./deploy-store.ts";
 import type { DeployEndpoint, DeployProvider } from "./deploy-provider.ts";
 import { bytes, normalizeRelPath, posixJoin, readTree } from "./deploy-fs.ts";
+import { deployCommitRef } from "./deploy-git-store.ts";
 import { AwsApiError, createMicrovmApi, createMicrovmClient, type AwsMicrovmApi } from "../sandbox/aws-microvm-api.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
@@ -430,7 +431,7 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
 
   async function checkoutBundle(id: string, endpoint: string, bundle: Uint8Array, commit: string): Promise<void> {
     const bundlePath = `/tmp/qm-deploy-${commit.slice(0, 12)}.bundle`;
-    const ref = `refs/deploy-commits/${commit}`;
+    const ref = deployCommitRef(commit);
     await writeAbs(id, endpoint, bundlePath, bundle);
     const script = [
       `trap ${shq(`rm -f ${bundlePath}`)} EXIT`,
