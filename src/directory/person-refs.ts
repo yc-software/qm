@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { foldPrincipalId } from "../../plugins/chassis/src/principal-id.ts";
-import { uuidSchema } from "../util/ids.ts";
+import { isUuid } from "../../plugins/chassis/src/uuid.ts";
 
 export interface PrincipalLinkResolver {
   canonical(key: string): string | undefined;
@@ -44,7 +44,7 @@ export function knownUserId(id: string): string | undefined {
   const key = foldPrincipalId(id);
   const linked = key ? links?.userId(key) : undefined;
   if (linked || !key) return linked;
-  if (uuidSchema.safeParse(key).success) return key.toLowerCase();
+  if (isUuid(key)) return key.toLowerCase();
   return links ? undefined : foundingUserId(key);
 }
 
