@@ -63,7 +63,7 @@ export async function currentTeamMemberships(
   principalId: string,
   teamIds: readonly string[],
 ): Promise<ReadonlySet<string>> {
-  if (!deps.teams || !activePrincipal(deps, principalId)) return new Set();
+  if (!deps.teams || !notDeactivated(deps, principalId)) return new Set();
   return deps.teams.memberTeams(ambientTenant(), principalId, teamIds);
 }
 
@@ -71,7 +71,7 @@ async function teamMember(deps: ScopeMembershipDeps, principalId: string, teamId
   return (await currentTeamMemberships(deps, principalId, [teamId])).has(teamId);
 }
 
-function activePrincipal(deps: Pick<ScopeMembershipDeps, "identity">, principalId: string): boolean {
+function notDeactivated(deps: Pick<ScopeMembershipDeps, "identity">, principalId: string): boolean {
   const type = deps.identity?.classify(principalId).type;
   return type === undefined || type === "internal";
 }
@@ -149,7 +149,7 @@ async function currentSharedScopeMember(
   principalId: string,
 ): Promise<boolean> {
   if (actsAsScope(principalId, scopeId(kind, ref))) return true;
-  if (!activePrincipal(deps, principalId)) return false;
+  if (!notDeactivated(deps, principalId)) return false;
   const member = await deps.directory?.get?.(principalId).catch(swallowAs("scope membership: directory lookup", null));
   const ids = [...new Set([principalId, member?.principalId, member?.slackId].filter((id): id is string => !!id))];
   const managed = kind === "group" && deps.managedGroups?.recognizes(ref);
@@ -172,7 +172,7 @@ async function sharedScopeMembership(
   principalId: string,
 ): Promise<boolean | undefined> {
   if (actsAsScope(principalId, scopeId(kind, ref))) return true;
-  if (!activePrincipal(deps, principalId)) return false;
+  if (!notDeactivated(deps, principalId)) return false;
   if (kind === "group" && deps.managedGroups?.recognizes(ref))
     return (
       (await deps.managedGroups
@@ -288,7 +288,7 @@ export function createCanReadScope(deps: ScopeMembershipDeps): CanReadScope {
     if (kind === "group") return memberOfSharedScope(deps, kind, ref, principalId, targetScope);
     if (kind === "channel") {
       if (await memberOfSharedScope(deps, kind, ref, principalId, targetScope)) return true;
-      return (await channelPrivacy(deps, ref)) === false && activePrincipal(deps, principalId);
+      return (await channelPrivacy(deps, ref)) === false && notDeactivated(deps, principalId);
     }
     return false;
   };
@@ -296,7 +296,7 @@ export function createCanReadScope(deps: ScopeMembershipDeps): CanReadScope {
 
 export function createCanWriteScope(deps: ScopeMembershipDeps) {
   return async function canWriteScope(principalId: string, targetScope: ScopeId): Promise<boolean> {
-    if (!principalId || !activePrincipal(deps, principalId)) return false;
+    if (!principalId || !notDeactivated(deps, principalId)) return false;
     const { kind, ref } = parseScopeId(targetScope);
     if (kind === "org") return true;
     if (kind === "personal") return samePerson(ref, principalId);
@@ -333,7 +333,7 @@ export function createMembershipControlsScope(deps: ScopeMembershipDeps) {
 
 export function createCanManageScope(deps: ScopeMembershipDeps): CanManageScope {
   return async function canManageScope(principalId: string, scope: ScopeId): Promise<boolean> {
-    if (!principalId || !activePrincipal(deps, principalId)) return false;
+    if (!principalId || !notDeactivated(deps, principalId)) return false;
     const { kind, ref } = parseScopeId(scope);
     if (kind === "personal") return samePerson(ref, principalId);
     if (kind === "persona") return personaRoleAtLeast(deps, principalId, ref, "write");
@@ -351,7 +351,7 @@ export function createManagesArtifactHome(
   canManageScope: CanManageScope,
 ): ManagesArtifactHome {
   return async function managesArtifactHome(homeScopeId, createdBy, principalId): Promise<boolean> {
-    if (!principalId || !activePrincipal(deps, principalId)) return false;
+    if (!principalId || !notDeactivated(deps, principalId)) return false;
     if (await canManageScope(principalId, homeScopeId)) return true;
     const { kind, ref } = parseScopeId(homeScopeId);
     if (kind === "team") return teamMember(deps, principalId, ref);
