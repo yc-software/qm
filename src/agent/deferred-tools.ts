@@ -1,4 +1,5 @@
 import { toolSummary, TRUNCATED_MARK, type McpToolDescriptor } from "../mcp/mcp-tool-service.ts";
+import { CHARS_PER_TOKEN } from "../util/tokens.ts";
 
 const SEARCH_LIMIT = 5;
 
@@ -70,7 +71,6 @@ export function searchMcpTools(tools: readonly McpToolDescriptor[], query: strin
 }
 
 const LINE_DESCRIPTION_CHARS = 120;
-const CHARS_PER_TOKEN = 4;
 export const CONNECTORS_TOKENS = 2_000;
 
 function summary(tool: McpToolDescriptor): string {
