@@ -20,7 +20,7 @@ import { orgId as orgIdOf } from "../config.ts";
 import { actsAsScope, canonicalScopeId, isSystemActor, parseScopeId, personalScope, scopeId } from "../types.ts";
 import { accountOf } from "../surfaces/contract.ts";
 import type { Tenant } from "../tenants/context.ts";
-import { uuidSchema } from "../util/ids.ts";
+import { isUuid } from "../../plugins/chassis/src/uuid.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { reportFailure } from "../util/errors.ts";
 import { snippet } from "../util/text.ts";
@@ -1762,9 +1762,7 @@ export function createSessionMethods(
           : null;
       }
       if (type === "meeting") {
-        const m = uuidSchema.safeParse(idOrName).success
-          ? await deps.sessions.getMeeting(tenant, idOrName.toLowerCase())
-          : null;
+        const m = isUuid(idOrName) ? await deps.sessions.getMeeting(tenant, idOrName.toLowerCase()) : null;
         const event = m?.calendar.calendar === "found" ? m.calendar.event : null;
         return m
           ? {

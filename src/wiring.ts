@@ -159,7 +159,7 @@ import { createPostgresDeliveryStore } from "./delivery/postgres-delivery-store.
 import { createSlackDeliveryJobs } from "./slack/delivery-jobs.ts";
 import { wireRunResultDeliveries } from "./delivery/run-result-delivery.ts";
 import { adminSessionUrl } from "./util/admin-links.ts";
-import { uuidSchema } from "./util/ids.ts";
+import { isUuid } from "../plugins/chassis/src/uuid.ts";
 import { withWebTranscriptDeliveries } from "./delivery/web-transcript-delivery.ts";
 import { createDeliveryRelay } from "./delivery/relay.ts";
 import { signInMembers, withSignInMembers } from "./directory/sign-in-members.ts";
@@ -2483,7 +2483,7 @@ export function buildApp(
   const recoveryAdminBase = config.chatWebUrl?.replace(/\/$/, "");
   const recoveryAdminUrlFor = recoveryAdminBase
     ? (sessionId: string): string | undefined =>
-        uuidSchema.safeParse(sessionId).success ? adminSessionUrl(recoveryAdminBase, sessionId) : undefined
+        isUuid(sessionId) ? adminSessionUrl(recoveryAdminBase, sessionId) : undefined
     : undefined;
   const runResultRecovery = wireRunResultDeliveries(
     runs,
