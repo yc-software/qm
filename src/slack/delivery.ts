@@ -6,6 +6,7 @@ import { canonicalScopeId, type WornPersona } from "../types.ts";
 import { emojiNameOf } from "./emoji-map.ts";
 import { blocksWithContext, escapeSlackText } from "./mrkdwn.ts";
 import type { CachedMessage, ReadMessagesOpts } from "../surface-cache/types.ts";
+import { slackRetryAfterMs } from "./payloads.ts";
 
 export interface SlackReplyArgs {
   channel: string;
@@ -446,13 +447,6 @@ export function createDeliveryTracker(
   };
 }
 
-export function slackRetryAfterMs(err: unknown): number | undefined {
-  const { code, retryAfter } = (err ?? {}) as { code?: unknown; retryAfter?: unknown };
-  if (code !== "slack_webapi_rate_limited_error") return undefined;
-  const ms = Number(retryAfter) * 1000;
-  return Number.isFinite(ms) ? ms : 0;
-}
-
 export async function deliverWithRetry(opts: {
   tracker: DeliveryTracker;
   id: string;
@@ -666,7 +660,7 @@ export async function postWithVerify(
     } catch (err) {
       lastErr = err;
       const code = (err as { code?: string }).code;
-      if (code === "slack_webapi_platform_error" || code === "slack_webapi_rate_limited_error") throw err;
+      if (code === "slack_webapi_platform_error" || slackRetryAfterMs(err) !== undefined) throw err;
       let found: { ts: string; channel: string } | undefined;
       try {
         found = await findPostedByKey(client, args, idempotencyKey, verifyOldest);

@@ -6,7 +6,7 @@ import { inTenant } from "../tenants/claim.ts";
 import { type Tenant, withoutTenant } from "../tenants/context.ts";
 import { SLACK_DELIVERY_TYPES, type Delivery } from "../types.ts";
 import { errorAlreadyReported, reportFailure, reportFailureAs, swallowAs } from "../util/errors.ts";
-import { slackRetryAfterMs } from "./delivery.ts";
+import { slackRetryAfterMs } from "./payloads.ts";
 
 export const SLACK_DELIVERY_CLAIM_MS = 15_000;
 const SLACK_DELIVERY_WORKERS = 10;
