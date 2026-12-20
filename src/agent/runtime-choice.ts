@@ -57,7 +57,7 @@ function normalizeRuntimeChoice(choice: RuntimeChoice): RuntimeChoice {
   };
 }
 
-function storedChoice(stored: RuntimeChoice): RuntimeChoice {
+export function storedChoice(stored: RuntimeChoice): RuntimeChoice {
   return {
     modelId: stored.modelId,
     ...(stored.effortLevel ? { effortLevel: stored.effortLevel } : {}),
