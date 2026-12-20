@@ -1,0 +1,72 @@
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { z } from "zod";
+import { plan, sampleSchema, suiteSchema, type Run } from "./run.ts";
+
+const manifest = z.strictObject({
+  suite: suiteSchema,
+  revision: z.string().min(1),
+  startedAt: z.iso.datetime(),
+  resumedFrom: z.iso.datetime().optional(),
+});
+type Manifest = z.infer<typeof manifest>;
+
+export function load(dir: string) {
+  const meta = manifest.parse(JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")));
+  const run = plan(meta.suite, meta.revision);
+  for (const [index, expected] of run.samples.entries()) {
+    const path = join(dir, `${index}.json`);
+    if (!existsSync(path)) continue;
+    const sample = sampleSchema.parse(JSON.parse(readFileSync(path, "utf8")));
+    if (sample.model !== expected.model || sample.repeat !== expected.repeat || sample.task !== expected.task)
+      throw new Error(`Mismatched sample ${index}`);
+    run.samples[index] = sample;
+  }
+  return { meta, run };
+}
+
+export function createArchive(dir: string, suite: Manifest["suite"], revision: string, prior?: string) {
+  const run = plan(suite, revision);
+  const meta: Manifest = { suite, revision, startedAt: new Date().toISOString() };
+  if (prior) {
+    const source = load(prior);
+    if (
+      source.meta.revision !== revision ||
+      revision.endsWith("-dirty") ||
+      JSON.stringify(source.meta.suite) !== JSON.stringify(suite)
+    )
+      throw new Error("Resume needs the identical suite and clean revision");
+    meta.resumedFrom = source.meta.startedAt;
+    for (const [index, sample] of source.run.samples.entries()) {
+      if (sample.status === "pass" || sample.status === "fail") run.samples[index] = sample;
+    }
+  }
+  mkdirSync(dir, { mode: 0o700 });
+  function write(file: string, data: unknown) {
+    const path = join(dir, file);
+    writeFileSync(path + ".tmp", JSON.stringify(data), { mode: 0o600, flag: "wx" });
+    renameSync(path + ".tmp", path);
+  }
+  function save(index: number, sample: Run["samples"][number]) {
+    write(`${index}.json`, sample);
+  }
+  for (const [index, sample] of run.samples.entries()) if (sample.status !== "pending") save(index, sample);
+  write("manifest.json", meta);
+  return { run, save };
+}
+
+export function compare(left: string, right: string): Run {
+  const a = load(left),
+    b = load(right);
+  const { models: baseline, ...first } = a.meta.suite;
+  const { models: candidate, ...second } = b.meta.suite;
+  if (baseline.length !== 1 || candidate.length !== 1 || JSON.stringify(first) !== JSON.stringify(second))
+    throw new Error("Compare needs two single-model runs with identical tasks and settings");
+  const models = [`A · ${baseline[0]}`, `B · ${candidate[0]}`];
+  return {
+    name: first.name,
+    revision: `A ${a.run.revision} / B ${b.run.revision}`,
+    models,
+    samples: [a, b].flatMap(({ run }, i) => run.samples.map((sample) => ({ ...sample, model: models[i]! }))),
+  };
+}
