@@ -1,4 +1,3 @@
-import { BLOB_ID } from "../persistence/blob-transfer.ts";
 import { promisify } from "node:util";
 import { deflateRaw, inflateRaw } from "node:zlib";
 import { orgId as configOrgId } from "../config.ts";
@@ -8,6 +7,8 @@ import { isSystemActor, parseScopeId } from "../types.ts";
 import type { SessionOrigin } from "../sessions/session-store.ts";
 import type { UserStore } from "../identity/user-store.ts";
 import { mintSignedPayload, verifySignedPayload } from "./signed-token.ts";
+
+export const BLOB_ID = /^[0-9a-f]{32}$/;
 
 export const CAPABILITY_TTL_MS = 60 * 60_000;
 export const APP_CREDENTIAL_TTL_MS = 10 * 365 * 24 * 60 * 60_000;
