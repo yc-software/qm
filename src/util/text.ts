@@ -81,13 +81,24 @@ export function flatText(value: string): string {
   return value.replace(/[\s\u0085]+/g, " ").trim();
 }
 
-export function quotedData(value: string): string {
-  const lines = untrustedText(value)
+const quotedLines = (value: string): string[] =>
+  untrustedText(value)
     .split("\n")
     .map((line) => {
       const text = line.trimStart();
       return text.startsWith("#") && "# \t".includes(text[1] ?? " ") ? `\\${line}` : line;
     });
+
+export function quotedData(value: string): string {
+  return quotedSections([{ heading: "", text: value }]);
+}
+
+export function quotedSections(sections: readonly { heading: string; text: string }[]): string {
+  const lines = sections.flatMap(({ heading, text }, i) => [
+    ...(i ? [""] : []),
+    ...(heading ? [heading] : []),
+    ...quotedLines(text),
+  ]);
   return ["```untrusted-data", ...lines, "```"].join("\n");
 }
 
