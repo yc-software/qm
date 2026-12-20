@@ -60,7 +60,7 @@ function multitenant(): boolean {
   return !bootTenant();
 }
 
-async function rosterAdmits(ctx: ApiCtx, email: string, listed: boolean): Promise<boolean> {
+async function signInAdmits(ctx: ApiCtx, email: string, listed: boolean): Promise<boolean> {
   const { deps } = ctx;
   const tenant = ctx.tenant?.id;
   if (tenant && multitenant()) {
@@ -83,7 +83,7 @@ async function admission(ctx: ApiCtx, email: string, listed = false): Promise<Ad
   await deps.identity.refresh();
   if (deps.identity.deactivationSource(email) === "manual") return { allowed: false };
   const member = deps.identity.externalMember(email);
-  const configured = await rosterAdmits(ctx, email, listed);
+  const configured = await signInAdmits(ctx, email, listed);
   const allowed =
     deps.identity.classify(email).type === "internal" && (member ? externalMemberActive(member) : configured);
   if (allowed) return { allowed: true, expiresAt: member?.expiresAt };

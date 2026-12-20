@@ -30,7 +30,7 @@ import {
   deliveryOrigin,
   parseSessionWakeRef,
   sessionKind,
-  sessionOrigin,
+  adminSessionOrigin,
   type AdminSessionOrigin,
 } from "./origins.ts";
 
