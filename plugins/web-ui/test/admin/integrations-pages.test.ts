@@ -122,7 +122,7 @@ test("connectors save the OAuth client and delete it", async () => {
     },
   });
   await admin.settle();
-  assert.match(admin.document.getElementById("built-in-connectors")!.textContent!, /Github/);
+  assert.match(admin.document.getElementById("built-in-connectors")!.textContent!, /GitHub/);
   click(admin, "#add-oauth-app");
   assert.match(
     admin.document.getElementById("conn-guide")!.textContent!,
@@ -134,7 +134,7 @@ test("connectors save the OAuth client and delete it", async () => {
   await admin.settle();
   assert.match(admin.document.getElementById("conn-list")!.textContent!, /client cid/);
   assert.ok(admin.document.querySelector('#conn-list .connector-logo[data-service="github"]'));
-  click(admin, '#conn-list [aria-label="Delete Github"]');
+  click(admin, '#conn-list [aria-label="Delete GitHub"]');
   await admin.settle();
   assert.deepEqual(plain(saves), [
     { provider: "github", clientId: "cid", clientSecret: "secret", enabled: true },
