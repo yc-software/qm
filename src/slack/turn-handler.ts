@@ -131,7 +131,7 @@ export function createTurnHandler(deps: {
   flow: TurnFlow;
   directory: Directory;
   mirror: Mirror;
-  readHistory?: SlackHistoryReader;
+  readHistory: SlackHistoryReader;
   serializer: ConversationSerializer;
   ackEmoji: AckEmojiPicker;
   ackEmojiCandidates?: () => readonly string[] | null;
@@ -174,16 +174,7 @@ export function createTurnHandler(deps: {
           core.readSurfaceMessages?.(channel, { ...where, before, engaged: true, limit: 1 });
         if (!(await ours({ sub: threadTs }))?.length && !(await ours({ at: threadTs }))?.length) return undefined;
       }
-      const messages = deps.readHistory
-        ? (await deps.readHistory(client, channel, threadTs, before)).raw
-        : ((
-            await client.conversations.replies({
-              channel,
-              ts: threadTs,
-              limit: 200,
-              ...(before ? { latest: before, inclusive: false } : {}),
-            })
-          ).messages ?? []);
+      const messages = (await deps.readHistory(client, channel, threadTs, before)).raw;
       const stake = (bot: BotIdentity & { client?: any }) => {
         const own = (m: SlackHistoryMessage) => isOwnSlackMessage(m, bot.botUserId, bot.ownBotId);
         const last = messages.reduce(

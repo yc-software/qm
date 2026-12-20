@@ -19,7 +19,6 @@ import { slackMessageContent } from "./message-content.ts";
 import { isBotAuthored, slackFileName, writtenByAny } from "./message-gating.ts";
 import { mentionedUserIds } from "./mrkdwn.ts";
 
-export const RECENT_HISTORY_LIMIT = 200;
 export const RECENT_THREAD_LIMIT = 200;
 export const MAX_NAME_LOOKUPS = 10;
 const RECENT_KEEP_SUBTYPES = new Set(["file_share", "bot_message", "thread_broadcast"]);
