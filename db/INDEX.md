@@ -135,7 +135,7 @@ Terms. A tenant is one row of `tenants`. Most tables carry `tenant_id`, defaulti
 | `db/migrations/0059-ando-workspace.sql`                                    | Unique index `tenants_ando_workspace_uidx`; `qm_tenant_for_ando_workspace(key)`.                                                                                                               |
 | `db/migrations/0060-teams-tenant.sql`                                      | Unique index `tenants_teams_tenant`; `qm_tenant_for_teams_tenant(key)`; `qm_set_tenant_teams(teams)`.                                                                                          |
 | `db/migrations/0061-title-main-chats.sql`                                  | Sets `title` to `Main chat` on top-level web DM sessions whose `thread_ref` is a participant's `web:<principal>:main:<persona or personal>`.                                                   |
-| `db/migrations/0062-claim-pending-reports.sql`                             | Redefines `claim_pending_returns` to also claim finished runs whose `request` carries `reportTo`, and their pending return wakes.                                                              |
+| `db/migrations/0062-claim-pending-reports.sql`                             | Redefines `claim_pending_returns` to also claim finished, unreturned runs whose `request` carries `reportTo`, and finished `reportTo` runs named by a pending `subagent-return:` wake.         |
 | `db/migrations/0063-run-pending-reports-index.sql`                         | Concurrent partial index `idx_runs_pending_reports` on finished, unreturned runs with `reportTo`.                                                                                              |
 
 ## Tests
