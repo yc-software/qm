@@ -67,11 +67,14 @@
   background: var(--secondary);
   font-size: var(--font-13-5);
 }
+.bot-pages-said {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
 .bot-pages-outcome > p {
   margin: 0;
-  overflow-wrap: anywhere;
 }
-.bot-pages-outcome > p:first-child {
+.bot-pages-outcome > .bot-pages-said {
   margin-bottom: 8px;
   font-weight: 600;
 }
@@ -151,10 +154,9 @@
 .bot-pages-edits li > span {
   flex: 1;
   min-width: 0;
-  overflow-wrap: anywhere;
 }
-.bot-pages-edits p {
-  margin: 0;
+.bot-pages-edits :is(p, .form-error) {
+  margin: 0 0 8px;
 }
 
 .bot-pages-doc .skill-doc-title > span,
@@ -170,6 +172,7 @@
   gap: 9px;
   margin: 0;
   padding: 0;
+  color: var(--muted-foreground);
   list-style: none;
 }
 .bot-pages-history .link-button {
@@ -177,10 +180,8 @@
   text-align: left;
   font-size: inherit;
 }
-.bot-pages-history .link-button > span:first-child {
-  color: var(--foreground);
-}
 .bot-pages-history [aria-current] > span:first-child {
+  color: var(--foreground);
   font-weight: 600;
 }
 

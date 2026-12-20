@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test, { after, beforeEach } from "node:test";
 import { browserEnv } from "./browser-env.ts";
 
-const persona = (id: string, name: string, role: string) => ({
+const persona = (id: string, name: string, role: string, memoryPages = true) => ({
   id,
   name,
   description: "",
@@ -14,9 +14,14 @@ const persona = (id: string, name: string, role: string) => ({
   role,
   access: [],
   credentials: [],
+  ...(memoryPages ? { memoryPages } : {}),
 });
 const NOW = Date.now();
-const personas = [persona("p-ada", "Ada", "owner"), persona("p-bo", "Bo", "read"), persona("p-cy", "Cy", "owner")];
+const personas = [
+  persona("p-ada", "Ada", "owner"),
+  persona("p-bo", "Bo", "read"),
+  persona("p-cy", "Cy", "owner", false),
+];
 
 const page = (slug: string, name: string, description: string, body: string, links: string[] = []) => ({
   slug,
@@ -61,7 +66,7 @@ const { vite, close } = await browserEnv({
       });
     if (area !== "memory") return json({});
     const book = books[url.searchParams.get("scope") ?? ""];
-    if (!book) return json({ error: "not_found" }, 404);
+    if (!book) return json({ error: "not_found", message: "This Bot has no memory pages." }, 404);
     if (method !== "GET") writes.push([method, `${kind}/${key}`, sent]);
     if (method === "POST") {
       await applying;
@@ -101,7 +106,7 @@ const { vite, close } = await browserEnv({
       linkedFrom: key === "badges" ? ["scheduling-rules"] : [],
       revisions: [
         { version: 3, at: NOW, by: "ana@example.com", op: "edit", source: "edit" },
-        { version: 2, at: NOW, by: null, op: "edit", source: "dream" },
+        { version: 2, at: NOW, by: null, op: "edit", source: "dream", forgotten: true },
         { version: 1, at: NOW, by: null, op: "create", source: "extract" },
       ],
     });
@@ -116,11 +121,7 @@ beforeEach(() => {
   ];
   books = {
     "persona:p-ada": { writable: true, pages, edits: [edit("e1", "Forget the old vendor", "ana@example.com")] },
-    "persona:p-bo": {
-      writable: false,
-      pages: pages.slice(1),
-      edits: [edit("e1", "Call it a badge", "ana@example.com")],
-    },
+    "persona:p-bo": { writable: false, pages: pages.slice(1), edits: [] },
   };
   writes = [];
   applying = Promise.resolve();
@@ -173,12 +174,15 @@ test("a Bot's pages open from its page: the index, each page as Markdown with it
   assert.deepEqual(texts(main, ".skill-sheet li"), ["Offer mornings", "Ask first"]);
   assert.deepEqual(texts(main, ".skill-sheet a"), ["Badges", "the desk"]);
   assert.match(main.querySelector(".skill-sheet")!.textContent!, /and \[\[nope\]\]\. Write \[\[badges\]\] to link\./);
-  assert.deepEqual(texts(main, ".bot-pages-history li > button > span:first-child"), [
+  assert.deepEqual(texts(main, ".bot-pages-history li"), [
+    "v3 · Edited on requestAna · just now",
+    "v2 · Edited while tidyingjust now · forgotten",
+    "v1 · Created after a chatjust now",
+  ]);
+  assert.deepEqual(texts(main, ".bot-pages-history button > span:first-child"), [
     "v3 · Edited on request",
-    "v2 · Edited while tidying",
     "v1 · Created after a chat",
   ]);
-  assert.equal(texts(main, ".bot-pages-history li")[0], "v3 · Edited on requestAna · just now");
 
   await click(main, ".bot-pages-history button", "v1");
   assert.match(main.querySelector(".cron-banner")!.textContent!, /Version 1 · Created after a chat/);
@@ -238,15 +242,14 @@ test("an editor tells the Bot what to remember, sees which pages changed, and re
   assert.equal(box.value, "Forget Jared");
 });
 
-test("a member who can't edit reads the pages and standing edits with nothing to type in or remove", async () => {
+test("a member who can't edit reads the pages, with no standing edits and nothing to type in", async () => {
   const main = await visit("/bots/p-bo/pages");
   assert.deepEqual(texts(main, ".list-row-title"), ["Index", "Badges"]);
-  assert.deepEqual(texts(main, ".bot-pages-edits li"), ["Call it a badge Ana · just now"]);
-  assert.equal(main.querySelector("textarea, .bot-pages-edits button"), null);
+  assert.equal(main.querySelector("textarea, .bot-pages-edits"), null);
 });
 
 test("a Bot that keeps no pages offers none", async () => {
   const main = await visit("/bots/p-cy");
   assert.deepEqual(texts(main, ".bot-manage-topbar-right button"), ["Manage", "Files"]);
-  assert.deepEqual(texts(await visit("/bots/p-cy/pages"), ".empty"), ["Cy has no pages."]);
+  assert.deepEqual(texts(await visit("/bots/p-cy/pages"), "[role=alert]"), ["This Bot has no memory pages."]);
 });

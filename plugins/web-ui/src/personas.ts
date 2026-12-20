@@ -435,12 +435,15 @@ export function routePersonasHistory(personaId: string | null): void {
   else drawPersonasPage();
 }
 
-function syncPersonaUrl(personaId: string | null, push = false, manage = false): void {
+function syncUrl(next: string, push: boolean): void {
   if (appState.currentView !== "personas" || navigationInFlight()) return;
-  const next = deepLinkPath(UI_BASE, "personas", null, null, personaId, manage ? "manage" : null);
   if (`${location.pathname}${location.search}` === next) return;
   if (push) history.pushState(null, "", next);
   else history.replaceState(null, "", next);
+}
+
+function syncPersonaUrl(personaId: string | null, push = false, manage = false): void {
+  syncUrl(deepLinkPath(UI_BASE, "personas", null, null, personaId, manage ? "manage" : null), push);
 }
 
 async function fetchPersona(id: string): Promise<PersonaDetail> {
@@ -556,8 +559,16 @@ async function openPersonaPages(id: string, page: string | null, push = false): 
   try {
     const persona = personaById(id) ?? (await fetchPersona(id));
     if (seq !== viewSeq || appState.currentView !== "personas") return;
-    const onBack = () => void openPersona(id, "", { push: true, manage: false });
-    shownPages = { host, view: showBotPages(host, persona, { page, push, onBack }) };
+    const href = (slug: string | null): string =>
+      `${deepLinkPath(UI_BASE, "personas", null, null, id, "pages")}${slug ? `?page=${encodeURIComponent(slug)}` : ""}`;
+    syncUrl(href(page), push);
+    const view = showBotPages(host, persona, {
+      page,
+      href,
+      pushUrl: (slug) => syncUrl(href(slug), true),
+      onBack: () => void openPersona(id, "", { push: true, manage: false }),
+    });
+    shownPages = { host, view };
   } catch (e) {
     if (seq !== viewSeq) return;
     notice = errMessage(e, "Couldn't open that bot.");

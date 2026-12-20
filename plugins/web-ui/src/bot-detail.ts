@@ -13,7 +13,6 @@ import {
   elapsedLabel,
   type BotStatus,
 } from "./bot-presence";
-import { botKeepsPages } from "./bot-pages";
 import { watchBots } from "./bot-watch";
 import { embeddedComposer } from "./embedded-composer";
 import { resetContextModel } from "./context-model";
@@ -196,7 +195,6 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
     </div>`;
   const drop = botDropHandlers(persona.id);
   let noteOpen = false;
-  let keepsPages = false;
   const draw = (): void => {
     const status = deps.statusOf(persona);
     render(
@@ -212,7 +210,7 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
           ${listBackLink("Bots", deps.onBack)}
           <div class="bot-manage-topbar-right">
             ${
-              keepsPages
+              persona.memoryPages
                 ? html`<button class="bot-head-manage" type="button" @click=${() => deps.onOpenPages(persona.id)}>
                     ${icon(BookOpen, 14)}<span>Pages</span>
                   </button>`
@@ -258,10 +256,6 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
   };
   deps.setRedraw(draw);
   draw();
-  void botKeepsPages(persona.id).then((kept) => {
-    keepsPages = kept;
-    if (kept) draw();
-  });
   watchBots(
     () => {
       const status = deps.statusOf(persona);

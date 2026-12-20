@@ -1,13 +1,11 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
 import { ArrowLeft, ArrowUp, X } from "lucide";
-import { marked } from "marked";
 import "./bot-pages.css";
 import { errMessage } from "../../chassis/src/errors";
 import { stopWatchingBots } from "./bot-watch";
-import { reportHandledError } from "./browser-errors";
-import { ApiError, api } from "./core-fetch";
-import { deepLinkPath, isPlainLeftClick, UI_BASE } from "./deep-link";
+import { api } from "./core-fetch";
+import { isPlainLeftClick } from "./deep-link";
 import { icon } from "./icons";
 import { listBackLink, listPageHeadTpl, listRowsTpl } from "./list-page";
 import { markdown } from "./message-markdown";
@@ -46,6 +44,7 @@ interface Revision {
   by: string | null;
   op: keyof typeof OPS;
   source: keyof typeof SOURCES;
+  forgotten?: boolean;
 }
 
 interface StandingEdit {
@@ -88,41 +87,39 @@ const pagesPath = (botId: string, slug = ""): string =>
 const editsPath = (botId: string, id = ""): string =>
   scoped(`/api/memory/edits${id && `/${encodeURIComponent(id)}`}`, botId);
 
-const kept = new Map<string, boolean>();
-
-async function fetchListing(botId: string): Promise<Listing | null> {
-  try {
-    const listing = await api<Listing>(pagesPath(botId));
-    kept.set(botId, true);
-    return listing;
-  } catch (e) {
-    if (!(e instanceof ApiError) || e.status !== 404) throw e;
-    kept.set(botId, false);
-    return null;
-  }
-}
-
-export async function botKeepsPages(botId: string): Promise<boolean> {
-  try {
-    return kept.get(botId) ?? (await fetchListing(botId)) !== null;
-  } catch (e) {
-    reportHandledError("web:bot_pages", e);
-    return false;
-  }
-}
-
 const linkText = (text: string): string =>
   [...text].map((char) => ("\\`*_[]<>&~|".includes(char) ? `\\${char}` : char)).join("");
 
-function codeSpans(body: string): Array<[number, number]> {
-  const spans: Array<[number, number]> = [];
+function wikiLinked(prose: string, link: (slug: string, label: string) => string | null): string {
+  let out = "";
   let from = 0;
-  marked.walkTokens(marked.lexer(body), (token) => {
-    if (token.type !== "code" && token.type !== "codespan") return;
-    const at = body.indexOf(token.raw, from);
-    if (at >= from) spans.push([at, (from = at + token.raw.length)]);
-  });
-  return spans;
+  for (let at = prose.indexOf("[["); at >= 0; at = prose.indexOf("[[", from)) {
+    const end = prose.indexOf("]]", at + 2);
+    if (end < 0) break;
+    const [target = "", label = ""] = prose.slice(at + 2, end).split("|");
+    const slug = target.trim();
+    const made = link(slug.endsWith(".md") ? slug.slice(0, -3) : slug, label.trim());
+    out += prose.slice(from, at) + (made ?? prose.slice(at, end + 2));
+    from = end + 2;
+  }
+  return out + prose.slice(from);
+}
+
+function outsideCode(body: string, rewrite: (prose: string) => string): string {
+  let fenced = false;
+  return body
+    .split("\n")
+    .map((line) => {
+      const start = line.trimStart();
+      const fence = start.startsWith("```") || start.startsWith("~~~");
+      if (fence) fenced = !fenced;
+      if (fence || fenced) return line;
+      return line
+        .split("`")
+        .map((part, i) => (i % 2 ? part : rewrite(part)))
+        .join("`");
+    })
+    .join("\n");
 }
 
 function who(id: string | null): string {
@@ -145,21 +142,27 @@ const fact = (label: string, body: unknown): TemplateResult =>
 export function showBotPages(
   host: HTMLElement,
   bot: { id: string; name: string },
-  opts: { page: string | null; push: boolean; onBack: () => void },
+  opts: {
+    page: string | null;
+    href: (slug: string | null) => string;
+    pushUrl: (slug: string | null) => void;
+    onBack: () => void;
+  },
 ): BotPagesView {
+  const { href } = opts;
   let listing: Listing | null = null;
   let loaded = false;
   let problem = "";
   let reading: Reading | null = null;
   let loads = 0;
+  let versions = 0;
+  let refreshes = 0;
   let asked = "";
   let asking = false;
   let askProblem = "";
   let outcome: { text: string; changes: Change[] } | null = null;
   let removing = false;
-
-  const href = (slug: string | null): string =>
-    `${deepLinkPath(UI_BASE, "personas", null, null, bot.id, "pages")}${slug ? `?page=${encodeURIComponent(slug)}` : ""}`;
+  let removeProblem = "";
 
   const named = (slug: string): Summary | undefined => listing?.pages.find((page) => page.slug === slug);
 
@@ -169,11 +172,15 @@ export function showBotPages(
   };
 
   const refresh = async (): Promise<void> => {
+    const turn = ++refreshes;
     try {
-      listing = await fetchListing(bot.id);
+      const found = await api<Listing>(pagesPath(bot.id));
+      if (turn !== refreshes) return;
+      listing = found;
       problem = "";
-      learnNames(listing?.edits.map((edit) => edit.authorId) ?? []);
+      learnNames(found.edits.map((edit) => edit.authorId));
     } catch (e) {
+      if (turn !== refreshes) return;
       problem = errMessage(e, "Couldn't load pages.");
     }
     loaded = true;
@@ -196,24 +203,25 @@ export function showBotPages(
   };
 
   const showVersion = async (r: Reading, version: number): Promise<void> => {
-    const turn = ++loads;
+    const turn = ++versions;
     let past: Page | null = null;
     r.problem = "";
     if (version !== r.page?.version)
       try {
         past = (await api<{ page: Page }>(`${pagesPath(bot.id, r.slug)}&version=${version}`)).page;
       } catch (e) {
-        if (turn !== loads) return;
+        if (turn !== versions) return;
         r.problem = errMessage(e, "Couldn't load that version.");
         return draw();
       }
-    if (turn !== loads) return;
+    if (turn !== versions) return;
     r.past = past;
     draw();
   };
 
   const open = (slug: string | null): void => {
     loads += 1;
+    versions += 1;
     reading = slug ? { slug, page: null, revisions: [], linkedFrom: [], past: null, problem: "" } : null;
     if (reading && slug !== INDEX) void load(reading);
     draw();
@@ -225,7 +233,7 @@ export function showBotPages(
     (event: MouseEvent): void => {
       if (!isPlainLeftClick(event)) return;
       event.preventDefault();
-      history.pushState(null, "", href(slug));
+      opts.pushUrl(slug);
       open(slug);
     };
 
@@ -260,35 +268,25 @@ export function showBotPages(
 
   const remove = async (edit: StandingEdit): Promise<void> => {
     removing = true;
+    removeProblem = "";
     draw();
-    const failed = await api(editsPath(bot.id, edit.id), { method: "DELETE", body: "{}" }).then(
-      () => "",
-      (e: unknown) => errMessage(e, "Couldn't remove that edit."),
-    );
+    try {
+      await api(editsPath(bot.id, edit.id), { method: "DELETE", body: "{}" });
+    } catch (e) {
+      removeProblem = errMessage(e, "Couldn't remove that edit.");
+    }
     await refresh();
-    problem ||= failed;
     removing = false;
     draw();
   };
 
-  const linked = (body: string): string => {
-    const code = body.includes("[[") ? codeSpans(body) : [];
-    let out = "";
-    let at = 0;
-    for (;;) {
-      const close = body.indexOf("]]", at);
-      if (close < 0) return out + body.slice(at);
-      const start = body.lastIndexOf("[[", close);
-      const quoted = start < at || code.some(([from, to]) => start >= from && close < to);
-      const [target = "", label = ""] = quoted ? [] : body.slice(start + 2, close).split("|");
-      const slug = target.trim();
-      const page = named(slug.endsWith(".md") ? slug.slice(0, -3) : slug);
-      out += page
-        ? `${body.slice(at, start)}[${linkText(label.trim() || page.name)}](<${href(page.slug)}>)`
-        : body.slice(at, close + 2);
-      at = close + 2;
-    }
-  };
+  const linked = (body: string): string =>
+    outsideCode(body, (prose) =>
+      wikiLinked(prose, (slug, label) => {
+        const page = named(slug);
+        return page ? `[${linkText(label || page.name)}](<${href(page.slug)}>)` : null;
+      }),
+    );
 
   const pageLinks = (slugs: string[]): TemplateResult[] =>
     slugs.flatMap((slug) => {
@@ -303,11 +301,12 @@ export function showBotPages(
   const revisions = (r: Reading, shown: Page): TemplateResult =>
     html`<ol class="bot-pages-history">
       ${r.revisions.map((revision) => {
+        const when = byline(revision.by, revision.at);
         const text = html`<span>v${revision.version} · ${revisionText(revision)}</span
-          ><span class="skill-fact-sub">${byline(revision.by, revision.at)}</span>`;
+          ><span class="skill-fact-sub">${revision.forgotten ? `${when} · forgotten` : when}</span>`;
         return html`<li>
           ${
-            revision.op === "delete"
+            revision.op === "delete" || revision.forgotten
               ? text
               : html`<button
                   class="link-button"
@@ -370,7 +369,7 @@ export function showBotPages(
   const doc = (r: Reading): TemplateResult => {
     const shown = r.past ?? r.page;
     const known = shown ?? named(r.slug);
-    let main: TemplateResult = html`<div class="skill-sheet skill-skeleton" aria-busy="true" aria-label="Loading page">
+    let main: TemplateResult = html`<div class="skill-sheet skill-skeleton" role="status" aria-label="Loading page">
       ${[38, 92, 97, 84, 0, 95, 89, 61].map((width) => html`<span class="bone" style=${`width:${width}%`}></span>`)}
     </div>`;
     if (shown) main = sheet(linked(shown.body));
@@ -466,23 +465,20 @@ export function showBotPages(
           ${icon(ArrowUp, 18)}
         </button>
       </form>
-      ${
-        asking
-          ? html`<p class="bot-pages-working" role="status">
-              ${workingWave()}<span>${bot.name} is updating its pages…</span>
-            </p>`
-          : nothing
-      }
-      ${askProblem ? html`<div class="form-error" role="alert">${askProblem}</div>` : nothing}`;
+      ${askProblem ? html`<div class="form-error" role="alert">${askProblem}</div>` : nothing}
+      <div role="status" aria-label="What changed">${result()}</div>`;
   };
 
-  const outcomeTpl = (applied: NonNullable<typeof outcome>): TemplateResult =>
-    html`<section class="bot-pages-outcome" role="status" aria-label="What changed">
-      <p dir="auto">${applied.text}</p>
+  const result = (): TemplateResult | typeof nothing => {
+    if (asking)
+      return html`<p class="bot-pages-working">${workingWave()}<span>${bot.name} is updating its pages…</span></p>`;
+    if (!outcome) return nothing;
+    return html`<div class="bot-pages-outcome">
+      <p class="bot-pages-said" dir="auto">${outcome.text}</p>
       ${
-        applied.changes.length
+        outcome.changes.length
           ? html`<ul>
-              ${applied.changes.map(
+              ${outcome.changes.map(
                 (change) =>
                   html`<li>
                     <span class="bot-pages-op">${OPS[change.op]}</span>
@@ -500,48 +496,47 @@ export function showBotPages(
                   </li>`,
               )}
             </ul>`
-          : html`<p class="bot-pages-op">No pages needed changing.</p>`
+          : html`<p class="bot-pages-op">No pages changed.</p>`
       }
-    </section>`;
+    </div>`;
+  };
 
-  const editsTpl = (found: Listing): TemplateResult | typeof nothing => {
-    if (!found.edits.length && !found.writable) return nothing;
-    let note = "";
-    if (!found.edits.length) note = `What you tell ${bot.name} is kept here and stays in force until you remove it.`;
-    else if (found.writable) note = "Removing one stops it applying. Pages it already changed stay as they are.";
-    return html`<aside class="bot-pages-edits" aria-label="Standing edits">
+  const editsTpl = (edits: StandingEdit[]): TemplateResult =>
+    html`<aside class="bot-pages-edits" aria-label="Standing edits">
       <h2>Standing edits</h2>
       ${
-        found.edits.length
+        edits.length
           ? html`<ul>
-              ${found.edits.map(
+              ${edits.map(
                 (edit) =>
                   html`<li>
                     <span>
-                      <span dir="auto">${edit.text}</span>
+                      <span class="bot-pages-said" dir="auto">${edit.text}</span>
                       <span class="skill-fact-sub">${byline(edit.authorId, edit.createdAt)}</span>
                     </span>
-                    ${
-                      found.writable
-                        ? html`<button
-                            class="chip-x"
-                            type="button"
-                            aria-label="Remove this edit"
-                            ?disabled=${removing}
-                            @click=${() => void remove(edit)}
-                          >
-                            ${icon(X, 14)}
-                          </button>`
-                        : nothing
-                    }
+                    <button
+                      class="chip-x"
+                      type="button"
+                      aria-label=${`Remove “${edit.text}”`}
+                      ?disabled=${removing}
+                      @click=${() => void remove(edit)}
+                    >
+                      ${icon(X, 14)}
+                    </button>
                   </li>`,
               )}
             </ul>`
           : nothing
       }
-      ${note ? html`<p class="skill-fact-sub">${note}</p>` : nothing}
+      ${removeProblem ? html`<div class="form-error" role="alert">${removeProblem}</div>` : nothing}
+      <p class="skill-fact-sub">
+        ${
+          edits.length
+            ? "Removing one stops it applying. Pages it already changed stay as they are."
+            : `What you tell ${bot.name} is kept here and stays in force until you remove it.`
+        }
+      </p>
     </aside>`;
-  };
 
   const list = (body: unknown): TemplateResult =>
     html`<div class="bot-page bot-pages">
@@ -551,15 +546,14 @@ export function showBotPages(
     </div>`;
 
   const view = (): TemplateResult => {
+    if (reading && reading.slug !== INDEX) return doc(reading);
     if (!loaded) return list(html`<p class="hint" role="status">Loading…</p>`);
-    if (!listing) return list(problem ? nothing : html`<div class="empty compact">${bot.name} has no pages.</div>`);
-    if (reading) return reading.slug === INDEX ? indexDoc(listing) : doc(reading);
+    if (!listing) return list(nothing);
+    if (reading) return indexDoc(listing);
     return list(
       html`<div class="bot-pages-grid">
-        <div class="bot-pages-main">
-          ${listing.writable ? askBox() : nothing} ${outcome ? outcomeTpl(outcome) : nothing} ${rows(listing)}
-        </div>
-        ${editsTpl(listing)}
+        <div class="bot-pages-main">${listing.writable ? askBox() : nothing} ${rows(listing)}</div>
+        ${listing.writable ? editsTpl(listing.edits) : nothing}
       </div>`,
     );
   };
@@ -569,11 +563,6 @@ export function showBotPages(
   };
 
   stopWatchingBots();
-  const at = href(opts.page);
-  if (`${location.pathname}${location.search}` !== at) {
-    if (opts.push) history.pushState(null, "", at);
-    else history.replaceState(null, "", at);
-  }
   open(opts.page);
   void refresh();
   return { open };
