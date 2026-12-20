@@ -2,7 +2,7 @@ import { wireRunResultDeliveries, runResultDelivery } from "../src/delivery/run-
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { createControlService } from "../src/api/control-service.ts";
-import { deliveryCandidatesFor } from "../src/core/orchestrator/turn-helpers.ts";
+import { candidateDestinationsFor } from "../src/core/orchestrator/turn-helpers.ts";
 import { jsonbStringify } from "../src/util/text.ts";
 import { createSessionMailbox, type SessionMessage } from "../src/sessions/session-mailbox.ts";
 import { test } from "node:test";
@@ -757,7 +757,7 @@ test("nested delegated work retains the reminder destination without exposing su
   const grandchild = await freshSession(r.sessions, second.sessionId);
   const request = (await r.runs.inFlightForThread(grandchild.threadRef))[0]!.request;
   assert.equal(request.surfaceTools, undefined);
-  const destinations = deliveryCandidatesFor(request, scope);
+  const destinations = candidateDestinationsFor(request, scope);
   const control = createControlService({
     isOpenScopeMember: async () => false,
     authorizesCapabilityScope: async () => true,

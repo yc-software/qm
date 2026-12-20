@@ -341,7 +341,7 @@ export function turnPostKeys(turnKey: string): TurnPostKeys {
   };
 }
 
-export function deliveryCandidatesFor(
+export function candidateDestinationsFor(
   request: Pick<Partial<TurnRequest>, "surface" | "deliveryTarget" | "deliveryCandidates">,
   sessionScopeId: ScopeId,
 ): { candidates: CandidateDestination[]; defaultKey?: string } {
@@ -378,7 +378,7 @@ export function resolveTurnDelivery(turn: {
   persona: PersonaForTurn | null;
 }) {
   const { deps, input, scopeId, persona } = turn;
-  const delivery = deliveryCandidatesFor(input, scopeId);
+  const delivery = candidateDestinationsFor(input, scopeId);
   if (input.surfaceOrigin)
     for (const candidate of delivery.candidates) candidate.account = accountOf(input.surfaceOrigin);
   const defaultCandidate = delivery.candidates.find((c) => c.key === delivery.defaultKey);

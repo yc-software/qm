@@ -1,7 +1,7 @@
 import { sessionTurnOrigin } from "../core/turn-origin.ts";
 import { principalDestination } from "../reach/reach.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
-import { deliveryCandidatesFor } from "../core/orchestrator/turn-helpers.ts";
+import { candidateDestinationsFor } from "../core/orchestrator/turn-helpers.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import type { OrchestratorInput } from "../core/orchestrator/types.ts";
 import type { Principal, Session, SpawnMeta, StopScope } from "../types.ts";
@@ -467,7 +467,7 @@ export async function deliverSubagentMail(deps: SubagentMailDeps, run: Run, quie
     ...(result?.stopped && result.stopScope ? { stopScope: result.stopScope } : {}),
   });
   if (result?.attachments?.length && deps.deliveries && !result.stopped) {
-    const delivery = deliveryCandidatesFor(meta, parent.scopeId);
+    const delivery = candidateDestinationsFor(meta, parent.scopeId);
     const candidate = delivery.candidates.find((item) => item.key === delivery.defaultKey);
     const destination =
       candidate ??

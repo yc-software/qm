@@ -21,7 +21,7 @@ import { ambientTenant } from "../../tenants/context.ts";
 import { swallow } from "../../util/errors.ts";
 import { trimTrailingSlashes } from "../../util/text.ts";
 import type { SystemContextBlocks } from "./prompt-blocks.ts";
-import { egressClaimAllowingControlPlane, type deliveryCandidatesFor } from "./turn-helpers.ts";
+import { egressClaimAllowingControlPlane, type candidateDestinationsFor } from "./turn-helpers.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
 
 type TurnContext = Awaited<ReturnType<typeof resolveTurnContext>>;
@@ -59,7 +59,7 @@ export interface CapabilityTurn {
   ownCredentialsAllowed: boolean;
   personaScope?: ScopeId;
   turnTimezone: string | undefined;
-  delivery: ReturnType<typeof deliveryCandidatesFor>;
+  delivery: ReturnType<typeof candidateDestinationsFor>;
   defaultDestination: CapabilityClaims["destination"];
   origin: CapabilityClaims["origin"];
   browserModel: string | undefined;
