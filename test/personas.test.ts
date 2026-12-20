@@ -24,6 +24,7 @@ import { TEST_CAPABILITY_SECRET } from "./support/test-config.ts";
 import { holdThread, liveRunClaims, liveRunStore } from "./support/live-run.ts";
 import type { ProvisionOptions } from "../src/sandbox/sandbox.ts";
 import { runNowSettled, settle } from "./support/settle.ts";
+import { mockHeldTurns } from "./support/mock-agent.ts";
 import { encodeRef, serviceCredRef } from "../src/acl/resource-ref.ts";
 import type { DecisionBackend, DecisionRule } from "../src/decisions/decisions.ts";
 import { ownerUrl, testTenant } from "./support/test-tenant.ts";
@@ -328,6 +329,54 @@ test("credentials attached by an owner reach every turn that uses the persona, a
 
   ok(await personas.remove(testTenant, ALICE, ada.id, () => {}));
   assert.ok(!(await sysprompt(BOB, dm)).reply.includes(handle));
+});
+
+test("with bot_memory, a Bot's DMs keep the speaker's memory and add the Bot's pages, changed only by its editors", async () => {
+  const { built, personas, sysprompt, say } = setup();
+  const ada = ok(await personas.create(ALICE, { name: "Ada" }));
+  const reader = { scopeId: scopeId("personal", BOB), role: "read" as const };
+  ok(await personas.setAccess(ALICE, ada.id, [{ scopeId: scopeId("personal", ALICE), role: "owner" }, reader]));
+  const bot = scopeId("persona", ada.id);
+  await built.memory.capture(scopeId("personal", ALICE), ["Alice's dentist visit is Friday."], Date.now());
+  const withAda = async (who: string) => {
+    const dm = { kind: "dm" as const, threadRef: `dm:${who}:ada` };
+    ok(await personas.assign(who, (await built.sessions.get((await sysprompt(who, dm)).sessionId))!, ada.id));
+    return dm;
+  };
+  const alice = await withAda(ALICE);
+  const bob = await withAda(BOB);
+  await built.featureFlags.setEnabled("bot_memory", bot, true, ALICE);
+  await built.memoryPages
+    .forTenant(testTenant)
+    .create(
+      bot,
+      { name: "Orientation", description: "When orientation runs", type: "project", body: "Tuesdays in the Pier room" },
+      { actorId: ALICE, source: "tool" },
+    );
+  assert.match(await say(ALICE, alice, "!memorysearch dentist"), /Friday/);
+  const shown = (await sysprompt(BOB, bob)).reply;
+  assert.ok(shown.includes("- [Orientation](orientation.md) — When orientation runs") && !shown.includes("Pier room"));
+  assert.ok(shown.includes("Memories recalled for a message arrive under"));
+  const toolsIn = async (who: string, dm: typeof alice) => {
+    const held = built.app.turn({
+      surface: "test",
+      actor: { externalId: who },
+      conversation: dm,
+      text: `!hold ${who}`,
+    });
+    await settle(async () => mockHeldTurns.get(who) !== undefined);
+    const { tools } = mockHeldTurns.get(who)!;
+    mockHeldTurns.release(who);
+    await held;
+    return [tools.memoryPages?.scope, tools.memoryPages?.writable, typeof tools.memoryAdd];
+  };
+  assert.deepEqual(await toolsIn(ALICE, alice), [bot, true, "function"]);
+  assert.deepEqual(await toolsIn(BOB, bob), [bot, false, "function"]);
+  assert.equal(
+    (await built.botMemoryJobs.status(testTenant, bot)).pendingSessions,
+    1,
+    "only the editor's DM is queued",
+  );
 });
 
 test("a consulted bot can use its own credential grant until it is revoked", async () => {

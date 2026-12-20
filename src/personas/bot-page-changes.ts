@@ -25,7 +25,7 @@ export const bump = (counts: Counts, key: string, by = 1) => {
   counts[key] = (counts[key] ?? 0) + by;
 };
 
-export function modelJson(out: string | undefined): Record<string, unknown> {
+function modelJson(out: string | undefined): Record<string, unknown> {
   const trimmed = out?.trim() ?? "";
   if (!trimmed) throw new Error("the model returned nothing");
   const parsed: unknown = JSON.parse((fencedCodeBlocks(trimmed)[0]?.body ?? trimmed).trim());
@@ -51,7 +51,7 @@ export function draftOf(change: Record<string, unknown>): Partial<PageDraft> {
   };
 }
 
-export const pageInFull = (page: MemoryPage) =>
+const pageInFull = (page: MemoryPage) =>
   `<page slug="${page.slug}" version="${page.version}" type="${page.type}" updated="${dateStr(page.updatedAt)}">\n# ${page.name}\n${page.description}\n\n${page.body}\n</page>`;
 
 const indexOf = (pages: readonly MemoryPage[]) =>

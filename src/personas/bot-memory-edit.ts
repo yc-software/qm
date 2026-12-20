@@ -11,7 +11,7 @@ import {
   type PageModelDeps,
 } from "./bot-page-changes.ts";
 
-export const EDIT_TEXT_CHARS = 2_000;
+const EDIT_TEXT_CHARS = 2_000;
 const EDIT_PAGE_CHARS = 60_000;
 
 const EDIT_PROMPT = `An editor of a Bot's memory notebook typed an instruction about what the notebook should say. Apply it to the pages now. You see the index, the pages in full, the standing edits already in force, and the new instruction.

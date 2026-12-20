@@ -35,7 +35,7 @@ export interface PageNotebook {
   agent: Pick<ModelUtilities, "oneShot">;
 }
 
-export interface PageChange extends PageRevision {
+interface PageChange extends PageRevision {
   slug: string;
   sessionId: string | null;
 }
@@ -187,10 +187,7 @@ function tenantPages(pg: ReturnType<typeof createPgPool>, token: Tenant): PageSt
     const page = rows[0] ? pageFromRow(scope, rows[0] as Row) : undefined;
     if (!page) throw new PageChanged(`There is no page ${slug}.`);
     if (ifVersion !== undefined && page.version !== ifVersion)
-      throw new PageChanged(
-        `Page ${slug} changed since version ${ifVersion}; it is now version ${page.version}.`,
-        page,
-      );
+      throw new PageChanged(`Page ${slug} changed since version ${ifVersion}; it is now version ${page.version}.`);
     return page;
   };
 

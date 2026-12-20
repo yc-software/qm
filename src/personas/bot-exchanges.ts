@@ -115,7 +115,7 @@ export async function exchangeWindow(
   };
 }
 
-export const minuteStr = (at: number) => `${dateStr(at)} ${new Date(at).toISOString().slice(11, 16)} UTC`;
+const minuteStr = (at: number) => `${dateStr(at)} ${new Date(at).toISOString().slice(11, 16)} UTC`;
 
 function line(ex: Exchange): string {
   const who = ex.speakerId === null ? ex.speaker : `#${ex.seq} ${ex.speaker}`;

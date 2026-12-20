@@ -42,13 +42,7 @@ export interface PageRevision {
   source: PageSource;
 }
 
-export class PageChanged extends Error {
-  readonly current: MemoryPage | undefined;
-  constructor(message: string, current?: MemoryPage) {
-    super(message);
-    this.current = current;
-  }
-}
+export class PageChanged extends Error {}
 
 export class PageInvalid extends Error {}
 

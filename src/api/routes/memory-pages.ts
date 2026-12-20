@@ -12,8 +12,8 @@ const summary = ({ body: _body, scope: _scope, ...page }: MemoryPage) => page;
 
 async function access(ctx: ApiCtx) {
   const { res, url, method, body, deps } = ctx;
-  const principalId =
-    method === "GET" ? url.searchParams.get("principalId") : isObj(body) ? body.principalId : undefined;
+  const sent = isObj(body) ? body.principalId : undefined;
+  const principalId = method === "GET" ? url.searchParams.get("principalId") : sent;
   if (typeof principalId !== "string" || !principalId) {
     sendJson(res, 400, { error: "bad_request", message: "principalId required" });
     return undefined;
@@ -63,7 +63,11 @@ async function getPage(ctx: ApiCtx): Promise<void> {
   if (version !== undefined && !(Number.isInteger(version) && version >= 1))
     return sendJson(ctx.res, 400, { error: "bad_request", message: "version must be a whole number from 1" });
   const page = await who.store.get(who.scope, slug, version);
-  if (!page) return sendJson(ctx.res, 404, { error: "not_found", message: `There is no page ${slug}.` });
+  if (!page)
+    return sendJson(ctx.res, 404, {
+      error: "not_found",
+      message: version === undefined ? `There is no page ${slug}.` : "That version of this page is gone.",
+    });
   const [pages, revisions] = await Promise.all([who.store.list(who.scope), who.store.revisions(who.scope, slug)]);
   sendJson(ctx.res, 200, {
     page,
