@@ -4,7 +4,7 @@ import { answerWebContextRequest, webConversationWindow } from "../src/api/web-c
 import { storedItem, type Item, type NewItem } from "../src/sessions/items.ts";
 
 const ROOT = "fb7eddc8";
-const TARGET = `web:carol@acme.com:${ROOT}`;
+const TARGET = `web:carol@acme.com:main:${ROOT}`;
 
 function at(item: NewItem, seq: number): Item {
   return storedItem(item, { sessionId: "s", seq, createdAt: 1_700_000_000_000 + seq * 1000 });

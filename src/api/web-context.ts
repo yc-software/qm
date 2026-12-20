@@ -8,9 +8,11 @@ const WEB_CONTEXT_READ_CAP = 500;
 
 type WindowMessage = { ts: string; time: string; author: string; text: string; threadTs: string };
 
-function ownerOfWebThread(threadRef: string): string | null {
-  const m = threadRef.match(/^web:(.+):[^:]+$/);
-  return m ? m[1]! : null;
+export function ownerOfWebThread(threadRef: string): string | null {
+  if (!threadRef.startsWith("web:")) return null;
+  const rest = threadRef.slice("web:".length);
+  const i = rest.indexOf(":");
+  return i > 0 ? rest.slice(0, i) : null;
 }
 
 function contextTs(seq: unknown): string {

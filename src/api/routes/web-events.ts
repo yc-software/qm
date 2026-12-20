@@ -13,6 +13,7 @@ import { bootTenant, tenancyBooted } from "../../tenants/boot.ts";
 import { boundTenant, type Tenant } from "../../tenants/context.ts";
 import { claimThenBind } from "../../tenants/claim.ts";
 import type { DeliveryStore } from "../../delivery/delivery-store.ts";
+import { ownerOfWebThread } from "../web-context.ts";
 
 const POLL_MS = 2_500;
 const GIVEUP_MS = 60_000;
@@ -33,13 +34,6 @@ export interface WebEvents {
   stream(user: string, res: ServerResponse, tenant: Tenant | undefined): void;
   start(): void;
   stop(): Promise<void>;
-}
-
-function ownerOfWebThread(threadRef: string): string | null {
-  if (!threadRef.startsWith("web:")) return null;
-  const rest = threadRef.slice("web:".length);
-  const i = rest.indexOf(":");
-  return i > 0 ? rest.slice(0, i) : null;
 }
 
 const laneOf = (tenant: string | undefined): string => tenant ?? bootTenant() ?? "";
