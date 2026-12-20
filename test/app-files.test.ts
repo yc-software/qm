@@ -75,7 +75,10 @@ function harness(opts: { liveEdits?: boolean } = {}) {
     acl: createAclStore(createPostgresGrantStore(testDatabaseUrl())),
     deployDir: mkdtempSync(join(tmpdir(), "app-files-")),
   });
-  const publish = (name: string, files: Record<string, string> = { "index.html": INDEX, "styles.css": STYLES }) =>
+  const publish = (
+    name: string,
+    files: Record<string, string | Uint8Array> = { "index.html": INDEX, "styles.css": STYLES },
+  ) =>
     deploy.deploy({
       ownerScopeId: scopeId("personal", OWNER),
       createdBy: OWNER,
@@ -226,6 +229,54 @@ test("a replacement that does not match exactly once saves nothing, even beside 
 
   assert.equal(h.writes.length, 0);
   assert.equal(await h.deployStore.draftOf(d.id), null);
+});
+
+test("app edits reject a near miss or invalid UTF-8 before saving any file", async () => {
+  const h = harness();
+  const original = "\uFEFFDon’t touch Ready—Now; edit Ready–Now\r\n";
+  const latin = Buffer.from("café old", "latin1");
+  const d = await h.publish("notes", { "index.html": INDEX, "label.txt": original, "menu.csv": latin });
+  const chat = h.chat("notes");
+  const edit = (path: string, oldText: string) =>
+    chat.call({
+      action: "edit",
+      files: [
+        { path: "index.html", edits: [{ oldText: "Notes", newText: "My notes" }] },
+        { path, edits: [{ oldText, newText: "Today" }] },
+      ],
+    });
+  const read = async (path: string) => Buffer.from((await h.deploy.source(d.id, [path]))!.files[0]!.data);
+  assert.match(await edit("label.txt", "Ready-Now"), /exact text in label\.txt/);
+  assert.match(await edit("index.html", "My notes"), /exact text in index\.html/);
+  assert.match(await edit("menu.csv", "old"), /menu\.csv.*UTF-8/);
+  assert.equal(h.writes.length, 0);
+  assert.deepEqual(await read("index.html"), Buffer.from(INDEX));
+  assert.deepEqual(await read("label.txt"), Buffer.from(original));
+  assert.deepEqual(await read("menu.csv"), latin);
+  assert.match(await edit("label.txt", "Ready–Now"), /^Saved/);
+  assert.deepEqual(await read("label.txt"), Buffer.from("\uFEFFDon’t touch Ready—Now; edit Today\r\n"));
+});
+
+test("each entry for a repeated app path must supply a replacement", async () => {
+  const h = harness();
+  const d = await h.publish("notes");
+  const path = "index.html";
+  const chat = h.chat("notes");
+  const read = async () => Buffer.from((await h.deploy.source(d.id, [path]))!.files[0]!.data);
+  const edit = (edits: { oldText: string; newText: string }[]) =>
+    chat.call({
+      action: "edit",
+      files: [
+        { path, edits },
+        { path, edits: [{ oldText: "Notes", newText: "Lists" }] },
+      ],
+    });
+  assert.match(await edit([]), /files\[0\].*index\.html.*at least one replacement/);
+  assert.equal(h.writes.length, 0);
+  assert.deepEqual(await read(), Buffer.from(INDEX));
+  assert.match(await edit([{ oldText: "title", newText: "heading" }]), /^Saved index\.html/);
+  assert.equal(h.writes.length, 1);
+  assert.deepEqual(await read(), Buffer.from(INDEX.replace("Notes", "Lists").replace("title", "heading")));
 });
 
 test("write creates a file and delete removes one, each as a save, and unchanged content saves nothing", async () => {

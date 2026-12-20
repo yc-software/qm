@@ -1,4 +1,4 @@
-import { createEditTool, defineTool, formatSize, truncateHead } from "@earendil-works/pi-coding-agent";
+import { defineTool, formatSize, truncateHead } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { normalizeRelPath } from "../../deploy/deploy-fs.ts";
 import type { SourceSaved } from "../../deploy/deploy-service.ts";
@@ -8,10 +8,9 @@ import { tryDecodeUtf8 } from "../../util/text.ts";
 import { errMessage } from "../../util/errors.ts";
 import { text, type ToolKit } from "./kit.ts";
 import { previousPublishFailure } from "./workspace.ts";
+import { editFile, replacements } from "./file-edits.ts";
 
 const RANGE_NOTE_CHARS = 200;
-const NO_DIRECTORY = "/app-source";
-const REPLACEMENTS = createEditTool(NO_DIRECTORY).parameters.properties.edits;
 
 function textOf(file: { path: string; data: Uint8Array }): string {
   const decoded = tryDecodeUtf8(file.data);
@@ -126,7 +125,7 @@ export function appFileTools(kit: ToolKit) {
     description:
       "Replace exact text in source files and save. Put every replacement for the request, across all its files, in one call: a call is one save and one reload of the running app, and it saves nothing if any replacement fails.",
     parameters: Type.Object({
-      files: Type.Array(Type.Object({ path: Type.String({ description: "File to change." }), edits: REPLACEMENTS }), {
+      files: Type.Array(Type.Object({ path: Type.String({ description: "File to change." }), edits: replacements }), {
         minItems: 1,
         description: "Each file to change, with its replacements.",
       }),
@@ -135,23 +134,17 @@ export function appFileTools(kit: ToolKit) {
       const paths = params.files.map((f) => normalizeRelPath(f.path));
       const count = params.files.reduce((sum, f) => sum + f.edits.length, 0);
       return save(callId, { action: "edit", path: paths.join(", "), edits: count }, async (source) => {
+        const empty = params.files.findIndex((f) => !f.edits.length);
+        if (empty !== -1) throw new Error(`files[${empty}] (${paths[empty]}) must contain at least one replacement.`);
         const saved = new Map((await source(paths)).files.map((f) => [f.path, f]));
-        const edited = new Map<string, string>();
-        for (const [i, { edits }] of params.files.entries()) {
-          const path = paths[i]!;
+        const grouped = Map.groupBy(params.files, (_, i) => paths[i]!);
+        const files = [...grouped].map(([path, changes]) => {
           const file = saved.get(path);
-          const replace = createEditTool(NO_DIRECTORY, {
-            operations: {
-              access: async () => {
-                if (!file) throw new Error(`no such file: ${path}; list shows the app's files`);
-              },
-              readFile: async () => Buffer.from(edited.get(path) ?? textOf(file!)),
-              writeFile: async (_path, content) => void edited.set(path, content),
-            },
-          });
-          await replace.execute(callId, { path, edits });
-        }
-        return { files: [...edited].map(([path, data]) => ({ path, data })), deletedPaths: [] };
+          if (!file) throw new Error(`no such file: ${path}; list shows the app's files`);
+          const edits = changes.flatMap((f) => f.edits);
+          return { path, data: editFile(path, file.data, edits).after };
+        });
+        return { files, deletedPaths: [] };
       });
     },
   });
