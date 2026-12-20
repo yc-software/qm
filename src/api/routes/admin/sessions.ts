@@ -30,7 +30,7 @@ import {
   deliveryOrigin,
   parseSessionWakeRef,
   sessionKind,
-  sessionOrigin,
+  adminSessionOrigin,
   type AdminSessionOrigin,
 } from "./origins.ts";
 
@@ -251,7 +251,7 @@ export async function listAdminSessions(ctx: ApiCtx): Promise<void> {
         ...s,
         category: sessionCategory(s.origin),
         kind: sessionKind(s),
-        origin: await sessionOrigin(app, s, scope, cronLookup),
+        origin: await adminSessionOrigin(app, s, scope, cronLookup),
         ...(result ? { result } : {}),
       };
     }),
@@ -262,7 +262,7 @@ export async function listAdminSessions(ctx: ApiCtx): Promise<void> {
     sessions,
     ...(cronId
       ? {
-          cron: await sessionOrigin(
+          cron: await adminSessionOrigin(
             app,
             { threadRef: `agent:main:cron:${cronId}`, scopeId: summaries[0]?.scopeId ?? scope },
             scope,
@@ -384,7 +384,7 @@ export async function getAdminSession(ctx: ApiCtx): Promise<void> {
     deliveryEvents,
     hasMore,
     limit,
-    origin: await sessionOrigin(app, session, scope, cronLookup),
+    origin: await adminSessionOrigin(app, session, scope, cronLookup),
   });
 }
 

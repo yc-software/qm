@@ -76,7 +76,11 @@ function activePrincipal(deps: Pick<ScopeMembershipDeps, "identity">, principalI
   return type === undefined || type === "internal";
 }
 
-function principalOf(deps: Pick<ScopeMembershipDeps, "identity">, id: string, displayName?: string): Principal | null {
+function internalPrincipal(
+  deps: Pick<ScopeMembershipDeps, "identity">,
+  id: string,
+  displayName?: string,
+): Principal | null {
   const classified = deps.identity?.classify(id);
   if (classified?.type !== undefined && classified.type !== "internal") return null;
   return {
@@ -92,7 +96,7 @@ function completeManagedMembers(
   ids: readonly string[] | undefined,
 ): Principal[] | undefined {
   if (!ids?.length) return undefined;
-  const members = ids.map((id) => principalOf(deps, id));
+  const members = ids.map((id) => internalPrincipal(deps, id));
   return members.some((member) => member === null) ? undefined : (members as Principal[]);
 }
 
@@ -101,7 +105,7 @@ function completeRosterMembers(
   roster: readonly { principalId: string; displayName?: string; type: string }[] | undefined,
 ): Principal[] | undefined {
   if (!roster?.length || roster.some((member) => member.type !== "internal")) return undefined;
-  const members = roster.map((member) => principalOf(deps, member.principalId, member.displayName));
+  const members = roster.map((member) => internalPrincipal(deps, member.principalId, member.displayName));
   return members.some((member) => member === null) ? undefined : (members as Principal[]);
 }
 
@@ -254,7 +258,7 @@ export function createCurrentScopeMembers(deps: ScopeMembershipDeps, requireComp
       const memberIds = await deps.managedGroups.members(ref);
       if (requireComplete) return completeManagedMembers(deps, memberIds);
       return (memberIds ?? [])
-        .map((id) => principalOf(deps, id))
+        .map((id) => internalPrincipal(deps, id))
         .filter((member): member is Principal => member !== null);
     }
 
@@ -270,7 +274,7 @@ export function createCurrentScopeMembers(deps: ScopeMembershipDeps, requireComp
     ]);
     const present = candidates
       .filter((member) => rosterIds(member.principalId).some((id) => roster.has(id)))
-      .map((member) => principalOf(deps, member.principalId, member.displayName))
+      .map((member) => internalPrincipal(deps, member.principalId, member.displayName))
       .filter((member): member is Principal => member !== null);
     if (kind === "group" && present.length === 0) return undefined;
     return present;
