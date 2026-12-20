@@ -159,10 +159,10 @@ test("one context recalls capped, source-labelled memory and shares authority wi
   );
   assert.equal(context.memoryAccess?.write, personalScope("alice"));
   const handle = context.listFiles().find((h) => h.ownerScopeId === "channel:eng")!;
-  const result = await context.readFile(handle.handlePath);
+  const result = await context.readFile(handle.fileId);
   assert.ok(result && "bytes" in result);
   assert.equal(Buffer.from(result.bytes!).toString(), "PLAN_CONTENT");
-  assert.equal(await context.readFile("shared/open-channel-other/plan.txt"), null);
+  assert.equal(await context.readFile("9".repeat(32)), null);
   const events = await auditLog.events(tenant);
   assert.ok(events.some((e) => e.resource === "memory" && e.detail?.includes("channel:eng")));
   assert.ok(events.some((e) => e.resource === "1".repeat(32) && e.detail?.includes("channel:eng")));
@@ -201,7 +201,7 @@ for (const mode of [
     assert.equal(await context.searchMemory("LAST_FACT", 20, "channel:eng"), null);
     if (!mode.startsWith("memory-")) {
       assert.deepEqual(context.listFiles(), []);
-      assert.equal(await context.readFile("shared/open-channel-eng/plan.txt"), null);
+      assert.equal(await context.readFile("1".repeat(32)), null);
     }
   });
 }
@@ -216,7 +216,7 @@ test("fresh turn re-resolves membership after an earlier successful read", async
   const next = await resolveTurnContext(input);
   assert.doesNotMatch(renderRecall(await next.recallMemory("LAST_FACT"), next.memoryLabels), /LAST_FACT/);
   assert.equal(await next.readMemory("channel:eng"), null);
-  assert.equal(await next.readFile("shared/open-channel-eng/plan.txt"), null);
+  assert.equal(await next.readFile("1".repeat(32)), null);
 });
 
 test("automatic room enrichment degrades while explicit notebook operations report a storage failure", async () => {
@@ -282,38 +282,6 @@ test("skill discovery uses the same included scopes and audience-filtered explic
   removeMember();
   await (await resolveTurnContext(input)).listSkills();
   assert.deepEqual(seen[1], { scopes: [personalScope("alice"), "org:test"], grants: [] });
-});
-
-test("ambiguous file aliases fail closed in the shared reader", async () => {
-  const { input, acl, files } = await fixture();
-  const owner = personalScope("bob");
-  for (const id of ["a".repeat(32), "b".repeat(32)]) {
-    await files.put({
-      id,
-      ownerScopeId: owner,
-      createdBy: "bob",
-      name: "plan.txt",
-      path: "plan.txt",
-      mimetype: "text/plain",
-      data: Buffer.from(id),
-      direction: "in",
-    });
-    await acl.grant(tenant, {
-      ownerScopeId: owner,
-      ref: id,
-      granteeScopeId: personalScope("alice"),
-      permission: "read",
-      grantedBy: "bob",
-    });
-  }
-  input.resolution.grantedHandles = await acl.handlesFor(tenant, [personalScope("alice")]);
-  const ctx = await resolveTurnContext(input);
-  const result = await ctx.readFile("shared/plan.txt");
-  assert.ok(result && "error" in result && result.errorCode === "shared_handle_ambiguous");
-  assert.match(result.error, /ambiguous shared handle/);
-  await acl.revoke(tenant, owner, "a".repeat(32), personalScope("alice"));
-  const resolved = await ctx.readFile("shared/plan.txt");
-  assert.ok(resolved && "bytes" in resolved && Buffer.from(resolved.bytes!).toString() === "b".repeat(32));
 });
 
 test("skill discovery refreshes carried membership and explicit grants in the same turn", async () => {
@@ -434,23 +402,21 @@ test("mid-turn revocation blocks all 3 sources with isError=true, preserves #448
     const { emitted, ref } = recordingRef(scope);
     ref.current = tc;
     const tool = createAgentTools(ref).find((t) => t.name === "files")!;
-    return async (path: string) => {
+    return async (id: string) => {
       const before = emitted.length;
-      const res = await call(tool, { action: "read", path });
+      const res = await call(tool, { action: "read", id });
       return { text: textOut(res), item: emitted.slice(before).find((e) => e.kind === "ToolResult")! };
     };
   };
 
   const aclFile = await put("a".repeat(32), owner, "secret.txt", "ACL_SECRET");
-  const dup = await put("2".repeat(32), owner, "secret.txt", "DUP_SECRET");
-  for (const ref of [aclFile.id, dup.id])
-    await acl.grant(tenant, {
-      ownerScopeId: owner,
-      ref,
-      granteeScopeId: alice,
-      permission: "read",
-      grantedBy: "owner",
-    });
+  await acl.grant(tenant, {
+    ownerScopeId: owner,
+    ref: aclFile.id,
+    granteeScopeId: alice,
+    permission: "read",
+    grantedBy: "owner",
+  });
   const bot = await personas.create("owner", { name: "Vault", access: [{ scopeId: alice, role: "read" }] });
   assert.equal(bot.status, "ok");
   const botScope = scopeId("persona", bot.value.id);
@@ -466,16 +432,11 @@ test("mid-turn revocation blocks all 3 sources with isError=true, preserves #448
     entitledScopes(false),
   );
   const ctx = await resolveTurnContext(input);
-  const openPath = ctx.listFiles().find((h) => h.ownerScopeId === "channel:eng")!.handlePath;
-  const botPath = ctx.listFiles().find((h) => h.fileId === botFile.id)!.handlePath;
+  const openPath = ctx.listFiles().find((h) => h.ownerScopeId === "channel:eng")!.fileId;
+  const botPath = botFile.id;
   const read = openTool(ctx, alice);
 
-  const ambig = await read("shared/secret.txt");
-  assert.equal(ambig.item.isError, true);
-  assert.equal(ambig.item.body.found, false);
-  assert.equal(ambig.item.body.errorCode, "shared_handle_ambiguous");
-  await acl.revoke(tenant, owner, dup.id, alice);
-  assert.equal((await read("shared/secret.txt")).text, "ACL_SECRET");
+  assert.equal((await read(aclFile.id)).text, "ACL_SECRET");
   assert.equal((await read(openPath)).text, "PLAN_CONTENT");
   assert.equal((await read(botPath)).text, "BOT_SECRET");
 
@@ -516,8 +477,7 @@ test("mid-turn revocation blocks all 3 sources with isError=true, preserves #448
   removeMember();
   await personas.setAccess("owner", bot.value.id, [{ scopeId: owner, role: "owner" }]);
 
-  assert.equal((await read("shared/")).text, "[no files are shared with you]");
-  for (const p of ["shared/secret.txt", openPath, botPath]) {
+  for (const p of [aclFile.id, openPath, botPath]) {
     const r = await read(p);
     assert.equal(r.item.isError, true, p);
     assert.equal(r.item.body.found, false, p);
@@ -552,8 +512,8 @@ test("mid-turn revocation blocks all 3 sources with isError=true, preserves #448
       },
     });
   const [aliceRoomCtx, bobRoomCtx] = await Promise.all([makeRoomCtx("alice"), makeRoomCtx("bob")]);
-  const aliceRoomPath = aliceRoomCtx.listFiles().find((h) => h.fileId === ownFile.id)!.handlePath;
-  const bobRoomPath = bobRoomCtx.listFiles().find((h) => h.fileId === bobFile.id)!.handlePath;
+  const aliceRoomPath = ownFile.id;
+  const bobRoomPath = bobFile.id;
   assert.equal((await openTool(aliceRoomCtx, "channel:eng")(aliceRoomPath)).text, "MINE");
   roomMembers.delete("alice");
   assert.equal((await openTool(aliceRoomCtx, "channel:eng")(aliceRoomPath)).item.body.errorCode, "shared_file_revoked");
@@ -576,7 +536,7 @@ test("mid-turn revocation blocks all 3 sources with isError=true, preserves #448
     personaConsultation: async () => ({ tenant, via: [relay.value.id], scopes: [alice] }),
     resolution: { ...input.resolution, sharingPosture: "isolated", personaScopeId: targetScope, grantedHandles: [] },
   });
-  const ledgerPath = consultCtx.listFiles().find((h) => h.fileId === ledgerFile.id)!.handlePath;
+  const ledgerPath = ledgerFile.id;
   const consultRead = openTool(consultCtx, alice);
   assert.equal((await consultRead(ledgerPath)).text, "LEDGER_SECRET");
   await personas.setAccess("owner", target.value.id, [{ scopeId: owner, role: "owner" }]);

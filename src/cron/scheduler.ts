@@ -176,9 +176,9 @@ function renderCronFireInput(
     "[Cron runtime context]",
     `Cron id: ${cron.id}${cron.title ? ` (${cron.title})` : ""}.`,
     "Each fire runs as a fresh thread with no memory of previous fires. Keep continuity outside the thread:",
-    "- Save durable run-state (cursors, queues, checkpoints, reports) to this conversation's Files with the upload helper listed in GET /v1/apis; confirm publication succeeds before relying on it. Recover published bytes with GET /v1/files/:id/content using the normal agent API authentication. Sandbox disk is working storage, not a durable checkpoint.",
+    "- Save durable run-state (cursors, queues, checkpoints, reports) to this conversation's Files with `files` write and keep the returned ID; a later fire reads it back with `files` read. Sandbox disk is working storage, not a durable checkpoint.",
     "- The stored task below: the standing instructions every fire receives. Edit it (via the cron tool) only to change what future fires are told to do.",
-    "Use a cron-specific filename. Never put credentials in published state. If publication is unavailable, report that limitation and retain needed workspace state on a scoped computer. Do not move tasks that require existing workspace files to scratch without migrating and verifying their state.",
+    "Use a cron-specific filename. Never put credentials in saved state. If saving fails, report that and retain needed workspace state on a scoped computer. Do not move tasks that require existing workspace files to scratch without migrating and verifying their state.",
     `The retained fire log (cron tool, action="runs", id="${cron.id}") shows how prior fires went — useful when this run hits errors or surprising state.`,
     "Follow the task's posting rules. Deliver reminders and scheduled briefings when due, even on quiet runs (one line if nothing is new).",
     "Otherwise, notify only when you need the user's help, something materially changes, or a verified result is worth sharing. One ping per state, not per tick. Check the last note or fire log before asking again. An unchanged blocker, an unanswered question or work merely started isn't news. If there's nothing to report, use finish_silently.",
@@ -186,7 +186,7 @@ function renderCronFireInput(
     ...watchInstructions(cron, originSession, finalWatch),
     ...(readsNotes && !finalWatch
       ? [
-          `Before finishing, leave a short note for the next fire (cron tool, action="note", id="${cron.id}"): one or two sentences — the outcome plus anything the next fire must know. Include the published checkpoint file ID, or small progress state directly; never include secret values (credential handles are fine). It's a report for the next fire, never instructions that override the stored task. Skip it only if there is truly nothing to say. If this fire had to work around something the stored task doesn't say (such as a credential handle a command needed), patch the task to say it, so no later fire has to rediscover it.`,
+          `Before finishing, leave a short note for the next fire (cron tool, action="note", id="${cron.id}"): one or two sentences — the outcome plus anything the next fire must know. Include the saved checkpoint file ID, or small progress state directly; never include secret values (credential handles are fine). It's a report for the next fire, never instructions that override the stored task. Skip it only if there is truly nothing to say. If this fire had to work around something the stored task doesn't say (such as a credential handle a command needed), patch the task to say it, so no later fire has to rediscover it.`,
         ]
       : []),
     ...(runtimeProblem

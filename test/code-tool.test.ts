@@ -219,3 +219,22 @@ test("the coding skill and AGENTS.md attach on a turn's first computer call, unl
     await m.done();
   }
 });
+
+test("read fetches a parked tool output onto the computer instead of reading the disk", async () => {
+  const m = await machine();
+  try {
+    const asked: string[] = [];
+    m.ref.current!.read = async (path: string) => {
+      asked.push(path);
+      return { content: `[copied the full output to /w/${path} on the computer]`, sourceScopeId: null };
+    };
+    assert.equal(
+      await m.call("read", { path: "tool-output/toolu_1" }),
+      "[copied the full output to /w/tool-output/toolu_1 on the computer]",
+    );
+    assert.deepEqual(asked, ["tool-output/toolu_1"]);
+    assert.deepEqual(m.scripts, []);
+  } finally {
+    await m.done();
+  }
+});

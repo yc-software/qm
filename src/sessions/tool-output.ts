@@ -83,7 +83,7 @@ export function cutToolOutput(
   return cutToInline(
     text,
     inlineTokens,
-    ` To get all of it, read ${TOOL_OUTPUT_PATH}${DIGEST_DIR}${md5Hex(callId)} with the files tool, which copies the full output to that path on the computer for execute to grep or page through; a subagent can do this for you. Kept ${TOOL_OUTPUT_RETENTION_DAYS} days.`,
+    ` To get all of it, read ${TOOL_OUTPUT_PATH}${DIGEST_DIR}${md5Hex(callId)} with the code tool, which copies the full output to that path on the computer for execute to grep or page through; a subagent can do this for you. Kept ${TOOL_OUTPUT_RETENTION_DAYS} days.`,
   );
 }
 

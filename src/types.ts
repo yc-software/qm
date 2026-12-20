@@ -285,7 +285,6 @@ export type GrantedHandleSource = "acl_grant" | "open_posture" | "persona";
 
 export interface GrantedHandle {
   source: GrantedHandleSource;
-  handlePath: string;
   ownerScopeId: ScopeId;
   fileId: string;
   permission: Permission;

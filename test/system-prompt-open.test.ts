@@ -30,11 +30,7 @@ for (const mode of ["off", "writable", "skip"] as const) {
       actorId: actor.id,
       context: "conversation",
     });
-    for (const text of [
-      "!sysprompt",
-      "!memorysearch DO_NOT_RECALL_PRIVATE_NOTE",
-      "!read shared/open-personal-U1/memory/MEMORY.md",
-    ]) {
+    for (const text of ["!sysprompt", "!memorysearch DO_NOT_RECALL_PRIVATE_NOTE"]) {
       const result = await orchestrator.handleTurn({
         surface: "test",
         actor,

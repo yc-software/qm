@@ -74,9 +74,8 @@ as hard rules.
 
 ## 5. Publish it
 
-Upload the finished file to Files: `curl -fsS "$AGENT_API_URL/v1/files/upload-client"
--H "x-agent-capability: $AGENT_API_TOKEN" -o /tmp/qm-upload.py && python3 /tmp/qm-upload.py
-email-voice-profile.md`, then record one memory fact: "Email voice profile is Files
+Save the finished file to Files with `files` action `write` and `path`
+`email-voice-profile.md`, then record one memory fact: "Email voice profile is Files
 <id> (built <date>)". The Inbox drafting loop reads the newest `email-voice-profile.md`
 in the user's Files on every pass, so publishing is what makes drafts sound like them.
 The corpus stays on the computer; only the profile is durable. Re-run this skill any

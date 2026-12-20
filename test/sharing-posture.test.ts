@@ -207,9 +207,9 @@ test("carried file handles expose only selected source scopes read-only without 
     direction: "in",
   });
   const handlesAgain = await carriedFileHandles([personal], files);
-  assert.equal(new Set(handlesAgain.map((handle) => handle.handlePath)).size, 2);
+  assert.equal(new Set(handlesAgain.map((handle) => handle.fileId)).size, 2);
   for (const handle of handlesAgain) {
-    const read = await readContextFile(handle.handlePath, handlesAgain, files);
+    const read = await readContextFile(handle.fileId, handlesAgain, files);
     assert.ok(read && "bytes" in read);
     assert.equal(read.bytes?.toString(), handle.fileId === secondArtifactId ? "second artifact" : "artifact");
   }

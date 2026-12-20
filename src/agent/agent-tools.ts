@@ -189,7 +189,7 @@ export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions):
   const kit = createToolKit(ref, opts);
   const { retryMarks, resourceTool } = kit;
   const { execute, sandboxManagement, background } = computerTools(kit);
-  const { discoverSkills, skill, saveSkill, editSkill, read, write, publish } = workspaceTools(kit);
+  const { discoverSkills, skill, saveSkill, editSkill, list, read, write, publish } = workspaceTools(kit);
   const { memory, history } = recallTools(kit);
   const { subagentTool, sessionTool } = sessionTools(kit);
   const { cron } = cronTools(kit);
@@ -210,6 +210,7 @@ export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions):
       ...(!opts?.ephemeral && controlTools ? { share: sharingTool("skill") } : {}),
     }),
     resourceTool("files", {
+      list,
       read,
       ...(!opts?.ephemeral ? { write } : {}),
       ...(!opts?.ephemeral && controlTools ? { share: sharingTool("file") } : {}),
