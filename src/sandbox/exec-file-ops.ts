@@ -4,7 +4,7 @@ import { shq } from "../util/shell.ts";
 import { swallowAs } from "../util/errors.ts";
 import { makeTar, parseTar } from "./tar.ts";
 import { DISPLACED_DIR_REL } from "../credentials/resident-paths.ts";
-import { proxyExportPrefix } from "./sandbox-env.ts";
+import { proxyExportPrefix, WORKSPACE_BASENAME } from "./sandbox-env.ts";
 import { BLOB_TRANSFER_AUD, mintCapabilityToken } from "../auth/capability-token.ts";
 import { CAPABILITY_HEADER } from "../api/contract.ts";
 
@@ -163,8 +163,6 @@ export function createExecFileOps({ label, exec, writeInline }: ExecFileOpsDeps)
     },
   };
 }
-
-const WORKSPACE_BASENAME = "workspace";
 
 function normalizeExportRelPath(path: string): string {
   const p = path.replace(/\\/g, "/").replace(/^\/+/, "");

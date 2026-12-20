@@ -17,7 +17,7 @@ import {
   type PorterSandboxLike,
 } from "./porter-client.ts";
 import { shq } from "../util/shell.ts";
-import { commandScript, forcesEgress, turnEnv } from "./sandbox-env.ts";
+import { commandScript, forcesEgress, turnEnv, WORKSPACE_BASENAME } from "./sandbox-env.ts";
 import { createExecProcessSessions, type ExecProcessIo } from "./exec-process-session.ts";
 import { createExecExport, createBackendBlobStaging, createExecFileOps, posixJoin } from "./exec-file-ops.ts";
 import {
@@ -40,7 +40,6 @@ import type {
   ImageFor,
 } from "./sandbox.ts";
 
-const WORKSPACE_BASENAME = "workspace";
 const GUEST_PROBE_TIMEOUT_SEC = 10;
 const EGRESS_TAG = "qm-egress";
 const SCOPE_TAG = "qm-scope";
