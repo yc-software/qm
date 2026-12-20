@@ -35,7 +35,8 @@ export function createTranscriptSource(sessions: TranscriptStore): TranscriptSou
         ? []
         : await load({ sinceSeq: opts.beforeSeq, targetSeqs: page.map((item) => item.seq) });
     const items = [...page, ...laterEdits];
-    const windowed = opts?.sinceSeq !== undefined || (opts?.limit !== undefined && page.length >= opts.limit);
+    const windowed =
+      opts?.sinceClear || opts?.sinceSeq !== undefined || (opts?.limit !== undefined && page.length >= opts.limit);
     const earlier = windowed
       ? await sessions.countItemsBefore(sessionId, page[0]?.seq ?? emptyWindowStart(opts), principalId)
       : 0;

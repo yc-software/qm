@@ -1,4 +1,11 @@
-import { Readable } from "node:stream";
+import type { S3Client } from "@aws-sdk/client-s3";
+import { snapshotClient } from "./snapshot-stores.ts";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { after } from "node:test";
+import { hostScript, runOnHost } from "./host-shell.ts";
 import type {
   AwsMicrovmApi,
   MicrovmDescription,
@@ -11,17 +18,16 @@ interface FakeBody {
   id: string;
   endpoint: string;
   state: MicrovmLifecycleState;
-  fs: Map<string, Uint8Array>;
+  root: string;
 }
-
-const enc = (s: string) => Buffer.from(s, "utf8");
 
 export interface FakeMicrovm {
   api: AwsMicrovmApi;
-  s3: { send(cmd: unknown): Promise<unknown> };
+  s3: S3Client;
   fetchImpl: typeof fetch;
   bodies: Map<string, FakeBody>;
-  s3store: Map<string, Uint8Array>;
+  s3store: Set<string>;
+  bucket: string;
   commands: string[];
   runCount: number;
   failS3Reads: boolean;
@@ -29,8 +35,10 @@ export interface FakeMicrovm {
 }
 
 export function installFakeMicrovm(): FakeMicrovm {
+  const root = mkdtempSync(join(tmpdir(), "fake-microvm-"));
+  after(() => rmSync(root, { recursive: true, force: true }));
   const bodies = new Map<string, FakeBody>();
-  const s3store = new Map<string, Uint8Array>();
+  const s3store = new Set<string>();
   let n = 0;
 
   const byEndpoint = (endpoint: string): FakeBody | undefined =>
@@ -56,7 +64,8 @@ export function installFakeMicrovm(): FakeMicrovm {
     },
     async runMicrovm(): Promise<MicrovmDescription> {
       const id = `mvm-${++n}`;
-      bodies.set(id, { id, endpoint: `${id}.fake.on.aws`, state: "RUNNING", fs: new Map() });
+      mkdirSync(join(root, id, "root"), { recursive: true });
+      bodies.set(id, { id, endpoint: `${id}.fake.on.aws`, state: "RUNNING", root: join(root, id) });
       self.runCount++;
       return { microvmId: id, endpoint: `${id}.fake.on.aws`, state: "RUNNING" };
     },
@@ -92,64 +101,12 @@ export function installFakeMicrovm(): FakeMicrovm {
     },
   };
 
-  function exec(body: FakeBody, cmd: string): { stdout: string; stderr: string; code: number; timedOut: boolean } {
+  function exec(body: FakeBody, cmd: string) {
     self.commands.push(cmd);
-    const ok = { stdout: "", stderr: "", code: 0, timedOut: false };
-    const sized = cmd.match(/wc -c < '([^']+)'$/);
-    if (sized) {
-      const v = body.fs.get(sized[1]!);
-      return v ? { ...ok, stdout: `${v.length}\n` } : { ...ok, code: 1, stderr: "no such file" };
-    }
-    const cut = cmd.match(/^dd if='([^']+)' of='([^']+)' bs=(\d+) skip=(\d+) count=1$/);
-    if (cut) {
-      const src = body.fs.get(cut[1]!);
-      if (!src) return { ...ok, code: 1, stderr: "dd: no such file" };
-      const bs = Number(cut[3]);
-      const skip = Number(cut[4]);
-      body.fs.set(cut[2]!, src.subarray(skip * bs, Math.min((skip + 1) * bs, src.length)));
-      return ok;
-    }
-    const appended = cmd.match(/^cat '([^']+)' >> '([^']+)' && rm -f '\1'$/);
-    if (appended) {
-      const part = body.fs.get(appended[1]!) ?? new Uint8Array(0);
-      body.fs.set(appended[2]!, Buffer.concat([body.fs.get(appended[2]!) ?? new Uint8Array(0), part]));
-      body.fs.delete(appended[1]!);
-      return ok;
-    }
-    const truncated = cmd.match(/^mkdir -p '[^']+' && : > '([^']+)'$/);
-    if (truncated) {
-      body.fs.set(truncated[1]!, new Uint8Array(0));
-      return ok;
-    }
-    if (cmd.includes("-cf '/tmp/agent-home.tar'")) {
-      const dump: Record<string, string> = {};
-      for (const [p, v] of body.fs)
-        if (p.startsWith("/root") && p !== "/tmp/agent-home.tar") dump[p] = Buffer.from(v).toString("base64");
-      body.fs.set("/tmp/agent-home.tar", enc(JSON.stringify(dump)));
-      return ok;
-    }
-    if (cmd.includes("tar -xf '/tmp/agent-home.tar'")) {
-      const blob = body.fs.get("/tmp/agent-home.tar");
-      if (blob) {
-        const dump = JSON.parse(Buffer.from(blob).toString("utf8")) as Record<string, string>;
-        for (const [p, b64] of Object.entries(dump)) body.fs.set(p, Buffer.from(b64, "base64"));
-      }
-      body.fs.delete("/tmp/agent-home.tar");
-      return ok;
-    }
-    if (cmd.startsWith("mkdir -p") || cmd.startsWith("rm -f") || cmd.startsWith("rm -rf")) {
-      if (cmd.startsWith("rm -f ")) for (const [, path] of cmd.matchAll(/'([^']+)'/g)) body.fs.delete(path!);
-      return ok;
-    }
-    if (cmd.includes("find ") && cmd.includes("-type f")) {
-      const files = [...body.fs.keys()]
-        .filter((p) => p.startsWith("/root/workspace/"))
-        .map((p) => p.slice("/root/workspace/".length));
-      return { ...ok, stdout: files.join("\n") };
-    }
-    const echo = cmd.match(/echo ([^\n;|&]+)\s*(?:\nQM_CMD_\w+\n\).*)?$/);
-    if (echo) return { ...ok, stdout: `${echo[1]!.trim()}\n` };
-    return ok;
+    const home = join(body.root, "root");
+    const guest = hostScript(cmd.replaceAll("/root", "/guest/root"), home, /\/guest/g, body.root);
+    const { stdout, stderr, exitCode } = runOnHost(body.root, guest);
+    return { stdout: stdout.toString(), stderr: stderr.toString(), code: exitCode, timedOut: false };
   }
 
   const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
@@ -164,62 +121,32 @@ export function installFakeMicrovm(): FakeMicrovm {
     if (u.pathname === "/health") return json(200, { ok: true, pid: 1 });
     const payload = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
     if (u.pathname === "/exec") return json(200, exec(body, String(payload.cmd).split("; ").slice(1).join("; ")));
+    const path = join(body.root, resolve("/", String(payload.path)));
     if (u.pathname === "/write") {
-      body.fs.set(String(payload.path), Buffer.from(String(payload.b64), "base64"));
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, Buffer.from(String(payload.b64), "base64"));
       return json(200, { ok: true });
     }
     if (u.pathname === "/read") {
-      const v = body.fs.get(String(payload.path));
-      return v ? json(200, { b64: Buffer.from(v).toString("base64") }) : json(404, { error: "not found" });
+      return existsSync(path)
+        ? json(200, { b64: readFileSync(path).toString("base64") })
+        : json(404, { error: "not found" });
     }
     return json(404, { error: "no route" });
   }) as unknown as typeof fetch;
 
-  const uploads = new Map<string, Map<number, Uint8Array>>();
-  const s3 = {
-    async send(cmd: unknown): Promise<unknown> {
-      const c = cmd as {
-        constructor: { name: string };
-        input: { Key: string; Body?: Uint8Array; UploadId?: string; PartNumber?: number };
-      };
-      const name = c.constructor.name;
-      if (name === "PutObjectCommand") {
-        s3store.set(c.input.Key, c.input.Body as Uint8Array);
-        return {};
-      }
-      if (name === "GetObjectCommand") {
-        if (self.failS3Reads) throw Object.assign(new Error("simulated S3 outage"), { name: "ServiceUnavailable" });
-        const v = s3store.get(c.input.Key);
-        if (!v) throw Object.assign(new Error("NoSuchKey"), { name: "NoSuchKey", $metadata: { httpStatusCode: 404 } });
-        return { Body: Readable.from([Buffer.from(v)]), ContentLength: v.length };
-      }
-      if (name === "DeleteObjectCommand") {
-        s3store.delete(c.input.Key);
-        return {};
-      }
-      if (name === "CreateMultipartUploadCommand") {
-        const UploadId = `upload-${uploads.size + 1}`;
-        uploads.set(UploadId, new Map());
-        return { UploadId };
-      }
-      if (name === "UploadPartCommand") {
-        uploads.get(c.input.UploadId!)!.set(c.input.PartNumber!, c.input.Body as Uint8Array);
-        return { ETag: `etag-${c.input.PartNumber}` };
-      }
-      if (name === "CompleteMultipartUploadCommand") {
-        const parts = uploads.get(c.input.UploadId!)!;
-        uploads.delete(c.input.UploadId!);
-        const ordered = [...parts.entries()].sort(([a], [b]) => a - b).map(([, bytes]) => bytes);
-        s3store.set(c.input.Key, Buffer.concat(ordered));
-        return {};
-      }
-      if (name === "AbortMultipartUploadCommand") {
-        uploads.delete(c.input.UploadId!);
-        return {};
-      }
-      throw new Error(`fake s3: unsupported command ${name}`);
+  const s3 = snapshotClient();
+  s3.middlewareStack.add(
+    (next, ctx) => async (args) => {
+      if (ctx.commandName === "HeadObjectCommand" && self.failS3Reads) throw new Error("simulated S3 outage");
+      const result = await next(args);
+      const key = (args.input as { Key: string }).Key;
+      if (ctx.commandName === "CompleteMultipartUploadCommand") s3store.add(key);
+      if (ctx.commandName === "DeleteObjectCommand") s3store.delete(key);
+      return result;
     },
-  };
+    { step: "initialize" },
+  );
 
   const self: FakeMicrovm = {
     api,
@@ -227,6 +154,7 @@ export function installFakeMicrovm(): FakeMicrovm {
     fetchImpl,
     bodies,
     s3store,
+    bucket: randomUUID(),
     commands: [],
     runCount: 0,
     failS3Reads: false,

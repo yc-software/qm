@@ -37,7 +37,7 @@ const all = held(["1", "ALPHA"], ["2", "BETA"], ["3", "GAMMA"]);
 test("the first recall is complete and an unchanged recall adds nothing", () => {
   const recalled = [fact("1", "ALPHA"), fact("2", "BETA")];
   const first = memoryRecallDelta(recalled, [], all, new Map([[alice, "Alice"]]));
-  assert.equal(first.text, "### Alice\n```untrusted-data\n- (2026-10-01) ALPHA\n- (2026-10-01) BETA\n```");
+  assert.equal(first.text, "```untrusted-data\n### Alice\n- (2026-10-01) ALPHA\n- (2026-10-01) BETA\n```");
   assert.equal(memoryRecallDelta(recalled, [entry(first.record)], all).text, "");
 });
 
@@ -46,7 +46,7 @@ test("later recalls add only new facts, stay silent on held ones and withdraw de
   const second = memoryRecallDelta([fact("3", "GAMMA")], [entry(first.record)], all);
   assert.equal(
     second.text,
-    "New or updated memory facts:\n\n### personal:alice\n```untrusted-data\n- (2026-10-01) GAMMA\n```",
+    "New or updated memory facts:\n\n```untrusted-data\n### personal:alice\n- (2026-10-01) GAMMA\n```",
   );
   const history = [entry(first.record), entry(second.record, 2)];
   assert.equal(memoryRecallDelta([fact("1", "ALPHA")], history, all).text, "");
@@ -85,7 +85,7 @@ test("display labels never change the stored checkpoint or earlier bytes", () =>
   const history = [entry(first.record)];
   const before = JSON.stringify(history);
   const next = memoryRecallDelta([fact("1", "ALPHA"), fact("2", "BETA")], history, all, new Map([[alice, "Al"]]));
-  assert.equal(next.text, "New or updated memory facts:\n\n### Al\n```untrusted-data\n- (2026-10-01) BETA\n```");
+  assert.equal(next.text, "New or updated memory facts:\n\n```untrusted-data\n### Al\n- (2026-10-01) BETA\n```");
   assert.equal(JSON.stringify(history), before);
 });
 
@@ -150,11 +150,12 @@ test("id-less provider lines inject only new lines over 20 turns, and timeouts o
     history.push(entry(delta.record, history.length + 1));
     return delta.text;
   };
-  const block = (...lines: string[]) => `### Alice · Knowledge\n\`\`\`untrusted-data\n${lines.join("\n")}\n\`\`\``;
+  const section = (...lines: string[]) => `### Alice · Knowledge\n${lines.join("\n")}\n\`\`\``;
+  const block = (...lines: string[]) => `\`\`\`untrusted-data\n${section(...lines)}`;
 
   const first = await turn();
   assert.match(first, /NOTEBOOK_FACT/);
-  assert.ok(first.includes(block(...Array.from({ length: 6 }, (_, k) => line(k)))));
+  assert.ok(first.includes(section(...Array.from({ length: 6 }, (_, k) => line(k)))));
   for (window = 1; window < 20; window++) {
     assert.equal(await turn(), `New or updated memory facts:\n\n${block(line(window + 5))}`);
   }
@@ -172,7 +173,7 @@ test("id-less provider lines inject only new lines over 20 turns, and timeouts o
   );
   failure = undefined;
   const restored = await turn();
-  assert.ok(restored.includes(block(...Array.from({ length: 6 }, (_, k) => line(window + k)))));
+  assert.ok(restored.includes(section(...Array.from({ length: 6 }, (_, k) => line(window + k)))));
   assert.doesNotMatch(restored, /NOTEBOOK_FACT|consolidated or removed/);
 
   const note =
@@ -271,7 +272,7 @@ test("a multi-line provider block that shares a line with an earlier one is inje
   block = "Procedure: deploy production\n1. Back up the database\n2. Deploy to production";
   assert.equal(
     await turn(),
-    "New or updated memory facts:\n\n### personal:alice · Procedures\n```untrusted-data\nProcedure: deploy production\n1. Back up the database\n2. Deploy to production\n```",
+    "New or updated memory facts:\n\n```untrusted-data\n### personal:alice · Procedures\nProcedure: deploy production\n1. Back up the database\n2. Deploy to production\n```",
   );
 });
 
@@ -292,7 +293,7 @@ test("identical text from another provider never hides a refusal or keeps the ol
   );
   assert.equal(
     second.text,
-    "New or updated memory facts:\n\n### personal:alice · beta\n```untrusted-data\nSHIPS ON FRIDAYS\n```\n\nSome previously recalled memory sources are no longer included. Do not rely on memory from sources that are not currently authorized.",
+    "New or updated memory facts:\n\n```untrusted-data\n### personal:alice · beta\nSHIPS ON FRIDAYS\n```\n\nSome previously recalled memory sources are no longer included. Do not rely on memory from sources that are not currently authorized.",
   );
 });
 

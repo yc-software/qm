@@ -3,6 +3,7 @@ import type { App } from "../../api/app-types.ts";
 import type { SurfaceContextQuery, SurfaceContextResult } from "../../reach/reach.ts";
 import type { ActorAssertion, Destination, TurnResult } from "../../types.ts";
 import type { SurfaceCache } from "../../surface-cache/surface-cache.ts";
+import type { Tenant } from "../../tenants/context.ts";
 import { inTenant } from "../../tenants/claim.ts";
 import { errMessage, reportFailureAs, swallow } from "../../util/errors.ts";
 import type { AddressFetch } from "../../util/network.ts";
@@ -72,6 +73,7 @@ export function createGenericChatInbound(deps: {
   turns: Pick<GenericChatTurns, "start">;
   onAction: (click: GenericChatActionClick) => Promise<void>;
   registerGroup: (
+    tenant: Tenant,
     groupId: string,
     principalIds: readonly string[] | undefined,
     observedAt: number,
@@ -135,17 +137,17 @@ export function createGenericChatInbound(deps: {
       return { status: 404, body: { error: "unknown_account" } };
     }
     if (event.origin !== undefined) event.account = genericChatAccount(event.account, event.origin);
-    return inTenant(tenant, (): Promise<Reply> => {
+    return inTenant(tenant, (token): Promise<Reply> => {
       switch (event.type) {
         case "reaction.added":
         case "reaction.removed":
-          return acceptReaction(event, observedAt);
+          return acceptReaction(token, event, observedAt);
         case "action.invoked":
-          return acceptAction(event, observedAt);
+          return acceptAction(token, event, observedAt);
         case "message.deleted":
-          return acceptDeletion(event, observedAt);
+          return acceptDeletion(token, event, observedAt);
         default:
-          return accept(event, observedAt);
+          return accept(token, event, observedAt);
       }
     });
   }
@@ -161,6 +163,7 @@ export function createGenericChatInbound(deps: {
   }
 
   async function participants(
+    tenant: Tenant,
     event: Pick<GenericChatEvent, "account" | "chat" | "protocol">,
     actorUser: GenericChatUser,
     observedAt: number,
@@ -190,7 +193,7 @@ export function createGenericChatInbound(deps: {
     } catch (error) {
       if (chat.kind === "group")
         await deps
-          .registerGroup(containerOf(event), undefined, observedAt)
+          .registerGroup(tenant, containerOf(event), undefined, observedAt)
           .catch((e) => swallow("generic-chat: invalidate group on classification failure", e));
       throw error;
     }
@@ -198,7 +201,7 @@ export function createGenericChatInbound(deps: {
     const guests = humans.filter((p) => p.isExternalGuest).length;
     const guestsWelcome = event.protocol === 2 && chat.kind === "group";
     if (chat.kind === "group" && (openGroup || guests > 0 || unlistedGuest || actorConflict || humans.length === 0))
-      await deps.registerGroup(containerOf(event), undefined, observedAt);
+      await deps.registerGroup(tenant, containerOf(event), undefined, observedAt);
     if ((guests && !guestsWelcome) || !listed || actorConflict) {
       console.log(
         `[${surface}] ignoring chat ${chat.id}: ${guests} member(s) not vouched for as internal, author listed: ${Boolean(listed)}`,
@@ -207,6 +210,7 @@ export function createGenericChatInbound(deps: {
     }
     if (chat.kind === "group" && !openGroup && !guests && humans.length > 0) {
       const persisted = await deps.registerGroup(
+        tenant,
         containerOf(event),
         humans.map((p) => p.externalId),
         observedAt,
@@ -276,9 +280,9 @@ export function createGenericChatInbound(deps: {
     };
   }
 
-  async function acceptAction(event: GenericChatActionEvent, observedAt: number) {
+  async function acceptAction(tenant: Tenant, event: GenericChatActionEvent, observedAt: number) {
     const { chat, action } = event;
-    const who = await participants(event, action.user, observedAt);
+    const who = await participants(tenant, event, action.user, observedAt);
     if (action.user.bot) return { status: 200, body: { ok: true, ignored: "bot_action" } };
     if ("ignored" in who) return { status: 200, body: { ok: true, ignored: who.ignored } };
     if (who.actor.isExternalGuest || who.openGroup) return { status: 200, body: { ok: true, ignored: "guest" } };
@@ -296,10 +300,10 @@ export function createGenericChatInbound(deps: {
     return { status: 200, body: { ok: true } };
   }
 
-  async function acceptReaction(event: GenericChatReactionEvent, observedAt: number) {
+  async function acceptReaction(tenant: Tenant, event: GenericChatReactionEvent, observedAt: number) {
     const { message, chat, reaction } = event;
     const added = event.type === "reaction.added";
-    const who = await participants(event, reaction.user, observedAt);
+    const who = await participants(tenant, event, reaction.user, observedAt);
     if (reaction.user.bot) return { status: 200, body: { ok: true, ignored: "bot_reaction" } };
     if ("ignored" in who) return { status: 200, body: { ok: true, ignored: who.ignored } };
     if (who.guests) return { status: 200, body: { ok: true, ignored: "guest_chat" } };
@@ -354,9 +358,9 @@ export function createGenericChatInbound(deps: {
     return { status: 200, body: { ok: true } };
   }
 
-  async function acceptDeletion(event: GenericChatEvent, observedAt: number): Promise<Reply> {
+  async function acceptDeletion(tenant: Tenant, event: GenericChatEvent, observedAt: number): Promise<Reply> {
     const { chat, message } = event;
-    const who = await participants(event, message.user, observedAt);
+    const who = await participants(tenant, event, message.user, observedAt);
     if ("ignored" in who) return { status: 200, body: { ok: true, ignored: who.ignored } };
     const container = containerOf(event);
     const known = await findMessage(cache, surface, container, message.id, { includeDeleted: true });
@@ -386,9 +390,9 @@ export function createGenericChatInbound(deps: {
     return { status: 200, body: { ok: true } };
   }
 
-  async function accept(event: GenericChatEvent, observedAt: number) {
+  async function accept(tenant: Tenant, event: GenericChatEvent, observedAt: number) {
     const { message, chat } = event;
-    const who = await participants(event, message.user, observedAt);
+    const who = await participants(tenant, event, message.user, observedAt);
     if ("ignored" in who) return { status: 200, body: { ok: true, ignored: who.ignored } };
     const { humans, listed, actor: author, guests, external } = who;
     const bot = listed.bot === true;

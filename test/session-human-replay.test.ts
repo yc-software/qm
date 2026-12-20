@@ -1,3 +1,4 @@
+import { seedMembers } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -12,7 +13,8 @@ import { personalScope } from "../src/types.ts";
 test("human child replay keeps one receipt across acknowledgement failure and a shared-chat roster change", async (t) => {
   const built = buildApp(testConfig({ openaiApiKey: "test-openai-key" }));
   t.after(() => built.runtime.stop());
-  await built.app.upsertDirectory(
+  await seedMembers(
+    built.app,
     ["owner", "sender", "new-member"].map((principalId) => ({
       principalId,
       displayName: principalId,

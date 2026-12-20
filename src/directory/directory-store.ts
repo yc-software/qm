@@ -122,6 +122,7 @@ export interface DirectoryStore {
     groupObservedIds?: string[],
   ): Promise<boolean>;
   upsertGroup(
+    tenant: Tenant,
     groupId: string,
     principalIds: readonly string[] | undefined,
     surface: string,
@@ -142,7 +143,7 @@ export interface DirectoryStore {
     isActiveMember?: (principalId: string) => boolean,
     readableBots?: readonly { id: string; name: string }[],
   ): Promise<Map<ScopeId, MemberRecallRoom>>;
-  setWorkspace(meta: DirectoryMeta): Promise<void>;
+  setWorkspace(tenant: Tenant, meta: DirectoryMeta): Promise<void>;
   meta(): Promise<DirectoryMeta>;
   tenantsForEmail?(email: string): Promise<SignInTenant[]>;
   tenantsForPrincipal?(principal: string): Promise<SignInTenant[]>;

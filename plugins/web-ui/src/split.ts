@@ -3,7 +3,7 @@ import { preserveTranscriptScroll } from "./transcript-viewport";
 import { swallow, swallowAs } from "../../chassis/src/errors.ts";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { ref } from "lit/directives/ref.js";
-import { Archive, ArrowUpLeft, ChevronDown, Columns2, Link, Maximize2, Rows2, Shrink, X } from "lucide";
+import { Archive, ArrowUpLeft, ChevronDown, Columns2, Eraser, Link, Maximize2, Rows2, Shrink, X } from "lucide";
 import {
   createDockview,
   type DockviewApi,
@@ -38,6 +38,8 @@ import { paneKindEntry } from "./pane-kinds";
 import { focusComposerOnPaneClick, focusPaneComposer, preservingFocus } from "./pane-focus";
 import { tip } from "./tooltip";
 import { personaName, sessionPersonaChip } from "./personas";
+import { botDetailsShown, isMainChat, sessionBot, type RailBot } from "./bot-details";
+import { BotChip } from "./bot-header";
 import { fireAndForgetMark } from "./fire-and-forget";
 import { icon } from "./icons";
 import { contextScope, contextsState, scopeCrumb } from "./contexts";
@@ -61,6 +63,7 @@ import {
   sessionsState,
   sessionTitle,
   archiveSessionById,
+  clearMainChatById,
   workingMark,
   backgroundIcons,
 } from "./sessions";
@@ -192,6 +195,7 @@ function buildDock(): DockviewApi {
     disableTabsOverflowList: true,
     createComponent: () => new PaneContent(),
     createTabComponent: () => new PaneTab(),
+    createLeftHeaderActionComponent: () => new BotChip(paneBot),
     createRightHeaderActionComponent: () => new GroupActions(),
     createPrefixHeaderActionComponent: () => new StripDrop(),
     singleTabMode: "fullwidth",
@@ -284,6 +288,7 @@ function disposeDock(): void {
   paneContents.clear();
   paneTabs.clear();
   groupActions.clear();
+  BotChip.groups.clear();
   stripDrops.clear();
   toastEl = null;
 }
@@ -812,8 +817,9 @@ function computeHeaderSignature(): string {
       const parent = session?.parentSessionId
         ? sessionsState.list.find((row) => row.id === session.parentSessionId)
         : undefined;
-      return `${p.id}|${session?.id ?? ""}|${paneCrumb(p) ?? ""}|${paneTitle(p)}|${paneIsWorking(p)}|${paneBackground(p)?.label ?? ""}|${paneKindBadge(p)}|${session?.parentSessionId ?? ""}|${parent?.title ?? ""}|${session?.personaId ? personaName(session.personaId) : ""}|${session?.fireAndForget ? "fire" : ""}|${paneHeaderExtraKey(session?.id)}`;
+      return `${p.id}|${session?.id ?? ""}|${paneCrumb(p) ?? ""}|${paneTitle(p)}|${paneIsWorking(p)}|${paneBackground(p)?.label ?? ""}|${paneKindBadge(p)}|${session?.parentSessionId ?? ""}|${parent?.title ?? ""}|${session?.personaId ? personaName(session.personaId) : ""}|${session?.fireAndForget ? "fire" : ""}|${paneHeaderExtraKey(session?.id)}|${paneBot(p)?.name ?? ""}`;
     })
+    .concat(botDetailsShown() ? "details" : "")
     .join("~");
 }
 
@@ -859,11 +865,24 @@ export function focusedPaneSession(): CoreSession | undefined {
   return panel ? paneSession(panel) : undefined;
 }
 
+function headerSession(panel: IDockviewPanel): CoreSession | undefined {
+  const params = panelParams(panel);
+  const opening = sessionsState.openingKey;
+  if (params.sessionId || !opening || dockApi?.panels.length !== 1 || paneKindEntry(params)) return paneSession(panel);
+  return sessionsState.list.find((s) => s.id === opening);
+}
+
+function paneBot(panel: IDockviewPanel | null): RailBot | undefined {
+  if (!panel || dockApi?.panels.length !== 1 || paneKindEntry(panelParams(panel))) return undefined;
+  const session = headerSession(panel);
+  return session && !paneHeaderExtraKey(session.id) ? sessionBot(session) : undefined;
+}
+
 function paneTitle(panel: IDockviewPanel): string {
   const params = panelParams(panel);
   const entry = paneKindEntry(params);
   if (entry) return entry.kind.title(entry.id);
-  const session = paneSession(panel);
+  const session = headerSession(panel);
   if (session) return sessionTitle(session);
   return params.sessionId ? "Conversation" : "New session";
 }
@@ -1059,13 +1078,15 @@ class PaneContent implements IContentRenderer {
 
 function sessionParent(sessionId: string): CoreSession | undefined {
   const parentId = sessionsState.list.find((row) => row.id === sessionId)?.parentSessionId;
-  return parentId ? sessionsState.list.find((row) => row.id === parentId) : undefined;
+  const parent = parentId ? sessionsState.list.find((row) => row.id === parentId) : undefined;
+  return parent && isMainChat(parent) ? undefined : parent;
 }
 
 type SessionAction = { label: string; aria?: string; glyph: Parameters<typeof icon>[0]; cls?: string; run: () => void };
 
 function sessionActionItems(sessionId: string, panelId: string): SessionAction[] {
   const parent = sessionParent(sessionId);
+  const session = sessionsState.list.find((row) => row.id === sessionId);
   const items: SessionAction[] = [];
   if (parent) {
     items.push({
@@ -1087,14 +1108,23 @@ function sessionActionItems(sessionId: string, panelId: string): SessionAction[]
         void openSessionShare(sessionId);
       },
     },
-    {
-      label: "Archive session",
-      glyph: Archive,
-      cls: "split-tab-archive",
-      run: () => {
-        archiveSessionById(sessionId);
-      },
-    },
+    session && isMainChat(session)
+      ? {
+          label: "Clear chat",
+          glyph: Eraser,
+          cls: "split-tab-clear",
+          run: () => {
+            void clearMainChatById(sessionId);
+          },
+        }
+      : {
+          label: "Archive session",
+          glyph: Archive,
+          cls: "split-tab-archive",
+          run: () => {
+            archiveSessionById(sessionId);
+          },
+        },
   );
   return items;
 }
@@ -1198,6 +1228,8 @@ class PaneTab implements ITabRenderer {
     const background = paneBackground(panel);
     const sessionId = panelParams(panel).sessionId ?? paneSession(panel)?.id;
     const parent = sessionId ? sessionParent(sessionId) : undefined;
+    const shown = headerSession(panel);
+    const named = !(shown && paneBot(panel) && isMainChat(shown));
     render(
       html`
         ${working ? workingMark() : nothing}
@@ -1225,8 +1257,8 @@ class PaneTab implements ITabRenderer {
                 ><span class="split-pane-crumb-sep">/</span>`
             : nothing
         }
-        <span class="split-pane-title-text" dir="auto">${title}</span>
-        ${paneHeaderExtra(paneSession(panel)?.id) ?? sessionPersonaChip(paneSession(panel))}
+        ${named ? html`<span class="split-pane-title-text" dir="auto">${title}</span>` : nothing}
+        ${paneHeaderExtra(paneSession(panel)?.id) ?? (paneBot(panel) ? nothing : sessionPersonaChip(paneSession(panel)))}
         ${paneSession(panel)?.fireAndForget ? fireAndForgetMark() : nothing}
         ${
           background
@@ -1377,6 +1409,7 @@ class GroupActions implements IHeaderActionsRenderer {
     const sessionId =
       panel && !paneKindEntry(panelParams(panel)) ? (panelParams(panel).sessionId ?? paneSession(panel)?.id) : null;
     const maximized = props.api.isMaximized();
+    BotChip.groups.get(props.group.id)?.draw(panel);
     if (single) this.menuOpen = false;
     const closeMenu = (): void => {
       this.menuOpen = false;

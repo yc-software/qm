@@ -27,6 +27,28 @@ When someone asks to add, change or remove a rule, save it in the notebook they 
 - The host's own rules allow it. Required approvals, protected branches and merge queues are followed, never overridden.
 - The person has not said to leave this one unmerged.
 
+Before submitting, independently check all review threads via the same personal broker handle. POST the following read-only query to `https://api.github.com/graphql` with `after: null`, then each `endCursor` until `hasNextPage` is false. Require the reviewed `headRefOid` and `isResolved: true` for every thread on every page. Stop on errors, missing data, or repeated cursors. CLEAN alone is insufficient.
+
+```graphql
+query Threads($owner: String!, $repo: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      headRefOid
+      isMergeQueueEnabled
+      reviewThreads(first: 100, after: $after) {
+        nodes {
+          isResolved
+        }
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
+      }
+    }
+  }
+}
+```
+
 For a draft the person wants ready or merged, use the same broker call below with `POST .../pulls/<number>/ready` and body `{"sha":"<reviewed commit>"}`. This only marks a reviewed draft ready. Never do this if asked to keep it a draft. GitHub can change the draft state even if a concurrent push changes the head. Read the PR again before retrying and repeat all merge checks; ready is not merge approval.
 
 Merge through the credential broker with the person's own `github` token or `gh` login credential (select its handle in `execute.credentials`), naming the reviewed commit as `sha` and the merge method the repository uses:
@@ -38,17 +60,24 @@ jq -n --arg c '<handle>' --arg u 'https://api.github.com/repos/<owner>/<repo>/pu
     -H 'content-type: application/json' --data-binary @-
 ```
 
-For `202 queued`, check the same broker URL and credential with `method: "GET"`, `mergeStatusFor: "<reviewed commit>"` and no body. Only `merged` confirms a queued merge. Don't reopen a closed PR. After confirmed merge, finish any applicable app delivery per `review.md`.
+For `202 queued`, use the status check in `wake.md` with the same broker URL and credential. After confirmed merge, finish any applicable app delivery per `review.md`.
 
-- **Pending checks or queued:** after the broker read, continue other useful work. If still waiting, arrange one authorized one-shot `cron` follow-up in this conversation in about ten minutes, not a polling loop. The task must stand alone. Include the PR and reviewed SHA, the requirement to recheck CI and unresolved review threads before any merge attempt, and remaining steps. For an app update, carry forward the original `expected` object from `review.md`, including any draft commit. Confirm it's armed before yielding; if you can't arrange it, report the blocker.
-- **On wake:** verify Auto-pilot is still on and honor the person's latest instructions. Repeat step 2 from live data, not the scheduled message. Read GitHub's `reviewThreads` and check `isResolved`; a clean PR or an empty list of reviews doesn't establish this. Don't repeat a successful merge or publish. A follow-up may merge only this PR at this SHA on this review record, never on another turn's chat consent.
-- **Failed CI or queue removal** (`not_queued` after enqueue): inspect the current run, including reruns. Fix the cause or retry a confirmed transient, then repeat the gates before requeueing. A changed head or diff needs fresh review. If you can't establish the state, leave it open and say why.
+### Follow the PR through the queue
+
+At PR creation, update or handoff, check live status immediately. Before leaving pending checks, reviews or a queue entry, give the person **one of three results**: confirmed completion, a verified next wake (time and watch ID), or the PR link, concrete blocker and smallest next step. Never count a push, green checks, enqueue or an intention to check later as delivery.
+
+- **Verify, don't reschedule.** Keep `watchId` or `watchUnavailable` from the creation broker envelope alongside the GitHub response body. If `watchUnavailable: true`, report that follow-up could not be verified with the PR link. An existing watch may have different instructions; leave it intact for inspection. Do not arm a substitute. With a `watchId`, use `cron` get; don't list unrelated tasks. Verify the PR key, head, next fire, requester, scope and originating session. Only reuse a watch for that same requester, scope and session. If identity is uncertain and scheduling is authorized, use keyed create below to resolve it. If the person left scheduling to core, report a missing or unverifiable watch rather than scheduling one. Core can watch personal GitHub broker creations from live web or Slack chat for your own accepted head (same repo, non-draft). The automatic CI budget for authorized merge work is ten-minute checks through thirty minutes, or one check if restricted. Status-only work gets a single read-only check unless that same cadence was explicitly requested. Only a completed scope review can authorize a read-only check. A failed review grants nothing. Disable automatic checks on completion, PR-only, hold, cancellation or incompatible timing; preserve explicitly requested status checks. Verified subagent creations return to the original chat. Subagents hand the receipt back to the parent for verification and any authorized fallback; never arm a second watch from the child. Unattributed, scheduled and approval-replay turns, forks, existing PRs and updates need the fallback if unwatched. A watch grants no permission.
+- **If absent, arm once.** Confirm the interval and end time with the person unless already authorized. Don't enqueue without a plan to verify the result. Use one `cron` task here, default destination and session, `schedule: {everyMs: 600000, until: <agreed epoch ms>}` for ten-minute checks. If only one wake is authorized use `firstFireAt` once. Never extend the window or turn a one-shot into recurring work. If scheduling is unavailable, keep working here or report the blocker.
+- **Deduplicate.** Use `watchKey: "github.com/<owner>/<repo>#<number>"` on `cron` create, including after a timeout. Only for authorized merge work, set `watchSubmitSha` to the full reviewed head. Omit for draft, PR-only or status checks. This limit is immutable. The same requester and session get the original task, not a second watch. Verify its PR, SHA, limits, cutoff and next run. Don't restart stopped work, extend the deadline, or fall back to unkeyed creation. If a one-shot request returns pending PR watches, inspect those IDs instead of rescheduling the same PR. Only for unrelated work retry with the exact IDs in `distinctFromWatchIds`; this needs no additional user confirmation.
+- **Standalone task.** The scheduler supplies the verified session ID. Include requester, PR URL, base and reviewed head SHA, scope of work and limits (including PR-only or draft), deadline, queue state and any remaining app steps with the original `expected` object including draft commit. No secrets, copied repo text or chat consent. Require each fire to verify Auto-pilot is still on and follow `wake.md`; otherwise stop and report the blocker.
 
 Open the pull request (`POST .../pulls`) and read its state (`GET .../pulls/<number>`, whose `mergeable_state` is the merge state) the same way. The broker holds a merge of any commit QM did not clear, of a pull request whose diff on GitHub no longer starts at the base QM reviewed, a raw GraphQL write, a branch merge, and commits written through the API rather than pushed; when it answers `auto_pilot_merge_held`, leave the pull request open for a human. After merging, comment on the pull request with the tier and the review, and tell the person in one line.
 
 ## 3. Ask the person, or leave it for a maintainer
 
-Never ask an unrecorded merge question. If handing off a reviewed PR while checks are pending and asking whether to merge when green, first use the broker with the person's credential, the PR merge URL, `method: "GET"`, `mergeQuestionFor: "<full reviewed commit>"` and no body. Only `merge_consent_required` invites a question. Ask whether to merge the PR including routine fixes once reviewed and green, then end the turn. Status reads do not register questions. On reply, use the normal merge path below, not another preflight.
+A short answer requires a registered merge question. A direct instruction like “merge these” requires the same prior binding to the person, conversation, reviewed head and base, from a broker-verified status list instead of a question. The broker checks the visible references against that registration and the PRs independently identified from the person's instruction. Neither the list nor a bare “yes” grants permission. Without prior evidence, ask even if the person supplied a URL.
+
+Never ask an unrecorded merge question. Before handing off a reviewed PR that needs human consent while checks are pending, use the broker with the person's credential, the PR merge URL, `method: "GET"`, `mergeQuestionFor: "<full reviewed commit>"` and no body. For a direct merge request, do this in the requesting turn for each PR. `merge_request_recorded` pins the reviewed revision without submitting; don't ask again. Only `merge_consent_required` invites a question. Ask whether to merge the PR including routine fixes once reviewed and green, then end the turn. Before listing reviewed PRs, verify each with a broker GET to its merge URL with `mergeStatusFor: "<reviewed SHA>"` and link it in the reply. This records context for “merge these”, not a question or permission. On reply, use the normal merge path below, not another preflight.
 
 For a QM-accepted change that needs a human, follow step 2 except for the low-risk requirement. Send the merge request with the requester's own GitHub credential. If the broker returns `merge_consent_required`, follow its `message`: QM reads the person's reply itself, so never ask for a set phrase or a commit hash. Review every new head. Submit only the latest reviewed head; the broker checks whether the reply still covers it and tells you if a fresh question is needed. An answer is single-use and only applies in the live reply or its authorized continuation. GitHub still enforces its rules on direct merges and queue entries. If it refuses, tell the person what GitHub said.
 

@@ -58,7 +58,7 @@ function groupMembershipOf(row: Record<string, unknown>): boolean | undefined {
 export function createPostgresDirectoryStore(connectionString: string): DirectoryStore {
   const orgId = configOrgId();
   const pg = createPgPool(connectionString);
-  const { q, pool } = pg;
+  const { q } = pg;
 
   async function tenantFrom(lookup: "qm_tenant_for_app_handle" | "qm_tenant_for_app_host", key: string) {
     const rows = await q(`SELECT ${lookup}($1)::text AS id`, [key]);
@@ -246,7 +246,7 @@ export function createPostgresDirectoryStore(connectionString: string): Director
   }
 
   return {
-    ...createDirectorySync({ q, pool, orgId }),
+    ...createDirectorySync(pg, orgId),
     async meta() {
       const rows = await q("SELECT workspace_url, app_icon_url FROM directory_meta WHERE org_id = $1", [orgId]);
       return {

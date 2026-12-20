@@ -1,3 +1,4 @@
+import { channelPair, publicRoom, storeChannels } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { test } from "node:test";
@@ -39,15 +40,10 @@ async function start(
   });
   const built = buildApp(config);
   await built.config.setConnectorClient("org:default-org", "google", { clientId: "gid", clientSecret: "gsecret" });
-  await built.directory.replaceChannels(
-    [
-      { channelId: "C1", name: "consent", isPrivate: false },
-      { channelId: "C9", name: "connectors", isPrivate: false },
-    ],
-    [
-      { channelId: "C1", principalId: "U1" },
-      { channelId: "C9", principalId: "U1" },
-    ],
+  await storeChannels(
+    built.directory,
+    [publicRoom("C1", "consent"), publicRoom("C9", "connectors")],
+    [channelPair("C1", "U1"), channelPair("C9", "U1")],
   );
   const runs = liveRunStore(built.runs);
   const signOff = signOffs(built.sessions);

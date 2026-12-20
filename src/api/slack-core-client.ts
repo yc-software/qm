@@ -48,7 +48,7 @@ import type { RuntimeChoice } from "../agent/agent.ts";
 import { modelDisplayName } from "../model/pi-models.ts";
 import type { ConversationEvent } from "../loops/sources/adapter.ts";
 import { slackConversationRef } from "../loops/sources/slack.ts";
-import { ambientTenant } from "../tenants/context.ts";
+import { ambientTenant, type Tenant } from "../tenants/context.ts";
 import type { DeliveryLane, SlackDeliveryJobs } from "../slack/delivery-jobs.ts";
 
 interface StoredApprovalView extends Omit<PendingApproval, "reason"> {
@@ -111,8 +111,9 @@ export interface SlackCoreClient {
   ackRunDelivery(runId: string): Promise<void>;
   reportRunEditRef(runId: string, editRef: string): Promise<void>;
   getApproval(requestId: string): Promise<StoredApprovalView | null>;
-  pushDirectory(body: DirectoryPush): Promise<boolean>;
+  pushDirectory(body: DirectoryPush, tenant: Tenant): Promise<boolean>;
   registerGroupRoster(
+    tenant: Tenant,
     groupId: string,
     principalIds: readonly string[] | undefined,
     observedAt: number,
@@ -343,9 +344,12 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
       };
     },
 
-    async pushDirectory(body) {
+    async pushDirectory(body, tenant) {
       if (body.workspaceUrl)
-        await deps.app.setDirectoryWorkspace({ workspaceUrl: body.workspaceUrl, appIconUrl: body.appIconUrl ?? null });
+        await deps.app.setDirectoryWorkspace(tenant, {
+          workspaceUrl: body.workspaceUrl,
+          appIconUrl: body.appIconUrl ?? null,
+        });
       let applied = true;
       if (body.members) applied = (await deps.app.upsertDirectory(body.members, body.membersSyncedAt)) && applied;
       if (body.channels) {
@@ -372,8 +376,8 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
       return applied;
     },
 
-    registerGroupRoster(groupId, principalIds, observedAt) {
-      return deps.app.registerGroupRoster(groupId, principalIds, observedAt);
+    registerGroupRoster(tenant, groupId, principalIds, observedAt) {
+      return deps.app.registerGroupRoster(tenant, groupId, principalIds, observedAt);
     },
 
     serveDeliveries(tenant, lane) {

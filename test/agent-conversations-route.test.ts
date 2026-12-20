@@ -1,3 +1,4 @@
+import { channelPair, privateRoom, seedChannels, seedMembers, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import { describe, it, before, after, test } from "node:test";
 import assert from "node:assert/strict";
@@ -156,11 +157,8 @@ describe("agent conversations self-API", async () => {
   });
 
   it("new sessions in a channel seed their turn on that channel", async () => {
-    await built.app.upsertDirectory([{ principalId: "U1", displayName: "User One", type: "internal" }]);
-    await built.app.upsertChannels(
-      [{ channelId: "C1", name: "engineering", isPrivate: true }],
-      [{ channelId: "C1", principalId: "U1" }],
-    );
+    await seedMembers(built.app, [testMember("U1", "User One")]);
+    await seedChannels(built.app, [privateRoom("C1", "engineering")], [channelPair("C1", "U1")]);
     const out = await startSession(built.app, built.sessions, "U1", {
       scopeId: scopeId("channel", "C1"),
       text: "investigate the channel deployment",
@@ -399,16 +397,11 @@ describe("agent conversations self-API", async () => {
 
   it("enforces audience bounds across internal rooms, guest rooms, cross-scope turns, and unattested tokens", async () => {
     const room = scopeId("channel", "C-CONV");
-    await built.app.upsertDirectory([{ principalId: "U1", displayName: "Alice", type: "internal" }]);
-    await built.app.upsertChannels(
-      [
-        { channelId: "C-CONV", name: "conv", isPrivate: true },
-        { channelId: "C-CONV-OTHER", name: "conv-other", isPrivate: true },
-      ],
-      [
-        { channelId: "C-CONV", principalId: "U1" },
-        { channelId: "C-CONV-OTHER", principalId: "U1" },
-      ],
+    await seedMembers(built.app, [testMember("U1", "Alice")]);
+    await seedChannels(
+      built.app,
+      [privateRoom("C-CONV", "conv"), privateRoom("C-CONV-OTHER", "conv-other")],
+      [channelPair("C-CONV", "U1"), channelPair("C-CONV-OTHER", "U1")],
     );
     const ch = (channelRef: string, threadRef: string, surface = "test", origin?: { kind: "automation" }) =>
       built.app.turn({
@@ -507,7 +500,10 @@ describe("agent conversations self-API", async () => {
     });
     await built.identity.refresh(true);
     const people = ["alice@example.com", "U2", "U3"].map((id) => ({ id, type: "internal" as const }));
-    await built.app.upsertDirectory(people.map(({ id, type }) => ({ principalId: id, displayName: id, type })));
+    await seedMembers(
+      built.app,
+      people.map(({ id, type }) => ({ principalId: id, displayName: id, type })),
+    );
     await Promise.all([built.sessions.addParticipant(rB, "U2"), built.sessions.addParticipant(rSlackChild, "U2")]);
     const bigRun = await built.runs.enqueue({
       sessionId: "ch:C-CONV:1",
@@ -534,9 +530,10 @@ describe("agent conversations self-API", async () => {
       ["purged-run", ["alice@example.com", "U2"], { sessionId: rA, runId: "missing-run" }, [rA], [rA]],
       ["no-session-id", ["alice@example.com", "U2", "U3"], {}, [], [rFire]],
     ] as Array<[string, string[], Record<string, unknown>, string[], string[]]>) {
-      await built.app.upsertChannels(
-        [{ channelId: "C-CONV", name: "conv", isPrivate: true }],
-        roster.map((principalId) => ({ channelId: "C-CONV", principalId })),
+      await seedChannels(
+        built.app,
+        [privateRoom("C-CONV", "conv")],
+        roster.map((principalId) => channelPair("C-CONV", principalId)),
         Date.now(),
         ["C-CONV"],
       );
@@ -635,18 +632,19 @@ test("native session tools enforce live room audience, person-key matching, meta
     linkedBy: "a",
   });
   await built.identity.refresh(true);
-  await built.app.upsertDirectory([
-    { principalId: "alice@example.com", displayName: "Alice", type: "internal" },
-    { principalId: "U2", displayName: "Bob", type: "internal" },
-    { principalId: "U3", displayName: "Carol", type: "internal" },
+  await seedMembers(built.app, [
+    testMember("alice@example.com", "Alice"),
+    testMember("U2", "Bob"),
+    testMember("U3", "Carol"),
     { principalId: "G1", displayName: "Guest", type: "guest" },
   ]);
   const ch = "C-LIVE";
   const room = scopeId("channel", ch);
   const syncRoom = (ids: string[], rosters: string[] = [ch], isExternal = false) =>
-    built.app.upsertChannels(
+    seedChannels(
+      built.app,
       [{ channelId: ch, name: "live", isPrivate: true, isExternal }],
-      ids.map((principalId) => ({ channelId: ch, principalId })),
+      ids.map((principalId) => channelPair(ch, principalId)),
       Date.now(),
       rosters,
     );

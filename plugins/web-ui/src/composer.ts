@@ -1450,7 +1450,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     if (!sessionId || options.prepareSubmit || last?.role !== "assistant" || composerState.attachments.length)
       return null;
     if (agent.state.isStreaming || ctx.chat.hasLiveRun()) return null;
-    const replyKey = `${messages.length}:${(last as { ts?: string }).ts ?? ""}`;
+    const replyKey = `${ctx.chat.state.transcriptAnchorSeq}:${messages.length}:${(last as { ts?: string }).ts ?? ""}`;
     return nextPromptSuggestion(sessionId, replyKey, () => {
       if (agent === ctx.chat.state.agent && !composerState.draft) ctx.chat.drawActiveChat(agent);
     });

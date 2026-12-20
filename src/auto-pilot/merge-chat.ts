@@ -5,7 +5,7 @@ import type { ChatInput, RunSignalStore } from "../runs/run-signal-store.ts";
 import type { Run } from "../runs/run-store.ts";
 import { isHidden, isOverheard, isUserItem, messageTs, typedBy, type Item } from "../sessions/items.ts";
 import { visibleMessages } from "../sessions/session-share.ts";
-import { PARENT_INTERRUPT } from "../sessions/session-syscalls.ts";
+import { PARENT_INTERRUPT, USER_STOP, USER_STOP_ALL } from "../sessions/session-syscalls.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { Tenant } from "../tenants/context.ts";
 
@@ -48,13 +48,21 @@ export async function chatBefore(
       }
       const start = shown.findIndex((message) => message.turnId === questionRunId && message.role === "assistant");
       if (start < 0) return { why: "the question disappeared when reading the full turn" } as const;
-      const text = shown
-        .slice(start)
+      const context = shown.slice(start);
+      const text = context
         .map((message) => `${message.role === "assistant" ? "QM" : "Person"}: ${message.text}`)
         .join("\n\n");
-      return { text, questionRunId, sessionId: session.id, reply };
+      return {
+        text,
+        questionRunId,
+        posts: context
+          .slice(context.findLastIndex((m) => m.role === "user") + 1)
+          .filter((m) => m.turnId === questionRunId),
+        sessionId: session.id,
+        reply,
+      };
     }
-    if (!startSeq) return { why: "no visible merge question precedes the reply" } as const;
+    if (!startSeq) return { why: "no visible merge question or status precedes the reply" } as const;
     beforeSeq = startSeq;
     if (!page.length) span *= 2;
   }
@@ -86,12 +94,32 @@ export async function followUps(
   { sessionId, reply }: { sessionId: string; reply: Item },
   run: Run,
   replied: Run,
+  signal?: AbortSignal,
 ): Promise<
-  { evidence: Reply[]; inputs: ChatInput[]; lastUserItem: Item; completed: Record<string, number> } | { why: string }
+  | { evidence: Reply[]; inputs: ChatInput[]; lastUserItem: Item; completed: Record<string, number> }
+  | { why: string; stopped?: true }
 > {
   const { actor, conversation, text } = replied.request;
-  const items = await sessions.getItems(sessionId, { sinceSeq: reply.seq, messagesOnly: "user" });
-  const [original, ...later] = items.filter(spoke);
+  const pages: Item[][] = [];
+  let lastUserItem: Item | undefined;
+  for (let beforeSeq: number | undefined; ;) {
+    signal?.throwIfAborted();
+    const page = await sessions.getItems(sessionId, {
+      sinceSeq: reply.seq,
+      ...(beforeSeq === undefined ? {} : { beforeSeq }),
+      messagesOnly: "user",
+      limit: CHAT_PAGE,
+    });
+    const first = page[0]?.seq;
+    if (first === undefined || (beforeSeq !== undefined && first >= beforeSeq))
+      return { why: "Incomplete follow-up evidence" };
+    lastUserItem ??= page.at(-1);
+    pages.push(page.filter(spoke));
+    if (first === reply.seq) break;
+    if (page.length < CHAT_PAGE) return { why: "Missing original message" };
+    beforeSeq = first;
+  }
+  const [original, ...later] = pages.reverse().flat();
   if (
     original?.kind !== "UserMessage" ||
     original.turnId !== replied.id ||
@@ -128,6 +156,7 @@ export async function followUps(
         input.reason === PARENT_INTERRUPT
       )
         continue;
+      if (input.reason === USER_STOP || input.reason === USER_STOP_ALL) return { why: input.reason, stopped: true };
       return { why: "the run was stopped" };
     }
     if (kind === "unknown") return { why: "unverified steering receipt" };
@@ -208,5 +237,5 @@ export async function followUps(
   );
   replies.unshift({ id: original.turnId, text: original.text, at: replied.createdAt, confirmed: true, queue: null });
   const evidence = replies.map(({ id, text, confirmed }) => ({ id, text, confirmed }));
-  return { evidence, inputs, lastUserItem: items.at(-1)!, completed };
+  return { evidence, inputs, lastUserItem: lastUserItem!, completed };
 }
