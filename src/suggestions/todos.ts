@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { validIcon } from "../../plugins/chassis/src/suggested-activities.ts";
+import { validActivityIcon } from "../../plugins/chassis/src/suggested-activities.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { CronStore } from "../cron/cron-store.ts";
@@ -57,7 +57,7 @@ const todoList = z
       id: z.string().min(1),
       title: z.string().trim().min(1),
       prompt: z.string().trim().min(1),
-      icon: z.string().refine(validIcon),
+      icon: z.string().refine(validActivityIcon),
       source: z.string().trim().min(1),
     }),
   )
