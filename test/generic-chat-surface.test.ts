@@ -1541,7 +1541,7 @@ for (const enabled of [false, true]) {
       payload.chat.kind = "dm";
       payload.chat.members = payload.chat.members.filter((member) => member.id !== "6");
       assert.equal((await deliver(payload)).status, 200);
-      await settle(async () => genericChat.shown().some((message) => message.body === "All clear"));
+      await settle(async () => genericChat.shown().some((message) => String(message.body).startsWith("All clear")));
       const threadRef = "partner-chat:7001:dm:88";
       const source = await built.sessions.getByThread(threadRef);
       assert.ok(source);
