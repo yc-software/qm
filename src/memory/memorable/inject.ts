@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { headSlice } from "../../util/text.ts";
 
 const MAX_INJECTION_CHARS = 8_000;
 const MAX_TASK_CHARS = 16_000;
@@ -25,13 +26,6 @@ const CONTROL_CHARS = /[\x00-\x08\x0b-\x1a\x1c-\x1f\x7f]/g;
 
 export function stripTerminalControl(text: string): string {
   return text.replace(ESCAPE_SEQUENCES, "").replace(CONTROL_CHARS, "");
-}
-
-export function clampChars(text: string, max: number): string {
-  if (text.length <= max) return text;
-  const cut = text.slice(0, max);
-  const last = cut.charCodeAt(cut.length - 1);
-  return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut;
 }
 
 export function memorableInject(
@@ -78,6 +72,6 @@ export function memorableInject(
       finish(usable ? text : null);
     });
     child.stdin.on("error", () => {});
-    child.stdin.end(clampChars(stripTerminalControl(task), MAX_TASK_CHARS));
+    child.stdin.end(headSlice(stripTerminalControl(task), MAX_TASK_CHARS));
   });
 }
