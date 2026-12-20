@@ -21,7 +21,7 @@ interface GovernorAction {
   recommendation?: string;
 }
 
-export interface GovernorVerdict {
+interface LoopGovernorVerdict {
   health: LoopHealth;
   reason?: string;
   actions: GovernorAction[];
@@ -47,7 +47,7 @@ function returnRate(vitals: LoopVitals): number {
   return vitals.decidedOutputs === 0 ? 0 : vitals.returnedOutputs / vitals.decidedOutputs;
 }
 
-export function evaluateGovernor(loop: Loop, vitals: LoopVitals, now: number): GovernorVerdict {
+export function evaluateGovernor(loop: Loop, vitals: LoopVitals, now: number): LoopGovernorVerdict {
   const config = { ...DEFAULTS, ...loop.governor };
   const caps = loop.caps;
   const actions: GovernorAction[] = [];
