@@ -1,5 +1,6 @@
 import { wireRunResultDeliveries, runResultDelivery } from "../src/delivery/run-result-delivery.ts";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { createControlService } from "../src/api/control-service.ts";
 import { deliveryCandidatesFor } from "../src/core/orchestrator/turn-helpers.ts";
 import { jsonbStringify } from "../src/util/text.ts";
@@ -764,6 +765,7 @@ test("nested delegated work retains the reminder destination without exposing su
     createCron: async (input: unknown) => ({ id: "reminder", ...(input as object) }),
   } as never);
   const reminder = await control.createCron(
+    testTenant,
     { schedule: { firstFireAt: Date.now() + 60_000 }, text: "the result" },
     {
       actorId: actor.id,

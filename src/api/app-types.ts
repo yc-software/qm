@@ -68,6 +68,7 @@ import type { CapabilityClaims, ScopeAuthorizationClaims } from "../auth/capabil
 import type { ScopedConfigStore } from "../resolution/config-store.ts";
 import { type AdminService } from "../admin/admin-service.ts";
 import type { CronStore, CreateCronInput, CronPatch } from "../cron/cron-store.ts";
+import type { WatchCheck } from "../auto-pilot/pull-watch.ts";
 import type { CronFireRecord } from "../cron/fire-store.ts";
 import type { WebhookStore, WebhookEvent, CreateWebhookInput, WebhookPatch } from "../webhooks/webhook-store.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
@@ -678,7 +679,8 @@ export interface App {
     actorId: string,
     opts?: { botActor?: boolean; expectedVersion?: number; sessionId?: string },
   ): Promise<number>;
-  createCron(input: CreateCronInput, trial?: CronScriptTrial): Promise<Cron>;
+  createCron(input: CreateCronInput, trial?: CronScriptTrial, watchCheck?: WatchCheck): Promise<Cron>;
+  delegatedWatchOrigin(claims: CapabilityClaims): Promise<string | undefined | null>;
   getCron(id: string): Promise<Cron | null>;
   listCrons(ids?: readonly string[]): Promise<Cron[]>;
   scopedCrons(scope: ScopeId, id?: string): Promise<Cron[]>;

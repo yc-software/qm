@@ -33,6 +33,11 @@ export function validWatchKey(value: unknown): value is string {
 }
 
 export function assertWatch(input: CreateCronInput) {
+  if (
+    input.watchedHeadSha !== undefined &&
+    (!input.watchKey || input.watchSubmitSha !== undefined || !isCommit(input.watchedHeadSha))
+  )
+    throw new Error("A watched head requires a read-only watch and full commit SHA");
   if (input.watchSubmitSha !== undefined && (!input.watchKey || !isCommit(input.watchSubmitSha)))
     throw new Error("watchSubmitSha requires a watchKey and a full commit SHA");
   if (canReconfigureCron(input)) {
@@ -54,24 +59,40 @@ export function assertWatch(input: CreateCronInput) {
 }
 
 export async function watchSession(
-  cron: Cron,
+  cron: Pick<Cron, "watchKey" | "sessionRef" | "ownerScopeId" | "owner">,
   sessions?: Partial<Pick<SessionStore, "getByThread" | "getForParticipant">>,
 ) {
-  if (!cron.watchKey || !cron.sessionRef) return;
+  return cron.watchKey ? verifiedWatchSession(cron, sessions) : undefined;
+}
+
+export async function verifiedWatchSession(
+  cron: Pick<Cron, "sessionRef" | "ownerScopeId" | "owner">,
+  sessions?: Partial<Pick<SessionStore, "getByThread" | "getForParticipant">>,
+) {
+  if (!cron.sessionRef) return;
   const origin = await sessions?.getByThread?.(cron.sessionRef);
   if (!origin || origin.archived || origin.scopeId !== cron.ownerScopeId) return;
   if (await sessions?.getForParticipant?.(origin.id, cron.owner)) return origin.id;
 }
 
+export type WatchWrite = "ready" | "queue" | "direct";
+
+export function submissionHead(cron: Pick<Cron, "directMergeClaimed" | "watchSubmitSha">) {
+  return cron.directMergeClaimed ? undefined : cron.watchSubmitSha;
+}
+
 export function watchInstructions(cron: Cron, originSession?: string, finalWatch?: boolean): string[] {
   if (!cron.watchKey) return [];
+  let limit = "Do not submit a PR merge or mark a draft ready.";
+  if (originSession && submissionHead(cron))
+    limit = `PR submission is limited to ${cron.watchSubmitSha}; recheck permission and eligibility.`;
+  else if (cron.directMergeClaimed)
+    limit = `Direct merge already attempted for ${cron.watchSubmitSha}. Read status only; never resubmit or enqueue.`;
   return [
     originSession
       ? `Before acting read the originating conversation with sessions(action="read", target="${originSession}"). This fire's history is NOT the origin. Stop on cancellation, changed scope or uncertainty.`
       : "The originating conversation is unavailable. Do not act. Stop the watch and report the blocker.",
-    originSession && cron.watchSubmitSha
-      ? `PR submission is limited to ${cron.watchSubmitSha}; recheck permission and eligibility.`
-      : "Do not submit a PR merge or mark a draft ready.",
+    limit,
     ...(finalWatch
       ? ["This is the last scheduled run. Report any outstanding blocker; no further wake is scheduled."]
       : []),
@@ -104,6 +125,7 @@ export function validateEdit(before: Cron, fields: Partial<Cron>) {
     (fields.schedule ||
       next.watchKey !== before.watchKey ||
       next.watchSubmitSha !== before.watchSubmitSha ||
+      next.watchedHeadSha !== before.watchedHeadSha ||
       next.sessionRef !== before.sessionRef ||
       next.owner !== before.owner ||
       !isDeepStrictEqual(next.destination, before.destination))
