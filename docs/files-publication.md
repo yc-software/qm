@@ -4,7 +4,9 @@ Files publication is independent of a sandbox's lifetime. The S3/Postgres deploy
 
 ## Agent usage
 
-Run this in a sandbox with the normal agent API environment:
+An agent saves ordinary outputs with the `files` tool. Its `write` action takes `name` and `data`, or the `path` of a file on the agent's computer, and returns the new record's ID and viewer link. The bytes pass through core, so this works on every deployment, with or without S3. The same tool lists the records a conversation can use (`list`) and reads one by ID (`read`).
+
+For a file larger than core accepts in one request (1 GB), or from a script or background job that cannot call tools, run the helper in a sandbox with the normal agent API environment:
 
 ```sh
 curl -fsS "$AGENT_API_URL/v1/files/upload-client" \

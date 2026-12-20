@@ -10,8 +10,8 @@ Use this skill when the user wants something that **outlives the turn** and is
 dashboard you generated from a query. Publishing ships your files from the selected
 sandbox to a separate, long-lived runtime with a stable link.
 
-Publish with the `apps` tool, action `publish`. Build the app in the workspace with
-`files` actions `write` / `read`; install dependencies and test with `execute`. Keep the
+Publish with the `apps` tool, action `publish`. Build the app in the workspace, install
+dependencies and test with `execute`. Keep the
 same explicit `sandbox_id` throughout writing, building, testing, previewing, and
 publishing. Use `sandbox` only to manage computers, not to run commands.
 The app must listen on the `PORT` env var (the runtime sets it).

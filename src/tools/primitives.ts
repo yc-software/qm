@@ -15,11 +15,12 @@ import { lookupText } from "../memory/mcp-memory-provider.ts";
 import { MaskedExecutionError, executionSecretEnv, createExactSecretValueMasker } from "../security/secret-masking.ts";
 import { withAbort, withTimeout } from "../util/async.ts";
 import type { RuntimeRequest, RuntimeResult } from "../agent/runtime-types.ts";
-import { readContextFile, type SharedFileErrorCode } from "../resolution/context-files.ts";
+import { type SharedFileErrorCode } from "../resolution/context-files.ts";
+import { createAgentFiles, tooLargeToSave, type ListedFiles, type SavedFile } from "../files/agent-files.ts";
 import type { TurnContext } from "../resolution/turn-context.ts";
 import { canReadNotebook, readNotebook, searchNotebooks } from "../memory/cross-scope.ts";
 import type { SandboxAccessPlan, SandboxResource, SandboxResources } from "../sandbox/sandbox-resources.ts";
-import { posix } from "node:path";
+import type { Readable } from "node:stream";
 import { posixJoin, workspacePathOf } from "../sandbox/exec-file-ops.ts";
 import { shq } from "../util/shell.ts";
 import { DROPPED_PROXY_ENV } from "../sandbox/sandbox-env.ts";
@@ -66,11 +67,11 @@ import type { LiveEditSaved } from "../deploy/live-edits.ts";
 import { createAppFiles, type AppFiles } from "./app-files.ts";
 import type { AclStore } from "../acl/acl-store.ts";
 import type { AuditLog } from "../audit/audit-log.ts";
-import type { OutboundFile } from "../core/attachments.ts";
+import { MAX_ATTACHMENT_BYTES, type OutboundFile } from "../core/attachments.ts";
 import { errMessage, withCleanup } from "../util/errors.ts";
 import { tracePhase } from "../../plugins/chassis/src/error-reporting.ts";
-import { quotedData, trimTrailingSlashes, tryDecodeUtf8 } from "../util/text.ts";
-import type { FileArtifactStore } from "../files/file-artifact-store.ts";
+import { quotedData, trimTrailingSlashes } from "../util/text.ts";
+import type { FileArtifact, FileArtifactStore } from "../files/file-artifact-store.ts";
 import type { ScopedConfigStore } from "../resolution/config-store.ts";
 import { renderFacts } from "../memory/facts.ts";
 import {
@@ -265,6 +266,9 @@ export interface ToolContext extends SurfaceToolDeps {
   computerStatus(sandboxId?: string): Promise<ComputerStatus>;
   restartComputer(sandboxId?: string, memoryGb?: number): Promise<void>;
   read(path: string, signal?: AbortSignal, sandboxId?: string): Promise<ReadResult>;
+  readFile(id: string, signal?: AbortSignal): Promise<ReadResult>;
+  listFiles(opts?: { query?: string; cursor?: string }): Promise<ListedFiles>;
+  saveFile(input: { name?: string; data?: string; path?: string; sandboxId?: string }): Promise<SavedFile>;
   listSkills(
     query?: string,
     offset?: number,
@@ -279,7 +283,6 @@ export interface ToolContext extends SurfaceToolDeps {
     name: string,
     opts?: { path?: string; sandboxId?: string; source?: string; signal?: AbortSignal },
   ): Promise<SkillResult>;
-  write(path: string, data: string, sandboxId?: string): Promise<void>;
   publish(input: PublishInput): Promise<PublishResult>;
   appFiles?: AppFiles;
   setAppPublic(id: string, isPublic: boolean): Promise<{ id: string; name?: string; public: boolean }>;
@@ -566,6 +569,8 @@ export interface ToolContextDeps {
   editingApp?: string;
   acl: AclStore;
   files?: FileArtifactStore;
+  filesScopeId?: ScopeId | null;
+  openStoredFile?: (id: string) => Promise<(FileArtifact & { stream: Readable }) | null>;
   auditLog?: AuditLog;
   createdBy: string;
   botActor?: boolean;
@@ -642,6 +647,19 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
           ...(deps.memoryAccess?.notebookOnly ? { notebookOnly: true } : {}),
         })
       : undefined);
+
+  const agentFiles = createAgentFiles({
+    tenant: deps.tenant,
+    files: deps.files,
+    home: deps.filesScopeId,
+    createdBy: deps.createdBy,
+    botActor: deps.botActor,
+    grantedHandles: deps.grantedHandles,
+    context: deps.context,
+    openStoredFile: deps.openStoredFile,
+    auditLog: deps.auditLog,
+    publicWebUrl: deps.publicWebUrl,
+  });
 
   const accessSandbox = async (id: string): Promise<SandboxAccessPlan> => {
     if (!deps.sandboxResources || !deps.accessSandboxResource) throw new Error("sandbox inventory unavailable");
@@ -1068,28 +1086,6 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         const content = await withAbort(() => memory.read(deps.memoryScopeId!), signal);
         return { content, sourceScopeId: deps.memoryScopeId };
       }
-      if (posix.normalize(`${path}/`) === "shared/") {
-        const live = deps.context ? await withAbort(() => deps.context!.liveFiles(), signal) : deps.grantedHandles;
-        const names = [...new Set(live.map((handle) => handle.handlePath))].sort();
-        return { content: names.length ? names.join("\n") : "[no files are shared with you]", sourceScopeId: null };
-      }
-      const sharedFile = deps.context
-        ? await withAbort(() => deps.context!.readFile(path), signal)
-        : await withAbort(() => readContextFile(path, deps.grantedHandles, deps.files), signal);
-      if (sharedFile && "error" in sharedFile)
-        return { content: null, sourceScopeId: null, error: sharedFile.error, errorCode: sharedFile.errorCode };
-      if (sharedFile) {
-        const { grant: granted, bytes } = sharedFile;
-        if (bytes === null) return { content: null, sourceScopeId: granted.ownerScopeId };
-        const asText = tryDecodeUtf8(bytes);
-        if (asText !== null) return { content: asText, sourceScopeId: granted.ownerScopeId, shared: true };
-        return {
-          content: `[binary file ${granted.handlePath.split("/").pop()}, Files ID ${granted.fileId}; send it by ID]`,
-          sourceScopeId: granted.ownerScopeId,
-          shared: true,
-        };
-      }
-      if (path.startsWith("shared/open-")) return { content: null, sourceScopeId: null };
       const parkedKey = parkedOutputKey(path);
       if (parkedKey && deps.toolOutput && deps.sessionId) {
         const parked = await withAbort(() => deps.toolOutput!.read(deps.sessionId!, parkedKey), signal);
@@ -1114,6 +1110,39 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       const direct = await withAbort(() => deps.sandbox.readFile(handle, rel), signal);
       if (direct !== null) return { content: direct, sourceScopeId: resource?.ownerScopeId ?? writableScopeId };
       return { content: null, sourceScopeId: null };
+    },
+
+    readFile: (id, signal) => agentFiles.read(id, signal),
+
+    listFiles: (opts) => agentFiles.list(opts),
+
+    async saveFile(input): Promise<SavedFile> {
+      const source = input.name ?? input.path ?? "";
+      if (deps.memory && deps.memoryScopeId && isUnderAnyDir(source, ["memory"])) {
+        throw new Error(
+          `your durable memory isn't a file — use the \`memory\` tool instead (actions "add", "edit" and "delete")`,
+        );
+      }
+      if (input.path === undefined)
+        return agentFiles.save({ name: source, data: Buffer.from(input.data ?? ""), fromComputer: false });
+      const { handle } = await machine(input.sandboxId);
+      const rel = input.path.startsWith("/") ? workspacePathOf(handle.rootDir, input.path) : input.path;
+      if (rel === null)
+        throw new Error(
+          `${input.path} is not in the computer's workspace; copy it into the workspace, then save that copy`,
+        );
+      const size = await deps.sandbox.run(handle, `wc -c < ${shq(posixJoin(handle.rootDir, rel))}`);
+      if (size.code !== 0)
+        throw new Error(
+          `no file at ${input.path} in the computer's workspace: ${size.stderr.trim() || `exit ${size.code}`}`,
+        );
+      const sizeBytes = Number(size.stdout.trim());
+      if (!Number.isFinite(sizeBytes))
+        throw new Error(`could not size ${input.path} on the computer: ${JSON.stringify(size.stdout)}`);
+      if (sizeBytes > MAX_ATTACHMENT_BYTES) throw tooLargeToSave(source, sizeBytes);
+      const found = await deps.sandbox.readFileBytes(handle, rel);
+      if (!found) throw new Error(`no file at ${input.path} in the computer's workspace`);
+      return agentFiles.save({ name: source, data: found, fromComputer: true });
     },
 
     async createPlayground(input: { title: string; html: string }): Promise<PlaygroundArtifact> {
@@ -1156,22 +1185,6 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         () => deps.useSkill!(name, opts?.path ?? "SKILL.md", opts?.sandboxId, opts?.source),
         opts?.signal,
       );
-    },
-
-    async write(path: string, data: string, sandboxId?: string): Promise<void> {
-      if (deps.memory && deps.memoryScopeId && isUnderAnyDir(path, ["memory"])) {
-        throw new Error(
-          `your durable memory isn't a file — use the \`memory\` tool instead (actions "add", "edit" and "delete")`,
-        );
-      }
-      const { handle, crossScope } = await machine(sandboxId);
-      if (crossScope) throw new Error("files write needs a computer owned by this conversation");
-      const rel = path.startsWith("/") ? workspacePathOf(handle.rootDir, path) : path;
-      if (rel === null)
-        throw new Error(
-          `${path} is not in the computer's workspace; only workspace files can be written, so name it relative to the workspace`,
-        );
-      await deps.sandbox.writeFile(handle, rel, data);
     },
 
     async publish(input: PublishInput): Promise<PublishResult> {

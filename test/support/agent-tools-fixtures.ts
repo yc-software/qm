@@ -52,7 +52,18 @@ export function fakeToolContext(sink?: { lastExecOpts?: Parameters<ToolContext["
         ? { content: "data", sourceScopeId: personalScope("U1") }
         : { content: null, sourceScopeId: null };
     },
-    async write() {},
+    async readFile(id) {
+      return id === "F1"
+        ? { content: "data", sourceScopeId: personalScope("U1") }
+        : { content: null, sourceScopeId: null };
+    },
+    async listFiles() {
+      return { files: [] };
+    },
+    async saveFile(input) {
+      const name = input.name ?? input.path ?? "file";
+      return { id: "F1", name, mimetype: "text/plain", sizeBytes: (input.data ?? "").length };
+    },
     async publish(input) {
       return {
         id: "dep-1",

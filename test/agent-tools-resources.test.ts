@@ -25,7 +25,7 @@ test("read passes turn cancellation through and cannot record a late success", a
   const emitted: Emitted[] = [];
   const context = fakeToolContext();
   let received: AbortSignal | undefined;
-  context.read = async (_path, signal) => {
+  context.readFile = async (_id, signal) => {
     received = signal;
     started.resolve();
     return pending.promise;
@@ -35,7 +35,7 @@ test("read passes turn cancellation through and cannot record a late success", a
     abortSignal: controller.signal,
     emit: sink(emitted),
   }).find((t) => t.name === "files");
-  const result = call(read, { action: "read", path: "notes.md" });
+  const result = call(read, { action: "read", id: "F1" });
   await started.promise;
   controller.abort();
   pending.resolve({ content: "late data", sourceScopeId: personalScope("U1") });
@@ -57,8 +57,8 @@ test("resource catalog exposes one home per operation and leaves MCP tools intac
     assert.ok(names.includes(name));
   assert.ok(!names.includes("shop_search"));
   for (const [name, valid, invalid] of [
-    ["files", { action: "write", path: "a", data: "" }, { action: "write", path: "a" }],
-    ["files", { action: "read", path: "a" }, { action: "read", path: "a", data: "oops" }],
+    ["files", { action: "write", name: "a", data: "" }, { action: "write", name: "a", content: "x" }],
+    ["files", { action: "read", id: "a" }, { action: "read", path: "a" }],
     [
       "files",
       { action: "share", id: "file-id", toScope: "org" },
@@ -84,8 +84,9 @@ test("resource actions preserve sharing targets and file contents", async () => 
   const publicChanges: unknown[] = [];
   const tc = {
     ...fakeToolContext(),
-    async write(...args: Parameters<ToolContext["write"]>) {
-      writes.push(args);
+    async saveFile(input: Parameters<ToolContext["saveFile"]>[0]) {
+      writes.push(input);
+      return { id: "F1", name: "notes", mimetype: "text/plain", sizeBytes: 0 };
     },
     async setAppPublic(id: string, isPublic: boolean) {
       publicChanges.push({ id, isPublic });
@@ -98,12 +99,12 @@ test("resource actions preserve sharing targets and file contents", async () => 
   };
   const tools = createAgentTools({ current: tc }, { controlTools: true });
   const files = tools.find((tool) => tool.name === "files")!;
-  await call(files, { action: "write", path: "notes", data: "" });
+  await call(files, { action: "write", name: "notes", data: "" });
   const pathShare = { action: "share", path: "notes", scope: "org", sandbox_id: "sb1" };
   assert.ok(Check(files.parameters, pathShare));
   const rejected = await call(files, pathShare);
-  assert.match(textOut(rejected), /upload a sandbox path with the helper from GET \/v1\/files\/upload-client first/);
-  assert.deepEqual(writes, [["notes", "", undefined]]);
+  assert.match(textOut(rejected), /Share a Files record by ID/);
+  assert.deepEqual(writes, [{ name: "notes", data: "" }]);
   const invalidAppShare = { action: "share", id: "app", toScope: "org", unknown: true };
   const apps = tools.find((tool) => tool.name === "apps")!;
   assert.ok(Check(apps.parameters, invalidAppShare));
@@ -143,8 +144,9 @@ test("resource actions preserve sharing targets and file contents", async () => 
   assert.deepEqual(shares.at(-1), { type: "deploy", id: "artifact", email: "guest@example.com" });
 
   const before = writes.length;
-  await call(files, { action: "read", path: "notes", data: "unexpected" });
-  await call(files, { action: "write", path: "notes" });
+  await call(files, { action: "read", id: "F1", data: "unexpected" });
+  await call(files, { action: "write", name: "notes" });
+  await call(files, { action: "write", name: "notes", data: "x", path: "notes" });
   assert.equal(writes.length, before);
 });
 
@@ -155,9 +157,9 @@ test("a files read approval cannot authorize writes or sharing", async () => {
     toolApprovalGate: (identity) => identity === "files:read",
   };
   const files = createAgentTools(ref).find((tool) => tool.name === "files")!;
-  assert.equal(textOut(await call(files, { action: "read", path: "a.txt" })), "data");
+  assert.equal(textOut(await call(files, { action: "read", id: "F1" })), "data");
   for (const params of [
-    { action: "write", path: "a.txt", data: "new" },
+    { action: "write", name: "a.txt", data: "new" },
     { action: "share", path: "a.txt", scope: "org" },
   ]) {
     ref.pausedOnApproval = false;

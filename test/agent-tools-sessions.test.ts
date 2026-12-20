@@ -28,7 +28,7 @@ test("agent mail is screened separately, logged privately, and delivered once ac
       pending = false;
     },
   };
-  tc.read = async () => ({ content: "workspace data", sourceScopeId: "org:default-org" });
+  tc.readFile = async () => ({ content: "workspace data", sourceScopeId: "org:default-org" });
   const ref: ToolContextRef = {
     current: tc,
     scopeLabel: personalScope("U1"),
@@ -41,8 +41,8 @@ test("agent mail is screened separately, logged privately, and delivered once ac
   };
   const read = createAgentTools(ref).find((tool) => tool.name === "files");
   const results = await Promise.all([
-    call(read, { action: "read", path: "a.txt" }),
-    call(read, { action: "read", path: "b.txt" }),
+    call(read, { action: "read", id: "F1" }),
+    call(read, { action: "read", id: "F2" }),
   ]);
   assert.equal(results.filter((result) => JSON.stringify(result).includes("child finding")).length, 1);
   assert.ok(
@@ -67,7 +67,7 @@ test("a peer task arrives mid-turn as handed-off work while other mail keeps the
       pending = [];
     },
   };
-  tc.read = async () => ({ content: "workspace data", sourceScopeId: "org:default-org" });
+  tc.readFile = async () => ({ content: "workspace data", sourceScopeId: "org:default-org" });
   const ref: ToolContextRef = {
     current: tc,
     scopeLabel: personalScope("U1"),
@@ -76,7 +76,7 @@ test("a peer task arrives mid-turn as handed-off work while other mail keeps the
     screenToolResult: async () => ({ outcome: "allow" }),
   };
   const read = createAgentTools(ref).find((tool) => tool.name === "files");
-  const result = (await call(read, { action: "read", path: "a.txt" })) as { content: Array<{ text?: string }> };
+  const result = (await call(read, { action: "read", id: "F1" })) as { content: Array<{ text?: string }> };
   const out = result.content.map((part) => part.text ?? "").join("\n");
   assert.ok(out.includes(`${PEER_TASK_BANNER}\nplease migrate the table`));
   assert.ok(out.includes("do not acknowledge routine completions):\nbuild is green"));
@@ -105,7 +105,7 @@ test("quarantined mail remains pending for release and mailbox failures are logg
   };
   const first = await call(
     createAgentTools(ref).find((tool) => tool.name === "files"),
-    { action: "read", path: "a.txt" },
+    { action: "read", id: "F1" },
   );
   assert.ok(JSON.stringify(first).includes("data"));
   assert.ok(!JSON.stringify(first).includes("held finding"));
@@ -114,7 +114,7 @@ test("quarantined mail remains pending for release and mailbox failures are logg
   release = true;
   const second = await call(
     createAgentTools(ref).find((tool) => tool.name === "files"),
-    { action: "read", path: "a.txt" },
+    { action: "read", id: "F1" },
   );
   assert.ok(JSON.stringify(second).includes("held finding"));
   assert.equal(pending, false);
@@ -124,7 +124,7 @@ test("quarantined mail remains pending for release and mailbox failures are logg
   const warn = t.mock.method(console, "warn", () => undefined);
   const third = await call(
     createAgentTools(ref).find((tool) => tool.name === "files"),
-    { action: "read", path: "a.txt" },
+    { action: "read", id: "F1" },
   );
   assert.ok(JSON.stringify(third).includes("data"));
   assert.match(String(warn.mock.calls[0]?.arguments[0]), /receive session mail: .*flag disabled/);

@@ -15,6 +15,7 @@ import { isVisionAttachment, MAX_VISION_IMAGE_BYTES } from "../../core/attachmen
 import { downscaleVisionImage, sniffImageDimensions } from "../../core/image-downscale.ts";
 import { CommandDenied } from "../../tools/primitives.ts";
 import { MaskedExecutionError } from "../../security/secret-masking.ts";
+import { parkedOutputKey } from "../../sessions/tool-output.ts";
 import { tempPathBeside } from "../../sandbox/exec-file-ops.ts";
 import { errMessage } from "../../util/errors.ts";
 import { shq } from "../../util/shell.ts";
@@ -277,6 +278,14 @@ export function codeTools(kit: ToolKit) {
     }),
     execute: (callId, params) =>
       settle(callId, { tool: "code", action: "read", path: params.path }, async (attached) => {
+        if (
+          parkedOutputKey(params.path) &&
+          ref.current &&
+          (await sh(`[ -e ${shq(params.path)} ]`, params.sandbox_id)).code !== 0
+        ) {
+          const parked = await ref.current.read(params.path, ref.abortSignal, params.sandbox_id);
+          return { result: parked.content ?? parked.error ?? `no such file: ${params.path}` };
+        }
         if (isVisionAttachment({ name: params.path, mimetype: "" }))
           return readImage(params.path, params.sandbox_id, attached);
         const first = params.offset ?? 1;

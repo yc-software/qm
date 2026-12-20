@@ -155,7 +155,7 @@ test("an inbound file reaches the agent from Files even when the default compute
 });
 
 test("a file posted in a GROUP conversation is granted read to the conversation scope", async () => {
-  const { app, acl } = freshApp();
+  const { app, acl, files } = freshApp();
   const grp = {
     kind: "group" as const,
     threadRef: "grp:G9:files",
@@ -180,7 +180,8 @@ test("a file posted in a GROUP conversation is granted read to the conversation 
   );
   assert.notEqual(t.status, "error");
   const handles = await acl.handlesFor(tenant, [scopeId("group", "G9")]);
-  const fileHandle = handles.find((h) => h.handlePath === "shared/flag.png");
+  const names = await Promise.all(handles.map(async (h) => (await files.get(h.fileId))?.name));
+  const fileHandle = handles[names.indexOf("flag.png")];
   assert.ok(fileHandle, "the posted file is granted to the conversation scope");
   assert.equal(fileHandle!.ownerScopeId, scopeId("personal", "U1"));
 });

@@ -1,5 +1,7 @@
+import type { Readable } from "node:stream";
 import { fileGrantKey, reachableFileGrants, type AclStore } from "../acl/acl-store.ts";
 import { recordAuditManyInBinding, type AuditLog } from "../audit/audit-log.ts";
+import { fileContentRequest } from "../core/documents.ts";
 import type { FileArtifactStore } from "../files/file-artifact-store.ts";
 import type { PersonaService } from "../personas/persona-service.ts";
 import type { Tenant } from "../tenants/context.ts";
@@ -9,77 +11,68 @@ import { entitledScopes } from "./context-filter.ts";
 import type { IsCurrentSharedScopeMember } from "./scope-membership.ts";
 import { filterOpenScopes, mayUseOpenSharing, openRoomScope } from "./sharing-access.ts";
 
-const MAX_SHARED_ARTIFACT_BYTES = 10 * 1024 * 1024;
+const MAX_READ_BYTES = 10 * 1024 * 1024;
 
-async function readGrantedArtifactBytes(
-  files: FileArtifactStore | undefined,
-  ownerScopeId: ScopeId,
-  fileId: string,
-): Promise<Buffer | null> {
-  if (!files) return null;
-  const opened = await files.open(fileId);
-  if (!opened) return null;
-  if (opened.artifact.ownerScopeId !== ownerScopeId) {
-    opened.stream.destroy();
-    return null;
-  }
-  if (opened.sizeBytes > MAX_SHARED_ARTIFACT_BYTES) {
-    opened.stream.destroy();
-    throw new Error(
-      `shared file ${opened.artifact.name} is ${opened.sizeBytes} bytes — larger than the ${MAX_SHARED_ARTIFACT_BYTES}-byte shared-read limit`,
+export async function storedFileBytes(
+  id: string,
+  file: { name: string; sizeBytes: number; stream: Readable },
+): Promise<Buffer> {
+  const tooLarge = (sizeBytes: number) =>
+    new Error(
+      `${file.name} is ${sizeBytes} bytes, over the ${MAX_READ_BYTES}-byte read limit; download it onto a computer with ${fileContentRequest(id)}`,
     );
+  if (file.sizeBytes > MAX_READ_BYTES) {
+    file.stream.destroy();
+    throw tooLarge(file.sizeBytes);
   }
   const chunks: Buffer[] = [];
   let total = 0;
-  for await (const chunk of opened.stream) {
+  for await (const chunk of file.stream) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string);
     total += buf.length;
-    if (total > MAX_SHARED_ARTIFACT_BYTES) {
-      opened.stream.destroy();
-      throw new Error(
-        `shared file ${opened.artifact.name} exceeds the ${MAX_SHARED_ARTIFACT_BYTES}-byte shared-read limit`,
-      );
+    if (total > MAX_READ_BYTES) {
+      file.stream.destroy();
+      throw tooLarge(total);
     }
     chunks.push(buf);
   }
   return Buffer.concat(chunks);
 }
 
-export type SharedFileErrorCode = "shared_handle_ambiguous" | "shared_file_revoked";
+export type SharedFileErrorCode = "shared_file_revoked";
 
 export async function readContextFile(
-  path: string,
+  id: string,
   handles: readonly GrantedHandle[],
   files?: FileArtifactStore,
   onRead?: (grant: GrantedHandle) => void,
   filterReadable?: (candidates: readonly GrantedHandle[]) => Promise<GrantedHandle[]>,
   onRevoked?: (revoked: readonly GrantedHandle[]) => void,
 ): Promise<
-  { grant: GrantedHandle; bytes: Uint8Array | null } | { error: string; errorCode: SharedFileErrorCode } | null
+  | { grant: GrantedHandle; name: string; bytes: Uint8Array | null }
+  | { error: string; errorCode: SharedFileErrorCode }
+  | null
 > {
-  const matches = handles.filter((grant) => grant.handlePath === path);
+  const matches = handles.filter((candidate) => candidate.fileId === id);
   if (!matches.length) return null;
-  const distinct = [
-    ...new Map(matches.map((grant) => [fileGrantKey(grant.ownerScopeId, grant.fileId), grant])).values(),
-  ];
-  const active = filterReadable ? await filterReadable(distinct) : distinct;
+  const active = filterReadable ? await filterReadable(matches) : matches;
   if (!active.length) {
-    onRevoked?.(distinct);
+    onRevoked?.(matches);
     return {
       errorCode: "shared_file_revoked",
-      error: `"${path}" is no longer shared with this conversation (access was removed during this turn); nothing was read. Ask the file's owner to share it again, or continue without it.`,
+      error: `File ${id} is no longer shared with this conversation (access was removed during this turn); nothing was read. Ask the file's owner to share it again, or continue without it.`,
     };
   }
-  if (active.length > 1) {
-    return {
-      errorCode: "shared_handle_ambiguous",
-      error: `ERROR: ambiguous shared handle "${path}" maps to ${active.length} different files`,
-    };
+  const opened = await files?.open(id);
+  const grant = active.find((candidate) => candidate.ownerScopeId === opened?.artifact.ownerScopeId);
+  if (!opened || !grant) {
+    opened?.stream.destroy();
+    return { grant: active[0]!, name: id, bytes: null };
   }
-  const grant = active[0]!;
-  const bytes = await readGrantedArtifactBytes(files, grant.ownerScopeId, grant.fileId);
-  if (bytes !== null) onRead?.(grant);
-  return { grant, bytes };
+  const { name } = opened.artifact;
+  const bytes = await storedFileBytes(id, { name, sizeBytes: opened.sizeBytes, stream: opened.stream });
+  onRead?.(grant);
+  return { grant, name, bytes };
 }
 
 export interface SharedFileAccessInput {
@@ -178,16 +171,15 @@ export function createSharedFileAccess(input: SharedFileAccessInput) {
         source: grant.ownerScopeId,
         grantSource: grant.source,
         target: input.targetScope,
-        path: grant.handlePath,
       }),
     }));
     recordAuditManyInBinding(input.auditLog, events);
   };
   return {
     liveFiles: () => filterReadable(input.handles),
-    readFile: (path: string) =>
+    readFile: (id: string) =>
       readContextFile(
-        path,
+        id,
         input.handles,
         input.files,
         (grant) => {

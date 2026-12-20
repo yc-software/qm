@@ -208,7 +208,7 @@ test("a mapped internal person in a Discord server channel runs as external gues
       "post",
       "reach",
       "read",
-      "write",
+      "saveFile",
       "cronCreate",
       "webhookCreate",
       "publish",

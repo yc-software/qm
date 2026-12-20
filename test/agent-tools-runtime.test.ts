@@ -31,7 +31,7 @@ test("runtime persists its decision before terminating and blocks later effects"
   assert.equal(ref.runtimeHandoff, undefined);
   const blocked = (await call(
     tools.find((t) => t.name === "files"),
-    { action: "write", path: "should-not-exist", data: "x" },
+    { action: "write", name: "should-not-exist", data: "x" },
   )) as { terminate: boolean };
   assert.equal(blocked.terminate, false);
   release();
