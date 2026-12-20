@@ -2,7 +2,16 @@ import { z } from "zod";
 import { redactSecrets } from "../../plugins/chassis/src/redact-secrets.ts";
 import { forEachConcurrent } from "../../src/util/async.ts";
 import { errMessage } from "../../src/util/errors.ts";
+import { resolveModel } from "../../src/model/pi-models.ts";
 import type { runAgent } from "./agent.ts";
+
+export class CallLimit extends Error {}
+
+export function evalModel(id: string) {
+  const model = resolveModel(id);
+  if (!model || model.id !== id) throw new Error(`Unknown model: ${id}`);
+  return model;
+}
 
 const name = z.string().trim().min(1);
 const positive = z.int().positive();
@@ -24,7 +33,7 @@ const taskSchema = z.strictObject({
 export const suiteSchema = z
   .strictObject({
     name,
-    models: z.array(name).min(1).max(2),
+    models: z.array(name).nonempty(),
     repeats: positive,
     concurrency: positive,
     timeoutMs: positive.max(2 ** 31 - 1),
@@ -36,7 +45,7 @@ export const suiteSchema = z
 type Suite = z.infer<typeof suiteSchema>;
 const event = z.object({
   atMs: z.number(),
-  kind: z.enum(["user", "reply", "tool", "usage"]),
+  kind: z.enum(["user", "reply", "tool", "tool error", "usage"]),
   text: z.string(),
   detail: z.string().optional(),
   inputTokens: z.number().optional(),
@@ -55,6 +64,9 @@ export const sampleSchema = z.object({
   error: z.string().optional(),
 });
 type Sample = z.infer<typeof sampleSchema>;
+export function graded(sample: Sample) {
+  return sample.status === "pass" || sample.status === "fail" || sample.status === "timeout";
+}
 export type Run = { name: string; revision: string; models: string[]; samples: Sample[] };
 
 export function plan(suite: Suite, revision: string): Run {
@@ -138,10 +150,14 @@ export async function executeRun(
         },
       });
       cancel.throwIfAborted();
+      if (performance.now() - started >= suite.timeoutMs) throw new Error(`Time limit reached (${suite.timeoutMs} ms)`);
       sample.checks = grade(task, sample, result);
       sample.status = sample.checks.every((c) => c.passed) ? "pass" : "fail";
     } catch (error) {
-      sample.status = timeout.aborted ? "timeout" : "error";
+      if (signal.aborted) sample.status = "error";
+      else if (timeout.aborted || performance.now() - started >= suite.timeoutMs) sample.status = "timeout";
+      else if (error instanceof CallLimit) sample.status = "fail";
+      else sample.status = "error";
       sample.error = redactSecrets(errMessage(error));
     }
     sample.durationMs = elapsed();

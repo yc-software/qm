@@ -1,8 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { resolveModel } from "../src/model/pi-models.ts";
-import { suiteSchema, executeRun, type Run } from "./eval-lab/run.ts";
+import { evalModel, suiteSchema, executeRun, type Run } from "./eval-lab/run.ts";
 import { compare, createArchive, load } from "./eval-lab/archive.ts";
 import { renderReport } from "./eval-lab/report.ts";
 
@@ -28,15 +27,14 @@ if (action === "compare" && output && !prior) {
   console.log(JSON.stringify({ name: run.name, revision: run.revision, summary: summary(run), samples: run.samples }));
 } else if ((action === "plan" && !output) || (action === "run" && output)) {
   const suite = suiteSchema.parse(JSON.parse(readFileSync(input, "utf8")));
-  for (const model of suite.models) if (resolveModel(model)?.id !== model) throw new Error(`Unknown model: ${model}`);
-  const transport = process.env.MODEL_GATEWAY_URL || process.env.MODEL_GATEWAY_TOKEN ? "gateway" : "direct";
+  for (const model of suite.models) evalModel(model);
   const samples = suite.tasks.length * suite.repeats * suite.models.length;
   console.log(
     JSON.stringify({
       name: suite.name,
       models: suite.models,
       samples,
-      transport,
+      transport: "gateway",
       concurrency: suite.concurrency,
       timeoutMs: suite.timeoutMs,
       maxCallsPerSample: suite.maxCalls,
@@ -45,7 +43,7 @@ if (action === "compare" && output && !prior) {
   if (output) {
     const git = (...args: string[]) => execFileSync("git", args, { cwd: import.meta.dirname, encoding: "utf8" }).trim();
     const revision =
-      `${transport} · ${git("rev-parse", "HEAD")}` +
+      git("rev-parse", "HEAD") +
       (git("status", "--porcelain", "--", "../src", "../plugins", "../package*.json", "eval-lab.ts", "eval-lab")
         ? "-dirty"
         : "");

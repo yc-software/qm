@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { compare, createArchive, load } from "../scripts/eval-lab/archive.ts";
-import { executeRun, plan, suiteSchema } from "../scripts/eval-lab/run.ts";
+import { CallLimit, executeRun, plan, suiteSchema } from "../scripts/eval-lab/run.ts";
 import { renderReport } from "../scripts/eval-lab/report.ts";
 
 const suite = suiteSchema.parse({
@@ -135,6 +135,31 @@ test("interrupt, inspect in flight, resume without retrying graded failures, com
     compare(second, third).samples.map((s) => s.model),
     ["A · A", "A · A", "B · A", "B · A"],
   );
+});
+
+test("exhausted budgets stay in the denominator and cannot be retried on resume", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "eval-budget-"));
+  t.after(() => rmSync(root, { force: true, recursive: true }));
+  const dir = join(root, "first");
+  const short = { ...suite, timeoutMs: 10, models: ["A", "B"], repeats: 1, concurrency: 1 };
+  const a = createArchive(dir, short, "rev");
+  await executeRun(
+    short,
+    a.run,
+    async ({ model, files }) => {
+      if (model === "A") throw new CallLimit("model request budget");
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+      return { files, reply: "late" };
+    },
+    a.save,
+    new AbortController().signal,
+  );
+  const b = createArchive(join(root, "next"), short, "rev", dir);
+  assert.deepEqual(
+    b.run.samples.map((s) => s.status),
+    ["fail", "timeout"],
+  );
+  assert.ok(renderReport(b.run).includes("0 / 1 passed"));
 });
 
 test("timeouts cannot turn late answers into scores", async () => {

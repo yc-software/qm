@@ -1,13 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { createAgent } from "../../src/agent/agent-run.ts";
 import { createModelRoutes } from "../../src/model/model-route.ts";
-import { resolveModel } from "../../src/model/pi-models.ts";
 import { gatewayRoot } from "../../src/model/provider-endpoints.ts";
 import { storedItem, type Item } from "../../src/sessions/items.ts";
 import { withTenant } from "../../src/tenants/context.ts";
 import type { ToolContext } from "../../src/tools/primitives.ts";
 import { personalScope, scopeId } from "../../src/types.ts";
-import type { Observation } from "./run.ts";
+import { CallLimit, evalModel, type Observation } from "./run.ts";
 
 interface AgentInput {
   model: string;
@@ -89,24 +88,19 @@ function workspace(files: Map<string, string>): ToolContext {
 }
 
 function routesFor(modelId: string) {
-  const model = resolveModel(modelId);
-  if (!model || model.id !== modelId) throw new Error(`Unknown model: ${modelId}`);
-  const { MODEL_GATEWAY_URL, MODEL_GATEWAY_TOKEN, ANTHROPIC_API_KEY, OPENAI_API_KEY } = process.env;
-  if (MODEL_GATEWAY_URL || MODEL_GATEWAY_TOKEN) {
-    if (!MODEL_GATEWAY_URL || !MODEL_GATEWAY_TOKEN)
-      throw new Error("Set both MODEL_GATEWAY_URL and MODEL_GATEWAY_TOKEN");
-    const root = gatewayRoot(MODEL_GATEWAY_URL);
-    return createModelRoutes({
-      modelId,
-      modelGateway: {
-        url: model.api === "anthropic-messages" ? root : `${root}/v1`,
-        apiKey: MODEL_GATEWAY_TOKEN,
-        apiKeyHeader: "x-api-key",
-        models: { [modelId]: modelId },
-      },
-    });
-  }
-  return createModelRoutes({ modelId, apiKey: ANTHROPIC_API_KEY, openaiApiKey: OPENAI_API_KEY });
+  const model = evalModel(modelId);
+  const { MODEL_GATEWAY_URL, MODEL_GATEWAY_TOKEN } = process.env;
+  if (!MODEL_GATEWAY_URL || !MODEL_GATEWAY_TOKEN) throw new Error("Set both MODEL_GATEWAY_URL and MODEL_GATEWAY_TOKEN");
+  const root = gatewayRoot(MODEL_GATEWAY_URL);
+  return createModelRoutes({
+    modelId,
+    modelGateway: {
+      url: model.api === "anthropic-messages" ? root : `${root}/v1`,
+      apiKey: MODEL_GATEWAY_TOKEN,
+      apiKeyHeader: "x-api-key",
+      models: { [modelId]: modelId },
+    },
+  });
 }
 
 export async function runAgent(input: AgentInput): Promise<{ reply: string; files: Record<string, string> }> {
@@ -149,7 +143,7 @@ async function runSample(input: AgentInput) {
         tools,
         cancel,
         onModelRequest() {
-          if (++calls > maxCalls) budget.abort(new Error(`Model call limit reached (${maxCalls})`));
+          if (++calls > maxCalls) budget.abort(new CallLimit(`Model call limit reached (${maxCalls})`));
           cancel.throwIfAborted();
         },
         recordModelCall(record) {
@@ -176,12 +170,16 @@ async function runSample(input: AgentInput) {
                 : undefined;
             onEvent({ kind: "tool", text: stored.tool, detail });
           }
+          if (stored.kind === "ToolResult" && stored.isError)
+            onEvent({ kind: "tool error", text: stored.tool ?? "unknown", detail: stored.text ?? undefined });
           return stored;
         },
       })
       .finally(() => cancel.throwIfAborted());
     if (result.stopped || result.interrupted || result.pendingApprovals?.length)
-      throw new Error("Agent turn did not finish");
+      throw new Error(
+        `Agent turn incomplete: stopped=${!!result.stopped}, interrupted=${!!result.interrupted}, pending approvals=${result.pendingApprovals?.length ?? 0}`,
+      );
     reply = result.reply;
     onEvent({ kind: "reply", text: reply });
   }

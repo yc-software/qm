@@ -1,7 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { plan, sampleSchema, suiteSchema, type Run } from "./run.ts";
+import { graded, plan, sampleSchema, suiteSchema, type Run } from "./run.ts";
 
 const manifest = z.strictObject({
   suite: suiteSchema,
@@ -18,6 +18,12 @@ export function load(dir: string) {
     const path = join(dir, `${index}.json`);
     if (!existsSync(path)) continue;
     const sample = sampleSchema.parse(JSON.parse(readFileSync(path, "utf8")));
+    const journal = join(dir, `${index}.jsonl`);
+    if (sample.status === "running" && existsSync(journal)) {
+      const lines = readFileSync(journal, "utf8").split("\n").slice(0, -1);
+      sample.events = sampleSchema.shape.events.parse(lines.map((line) => JSON.parse(line)));
+      sample.durationMs = sample.events.at(-1)?.atMs ?? 0;
+    }
     if (sample.model !== expected.model || sample.repeat !== expected.repeat || sample.task !== expected.task)
       throw new Error(`Mismatched sample ${index}`);
     run.samples[index] = sample;
@@ -38,7 +44,7 @@ export function createArchive(dir: string, suite: Manifest["suite"], revision: s
       throw new Error("Resume needs the identical suite and clean revision");
     meta.resumedFrom = source.meta.startedAt;
     for (const [index, sample] of source.run.samples.entries()) {
-      if (sample.status === "pass" || sample.status === "fail") run.samples[index] = sample;
+      if (graded(sample)) run.samples[index] = sample;
     }
   }
   mkdirSync(dir, { mode: 0o700 });
@@ -48,7 +54,10 @@ export function createArchive(dir: string, suite: Manifest["suite"], revision: s
     renameSync(path + ".tmp", path);
   }
   function save(index: number, sample: Run["samples"][number]) {
-    write(`${index}.json`, sample);
+    const latest = sample.events.at(-1);
+    if (sample.status === "running" && latest) {
+      appendFileSync(join(dir, `${index}.jsonl`), JSON.stringify(latest) + "\n", { mode: 0o600 });
+    } else write(`${index}.json`, sample);
   }
   for (const [index, sample] of run.samples.entries()) if (sample.status !== "pending") save(index, sample);
   write("manifest.json", meta);

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { escapeHtml } from "../../plugins/chassis/src/http.ts";
-import type { Run } from "./run.ts";
+import { graded, type Run } from "./run.ts";
 
 type Sample = Run["samples"][number];
 type Event = Sample["events"][number];
@@ -51,6 +51,9 @@ button,select,summary { cursor:pointer }
 output { margin-left:auto }
 .row { display:grid; gap:12px; grid-template-columns:1.25fr 1fr 1fr .65fr; align-items:center; padding:14px 12px }
 .single .row { grid-template-columns:1.25fr 1fr }
+.matrix .stats,.matrix .columns,.matrix .row { grid-auto-flow:row; grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr)) }
+.matrix .task { grid-column:1/-1 }
+.matrix .legend { display:none }
 .legend { background:var(--soft); padding-block:8px; font-weight:500 }
 summary { padding:8px 0 }
 summary:hover,button:hover,.pair[open]>.row { background:var(--soft) }
@@ -144,13 +147,9 @@ function usage(events: Event[]) {
     .join(" · ");
 }
 
-function graded(sample: Sample) {
-  return sample.status === "pass" || sample.status === "fail";
-}
-
 function metrics(samples: Sample[], model: string, label: string) {
   const done = samples.filter(graded);
-  const errors = samples.filter((s) => s.status === "error" || s.status === "timeout").length;
+  const errors = samples.filter((s) => s.status === "error").length;
   const passed = done.filter((sample) => sample.status === "pass").length;
   const rate = done.length ? `${Number(((100 * passed) / done.length).toFixed(1))}%` : "—";
   const mean = done.length
@@ -160,7 +159,7 @@ function metrics(samples: Sample[], model: string, label: string) {
     <small>${label}</small>
     <h2>${model}</h2>
     <strong class="score">${rate}</strong>${passed} / ${done.length} passed
-    <small>· ${errors} errors/timeouts · ${samples.length - done.length - errors} unfinished</small>
+    <small>· ${errors} errors · ${samples.length - done.length - errors} unfinished</small>
     <progress aria-label="Pass rate" value="${passed}" max="${done.length || 1}"></progress>
     <small
       >${mean} avg graded · Reported: ${usage(samples.flatMap((sample) => sample.events)) || "No usage reported"}</small
@@ -206,20 +205,21 @@ function inspect(sample: Sample | undefined, model: string) {
 
 function comparison(base?: Sample, candidate?: Sample) {
   if (!base || !candidate || !graded(base) || !graded(candidate)) return "unpaired";
-  if (base.status === candidate.status) return "same";
+  if ((base.status === "pass") === (candidate.status === "pass")) return "same";
   return base.status === "pass" ? "regression" : "gain";
 }
 
 function row(models: string[], group: Sample[]) {
   const first = group[0];
   if (!first) return html``;
-  const samples = models.map((model) => group.find((sample) => sample.model === model));
+  const byModel = new Map(group.map((s) => [s.model, s]));
+  const samples = models.map((model) => byModel.get(model));
   const result = models.length === 2 ? comparison(samples[0], samples[1]) : "";
   const statuses = group.map((sample) => sample.status).join(" ");
   return html`<details class="pair" data-results="${statuses} ${result}">
     <summary class="row">
       <span class="task"><strong>${first.task}</strong> <small>#${first.repeat}</small></span>
-      ${samples.map((sample) => (sample ? html`<span class="meta"><span class="status ${sample.status}">${sample.status}</span><small>${sample.status === "pending" ? "" : duration(sample.durationMs)}</small></span>` : html`<small>Missing</small>`))}
+      ${samples.map((sample) => (sample ? html`<span class="meta">${models.length > 2 ? html`<small>${sample.model}</small>` : ""}<span class="status ${sample.status}">${sample.status}</span><small>${sample.status === "pending" ? "" : duration(sample.durationMs)}</small></span>` : html`<small>Missing</small>`))}
       ${result ? html`<span class="status ${result}">${result}</span>` : ""}
     </summary>
     <div class="columns">${models.map((model, index) => inspect(samples[index], model))}</div>
@@ -228,7 +228,9 @@ function row(models: string[], group: Sample[]) {
 
 export function renderReport(run: Run): string {
   const { models, samples } = run;
-  const labels = models.length === 2 ? ["Baseline", "Candidate"] : ["Model"];
+  const labels = models.length === 2 ? ["Baseline", "Candidate"] : models.map((_, i) => `Model ${i + 1}`);
+  const layout = ["", "single", "compare"][models.length] ?? "matrix";
+  const byModel = Map.groupBy(samples, (s) => s.model);
   const groups = Map.groupBy(samples, (sample) => JSON.stringify([sample.task, sample.repeat]));
   const choices = models.length === 2 ? ["regression", "gain", "same", "unpaired"] : [];
   const policy = `default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-${digest(filters)}'; style-src 'sha256-${digest(style)}'`;
@@ -241,17 +243,11 @@ export function renderReport(run: Run): string {
         <title>${run.name} · QM Eval Lab</title>
         ${new Fragment(`<style>${style}</style>`)}
       </head>
-      <body class="${models.length === 1 ? "single" : "compare"}">
+      <body class="${layout}">
         <header>QM Eval Lab <code>${run.revision}</code></header>
         <h1>${run.name}</h1>
         <div class="stats">
-          ${models.map((model, index) =>
-            metrics(
-              samples.filter((sample) => sample.model === model),
-              model,
-              labels[index] ?? "Model",
-            ),
-          )}
+          ${models.map((model, index) => metrics(byModel.get(model) ?? [], model, labels[index] ?? "Model"))}
         </div>
         <main>
           <h2>Task results</h2>
