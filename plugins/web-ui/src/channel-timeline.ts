@@ -371,9 +371,9 @@ export function timelinePeople(channel: Channel): Array<{ principalId: string; d
   const add = (session: CoreSession, id: string | undefined, name: string | undefined): void => {
     if (id && !seen.has(id)) seen.set(id, { principalId: id, displayName: nameOf(channel, session, id, name) });
   };
-  const posts = timelines.get(channel.scopeId)?.posts;
+  const { posts } = sync(channel, liveThreads());
   for (const session of channel.sessions) {
-    const post = posts?.get(session.id);
+    const post = posts.get(session.id);
     add(session, post?.opening?.speakerId, post?.opening?.speaker);
     for (const person of post?.repliers ?? []) add(session, person.id, person.name);
   }

@@ -293,9 +293,24 @@ function inBrowseTab(context: CoreContext, tab = browseTab): boolean {
   return (context.kind === "channel") === (tab === "channels");
 }
 
+function browseContexts(): CoreContext[] {
+  const listed = new Set(contextsState.list.map((context) => context.scopeId));
+  const unlisted = currentChannels()
+    .filter((channel) => !listed.has(channel.scopeId))
+    .map((channel): CoreContext => ({
+      scopeId: channel.scopeId,
+      kind: channel.kind,
+      name: channel.name,
+      sessionCount: channel.sessions.length,
+      lastActivityAt: channel.at || null,
+      groupMembers: [...channel.members],
+    }));
+  return [...contextsState.list, ...unlisted];
+}
+
 function browseTabsTpl(): TemplateResult {
   const here = (tab: typeof browseTab, label: string, glyph: IconNode): TemplateResult => {
-    const count = contextsState.list.filter((context) => inBrowseTab(context, tab)).length;
+    const count = browseContexts().filter((context) => inBrowseTab(context, tab)).length;
     const shown = browseTab === tab;
     return html`<button
       type="button"
@@ -331,14 +346,16 @@ function gridTpl(): TemplateResult {
   const browse = botRailLayout();
   const status = contextsNotice || (contextsLoading && contextsState.list.length === 0 ? "Loading contexts…" : "");
   const q = contextsQuery.trim().toLowerCase();
+  const channels = new Map(browse ? currentChannels().map((channel) => [channel.scopeId, channel]) : []);
   const matches = (context: CoreContext) => {
     const meta = contextMeta(context);
-    if (q && !`${meta.title} ${meta.sub}`.toLowerCase().includes(q)) return false;
+    const channel = channels.get(context.scopeId);
+    const title = channel ? channelTitle(channel) : meta.title;
+    if (q && !`${title} ${meta.sub}`.toLowerCase().includes(q)) return false;
     if (browse) return inBrowseTab(context);
     return contextsWorkspaceFilter === "all" || context.kind === "personal" || Boolean(context.sessionCount);
   };
-  const contexts = contextsState.list.filter(matches);
-  const channels = new Map(botRailLayout() ? currentChannels().map((channel) => [channel.scopeId, channel]) : []);
+  const contexts = (browse ? browseContexts() : contextsState.list).filter(matches);
   const groupOf = (context: CoreContext) => (context.kind === "personal" ? "personal" : "shared");
   const groups = [
     { key: "personal", label: "Personal" },

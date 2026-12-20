@@ -21,7 +21,7 @@ import { approvalAsk } from "./approval-call";
 import { BOT_STATE_LABELS, botStatus, type BotCron, type BotState } from "./bot-presence";
 import { reportHandledError } from "./browser-errors";
 import { postAsker } from "./channel-timeline";
-import { channelBotAvatar } from "./channels";
+import { channelBotAvatar, channelOf, channelOthers, channelTitle, startsSessions } from "./channels";
 import { liveTimer, plainText, syncLiveTimers, whenLabel } from "./chat-row";
 import { ensureContexts, scopeCrumb } from "./contexts";
 import {
@@ -51,7 +51,7 @@ import {
 } from "./sessions";
 import { appState, botRailLayout } from "./shell-state";
 import { renderSidebarTop, replacePanePreservingFocus, switchView } from "./shell";
-import { brandName } from "./ui";
+import { avatarTpl, brandName } from "./ui";
 
 type Filter = "all" | "needs" | "working" | "routines" | "memory";
 
@@ -163,20 +163,29 @@ function needsRow(session: CoreSession): TemplateResult {
   const mentioned = showsUnread(session) && session.mentions;
   const ask = askOf(session);
   const preview = ask ? approvalAsk(ask) : plainText(replyPreviews.get(session.id) ?? session.replyPreview ?? "");
+  const mentions = `${session.mentions} ${session.mentions === 1 ? "mention" : "mentions"}`;
+  const chat = session.type === "dm" ? undefined : channelOf(session, null);
+  const [person, ...others] = !ask && mentioned && chat && !startsSessions(chat) ? channelOthers(chat) : [];
   let lead = `${bot.name} needs you`;
   if (ask) lead = `${bot.name} needs approval`;
-  else if (mentioned) lead = `${session.mentions} ${session.mentions === 1 ? "mention" : "mentions"}`;
+  else if (person && chat) lead = channelTitle(chat);
+  else if (mentioned) lead = mentions;
   const asker = postAsker(session);
   const open = (): void => void openSession(session);
+  let where = `${sessionTitle(session)} · ${placeOf(session)}${asker ? ` · for ${asker}` : ""}`;
+  if (person)
+    where = `in a ${others.length ? "group chat" : "direct message"}${session.mentions === 1 ? "" : ` · ${mentions}`}`;
   return html`<div class="list-row activity-row">
     <button class="activity-open" type="button" @click=${open}>
-      ${avatar(bot, 36, "waiting")}
+      ${
+        person
+          ? avatarTpl({ key: person.principalId, name: person.displayName, avatarUrl: person.avatarUrl })
+          : avatar(bot, 36, "waiting")
+      }
       <span class="activity-text">
         <span class="activity-line"
           ><i class="activity-dot" data-state=${ask || !mentioned ? "waiting" : "unread"}></i><b>${lead}</b
-          ><span dir="auto"
-            >${sessionTitle(session)} · ${placeOf(session)}${asker ? ` · for ${asker}` : nothing}</span
-          ></span
+          ><span dir="auto">${where}</span></span
         >
         ${preview ? html`<span class="activity-preview" dir="auto">${preview}</span>` : nothing}
       </span>

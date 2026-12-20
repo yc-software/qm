@@ -132,6 +132,13 @@
 .activity-card .bot-avatar {
   flex: none;
 }
+.activity-open > .inbox-avatar {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  font-size: 12px;
+}
 .activity-text {
   display: flex;
   flex: 1;

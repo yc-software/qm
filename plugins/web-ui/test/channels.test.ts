@@ -336,6 +336,7 @@ test("the contexts list shows each channel's bots and opens its details beside t
     assert.equal(shared()!.getAttribute("aria-pressed"), "true");
     assert.deepEqual(texts("#main .pane-title"), ["Browse"]);
     assert.equal(texts("#bot-details h3").includes("Sessions"), false);
+    await settle(() => texts("#bot-details .channel-people .tl").includes("Tester"));
     const titles = () => texts("#main .context-row-title");
     const listed = titles();
     assert.equal(listed.includes("Personal"), false);
@@ -345,7 +346,10 @@ test("the contexts list shows each channel's bots and opens its details beside t
         el.textContent?.includes(label),
       )!;
     tab("Direct messages").click();
-    assert.equal(titles().includes("Personal"), true);
+    assert.deepEqual(
+      ["Personal", "huddle"].map((title) => titles().includes(title)),
+      [true, true],
+    );
     tab("Channels").click();
     assert.deepEqual(titles(), listed);
     shared()!.click();
