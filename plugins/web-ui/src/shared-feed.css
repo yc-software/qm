@@ -640,8 +640,12 @@
 }
 
 .split-pane-chat:has(.feed-chat) .composer-wrap {
+  padding-bottom: 10px;
   border-radius: 16px;
   box-shadow: 0 1px 3px rgb(0 0 0 / 0.05);
+}
+.split-pane-chat:has(.feed-chat) .composer-input {
+  min-height: 36px;
 }
 .split-pane-chat:has(.feed-chat) .chat-bottom-dock > .channel-strip {
   width: min(var(--content-w), calc(100% - 32px));
