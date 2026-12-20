@@ -280,7 +280,7 @@ export function codeTools(kit: ToolKit) {
       settle(callId, { tool: "code", action: "read", path: params.path }, async (attached) => {
         if (parkedOutputKey(params.path) && ref.current) {
           const parked = await ref.current.read(params.path, ref.abortSignal, params.sandbox_id);
-          return { result: parked.content ?? `no such file: ${params.path}` };
+          return { result: parked.content ?? parked.error ?? `no such file: ${params.path}` };
         }
         if (isVisionAttachment({ name: params.path, mimetype: "" }))
           return readImage(params.path, params.sandbox_id, attached);

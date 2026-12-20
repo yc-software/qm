@@ -15,12 +15,11 @@ import { lookupText } from "../memory/mcp-memory-provider.ts";
 import { MaskedExecutionError, executionSecretEnv, createExactSecretValueMasker } from "../security/secret-masking.ts";
 import { withAbort, withTimeout } from "../util/async.ts";
 import type { RuntimeRequest, RuntimeResult } from "../agent/runtime-types.ts";
-import { readContextFile, storedFileBytes, type SharedFileErrorCode } from "../resolution/context-files.ts";
-import { isOwnScopeBotWork } from "../resolution/context-filter.ts";
+import { type SharedFileErrorCode } from "../resolution/context-files.ts";
+import { createAgentFiles, tooLargeToSave, type ListedFiles, type SavedFile } from "../files/agent-files.ts";
 import type { TurnContext } from "../resolution/turn-context.ts";
 import { canReadNotebook, readNotebook, searchNotebooks } from "../memory/cross-scope.ts";
 import type { SandboxAccessPlan, SandboxResource, SandboxResources } from "../sandbox/sandbox-resources.ts";
-import { randomUUID } from "node:crypto";
 import type { Readable } from "node:stream";
 import { posixJoin, workspacePathOf } from "../sandbox/exec-file-ops.ts";
 import { shq } from "../util/shell.ts";
@@ -68,18 +67,11 @@ import type { LiveEditSaved } from "../deploy/live-edits.ts";
 import { createAppFiles, type AppFiles } from "./app-files.ts";
 import type { AclStore } from "../acl/acl-store.ts";
 import type { AuditLog } from "../audit/audit-log.ts";
-import { MAX_ATTACHMENT_BYTES, mimeFromName, safeAttachmentName, type OutboundFile } from "../core/attachments.ts";
-import { fileContentRequest } from "../core/documents.ts";
-import { fileWebUrl } from "../util/conversation-links.ts";
+import { MAX_ATTACHMENT_BYTES, type OutboundFile } from "../core/attachments.ts";
 import { errMessage, withCleanup } from "../util/errors.ts";
 import { tracePhase } from "../../plugins/chassis/src/error-reporting.ts";
-import { quotedData, trimTrailingSlashes, tryDecodeUtf8 } from "../util/text.ts";
-import {
-  artifactPath,
-  fileArtifactId,
-  type FileArtifact,
-  type FileArtifactStore,
-} from "../files/file-artifact-store.ts";
+import { quotedData, trimTrailingSlashes } from "../util/text.ts";
+import type { FileArtifact, FileArtifactStore } from "../files/file-artifact-store.ts";
 import type { ScopedConfigStore } from "../resolution/config-store.ts";
 import { renderFacts } from "../memory/facts.ts";
 import {
@@ -204,19 +196,6 @@ interface ReadResult {
   outsideWorkspace?: true;
   error?: string;
   errorCode?: SharedFileErrorCode;
-}
-
-interface SavedFile {
-  id: string;
-  name: string;
-  mimetype: string;
-  sizeBytes: number;
-  url?: string;
-}
-
-interface ListedFiles {
-  files: Array<Omit<SavedFile, "url"> & { shared: boolean }>;
-  nextCursor?: string;
 }
 
 export interface SkillResult {
@@ -669,17 +648,18 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         })
       : undefined);
 
-  const library =
-    deps.filesScopeId &&
-    !isOwnScopeBotWork({ actorId: deps.createdBy, scopeId: deps.filesScopeId, botActor: deps.botActor })
-      ? deps.filesScopeId
-      : null;
-  const openOwnFile = async (id: string) => {
-    const record = library ? await deps.files?.get(id) : null;
-    if (!record || record.ownerScopeId !== library) return (await deps.openStoredFile?.(id)) ?? null;
-    const opened = await deps.files!.open(id);
-    return opened && { ...record, sizeBytes: opened.sizeBytes, stream: opened.stream };
-  };
+  const agentFiles = createAgentFiles({
+    tenant: deps.tenant,
+    files: deps.files,
+    home: deps.filesScopeId,
+    createdBy: deps.createdBy,
+    botActor: deps.botActor,
+    grantedHandles: deps.grantedHandles,
+    context: deps.context,
+    openStoredFile: deps.openStoredFile,
+    auditLog: deps.auditLog,
+    publicWebUrl: deps.publicWebUrl,
+  });
 
   const accessSandbox = async (id: string): Promise<SandboxAccessPlan> => {
     if (!deps.sandboxResources || !deps.accessSandboxResource) throw new Error("sandbox inventory unavailable");
@@ -1132,51 +1112,9 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       return { content: null, sourceScopeId: null };
     },
 
-    async readFile(id: string, signal?: AbortSignal): Promise<ReadResult> {
-      signal?.throwIfAborted();
-      const shared = await withAbort(
-        () => deps.context?.readFile(id) ?? readContextFile(id, deps.grantedHandles, deps.files),
-        signal,
-      );
-      if (shared && "error" in shared)
-        return { content: null, sourceScopeId: null, error: shared.error, errorCode: shared.errorCode };
-      const own = shared ? null : await withAbort(() => openOwnFile(id), signal);
-      const file = shared
-        ? { name: shared.name, ownerScopeId: shared.grant.ownerScopeId, bytes: shared.bytes }
-        : own && {
-            name: own.name,
-            ownerScopeId: own.ownerScopeId,
-            bytes: await withAbort(() => storedFileBytes(id, own), signal),
-          };
-      if (!file?.bytes) return { content: null, sourceScopeId: file?.ownerScopeId ?? null };
-      return {
-        content:
-          tryDecodeUtf8(file.bytes) ??
-          `[binary file ${file.name}, Files ID ${id}; send it by ID or download it onto a computer with ${fileContentRequest(id)}]`,
-        sourceScopeId: file.ownerScopeId,
-        ...(shared ? { shared: true } : {}),
-      };
-    },
+    readFile: (id, signal) => agentFiles.read(id, signal),
 
-    async listFiles(opts): Promise<ListedFiles> {
-      if (!deps.files) throw new Error("Files are not available in this conversation");
-      const home = deps.filesScopeId;
-      const page = await deps.files.listDocuments(
-        library ? [library] : [],
-        deps.grantedHandles.map(({ ownerScopeId, fileId }) => ({ ownerScopeId, id: fileId })),
-        { ...(opts?.query ? { nameQuery: opts.query } : {}), ...(opts?.cursor ? { cursor: opts.cursor } : {}) },
-      );
-      return {
-        files: page.files.map(({ id, name, mimetype, sizeBytes, ownerScopeId }) => ({
-          id,
-          name,
-          mimetype,
-          sizeBytes,
-          shared: ownerScopeId !== home,
-        })),
-        ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
-      };
-    },
+    listFiles: (opts) => agentFiles.list(opts),
 
     async saveFile(input): Promise<SavedFile> {
       const source = input.name ?? input.path ?? "";
@@ -1185,44 +1123,17 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
           `your durable memory isn't a file — use the \`memory\` tool instead (actions "add", "edit" and "delete")`,
         );
       }
-      const home = deps.filesScopeId;
-      if (!deps.files || !home) throw new Error("this conversation cannot save to Files");
-      let data: Uint8Array = Buffer.from(input.data ?? "");
-      if (input.path !== undefined) {
-        const { handle } = await machine(input.sandboxId);
-        const rel = input.path.startsWith("/") ? workspacePathOf(handle.rootDir, input.path) : input.path;
-        const found = rel === null ? null : await deps.sandbox.readFileBytes(handle, rel);
-        if (!found) throw new Error(`no file at ${input.path} in the computer's workspace`);
-        data = found;
-      }
-      if (data.length > MAX_ATTACHMENT_BYTES)
-        throw new Error(
-          `${source} is ${data.length} bytes, over the ${MAX_ATTACHMENT_BYTES}-byte limit for files write; upload it with the helper in GET /v1/apis?q=files`,
-        );
-      const name = safeAttachmentName(source);
-      const guessed = mimeFromName(name);
-      const id = fileArtifactId(`save:${home}:${randomUUID()}`, "out", 0);
-      const { artifact } = await deps.files.put({
-        id,
-        ownerScopeId: home,
-        createdBy: deps.createdBy,
-        name,
-        path: artifactPath(id, name),
-        mimetype: input.path === undefined && guessed === "application/octet-stream" ? "text/plain" : guessed,
-        data,
-        direction: "out",
-        createdInScope: home,
-        maxBytes: MAX_ATTACHMENT_BYTES,
-      });
-      deps.auditLog?.record(deps.tenant, {
-        at: Date.now(),
-        principalId: deps.createdBy,
-        action: "file.upload",
-        resource: artifact.path,
-        scopeLabel: home,
-      });
-      const url = fileWebUrl(deps.publicWebUrl, id);
-      return { id, name, mimetype: artifact.mimetype, sizeBytes: artifact.sizeBytes, ...(url ? { url } : {}) };
+      if (input.path === undefined)
+        return agentFiles.save({ name: source, data: Buffer.from(input.data ?? ""), fromComputer: false });
+      const { handle } = await machine(input.sandboxId);
+      const rel = input.path.startsWith("/") ? workspacePathOf(handle.rootDir, input.path) : input.path;
+      const size =
+        rel === null ? null : await deps.sandbox.run(handle, `wc -c < ${shq(posixJoin(handle.rootDir, rel))}`);
+      const sizeBytes = size?.code === 0 ? Number(size.stdout.trim()) : null;
+      if (sizeBytes !== null && sizeBytes > MAX_ATTACHMENT_BYTES) throw tooLargeToSave(source, sizeBytes);
+      const found = sizeBytes === null || rel === null ? null : await deps.sandbox.readFileBytes(handle, rel);
+      if (!found) throw new Error(`no file at ${input.path} in the computer's workspace`);
+      return agentFiles.save({ name: source, data: found, fromComputer: true });
     },
 
     async createPlayground(input: { title: string; html: string }): Promise<PlaygroundArtifact> {

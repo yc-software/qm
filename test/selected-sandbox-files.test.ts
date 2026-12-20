@@ -38,6 +38,10 @@ function agent(opts: { access?: SandboxAccessPlan; extra?: Partial<ToolContextDe
       const v = disks.get(h.id)?.get(path);
       return v === undefined ? null : new TextEncoder().encode(v);
     },
+    run: async (h: SandboxHandle, command: string) => {
+      const hit = [...disks.get(h.id)!.entries()].find(([path]) => command.endsWith(`/${path}'`));
+      return { stdout: hit ? `${hit[1].length}\n` : "", stderr: "", code: hit ? 0 : 1 };
+    },
     writeFile: async (h: SandboxHandle, path: string, data: string) => {
       disks.get(h.id)!.set(path, data);
     },
