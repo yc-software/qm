@@ -14,12 +14,7 @@ import { parseScopeId, wornOn } from "../../types.ts";
 import { personaWornBy } from "../../personas/persona-service.ts";
 import { actionApproved } from "../action-approval.ts";
 import { personKey, samePerson } from "../../directory/person.ts";
-import {
-  approvalCardDestination,
-  approvalWaitingDestination,
-  keychainCardKey,
-  keychainWaitingText,
-} from "../../credentials/keychain-approval.ts";
+import { approvalCardDestination } from "../../credentials/keychain-approval.ts";
 import { sendJson } from "../http.ts";
 import { normalizeInboundExpiresAt } from "../expiry.ts";
 import type { ApiCtx, Route } from "./route.ts";
@@ -390,11 +385,12 @@ const createAsk = keychainRoute(async (ctx, kc, capability) => {
   }
   const cred = await kc.getCredential(credentialId);
   if (!cred) return sendJson(res, 404, { error: "not_found", message: "unknown credential" });
-  const [requester, owner] = await Promise.all([app.directoryMember(actorId), app.directoryMember(cred.ownerId)]);
+  const requester = await app.directoryMember(actorId);
   if (
     !(await app.belongsToScope(actorId, capability.scopeId)) ||
     !(await app.belongsToScope(cred.ownerId, capability.scopeId)) ||
-    (scope.kind !== "personal" && (requester?.type !== "internal" || owner?.type !== "internal"))
+    (scope.kind !== "personal" &&
+      (requester?.type !== "internal" || (await app.directoryMember(cred.ownerId))?.type !== "internal"))
   ) {
     return sendJson(res, 403, {
       error: "forbidden",
@@ -454,14 +450,7 @@ const createAsk = keychainRoute(async (ctx, kc, capability) => {
     await deps.deliveries.enqueue({
       destination: cardDestination,
       text: notice,
-      idempotencyKey: keychainCardKey(ask.id, "notice"),
-    });
-  const waiting = approvalWaitingDestination(ask);
-  if (waiting)
-    await deps.deliveries.enqueue({
-      destination: waiting,
-      text: keychainWaitingText(owner?.displayName, cred.service),
-      idempotencyKey: keychainCardKey(ask.id, "waiting"),
+      idempotencyKey: `ask:${ask.id}:notice`,
     });
   if (!existing) {
     audit(ctx, {

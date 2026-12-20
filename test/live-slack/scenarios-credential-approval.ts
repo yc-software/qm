@@ -56,13 +56,12 @@ export async function click(
   assert.equal(res.status, 200);
 }
 
-async function approveOnWeb(env: Env, owner: Actor, card: SlackMessage): Promise<void> {
-  const askId = buttons(card)[0]!.value;
+async function approveOnWeb(env: Env, owner: Actor, askId: string, decision: "once" | "standing"): Promise<void> {
   const principalId =
     (await env.core.resolveDirectory(owner.handle).catch(() => ({ members: [] as Array<{ principalId: string }> })))
       .members[0]?.principalId ?? owner.userId;
   const path = `/v1/keychain/approvals/${encodeURIComponent(askId)}`;
-  const body = JSON.stringify({ principalId, decision: "standing" });
+  const body = JSON.stringify({ principalId, decision });
   const res = await fetch(`${trimTrailingSlashes(process.env.CORE_API_URL ?? "http://localhost:8181")}${path}`, {
     method: "POST",
     headers: signedRequestHeaders(process.env.CORE_SIGNING_SECRET ?? "", "POST", path, body),
@@ -78,9 +77,27 @@ async function threadMessages(ctx: Ctx, channel: string, root: string): Promise<
   return [...(await ctx.env.qa.replies(channel, root)), ...(await ctx.env.qa.history(channel, root))];
 }
 
-async function nextCard(ctx: Ctx, owner: Actor, dm: string, after: string, service: string): Promise<SlackMessage> {
-  return waitFor("approval card in the owner's DM", async () =>
-    (await owner.client.history(dm, after)).find((m) => Number(m.ts) > Number(after) && isCard(ctx.env, service)(m)),
+const askIdOf = (m: SlackMessage): string | undefined =>
+  (m.blocks ?? [])
+    .map((b) => (b as { block_id?: string }).block_id ?? "")
+    .find((id) => id.startsWith("keychain_ask:"))
+    ?.slice(13);
+
+async function nextWaiting(
+  ctx: Ctx,
+  channel: string,
+  root: string,
+  after: string,
+  service: string,
+): Promise<SlackMessage> {
+  return waitFor("the waiting line in the requesting thread", async () =>
+    (await threadMessages(ctx, channel, root)).find(
+      (m) =>
+        Number(m.ts) > Number(after) &&
+        m.user === ctx.env.botUserId &&
+        (m.text ?? "").includes(service) &&
+        !!askIdOf(m),
+    ),
   );
 }
 
@@ -135,26 +152,21 @@ export const credentialApprovalScenarios: Scenario[] = (["once", "standing", "we
         : `Open a sub-agent session (sessions tool, action open) for this and have IT do the work: using ${owner.mention}'s demo-${mode} credential, run \`${command}\` and reply COUNT=<number>. ` +
             `The sub-agent should run it here with a keychain grant, requesting access through the keychain if needed${mode === "once" ? ", for just this one command" : ""} — do not hand it to their agent.`,
     );
-    const card = await nextCard(ctx, owner, ownerDm, since, `demo-${mode}`);
-    const cardText = JSON.stringify(card.blocks ?? []) + (card.text ?? "");
-    if (/Why:/.test(cardText)) problems.push("card shows the raw purpose");
-    const waiting = await waitFor("waiting line", async () =>
-      (await threadMessages(ctx, channel.id, root)).find((m) => /Waiting on/.test(m.text ?? "")),
-    ).catch(() => undefined);
-    if (!waiting || buttons(waiting).length) problems.push("the thread lacks a buttonless waiting line");
-    if ((await threadMessages(ctx, channel.id, root)).some(isCard(env, `demo-${mode}`)))
-      problems.push("the requesting conversation got a card only the owner can press");
-    if (mode === "web" || mode === "cron") await approveOnWeb(env, owner, card);
-    else await click(env, owner, ownerDm, card, mode === "once" ? "keychain_allow_once" : "keychain_allow_always");
+    const waiting = await nextWaiting(ctx, channel.id, root, root, `demo-${mode}`);
+    if (buttons(waiting).length) problems.push("the requesting thread shows approval buttons to everyone");
+    if (!(waiting.text ?? "").includes(`<@${owner.userId}>`))
+      problems.push("the waiting line does not mention the owner");
+    if ((await owner.client.history(ownerDm, since)).some(isCard(env, `demo-${mode}`)))
+      problems.push("the card went to the owner's DM although they are in the conversation");
+    await approveOnWeb(env, owner, askIdOf(waiting)!, mode === "once" ? "once" : "standing");
     await waitFor(
-      "the card and the waiting line to show the decision",
+      "the waiting line to show the decision",
       async () => {
-        const now = [...(await owner.client.history(ownerDm, since)), ...(await threadMessages(ctx, channel.id, root))];
-        const settled = (ts?: string) => now.some((m) => m.ts === ts && /allowed/i.test(m.text ?? ""));
-        return settled(card.ts) && settled(waiting?.ts) ? true : undefined;
+        const now = (await threadMessages(ctx, channel.id, root)).find((m) => m.ts === waiting.ts);
+        return now && /allowed/i.test(now.text ?? "") ? true : undefined;
       },
       120_000,
-    ).catch(() => problems.push("the card or the waiting line never showed the decision"));
+    ).catch(() => problems.push("the waiting line never showed the decision"));
     const count = String(fixture.length);
     await waitFor("command to resume", async () =>
       (await threadText(ctx, channel.id, root, root)).includes(`COUNT=${count}`) ? true : undefined,
@@ -170,15 +182,15 @@ export const credentialApprovalScenarios: Scenario[] = (["once", "standing", "we
       `<@${env.botUserId}> run that exact command again and reply COUNT=<number>.`,
     );
     if (mode === "once") {
-      const next = await nextCard(ctx, owner, ownerDm, again, `demo-${mode}`);
-      await click(env, owner, ownerDm, next, "keychain_allow_once");
+      const next = await nextWaiting(ctx, channel.id, root, again, `demo-${mode}`);
+      await approveOnWeb(env, owner, askIdOf(next)!, "once");
     }
     const since2 = String(Date.now() / 1000);
     await waitFor("re-run", async () =>
       (await threadText(ctx, channel.id, root, again)).includes(`COUNT=${count}`) ? true : undefined,
     ).catch(() => problems.push("re-running the approved command did not succeed"));
-    const extraCard = (await owner.client.history(ownerDm, since2)).find(
-      (m) => Number(m.ts) > Number(since2) && isCard(env, `demo-${mode}`)(m),
+    const extraCard = (await threadMessages(ctx, channel.id, root)).find(
+      (m) => Number(m.ts) > Number(since2) && !!askIdOf(m),
     );
     if (extraCard) problems.push("re-running an approved command asked for approval again");
 
@@ -196,7 +208,7 @@ export const credentialApprovalScenarios: Scenario[] = (["once", "standing", "we
         root,
         `<@${env.botUserId}> run that command once more and reply COUNT=<number>.`,
       );
-      await nextCard(ctx, owner, ownerDm, again3, `demo-${mode}`);
+      await nextWaiting(ctx, channel.id, root, again3, `demo-${mode}`);
     }
     assert.deepEqual(problems, [], problems.join("; "));
   },
