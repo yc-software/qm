@@ -43,6 +43,7 @@ import {
   fetchSessionPage,
   fetchSessionRow,
   fetchTranscript,
+  clearMainChat,
   detachSession,
   inheritedTranscript,
   itemsToMessages,
@@ -143,7 +144,7 @@ import { reportSessionSwitch } from "./browser-errors.ts";
 import { emptySelection, pruneSelection, selectionClick, type SessionSelection } from "./session-select";
 import { beginBotDrag, botDropHandlers, endBotDrag, SESSION_DRAG_TYPE } from "./bot-drop";
 import { drawBotSidebar } from "./bot-sidebar";
-import { closeBotDetails, resetBotRail } from "./bot-details";
+import { closeBotDetails, resetBotRail, returnToMainChat } from "./bot-details";
 import { glide, liveTimer, syncLiveTimers, whenLabel } from "./chat-row";
 import { SESSION_COLORS, sessionMenuTpl } from "./session-menu";
 import { hidePeekOfGoneRow, leavePeek, peekOnHover, takePeekedPage, type PeekSubject } from "./chat-peek";
@@ -378,7 +379,7 @@ export function resetSessionsState(): void {
   meetingsPageHost = null;
   recentContextsRequest = null;
   resetBotPages();
-  mainPreviews.clear();
+  replyPreviews.clear();
   resetBotRail();
 }
 
@@ -1123,7 +1124,7 @@ function openBackgroundInspector(e: Event, s: CoreSession): void {
 }
 
 export function isActiveRow(s: CoreSession): boolean {
-  if (splitState.active) return Boolean(s.id) && sessionInCanvas(s.id);
+  if (splitState.active) return Boolean(s.id) && (s.id === sessionsState.openingKey || sessionInCanvas(s.id));
   if (sessionsState.openingKey) return Boolean(s.id) && s.id === sessionsState.openingKey;
   const main = mainConversation().state;
   return Boolean((main.sessionId && s.id === main.sessionId) || (main.threadRef && s.threadRef === main.threadRef));
@@ -1311,6 +1312,7 @@ export function sessionPeek(s: CoreSession): PeekSubject {
 export function sessionRow(s: CoreSession, projectChild = false, source = true): TemplateResult {
   const saved = Boolean(s.id);
   const selectable = saved && !botRailLayout();
+  const draggable = selectable || (saved && !s.parentSessionId);
   if (saved && sessionsState.renamingId === s.id) return renameRow(s);
   const active = isActiveRow(s);
   const menuOpen = saved && sessionsState.openMenuId === s.id;
@@ -1358,7 +1360,7 @@ export function sessionRow(s: CoreSession, projectChild = false, source = true):
         aria-disabled=${pendingForkThreads.has(s.threadRef) ? "true" : nothing}
         aria-label=${ariaLabel}
         aria-keyshortcuts=${selectable ? "Space Shift+Space Control+Space Meta+Space" : nothing}
-        draggable=${selectable ? "true" : "false"}
+        draggable=${draggable ? "true" : "false"}
         @dragstart=${(e: DragEvent) => onSessionDragStart(e, s)}
         @dragend=${() => endSessionDrag()}
         @pointermove=${(e: PointerEvent) =>
@@ -1639,7 +1641,7 @@ async function loadMoreSessions(kind: "active" | "archived"): Promise<void> {
 }
 
 const botPagers = new Map<string, ListPager>();
-export const mainPreviews = new Map<string, string>();
+export const replyPreviews = new Map<string, string>();
 
 export function botSessionFooter(bot: string): TemplateResult | typeof nothing {
   let pager = botPagers.get(bot);
@@ -1769,6 +1771,26 @@ export function archiveSessionById(sessionId: string): void {
   if (!s) void persistSessionPatch(sessionId, { archived: true });
 }
 
+export async function clearMainChatById(sessionId: string): Promise<void> {
+  const s = sessionsState.list.find((x) => x.id === sessionId);
+  if (!s) return;
+  const shown = () => allConversations().filter((conv) => conv.state.sessionId === s.id);
+  try {
+    await clearMainChat(s.id);
+    dropTranscript(s.id);
+    const page = await fetchTranscript(s.id, { tailTurns: TAIL_TURNS });
+    await Promise.all(shown().map((open) => openSessionInto(open, s, Promise.resolve(page))));
+    await refreshSessions({ silent: true });
+  } catch (error) {
+    const panes = shown();
+    if (!panes.length) return reportHandledError("web:clear_main_chat", error);
+    for (const open of panes) {
+      open.composer.state.error = errMessage(error, "Couldn't clear this chat.");
+      open.redraw();
+    }
+  }
+}
+
 export function sessionSelectionBar(): TemplateResult | null {
   const n = selection.ids.size;
   if (!n) return null;
@@ -1893,7 +1915,7 @@ async function bulkPatch(patch: SessionPatch): Promise<void> {
 
 function setArchived(s: CoreSession, archived: boolean): void {
   sessionsState.openMenuId = null;
-  if (archived && s.id) closeSessionSurfaces(s.id);
+  if (archived && s.id && !returnToMainChat(s)) closeSessionSurfaces(s.id);
   void persistSessionPatch(s.id, { archived });
 }
 
@@ -2145,8 +2167,8 @@ async function runSessionsRefresh(
       nestedRows.filter((row) => row !== null),
     );
     if (overview) {
-      mainPreviews.clear();
-      for (const s of overview.sessions) if (s.mainChatPreview) mainPreviews.set(s.id, s.mainChatPreview);
+      replyPreviews.clear();
+      for (const s of overview.sessions) if (s.replyPreview) replyPreviews.set(s.id, s.replyPreview);
       const fresh = new Set([...page.sessions, ...(page.pinned ?? []), ...overview.sessions].map((s) => s.id));
       const unreadBots = new Set(overview.sessions.filter((s) => s.unread).map((s) => s.personaId ?? s.type === "dm"));
       const refreshed = sessionsState.list.map((s) => {

@@ -1,3 +1,4 @@
+import { channelPair, publicRoom, storeChannels } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import { testTenant } from "./support/test-tenant.ts";
 
@@ -636,10 +637,7 @@ test("an agent reaches every registry route only where the registry may be shown
     apiBaseUrl: "http://core.example.test",
   });
   const built = buildApp(config);
-  await built.directory.replaceChannels(
-    [{ channelId: "C1", name: "registry-admin", isPrivate: false }],
-    [{ channelId: "C1", principalId: "admin-alice" }],
-  );
+  await storeChannels(built.directory, [publicRoom("C1", "registry-admin")], [channelPair("C1", "admin-alice")]);
   const server = createServer(built.app, {
     ...testCore(built),
     replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),

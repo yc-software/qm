@@ -1,3 +1,4 @@
+import { channelPair, publicRoom, storeChannels } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -364,10 +365,7 @@ test("a connector set to attest in any audience serves every person's channel tu
   }
   await built.mcpToolService.refresh();
   assert.equal((await built.app.turn(channel("hello"))).status, "ok");
-  await built.directory.replaceChannels(
-    [{ channelId: "C1", name: "c1", isPrivate: false }],
-    [{ channelId: "C1", principalId: "U1" }],
-  );
+  await storeChannels(built.directory, [publicRoom("C1", "c1")], [channelPair("C1", "U1")]);
   const cron = await built.app.createCron({
     schedule: { firstFireAt: Date.now() + 3600_000 },
     action: "check records",

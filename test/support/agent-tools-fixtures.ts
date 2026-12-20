@@ -21,6 +21,7 @@ export const cronRecord = <T extends object>(over: T) => ({
 
 export function fakeToolContext(sink?: { lastExecOpts?: Parameters<ToolContext["execute"]>[1] }): ToolContext {
   return {
+    scratchAvailable: true,
     async execute(command, opts) {
       if (sink) sink.lastExecOpts = opts;
       return { stdout: `ran ${command}`, stderr: "", code: 0, timedOut: false };

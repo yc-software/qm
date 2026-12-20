@@ -84,6 +84,11 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
   });
 }
 
+export function draftAhead(returned: string, typedSince: string): string {
+  const typed = typedSince.trim();
+  return !typed || typed === returned ? returned : `${returned}\n${typedSince}`;
+}
+
 export function storedDraft(key: string): string {
   return loadDrafts().get(key) ?? "";
 }

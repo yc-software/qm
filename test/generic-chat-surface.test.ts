@@ -1,3 +1,4 @@
+import { storeMembers, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { test } from "node:test";
@@ -8,6 +9,7 @@ import { mkdtempSync } from "node:fs";
 import { createHmac } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Check } from "typebox/value";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createPgPool } from "../src/persistence/pg-pool.ts";
 import type { IngestEvent } from "../src/surface-cache/types.ts";
@@ -36,6 +38,8 @@ import { runResultDelivery, wireRunResultDeliveries } from "../src/delivery/run-
 import type { Run } from "../src/runs/run-store.ts";
 import { withTenant } from "../src/tenants/context.ts";
 import { ownerUrl, TEST_TENANT } from "./support/test-tenant.ts";
+import { createAgentTools } from "../src/agent/agent-tools.ts";
+import { call as callTool, textOut } from "./support/agent-tools-fixtures.ts";
 import { mockHeldTurns } from "./support/mock-agent.ts";
 import { configurePublicFetch } from "../src/util/network.ts";
 import { startMcpTestServer } from "./support/mcp-test-server.ts";
@@ -214,6 +218,24 @@ function onBothProtocols(name: string, run: (version: { protocol?: 2 }) => Promi
   test(`${name}, on protocol 2 as well`, () => run({ protocol: 2 }));
 }
 
+onBothProtocols("a direct chat runs with the model picked for that message", async (version) => {
+  const { built, genericChat, deliver } = await genericChatApp();
+  try {
+    const ask = event({ body: "!hold picked", ...version });
+    ask.chat.kind = "dm";
+    ask.chat.members = [ask.message.user];
+    await built.userModelCredentials.setApiKey("ada@example.com", "anthropic", "personal-anthropic");
+    await built.config.setPersonalModelAuth("ada@example.com", true, "anthropic");
+    await deliver({ ...ask, message: { ...ask.message, model: "claude-sonnet-5" } });
+    await settle(async () => !!mockHeldTurns.get("picked"));
+    assert.equal(mockHeldTurns.get("picked")?.runtime?.modelId, "claude-sonnet-5");
+  } finally {
+    mockHeldTurns.release("picked");
+    await settle(async () => genericChat.shown().some((m) => m.body === "released picked"));
+    await genericChat.close();
+  }
+});
+
 const MENTIONED =
   "an @-mention, or any message in an always-participating chat, starts a turn whose reply lands in the chat once, even when the event is redelivered";
 onBothProtocols(MENTIONED, async (version) => {
@@ -334,6 +356,13 @@ test("a guest chat message the host scopes to a connector gets only that connect
     await deliver({ ...ask, message: { ...ask.message, scoped_connector: "records" } });
     await settle(async () => mockHeldTurns.get("scoped") !== undefined);
     const { tools } = mockHeldTurns.get("scoped")!;
+    const execute = createAgentTools({ current: tools }).find((tool) => tool.name === "execute")!;
+    const command = { command: "printf ready", purpose: "Check output" };
+    assert.equal(Check(execute.parameters, { ...command, scope: "scratch" }), false);
+    assert.equal(textOut(await callTool(execute, { ...command, scope: "scoped" })), "ready\n[exit 0]");
+    await assert.rejects(tools.execute(command.command, { scratch: true }), /guests/);
+    const ephemeral = createAgentTools({ current: tools }, { ephemeral: true });
+    assert.ok(!ephemeral.some((tool) => tool.name === "execute"));
     const listed = async () => (await tools.mcpTools())?.map((tool) => tool.name);
     assert.deepEqual(await listed(), []);
     for (const id of ["records", "other"]) await built.mcpServers.merge(id, { attestAudience: "guests" });
@@ -355,7 +384,10 @@ test("a guest joining a previously internal group invalidates directory_groups a
     const scope = scopeId("group", CONTAINER);
     const ada = "ada@example.com";
     const members = [ada, "grace@example.com"].map((id) => ({ id, type: "internal" as const }));
-    await built.directory.replace(members.map((m) => ({ principalId: m.id, displayName: m.id, type: "internal" })));
+    await storeMembers(
+      built.directory,
+      members.map((m) => testMember(m.id, m.id)),
+    );
     const cap = { actorId: ada, scopeId: scope, audienceScopeId: scope, internalAudience: true, members, exp: 9e15 };
     const guest = { id: "77", email: "eve@elsewhere.test", name: "Eve Guest" };
     const check = async (want: boolean) =>

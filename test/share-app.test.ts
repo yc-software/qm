@@ -175,6 +175,11 @@ test("manage endpoints (rename/display-name/archive): agent capability is owner-
   assert.equal((await callManage(setAppDisplayName, app, cap("U2"), d.id, { displayName: "Hijack" })).status, 403);
   assert.equal((await callManage(archiveApp, app, cap("U2"), d.id, {})).status, 403);
 
+  const admin = cap("U-admin");
+  assert.equal((await callDetail(app, admin, d.id)).status, 404);
+  assert.equal((await callManage(renameApp, app, admin, d.id, { name: "other" })).status, 404);
+  assert.equal((await app.getApp(d.id))?.name, "owned");
+
   assert.equal((await callManage(setAppDisplayName, app, cap("U1"), d.id, { displayName: "Owned" })).status, 200);
   assert.equal((await callManage(renameApp, app, cap("U1"), d.id, { name: "renamed" })).status, 200);
 

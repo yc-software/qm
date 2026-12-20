@@ -1,3 +1,12 @@
+import {
+  channelPair,
+  groupPair,
+  publicRoom,
+  storeChannels,
+  storeGroups,
+  storeMembers,
+  testMember,
+} from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { test, describe, it, before, after } from "node:test";
@@ -504,7 +513,9 @@ describe("connectors are grantable like any keychain record", () => {
     const turn = { actorId: "carol@x", keychainMembers: [{ id: "alex@x", displayName: "Alex" }] };
     const view = { entriesByOwner: new Map(), connectorsByOwner };
     const gmail = connectorsByOwner.get("alex@x")![0]!;
-    assert.deepEqual(unsharedCredentials(turn, view, new Set()), [{ owner: "Alex", service: "Google" }]);
+    assert.deepEqual(unsharedCredentials(turn, view, new Set()), [
+      { owner: "Alex", service: "Google", handle: "connector:gmail.googleapis.com:default" },
+    ]);
     assert.deepEqual(unsharedCredentials(turn, view, new Set([gmail.credentialId])), [], "shared here");
     gmail.needsReconnect = true;
     assert.deepEqual(unsharedCredentials(turn, view, new Set()), [], "a connector needing reconnect is not askable");
@@ -1100,40 +1111,42 @@ describe("/v1/keychain routes (capability-authed)", () => {
 
   before(async () => {
     built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "kc-routes-")), signingSecret: SECRET }));
-    await built.directory.replace(
-      ["A_UNSHARED", "B_UNSHARED"].map((principalId) => ({ principalId, displayName: principalId, type: "internal" })),
+    await storeMembers(
+      built.directory,
+      ["A_UNSHARED", "B_UNSHARED"].map((principalId) => testMember(principalId, principalId)),
     );
-    await built.directory.replaceChannels(
+    await storeChannels(
+      built.directory,
       [
-        { channelId: "C_UNSHARED", name: "unshared", isPrivate: false },
+        publicRoom("C_UNSHARED", "unshared"),
         { channelId: "C_EXTERNAL", name: "external", isPrivate: false, isExternal: true },
-        { channelId: "C_SECONDS", name: "seconds", isPrivate: false },
-        { channelId: "C_BAD_EXP", name: "bad-exp", isPrivate: false },
-        { channelId: "C7", name: "grants", isPrivate: false },
-        { channelId: "C_OVERVIEW", name: "overview", isPrivate: false },
-        { channelId: "C_NAMED", name: "pilot-portal", isPrivate: false },
-        { channelId: "C_MYSTERY", name: "", isPrivate: false },
-        { channelId: "C8", name: "file-grants", isPrivate: false },
+        publicRoom("C_SECONDS", "seconds"),
+        publicRoom("C_BAD_EXP", "bad-exp"),
+        publicRoom("C7", "grants"),
+        publicRoom("C_OVERVIEW", "overview"),
+        publicRoom("C_NAMED", "pilot-portal"),
+        publicRoom("C_MYSTERY", ""),
+        publicRoom("C8", "file-grants"),
       ],
       [
-        { channelId: "C_UNSHARED", principalId: "A_UNSHARED" },
-        { channelId: "C_EXTERNAL", principalId: "A_UNSHARED" },
-        { channelId: "C_SECONDS", principalId: "U_SECONDS" },
-        { channelId: "C_BAD_EXP", principalId: "U_BAD_EXP" },
-        { channelId: "C7", principalId: "OWNER" },
-        { channelId: "C7", principalId: "U3" },
-        { channelId: "C_OVERVIEW", principalId: "OVERVIEW_OWNER" },
-        { channelId: "C_NAMED", principalId: "SCOPENAME_OWNER" },
-        { channelId: "C_MYSTERY", principalId: "SCOPENAME_OWNER" },
-        { channelId: "C8", principalId: "OWNER" },
-        { channelId: "C8", principalId: "U3" },
+        channelPair("C_UNSHARED", "A_UNSHARED"),
+        channelPair("C_EXTERNAL", "A_UNSHARED"),
+        channelPair("C_SECONDS", "U_SECONDS"),
+        channelPair("C_BAD_EXP", "U_BAD_EXP"),
+        channelPair("C7", "OWNER"),
+        channelPair("C7", "U3"),
+        channelPair("C_OVERVIEW", "OVERVIEW_OWNER"),
+        channelPair("C_NAMED", "SCOPENAME_OWNER"),
+        channelPair("C_MYSTERY", "SCOPENAME_OWNER"),
+        channelPair("C8", "OWNER"),
+        channelPair("C8", "U3"),
       ],
     );
-    await built.directory.replaceGroups([
-      { groupId: "G_CONN", principalId: "alex@conn" },
-      { groupId: "G_CONN", principalId: "carol@conn" },
-      { groupId: "G_UNSHARED", principalId: "A_UNSHARED" },
-      { groupId: "G_UNSHARED", principalId: "B_UNSHARED" },
+    await storeGroups(built.directory, [
+      groupPair("G_CONN", "alex@conn"),
+      groupPair("G_CONN", "carol@conn"),
+      groupPair("G_UNSHARED", "A_UNSHARED"),
+      groupPair("G_UNSHARED", "B_UNSHARED"),
     ]);
     server = createServer(built.app, {
       ...testCore(built),
@@ -1232,7 +1245,7 @@ describe("/v1/keychain routes (capability-authed)", () => {
       assert.doesNotMatch(text, /asc-private-key|npm_out|Acme Apps/);
       return res.status === 200 ? (JSON.parse(text) as { credentials: unknown[] }).credentials : res.status;
     };
-    const listed = [{ owner: "Alice", service: "app-store-connect" }];
+    const listed = [{ owner: "Alice", service: "app-store-connect", handle: credentialHandle(asc) }];
     assert.deepEqual(
       await unshared("B_UNSHARED", GROUP, { keychainMembers }),
       listed,

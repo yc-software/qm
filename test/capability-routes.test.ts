@@ -1,3 +1,11 @@
+import {
+  channelPair,
+  privateRoom,
+  publicRoom,
+  storeChannels,
+  storeMembers,
+  testMember,
+} from "./support/directory-fixtures.ts";
 import { describe, it, before, after } from "node:test";
 import { testTenant } from "./support/test-tenant.ts";
 import "./support/auto-fake-sprites.ts";
@@ -88,16 +96,14 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
       }),
     );
     signOff = signOffs(built.sessions);
-    await built.directory.replace(
-      ["admin-alice", "U1", "U2", "U5", "U8", "release-bot"].map((principalId) => ({
-        principalId,
-        displayName: principalId,
-        type: "internal",
-      })),
+    await storeMembers(
+      built.directory,
+      ["admin-alice", "U1", "U2", "U5", "U8", "release-bot"].map((principalId) => testMember(principalId, principalId)),
     );
-    await built.directory.replaceChannels(
-      [{ channelId: "C", name: "eng", isPrivate: false }],
-      ["admin-alice", "U1", "U2", "U8"].map((principalId) => ({ channelId: "C", principalId })),
+    await storeChannels(
+      built.directory,
+      [publicRoom("C", "eng")],
+      ["admin-alice", "U1", "U2", "U8"].map((principalId) => channelPair("C", principalId)),
     );
     server = createServer(built.app, {
       ...testCore(built),
@@ -176,6 +182,50 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
     assert.equal(cron.destination.target, "D-U1");
     assert.equal(cron.action, "send the daily digest");
     assert.equal(cron.schedule.cron, "0 9 * * *");
+  });
+
+  it("requires the same pending PR IDs on capability retries but not source creates", async () => {
+    const threadRef = "watch-collision";
+    const headers = await capHeader(capChannel("U1", { threadRef }));
+    const task = { schedule: { firstFireAt: Date.now() + 600000 }, action: "Check CI" };
+    const create = (fields: object) => post("/v1/crons", { ...task, ...fields }, headers);
+    const { cron: watch } = (await (await create({ watchKey: "github.com/example/app#42" })).json()) as any;
+    for (const spoof of [
+      { watchedHeadSha: "b".repeat(40) },
+      { directMergeClaimed: true },
+      { directMergeClaimed: false },
+    ]) {
+      assert.equal((await create({ ...spoof, watchKey: watch.watchKey })).status, 400);
+      assert.equal((await patch(`/v1/crons/${watch.id}`, { ...spoof, title: "Renamed" }, headers)).status, 400);
+    }
+    assert.deepEqual(await built.crons.get(watch.id), watch);
+    const collision = await create({});
+    assert.equal(collision.status, 400);
+    assert.ok((await collision.text()).includes(watch.id));
+    for (const distinctFromWatchIds of [
+      true,
+      [],
+      [1],
+      [watch.id, watch.id],
+      [watch.id + "-1"],
+      ["A".repeat(16)],
+      ["f".repeat(15)],
+    ]) {
+      const result = await create({ distinctFromWatchIds });
+      assert.equal(result.status, 400);
+      assert.equal(((await result.json()) as any).error, "bad_request");
+    }
+    assert.equal((await create({ action: "Check traffic", distinctFromWatchIds: [watch.id] })).status, 200);
+    assert.equal((await post("/v1/crons", task, await capHeader(capChannel("U2", { threadRef })))).status, 200);
+    const source = await built.app.createCron({
+      ...task,
+      owner: watch.owner,
+      createdBy: watch.owner,
+      ownerScopeId: watch.ownerScopeId,
+      sessionRef: threadRef,
+    });
+    assert.equal(source.watchKey, undefined);
+    await built.app.deleteCron(watch.id, { actorId: "U1" });
   });
 
   it("accepts a brief title for agent-created crons and preserves title patches", async () => {
@@ -684,9 +734,13 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
     assert.equal((await get(`/v1/crons/${id}`, await capHeader(capFor("U1")))).status, 404);
   });
 
-  it("the runs endpoint reads the fire table", async () => {
+  it("a personal cron's history and manual runs stay in the owner's private conversation", async () => {
     const created = (await (
-      await post("/v1/crons", { schedule: { everyMs: 60_000 }, action: "count things" }, await capHeader(capFor("U1")))
+      await post(
+        "/v1/crons",
+        { schedule: { everyMs: 60_000 }, action: "count things", scope: "personal" },
+        await capHeader(capChannel("U1")),
+      )
     ).json()) as any;
     const id = created.cron.id;
     await built.crons.recordFire(id, {
@@ -706,6 +760,12 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
       reply: "second",
     });
 
+    const channel = await capHeader(capChannel("U1"));
+    assert.equal((await get(`/v1/crons/${id}/runs`, channel)).status, 403);
+    assert.equal((await post(`/v1/crons/${id}/run`, {}, channel)).status, 403);
+    const redirected = await capHeader(capFor("U1", undefined, { audienceScopeId: THREAD.audienceScopeId }));
+    assert.equal((await get(`/v1/crons/${id}/runs`, redirected)).status, 403);
+    assert.equal((await post(`/v1/crons/${id}/run`, {}, redirected)).status, 403);
     const res = await get(`/v1/crons/${id}/runs?limit=1`, await capHeader(capFor("U1")));
     assert.equal(res.status, 200);
     const body = (await res.json()) as any;
@@ -720,6 +780,7 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
       await post("/v1/crons", { schedule: { everyMs: 60_000 }, action: "u1 owned" }, await capHeader(capChannel("U1")))
     ).json()) as any;
     const id = created.cron.id;
+    assert.equal((await get(`/v1/crons/${id}/runs`, await capHeader(capChannel("U1")))).status, 200);
     assert.equal((await get(`/v1/crons/${id}`, await capHeader(capChannel("U2")))).status, 200);
     assert.equal(
       (await patch(`/v1/crons/${id}`, { action: "hijacked" }, await capHeader(capChannel("U2")))).status,
@@ -970,9 +1031,10 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
   });
 
   it("a bot's capability can't list, read the events of, or disable a channel member's webhook", async () => {
-    await built.directory.replaceChannels(
-      [{ channelId: "C", name: "eng", isPrivate: true }],
-      ["admin-alice", "U1", "U2", "release-bot"].map((principalId) => ({ channelId: "C", principalId })),
+    await storeChannels(
+      built.directory,
+      [privateRoom("C", "eng")],
+      ["admin-alice", "U1", "U2", "release-bot"].map((principalId) => channelPair("C", principalId)),
     );
     const created = (await (
       await registerWebhook(
@@ -995,17 +1057,19 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
   });
 
   it("a public channel remains available to an active internal principal outside its current roster", async () => {
-    await built.directory.replaceChannels(
-      [{ channelId: "C", name: "eng", isPrivate: false }],
-      ["admin-alice", "U1", "U2"].map((principalId) => ({ channelId: "C", principalId })),
+    await storeChannels(
+      built.directory,
+      [publicRoom("C", "eng")],
+      ["admin-alice", "U1", "U2"].map((principalId) => channelPair("C", principalId)),
     );
     assert.equal((await get("/v1/soul", await capHeader(capChannel("U8")))).status, 200);
   });
 
   it("a live bot QM knows as an app retains private-channel tools without a Slack user principal; others do not", async () => {
-    await built.directory.replaceChannels(
-      [{ channelId: "C", name: "eng", isPrivate: true }],
-      ["admin-alice", "U1", "U2"].map((principalId) => ({ channelId: "C", principalId })),
+    await storeChannels(
+      built.directory,
+      [privateRoom("C", "eng")],
+      ["admin-alice", "U1", "U2"].map((principalId) => channelPair("C", principalId)),
     );
     for (const [actorId, botActor] of [
       ["B-LEGACY", true],
@@ -1030,7 +1094,7 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
       { id: "U1", type: "internal" as const },
       { id: "U2", type: "internal" as const },
     ];
-    await built.directory.replace([
+    await storeMembers(built.directory, [
       ...["admin-alice", "U1", "U2", "U5", "U8", "release-bot"].map((id) => ({
         principalId: id,
         displayName: id,
@@ -1039,9 +1103,10 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
       { principalId: "G-ROOM", displayName: "Guest", type: "guest" as const },
     ]);
     const sync = (ids: string[]) =>
-      built.directory.replaceChannels(
-        [{ channelId: "C", name: "eng", isPrivate: true }],
-        ids.map((principalId) => ({ channelId: "C", principalId })),
+      storeChannels(
+        built.directory,
+        [privateRoom("C", "eng")],
+        ids.map((principalId) => channelPair("C", principalId)),
         Date.now(),
         ["C"],
         [],

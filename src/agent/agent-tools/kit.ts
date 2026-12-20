@@ -5,7 +5,7 @@ import { Type, type TSchema } from "typebox";
 import { Check } from "typebox/value";
 import { NeedsApproval } from "../../tools/primitives.ts";
 import { isObj } from "../../util/objects.ts";
-import { swallowAs } from "../../util/errors.ts";
+import { swallow } from "../../util/errors.ts";
 import { APPROVAL_LIFETIME_MS } from "../../types.ts";
 import type { ToolContextRef, AgentToolsOptions } from "../agent-tools.ts";
 
@@ -143,9 +143,13 @@ export function createToolKit(ref: ToolContextRef, opts?: AgentToolsOptions) {
     const tc = ref.current;
     if (ref.codingSkillShown || !tc) return none;
     ref.codingSkillShown = true;
-    const { content } = await tc
-      .skill("coding", ref.abortSignal ? { signal: ref.abortSignal } : {})
-      .catch(swallowAs("load coding skill", { content: null }));
+    let content;
+    try {
+      ({ content } = await tc.skill("coding", ref.abortSignal ? { signal: ref.abortSignal } : {}));
+    } catch (error) {
+      swallow("load coding skill", error);
+      return none;
+    }
     if (!content) return none;
     const id = `skill coding sha256:${createHash("sha256").update(content).digest("hex").slice(0, 12)}`;
     if (ref.guideInContext?.(id)) return none;

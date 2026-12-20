@@ -1,3 +1,13 @@
+import {
+  channelPair,
+  privateRoom,
+  publicRoom,
+  seedChannels,
+  seedMembers,
+  storeChannels,
+  testChannel,
+  testMember,
+} from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { test } from "node:test";
@@ -642,7 +652,7 @@ test("what a persona conversation posts carries the persona, so Slack can name i
   ok(await personas.assign(ALICE, (await built.sessions.get(opened.sessionId))!, ada.id));
   const claims = await run();
   assert.deepEqual(claims.destination?.persona, { id: ada.id, name: "Ada", icon: ada.icon });
-  await built.app.upsertDirectory([{ principalId: BOB, displayName: "Bob", type: "internal" }]);
+  await seedMembers(built.app, [testMember(BOB, "Bob")]);
   const reached = await built.app.reachNow({
     tenant: ambientTenant(),
     senderId: ALICE,
@@ -962,10 +972,7 @@ test("one turn_start call routes a DM to the persona it is addressed to, alongsi
 
 test("a channel's grant follows its members, and a persona's own Slack app answers nobody else", async () => {
   const { built, personas } = setup();
-  await built.directory.replaceChannels(
-    [{ channelId: "C_LAB", name: "lab", isPrivate: false }],
-    [{ channelId: "C_LAB", principalId: CAROL }],
-  );
+  await storeChannels(built.directory, [publicRoom("C_LAB", "lab")], [channelPair("C_LAB", CAROL)]);
   const ada = ok(await personas.create(ALICE, { name: "Ada" }));
   const owner = { scopeId: scopeId("personal", ALICE), role: "owner" };
   ok(await personas.setAccess(ALICE, ada.id, [owner, { scopeId: "channel:C_LAB", role: "read" }]));
@@ -1153,11 +1160,12 @@ test("the icon backfill fills only personas that never had an icon, once", async
 
 test("GET /v1/personas/:id resolves UUID personal scopes from directory and stored user names in one batch", async () => {
   const { built, personas } = setup();
-  await built.app.upsertDirectory(
+  await seedMembers(
+    built.app,
     [{ principalId: "ada@example.com", slackId: ALICE, displayName: "Ada Lovelace", type: "internal" }],
     Date.now(),
   );
-  await built.app.upsertChannels([{ channelId: "C_DES", name: "design" }], [], Date.now());
+  await seedChannels(built.app, [testChannel("C_DES", "design")], [], Date.now());
   await built.users.setDisplayName(BOB, "Blair Reeves");
   const ada = ok(await personas.create(ALICE, { name: "Ada" }));
   ok(
@@ -1217,22 +1225,17 @@ test("POST /v1/personas creates access + private Slack channel + team invites + 
     { id: "ops", name: "Ops", addMembers: ["bob@acme.test", "nols@acme.test", "former@acme.test"] },
     ALICE,
   );
-  await built.app.upsertDirectory([
+  await seedMembers(built.app, [
     { principalId: ALICE, displayName: "Alice", type: "internal", slackId: "U_ALICE_01" },
     { principalId: "bob@acme.test", displayName: "Bob", type: "internal", slackId: "U_BOB_0001" },
-    { principalId: "nols@acme.test", displayName: "Nols", type: "internal" },
+    testMember("nols@acme.test", "Nols"),
     { principalId: "former@acme.test", displayName: "Former", type: "internal", slackId: "U_FORMER_1" },
   ]);
   await built.identity.deactivate("former@acme.test");
-  await built.app.upsertChannels(
-    [
-      { channelId: "C_PUB", name: "general", isPrivate: false },
-      { channelId: "C_PRIV", name: "secret", isPrivate: true },
-    ],
-    [
-      { channelId: "C_PUB", principalId: ALICE },
-      { channelId: "C_PRIV", principalId: ALICE },
-    ],
+  await seedChannels(
+    built.app,
+    [publicRoom("C_PUB", "general"), privateRoom("C_PRIV", "secret")],
+    [channelPair("C_PUB", ALICE), channelPair("C_PRIV", ALICE)],
     Date.now(),
   );
 
@@ -1332,9 +1335,10 @@ test("POST /v1/personas creates access + private Slack channel + team invites + 
     const personaId = (created.json.persona as { id: string }).id;
     assert.equal((await built.app.channelMemberships(["C_NEW_1"], ALICE)).get("C_NEW_1")?.member, false);
     assert.equal((await built.directory.channelsByIds(testTenant, ["C_NEW_1"])).get("C_NEW_1")?.name, "support-desk");
-    await built.app.upsertChannels(
-      [{ channelId: "C_NEW_1", name: "support-desk", isPrivate: true }],
-      [{ channelId: "C_NEW_1", principalId: ALICE }],
+    await seedChannels(
+      built.app,
+      [privateRoom("C_NEW_1", "support-desk")],
+      [channelPair("C_NEW_1", ALICE)],
       Date.now() + 1000,
       ["C_NEW_1"],
       [],
@@ -1469,17 +1473,14 @@ test("POST /v1/personas creates access + private Slack channel + team invites + 
 test("public Slack channel or org share with an attached personal credential requires explicit blast-radius confirmation", async () => {
   const { built, personas } = setup();
   await built.config.setBranding(scopeId("org", orgId()), { orgName: "Acme" });
-  await built.app.upsertChannels(
+  await seedChannels(
+    built.app,
     [
-      { channelId: "C_PUB", name: "eng-launch", isPrivate: false },
-      { channelId: "C_PRIV", name: "founders-only", isPrivate: true },
+      publicRoom("C_PUB", "eng-launch"),
+      privateRoom("C_PRIV", "founders-only"),
       { channelId: "C_EXT_PRIV", name: "partner-deal", isPrivate: true, isExternal: true },
     ],
-    [
-      { channelId: "C_PUB", principalId: ALICE },
-      { channelId: "C_PRIV", principalId: ALICE },
-      { channelId: "C_EXT_PRIV", principalId: ALICE },
-    ],
+    [channelPair("C_PUB", ALICE), channelPair("C_PRIV", ALICE), channelPair("C_EXT_PRIV", ALICE)],
     Date.now(),
   );
   const cred = await built.keychain!.save({ ownerId: ALICE, service: "github", secret: "tok", envKey: "GH_TOKEN" });
@@ -1836,15 +1837,16 @@ test("persona HTTP routes scope room-bound capabilities and keep management in p
   const { built, personas, sysprompt } = setup();
   const room = scopeId("channel", "C_ROOM");
   const me = scopeId("personal", ALICE);
-  await built.app.upsertDirectory([
-    { principalId: ALICE, displayName: "Alice", type: "internal" },
-    { principalId: BOB, displayName: "Bob", type: "internal" },
+  await seedMembers(built.app, [
+    testMember(ALICE, "Alice"),
+    testMember(BOB, "Bob"),
     { principalId: "G_ROOM", displayName: "Guest", type: "guest" },
   ]);
   const sync = (ids: string[]) =>
-    built.directory.replaceChannels(
-      [{ channelId: "C_ROOM", name: "room", isPrivate: true }],
-      ids.map((principalId) => ({ channelId: "C_ROOM", principalId })),
+    storeChannels(
+      built.directory,
+      [privateRoom("C_ROOM", "room")],
+      ids.map((principalId) => channelPair("C_ROOM", principalId)),
       Date.now(),
       ["C_ROOM"],
       [],

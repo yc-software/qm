@@ -1,3 +1,11 @@
+import {
+  channelPair,
+  privateRoom,
+  publicRoom,
+  seedChannels,
+  seedMembers,
+  testMember,
+} from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { test } from "node:test";
@@ -202,8 +210,8 @@ test("disabled swarms are absent from discovery and reject direct API calls", as
           ? { body: JSON.stringify({ action: "spawn", requestId: "disabled", text: "work" }) }
           : {}),
       });
-      assert.equal(response.status, 503);
-      assert.deepEqual(await response.json(), { error: "swarm service unavailable" });
+      assert.equal(response.status, 404);
+      assert.deepEqual(await response.json(), { error: "swarms are disabled" });
     }
   } finally {
     await close();
@@ -239,19 +247,11 @@ test("swarm routes are listed for internal people and hidden from callers the sw
 test("personal-scope parity routes: capability access, shared-room isolation, bot gating, and /v1/apis discovery", async () => {
   const { base, built, close } = await start();
   try {
-    await built.app.upsertDirectory([
-      { principalId: "U1", displayName: "Alice", type: "internal" },
-      { principalId: "U2", displayName: "Bob", type: "internal" },
-    ]);
-    await built.app.upsertChannels(
-      [
-        { channelId: "C1", name: "general", isPrivate: false },
-        { channelId: "P1", name: "secret-alice", isPrivate: true },
-      ],
-      [
-        { channelId: "C1", principalId: "U1" },
-        { channelId: "P1", principalId: "U1" },
-      ],
+    await seedMembers(built.app, [testMember("U1", "Alice"), testMember("U2", "Bob")]);
+    await seedChannels(
+      built.app,
+      [publicRoom("C1", "general"), privateRoom("P1", "secret-alice")],
+      [channelPair("C1", "U1"), channelPair("P1", "U1")],
     );
     const created = new Map<string, string>();
     for (const [scope, name] of [

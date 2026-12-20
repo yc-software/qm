@@ -1,4 +1,5 @@
 import { html, nothing, type TemplateResult } from "lit";
+import { canReconfigureCron } from "../../chassis/src/cron";
 import { Plus } from "lucide";
 import type { CronView } from "./crons";
 import { avatarTpl } from "./ui";
@@ -74,7 +75,7 @@ export function cronDeliveryList(
     )}
     ${shares.map((g) => deliveryRow(granteeName(g.scope), g.permission === "write" ? "Can view and edit" : "Can view"))}
     ${
-      mine
+      mine && canReconfigureCron(c)
         ? html`<button class="cron-delivery-add" type="button" @click=${onAdd}>
             ${icon(Plus, 15)}<span>Add people</span>
           </button>`

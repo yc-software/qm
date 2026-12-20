@@ -1,3 +1,4 @@
+import { channelPair, seedChannels, seedMembers, testChannel, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { test } from "node:test";
@@ -6,6 +7,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp } from "./support/build-app.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { createControlService } from "../src/api/control-service.ts";
 import { cronIsActive } from "../src/cron/cron-store.ts";
 import { scopeId, type TurnRequest } from "../src/types.ts";
@@ -39,7 +41,11 @@ async function setup() {
   const control = createControlService(built.app, built.scheduler);
   const session = await built.app.turn(dm("watch CI for me", THREAD));
   await built.app.turn(dm("unrelated", "web:U1:other"));
-  return { built, control, sessionId: session.sessionId! };
+  return {
+    built,
+    control: { ...control, createCron: control.createCron.bind(control, testTenant) },
+    sessionId: session.sessionId!,
+  };
 }
 
 const watch = { schedule: { everyMs: 600_000 }, action: "check CI", title: "CI watch" };
@@ -79,8 +85,8 @@ test("session:false and fire turns leave a cron untied, and patch ties or unties
   const { built, control } = await setup();
   const untied = await control.createCron({ ...watch, session: false }, claims());
   assert.ok(untied.ok && untied.cron.sessionRef === undefined);
-  await built.app.upsertDirectory([{ principalId: "U1", displayName: "Una", type: "internal" }]);
-  await built.app.upsertChannels([{ channelId: "C9", name: "eng" }], [{ channelId: "C9", principalId: "U1" }]);
+  await seedMembers(built.app, [testMember("U1", "Una")]);
+  await seedChannels(built.app, [testChannel("C9", "eng")], [channelPair("C9", "U1")]);
   const elsewhere = await control.patchCron(
     untied.cron.id,
     { session: true },

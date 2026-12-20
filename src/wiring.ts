@@ -137,6 +137,7 @@ import type { Cron, Monitor, Webhook } from "./triggers/types.ts";
 import type { Loop, LoopItem, LoopOutput, ShipGrant } from "./loops/types.ts";
 import type { SurfaceContextRequest } from "./reach/reach.ts";
 import { personalScope, scopeId } from "./types.ts";
+import { narrowEgressPolicies } from "./resolution/egress-policy.ts";
 import { createPostgresAuditLog } from "./admin/postgres-audit-log.ts";
 import { createPostgresAppPageViewLog, type AppPageViewLog } from "./deploy/page-views.ts";
 import type { BudgetTracker } from "./ratelimit/budget.ts";
@@ -917,6 +918,15 @@ export function buildApp(
       error,
     );
   const sandboxImageFor = (scope: string): Promise<string | undefined> => sandboxResources.imageFor(scope);
+  const snapshotEgress = async (scope: string) => {
+    const owner = await sandboxResources.ownerOf(scope);
+    await configStore.refreshSecurity([orgScope, owner]);
+    const policy = narrowEgressPolicies(
+      configStore.getEgress(orgScope) ?? { denyAll: true, allowedHosts: [] },
+      configStore.getEgress(owner),
+    );
+    return { owner, policy };
+  };
   const buildLocal = (): Sandbox =>
     createLocalSandbox({
       imageFor: sandboxImageFor,
@@ -929,6 +939,7 @@ export function buildApp(
   const buildSprites = (): Sandbox => {
     const { snapshotS3Bucket, ...sprites } = config.spritesSandbox;
     return createSpritesSandbox({
+      snapshotEgress,
       ...sprites,
       initializationStore: artifactMap<StoredSprite>("sprites_initialization"),
       advisoryLock,
@@ -948,6 +959,7 @@ export function buildApp(
   const buildSmolmachines = (): Sandbox => {
     const { snapshotS3Bucket, snapshotIntervalSec, ...smol } = config.smolmachinesSandbox;
     return createSmolmachinesSandbox({
+      snapshotEgress,
       imageFor: sandboxImageFor,
       ...smol,
       ...(snapshotIntervalSec !== undefined ? { snapshotIntervalMs: snapshotIntervalSec * 1000 } : {}),
@@ -1014,6 +1026,7 @@ export function buildApp(
   const buildE2b = (): Sandbox => {
     const e2b = config.e2bSandbox;
     return createE2bSandbox({
+      snapshotEgress,
       imageFor: sandboxImageFor,
       advisoryLock,
       client: e2bClient("computers"),
@@ -1042,6 +1055,7 @@ export function buildApp(
     const managedAgents = config.managedAgentsSandbox;
     if (!managedAgents.apiToken) throw new Error("SANDBOX_BACKEND=do-managed-agents requires DO_AGENTS_API_TOKEN");
     return createManagedAgentsSandbox({
+      snapshotEgress,
       imageFor: sandboxImageFor,
       client: createSdkManagedAgentsClient({
         apiToken: managedAgents.apiToken,
@@ -1076,6 +1090,7 @@ export function buildApp(
     if (!tokenId || !tokenSecret)
       throw new Error("SANDBOX_BACKEND=modal requires MODAL_TOKEN_ID and MODAL_TOKEN_SECRET");
     return createModalSandbox({
+      snapshotEgress,
       imageFor: sandboxImageFor,
       advisoryLock,
       client: tenantModalClient(
@@ -1177,6 +1192,7 @@ export function buildApp(
         "EGRESS_PROXY_URL applies to the aws sandbox backend but AWS_SANDBOX_EGRESS_CONNECTORS is unset, so MicroVMs would get open internet egress that bypasses the proxy. Set AWS_SANDBOX_EGRESS_CONNECTORS to an egress connector that only reaches the proxy, or list aws in EGRESS_PROXY_EXEMPT_BACKENDS.",
       );
     return createAwsSandbox({
+      snapshotEgress,
       imageFor: sandboxImageFor,
       ...config.awsSandbox,
       s3Bucket: config.awsSandbox.s3Bucket,
@@ -1492,7 +1508,7 @@ export function buildApp(
     const model = resolveEmbeddingModel(id);
     if (!model) throw new Error(`Embedding model unavailable: ${id}`);
     const key = model.provider === "openai" ? await modelCredentials.resolve("openai") : null;
-    return createMemoryEmbedder(model, key, await modelRoutes.companyGateway(model), overrides.modelCredentialFetch);
+    return createMemoryEmbedder(model, key, await modelRoutes.companyGateway(), overrides.modelCredentialFetch);
   };
   const resolveModelProviderKeys = async () => {
     await refreshModels();
@@ -2248,6 +2264,7 @@ export function buildApp(
   const sessionMailbox = createSessionMailbox(artifactMap<SessionMessage>("session_mailbox", ["recipientId", "wake"]));
   const sessionSyscalls = createSessionSyscalls({
     personas,
+    featureFlags,
     mailbox: sessionMailbox,
     sessions,
     runs,
@@ -2378,6 +2395,7 @@ export function buildApp(
     config: configStore,
     defaultTurnWallClockMs: config.turnWallClockMs,
     userModelCredentials,
+    ownModelProviders,
     brandingDefault: config.brandingDefault,
     surfaces,
     sessions,
@@ -2574,6 +2592,7 @@ export function buildApp(
     signals: runSignals,
     advisoryLock,
     monitors,
+    featureFlags,
   };
   const appDeps: AppDeps = {
     ...(config.genericChat?.webContinuation ? { linkedWebContinuation: { issuer: config.genericChat.issuer } } : {}),
@@ -2748,7 +2767,8 @@ export function buildApp(
   const returnSessionRun = (run: Run) =>
     advisoryLock.withLock("session-tree-admission", () => returnSubagentRun(subagentMail, run));
   runs.onTerminal((run) => {
-    if (isSubagentThreadRef(run.sessionId)) void returnSessionRun(run).catch(swallowAs("sessions: return", undefined));
+    if (isSubagentThreadRef(run.sessionId) || run.request.reportTo)
+      void returnSessionRun(run).catch(swallowAs("sessions: return", undefined));
     void wakeForUnreadMail(subagentMail, run).catch(swallowAs("sessions: unread mail wake", undefined));
   });
   const sweepSessionReturns = async () => {
@@ -2790,8 +2810,8 @@ export function buildApp(
       unansweredReply: genericChatNotices.unanswered,
       guestReply: genericChatNotices.guest,
       turns,
-      registerGroup: (groupId, principalIds, observedAt) =>
-        directory.upsertGroup(groupId, principalIds, client.surface, observedAt),
+      registerGroup: (tenant, groupId, principalIds, observedAt) =>
+        directory.upsertGroup(tenant, groupId, principalIds, client.surface, observedAt),
       onAction: createGenericChatApprovals({ client, app, keychainApprovals }).invoke,
     });
     const relay = createDeliveryRelay(deliveries, {
@@ -2931,12 +2951,15 @@ export function buildApp(
             getCron: (id) => crons.get(id),
             getAsk: (id) => keychain.getAsk(id),
             getGrant: (id) => keychain.getGrant(id),
+            sessionTree: sessions,
           },
           ask,
           grant,
         )
     : undefined;
-  const dropResolution = keychain ? (drop: DropResolution) => fireDropResolution(triggerDeps, drop) : undefined;
+  const dropResolution = keychain
+    ? (drop: DropResolution) => fireDropResolution({ ...triggerDeps, sessionTree: sessions }, drop)
+    : undefined;
   const inboxClients =
     keychain &&
     createSourceClients({

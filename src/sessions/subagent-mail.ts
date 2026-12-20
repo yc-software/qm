@@ -20,13 +20,17 @@ import {
   isSidebarSession,
   isSubagentThreadRef,
   PARENT_INTERRUPT,
+  renderSubagentMessage,
   requiresDelegation,
   runStopped,
+  SESSION_MESSAGE_DEPTH_CAP,
   sparesDescendants,
   storedContext,
   treeSessions,
 } from "./session-syscalls.ts";
 import { snippet } from "../util/text.ts";
+import type { FeatureFlagStore } from "../feature-flags.ts";
+import { botFirstEnabled } from "./main-chat.ts";
 
 const MAIL_ERROR_CAP = 1_000;
 const COMPLETION_WAKE =
@@ -83,9 +87,10 @@ export interface SubagentMailDeps {
   monitors?: Pick<MonitorStore, "ownedBy">;
   maxAttempts: number;
   prepareRequest?: (request: OrchestratorInput) => Promise<OrchestratorInput>;
+  featureFlags?: Pick<FeatureFlagStore, "enabled">;
 }
 
-type ParentMailDeps = Pick<SubagentMailDeps, "mailbox" | "runs" | "maxAttempts" | "prepareRequest">;
+type ParentMailDeps = Pick<SubagentMailDeps, "mailbox" | "runs" | "maxAttempts" | "prepareRequest" | "featureFlags">;
 
 interface ParentSource {
   actor: Principal;
@@ -239,6 +244,13 @@ async function parentTurn(
     delete request[key];
   if (!originalParent) request.addressed = false;
   if (peer) request.sessionMessageDepth = source.peerDepth;
+  const reportTo = peer
+    ? parent.spawnMeta?.reportTo === child.id &&
+      (await botFirstEnabled(deps.featureFlags, parent.spawnMeta.actor.id)) &&
+      child.id
+    : originalParent && initiatingRun?.request.reportTo;
+  delete request.reportTo;
+  if (reportTo) request.reportTo = reportTo;
   const prepared = deps.prepareRequest ? await deps.prepareRequest(request) : request;
   return { meta, prepared, ...(originalParent && initiatingRun ? { delegatingRunId: initiatingRun.id } : {}) };
 }
@@ -491,13 +503,61 @@ export async function deliverSubagentMail(deps: SubagentMailDeps, run: Run, quie
   return outcome === "settled";
 }
 
+const REPORTED: Partial<Record<SubagentMailKind, string>> = {
+  final_answer: "",
+  awaiting_input: "Waiting for approval: ",
+  errored: "Failed: ",
+  refused: "Refused: ",
+};
+
+async function deliverReport(deps: SubagentMailDeps, run: Run, quiet: boolean): Promise<boolean> {
+  const mainId = run.request.reportTo;
+  if (!mainId || run.request.privateSessionMessage || run.result?.stopped) return true;
+  const session = await deps.sessions.getByThread(run.sessionId);
+  if (!session?.spawnMeta || session.spawnMeta.reportTo !== mainId) return true;
+  if (!(await botFirstEnabled(deps.featureFlags, session.spawnMeta.actor.id))) return true;
+  const main = await deps.sessions.get(mainId);
+  if (!main) return true;
+  const failed = run.status === "failed" || run.result?.status === "failed";
+  const { kind, body } = mailOf(
+    run,
+    failed,
+    undefined,
+    failed ? 0 : await pendingWork({ ...deps, monitors: undefined }, session),
+  );
+  const lead = REPORTED[kind];
+  if (lead === undefined) return true;
+  const title = session.title?.trim() || session.id;
+  const peerDepth = (run.request.sessionMessageDepth ?? 0) + 1;
+  const wake = { dedupKey: returnWakeKey(run.id), text: COMPLETION_WAKE, displayText: `${title} reported back` };
+  const turn = await parentTurn(
+    deps,
+    session,
+    main,
+    { actor: run.request.actor, peerDepth },
+    wake.text,
+    wake.displayText,
+  );
+  const mail: ParentMail = {
+    id: `${RESULT_MAIL}${run.id}`,
+    text: renderSubagentMessage({ title, sessionId: session.id }, lead + body),
+    resultOf: run.id,
+    peerDepth,
+  };
+  const wakes = !quiet && peerDepth <= SESSION_MESSAGE_DEPTH_CAP;
+  return (await mailParent(deps, session, main, turn, mail, wakes ? wake : undefined)) === "settled";
+}
+
 export async function returnSubagentRun(
   deps: SubagentMailDeps & { runs: Pick<RunStore, "markReturned" | "deferReturn"> },
   run: Run,
   quiet = false,
 ): Promise<void> {
   try {
-    if (await deliverSubagentMail(deps, run, quiet)) await deps.runs.markReturned(run.id);
+    const delivered = isSubagentThreadRef(run.sessionId)
+      ? await deliverSubagentMail(deps, run, quiet)
+      : await deliverReport(deps, run, quiet);
+    if (delivered) await deps.runs.markReturned(run.id);
   } catch (error) {
     await deps.runs.deferReturn(run.id, 60_000);
     throw error;

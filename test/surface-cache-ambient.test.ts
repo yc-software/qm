@@ -1,3 +1,12 @@
+import {
+  channelPair,
+  groupPair,
+  privateRoom,
+  publicRoom,
+  storeChannels,
+  storeGroups,
+  storeMembers,
+} from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import { testTenant } from "./support/test-tenant.ts";
 
@@ -975,12 +984,13 @@ test("a solicited ambient wake runs as the asking person, not the system actor",
   built.runtime.start();
   try {
     const container = "C-solicited";
-    await built.directory.replace([
+    await storeMembers(built.directory, [
       { principalId: "alice@acme.com", displayName: "Alice", type: "internal", slackId: "U1" },
     ]);
-    await built.directory.replaceChannels(
-      [{ channelId: container, name: "solicited-chan", isPrivate: false }],
-      [{ channelId: container, principalId: "alice@acme.com" }],
+    await storeChannels(
+      built.directory,
+      [publicRoom(container, "solicited-chan")],
+      [channelPair(container, "alice@acme.com")],
     );
     await built.app.setChannelPolicy(container, "!engage-asked", "U-admin");
     await built.app.ingestSurfaceEvents([
@@ -1007,16 +1017,14 @@ test("a solicited ambient wake carries the complete channel roster", async () =>
   built.runtime.start();
   try {
     const container = "C-solicited-roster";
-    await built.directory.replace([
+    await storeMembers(built.directory, [
       { principalId: "alice@acme.com", displayName: "Alice", type: "internal", slackId: "U1" },
       { principalId: "bob@acme.com", displayName: "Bob", type: "internal", slackId: "U2" },
     ]);
-    await built.directory.replaceChannels(
-      [{ channelId: container, name: "solicited-roster", isPrivate: false }],
-      [
-        { channelId: container, principalId: "alice@acme.com" },
-        { channelId: container, principalId: "bob@acme.com" },
-      ],
+    await storeChannels(
+      built.directory,
+      [publicRoom(container, "solicited-roster")],
+      [channelPair(container, "alice@acme.com"), channelPair(container, "bob@acme.com")],
     );
     await built.app.setChannelPolicy(container, "!engage-asked", "U-admin");
     await built.app.ingestSurfaceEvents([
@@ -1065,10 +1073,10 @@ test("a solicited ask in a group DM runs as the asking person via group-membersh
   built.runtime.start();
   try {
     const container = "C-mpim-solicited";
-    await built.directory.replace([
+    await storeMembers(built.directory, [
       { principalId: "alice@acme.com", displayName: "Alice", type: "internal", slackId: "U1" },
     ]);
-    await built.directory.replaceGroups([{ groupId: container, principalId: "alice@acme.com" }]);
+    await storeGroups(built.directory, [groupPair(container, "alice@acme.com")]);
     await built.app.setChannelPolicy(container, "!engage-asked", "U-admin");
     await built.app.ingestSurfaceEvents([
       {
@@ -1099,7 +1107,7 @@ test("a solicited ask in a group DM whose author is NOT a pushed member degrades
   built.runtime.start();
   try {
     const container = "C-mpim-nonmember";
-    await built.directory.replace([
+    await storeMembers(built.directory, [
       { principalId: "mallory@acme.com", displayName: "Mallory", type: "internal", slackId: "U9" },
     ]);
     await built.app.setChannelPolicy(container, "!engage-asked !post proactive fallback", "U-admin");
@@ -1130,11 +1138,11 @@ test("a solicited verdict for a message that isn't the newest speaker's degrades
   built.runtime.start();
   try {
     const container = "C-disarmed";
-    await built.directory.replace([
+    await storeMembers(built.directory, [
       { principalId: "alice@acme.com", displayName: "Alice", type: "internal", slackId: "U1" },
       { principalId: "mallory@acme.com", displayName: "Mallory", type: "internal", slackId: "U2" },
     ]);
-    await built.directory.replaceChannels([{ channelId: container, name: "disarmed-chan", isPrivate: false }]);
+    await storeChannels(built.directory, [publicRoom(container, "disarmed-chan")]);
     await built.app.setChannelPolicy(container, "!engage-asked !post disarmed reply", "U-admin");
     await built.app.ingestSurfaceEvents([
       {
@@ -1164,12 +1172,13 @@ test("a solicited wake in a private channel requires the asker in the pre-pushed
   built.runtime.start();
   try {
     const container = "C-private";
-    await built.directory.replace([
+    await storeMembers(built.directory, [
       { principalId: "alice@acme.com", displayName: "Alice", type: "internal", slackId: "U1" },
     ]);
-    await built.directory.replaceChannels(
-      [{ channelId: container, name: "private-chan", isPrivate: true }],
-      [{ channelId: container, principalId: "alice@acme.com" }],
+    await storeChannels(
+      built.directory,
+      [privateRoom(container, "private-chan")],
+      [channelPair(container, "alice@acme.com")],
     );
     await built.app.setChannelPolicy(container, "!engage-asked", "U-admin");
     await built.app.ingestSurfaceEvents([
@@ -1286,13 +1295,10 @@ test("a Slack bot cannot be the asker of a solicited ambient wake, and its wake 
   built.runtime.start();
   try {
     const container = "C-bot-asks";
-    await built.directory.replace([
+    await storeMembers(built.directory, [
       { principalId: "U-deploybot", displayName: "DeployBot", type: "internal", slackId: "U-deploybot", isBot: true },
     ]);
-    await built.directory.replaceChannels(
-      [{ channelId: container, name: "bot-asks", isPrivate: false }],
-      [{ channelId: container, principalId: "U-deploybot" }],
-    );
+    await storeChannels(built.directory, [publicRoom(container, "bot-asks")], [channelPair(container, "U-deploybot")]);
     await built.app.setChannelPolicy(container, "watch the deploys", "U-admin", { "U-deploybot": {} });
     await built.app.ingestSurfaceEvents([
       {
@@ -1347,11 +1353,10 @@ type WakeEvent = Parameters<SlackCoreClient["ingestSurfaceEvents"]>[0][number];
 async function wakeBesideLiveWorker(policy: string, first: WakeEvent, second: WakeEvent[], who?: string) {
   const built = freshApp();
   if (who) {
-    await built.directory.replace([{ principalId: who, displayName: "A", type: "internal", slackId: first.authorId! }]);
-    await built.directory.replaceChannels(
-      [{ channelId: first.container, name: "asker", isPrivate: false }],
-      [{ channelId: first.container, principalId: who }],
-    );
+    await storeMembers(built.directory, [
+      { principalId: who, displayName: "A", type: "internal", slackId: first.authorId! },
+    ]);
+    await storeChannels(built.directory, [publicRoom(first.container, "asker")], [channelPair(first.container, who)]);
   }
   const triggers = Object.fromEntries([first, ...second].filter((m) => m.bot).map((m) => [m.authorId!, {}]));
   await built.app.setChannelPolicy(first.container, policy, "U-admin", triggers);
@@ -1530,12 +1535,13 @@ test("with an external Slack account configured, an internal channel's solicited
   built.runtime.start();
   try {
     const container = "C-internal-solicited";
-    await built.directory.replace([
+    await storeMembers(built.directory, [
       { principalId: "alice@acme.com", displayName: "Alice", type: "internal", slackId: "U1" },
     ]);
-    await built.directory.replaceChannels(
-      [{ channelId: container, name: "internal-solicited", isPrivate: false }],
-      [{ channelId: container, principalId: "alice@acme.com" }],
+    await storeChannels(
+      built.directory,
+      [publicRoom(container, "internal-solicited")],
+      [channelPair(container, "alice@acme.com")],
     );
     await built.app.setChannelPolicy(container, "!engage-asked", "U-admin");
     await internalMirror(built).mirrorMessageEvent(
