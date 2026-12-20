@@ -7,7 +7,7 @@ import {
   type ChannelMeta,
   type RecentMessage,
   type SlackFile,
-  buildContextWindow,
+  buildSlackContextWindow,
   isExternallyShared,
   isSameWorkspaceChannel,
   openConversationFor,
@@ -100,7 +100,7 @@ export function createSurfaceContextFulfiller(deps: {
           ...(m.user ? { authorId: String(m.user) } : {}),
         }))
         .filter((m) => m.ts);
-      await post(buildContextWindow(shaped, { count }));
+      await post(buildSlackContextWindow(shaped, { count }));
     } catch (err) {
       if (viewerToken && SLACK_AUTH_ERRORS.has(slackErrorCode(err) ?? "")) {
         await post({ messages: [], liveSearch: "unconnected" });
@@ -358,7 +358,7 @@ export function createSurfaceContextFulfiller(deps: {
         throw new Error("Live Slack history contains only filtered messages; an earlier page could not be located.");
       if (q.live === true) for (const message of shaped) message.reactions ??= [];
       await post({
-        ...buildContextWindow(shaped, {
+        ...buildSlackContextWindow(shaped, {
           count,
           ...(typeof q.match === "string" && q.match ? { match: q.match } : {}),
           scanHasMore: hasMore,

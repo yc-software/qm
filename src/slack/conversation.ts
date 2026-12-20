@@ -4,7 +4,7 @@ export { resolveMentions } from "./mrkdwn.ts";
 import { encodeTs } from "./reactions.ts";
 import { summarizeReactions, type ReactionTally } from "../surfaces/reactions.ts";
 import {
-  buildContextWindow as buildSurfaceContextWindow,
+  buildContextWindow,
   clipText,
   compareTs as compareSlackTimestamps,
   detectInputs,
@@ -13,12 +13,12 @@ import {
 } from "../surfaces/context-window.ts";
 export { MAX_RECENT_MESSAGES } from "../surfaces/context-window.ts";
 
-export function buildContextWindow(
+export function buildSlackContextWindow(
   scanned: readonly RecentMessage[],
   opts: { count: number; match?: string; scanHasMore?: boolean; nameById?: ReadonlyMap<string, string> },
-): ReturnType<typeof buildSurfaceContextWindow> {
+): ReturnType<typeof buildContextWindow> {
   const { nameById, ...rest } = opts;
-  return buildSurfaceContextWindow(scanned, {
+  return buildContextWindow(scanned, {
     ...rest,
     renderText: (text) => resolveMentions(text, nameById),
     clipChars: MAX_CONTEXT_MESSAGE_CHARS,
