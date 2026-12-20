@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { AgentTurnResult } from "../../src/agent/agent.ts";
 import { createAgent } from "../../src/agent/agent-run.ts";
 import { createModelRoutes } from "../../src/model/model-route.ts";
 import { gatewayRoot } from "../../src/model/provider-endpoints.ts";
@@ -180,12 +181,17 @@ async function runSample(input: AgentInput) {
         throw error;
       });
     cancel.throwIfAborted();
-    if (result.stopped || result.interrupted || result.pendingApprovals?.length)
-      throw new Error(
-        `Agent turn incomplete: stopped=${!!result.stopped}, interrupted=${!!result.interrupted}, pending approvals=${result.pendingApprovals?.length ?? 0}`,
-      );
-    reply = result.reply;
+    reply = completedReply(result);
     onEvent({ kind: "reply", text: reply });
   }
   return { reply, files: Object.fromEntries(files) };
+}
+
+export function completedReply(result: AgentTurnResult) {
+  if (result.runtimeHandoff) throw new Error("Agent turn incomplete: runtime handoff requested");
+  if (result.pausedOnApproval || result.pendingApprovals?.length)
+    throw new Error(`Agent turn incomplete: paused for approval (${result.pendingApprovals?.length ?? 0} pending)`);
+  if (result.stopped || result.interrupted)
+    throw new Error(`Agent turn incomplete: ${result.stopped ? "stopped" : "interrupted"}`);
+  return result.reply;
 }

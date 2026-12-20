@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { completedReply } from "../scripts/eval-lab/agent.ts";
 import { compare, createArchive, load } from "../scripts/eval-lab/archive.ts";
 import { CallLimit, executeRun, plan, suiteSchema } from "../scripts/eval-lab/run.ts";
 import { renderReport } from "../scripts/eval-lab/report.ts";
@@ -27,6 +28,33 @@ const suite = suiteSchema.parse({
       ],
     },
   ],
+});
+
+test("a compaction handoff or approval pause cannot pass a state-only task", async () => {
+  const stateOnly = suiteSchema.parse({
+    ...suite,
+    tasks: [{ id: "no edits", prompts: ["read"], checks: [{ kind: "unchanged" }] }],
+  });
+  const run = plan(stateOnly, "revision");
+  let turns = 0;
+  await executeRun(
+    stateOnly,
+    run,
+    async ({ files }) => ({
+      files,
+      reply: completedReply(
+        ++turns === 1 ? { reply: "", runtimeHandoff: { context: "recent" } } : { reply: "", pausedOnApproval: true },
+      ),
+    }),
+    () => {},
+    new AbortController().signal,
+  );
+  assert.deepEqual(
+    run.samples.map((s) => s.status),
+    ["error", "error"],
+  );
+  assert.match(run.samples[0]!.error!, /handoff/);
+  assert.match(run.samples[1]!.error!, /approval/);
 });
 
 test("validates tasks and rejects ambiguous sample identities", () => {
