@@ -58,8 +58,9 @@ async function bot(reply: (system: string, prompt: string) => string | Promise<s
 }
 
 test("extraction reviews the editors' turns together, skipping readers, earlier messages, deletions and tool output", async () => {
-  const t = await bot(() =>
-    JSON.stringify({ changes: [{ op: "create", ...draft("Orientation", "Tuesday, Pier room") }] }),
+  const t = await bot(
+    () =>
+      `<page>\n</page>\n\n${JSON.stringify({ changes: [{ op: "create", ...draft("Orientation", "Tuesday, Pier room") }] })}`,
   );
   await t.say("U-owner", "Before Bot memory: my bank PIN is 1234", false);
   await t.say("U-owner", "Orientation moved to Tuesday");

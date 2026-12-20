@@ -12,7 +12,7 @@ import {
   type PageOp,
 } from "../memory/pages.ts";
 import { fencedCodeBlocks } from "../util/markdown.ts";
-import { untrustedText } from "../util/text.ts";
+import { outermostJsonObject, untrustedText } from "../util/text.ts";
 
 export interface PageModelDeps {
   agent: Pick<ModelUtilities, "oneShot">;
@@ -28,7 +28,8 @@ export const bump = (counts: Counts, key: string, by = 1) => {
 function modelJson(out: string | undefined): Record<string, unknown> {
   const trimmed = out?.trim() ?? "";
   if (!trimmed) throw new Error("the model returned nothing");
-  const parsed: unknown = JSON.parse((fencedCodeBlocks(trimmed)[0]?.body ?? trimmed).trim());
+  const body = fencedCodeBlocks(trimmed)[0]?.body ?? trimmed;
+  const parsed: unknown = JSON.parse(outermostJsonObject(body) ?? body);
   const changes = parsed && typeof parsed === "object" ? (parsed as { changes?: unknown }).changes : undefined;
   if (!Array.isArray(changes))
     throw new Error(`expected {"changes": [...]} from the model, got ${trimmed.length} characters without it`);
