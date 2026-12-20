@@ -16,6 +16,7 @@ import { loadConfig } from "../src/config.ts";
 import { createNoopLeaderLease } from "../src/persistence/leader-lease.ts";
 import { createPostgresMapFactory } from "../src/persistence/durable-map.ts";
 import { createNoopAdvisoryLock } from "../src/persistence/advisory-lock.ts";
+import { sleep } from "../src/util/async.ts";
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error("DATABASE_URL is required");
@@ -27,7 +28,6 @@ if (!process.env.SPRITES_TOKEN) {
   process.exit(1);
 }
 
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const ok = (cond: boolean, msg: string): void => {
   if (!cond) throw new Error("ASSERT FAILED: " + msg);
   console.log("  ✓", msg);
