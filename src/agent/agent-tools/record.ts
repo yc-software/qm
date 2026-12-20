@@ -31,7 +31,7 @@ function isPolicyNotice(summary: Record<string, unknown>): boolean {
   return summary.blocked !== undefined || summary.denied !== undefined;
 }
 
-export const MAX_TOOL_RESULT_CHARS = 100_000;
+const MAX_TOOL_RESULT_CHARS = 100_000;
 const CUT_NOTICE_ROOM = 1_000;
 
 export function capResultText(t: string): string {
