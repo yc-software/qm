@@ -73,6 +73,7 @@ import { quotedData, trimTrailingSlashes, tryDecodeUtf8 } from "../util/text.ts"
 import type { FileArtifactStore } from "../files/file-artifact-store.ts";
 import type { ScopedConfigStore } from "../resolution/config-store.ts";
 import { renderFacts } from "../memory/facts.ts";
+import type { PageNotebook } from "../memory/page-store.ts";
 import {
   MEMORY_FILE,
   readMemoryNotebook,
@@ -292,6 +293,7 @@ export interface ToolContext extends SurfaceToolDeps {
   memoryRead(scope?: ScopeId): Promise<string | null>;
   memoryAdd(facts: string[]): Promise<MemoryWrite | null>;
   memoryEdit(edits: MemoryEdit[]): Promise<true | null>;
+  memoryPages?: PageNotebook;
   memoryDelete(ids: string[], callId: string): Promise<MemoryForget | null>;
   history(q: string, limit?: number): Promise<string[]>;
   historyOpen(seq: number): Promise<string | null>;
@@ -581,6 +583,7 @@ export interface ToolContextDeps {
   memory?: MemoryService;
   memoryScopeId?: ScopeId;
   memoryAccess?: { write?: ScopeId; orgWrite?: ScopeId; read: ScopeId[]; notebookOnly?: true };
+  memoryPages?: PageNotebook;
   mcp?: McpToolService;
   mcpTools?: () => Promise<McpToolDescriptor[] | undefined>;
   audienceScopeId?: ScopeId;
@@ -838,6 +841,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     ...(deps.admin ? { admin: deps.admin } : {}),
     ...(deps.selfApi ? { selfApi: deps.selfApi } : {}),
     ...(deps.toolOutput ? { toolOutput: deps.toolOutput } : {}),
+    ...(deps.memoryPages ? { memoryPages: deps.memoryPages } : {}),
     ...(deps.editingApp
       ? {
           appFiles: createAppFiles({

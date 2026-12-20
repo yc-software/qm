@@ -223,6 +223,9 @@ import {
   type MemoryRegistryStore,
 } from "./memory/registry.ts";
 import { createPostgresMemoryService } from "./memory/postgres-memory-service.ts";
+import { createPostgresPageStore, type PageStores } from "./memory/page-store.ts";
+import { createBotMemoryJobs, type BotMemoryJobs } from "./personas/bot-memory-jobs.ts";
+import { createPostgresBotMemoryJobStore } from "./personas/bot-memory-job-store.ts";
 import { createMcpServerStore, type McpServer } from "./mcp/mcp-server-store.ts";
 import { createMcpToolService, mcpServerAuth } from "./mcp/mcp-tool-service.ts";
 import { createMcpClient } from "./mcp/mcp-client.ts";
@@ -555,6 +558,8 @@ export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   fireAskResolution?: (ask: KeychainAsk, grant?: KeychainGrant) => Promise<unknown>;
   fireDropResolution?: (drop: DropResolution) => Promise<unknown>;
   memory: MemoryService;
+  memoryPages: PageStores;
+  botMemoryJobs: BotMemoryJobs;
   sandboxResources: SandboxResources;
   blobTransfer: BlobTransferStore;
   fileUploads?: DirectFileUploads;
@@ -871,6 +876,7 @@ export function buildApp(
         })
       : undefined;
   const notebookMemory: MemoryService = createPostgresMemoryService(databaseUrl);
+  const memoryPages = createPostgresPageStore(databaseUrl);
   const semanticMemory = createSemanticMemory({
     notebook: notebookMemory,
     databaseUrl,
@@ -2019,6 +2025,14 @@ export function buildApp(
       : {}),
     hasApp: (personaId) => slackInstallation.hasPersonaApp(personaId),
   });
+  const botMemoryJobs = createBotMemoryJobs({
+    store: createPostgresBotMemoryJobStore(databaseUrl),
+    pages: memoryPages,
+    sessions,
+    personas,
+    flags: featureFlags,
+    agent,
+  });
   const personaHandover = createPersonaHandover({
     store: personaStore,
     isActive: isActiveMember,
@@ -2410,6 +2424,8 @@ export function buildApp(
     budget,
     agent,
     memory,
+    memoryPages,
+    botMemoryJobs,
     deploy: deployService,
     acl,
     admin,
@@ -3206,6 +3222,7 @@ export function buildApp(
         { label: "llm-capture-retention" },
       )
     : null;
+  const botMemorySweeper = createSweeper(() => botMemoryJobs.sweep(), 30_000, { label: "bot memory jobs" });
   const personaOwnerSweeper = createSweeper(
     () =>
       leaderLease.hold("personas:owner-handover", async () => {
@@ -3340,6 +3357,7 @@ export function buildApp(
         .catch(swallowAs("wiring: monitor resume failed", undefined));
       monitorRetentionSweeper.start();
       personaOwnerSweeper.start();
+      botMemorySweeper.start();
       spendSweeper?.start();
       ephemeralSessionSweeper.start();
       llmCaptureSweeper?.start();
@@ -3385,6 +3403,7 @@ export function buildApp(
       processReaper?.stop(),
       monitorRetentionSweeper.stop(),
       personaOwnerSweeper.stop(),
+      botMemorySweeper.stop(),
       spendSweeper?.stop(),
       ephemeralSessionSweeper.stop(),
       llmCaptureSweeper?.stop(),
@@ -3536,6 +3555,8 @@ export function buildApp(
     appPins: artifactMap<AppPinsDoc>("app_pins"),
     composioReturns,
     memory,
+    memoryPages,
+    botMemoryJobs,
     keychain,
     serviceCreds,
     keychainApprovals,

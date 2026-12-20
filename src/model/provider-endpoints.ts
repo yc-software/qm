@@ -105,6 +105,7 @@ export type ModelRequestPurpose =
   | "ack_emoji"
   | "next_prompt"
   | "memory_capture"
+  | "memory_recall"
   | "memory_classification"
   | "persona_suggest"
   | "embedding"

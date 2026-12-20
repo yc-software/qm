@@ -24,6 +24,10 @@ export const FEATURES = {
     hint: "Shows the selected people's agent the auto-pilot skill and holds their code on the agent's computers until it is reviewed: a git push or an app publish from one is refused until a review of that exact content is recorded. With a steer decision rule saved, it also adds the guardrails that fit their current work to their agent's tool results. Applies on their next turn. Temporary, for rollout: by 2026-12-16 the flag is deleted and the hold applies to everyone.",
   },
   team_scopes: { label: "Team scopes", orgOnly: true },
+  bot_memory: {
+    label: "Bot memory pages (trial)",
+    hint: "Target a Bot's persona scope. Alongside the usual memory, every DM with that Bot also sees the Bot's own Markdown memory pages: a MEMORY.md index (200 lines or 25 KB) each turn, relevant pages recalled into the turn, and a memory_pages tool. Pages are written from those DMs in the background and tidied daily, and the Bot's owners and editors change them by typing an instruction, which stays in force for later rewrites. What owners and editors say in those DMs can reach the pages every member reads. The usual memory notebooks are untouched. Turning it off hides the pages on the next turn and stops background writes.",
+  },
   ui_canvas: {
     label: "UI canvas and UI state (agent code runs in the page)",
     personalOnly: true,

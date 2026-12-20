@@ -38,6 +38,7 @@ import { spendExport } from "./admin/spend.ts";
 import { skillPackRoutes } from "./skill-packs.ts";
 import { fileUploadRoutes } from "./file-uploads.ts";
 import { surfaceRoutes } from "./surface.ts";
+import { memoryPagesRoutes } from "./memory-pages.ts";
 import { fileContentRoutes } from "./file-content.ts";
 import { cronRoutes } from "./crons.ts";
 import { loopRoutes } from "./loops.ts";
@@ -156,6 +157,7 @@ export const apiRoutes: ReadonlyArray<Route<ApiCtx>> = [
   ...skillPackRoutes,
   ...fileUploadRoutes,
   ...fileContentRoutes,
+  ...memoryPagesRoutes,
   ...surfaceRoutes,
   ...contextPolicyRoutes,
   ...reachRoutes,
