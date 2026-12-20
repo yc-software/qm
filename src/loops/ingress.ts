@@ -10,6 +10,7 @@ import type { LoopOutputStore } from "./output-store.ts";
 import type { LoopFireService } from "./loop-fire.ts";
 import { getVerifier, type VerifierInput } from "../webhooks/verifiers.ts";
 import { hashId } from "../util/crypto.ts";
+import { jitteredBackoffMs } from "../util/async.ts";
 import { errMessage, swallow } from "../util/errors.ts";
 import { isObj } from "./sources/adapter.ts";
 import { claimThenBind } from "../tenants/claim.ts";
@@ -176,7 +177,7 @@ export function createLoopIngress(deps: LoopIngressDeps) {
           swallow("Loop ingress delivery", error);
           await deps.sources.merge(source.id, { lastError: errMessage(error) });
           await deps.deliveries.merge(delivery.id, {
-            nextAttemptAt: Date.now() + Math.min(3_600_000, 30_000 * 2 ** Math.min(attempt, 7)),
+            nextAttemptAt: Date.now() + jitteredBackoffMs(attempt + 1, { baseDelayMs: 30_000, maxDelayMs: 3_600_000 }),
           });
           return;
         }
