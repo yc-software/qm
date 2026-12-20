@@ -1,8 +1,8 @@
 export { refusalDelivery, postThenAckRunDelivery, refusalNote } from "../surfaces/refusals.ts";
-export { inlineCode, clip, sleep } from "./util.ts";
 export { safeChunks } from "./safe-cut.ts";
 export type { ActorAssertion } from "../types.ts";
 export {
+  inlineCode,
   decodeSlackEntities,
   neutralizeMassMentions,
   neutralizeMentions,

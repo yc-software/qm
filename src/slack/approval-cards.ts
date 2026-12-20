@@ -1,6 +1,5 @@
-import { clip, inlineCode } from "./util.ts";
-import { safeChunks } from "./safe-cut.ts";
-import { escapeSlackText, plainContext, slackSectionBlocks } from "./mrkdwn.ts";
+import { safeChunks, safeClip } from "./safe-cut.ts";
+import { escapeSlackText, inlineCode, plainContext, slackSectionBlocks } from "./mrkdwn.ts";
 import {
   isSystemActor,
   wornOn,
@@ -224,7 +223,7 @@ function shownCall(p: ShownApproval): ShownCall {
 }
 
 function withinSlackText(text: string): string {
-  return clip(text, SLACK_TEXT_MAX_CHARS - 2);
+  return safeClip(text, SLACK_TEXT_MAX_CHARS - 2);
 }
 
 function withinSlackMrkdwn(text: string): string {
@@ -457,7 +456,7 @@ export function approvalDecisionMessage(
   const covering = (what: string) => withRevoke(`Covers ${inlineCode(what)} in every conversation.`, settingsUrl);
   const coverage =
     record.decision === "always" && covers && record.state === "done"
-      ? [covering(clip(escapeSlackText(covers), SLACK_TEXT_MAX_CHARS - covering("…").length))]
+      ? [covering(safeClip(escapeSlackText(covers), SLACK_TEXT_MAX_CHARS - covering("…").length))]
       : [];
   return {
     text: [escapeSlackText(line), ...coverage, ...extra].join("\n"),
