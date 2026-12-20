@@ -139,18 +139,19 @@ function gatewayAgent(url: string, target: string) {
 
 test("page selection routes Sonnet or its override through the gateway independently of the judge", async (t) => {
   const url = await fakeAnthropic(t, (_body, _request, response) => streamSse(response, anthropicStream("{}")));
-  const models = { "claude-sonnet-5-5": "sonnet", "claude-haiku-4-5": "haiku" };
+  const models: Record<string, string> = { "claude-sonnet-5": "sonnet", "claude-haiku-4-5": "haiku" };
   const routes = createModelRoutes({ modelGateway: { url, apiKey: "gateway-key", apiKeyHeader: "api-key", models } });
-  for (const override of [{}, { pageSelectorModelId: "claude-haiku-4-5" }]) {
-    const agent = createAgent({
+  const selector = (pageSelectorModelId?: string) =>
+    createAgent({
       routes,
-      ...agentConfigOptions(testConfig({ judgeModelId: "claude-opus-4-8", ...override })),
+      ...agentConfigOptions(testConfig({ judgeModelId: "claude-opus-4-8", pageSelectorModelId })),
     });
-    assert.equal(
-      (await agent.pickPages!("select", "query"))?.modelId,
-      override.pageSelectorModelId ?? "claude-sonnet-5-5",
-    );
-  }
+  const agent = selector();
+  assert.equal((await agent.pickPages!("select", "query"))?.modelId, "claude-sonnet-5");
+  models["claude-sonnet-5-5"] = "newer-sonnet";
+  assert.equal((await agent.pickPages!("select", "query"))?.modelId, "claude-sonnet-5-5");
+  assert.equal((await selector("sonnet").pickPages!("select", "query"))?.modelId, "claude-sonnet-5-5");
+  assert.equal((await selector("claude-haiku-4-5").pickPages!("select", "query"))?.modelId, "claude-haiku-4-5");
 });
 
 test("Pi title generation surfaces provider failures to its caller", async (t) => {

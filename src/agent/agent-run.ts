@@ -49,6 +49,7 @@ import { asError, reportFailure, swallow, swallowAs } from "../util/errors.ts";
 import { startPhase } from "../../plugins/chassis/src/error-reporting.ts";
 import {
   defaultInteractiveThinkingLevel,
+  selectableBaseModels,
   resolveModel,
   contextTokenBudgetForModel,
   modelHasPrices,
@@ -212,8 +213,6 @@ export function seedRawMessagesIntoSession(session: unknown, messages: readonly 
   }
 }
 
-const PAGE_SELECTOR_MODEL_ID = "claude-sonnet-5-5";
-
 const DOCUMENTS_DROPPED_RETRY_NOTE =
   "[system] The previous request failed while it carried inline attachments; they have been replaced with notes on how to read them from saved files. Continue with the request.";
 
@@ -364,6 +363,20 @@ export function createAgent(opts?: AgentOptions): Agent {
   const utilityRoute = (modelId?: string) => routes.utility(modelId, currentModelRequestContext().personalKeys);
   const builtInUtilityRoute = (modelId: string) =>
     routes.builtInUtility(modelId, currentModelRequestContext().personalKeys);
+  const pageSelectorRoute = async () => {
+    const override = opts?.pageSelectorModelId;
+    if (override && override !== "sonnet") return (await utilityRoute(override)) ?? utilityRoute();
+    const modelName = (id: string) => id.slice(id.lastIndexOf("/") + 1);
+    const candidates = selectableBaseModels()
+      .map(({ id }) => id)
+      .filter((id) => /^(?:gateway\/)?claude-sonnet-\d+(?:-\d+)?$/.test(id))
+      .sort((a, b) => modelName(b).localeCompare(modelName(a), "en", { numeric: true }));
+    for (const id of candidates) {
+      const route = await utilityRoute(id);
+      if (route) return route;
+    }
+    return utilityRoute();
+  };
   const fallbackRoute = routes.fallback;
   const tempDirPrefix = opts?.tempDirPrefix ?? "pi";
   const captureRequests = opts?.captureRequests ?? true;
@@ -1244,7 +1257,7 @@ export function createAgent(opts?: AgentOptions): Agent {
     },
 
     async pickPages(systemPrompt: string, prompt: string, signal?: AbortSignal) {
-      const route = (await utilityRoute(opts?.pageSelectorModelId ?? PAGE_SELECTOR_MODEL_ID)) ?? (await utilityRoute());
+      const route = await pageSelectorRoute();
       if (!route) return undefined;
       const reply = await oneShot("pi-memory-pages", route.model, route.keys, systemPrompt, prompt, {
         modelGateway: route.gateway,
