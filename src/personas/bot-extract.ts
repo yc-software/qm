@@ -6,6 +6,7 @@ import {
   applyChanges,
   askModel,
   bump,
+  editsMoved,
   changesOf,
   notebookInput,
   shownPages,
@@ -77,6 +78,10 @@ export async function extractSession(
       touched.size ? `Already changed during this conversation:\n${[...touched].join(", ")}` : "",
       `New conversation to review:\n${untrustedText(renderExchanges(window.exchanges))}`,
     ]);
+    if (await editsMoved(deps.pages, scope, edits)) {
+      bump(counts, "editsMoved");
+      continue;
+    }
     const stale = counts.stale ?? 0;
     await applyChanges(
       deps.pages,

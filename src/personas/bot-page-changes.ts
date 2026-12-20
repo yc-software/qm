@@ -143,6 +143,15 @@ export async function applyChanges(
   return applied;
 }
 
+export async function editsMoved(
+  pages: PageStore,
+  scope: MemoryPage["scope"],
+  read: readonly StandingEdit[],
+): Promise<boolean> {
+  const seen = new Set(read.map((edit) => edit.id));
+  return (await pages.edits(scope)).some((edit) => !seen.has(edit.id));
+}
+
 export async function askModel(
   deps: PageModelDeps,
   system: string,

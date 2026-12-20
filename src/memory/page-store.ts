@@ -64,7 +64,7 @@ export interface PageStore {
     by: PageWriter & { ifVersion?: number },
   ): Promise<MemoryPage>;
   remove(scope: ScopeId, slug: string, by: PageWriter & { ifVersion?: number }): Promise<number>;
-  scrub(scope: ScopeId, slug: string): Promise<void>;
+  scrub(scope: ScopeId): Promise<void>;
   edits(scope: ScopeId): Promise<StandingEdit[]>;
   addEdit(scope: ScopeId, text: string, authorId: string): Promise<StandingEdit>;
   removeEdit(scope: ScopeId, id: string, by: string): Promise<boolean>;
@@ -284,19 +284,19 @@ function tenantPages(pg: ReturnType<typeof createPgPool>, token: Tenant): PageSt
         return version;
       });
     },
-    async scrub(scope, slug) {
+    async scrub(scope) {
       await locked(scope, async (db) => {
         await db.query(
           `UPDATE memory_page_revisions r SET name = r.slug, description = '', body = ''
              FROM memory_pages p
-            WHERE r.tenant_id = $1 AND r.scope_id = $2 AND r.slug = $3
+            WHERE r.tenant_id = $1 AND r.scope_id = $2
               AND p.tenant_id = r.tenant_id AND p.scope_id = r.scope_id AND p.slug = r.slug
-              AND (p.deleted_at IS NOT NULL OR r.version < p.version)`,
-          [tenant, scope, slug],
+              AND (p.deleted_at IS NOT NULL OR r.version < p.version) AND (r.body <> '' OR r.name <> r.slug)`,
+          [tenant, scope],
         );
         await db.query(
-          `UPDATE memory_pages SET name = slug WHERE tenant_id = $1 AND scope_id = $2 AND slug = $3 AND deleted_at IS NOT NULL`,
-          [tenant, scope, slug],
+          `UPDATE memory_pages SET name = slug WHERE tenant_id = $1 AND scope_id = $2 AND deleted_at IS NOT NULL`,
+          [tenant, scope],
         );
       });
     },

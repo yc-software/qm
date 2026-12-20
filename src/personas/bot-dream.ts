@@ -9,6 +9,7 @@ import {
   applyChanges,
   askModel,
   bump,
+  editsMoved,
   changesOf,
   draftOf,
   notebookInput,
@@ -134,13 +135,17 @@ export async function dreamNotebook(
     ...notebookInput(pages, shown, edits),
     recent.length ? `Recent conversation:\n${untrustedText(renderExchanges(recent))}` : "",
   ]);
+  if (await editsMoved(deps.pages, scope, edits)) return "an edit landed during the dream";
   const by: PageWriter = { actorId: null, source: "dream" };
   const editable = new Map(shown.map((page) => [page.slug, page]));
   const mergedInto = new Map<string, string>();
   const plain = changesOf(json).filter((change) => change.op === "update" || change.op === "delete");
   await applyChanges(deps.pages, scope, plain, { all: editable, shown: new Set(editable.keys()) }, by, counts);
+  const current = new Map(
+    (await deps.pages.list(scope)).flatMap((page) => (editable.has(page.slug) ? [[page.slug, page] as const] : [])),
+  );
   for (const change of changesOf(json))
-    if (change.op === "merge") await merge(deps, scope, change, editable, mergedInto, by, counts);
+    if (change.op === "merge") await merge(deps, scope, change, current, mergedInto, by, counts);
   await relink(deps, scope, mergedInto, by, counts);
   return undefined;
 }

@@ -17,8 +17,8 @@ import { quotedData } from "../../util/text.ts";
 import { text, type ToolKit } from "./kit.ts";
 
 const TOOL = "memory_pages";
-const READS = ["list", "read", "edits"];
-const WRITES = ["write", "delete", "edit", "remove_edit"];
+const READS = ["list", "read"];
+const WRITES = ["write", "delete", "edit", "edits", "remove_edit"];
 
 export function memoryPagesTool(kit: ToolKit) {
   const { ref, opts, recordCall, recordResult } = kit;

@@ -180,8 +180,11 @@ test("a Bot's memory pages are read by its members and changed by its editors on
     const failed = await edit("U_OWNER", "Forget orientation");
     assert.deepEqual([failed.status, (await json(failed)).error], [502, "edit_failed"]);
     const stored = await pages.addEdit(bot, "Orientation is always on Tuesday", "U_OWNER");
+    const edits = (who: string) => fetch(`${s.base}/v1/memory/edits?${q}&principalId=${who}`);
+    assert.equal((await edits("U_READER")).status, 403, "an edit can name what was forgotten");
+    assert.deepEqual((await json(await list("U_READER"))).edits, []);
     assert.deepEqual(
-      (await json(await fetch(`${s.base}/v1/memory/edits?${q}&principalId=U_READER`))).edits.map((e: any) => e.text),
+      (await json(await edits("U_OWNER"))).edits.map((e: any) => e.text),
       ["Orientation is always on Tuesday"],
     );
     const remove = (who: string) =>

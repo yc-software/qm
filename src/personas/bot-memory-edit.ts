@@ -46,15 +46,17 @@ export async function applyMemoryEdit(
     `New instruction:\n${untrustedText(instruction)}`,
   ]);
   const edit = await deps.pages.addEdit(scope, instruction, authorId);
-  const changes = await applyChanges(
-    deps.pages,
-    scope,
-    changesOf(json),
-    { all: new Map(pages.map((page) => [page.slug, page])), shown: new Set(shown.map((page) => page.slug)) },
-    { actorId: authorId, source: "edit" },
-    {},
-  );
-  if (json.forget === true)
-    for (const change of changes) if (change.op !== "create") await deps.pages.scrub(scope, change.slug);
-  return { edit, changes };
+  try {
+    const changes = await applyChanges(
+      deps.pages,
+      scope,
+      changesOf(json),
+      { all: new Map(pages.map((page) => [page.slug, page])), shown: new Set(shown.map((page) => page.slug)) },
+      { actorId: authorId, source: "edit" },
+      {},
+    );
+    return { edit, changes };
+  } finally {
+    if (json.forget === true) await deps.pages.scrub(scope);
+  }
 }

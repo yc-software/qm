@@ -42,7 +42,7 @@ async function access(ctx: ApiCtx) {
 async function listPages(ctx: ApiCtx): Promise<void> {
   const who = await access(ctx);
   if (!who) return;
-  const [pages, edits] = await Promise.all([who.store.list(who.scope), who.store.edits(who.scope)]);
+  const [pages, edits] = await Promise.all([who.store.list(who.scope), who.writable ? who.store.edits(who.scope) : []]);
   const index = renderPageIndex(pages);
   sendJson(ctx.res, 200, {
     scopeId: who.scope,
@@ -78,7 +78,10 @@ async function getPage(ctx: ApiCtx): Promise<void> {
 
 async function listEdits(ctx: ApiCtx): Promise<void> {
   const who = await access(ctx);
-  if (who) sendJson(ctx.res, 200, { edits: await who.store.edits(who.scope) });
+  if (!who) return;
+  if (!who.writable)
+    return sendJson(ctx.res, 403, { error: "forbidden", message: "Only this Bot's owners and editors see its edits." });
+  sendJson(ctx.res, 200, { edits: await who.store.edits(who.scope) });
 }
 
 async function createEdit(ctx: ApiCtx): Promise<void> {
