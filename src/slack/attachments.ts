@@ -1,7 +1,7 @@
 import { sleep } from "./util.ts";
 import { channelShareTs, parseUploadedFileIds, slackErrorCode } from "./payloads.ts";
+import { MAX_INBOUND_FILES } from "../core/attachments.ts";
 import {
-  MAX_ATTACHMENTS_PER_TURN,
   processInboundFiles,
   readOutgoingFiles,
   responseBytes,
@@ -81,11 +81,11 @@ export async function stageSlackFiles(
   },
 ): Promise<ProcessedInbound> {
   const hydrated = await hydrateSlackFiles(
-    files.slice(0, MAX_ATTACHMENTS_PER_TURN),
+    files.slice(0, MAX_INBOUND_FILES),
     async (id) => ((await client.files.info({ file: id })) as { file?: SlackFile } | undefined)?.file,
   );
   return processInboundFiles(
-    [...hydrated, ...files.slice(MAX_ATTACHMENTS_PER_TURN)],
+    [...hydrated, ...files.slice(MAX_INBOUND_FILES)],
     (f) => downloadSlackFile(f, { token: deps.token, ...(deps.trustedHost ? { trustedHost: deps.trustedHost } : {}) }),
     (bytes) => deps.core.stageBlob(bytes),
     {

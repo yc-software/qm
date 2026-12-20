@@ -1,4 +1,5 @@
 import { BlobTooLargeError } from "../persistence/blob-transfer.ts";
+import { MAX_ATTACHMENT_BYTES, MAX_INBOUND_FILES } from "../core/attachments.ts";
 import type { IncomingAttachment, OutgoingAttachment } from "../types.ts";
 import { errMessage, errText } from "../util/errors.ts";
 
@@ -10,9 +11,6 @@ export interface InboundFile {
   size?: number;
   user?: string;
 }
-
-export const MAX_ATTACHMENT_BYTES = 1_000_000_000;
-export const MAX_ATTACHMENTS_PER_TURN = 10;
 
 const CAP_MB = Math.floor(MAX_ATTACHMENT_BYTES / 1_000_000);
 const capLabel = CAP_MB >= 1000 ? `${Math.round(CAP_MB / 1000)} GB` : `${CAP_MB} MB`;
@@ -98,13 +96,8 @@ export async function processInboundFiles<F extends InboundFile>(
   };
   for (const f of files) {
     const label = f.name || f.title || "that file";
-    if (attachments.length >= MAX_ATTACHMENTS_PER_TURN) {
-      unreadable(
-        f,
-        label,
-        `skipped "${label}" — too many files at once (max ${MAX_ATTACHMENTS_PER_TURN})`,
-        "too many files",
-      );
+    if (attachments.length >= MAX_INBOUND_FILES) {
+      unreadable(f, label, `skipped "${label}" — too many files at once (max ${MAX_INBOUND_FILES})`, "too many files");
       continue;
     }
     if (isOversize(f)) {

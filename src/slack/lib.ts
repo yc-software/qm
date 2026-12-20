@@ -52,13 +52,7 @@ export {
   createDeduper,
   dedupedRun,
 } from "./message-gating.ts";
-export {
-  MAX_ATTACHMENT_BYTES,
-  isOversize,
-  attachmentFromBytes,
-  MAX_ATTACHMENTS_PER_TURN,
-  processInboundFiles,
-} from "../surfaces/attachments.ts";
+export { isOversize, attachmentFromBytes, processInboundFiles } from "../surfaces/attachments.ts";
 export {
   type SlackFile,
   isTrustedSlackHost,
