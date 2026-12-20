@@ -26,6 +26,7 @@ import { messageRevision, renderMessageRevision } from "../sessions/message-revi
 import { contextSummaryHeader, INTERRUPTED_TOOL_RESULT, unrecordedToolResult } from "./context-compaction.ts";
 import { contextSummary } from "../sessions/session-store.ts";
 import { isoFromTs, messageTag, speakerAttrs } from "../util/message-tag.ts";
+import { flatText } from "../util/text.ts";
 import { isObj } from "../util/objects.ts";
 import { DEFAULT_CRON_TIMEZONE } from "../cron/schedule.ts";
 import { zeroUsage } from "../model/model-runtime.ts";
@@ -479,20 +480,16 @@ export function reconstructMessagesFromHistory(
   return out;
 }
 
-function normalizeForDedup(text: string): string {
-  return text.replace(/\s+/g, " ").trim();
-}
-
 export function seedPriorTurns(
   turns: readonly ConversationTurn[],
   existingTexts: readonly string[] = [],
 ): SeededMessage[] {
-  const seen = new Set(existingTexts.map(normalizeForDedup).filter(Boolean));
+  const seen = new Set(existingTexts.map(flatText).filter(Boolean));
   const reconciled: SeededMessage[] = [];
   for (const t of turns) {
     const text = String(t.text ?? "").trim();
     if (!text) continue;
-    if (seen.has(normalizeForDedup(text))) continue;
+    if (seen.has(flatText(text))) continue;
     let from: "agent" | "bot" | "human" = "human";
     if (t.role === "assistant") from = "agent";
     else if (t.role === "bot") from = "bot";
