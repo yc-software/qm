@@ -100,6 +100,7 @@ let contextsNotice = "";
 let contextsFetchSeq = 0;
 let contextsQuery = "";
 let contextsWorkspaceFilter: "active" | "all" = "active";
+let browseTab: "channels" | "direct" = "channels";
 
 async function fetchContexts(): Promise<CoreContext[]> {
   const fetchSeq = ++contextsFetchSeq;
@@ -119,6 +120,7 @@ export function resetContextsState(): void {
   contextsState.loaded = false;
   contextsState.loadedAt = 0;
   contextsState.selected = null;
+  browseTab = "channels";
   contextsState.resources = null;
   contextsState.resourcesScope = null;
   contextsState.resourcesLoading = false;
@@ -287,7 +289,26 @@ export function drawContexts(): void {
   replacePanePreservingFocus(host);
 }
 
-function browseTabsTpl(channels: number): TemplateResult {
+function inBrowseTab(context: CoreContext, tab = browseTab): boolean {
+  return (context.kind === "channel") === (tab === "channels");
+}
+
+function browseTabsTpl(): TemplateResult {
+  const here = (tab: typeof browseTab, label: string, glyph: IconNode): TemplateResult => {
+    const count = contextsState.list.filter((context) => inBrowseTab(context, tab)).length;
+    const shown = browseTab === tab;
+    return html`<button
+      type="button"
+      class=${shown ? "active" : ""}
+      aria-current=${shown ? "page" : nothing}
+      @click=${() => {
+        browseTab = tab;
+        if (!shown) browseChannel(null);
+      }}
+    >
+      ${icon(glyph, 14)}${label}${count ? html`<span>${count}</span>` : nothing}
+    </button>`;
+  };
   const elsewhere: Array<[string, IconNode, View, number]> = [
     ["Bots", Bot, "personas", personasState.list.length],
     ["Apps", Rocket, "apps", 0],
@@ -295,15 +316,14 @@ function browseTabsTpl(channels: number): TemplateResult {
     ["Files", Files, "files", 0],
   ];
   return html`<nav class="browse-tabs" aria-label="Browse">
-    <button type="button" class="active" aria-current="page">
-      ${icon(Hash, 14)}Channels${channels ? html`<span>${channels}</span>` : nothing}
-    </button>
+    ${here("channels", "Channels", Hash)}
     ${elsewhere.map(
       ([label, glyph, view, count]) =>
         html`<button type="button" @click=${() => switchView(view)}>
           ${icon(glyph, 14)}${label}${count ? html`<span>${count}</span>` : nothing}
         </button>`,
     )}
+    ${here("direct", "Direct messages", MessageSquare)}
   </nav>`;
 }
 
@@ -313,31 +333,28 @@ function gridTpl(): TemplateResult {
   const q = contextsQuery.trim().toLowerCase();
   const matches = (context: CoreContext) => {
     const meta = contextMeta(context);
-    return (
-      (!q || `${meta.title} ${meta.sub}`.toLowerCase().includes(q)) &&
-      (contextsWorkspaceFilter === "all" || context.kind === "personal" || Boolean(context.sessionCount))
-    );
+    if (q && !`${meta.title} ${meta.sub}`.toLowerCase().includes(q)) return false;
+    if (browse) return inBrowseTab(context);
+    return contextsWorkspaceFilter === "all" || context.kind === "personal" || Boolean(context.sessionCount);
   };
   const contexts = contextsState.list.filter(matches);
   const channels = new Map(botRailLayout() ? currentChannels().map((channel) => [channel.scopeId, channel]) : []);
   const groupOf = (context: CoreContext) => (context.kind === "personal" ? "personal" : "shared");
-  const groups = (
-    browse
-      ? [
-          { key: "shared", label: "Channels and chats" },
-          { key: "personal", label: "Personal" },
-        ]
-      : [
-          { key: "personal", label: "Personal" },
-          { key: "shared", label: "Shared" },
-        ]
-  )
+  const groups = [
+    { key: "personal", label: "Personal" },
+    { key: "shared", label: "Shared" },
+  ]
     .map((g) => ({ ...g, items: contexts.filter((context) => groupOf(context) === g.key) }))
     .filter((g) => g.items.length > 0);
-  const what = browse ? "channels" : "contexts";
+  let what = "contexts";
+  if (browse) what = browseTab === "channels" ? "channels" : "direct messages";
   const filtered = Boolean(q);
   let contextList: TemplateResult | typeof nothing = nothing;
-  if (contexts.length)
+  if (contexts.length && browse)
+    contextList = html`<div class="project-list">
+      ${contexts.map((context) => contextRow(context, channels.get(context.scopeId), true))}
+    </div>`;
+  else if (contexts.length)
     contextList = html`<div class="project-list">
       ${groups.map(
         (g) =>
@@ -345,7 +362,7 @@ function gridTpl(): TemplateResult {
             <div class="project-group-head">
               ${g.label} <span class="project-group-count">· ${g.items.length}</span>
             </div>
-            ${g.items.map((context) => contextRow(context, channels.get(context.scopeId)))}
+            ${g.items.map((context) => contextRow(context, channels.get(context.scopeId), false))}
           </section>`,
       )}
     </div>`;
@@ -373,28 +390,37 @@ function gridTpl(): TemplateResult {
         /></label>
       </div>
       <div class="list-toolbar ${browse ? "browse-toolbar" : ""}">
-        ${browse ? browseTabsTpl(contexts.filter((context) => context.kind === "channel").length) : nothing}
-        <label class="list-select"
-          ><span>Show</span>${fieldSelect({
-            compact: true,
-            value: contextsWorkspaceFilter,
-            onChange: (value) => {
-              contextsWorkspaceFilter = value as typeof contextsWorkspaceFilter;
-              drawContexts();
-            },
-            options: [html`<option value="active">Active only</option>`, html`<option value="all">Everything</option>`],
-          })}</label
-        >
+        ${
+          browse
+            ? browseTabsTpl()
+            : html`<label class="list-select"
+                ><span>Show</span>${fieldSelect({
+                  compact: true,
+                  value: contextsWorkspaceFilter,
+                  onChange: (value) => {
+                    contextsWorkspaceFilter = value as typeof contextsWorkspaceFilter;
+                    drawContexts();
+                  },
+                  options: [
+                    html`<option value="active">Active only</option>`,
+                    html`<option value="all">Everything</option>`,
+                  ],
+                })}</label
+              >`
+        }
       </div>
       ${status ? html`<div class="status">${status}</div>` : nothing} ${contextList}
     </div>
   `;
 }
 
-function contextRow(c: CoreContext, channel: Channel | undefined): TemplateResult {
+function contextRow(c: CoreContext, channel: Channel | undefined, browse: boolean): TemplateResult {
   const { title, glyph } = contextMeta(c);
   const count = c.sessionCount === 1 ? "1 conversation" : `${c.sessionCount} conversations`;
-  const meta = [count, c.lastActivityAt ? `active ${relTime(c.lastActivityAt)}` : ""].filter(Boolean).join(" · ");
+  const meta =
+    browse && !c.sessionCount
+      ? "No conversations yet"
+      : [count, c.lastActivityAt ? `active ${relTime(c.lastActivityAt)}` : ""].filter(Boolean).join(" · ");
   const browsed = channel !== undefined && browsedScope() === c.scopeId;
   const bots = channel?.bots ?? [];
   const lock = c.isPrivate
@@ -403,7 +429,7 @@ function contextRow(c: CoreContext, channel: Channel | undefined): TemplateResul
   const people = channel ? channelOthers(channel) : (c.groupMembers ?? []);
   return html`
     <button
-      class="context-row ${channel ? "browse-row" : ""} ${browsed ? "browsed" : ""}"
+      class="context-row ${browse ? "browse-row" : ""} ${browsed ? "browsed" : ""}"
       type="button"
       aria-pressed=${channel ? String(browsed) : nothing}
       @click=${() => {
@@ -411,12 +437,13 @@ function contextRow(c: CoreContext, channel: Channel | undefined): TemplateResul
         browseChannel(browsed ? null : c.scopeId);
       }}
     >
-      <span class="context-glyph">${icon(glyph, channel ? 17 : 15)}</span>
+      <span class="context-glyph">${icon(glyph, browse ? 17 : 15)}</span>
       ${
-        channel
+        browse
           ? html`<span class="browse-row-text"
               ><span class="browse-row-name"
-                ><span class="context-row-title" dir="auto">${channelTitle(channel)}</span>${lock}</span
+                ><span class="context-row-title" dir="auto">${channel ? channelTitle(channel) : title}</span
+                >${lock}</span
               ><span class="browse-row-sub" dir="auto">${meta}</span></span
             >`
           : html`<span class="context-row-title" dir="auto">${title}</span>${lock}`
@@ -432,7 +459,7 @@ function contextRow(c: CoreContext, channel: Channel | undefined): TemplateResul
           : nothing
       }
       ${c.kind === "group" ? groupAvatarStackTpl(people, "context-row-avatars") : nothing}
-      ${channel ? nothing : html`<span class="context-row-meta">${meta}</span>`}
+      ${browse ? nothing : html`<span class="context-row-meta">${meta}</span>`}
     </button>
   `;
 }
@@ -448,7 +475,7 @@ function detailTpl(c: CoreContext): TemplateResult {
   return html`
     <div class="context-detail">
       <button class="context-back" type="button" @click=${() => selectContext(null)}>
-        ${icon(ArrowLeft, 15)}<span>Contexts</span>
+        ${icon(ArrowLeft, 15)}<span>${botRailLayout() ? "Browse" : "Contexts"}</span>
       </button>
       <div class="context-detail-head">
         <span class="context-glyph large">${icon(glyph, 22)}</span>

@@ -380,11 +380,6 @@ export function timelinePeople(channel: Channel): Array<{ principalId: string; d
   return [...seen.values()];
 }
 
-export function threadPlaceholder(session: CoreSession | undefined): string {
-  if (!session || !rowIndicators(session, liveThreads()).working) return "Reply…";
-  return `Reply, or steer ${railBotOf(botKeyIn(session)).name}…`;
-}
-
 export function channelWorkStripTpl(channel: Channel): TemplateResult | typeof nothing {
   const live = liveThreads();
   const working = channel.sessions

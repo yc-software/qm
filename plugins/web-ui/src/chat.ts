@@ -211,7 +211,7 @@ import { audioPlayer, dataUrl, mediaFeed, mediaKind, openMediaViewer, videoThumb
 import { checkedReplyStep, createLiveStepLine, currentStep, preStepWork, THINKING_STEP } from "./live-step";
 import { appState, renderSidebarTop, syncUrlFromState } from "./shell";
 import { botRailLayout, freshThreadRef } from "./shell-state";
-import { channelTimelineTpl, channelWorkStripTpl, threadPlaceholder, timelineChannel } from "./channel-timeline";
+import { channelTimelineTpl, channelWorkStripTpl, timelineChannel } from "./channel-timeline";
 import { channelOf, channelTitle, mentionNames, startsSessions } from "./channels";
 import { decorateMentions } from "./mentions";
 import { contextScope, contextsState, scopeCrumb } from "./contexts";
@@ -2060,7 +2060,7 @@ export function createChatSurface(
     if (!chatState.sessionId) return undefined;
     const session = listedSession();
     const room = session && !session.parentSessionId ? channelOf(session, null) : undefined;
-    return room && !startsSessions(room) ? `Message ${channelTitle(room)}` : threadPlaceholder(session);
+    return room && !startsSessions(room) ? `Message ${channelTitle(room)}` : "Reply…";
   }
 
   function listedSession(): CoreSession | undefined {

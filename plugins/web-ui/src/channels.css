@@ -433,3 +433,61 @@
   border-radius: 10px;
   border-bottom-color: transparent;
 }
+.bot-details.browsing {
+  flex-basis: min(440px, 36vw);
+  padding: 12px 22px 24px;
+}
+.bot-details.browsing .bot-details-section {
+  margin: 18px -22px 0;
+  padding: 16px 22px 0;
+  border-top: 1px solid var(--border);
+}
+.bot-details.browsing .bot-details-section h3 {
+  margin-bottom: 8px;
+  font-size: 13px;
+}
+.bot-details.browsing .bot-details-section h3 .link-button {
+  color: var(--mention);
+  font-size: 13px;
+}
+.bot-details.browsing .channel-line {
+  gap: 12px;
+  min-height: 46px;
+}
+.bot-details.browsing .channel-line .tl {
+  font-size: 14px;
+}
+.bot-details.browsing .channel-line-sub {
+  font-size: 13px;
+  white-space: normal;
+}
+.bot-details.browsing .session {
+  gap: 10px;
+  min-height: 36px;
+  font-size: 14px;
+}
+.bot-details.browsing .session > .row-when,
+.row-kind {
+  flex: none;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+.bot-details.browsing .session > .tl {
+  flex: 0 1 auto;
+  margin-right: 0;
+}
+.bot-details.browsing .session > .row-when {
+  margin-left: auto;
+}
+.bot-details.browsing .channel-people .inbox-avatar {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  font-size: 9px;
+}
+.channel-more {
+  margin: 6px 0 0;
+  padding-inline: 8px;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}

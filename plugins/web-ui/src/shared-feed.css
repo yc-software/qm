@@ -685,7 +685,7 @@
   letter-spacing: 0;
 }
 .split-pane-chat:has(.feed-chat) .composer-approval-panel .ac-command {
-  max-height: 96px;
+  max-height: 72px;
   padding: 8px 10px;
   border: 1px solid var(--border);
   border-radius: 9px;
@@ -702,5 +702,6 @@
   font-size: 12px;
 }
 .split-pane-chat:has(.feed-chat) .composer-approval-panel .ac-grant-note {
+  flex-basis: 8em;
   font-size: 12px;
 }

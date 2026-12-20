@@ -109,6 +109,25 @@
 .activity-pane .list-rows > .list-row:hover {
   background: color-mix(in srgb, var(--foreground) 2.5%, var(--background));
 }
+.activity-row:has(> .activity-command) {
+  flex-wrap: wrap;
+}
+.activity-command {
+  flex: 0 0 calc(100% - 48px);
+  box-sizing: border-box;
+  max-height: 96px;
+  margin: 0 0 0 48px;
+  padding: 7px 10px;
+  overflow-y: auto;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--foreground) 4%, var(--background));
+  color: var(--foreground);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .activity-row .bot-avatar,
 .activity-card .bot-avatar {
   flex: none;
@@ -167,7 +186,13 @@
   background: var(--background);
 }
 .activity-card .activity-line {
-  gap: 5px;
+  display: block;
+}
+.activity-card .activity-line > * {
+  white-space: normal;
+}
+.activity-card .activity-state {
+  margin-right: 5px;
 }
 .activity-card-top {
   display: flex;

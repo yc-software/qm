@@ -1,6 +1,6 @@
 import "./channels.css";
 import { html, nothing, render, type TemplateResult } from "lit";
-import { Check, Clock, FileText, Lock, MessagesSquare, Plus, Rocket, Settings2, Users } from "lucide";
+import { Check, Clock, FileText, Lock, MessagesSquare, Plus, Rocket, Settings2, Users, type IconNode } from "lucide";
 import { errMessage } from "../../chassis/src/errors";
 import { openPersonaChat } from "./bot-chat";
 import {
@@ -48,6 +48,7 @@ import { samePrincipal } from "./speaker-layout";
 import { tip } from "./tooltip";
 
 const NAMED_PEOPLE = 4;
+const LISTED_PEOPLE = 8;
 const LISTED_FILES = 4;
 const LISTED_SESSIONS = 8;
 
@@ -206,19 +207,31 @@ function botLine(entry: BotWork, people: readonly ChatMember[], live: ReadonlySe
   </button>`;
 }
 
-function rowTpl(lead: TemplateResult, title: string, when: unknown, href?: string, open?: (e: MouseEvent) => void) {
-  const body = html`<span class="row-lead">${lead}</span><span class="tl" dir="auto">${title}</span
-    ><span class="row-when">${when}</span>`;
+type RowAct = { href: string; preview: (event: MouseEvent) => void } | (() => void);
+
+function rowTpl(glyph: IconNode, title: string, kind: string, when: unknown, act?: RowAct): TemplateResult {
+  const body = html`<span class="row-lead">${icon(glyph, 15)}</span
+    ><span class="tl" dir="auto">${title}</span>${kind ? html`<span class="row-kind">${kind}</span>` : nothing}<span
+      class="row-when"
+      >${when}</span
+    >`;
+  if (!act) return html`<div class="session-row"><span class="session channel-static">${body}</span></div>`;
   return html`<div class="session-row">
     ${
-      href
-        ? html`<a class="session" href=${href} target="_blank" rel="noreferrer" @click=${open}>${body}</a>`
-        : html`<span class="session channel-static">${body}</span>`
+      typeof act === "function"
+        ? html`<button class="session" type="button" @click=${act}>${body}</button>`
+        : html`<a class="session" href=${act.href} target="_blank" rel="noreferrer" @click=${act.preview}>${body}</a>`
     }
   </div>`;
 }
 
-function sharedTpl(channel: Channel, found: ScopeResourcesView | undefined): TemplateResult | typeof nothing {
+type Routine = ScopeResourcesView["crons"][number];
+
+function sharedTpl(
+  channel: Channel,
+  found: ScopeResourcesView | undefined,
+  routines: readonly Routine[],
+): TemplateResult | typeof nothing {
   if (!found) return nothing;
   const files = [...found.files].sort((a, b) => b.createdAt - a.createdAt);
   return html`<section class="bot-details-section">
@@ -236,15 +249,24 @@ function sharedTpl(channel: Channel, found: ScopeResourcesView | undefined): Tem
         </button></span
       >
     </h3>
-    ${found.apps.map((app) => rowTpl(icon(Rocket, 14), app.name, "app"))}
     ${files.slice(0, LISTED_FILES).map((file) => {
       const url = fileContentUrl(file.id, file.name);
-      return file.openable
-        ? rowTpl(icon(FileText, 14), file.name, whenLabel(file.createdAt), url, (event) =>
-            previewFile(event, file.name, url, file.mimetype),
-          )
-        : rowTpl(icon(FileText, 14), file.name, whenLabel(file.createdAt));
+      const preview = (event: MouseEvent): void => previewFile(event, file.name, url, file.mimetype);
+      return rowTpl(
+        FileText,
+        file.name,
+        "",
+        whenLabel(file.createdAt),
+        file.openable ? { href: url, preview } : undefined,
+      );
     })}
+    ${found.apps.map((app) => rowTpl(Rocket, app.name, "app", nothing))}
+    ${routines.map((cron) =>
+      rowTpl(Clock, cronTitle(cron), "routine", describeSchedule(cron.schedule), () => {
+        openCronById(cron.id);
+        switchView("crons");
+      }),
+    )}
   </section>`;
 }
 
@@ -283,7 +305,7 @@ function sessionLines(sessions: readonly CoreSession[], live: ReadonlySet<string
     .map((session) => sessionLine(session, live));
 }
 
-function routineLine(cron: ScopeResourcesView["crons"][number]): TemplateResult {
+function routineLine(cron: Routine): TemplateResult {
   const next = cronNextFire(cron);
   return html`<div class="session-row">
     <button
@@ -308,12 +330,32 @@ function routineLine(cron: ScopeResourcesView["crons"][number]): TemplateResult 
   </div>`;
 }
 
-function peopleTpl(channel: Channel, room: ChatRoom | null): TemplateResult | typeof nothing {
+function personRows(people: readonly ChatMember[], all: (() => void) | null): TemplateResult {
+  const more = people.length - LISTED_PEOPLE;
+  let rest: TemplateResult | typeof nothing = nothing;
+  if (more > 0 && all)
+    rest = html`<button class="link-button channel-more" type="button" @click=${all}>
+      All ${people.length} people
+    </button>`;
+  else if (more > 0) rest = html`<p class="channel-more">and ${more} more</p>`;
+  return html`${people.slice(0, LISTED_PEOPLE).map(
+    (person) =>
+      html`<div class="session-row">
+        <span class="session channel-static channel-people"
+          >${groupAvatarStackTpl([person])}<span class="tl" dir="auto">${person.displayName}</span
+          >${person.owner ? html`<span class="row-when">Owner</span>` : nothing}</span
+        >
+      </div>`,
+  )}${rest}`;
+}
+
+function peopleTpl(channel: Channel, room: ChatRoom | null, listed: boolean): TemplateResult | typeof nothing {
   const people = channelPeople(channel);
   if (!people.length) return nothing;
   const named = people.slice(0, NAMED_PEOPLE).map((person) => ({ displayName: person.displayName.split(" ")[0]! }));
   const rest = people.length - named.length;
   const chat = { sessionId: channel.sessions[0]?.id ?? null, title: channel.name };
+  const all = room ? () => openMembersDialog(channel.scopeId, chat) : null;
   return html`<section class="bot-details-section">
     <h3>
       People${
@@ -324,13 +366,17 @@ function peopleTpl(channel: Channel, room: ChatRoom | null): TemplateResult | ty
           : nothing
       }
     </h3>
-    <div class="session-row">
-      <span class="session channel-static channel-people"
-        >${groupAvatarStackTpl(people.slice(0, NAMED_PEOPLE))}<span class="tl" dir="auto"
-          >${peopleNames(named)}${rest > 0 ? ` +${rest}` : ""}</span
-        ></span
-      >
-    </div>
+    ${
+      listed
+        ? personRows(people, all)
+        : html`<div class="session-row">
+            <span class="session channel-static channel-people"
+              >${groupAvatarStackTpl(people.slice(0, NAMED_PEOPLE))}<span class="tl" dir="auto"
+                >${peopleNames(named)}${rest > 0 ? ` +${rest}` : ""}</span
+              ></span
+            >
+          </div>`
+    }
   </section>`;
 }
 
@@ -435,8 +481,7 @@ function detailsTpl(channel: Channel, live: ReadonlySet<string>): TemplateResult
   const browsing = browsedScope() === channel.scopeId;
   const routines = (found?.crons ?? [])
     .filter((cron) => !cron.archived && cron.enabled)
-    .sort((a, b) => (cronNextFire(a) ?? Infinity) - (cronNextFire(b) ?? Infinity))
-    .map(routineLine);
+    .sort((a, b) => (cronNextFire(a) ?? Infinity) - (cronNextFire(b) ?? Infinity));
   const sessions = sessionLines(
     startsSessions(channel) ? channel.work : channel.work.filter((session) => session.parentSessionId),
     live,
@@ -471,9 +516,10 @@ function detailsTpl(channel: Channel, live: ReadonlySet<string>): TemplateResult
           </button>`
         : nothing
     }
-    ${attentionTpl(askingSessions(channel.work, live).length)} ${botsTpl(channel, found, people, live)}
+    ${browsing ? nothing : attentionTpl(askingSessions(channel.work, live).length)}
+    ${botsTpl(channel, found, people, live)}
     ${
-      sessions.length
+      sessions.length && !browsing
         ? html`<section class="bot-details-section">
             <h3>Sessions</h3>
             ${sessions} ${scopeSessionFooter(channel.scopeId)}
@@ -481,14 +527,14 @@ function detailsTpl(channel: Channel, live: ReadonlySet<string>): TemplateResult
         : nothing
     }
     ${
-      routines.length
+      routines.length && !browsing
         ? html`<section class="bot-details-section">
             <h3>Routines</h3>
-            ${routines}
+            ${routines.map(routineLine)}
           </section>`
         : nothing
     }
-    ${peopleTpl(channel, room)} ${browsing ? sharedTpl(channel, found) : nothing}
+    ${peopleTpl(channel, room, browsing)} ${browsing ? sharedTpl(channel, found, routines) : nothing}
     ${loadError ? html`<p class="status" role="alert">${loadError}</p>` : nothing}
   `;
 }

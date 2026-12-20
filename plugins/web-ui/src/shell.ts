@@ -293,6 +293,7 @@ const appEl = document.getElementById("app");
 if (!appEl) throw new Error("missing #app");
 
 let sidebarOpen = !isPhone();
+let browseColumn = false;
 trackVisualViewport();
 
 function sidebarPane(): string {
@@ -656,7 +657,6 @@ export function mountShell(): void {
   footerEl = (appEl as HTMLElement).querySelector("#sidebar-footer");
   renderSidebarFooter();
   renderSidebarTop();
-  updateSidebarToggleLabels();
   syncSidebarAccessibility(false);
 }
 
@@ -1085,21 +1085,34 @@ function navExpanded(): boolean {
   return sidebarOpen && !botRailLayout();
 }
 
+function onBrowse(): boolean {
+  return botRailLayout() && appState.currentView === "contexts";
+}
+
+function columnOpen(): boolean {
+  return onBrowse() ? browseColumn : sidebarOpen;
+}
+
 function botRailShown(): boolean {
-  return sidebarOpen && botRailLayout() && appState.currentView !== "contexts";
+  return botRailLayout() && columnOpen();
 }
 
 function syncSidebarLayout(): void {
+  if (!onBrowse()) browseColumn = false;
   const root = appEl as HTMLElement;
   const layout = root.querySelector(".layout");
   layout?.classList.toggle("sidebar-closed", !navExpanded());
   layout?.classList.toggle("bot-layout", botRailLayout());
   layout?.classList.toggle("bot-rail-shown", botRailShown());
   root.querySelector(".sidebar")?.setAttribute("data-tip-placement", navExpanded() ? "top" : "right");
+  updateSidebarToggleLabels();
 }
 
 function toggleSidebar(): void {
-  setSidebarOpen(!sidebarOpen);
+  if (!onBrowse()) return setSidebarOpen(!sidebarOpen);
+  browseColumn = !browseColumn;
+  syncSidebarLayout();
+  renderList();
 }
 
 export function closeSidebarOnNarrowView(): void {
@@ -1158,7 +1171,6 @@ function setSidebarOpen(open: boolean, moveFocus = true): void {
   if (!open) closeFormMenus();
   sidebarOpen = open;
   syncSidebarLayout();
-  updateSidebarToggleLabels();
   renderSidebarTop();
   renderList();
   syncSidebarAccessibility(moveFocus);
@@ -1196,14 +1208,14 @@ function onSidebarKeydown(event: KeyboardEvent): void {
 }
 
 function sidebarToggleLabel(): string {
-  if (botRailLayout()) return sidebarOpen ? "Hide bots" : "Show bots";
+  if (botRailLayout()) return columnOpen() ? "Hide bots" : "Show bots";
   return sidebarOpen ? "Hide sidebar" : "Show sidebar";
 }
 
 function updateSidebarToggleLabels(): void {
   const collapseLabel = sidebarToggleLabel();
   (appEl as HTMLElement).querySelectorAll<HTMLButtonElement>(".sidebar-toggle").forEach((btn) => {
-    btn.setAttribute("aria-expanded", sidebarOpen ? "true" : "false");
+    btn.setAttribute("aria-expanded", columnOpen() ? "true" : "false");
     btn.setAttribute("aria-label", collapseLabel);
     attachTooltip(btn, collapseLabel);
   });

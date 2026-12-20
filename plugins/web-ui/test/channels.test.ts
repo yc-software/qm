@@ -332,8 +332,27 @@ test("the contexts list shows each channel's bots and opens its details beside t
     assert.equal(h.appState.currentView, "contexts");
     assert.equal(shared()!.getAttribute("aria-pressed"), "true");
     assert.deepEqual(texts("#main .pane-title"), ["Browse"]);
-    assert.deepEqual(texts("#main .browse-tabs [aria-current]"), ["Channels1"]);
+    assert.equal(texts("#bot-details h3").includes("Sessions"), false);
+    const titles = () => texts("#main .context-row-title");
+    const listed = titles();
+    assert.equal(listed.includes("Personal"), false);
+    assert.deepEqual(texts("#main .browse-tabs [aria-current]"), [`Channels${listed.length}`]);
+    const tab = (label: string) =>
+      [...document.querySelectorAll<HTMLButtonElement>("#main .browse-tabs button")].find((el) =>
+        el.textContent?.includes(label),
+      )!;
+    tab("Direct messages").click();
+    assert.equal(titles().includes("Personal"), true);
+    tab("Channels").click();
+    assert.deepEqual(titles(), listed);
+    shared()!.click();
+    await settle(() => !panel.hidden);
     const columnShown = () => document.querySelector(".layout")!.classList.contains("bot-rail-shown");
+    const toggle = document.querySelector<HTMLButtonElement>(".sidebar-collapse-toggle")!;
+    assert.deepEqual([columnShown(), toggle.getAttribute("aria-label")], [false, "Show bots"]);
+    toggle.click();
+    assert.deepEqual([columnShown(), toggle.getAttribute("aria-label")], [true, "Hide bots"]);
+    toggle.click();
     assert.equal(columnShown(), false);
     panel.querySelector<HTMLButtonElement>(".bot-main-chat")!.click();
     await settle(() => texts("#main .channel-head-name").includes("launch"));

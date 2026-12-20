@@ -188,11 +188,11 @@ function needsRow(session: CoreSession): TemplateResult {
               type="button"
               ?disabled=${deciding.has(ask.requestId)}
               aria-label=${`Approve: ${preview}`}
-              title=${ask.command}
               @click=${() => void approve(session, ask)}
             >
               Approve</button
-            ><button class="btn" type="button" @click=${open}>Open session</button>`
+            ><button class="btn" type="button" @click=${open}>Open session</button>
+            <pre class="activity-command" dir="auto">${ask.command}</pre>`
         : html`<span class="list-row-date">${whenLabel(activityOf(session))}</span>`
     }
   </div>`;

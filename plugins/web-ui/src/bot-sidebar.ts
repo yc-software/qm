@@ -315,6 +315,7 @@ export function drawBotSidebar(host: HTMLElement, sessions: readonly CoreSession
   let channel = channels.find((candidate) => candidate.scopeId === browsedScope());
   if (!botOpening() && appState.currentView === "chats") channel = activeChannel();
   let shown: string | null = null;
+  details?.classList.toggle("browsing", channel !== undefined && channel.scopeId === browsedScope());
   if (channel && details) {
     closeBotDetails();
     drawChannelDetails(details, channel, live, threadPaneSessionId() !== null);
