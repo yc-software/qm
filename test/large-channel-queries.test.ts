@@ -2,12 +2,12 @@ import "./support/auto-fake-sprites.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import pg from "pg";
-import { buildApp, channel, signedConfig } from "./support/orchestrator-app.ts";
+import { buildAppWithSandboxes, channel, signedConfig } from "./support/orchestrator-app.ts";
 
 const PER_MEMBER_TABLES = ["soul_configs", "command_policies", "egress_policies", "user_links", "INTO users"];
 
 async function perMemberQueries(size: number): Promise<number> {
-  const { app } = buildApp(signedConfig());
+  const { app } = buildAppWithSandboxes(signedConfig());
   const turn = async (thread: string, audience: { externalId: string }[]) => {
     const conversation = { kind: "channel" as const, threadRef: `ch:C${size}:${thread}`, channelRef: `C${size}` };
     const result = await app.turn(

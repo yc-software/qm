@@ -7,7 +7,7 @@ import { PARENT_INTERRUPT, USER_STOP } from "../src/sessions/session-syscalls.ts
 import assert from "node:assert/strict";
 import { Readable, PassThrough } from "node:stream";
 import { finished } from "node:stream/promises";
-import { buildApp, signedConfig } from "./support/orchestrator-app.ts";
+import { buildAppWithSandboxes, signedConfig } from "./support/orchestrator-app.ts";
 import { selectDefaultSandbox } from "./support/default-sandbox.ts";
 import { TEST_CAPABILITY_SECRET } from "./support/test-config.ts";
 import { testCore } from "./support/build-app.ts";
@@ -31,7 +31,7 @@ import type { BrokerFetch, BrokerRequest } from "../src/api/credential-broker.ts
 const actor = { externalId: "U1" };
 
 async function setup() {
-  const built = buildApp(signedConfig());
+  const built = buildAppWithSandboxes(signedConfig());
   await selectDefaultSandbox(built, "U1", scopeId("personal", "U1"));
   const github = await built.keychain!.save({
     ownerId: "U1",
@@ -84,7 +84,7 @@ async function call(path: string, claims: CapabilityClaims, deps: ServerDeps) {
 }
 
 async function mergeSession() {
-  const built = buildApp(signedConfig());
+  const built = buildAppWithSandboxes(signedConfig());
   const threadRef = randomUUID();
   const scope = scopeId("personal", "U1");
   const { id: sessionId } = await built.sessions.getOrCreateByThread(threadRef, "dm", scope, undefined, "web");

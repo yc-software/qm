@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { scopeId, type Destination, type TurnRequest } from "../src/types.ts";
 import {
-  buildApp,
+  buildAppWithSandboxes,
   freshApp,
   internalActor,
   dm,
@@ -84,7 +84,7 @@ test("a connector that acts as the person serves only their own turns: an attest
   };
   const config = testConfig({ dataDir: mkdtempSync(join(tmpdir(), "ap-")) });
   config.spritesSandbox.namePrefix ??= `test-${hashId([config.dataDir]).slice(0, 10)}`;
-  const built = buildApp(config, { agent });
+  const built = buildAppWithSandboxes(config, { agent });
   const tools = [{ name: "search", description: "", inputSchema: {} }];
   for (const [id, partial] of [
     ["records", { attestActor: true }],
@@ -176,9 +176,12 @@ test("a scheduled turn attests its owner only when the answer goes back to the o
   };
   const config = signedConfig({ memoryProviderConfig });
   config.spritesSandbox.namePrefix ??= `test-${hashId([config.dataDir]).slice(0, 10)}`;
-  const { app, sandbox, serviceCreds, acl, deliveries, identity, mcpServers, mcpToolService } = buildApp(config, {
-    agent,
-  });
+  const { app, sandbox, serviceCreds, acl, deliveries, identity, mcpServers, mcpToolService } = buildAppWithSandboxes(
+    config,
+    {
+      agent,
+    },
+  );
   for (const [id, attestActor] of [
     ["records", true],
     ["wiki", false],
@@ -345,7 +348,7 @@ test("a connector set to attest in any audience serves every person's channel tu
   };
   const config = testConfig({ dataDir: mkdtempSync(join(tmpdir(), "ap-")) });
   config.spritesSandbox.namePrefix ??= `test-${hashId([config.dataDir]).slice(0, 10)}`;
-  const built = buildApp(config, { agent });
+  const built = buildAppWithSandboxes(config, { agent });
   for (const id of ["records", "strict"]) {
     await built.mcpServers.put({
       id,
@@ -487,7 +490,7 @@ for (const hours of [undefined, "72", "0", "none"]) {
 
 test("an admin owner's cron fire carries the owner's authority, including org-notebook write", async () => {
   const config = signedConfig();
-  const { app, sandbox } = buildApp(config);
+  const { app, sandbox } = buildAppWithSandboxes(config);
   const captured = captureProvision(sandbox);
   const alice = { externalId: "admin-alice" };
   const fire = (extra: TurnExtra = {}): TurnRequest => ({
@@ -517,7 +520,7 @@ test("an admin owner's cron fire carries the owner's authority, including org-no
 
 test("an org admin's turn carries org-notebook write (token claim + prompt hint); a regular user's does not", async () => {
   const config = signedConfig();
-  const { app, sandbox } = buildApp(config);
+  const { app, sandbox } = buildAppWithSandboxes(config);
   const captured = captureProvision(sandbox);
 
   const adminTurn = (extra: TurnExtra = {}): TurnRequest => ({
@@ -564,7 +567,7 @@ test("an org admin's turn carries org-notebook write (token claim + prompt hint)
 
 test("admin reach rides turns with person authority and an all-internal audience — direct, DM detection and guest-audience turns mint a powerless token", async () => {
   const config = signedConfig();
-  const { app, sandbox } = buildApp(config);
+  const { app, sandbox } = buildAppWithSandboxes(config);
   const captured = captureProvision(sandbox);
   const admin = { externalId: "admin-alice" };
 
@@ -757,7 +760,7 @@ test("a connector call carries the id of the message the turn answers, unchanged
   };
   const config = testConfig({ dataDir: mkdtempSync(join(tmpdir(), "ap-")) });
   config.spritesSandbox.namePrefix ??= `test-${hashId([config.dataDir]).slice(0, 10)}`;
-  const built = buildApp(config, { agent: { ...mock, runTurn } });
+  const built = buildAppWithSandboxes(config, { agent: { ...mock, runTurn } });
   built.mcpToolService.call = async (_n, _a, _p, _ap, _au, turn) => (sent.push(turn?.messageId), "found");
   const first = dm("first", { origin: { kind: "direct", id: "000000000000000a" } });
   for (const request of [first, dm("scheduled", { origin: { kind: "automation" } })])

@@ -1,8 +1,9 @@
 import "./support/auto-fake-sprites.ts";
+import { selectDefaultSandbox } from "./support/default-sandbox.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { scopeId } from "../src/types.ts";
-import { selectComputer, freshApp, spyProvisioning, internalActor, dm } from "./support/orchestrator-app.ts";
+import { freshApp, spyProvisioning, internalActor, dm } from "./support/orchestrator-app.ts";
 import type { SecurityScreener } from "../src/security/security-screener.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
 
@@ -137,7 +138,7 @@ test("concurrent conversations sharing one computer attach only their own file",
 test("an inbound file reaches the agent from Files even when the default computer cannot start", async () => {
   const built = freshApp();
   const { app, sandbox, blobTransfer } = built;
-  await selectComputer(built, "U1", scopeId("personal", "U1"));
+  await selectDefaultSandbox(built, "U1", scopeId("personal", "U1"));
   sandbox.provision = async () => {
     throw new Error("409: sandbox cannot be resumed with its memory");
   };

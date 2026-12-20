@@ -7,7 +7,7 @@ import type { CoreTurnBody } from "../src/surfaces/turn-flow.ts";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildApp, freshApp, internalActor, dm, channel } from "./support/orchestrator-app.ts";
+import { buildAppWithSandboxes, freshApp, internalActor, dm, channel } from "./support/orchestrator-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { failedTurnError } from "./support/failed-turn.ts";
 import { conversationHeaderEvent } from "../src/core/orchestrator/prompt-blocks.ts";
@@ -1192,7 +1192,7 @@ test("credential services, historical promptDelta labels, and pre-compaction spe
 
   for (const mode of ["enforce", "observe"] as const) {
     const routedPayloads: string[] = [];
-    const routedApp = buildApp(
+    const routedApp = buildAppWithSandboxes(
       testConfig({
         dataDir: mkdtempSync(join(tmpdir(), `routed-${mode}-`)),
         securityScreen: mode,

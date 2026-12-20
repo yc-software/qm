@@ -2,7 +2,8 @@ import type { ScopeId, TurnOrigin, TurnRequest } from "../../src/types.ts";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildApp as buildAppRaw } from "./build-app.ts";
+import { buildApp } from "./build-app.ts";
+import { selectDefaultSandbox } from "./default-sandbox.ts";
 import { testConfig } from "./test-config.ts";
 import type { Config } from "../../src/config.ts";
 import type { ProvisionOptions, Sandbox } from "../../src/sandbox/sandbox.ts";
@@ -24,14 +25,8 @@ function requestScope(req: TurnRequest): string | null {
   if ((c.kind === "channel" || c.kind === "group") && c.channelRef) return `${c.kind}:${c.channelRef}`;
   return null;
 }
-export async function selectComputer(built: ReturnType<typeof buildAppRaw>, actorId: string, scope: ScopeId) {
-  const asSpeaker = built.sandboxResources.forTurn({ actorId, scopeId: scope, isCurrent: async () => true });
-  const computer = await asSpeaker.create(actorId, scope, await built.sandboxResources.defaultBackend());
-  await asSpeaker.setDefault(actorId, scope, computer.id);
-  return computer;
-}
-export function buildApp(...args: Parameters<typeof buildAppRaw>): ReturnType<typeof buildAppRaw> {
-  const built = buildAppRaw(...args);
+export function buildAppWithSandboxes(...args: Parameters<typeof buildApp>): ReturnType<typeof buildApp> {
+  const built = buildApp(...args);
   const ready = new Map<string, Promise<void>>();
   const ensure = (actorId: string, scope: string) => {
     let p = ready.get(scope);
@@ -39,7 +34,7 @@ export function buildApp(...args: Parameters<typeof buildAppRaw>): ReturnType<ty
       p = (async () => {
         if (noDefaultSandbox.has(built)) return;
         if (await built.sandboxResources.resolve(scope as ScopeId)) return;
-        await selectComputer(built, actorId, scope as ScopeId);
+        await selectDefaultSandbox(built, actorId, scope as ScopeId);
       })();
       ready.set(scope, p);
     }
@@ -60,7 +55,7 @@ export function freshApp(overrides: Partial<Config> = {}, securityScreener?: Sec
     ...overrides,
   });
   config.spritesSandbox.namePrefix ??= `test-${hashId([config.dataDir]).slice(0, 10)}`;
-  return buildApp(config, securityScreener ? { securityScreener } : {});
+  return buildAppWithSandboxes(config, securityScreener ? { securityScreener } : {});
 }
 
 export function signedConfig(overrides: Partial<Config> = {}) {

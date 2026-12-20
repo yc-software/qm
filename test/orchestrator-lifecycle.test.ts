@@ -1,5 +1,6 @@
 import { channelPair, storeChannels, storeMembers, testChannel, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
+import { selectDefaultSandbox } from "./support/default-sandbox.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { modelBudgetMessage } from "../src/core/turn-error.ts";
@@ -9,8 +10,7 @@ import { join } from "node:path";
 import { scopeId, type TurnRequest, personalScope } from "../src/types.ts";
 import {
   noDefaultSandbox,
-  selectComputer,
-  buildApp,
+  buildAppWithSandboxes,
   freshApp,
   spyProvisioning,
   internalActor,
@@ -98,7 +98,7 @@ test("environments: an unattached scope provisions through its own scope (today'
   const config = testConfig({
     dataDir: mkdtempSync(join(tmpdir(), "ap-")),
   });
-  const built = buildApp(config);
+  const built = buildAppWithSandboxes(config);
   const { app, sandbox } = built;
   const realProvision = sandbox.provision.bind(sandbox);
   let rwScope: string | undefined;
@@ -111,7 +111,7 @@ test("environments: an unattached scope provisions through its own scope (today'
   assert.equal(before.status, "ok");
   assert.equal(rwScope, scopeId("personal", "U1"), "no attachment ⇒ provision through the scope itself");
 
-  await selectComputer(built, "U-shared", scopeId("personal", "U-shared"));
+  await selectDefaultSandbox(built, "U-shared", scopeId("personal", "U-shared"));
   const env = await app.createEnvironment({ scopeId: scopeId("personal", "U-shared"), name: "prod", actorId: "U1" });
   await app.attachScope({ scopeId: scopeId("personal", "U1"), environmentId: env.id, actorId: "U1" });
 
@@ -371,7 +371,7 @@ test("a RETRYABLE error that exhausts its budget leaves one durable turn_failure
 test("activated resource defaults preserve an existing computer and stop eager provisioning after unset", async () => {
   const built = freshApp();
   noDefaultSandbox.add(built);
-  await selectComputer(built, "U1", scopeId("personal", "U1"));
+  await selectDefaultSandbox(built, "U1", scopeId("personal", "U1"));
   await built.sessions.getOrCreateByThread("dm:U1:t1", "dm", personalScope("U1"));
   await built.sandboxResources.initialize();
   const boxes = spyProvisioning(built.sandbox);
@@ -484,7 +484,7 @@ test("an isolated channel environment does not disclose the actor's private sand
   await storeChannels(built.directory, [testChannel("C1", "team")], [channelPair("C1", "U1"), channelPair("C1", "U2")]);
   const privateName = "PRIVATE-ACQUISITION-REVIEW";
   const personal = await built.sandboxResources.create("U1", personalScope("U1"), "sprites", privateName);
-  await selectComputer(built, "U1", "channel:C1");
+  await selectDefaultSandbox(built, "U1", "channel:C1");
   const inventory = await built.sandboxResources.list("U1", "channel:C1");
   assert.ok(inventory.sandboxes.some((sandbox) => sandbox.id === personal.id));
 

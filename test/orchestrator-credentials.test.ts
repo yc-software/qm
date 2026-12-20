@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { scopeId } from "../src/types.ts";
 import {
-  buildApp,
+  buildAppWithSandboxes,
   freshApp,
   internalActor,
   dm,
@@ -42,7 +42,7 @@ test("execute runs in the sandbox via the primitive", async () => {
 
 test("a per-turn egress-proxy token is minted and passed to provision, carrying the egress policy", async () => {
   const config = signedConfig();
-  const { app, sandbox } = buildApp(config);
+  const { app, sandbox } = buildAppWithSandboxes(config);
   const captured = captureProvision(sandbox);
 
   const res = await app.turn(dm("!run echo go"));
@@ -57,7 +57,7 @@ test("a per-turn egress-proxy token is minted and passed to provision, carrying 
 
 test("large channel turns apply the compression rollout setting to every sandbox token", async () => {
   for (const capabilityTokenCompression of [false, true]) {
-    const { app, sandbox } = buildApp(signedConfig({ capabilityTokenCompression }));
+    const { app, sandbox } = buildAppWithSandboxes(signedConfig({ capabilityTokenCompression }));
     const captured = captureProvision(sandbox);
     const members = Array.from({ length: 120 }, (_, i) => ({
       externalId: i === 0 ? "U1" : `U${i + 1}-compression-fixture`,
@@ -90,7 +90,7 @@ test("large channel turns apply the compression rollout setting to every sandbox
 });
 
 test("a channel whose roster passes the claims limit still runs, and its tokens carry no roster", async () => {
-  const { app, sandbox } = buildApp(signedConfig({ capabilityTokenCompression: true }));
+  const { app, sandbox } = buildAppWithSandboxes(signedConfig({ capabilityTokenCompression: true }));
   const captured = captureProvision(sandbox);
   const members = Array.from({ length: 300 }, (_, i) => ({ externalId: `U${i + 1}-${"x".repeat(1800)}` }));
   members[0] = { externalId: "U1" };
@@ -116,7 +116,7 @@ test("a channel whose roster passes the claims limit still runs, and its tokens 
 
 test("bot attestation reaches control, OAuth, and egress capabilities without a person's authority", async () => {
   const config = signedConfig();
-  const { app, sandbox } = buildApp(config);
+  const { app, sandbox } = buildAppWithSandboxes(config);
   const captured = captureProvision(sandbox);
   for (const actor of [{ externalId: "B-LEGACY", isBot: true }, { externalId: "admin-alice" }]) {
     const res = await app.turn(
@@ -176,7 +176,7 @@ test("a Slack bot's message in a person's thread can neither cancel nor resume t
   };
   const config = testConfig({ dataDir: mkdtempSync(join(tmpdir(), "ap-")) });
   config.spritesSandbox.namePrefix ??= `test-${hashId([config.dataDir]).slice(0, 10)}`;
-  const built = buildApp(config, { agent });
+  const built = buildAppWithSandboxes(config, { agent });
   const bot = { externalId: "B1", displayName: "Release bot", isBot: true };
   const fromBot = (text: string) =>
     channel(text, {
@@ -276,7 +276,7 @@ test("Composio backend access is announced without delivering the project key", 
 
 test("org credentials are delivered only when requested and read live after rotation", async () => {
   const config = signedConfig();
-  const { app, sandbox, serviceCreds, acl } = buildApp(config);
+  const { app, sandbox, serviceCreds, acl } = buildAppWithSandboxes(config);
   const org = scopeId("org", "default-org");
   await serviceCreds.setServiceCredential(org, {
     slug: "browse-steel",
@@ -338,7 +338,7 @@ test("org credentials are delivered only when requested and read live after rota
 
 test("a disabled or broker-delivery credential never rides provision env", async () => {
   const config = signedConfig();
-  const { app, sandbox, serviceCreds, acl } = buildApp(config);
+  const { app, sandbox, serviceCreds, acl } = buildAppWithSandboxes(config);
   const org = scopeId("org", "default-org");
   await grantCred(acl, org, "x-firehose");
   await grantCred(acl, org, "browse-steel");
@@ -377,7 +377,7 @@ test("a disabled or broker-delivery credential never rides provision env", async
 
 test("a credential flipped away from env between the metadata read and the secret read stays home", async () => {
   const config = signedConfig({ maxAttempts: 1 });
-  const built = buildApp(config);
+  const built = buildAppWithSandboxes(config);
   const { sandbox, serviceCreds, acl } = built;
   const org = scopeId("org", "default-org");
   await serviceCreds.setServiceCredential(org, {
@@ -415,7 +415,7 @@ test("a credential flipped away from env between the metadata read and the secre
 
 test("env-delivery credentials are not offered to an external audience", async () => {
   const config = signedConfig();
-  const { app, sandbox, serviceCreds, acl } = buildApp(config);
+  const { app, sandbox, serviceCreds, acl } = buildAppWithSandboxes(config);
   const org = scopeId("org", "default-org");
   await serviceCreds.setServiceCredential(org, {
     slug: "browse-steel",
@@ -451,7 +451,7 @@ test("env-delivery credentials are not offered to an external audience", async (
 
 test("a channel cron receives env credentials only when the directory proves an all-internal roster", async () => {
   const config = signedConfig();
-  const { app, sandbox, serviceCreds, acl, deliveries, identity } = buildApp(config);
+  const { app, sandbox, serviceCreds, acl, deliveries, identity } = buildAppWithSandboxes(config);
   const org = scopeId("org", "default-org");
   await serviceCreds.setServiceCredential(org, {
     slug: "browse-steel",
@@ -531,7 +531,7 @@ test("a channel cron receives env credentials only when the directory proves an 
 
 test("env-delivery credentials are gated by service-cred grants — no grant, no env var; a person grant admits only that person", async () => {
   const config = signedConfig();
-  const { app, sandbox, serviceCreds, acl } = buildApp(config);
+  const { app, sandbox, serviceCreds, acl } = buildAppWithSandboxes(config);
   const org = scopeId("org", "default-org");
   await serviceCreds.setServiceCredential(org, {
     slug: "browse-steel",
@@ -581,7 +581,7 @@ test("env-delivery credentials are gated by service-cred grants — no grant, no
 
 test("admin-configured browse step limit rides provision env (BROWSE_LAB_MAX_STEPS)", async () => {
   const config = signedConfig();
-  const built = buildApp(config);
+  const built = buildAppWithSandboxes(config);
   const { app, sandbox } = built;
   const captured = captureProvision(sandbox);
 
@@ -607,7 +607,7 @@ test("admin-configured browse step limit rides provision env (BROWSE_LAB_MAX_STE
 
 test("browse follows a live org base model change, not the process-start default", async () => {
   const config = signedConfig();
-  const built = buildApp(config);
+  const built = buildAppWithSandboxes(config);
   const { app, sandbox } = built;
   const captured = captureProvision(sandbox);
 
@@ -635,7 +635,7 @@ test("an OpenAI deployment provisions managed browser access without its provide
     modelId: "gpt-5.6-sol",
     openaiApiKey: "openai-org-key",
   });
-  const { app, sandbox } = buildApp(config);
+  const { app, sandbox } = buildAppWithSandboxes(config);
   const captured = captureProvision(sandbox);
 
   const res = await app.turn(dm("!run echo keys", { conversation: { kind: "dm", threadRef: "dm:U1:oa1" } }));
@@ -650,7 +650,7 @@ test("an OpenAI deployment provisions managed browser access without its provide
 
 test("turn timezone rides the prompt and control-plane capability token", async () => {
   const config = signedConfig();
-  const { app, sandbox } = buildApp(config);
+  const { app, sandbox } = buildAppWithSandboxes(config);
   const captured = captureProvision(sandbox);
 
   const res = await app.turn(dm("!run echo tz", { timezone: "America/New_York" }));
