@@ -2,7 +2,7 @@ import { createHash, createHmac } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import type { QmConfig } from "./config.ts";
-import { isDeploymentJunkFile } from "./deployment-files.ts";
+import { isDeploymentJunkFile, isProbablyBinary } from "./deployment-files.ts";
 import { CliError, errMessage, step, warn } from "./log.ts";
 import { deploymentSecretValue, readEnvFile, sleep, trimTrailingSlashes } from "./util.ts";
 import { parseToolDescriptor } from "./tool-descriptor.ts";
@@ -40,7 +40,7 @@ function textFile(root: string, path: string, prefix: string): DeploymentLayerFi
   if (stat.isSymbolicLink() || !stat.isFile())
     throw new CliError(`deployment layer file must be a regular file: ${path}`);
   const bytes = readFileSync(path);
-  if (bytes.includes(0) || !Buffer.from(bytes.toString("utf8"), "utf8").equals(bytes)) {
+  if (isProbablyBinary(bytes)) {
     throw new CliError(`deployment layer API only accepts text skill assets: ${path}`);
   }
   const rel = relative(root, path).split(sep).join("/");
