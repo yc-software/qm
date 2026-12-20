@@ -1,5 +1,5 @@
 import { wireRunResultDeliveries, runResultDelivery } from "../src/delivery/run-result-delivery.ts";
-import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createMemoryDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { createControlService } from "../src/api/control-service.ts";
 import { deliveryCandidatesFor } from "../src/core/orchestrator/turn-helpers.ts";
@@ -782,7 +782,7 @@ test("nested delegated work retains the reminder destination without exposing su
 for (const status of ["ok", "pending_approval"] as const) {
   test(`child ${status} forwards files once without creating approval deliveries`, async () => {
     const r = await rig();
-    const deliveries = createDeliveryStore();
+    const deliveries = createMemoryDeliveryStore();
     const out = await r.syscallsFor(r.room).open({ task: "prepare the report" });
     assert.ok(out.ok);
     const child = await freshSession(r.sessions, out.sessionId);
@@ -810,7 +810,7 @@ for (const status of ["ok", "pending_approval"] as const) {
 
 test("file-only child completion is a result", async () => {
   const r = await rig();
-  const deliveries = createDeliveryStore();
+  const deliveries = createMemoryDeliveryStore();
   const out = await r.syscallsFor(r.room).open({ task: "make a chart" });
   assert.ok(out.ok);
   const child = await freshSession(r.sessions, out.sessionId);
@@ -873,7 +873,7 @@ for (const surface of ["slack", "web"] as const) {
   for (const nested of [false, true]) {
     test(`${surface}: ${nested ? "nested child" : "child"} results stay internal while files and parent replies deliver once`, async () => {
       const r = await rig();
-      const deliveries = createDeliveryStore();
+      const deliveries = createMemoryDeliveryStore();
       wireRunResultDeliveries(r.runs, deliveries);
       const request: OrchestratorInput = {
         surface,

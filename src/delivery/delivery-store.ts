@@ -83,7 +83,7 @@ export interface DeliveryStore {
   onEnqueue(listener: (type: string, target: string, tenantId: string) => void): () => void;
 }
 
-export function createDeliveryStore(opts?: { maxAgeMs?: number }): DeliveryStore {
+export function createMemoryDeliveryStore(opts?: { maxAgeMs?: number }): DeliveryStore {
   const maxAgeMs = opts?.maxAgeMs ?? DELIVERY_MAX_AGE_MS;
   const deliveries = new Map<string, Delivery>();
   const byKey = new Map<string, string>();
