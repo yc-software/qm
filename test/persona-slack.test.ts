@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHmac } from "node:crypto";
+import { signRequest } from "../plugins/chassis/src/source-auth-sign.ts";
 import { EventEmitter } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { describe, it } from "node:test";
@@ -69,7 +69,7 @@ function mockRes() {
 }
 
 function signedHeaders(secret: string, body: string, ts = Math.floor(Date.now() / 1000)) {
-  const sig = `v0=${createHmac("sha256", secret).update(`v0:${ts}:${body}`).digest("hex")}`;
+  const sig = signRequest(secret, ts, body);
   return {
     "content-type": "application/json",
     "x-slack-request-timestamp": String(ts),
