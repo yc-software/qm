@@ -1,6 +1,7 @@
 import type { DurableMap } from "../persistence/durable-map.ts";
 import { tenantListeners } from "../tenants/cache.ts";
 import type { AttestAudience } from "../directory/person.ts";
+import type { McpRemoteTool } from "./mcp-client.ts";
 
 export type McpServerAuthMode = "none" | "bearer" | "client-credentials" | "oauth-user" | "organization";
 
@@ -26,12 +27,7 @@ export interface McpServer {
   oauthAuthorizeUrl?: string;
   oauthTokenUrl?: string;
   oauthScopes?: string[];
-  tools?: Array<{
-    name: string;
-    description: string;
-    inputSchema: Record<string, unknown>;
-    annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
-  }>;
+  tools?: McpRemoteTool[];
   about?: string;
   instructions?: string;
   approval?: McpApprovalPolicy;
