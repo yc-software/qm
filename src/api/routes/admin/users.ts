@@ -1,3 +1,4 @@
+import { DATE_ONLY } from "../../../util/time.ts";
 import { randomUUID } from "node:crypto";
 import { gatewayActorId } from "../../../model/provider-endpoints.ts";
 import { mintSignedPayload } from "../../../auth/signed-token.ts";
@@ -32,7 +33,6 @@ const HOLDS_OWN_GRANT =
   "that address holds an org admin grant of its own — revoke it first, or re-invite with role org_admin";
 const TEAMMATE_BY_OFFBOARD =
   "Teammates are not removed with this call. Offboard them with /v1/admin/users/:principalId/offboard, or remove them in Admin.";
-const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 const FORGET_AFTER_MS = 24 * 60 * 60 * 1000;
 
 export async function listUsers(ctx: ApiCtx): Promise<void> {
