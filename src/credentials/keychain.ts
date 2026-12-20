@@ -525,8 +525,13 @@ function legacyUsernameEnvKey(passwordEnvKey: string): string {
   return `${base || passwordEnvKey}_USERNAME`;
 }
 
-function consumedGrant(grant: KeychainGrant): boolean {
-  return grant.status === "used" || (grant.mode === "once" && grant.usedAt !== undefined);
+function grantRefusal(grant: KeychainGrant, scopeId: ScopeId, t: number): KeychainError | undefined {
+  if (grant.audienceScopeId !== scopeId) return new KeychainError(403, "grant is for a different conversation");
+  if (grant.status === "revoked") return new KeychainError(410, "grant was revoked");
+  if (grant.status === "used" || (grant.mode === "once" && grant.usedAt !== undefined))
+    return new KeychainError(410, "one-time grant already used");
+  if (expired(grant, t)) return new KeychainError(410, "grant is expired");
+  return undefined;
 }
 
 function askTask(a: {
@@ -687,9 +692,7 @@ export function createKeychain(deps: {
 
   async function activeGrantsFor(scopeId: ScopeId): Promise<KeychainGrant[]> {
     const t = now();
-    return (await deps.grants.all()).filter(
-      (g) => g.audienceScopeId === scopeId && g.status === "active" && !consumedGrant(g) && !expired(g, t),
-    );
+    return (await deps.grants.all()).filter((g) => g.status === "active" && !grantRefusal(g, scopeId, t));
   }
 
   async function freshAsk(rec: KeychainAsk, t: number): Promise<KeychainAsk> {
@@ -1117,10 +1120,8 @@ export function createKeychain(deps: {
     if (grant.mode !== "once") return;
     const usedAt = now();
     const claimed = await deps.grants.update(grant.id, (current) => {
-      if (current.audienceScopeId !== scopeId) throw new KeychainError(403, "grant is for a different conversation");
-      if (current.status === "revoked") throw new KeychainError(410, "grant was revoked");
-      if (consumedGrant(current)) throw new KeychainError(410, "one-time grant already used");
-      if (expired(current, usedAt)) throw new KeychainError(410, "grant is expired");
+      const refusal = grantRefusal(current, scopeId, usedAt);
+      if (refusal) throw refusal;
       return { ...current, status: "used", usedAt, usedBy };
     });
     if (!claimed) throw new KeychainError(404, "unknown grant");
@@ -1129,10 +1130,8 @@ export function createKeychain(deps: {
   async function authorizedGrant(grantId: string, scopeId: ScopeId) {
     const grant = await deps.grants.get(grantId);
     if (!grant) throw new KeychainError(404, "unknown grant");
-    if (grant.audienceScopeId !== scopeId) throw new KeychainError(403, "grant is for a different conversation");
-    if (grant.status === "revoked") throw new KeychainError(410, "grant was revoked");
-    if (consumedGrant(grant)) throw new KeychainError(410, "one-time grant already used");
-    if (expired(grant, now())) throw new KeychainError(410, "grant is expired");
+    const refusal = grantRefusal(grant, scopeId, now());
+    if (refusal) throw refusal;
     const cred = await deps.creds.get(grant.credentialId);
     if (!cred) throw new KeychainError(404, "credential no longer exists");
     if (cred.kind === "broker") {
