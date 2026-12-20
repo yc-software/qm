@@ -68,7 +68,6 @@ export {
   uploadFailureNote,
 } from "./attachments.ts";
 export {
-  approvalCardDestination,
   approvalMessage,
   approvalDecisionMessage,
   type StoredApproval,

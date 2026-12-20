@@ -149,17 +149,6 @@ export function withOrigin(
   return blocks.toSpliced(controls < 0 ? blocks.length : controls, 0, origin);
 }
 
-export interface ApprovalCardDestination {
-  toDm: boolean;
-  channelPointer: string;
-}
-
-export function approvalCardDestination(threadOnly: boolean): ApprovalCardDestination {
-  return threadOnly
-    ? { toDm: true, channelPointer: "I sent you a DM to approve before I run that." }
-    : { toDm: false, channelPointer: "" };
-}
-
 type Block = Record<string, unknown>;
 
 type ShownApproval = Pick<PendingApproval, "command"> & Partial<PendingApproval>;
