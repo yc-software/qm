@@ -23,7 +23,12 @@ import {
 import { deliveryNote } from "../core/attachments.ts";
 import { goalCancelledNote } from "./goal.ts";
 import { messageRevision, renderMessageRevision } from "../sessions/message-revisions.ts";
-import { contextSummaryHeader, INTERRUPTED_TOOL_RESULT, unrecordedToolResult } from "./context-compaction.ts";
+import {
+  contextSummaryHeader,
+  INTERRUPTED_TOOL_RESULT,
+  stoppedToolResult,
+  unrecordedToolResult,
+} from "./context-compaction.ts";
 import { contextSummary } from "../sessions/session-store.ts";
 import { isoFromTs, messageTag, speakerAttrs } from "../util/message-tag.ts";
 import { isObj } from "../util/objects.ts";
@@ -32,10 +37,6 @@ import { zeroUsage } from "../model/model-runtime.ts";
 
 function turnStoppedNote(reason: string): string {
   return `[system] Turn stopped ${reason}.`;
-}
-
-function stoppedToolResult(reason: string): string {
-  return `[system] Turn stopped ${reason} while this call was running; its outcome wasn't recorded. Check what happened before retrying.`;
 }
 
 function cutOffByStop(result: Item | undefined): boolean {
@@ -60,8 +61,6 @@ function stoppedToolCalls(
   }
   return { reasons, folded };
 }
-
-export { INTERRUPTED_TOOL_RESULT };
 
 export interface SeededMessage {
   role: "user" | "assistant";
