@@ -4,7 +4,7 @@ import type { App } from "../src/api/app-types.ts";
 import { createGenericChatClient } from "../src/surfaces/generic-chat/client.ts";
 import { createGenericChatInbound, signedGenericChatHandler } from "../src/surfaces/generic-chat/inbound.ts";
 import { genericChatSender } from "../src/surfaces/generic-chat/outbound.ts";
-import { signGenericChat } from "../src/surfaces/generic-chat/protocol.ts";
+import { signRequest } from "../plugins/chassis/src/source-auth-sign.ts";
 import { createGenericChatTransport } from "../src/surfaces/generic-chat/transport.ts";
 import { runSurfaceTurn } from "../src/surfaces/turn-driver.ts";
 import type { TurnFlow } from "../src/surfaces/turn-flow.ts";
@@ -75,7 +75,7 @@ test("files attached to a chat message reach the turn as staged attachments, and
   const ts = String(Math.floor(Date.now() / 1000));
   for (const raw of [JSON.stringify(event()), JSON.stringify(event(2))])
     assert.equal(
-      (await signedGenericChatHandler(SECRET, inbound.dispatch)(ts, signGenericChat(SECRET, ts, raw), raw)).status,
+      (await signedGenericChatHandler(SECRET, inbound.dispatch)(ts, signRequest(SECRET, ts, raw), raw)).status,
       200,
     );
   assert.deepEqual(calls.slice(2), [

@@ -2,6 +2,7 @@ import type { TurnOrigin } from "../src/types.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
+import { signRequest } from "../plugins/chassis/src/source-auth-sign.ts";
 import { createWebhookReceiver, type DeliverResult } from "../src/webhooks/webhook-receiver.ts";
 import { createWebhookStore } from "../src/webhooks/webhook-store.ts";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
@@ -181,7 +182,7 @@ test("a Slack url_verification challenge is echoed (200), no turn", async () => 
   });
   const rawBody = JSON.stringify({ type: "url_verification", challenge: "ch-42" });
   const ts = String(Math.floor(Date.now() / 1000));
-  const sig = "v0=" + createHmac("sha256", SECRET).update(`v0:${ts}:${rawBody}`).digest("hex");
+  const sig = signRequest(SECRET, ts, rawBody);
   const out = await receiver.deliver(wh.id, {
     headers: { "x-slack-signature": sig, "x-slack-request-timestamp": ts, "content-type": "application/json" },
     rawBody,

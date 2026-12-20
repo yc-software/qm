@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { signRequest } from "../../plugins/chassis/src/source-auth-sign.ts";
 import { WebClient } from "@slack/web-api";
 import { trimTrailingSlashes } from "../../src/util/text.ts";
 
@@ -109,8 +109,7 @@ export function actorTokens(): Map<string, string> {
 
 export function slackSignatureHeaders(secret: string, body: string): Record<string, string> {
   const ts = String(Math.floor(Date.now() / 1000));
-  const signature = `v0=${createHmac("sha256", secret).update(`v0:${ts}:${body}`).digest("hex")}`;
-  return { "X-Slack-Request-Timestamp": ts, "X-Slack-Signature": signature };
+  return { "X-Slack-Request-Timestamp": ts, "X-Slack-Signature": signRequest(secret, ts, body) };
 }
 
 export function sleep(ms: number): Promise<void> {

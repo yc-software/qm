@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createHmac } from "node:crypto";
+import { signRequest } from "../plugins/chassis/src/source-auth-sign.ts";
 import { createInsecureTestServer } from "../src/api/server.ts";
 import { testCore } from "./support/build-app.ts";
 import {
@@ -69,7 +70,7 @@ function request(kind: "slack" | "webhook", secret: string, payload: unknown) {
       kind === "slack"
         ? {
             "x-slack-request-timestamp": timestamp,
-            "x-slack-signature": `v0=${createHmac("sha256", secret).update(`v0:${timestamp}:${rawBody}`).digest("hex")}`,
+            "x-slack-signature": signRequest(secret, timestamp, rawBody),
           }
         : { "x-signature": createHmac("sha256", secret).update(rawBody).digest("hex") },
   };

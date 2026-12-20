@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createHmac } from "node:crypto";
+import { signRequest } from "../plugins/chassis/src/source-auth-sign.ts";
 import type { App as BoltApp, ReceiverEvent } from "@slack/bolt";
 import { createHttpEventsReceiver, SLACK_EVENTS_PATH } from "../src/slack/http-events.ts";
 import { normalizeSlackApiUrl, slackPluginConfigFromEnv } from "../src/slack/index.ts";
@@ -27,7 +27,7 @@ test("SLACK_ACK_CAP_MS overrides the deferred-ack cap; junk values are ignored",
 function sign(body: string, ts = Math.floor(Date.now() / 1000)): { signature: string; timestamp: string } {
   return {
     timestamp: String(ts),
-    signature: `v0=${createHmac("sha256", SECRET).update(`v0:${ts}:${body}`).digest("hex")}`,
+    signature: signRequest(SECRET, ts, body),
   };
 }
 
