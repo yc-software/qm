@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
-import { isDeploymentJunkFile } from "../../cli/src/deployment-files.ts";
+import { isDeploymentJunkFile, isProbablyBinary } from "../../cli/src/deployment-files.ts";
 import type { ScopeId } from "../types.ts";
 import { parseSeedSkillFrontmatter } from "./frontmatter.ts";
 import {
@@ -12,11 +12,6 @@ import {
   type SkillManifest,
   type SkillStore,
 } from "./skill-store.ts";
-
-export function isProbablyBinary(bytes: Buffer): boolean {
-  if (bytes.includes(0)) return true;
-  return !Buffer.from(bytes.toString("utf8"), "utf8").equals(bytes);
-}
 
 function canonicalFilesKey(files: SkillFile[] | undefined): string {
   return [...(files ?? [])]

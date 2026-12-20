@@ -9,7 +9,7 @@ import { credentialRequestHeaders, type CredentialInjection } from "../credentia
 import { errMessage, swallowAs } from "../util/errors.ts";
 import { commitShaPrefixSchema } from "../util/ids.ts";
 import { isPrivateNetworkIp } from "../util/network.ts";
-import { isProbablyBinary } from "./seed.ts";
+import { isProbablyBinary } from "../../cli/src/deployment-files.ts";
 import type { FetchedRepo, RepoFile } from "./ingest.ts";
 import type { PackKind, SkillPack } from "./skill-pack-store.ts";
 
