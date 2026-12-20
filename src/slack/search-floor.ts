@@ -2,7 +2,7 @@ import type { WebClient } from "@slack/web-api";
 import type { SurfaceContextQuery, SurfaceSearchRoom } from "../reach/reach.ts";
 import { forEachConcurrent } from "../util/async.ts";
 import { swallow, swallowAs } from "../util/errors.ts";
-import { isAllInternalRoom, ROSTER_FETCH_CONCURRENCY, type Directory } from "./directory.ts";
+import { ROSTER_FETCH_CONCURRENCY, type Directory } from "./directory.ts";
 import { type ChannelMeta, isExternallyShared, isSameWorkspaceChannel, isSameWorkspacePublicChannel } from "./lib.ts";
 
 export type LiveSearchFloor =
@@ -125,10 +125,12 @@ export function createSearchFloor(deps: { directory: Directory }) {
     if (isSameWorkspacePublicChannel(targetInfo, teamId)) {
       return (
         externalAllowed ||
-        (await isAllInternalRoom(directory, client, targetChannelId, {
-          info: targetInfo,
-          authz: "surface-context",
-        }).catch(swallowAs("slack: live search match room gate", false)))
+        (await directory
+          .isAllInternalRoom(client, targetChannelId, {
+            info: targetInfo,
+            authz: "surface-context",
+          })
+          .catch(swallowAs("slack: live search match room gate", false)))
       );
     }
     if (floor.kind !== "private" || !(targetInfo.is_private === true || targetInfo.is_mpim === true)) return false;
@@ -186,9 +188,9 @@ export function createSearchFloor(deps: { directory: Directory }) {
         allowedChannels.set(
           id,
           externalAllowed ||
-            (await isAllInternalRoom(directory, client, id, { info, authz: "surface-context" }).catch(
-              swallowAs("slack: live search match room gate", false),
-            )),
+            (await directory
+              .isAllInternalRoom(client, id, { info, authz: "surface-context" })
+              .catch(swallowAs("slack: live search match room gate", false))),
         );
       });
       if (!externalAllowed) {
