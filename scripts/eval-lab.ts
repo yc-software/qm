@@ -47,7 +47,7 @@ if (action === "compare" && output && !prior) {
       (git("status", "--porcelain", "--", "../src", "../plugins", "../package*.json", "eval-lab.ts", "eval-lab")
         ? "-dirty"
         : "");
-    const { run, save } = createArchive(output, suite, revision, prior);
+    const { run, save } = await createArchive(output, suite, revision, prior);
     const { runAgent } = await import("./eval-lab/agent.ts");
     const stop = new AbortController();
     const cancel = () => stop.abort();
@@ -57,9 +57,10 @@ if (action === "compare" && output && !prior) {
       suite,
       run,
       runAgent,
-      (index, sample) => {
-        save(index, sample);
-        if (sample.status !== "running")
+      async (index, sample) => {
+        const settled = sample.status !== "running";
+        await save(index, sample);
+        if (settled)
           console.log(
             JSON.stringify({
               index,

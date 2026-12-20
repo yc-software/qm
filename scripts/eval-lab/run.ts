@@ -36,10 +36,11 @@ export const suiteSchema = z
     models: z.array(name).nonempty(),
     repeats: positive,
     concurrency: positive,
-    timeoutMs: positive.max(2 ** 31 - 1),
-    maxCalls: positive,
+    timeoutMs: positive.max(2 ** 31 - 1, "Exceeds Node timer range").optional(),
+    maxCalls: positive.optional(),
     tasks: z.array(taskSchema).nonempty(),
   })
+  .refine((s) => s.timeoutMs !== undefined || s.maxCalls !== undefined, "Specify a time or call budget for paid runs")
   .refine((s) => new Set(s.models).size === s.models.length, "Duplicate model")
   .refine((s) => new Set(s.tasks.map((t) => t.id)).size === s.tasks.length, "Duplicate task id");
 type Suite = z.infer<typeof suiteSchema>;
@@ -117,7 +118,7 @@ export async function executeRun(
   suite: Suite,
   run: Run,
   agent: typeof runAgent,
-  save: (index: number, sample: Sample) => void,
+  save: (index: number, sample: Sample) => void | Promise<void>,
   signal: AbortSignal,
 ) {
   const tasks = new Map(suite.tasks.map((t) => [t.id, t]));
@@ -125,12 +126,15 @@ export async function executeRun(
     const sample = run.samples[index]!;
     if (signal.aborted || sample.status !== "pending") return;
     const task = tasks.get(sample.task)!;
+    sample.status = "running";
+    await save(index, sample);
+    const writes: Promise<void>[] = [];
+    const failed = new AbortController();
     const started = performance.now();
     const elapsed = () => Math.round(performance.now() - started);
-    const timeout = AbortSignal.timeout(suite.timeoutMs);
-    const cancel = AbortSignal.any([signal, timeout]);
-    sample.status = "running";
-    save(index, sample);
+    const timeout = suite.timeoutMs && AbortSignal.timeout(suite.timeoutMs);
+    const timedOut = () => suite.timeoutMs !== undefined && performance.now() - started >= suite.timeoutMs;
+    const cancel = AbortSignal.any([signal, failed.signal, ...(timeout ? [timeout] : [])]);
     try {
       const result = await agent({
         model: sample.model,
@@ -146,21 +150,24 @@ export async function executeRun(
             atMs: elapsed(),
           });
           sample.durationMs = elapsed();
-          save(index, sample);
+          const write = save(index, sample);
+          if (write) writes.push(write.catch((error) => failed.abort(error)));
         },
       });
       cancel.throwIfAborted();
-      if (performance.now() - started >= suite.timeoutMs) throw new Error(`Time limit reached (${suite.timeoutMs} ms)`);
+      if (timedOut()) throw new Error(`Time limit reached (${suite.timeoutMs} ms)`);
       sample.checks = grade(task, sample, result);
       sample.status = sample.checks.every((c) => c.passed) ? "pass" : "fail";
     } catch (error) {
       if (signal.aborted) sample.status = "error";
-      else if (timeout.aborted || performance.now() - started >= suite.timeoutMs) sample.status = "timeout";
+      else if ((timeout && timeout.aborted) || timedOut()) sample.status = "timeout";
       else if (error instanceof CallLimit) sample.status = "fail";
       else sample.status = "error";
       sample.error = redactSecrets(errMessage(error));
     }
     sample.durationMs = elapsed();
-    save(index, sample);
+    await Promise.all(writes);
+    failed.signal.throwIfAborted();
+    await save(index, sample);
   });
 }

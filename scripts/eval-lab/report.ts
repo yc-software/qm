@@ -24,19 +24,19 @@ function html(parts: TemplateStringsArray, ...values: (string | number | Fragmen
 }
 
 const style = `
-:root { --line:#e5e5e0; --soft:#f6f6f4; --muted:#646461; --accent:#c2410c; --good:#167342; --bad:#ad332b }
+:root { --app-font:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; --chat-font-size:15px; --radius-sm:8px; --radius-md:10px; --line:#e5e5e5; --soft:#f6f6f6; --muted:#626262; --accent:#4f46e5; --good:#1a7f37; --bad:#ad332b }
 * { box-sizing:border-box; min-width:0 }
-body { max-width:1200px; padding:36px 24px; margin:auto; font:14px/1.5 system-ui,sans-serif; color:#1a1a1a; overflow-wrap:anywhere; font-variant-numeric:tabular-nums }
+body { max-width:1200px; padding:36px 24px; margin:auto; font:var(--chat-font-size)/1.5 var(--app-font); color:#1a1a1a; overflow-wrap:anywhere; font-variant-numeric:tabular-nums }
 h1,h2,h3 { margin:0; letter-spacing:-.025em; font-weight:600 }
 h1 { font-size:28px; margin-bottom:24px }
 h2 { font-size:19px }
-h3 { font-size:15px }
-small,code,output,.legend { color:var(--muted); font-size:13px }
+h3 { font-size:1em }
+small,code,output,.legend { color:var(--muted); font-size:calc(var(--chat-font-size) - 2px) }
 code,pre { font-family:ui-monospace,Menlo,monospace }
 header,.tools,.meta { display:flex; align-items:center; flex-wrap:wrap; gap:8px }
 header { justify-content:space-between; color:var(--accent); font-weight:600 }
 .stats,.columns { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr) }
-.stats { border:1px solid var(--line); border-radius:10px; margin-bottom:28px }
+.stats { border:1px solid var(--line); border-radius:var(--radius-md); margin-bottom:28px }
 section,article { padding:18px 22px }
 section+section,article+article { border-left:1px solid var(--line) }
 .score { font-size:28px; letter-spacing:-.035em; margin-right:10px }
@@ -44,7 +44,7 @@ progress { appearance:none; display:block; width:100%; border:0; height:5px; mar
 progress::-webkit-progress-bar { background:var(--line) }
 progress::-webkit-progress-value { background:var(--good) }
 .tools { margin:12px 0 18px }
-input,select,button { padding:0 10px; height:38px; border:1px solid #cececa; background:white; color:inherit; font:inherit; border-radius:6px }
+input,select,button { padding:0 10px; height:38px; border:1px solid var(--line); background:white; color:inherit; font:inherit; border-radius:var(--radius-sm) }
 input { flex:1; max-width:340px }
 button,select,summary { cursor:pointer }
 :focus-visible { outline:2px solid var(--accent); outline-offset:2px }
@@ -59,7 +59,7 @@ summary { padding:8px 0 }
 summary:hover,button:hover,.pair[open]>.row { background:var(--soft) }
 summary::-webkit-details-marker { display:none }
 .pair { border-bottom:1px solid var(--line) }
-.pair[open]>.row { box-shadow:inset 3px 0 #ff6600 }
+.pair[open]>.row { box-shadow:inset 3px 0 var(--accent) }
 .task::before { display:inline-block; content:''; width:6px; height:6px; border:solid var(--muted); border-width:0 1.5px 1.5px 0; transform:rotate(-45deg); margin:0 12px 2px 0 }
 .pair[open] .task::before { transform:rotate(45deg) }
 .pass,.gain { color:var(--good) }
@@ -69,10 +69,10 @@ summary::-webkit-details-marker { display:none }
 article { background:#fcfcfb }
 article h3 { margin:16px 0 4px }
 article details { border-top:1px solid var(--line) }
-pre { margin:0 0 12px; white-space:pre-wrap; font-size:13px; padding:10px; background:white; border:1px solid var(--line); border-radius:6px }
+pre { margin:0 0 12px; white-space:pre-wrap; font-size:calc(var(--chat-font-size) - 1px); padding:10px; background:white; border:1px solid var(--line); border-radius:6px }
 .event { padding:10px 0 0 16px; position:relative; border-left:1px solid var(--line) }
 .event::before { content:''; position:absolute; left:-4px; top:18px; width:7px; height:7px; border-radius:50%; background:var(--muted) }
-.event:first-of-type::before { background:#ff6600 }
+.event:first-of-type::before { background:var(--accent) }
 .event pre { margin:6px 0 0 }
 #empty { text-align:center; padding:24px; color:var(--muted) }
 @media(max-width:760px) {

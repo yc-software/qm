@@ -13,7 +13,7 @@ interface AgentInput {
   prompts: string[];
   files: Record<string, string>;
   signal: AbortSignal;
-  maxCalls: number;
+  maxCalls?: number;
   onEvent(event: Observation): void;
 }
 
@@ -110,7 +110,6 @@ export async function runAgent(input: AgentInput): Promise<{ reply: string; file
 async function runSample(input: AgentInput) {
   const { model, signal, maxCalls, onEvent } = input;
   signal.throwIfAborted();
-  if (!Number.isSafeInteger(maxCalls) || maxCalls < 1) throw new Error("maxCalls must be a positive integer");
   const routes = routesFor(model);
   if (!routes.servable(await routes.route(model))) throw new Error(`No credential configured for ${model}`);
   const agent = createAgent({ routes });
@@ -143,7 +142,8 @@ async function runSample(input: AgentInput) {
         tools,
         cancel,
         onModelRequest() {
-          if (++calls > maxCalls) budget.abort(new CallLimit(`Model call limit reached (${maxCalls})`));
+          if (maxCalls !== undefined && ++calls > maxCalls)
+            budget.abort(new CallLimit(`Model call limit reached (${maxCalls})`));
           cancel.throwIfAborted();
         },
         recordModelCall(record) {
@@ -175,7 +175,11 @@ async function runSample(input: AgentInput) {
           return stored;
         },
       })
-      .finally(() => cancel.throwIfAborted());
+      .catch((error: unknown) => {
+        if (budget.signal.aborted) throw new CallLimit(budget.signal.reason.message, { cause: error });
+        throw error;
+      });
+    cancel.throwIfAborted();
     if (result.stopped || result.interrupted || result.pendingApprovals?.length)
       throw new Error(
         `Agent turn incomplete: stopped=${!!result.stopped}, interrupted=${!!result.interrupted}, pending approvals=${result.pendingApprovals?.length ?? 0}`,

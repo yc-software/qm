@@ -1,4 +1,6 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFile, writeFile, rename } from "node:fs/promises";
+import { createKeyedQueue } from "../../src/util/async.ts";
 import { join } from "node:path";
 import { z } from "zod";
 import { graded, plan, sampleSchema, suiteSchema, type Run } from "./run.ts";
@@ -31,7 +33,7 @@ export function load(dir: string) {
   return { meta, run };
 }
 
-export function createArchive(dir: string, suite: Manifest["suite"], revision: string, prior?: string) {
+export async function createArchive(dir: string, suite: Manifest["suite"], revision: string, prior?: string) {
   const run = plan(suite, revision);
   const meta: Manifest = { suite, revision, startedAt: new Date().toISOString() };
   if (prior) {
@@ -48,19 +50,24 @@ export function createArchive(dir: string, suite: Manifest["suite"], revision: s
     }
   }
   mkdirSync(dir, { mode: 0o700 });
-  function write(file: string, data: unknown) {
+  async function write(file: string, data: unknown) {
     const path = join(dir, file);
-    writeFileSync(path + ".tmp", JSON.stringify(data), { mode: 0o600, flag: "wx" });
-    renameSync(path + ".tmp", path);
+    await writeFile(path + ".tmp", JSON.stringify(data), { mode: 0o600, flag: "wx" });
+    await rename(path + ".tmp", path);
   }
+  const queue = createKeyedQueue<number>();
   function save(index: number, sample: Run["samples"][number]) {
     const latest = sample.events.at(-1);
     if (sample.status === "running" && latest) {
-      appendFileSync(join(dir, `${index}.jsonl`), JSON.stringify(latest) + "\n", { mode: 0o600 });
-    } else write(`${index}.json`, sample);
+      return queue(index, () =>
+        appendFile(join(dir, `${index}.jsonl`), JSON.stringify(latest) + "\n", { mode: 0o600 }),
+      );
+    }
+    return queue(index, () => write(`${index}.json`, sample));
   }
-  for (const [index, sample] of run.samples.entries()) if (sample.status !== "pending") save(index, sample);
-  write("manifest.json", meta);
+  for (const [index, sample] of run.samples.entries())
+    if (sample.status !== "pending") await write(`${index}.json`, sample);
+  await write("manifest.json", meta);
   return { run, save };
 }
 

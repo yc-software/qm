@@ -35,6 +35,7 @@ test("validates tasks and rejects ambiguous sample identities", () => {
     { tasks: [...suite.tasks, ...suite.tasks] },
     { repeats: 0 },
     { timeoutMs: 2 ** 31 },
+    { timeoutMs: undefined, maxCalls: undefined },
     { tasks: [{ ...suite.tasks[0], checks: [] }] },
     { concurency: 3 },
   ])
@@ -88,20 +89,23 @@ test("interrupt, inspect in flight, resume without retrying graded failures, com
     second = join(root, "second");
   const serial = { ...suite, concurrency: 1 };
   const stop = new AbortController();
-  const a = createArchive(first, serial, "a");
+  const a = await createArchive(first, serial, "a");
+  let flushed: Promise<void> | undefined;
   await executeRun(
     serial,
     a.run,
     async ({ onEvent, files }) => {
       onEvent({ kind: "user", text: "read" });
+      await flushed;
       const snapshot = load(first).run.samples[0]!;
       assert.equal(snapshot.status, "running");
       assert.equal(snapshot.events[0]!.text, "read");
       return { reply: "wrong", files };
     },
     (i, s) => {
-      a.save(i, s);
+      flushed = a.save(i, s);
       if (s.status === "fail") stop.abort();
+      return flushed;
     },
     stop.signal,
   );
@@ -109,9 +113,9 @@ test("interrupt, inspect in flight, resume without retrying graded failures, com
     load(first).run.samples.map((s) => s.status),
     ["fail", "pending"],
   );
-  assert.throws(() => createArchive(second, serial, "b", first), /identical/);
-  assert.throws(() => createArchive(second, suite, "a", first), /identical/);
-  const b = createArchive(second, serial, "a", first);
+  await assert.rejects(createArchive(second, serial, "b", first), /identical/);
+  await assert.rejects(createArchive(second, suite, "a", first), /identical/);
+  const b = await createArchive(second, serial, "a", first);
   await executeRun(
     serial,
     b.run,
@@ -130,7 +134,7 @@ test("interrupt, inspect in flight, resume without retrying graded failures, com
   assert.ok(!rows[1]!.error!.includes("private-value"));
   assert.equal(load(first).run.samples[1]!.status, "pending");
   const third = join(root, "third");
-  createArchive(third, serial, "b");
+  await createArchive(third, serial, "b");
   assert.deepEqual(
     compare(second, third).samples.map((s) => s.model),
     ["A · A", "A · A", "B · A", "B · A"],
@@ -142,7 +146,7 @@ test("exhausted budgets stay in the denominator and cannot be retried on resume"
   t.after(() => rmSync(root, { force: true, recursive: true }));
   const dir = join(root, "first");
   const short = { ...suite, timeoutMs: 10, models: ["A", "B"], repeats: 1, concurrency: 1 };
-  const a = createArchive(dir, short, "rev");
+  const a = await createArchive(dir, short, "rev");
   await executeRun(
     short,
     a.run,
@@ -154,7 +158,7 @@ test("exhausted budgets stay in the denominator and cannot be retried on resume"
     a.save,
     new AbortController().signal,
   );
-  const b = createArchive(join(root, "next"), short, "rev", dir);
+  const b = await createArchive(join(root, "next"), short, "rev", dir);
   assert.deepEqual(
     b.run.samples.map((s) => s.status),
     ["fail", "timeout"],
