@@ -42,7 +42,7 @@ import { sweepSlackTokenOrphans } from "./lib/orphans.ts";
 import { destroyLocalDevSandboxes } from "./lib/sandbox.ts";
 import { bestEffort, errMessage, formatAge, nowEpoch, sleep, swallowAs } from "./lib/util.ts";
 import { runDoctor } from "./commands/doctor.ts";
-import type { BootPhaseEvent, BootResult, DevSandboxChoice, LeaseInfo } from "./lib/types.ts";
+import { DEV_SANDBOX_CHOICES, type BootPhaseEvent, type BootResult, type LeaseInfo } from "./lib/types.ts";
 import { CHILD_ORDER, EXIT } from "./lib/types.ts";
 import { validOrgId } from "../../cli/src/config.ts";
 
@@ -126,6 +126,11 @@ if (requestedSurface !== undefined && !["web", "slack", "both"].includes(request
 }
 if (opts.surface && opts["no-slack"] && opts.surface !== "web") {
   console.error("dev: --no-slack conflicts with --surface " + opts.surface);
+  process.exit(EXIT.usage);
+}
+const sandboxChoice = DEV_SANDBOX_CHOICES.find((choice) => choice === opts.sandbox);
+if (!sandboxChoice) {
+  console.error(`dev: --sandbox must be one of ${DEV_SANDBOX_CHOICES.join(", ")}`);
   process.exit(EXIT.usage);
 }
 let withSlack = requestedSurface === "slack" || requestedSurface === "both";
@@ -248,7 +253,7 @@ async function bootOnSlot(slot: string, worktree: string, branch: string): Promi
         branch,
         callerEnv,
         watch: !opts["no-watch"] && callerEnv.DEV_INSTANCE_WATCH !== "0",
-        sandbox: opts.sandbox as DevSandboxChoice,
+        sandbox: sandboxChoice,
         canaryChannel,
         strict: opts.strict,
         slack: withSlack,
@@ -664,7 +669,7 @@ async function main(): Promise<number> {
       });
     default:
       console.error(
-        "usage: dev [up|down|status|restart|canary|logs|doctor] [--json] [--force] [--rotate] [--strict] [--sandbox local|sprites|smolmachines|e2b|porter|agent37|superserve|do-managed-agents|render|auto] [--surface web|slack|both] [--no-slack] [--no-watch] [--org id] [--fix]",
+        `usage: dev [up|down|status|restart|canary|logs|doctor] [--json] [--force] [--rotate] [--strict] [--sandbox ${DEV_SANDBOX_CHOICES.join("|")}] [--surface web|slack|both] [--no-slack] [--no-watch] [--org id] [--fix]`,
       );
       return EXIT.usage;
   }
