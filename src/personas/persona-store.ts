@@ -297,7 +297,7 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
     async access(id) {
       const rows = await q(
         `SELECT a.*, u.primary_alias AS granted_by_alias FROM persona_access a JOIN users u ON u.id = a.granted_by
-          WHERE a.persona_id = $1 ORDER BY array_position(ARRAY['owner','write','read'], a.role), a.grantee_scope_id`,
+          WHERE a.persona_id = $1 ORDER BY array_position(ARRAY[${USE_ROLE_LIST}], a.role) DESC NULLS LAST, a.grantee_scope_id`,
         [id],
       );
       return rows.map((r) => ({
