@@ -77,19 +77,6 @@ const MEMBERS_PAGE_LIMIT = 200;
 export const ROSTER_FETCH_CONCURRENCY = 4;
 const ROOM_GATE_TTL_MS = 5_000;
 
-async function internalRoomMembersUncached(
-  getChannelInfo: Directory["getChannelInfo"],
-  fetchMembers: (client: any, channel: string, info: ChannelMeta, authz: string) => Promise<string[] | null>,
-  client: any,
-  channel: string,
-  opts: RoomGateOptions = {},
-): Promise<string[] | null> {
-  const info = opts.info ?? (await getChannelInfo(client, channel));
-  if (!info) throw new Error("Slack mirror room lookup unavailable");
-  if (isExternallyShared(info)) return null;
-  return fetchMembers(client, channel, info, opts.authz ?? "room-access");
-}
-
 export interface Directory {
   readonly ownTeamId?: string;
   getUserSnapshot(client: any): Promise<{ byId: Map<string, CachedUser>; fetchedAt: number } | undefined>;
@@ -640,24 +627,21 @@ export function createDirectory(deps: {
     const inflight = roomGateInFlight.get(channel);
     if (inflight) return inflight;
     const version = roomGateVersion;
-    const promise = internalRoomMembersUncached(
-      getChannelInfo,
-      async (c, ch, info, authz) => {
-        const classified = await allClassifiedRosters(c, [{ id: ch, info }], {
-          plural: "rooms",
-          authz,
-          item: "room",
-          requireComplete: true,
-          stopOnExternal: true,
-        });
-        const roster = classified.get(ch);
-        if (!roster || !allInternalChannelMembers(roster.actors, roster.complete, info)) return null;
-        return roster.memberIds;
-      },
-      client,
-      channel,
-      opts,
-    )
+    const promise = (async () => {
+      const info = opts.info ?? (await getChannelInfo(client, channel));
+      if (!info) throw new Error("Slack mirror room lookup unavailable");
+      if (isExternallyShared(info)) return null;
+      const classified = await allClassifiedRosters(client, [{ id: channel, info }], {
+        plural: "rooms",
+        authz: opts.authz ?? "room-access",
+        item: "room",
+        requireComplete: true,
+        stopOnExternal: true,
+      });
+      const roster = classified.get(channel);
+      if (!roster || !allInternalChannelMembers(roster.actors, roster.complete, info)) return null;
+      return roster.memberIds;
+    })()
       .then((memberIds) => {
         if (roomGateVersion === version) roomGateCache.set(channel, { memberIds, at: Date.now() });
         return memberIds;

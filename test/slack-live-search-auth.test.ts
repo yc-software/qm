@@ -173,10 +173,7 @@ test("live search enforces room visibility floor across public, private, group D
           if (id === failMembers || !members[id]) throw new Error("not_in_channel");
           return internalSet.has(id) ? members[id]! : null;
         },
-        isAllInternalRoom: async (_c: unknown, id: string, opts?: { info?: unknown }) => {
-          if (!opts?.info && (id === "CERR" || !infos[id])) throw new Error("lookup boom");
-          return internalSet.has(id);
-        },
+        isAllInternalRoom: async (_c: unknown, id: string) => internalSet.has(id),
         classifyUserCached: async (_c: unknown, id: string) => ({
           ok: id !== "UERR",
           actor: { externalId: id, isExternalGuest: id === "UG" },
