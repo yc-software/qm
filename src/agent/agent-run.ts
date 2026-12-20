@@ -145,6 +145,7 @@ export interface AgentOptions {
   routes?: ModelRoutes;
   titleModelId?: string;
   judgeModelId?: string;
+  pageSelectorModelId?: string;
   tempDirPrefix?: string;
   captureRequests?: boolean;
   controlTools?: boolean;
@@ -162,6 +163,7 @@ export function agentConfigOptions(config: Config): AgentOptions {
   return {
     ...(config.titleModelId ? { titleModelId: config.titleModelId } : {}),
     ...(config.judgeModelId ? { judgeModelId: config.judgeModelId } : {}),
+    ...(config.pageSelectorModelId ? { pageSelectorModelId: config.pageSelectorModelId } : {}),
     captureRequests: config.captureLlmRequests,
     ...coreToolOptions(config),
     turnWallClockMs: config.turnWallClockMs,
@@ -590,10 +592,14 @@ export function createAgent(opts?: AgentOptions): Agent {
         const steps = createStepRecorder(turn, persist);
         activeSteps = steps;
         entry.ref.emit = steps.emit;
-        const pendingMemory = turn.pendingMemory;
-        entry.ref.beforeModelCall = pendingMemory
+        const steering =
+          turn.steer || turn.pendingMemory
+            ? steeringCheckpoints(turn.steer, () => entry.agentSession.messages, undefined, turn.pendingMemory)
+            : undefined;
+        entry.ref.steering = steering;
+        entry.ref.beforeModelCall = turn.pendingMemory
           ? async (messages) => {
-              const recalled = await pendingMemory().catch(swallowAs("pi: memory pages", undefined));
+              const recalled = await steering?.take("model");
               if (!recalled) return;
               const message = {
                 role: "user" as const,
@@ -604,7 +610,11 @@ export function createAgent(opts?: AgentOptions): Agent {
               entry.agentSession.agent.state.messages = [...entry.agentSession.agent.state.messages, message];
               steps.flush();
               persist(() =>
-                turn.emit({ kind: "Wake", wakeCause: "system", body: { text: recalled.text, ...recalled.body } }),
+                turn.emit({
+                  kind: "Wake",
+                  wakeCause: "system",
+                  body: { text: recalled.text, memoryPages: recalled.memoryPages },
+                }),
               );
               await thinkTail;
               if (persistError) throw persistError;
@@ -658,9 +668,6 @@ export function createAgent(opts?: AgentOptions): Agent {
         };
         entry.ref.goalRecentWork = () => piGoalWork(entry.agentSession.messages.slice(-80));
         entry.ref.repoGuidesShown = entry.ref.repoCheckpoints = entry.ref.codingSkillShown = undefined;
-        entry.ref.steering = turn.steer
-          ? steeringCheckpoints(turn.steer, () => entry.agentSession.messages)
-          : undefined;
         entry.ref.guideInContext = (id) => entry.agentSession.messages.some((m) => guidesOf(m).includes(id));
         const freshAssistantStopReason = (): string | undefined => {
           const fresh = entry.agentSession.messages.slice(roundStartMessages);
@@ -1065,6 +1072,7 @@ export function createAgent(opts?: AgentOptions): Agent {
           await recordCapturedRequests({ entry, turn, callUsage, userEntry, effectiveModel });
           entry.ref.onModelRequest = undefined;
           entry.ref.beforeModelCall = undefined;
+          entry.ref.steering = undefined;
           toolAbort.abort();
           entry.ref.abortSignal = undefined;
           entry.ref.steered = undefined;
@@ -1236,7 +1244,7 @@ export function createAgent(opts?: AgentOptions): Agent {
     },
 
     async pickPages(systemPrompt: string, prompt: string, signal?: AbortSignal) {
-      const route = (await utilityRoute(PAGE_SELECTOR_MODEL_ID)) ?? (await utilityRoute());
+      const route = (await utilityRoute(opts?.pageSelectorModelId ?? PAGE_SELECTOR_MODEL_ID)) ?? (await utilityRoute());
       if (!route) return undefined;
       const reply = await oneShot("pi-memory-pages", route.model, route.keys, systemPrompt, prompt, {
         modelGateway: route.gateway,

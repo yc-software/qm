@@ -72,11 +72,12 @@ test("the turn's page index stops at 200 lines or 25KB and says how many pages i
 test("recall never blocks a model call, attaches picked pages once and skips versions already seen", async () => {
   let answer!: (reply: string) => void;
   const seenHistory = [
+    { kind: "ToolResult", tool: "files", body: { memoryPages: [{ scope: bot, slug: "via-tool", version: 1 }] } },
     { kind: "Wake", body: { memoryPages: [{ scope: bot, slug: "seen", version: 2 }] } },
     { kind: "ToolResult", tool: "memory_pages", body: { memoryPage: { scope: bot, slug: "read", version: 1 } } },
   ] as unknown as Item[];
   const { handle, prompts } = recall(
-    [page("orientation"), page("seen", { version: 2 }), page("read"), page("stale", { version: 3 })],
+    [page("orientation"), page("via-tool"), page("seen", { version: 2 }), page("read"), page("stale", { version: 3 })],
     () => new Promise((resolve) => (answer = resolve)),
     {
       history: [
@@ -87,7 +88,7 @@ test("recall never blocks a model call, attaches picked pages once and skips ver
   );
   await settle();
   assert.equal(await handle.take(), undefined);
-  assert.doesNotMatch(prompts[0]!, /seen\.md|read\.md/);
+  assert.doesNotMatch(prompts[0]!, /seen\.md|read\.md|via-tool\.md/);
   assert.match(prompts[0]!, /stale\.md/);
   answer('{"selected_memories":["orientation.md","stale","made-up.md","seen.md"]}');
   await settle();

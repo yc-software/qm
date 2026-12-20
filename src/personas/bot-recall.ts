@@ -1,4 +1,5 @@
 import type { ModelUtilities } from "../agent/agent.ts";
+import { steeringCheckpoint } from "../decisions/steer.ts";
 import { dateStr } from "../memory/notebook.ts";
 import type { PageStore } from "../memory/page-store.ts";
 import { renderPageIndex, type MemoryPage } from "../memory/pages.ts";
@@ -35,7 +36,8 @@ function seenPages(scope: ScopeId, history: readonly Item[]): Set<string> {
       seen.add(seenKey(value.slug, value.version));
   };
   for (const item of history) {
-    if (item.kind === "Wake" && Array.isArray(item.body.memoryPages)) item.body.memoryPages.forEach(add);
+    if ((item.kind === "Wake" || item.kind === "ToolResult") && Array.isArray(item.body.memoryPages))
+      item.body.memoryPages.forEach(add);
     if (item.kind === "ToolResult" && item.tool === "memory_pages") add(item.body.memoryPage);
   }
   return seen;
@@ -84,10 +86,11 @@ export function startBotPageRecall(opts: {
   const shown = new Set<string>();
   const unseen = (page: MemoryPage) =>
     !shown.has(seenKey(page.slug, page.version)) && opts.seen?.get(page.slug) !== page.version;
-  let picked: MemoryPage[] = [];
-  let delivered = false;
-  const skip = (reason: string) => Object.assign(record, { outcome: "skipped", reason, ms: Date.now() - startedAt });
-  const selection = (async () => {
+  const skip = (reason: string) => {
+    Object.assign(record, { outcome: "skipped", reason, ms: Date.now() - startedAt });
+    return undefined;
+  };
+  const select = async () => {
     const [pages, history, query] = await Promise.all([opts.store.list(opts.scope), opts.history, opts.query]);
     for (const key of seenPages(opts.scope, history)) shown.add(key);
     const index = renderPageIndex(pages);
@@ -111,24 +114,31 @@ export function startBotPageRecall(opts: {
       opts.signal,
     );
     if (!answer) return skip("no_model");
-    picked = parseSelection(answer.reply, candidates);
+    const picked = parseSelection(answer.reply, candidates);
     Object.assign(record, {
       outcome: "selected",
       model: answer.modelId,
       ms: Date.now() - startedAt,
       selected: picked.map((page) => fileName(page.slug)),
     });
-  })();
-  void selection.catch((error: unknown) => {
-    Object.assign(record, { outcome: "failed", reason: errMessage(error), ms: Date.now() - startedAt });
-    swallow("bot memory: page selector", error);
-  });
+    return picked;
+  };
+  const selection = steeringCheckpoint(() =>
+    select().catch((error: unknown) => {
+      Object.assign(record, { outcome: "failed", reason: errMessage(error), ms: Date.now() - startedAt });
+      swallow("bot memory: page selector", error);
+      return undefined;
+    }),
+  );
+  selection.start();
   return {
     record: (): BotPageRecallRecord =>
-      record.outcome === "selected" && !delivered && picked.length ? { ...record, outcome: "late" } : { ...record },
-    async take(): Promise<{ text: string; body: Record<string, unknown> } | undefined> {
-      if (delivered || record.outcome !== "selected" || !picked.length) return undefined;
-      delivered = true;
+      record.outcome === "selected" && !record.attached && record.selected?.length
+        ? { ...record, outcome: "late" }
+        : { ...record },
+    async take() {
+      const picked = await selection.take();
+      if (!picked?.length) return undefined;
       record.attached = [];
       const [allowed, current] = await Promise.all([
         opts.stillAllowed(),

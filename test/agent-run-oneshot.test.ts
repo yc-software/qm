@@ -137,6 +137,22 @@ function gatewayAgent(url: string, target: string) {
   });
 }
 
+test("page selection routes Sonnet or its override through the gateway independently of the judge", async (t) => {
+  const url = await fakeAnthropic(t, (_body, _request, response) => streamSse(response, anthropicStream("{}")));
+  const models = { "claude-sonnet-5-5": "sonnet", "claude-haiku-4-5": "haiku" };
+  const routes = createModelRoutes({ modelGateway: { url, apiKey: "gateway-key", apiKeyHeader: "api-key", models } });
+  for (const override of [{}, { pageSelectorModelId: "claude-haiku-4-5" }]) {
+    const agent = createAgent({
+      routes,
+      ...agentConfigOptions(testConfig({ judgeModelId: "claude-opus-4-8", ...override })),
+    });
+    assert.equal(
+      (await agent.pickPages!("select", "query"))?.modelId,
+      override.pageSelectorModelId ?? "claude-sonnet-5-5",
+    );
+  }
+});
+
 test("Pi title generation surfaces provider failures to its caller", async (t) => {
   const url = await fakeAnthropic(t, (_body, _request, response) => {
     response.writeHead(401, { "content-type": "application/json" });

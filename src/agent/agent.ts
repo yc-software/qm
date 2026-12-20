@@ -110,7 +110,7 @@ export interface AgentTurnInput {
   ephemeral?: boolean;
   botActor?: boolean;
   memoryNotebookOnly?: boolean;
-  pendingMemory?: () => Promise<{ text: string; body: Record<string, unknown> } | undefined>;
+  pendingMemory?: import("../decisions/steer.ts").PendingMemory;
   surfaceTools?: boolean;
   delegateWork?: boolean;
   surfaceName?: string;
