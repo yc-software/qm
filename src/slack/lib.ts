@@ -97,7 +97,7 @@ export {
   buildReactionTurnText,
 } from "../surfaces/reactions.ts";
 export {
-  buildContextWindow,
+  buildSlackContextWindow,
   type RecentMessage,
   MAX_RECENT_MESSAGES,
   recentWindow,
