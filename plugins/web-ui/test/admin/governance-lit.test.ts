@@ -14,7 +14,7 @@ const governance = {
 
 async function governancePage(routes: Record<string, Reply | Route> = {}, url = "/settings/governance") {
   const page = await mountPage(url, {
-    "/scopes": { scopes: [{ scopeId: "channel:C1", label: "#ops" }] },
+    "/scopes": { labels: { "channel:C1": "#ops" } },
     "GET /scopes/org:acme": governance,
     ...routes,
   });
