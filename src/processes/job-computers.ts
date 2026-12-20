@@ -9,6 +9,7 @@ import type { SwarmService } from "../swarms/swarm-service.ts";
 import { claimThenLoad, type ClaimedRow } from "../tenants/claim.ts";
 import type { ProcessRecord, ProcessRegistry } from "./process-registry.ts";
 import { reconcileProcesses } from "./reconcile.ts";
+import { isArmed, type MonitorStore } from "../monitors/monitor-store.ts";
 
 const STARTUP_GRACE_MS = 2 * 60_000;
 const PROVISION_LIMIT_MS = 15 * 60_000;
@@ -67,6 +68,7 @@ export function createJobComputerSweep(deps: {
   resources: Pick<SandboxResources, "eachJobComputer" | "retireJobComputer">;
   sandbox: ProcessSandbox;
   processes: ProcessRegistry;
+  monitors: Pick<MonitorStore, "enabled">;
   finish: (handle: SandboxHandle, processId: string) => Promise<void>;
   onError: (error: unknown, scopeId: string) => void;
   now?: () => number;
@@ -121,6 +123,9 @@ export function createJobComputerSweep(deps: {
           current = await jobs();
           if (current.some(live)) return;
         }
+        const watches = (await deps.monitors.enabled()).filter((watch) => isArmed(watch, now));
+        const watched = new Set(watches.map((watch) => watch.processId));
+        if (current.some((job) => watched.has(job.processId))) return;
         attemptedAt.set(computer.id, now);
         await retire();
       } catch (error) {

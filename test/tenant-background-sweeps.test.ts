@@ -227,6 +227,7 @@ describeTwoTenants("background sweeps claim across tenants and work each row und
       resources,
       sandbox: {} as ProcessSandbox,
       processes: createPostgresProcessRegistry(db.appDatabaseUrl),
+      monitors: { enabled: async () => [] },
       finish: async () => {},
       onError: (error) => assert.fail(String(error)),
     });
