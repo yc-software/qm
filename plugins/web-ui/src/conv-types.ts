@@ -119,7 +119,7 @@ export interface ChatSurface {
   setTurnRuntime(runtime: TurnRuntime | null): void;
   requestBackgroundPanel(sessionId: string | null, threadRef: string | null): void;
   activePendingApprovals(): PendingApproval[];
-  composerPlaceholder(): string | undefined;
+  composerPlaceholder?(): string | undefined;
   decidedTogether(approval: PendingApproval): boolean;
   resolveCommandApproval(decision: ApprovalDecision): Promise<void>;
   notePendingSessionOnSend(): void;

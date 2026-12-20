@@ -23,12 +23,90 @@
 .activity-row > .btn {
   flex: none;
 }
-.activity-command {
-  overflow: hidden;
+.activity-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: min(960px, 100%);
+  margin: 14px auto 6px;
+}
+.activity-tabs > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--background);
+  color: var(--foreground);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+.activity-tabs > button:hover {
+  background: var(--nav-hover);
+}
+.activity-tabs > button > span {
   color: var(--muted-foreground);
-  font-size: var(--font-12-5);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.activity-tabs > button.active {
+  border-color: var(--cta);
+  background: var(--cta);
+  color: var(--cta-foreground);
+}
+.activity-tabs > button:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.activity-pane .list-group > h2 {
+  padding: 0 2px 8px;
+  font-weight: 500;
+}
+.activity-pane .list-group {
+  margin-top: 22px;
+}
+.activity-pane .list-group:first-child {
+  margin-top: 12px;
+}
+.activity-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.activity-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--awaiting-dot, var(--warning));
+}
+.activity-dot[data-state="working"] {
+  background: var(--working-dot, #2f81f7);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--working-dot, #2f81f7) 18%, transparent);
+}
+.activity-dot[data-state="unread"] {
+  background: var(--working-dot, #2f81f7);
+}
+.activity-line > .activity-dot {
+  align-self: center;
+  overflow: visible;
+}
+.activity-pane .list-rows {
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--background);
+}
+.activity-pane .list-rows > .list-row {
+  gap: 10px;
+  padding: 12px 16px;
+}
+.activity-pane .list-rows > .list-row:hover {
+  background: color-mix(in srgb, var(--foreground) 2.5%, var(--background));
 }
 .activity-row .bot-avatar,
 .activity-card .bot-avatar {
@@ -40,7 +118,7 @@
   flex-direction: column;
   gap: 2px;
   min-width: 0;
-  font-size: var(--font-14);
+  font-size: 14px;
 }
 .activity-line {
   display: flex;
@@ -61,20 +139,20 @@
 }
 .activity-line > span {
   color: var(--muted-foreground);
-  font-size: var(--font-13);
+  font-size: 13.5px;
 }
 .activity-preview {
   display: -webkit-box;
   overflow: hidden;
   color: var(--row-quiet, var(--foreground));
-  font-size: var(--font-13);
+  font-size: 13.5px;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   line-clamp: 2;
 }
 .activity-cards {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
   gap: 12px;
 }
 .activity-card {
@@ -82,9 +160,9 @@
   flex-direction: column;
   gap: 8px;
   min-width: 0;
-  padding: 12px 14px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  padding: 14px 16px;
+  border: 1px solid color-mix(in srgb, var(--working-dot, #2f81f7) 32%, var(--border));
+  border-radius: 12px;
   background: var(--background);
 }
 .activity-card-top {
@@ -99,16 +177,29 @@
   font-weight: 500;
 }
 .activity-where {
+  display: flex;
+  align-items: center;
+  gap: 7px;
   margin: 0;
-  overflow: hidden;
   color: var(--muted-foreground);
-  font-size: var(--font-13);
+  font-size: 13px;
+}
+.activity-where > span {
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.activity-where > svg {
+  flex: none;
 }
 .activity-card-links {
   display: flex;
   gap: 14px;
+}
+.activity-card-links > .link-button {
+  color: var(--mention);
+  font-size: 13px;
 }
 .layout.bot-layout #sidebar-top .navrow[data-view="activity"] {
   position: relative;

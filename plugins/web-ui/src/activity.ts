@@ -1,5 +1,6 @@
 import "./activity.css";
 import { html, nothing, render, type TemplateResult } from "lit";
+import { CircleHelp, Clock, CornerDownRight, History } from "lucide";
 import { errMessage } from "../../chassis/src/errors";
 import {
   askedOnce,
@@ -19,6 +20,7 @@ import {
 import { approvalAsk } from "./approval-call";
 import { BOT_STATE_LABELS, botStatus, type BotCron, type BotState } from "./bot-presence";
 import { reportHandledError } from "./browser-errors";
+import { postAsker } from "./channel-timeline";
 import { channelBotAvatar } from "./channels";
 import { liveTimer, plainText, syncLiveTimers, whenLabel } from "./chat-row";
 import { ensureContexts, scopeCrumb } from "./contexts";
@@ -30,6 +32,7 @@ import {
   type PendingApproval,
 } from "./core-bridge";
 import { describeSchedule, formatCronDateTime } from "./cron-format";
+import { icon } from "./icons";
 import { cronTitle, openCronById } from "./crons";
 import { listGroupsTpl, listPageHeadTpl, listRowsTpl } from "./list-page";
 import { fetchFacts, type Fact } from "./memory";
@@ -163,31 +166,35 @@ function needsRow(session: CoreSession): TemplateResult {
   let lead = `${bot.name} needs you`;
   if (ask) lead = `${bot.name} needs approval`;
   else if (mentioned) lead = `${session.mentions} ${session.mentions === 1 ? "mention" : "mentions"}`;
+  const asker = postAsker(session);
+  const open = (): void => void openSession(session);
   return html`<div class="list-row activity-row">
-    <button class="activity-open" type="button" @click=${() => void openSession(session)}>
-      ${avatar(bot, 32, "waiting")}
+    <button class="activity-open" type="button" @click=${open}>
+      ${avatar(bot, 36, "waiting")}
       <span class="activity-text">
         <span class="activity-line"
-          ><b>${lead}</b><span dir="auto">${sessionTitle(session)} · ${placeOf(session)}</span></span
+          ><i class="activity-dot" data-state=${ask || !mentioned ? "waiting" : "unread"}></i><b>${lead}</b
+          ><span dir="auto"
+            >${sessionTitle(session)} · ${placeOf(session)}${asker ? ` · for ${asker}` : nothing}</span
+          ></span
         >
         ${preview ? html`<span class="activity-preview" dir="auto">${preview}</span>` : nothing}
-        ${ask ? html`<code class="activity-command" dir="auto">${ask.command}</code>` : nothing}
       </span>
     </button>
     ${
       ask
         ? html`<button
-            class="btn primary"
-            type="button"
-            ?disabled=${deciding.has(ask.requestId)}
-            aria-label=${`Approve: ${preview}`}
-            @click=${() => void approve(session, ask)}
-          >
-            Approve
-          </button>`
-        : nothing
+              class="btn primary"
+              type="button"
+              ?disabled=${deciding.has(ask.requestId)}
+              aria-label=${`Approve: ${preview}`}
+              title=${ask.command}
+              @click=${() => void approve(session, ask)}
+            >
+              Approve</button
+            ><button class="btn" type="button" @click=${open}>Open session</button>`
+        : html`<span class="list-row-date">${whenLabel(activityOf(session))}</span>`
     }
-    <span class="list-row-date">${whenLabel(activityOf(session))}</span>
   </div>`;
 }
 
@@ -197,6 +204,7 @@ function workCard(entry: BotWork, live: ReadonlySet<string>): TemplateResult {
     ...entry.sessions.filter((session) => rowIndicators(session, live).working),
     ...waitingSessions(entry.sessions, live),
   ]);
+  const asker = postAsker(lead);
   return html`<article class="activity-card">
     <div class="activity-card-top">
       ${avatar(entry.bot, 40, "working")}
@@ -204,13 +212,17 @@ function workCard(entry: BotWork, live: ReadonlySet<string>): TemplateResult {
         <b dir="auto">${entry.bot.name}</b>
         <span class="activity-line"
           ><span class="activity-state">${BOT_STATE_LABELS.working}</span
-          ><span dir="auto">${sessionTitle(lead)}</span></span
+          ><span dir="auto">· ${sessionTitle(lead)}</span></span
         >
       </span>
       ${liveTimer(true, lead.workingSince ?? activityOf(lead))}
     </div>
     <p class="activity-where" dir="auto">
-      ${placeOf(lead)}${busy.size > 1 ? ` · ${busy.size - 1} more ${busy.size === 2 ? "session" : "sessions"}` : ""}
+      ${icon(CornerDownRight, 13)}<span
+        >${asker ? `For ${asker} in ` : ""}${placeOf(lead)}${
+          busy.size > 1 ? ` · ${busy.size - 1} more ${busy.size === 2 ? "session" : "sessions"}` : ""
+        }</span
+      >
     </p>
     <div class="activity-card-links">
       <button class="link-button" type="button" @click=${() => void openSession(lead)}>Open session</button>
@@ -260,6 +272,10 @@ function factRow(fact: Fact): TemplateResult {
   </button>`;
 }
 
+function headingTpl(mark: unknown, label: string): TemplateResult {
+  return html`<span class="activity-heading">${mark}<span>${label}</span></span>`;
+}
+
 function drawActivity(needs: readonly CoreSession[], live: ReadonlySet<string>): void {
   if (appState.currentView !== "activity" || !appState.mainEl) return;
   const work = botsOf(shownSessions(), live).filter((entry) => entry.state === "working");
@@ -275,18 +291,33 @@ function drawActivity(needs: readonly CoreSession[], live: ReadonlySet<string>):
   const shows = (group: Filter): boolean => filter === "all" || filter === group;
   if (shows("needs")) loadAsks(needs);
   const groups = [
-    shows("needs") && needs.length ? { label: "Needs you", body: listRowsTpl(needs.map(needsRow)) } : null,
+    shows("needs") && needs.length
+      ? {
+          label: "Needs you",
+          heading: headingTpl(icon(CircleHelp, 14), "Needs you"),
+          body: listRowsTpl(needs.map(needsRow)),
+        }
+      : null,
     shows("working") && work.length
       ? {
           label: "Bots working now",
+          heading: headingTpl(html`<i class="activity-dot" data-state="working"></i>`, "Bots working now"),
           body: html`<div class="activity-cards">${work.map((entry) => workCard(entry, live))}</div>`,
         }
       : null,
     shows("routines") && upcoming.length
-      ? { label: "Routines coming up", body: listRowsTpl(upcoming.map(routineRow)) }
+      ? {
+          label: "Routines coming up",
+          heading: headingTpl(icon(Clock, 14), "Routines coming up"),
+          body: listRowsTpl(upcoming.map(routineRow)),
+        }
       : null,
     shows("memory") && remembered.length
-      ? { label: "Earlier today", body: listRowsTpl(remembered.map(factRow)) }
+      ? {
+          label: "Earlier today",
+          heading: headingTpl(icon(History, 14), "Earlier today"),
+          body: listRowsTpl(remembered.map(factRow)),
+        }
       : null,
   ].filter((group) => group !== null);
   if (!host || host.parentElement !== appState.mainEl) {
@@ -297,9 +328,9 @@ function drawActivity(needs: readonly CoreSession[], live: ReadonlySet<string>):
   render(
     html`${listPageHeadTpl({
         title: "Activity",
-        subtitle: "What your bots need from you, and what every bot is doing right now.",
+        subtitle: "What your bots and teammates need from you, and what every bot is doing right now.",
       })}
-      <div class="resource-tabs" role="tablist" aria-label="Activity">
+      <div class="activity-tabs" role="tablist" aria-label="Activity">
         ${tabs.map(
           ([value, label, count]) =>
             html`<button

@@ -349,3 +349,87 @@
 .bot-turn-state[data-state="waiting"] {
   color: var(--awaiting-dot, var(--warning));
 }
+
+.browse-toolbar {
+  align-items: center;
+  justify-content: space-between;
+  margin-block: 12px 6px;
+}
+.browse-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.browse-tabs > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 9px;
+  background: none;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 13.5px;
+  cursor: pointer;
+  transition:
+    background-color 0.14s ease,
+    color 0.14s ease;
+}
+.browse-tabs > button:hover {
+  background: var(--nav-hover);
+  color: var(--foreground);
+}
+.browse-tabs > button.active {
+  background: var(--secondary);
+  color: var(--foreground);
+  font-weight: 500;
+}
+.browse-tabs > button > span {
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+.browse-tabs > button:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.context-row.browse-row {
+  gap: 12px;
+  padding: 12px 8px;
+}
+.context-row.browse-row > .context-glyph {
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  color: var(--muted-foreground);
+}
+.browse-row-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.browse-row-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.browse-row .context-row-title {
+  font-size: 14.5px;
+  font-weight: 500;
+}
+.browse-row-sub {
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  text-overflow: ellipsis;
+}
+.context-row.browse-row.browsed {
+  border-radius: 10px;
+  border-bottom-color: transparent;
+}

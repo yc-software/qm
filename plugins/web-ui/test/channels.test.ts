@@ -322,8 +322,8 @@ test("the contexts list shows each channel's bots and opens its details beside t
     await h.sessionsReady();
     const panel = document.querySelector<HTMLElement>("#bot-details")!;
     const shared = () =>
-      [...document.querySelectorAll<HTMLButtonElement>("#main .context-row")].find((el) =>
-        el.textContent?.includes("#launch"),
+      [...document.querySelectorAll<HTMLButtonElement>("#main .context-row")].find(
+        (el) => el.querySelector(".context-row-title")?.textContent === "launch",
       );
     await settle(() => shared()?.querySelector(".context-row-bots") != null);
     assert.equal(shared()!.querySelectorAll(".context-row-bots .bot-avatar").length, 2);
@@ -331,9 +331,12 @@ test("the contexts list shows each channel's bots and opens its details beside t
     await settle(() => !panel.hidden && panel.querySelector(".bot-details-name")?.textContent === "launch");
     assert.equal(h.appState.currentView, "contexts");
     assert.equal(shared()!.getAttribute("aria-pressed"), "true");
+    assert.deepEqual(texts("#main .pane-title"), ["Browse"]);
+    assert.deepEqual(texts("#main .browse-tabs [aria-current]"), ["Channels1"]);
     panel.querySelector<HTMLButtonElement>(".bot-main-chat")!.click();
-    await settle(() => h.visibleConversation().state.sessionId === "draft");
+    await settle(() => texts("#main .channel-head-name").includes("launch"));
     assert.equal(h.appState.currentView, "chats");
+    assert.deepEqual(texts("#main .channel-head-name"), ["launch"]);
   } finally {
     await h.close();
   }
