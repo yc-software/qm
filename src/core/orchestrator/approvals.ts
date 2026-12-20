@@ -309,7 +309,7 @@ export const quarantineFullText = (payload: string): string => {
   return cleaned.length > 16_000 ? `${cleaned.slice(0, 16_000)}…` : cleaned;
 };
 
-type QuarantineReleaseApproval = {
+export type QuarantineReleaseApproval = {
   command: string;
   reason: string;
   purpose: string;
