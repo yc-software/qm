@@ -19,7 +19,7 @@ import { escapeHtml, relayStream } from "../../../plugins/chassis/src/http.ts";
 import { canonicalPayload } from "../../../plugins/chassis/src/source-auth-sign.ts";
 import { frameAncestorsDirective, sendJson, UNTRUSTED_CONTENT_SANDBOX_CSP, verifyOrReject } from "../http.ts";
 import { mintPortalIdentity, verifyPortalIdentity, PORTAL_IDENTITY_HEADER } from "../../auth/portal-identity.ts";
-import { audit, authorizeAdmin, exportTokenAccepted, isObj, orgScope } from "./shared.ts";
+import { activePrincipal, audit, authorizeAdmin, exportTokenAccepted, isObj, orgScope } from "./shared.ts";
 import { personalScope, scopeId, type Permission, parseScopeId } from "../../types.ts";
 import { tenantOf, withInternalAudience, type ApiCtx, type BaseCtx, type Route } from "./route.ts";
 import { CONFIG_DEFAULTS } from "../../config.ts";
@@ -101,8 +101,7 @@ async function proxyApp(ctx: BaseCtx): Promise<void> {
     const actor = psecret && tok ? await verifyPortalIdentity(tok, psecret, Date.now()) : null;
     if (!psecret || !actor || actor.p !== principal || (actor.t ?? ctx.bootTenant) !== ctx.tenant?.id)
       return sendJson(res, 403, { error: "forbidden", message: "portal identity required" });
-    await deps.identity.refresh();
-    if (deps.identity.classify(actor.p).type !== "internal") {
+    if (!(await activePrincipal(deps, actor.p))) {
       return sendJson(res, 403, { error: "forbidden", message: "principal is no longer active" });
     }
   }
