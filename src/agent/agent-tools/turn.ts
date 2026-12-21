@@ -73,12 +73,12 @@ export function turnTools(kit: ToolKit) {
     label: "context",
     description:
       "Shrink model context to recent entries, the saved summary if it fits, and goal state (stored history is untouched). The unfinished request then resumes; do not repeat completed actions. Call it alone after other tools finish.",
-    parameters: Type.Object({ action: Type.Literal("compact"), mode: Type.Literal("recent") }),
-    async execute(callId, params) {
-      await recordCall(callId, { tool: "context", ...params });
+    parameters: Type.Object({}),
+    async execute(callId) {
+      await recordCall(callId, { tool: "context" });
       const result = await recordCoreAuthoredResult(
         callId,
-        { tool: "context", ...params, ok: true },
+        { tool: "context", ok: true },
         {
           ...text("Recent-context recovery requested. Continue from recorded results after the context is reduced."),
           terminate: true,
