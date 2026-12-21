@@ -11,6 +11,7 @@ import { APP_UID, APP_GID, chownTree, checkout, readManifest, reportError } from
 const SHUTDOWN_GRACE_MS = 20_000;
 const READINESS_SWEEP_MS = 5_000;
 const SHARED_APP_HTTP_PROBE_MS = 2_000;
+const STARTUP_POLL_MS = 100;
 const READINESS_MISSES = 3;
 const STARTUP_TIMEOUT_MS = 90_000;
 const STARTUP_LOG_BYTES = 4_000;
@@ -202,10 +203,7 @@ async function startAppSlot({
       const remaining = deadline - Date.now();
       if (!lastFailure || remaining > 0 || typeof status === "number")
         lastFailure = status instanceof Error ? status : new Error(`HTTP ${status}`);
-      if (remaining > 0) {
-        const waitMs = typeof status === "number" ? readinessSweepMs : 200;
-        await delay(Math.min(waitMs, Math.max(1, Math.floor(remaining / 2))));
-      }
+      if (remaining > 0) await delay(Math.min(STARTUP_POLL_MS, remaining));
     }
     if (!ready)
       throw new Error(
