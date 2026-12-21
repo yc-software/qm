@@ -1209,7 +1209,10 @@ test("chat consent follows one PR through reviewed fixes, using the approver's o
   readOnly = false;
   const priorScopes = judged.length;
   const concurrent = await Promise.all([run(second, delegated), run(input)]);
-  for (const result of concurrent) assert.equal(result.status, 200);
+  assert.deepEqual(
+    concurrent.map((r) => r.status),
+    [200, 200],
+  );
   assert.equal(judged.length, priorScopes + 1);
   assert.equal((await run(second)).status, 409);
   assert.equal((await run({ ...input, url: input.url.replace("/1/", "/3/") })).status, 403);
