@@ -53,6 +53,7 @@ function fixture(
   const persona = options.account ? { personaId: "a" } : {};
   const twoBots = options.siblings ? { siblings: () => options.siblings! } : {};
   const mirror = createMirror({
+    tenant: testTenant,
     account,
     core: {
       ingestSurfaceEvents:
@@ -616,6 +617,7 @@ test("synthetic reaction turns preserve the canonical message snapshot", async (
     }),
   };
   const mirror = createMirror({
+    tenant: testTenant,
     account: "default",
     core: { ingestSurfaceEvents: cache.ingest } as any,
     ids,

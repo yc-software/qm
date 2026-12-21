@@ -16,7 +16,7 @@ function internalDeliveryAudience(capability: CapabilityClaims): boolean {
   );
 }
 
-export function canManageGmail(capability: CapabilityClaims): boolean {
+export function canManageWatchers(capability: CapabilityClaims): boolean {
   return (
     capability.personAuthority === true &&
     capability.ownerConnections === true &&

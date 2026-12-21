@@ -7,7 +7,7 @@ import { composioAuthorizeRoutes } from "./composio-authorize.ts";
 import { composioCallbackRoutes } from "./composio-callback.ts";
 import { composioTwitterMediaRoutes } from "./composio-twitter-media.ts";
 import { composioProxyRoutes } from "./composio-proxy.ts";
-import { gmailPushRoute, gmailRoutes } from "./gmail.ts";
+import { gmailPushRoute, watcherRoutes } from "./watchers.ts";
 import { loopIngressRoutes, loopIngressRawRoutes } from "./loop-ingress.ts";
 import { sendJson } from "../http.ts";
 import { type ApiCtx, type BaseCtx, type Route } from "./route.ts";
@@ -162,7 +162,7 @@ export const apiRoutes: ReadonlyArray<Route<ApiCtx>> = [
   ...contextPolicyRoutes,
   ...reachRoutes,
   ...closedToNotebookOnly([
-    ...gmailRoutes,
+    ...watcherRoutes,
     ...cronRoutes,
     ...loopItemRoutes,
     ...loopRoutes,

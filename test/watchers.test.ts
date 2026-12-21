@@ -1,9 +1,10 @@
 import "./support/auto-fake-sprites.ts";
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { createServer } from "../src/api/server.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS, CONTROL_PLANE_AUD } from "../src/auth/capability-token.ts";
 import { gmailNotification } from "../src/connectors/gmail-push.ts";
+import { mailboxNotice } from "../src/connectors/watch-sources.ts";
 import { personalScope } from "../src/types.ts";
 import { buildApp } from "./support/build-app.ts";
 import { sendApproved, signOffs } from "./support/signed-off-action.ts";
@@ -16,11 +17,12 @@ const gmailPubSub = {
   serviceAccount: "push@example.test",
 };
 const owner = "alice";
-const setup = { email: "alice@example.test", accountId: "default", tasks: ["Flag urgent requests"] };
-const path = "/v1/gmail/watches";
+const source = { kind: "gmail" as const, email: "alice@example.test", accountId: "default" };
+const setup = { source, tasks: ["Flag urgent requests"] };
+const path = "/v1/watchers";
+const managed = { ...setup, source: { ...source, topic: gmailPubSub.topic } };
 
-test("a private inbox wake needs approval, not a Loop, and only queues new inbound messages", async (t) => {
-  const built = buildApp(testConfig({ gmailPubSub, signingSecret: "mail-integration-test-key-long-enough" }));
+async function privateClient(t: TestContext, built: ReturnType<typeof buildApp>) {
   const sign = signOffs(built.sessions);
   const server = createServer(built.app, { ...built, sessions: sign.sessions });
   const threadRef = "web:alice:mail";
@@ -59,6 +61,82 @@ test("a private inbox wake needs approval, not a Loop, and only queues new inbou
       headers: { "x-agent-capability": token, "content-type": "application/json" },
       body: JSON.stringify(body),
     });
+  const approve = (body: unknown) => {
+    const request = { method: "POST", path, body };
+    return sendApproved(built.inProcessApi, cap, request, sign.approve(identity, request));
+  };
+  return { call, cap, mint, approve };
+}
+
+test("an installed workspace wakes only the approving channel member, once per new message", async (t) => {
+  const b = buildApp(testConfig({ signingSecret: "watch-integration-test-key-long-enough" }));
+  const channelId = "C123";
+  const channel = { kind: "slack" as const, teamId: "T123", channelId };
+  t.mock.method(b.slackInstallation, "get", async () => ({ teamId: channel.teamId }));
+  const { call, cap, approve } = await privateClient(t, b);
+  assert.deepEqual(await (await call(path + "?accounts=slack")).json(), { teamId: channel.teamId });
+  const body = { source: channel, tasks: ["Flag release blockers"] };
+  assert.equal((await call(path, cap, { ...body, source: { ...channel, teamId: "T456" } })).status, 409);
+  assert.equal((await call(path, cap, body)).status, 202);
+  const roster = (members: string[]) =>
+    b.slackCore.pushDirectory(
+      {
+        channels: [{ channelId, name: "releases", isPrivate: true }],
+        channelRosterIds: [channelId],
+        channelMembers: members.map((principalId) => ({ channelId, principalId })),
+        channelsSyncedAt: Date.now(),
+      },
+      testTenant,
+    );
+  await roster([owner]);
+  const approved = await approve(body);
+  assert.equal(approved.status, 201, await approved.text());
+  const [watch] = await b.watchers.list(owner);
+  assert.ok(watch);
+  assert.deepEqual(await b.watchers.list("bob"), []);
+  await assert.rejects(b.watchers.create(testTenant, "bob", body), /membership/);
+  await b.watchers.create(testTenant, owner, { source: channel, tasks: ["Flag blockers", "Check open issues"] });
+  const event = {
+    kind: "channel" as const,
+    container: channelId,
+    ts: `${Math.ceil(Date.now() / 1000)}.000123`,
+    authorId: "U2",
+    text: "private content 43425",
+    sub: "100.000001",
+    source: { workspace: channel.teamId, account: "default", assistant: "B1" },
+  };
+  const send = (patch = {}) => b.slackCore.ingestSurfaceEvents([{ ...event, ...patch }], { tenant: testTenant });
+  const fires = async () => (await b.runs.list({ limit: 10 })).filter((r) => r.request.surface === "webhook");
+  for (const other of [
+    { source: { ...event.source, workspace: "T456" } },
+    { container: "C999" },
+    { bot: true },
+    { handled: true },
+    { editedAt: Date.now() },
+    { deleted: true },
+    { kind: "dm" },
+    { ts: "1.000001" },
+  ])
+    await send(other);
+  assert.equal((await fires()).length, 0);
+  await Promise.all([send(), send()]);
+  const [fire] = await fires();
+  assert.equal(fire?.request.actor.id, owner);
+  assert.equal(fire.request.conversation.kind, "dm");
+  for (const ref of [channelId, event.ts, event.sub, "Check open issues"]) assert.ok(fire.request.text.includes(ref));
+  assert.ok(!fire.request.text.includes(event.text));
+  await roster([]);
+  await send({ ts: event.ts.replace(".000123", ".000456") });
+  assert.match((await b.watchers.get(owner, watch.id))?.lastError ?? "", /membership/);
+  await roster([owner]);
+  await b.watchers.disable(testTenant, owner, watch.id);
+  await send({ ts: event.ts.replace(".000123", ".000789") });
+  assert.equal((await fires()).length, 1);
+});
+
+test("a private inbox wake needs approval, not a Loop, and only queues new inbound messages", async (t) => {
+  const built = buildApp(testConfig({ gmailPubSub, signingSecret: "mail-integration-test-key-long-enough" }));
+  const { call, cap, mint, approve } = await privateClient(t, built);
   assert.equal((await call("/v1/gmail/push", cap, {})).status, 401);
   for (const claims of [
     { personAuthority: false },
@@ -70,18 +148,17 @@ test("a private inbox wake needs approval, not a Loop, and only queues new inbou
     assert.equal(denied.status, 403, `${JSON.stringify(claims)}: ${await denied.text()}`);
   }
   assert.equal((await call(path, await mint({ deployment: "app" }))).status, 401);
-  assert.equal((await call(path, cap, { ...setup, accountId: "company" })).status, 400);
-  assert.equal((await call(path, cap, { ...setup, topic: "other" })).status, 409);
-  const request = { method: "POST", path, body: setup };
+  assert.equal((await call(path, cap, { ...setup, source: { ...source, accountId: "company" } })).status, 400);
+  assert.equal((await call(path, cap, { ...setup, source: { ...source, topic: "other" } })).status, 409);
   assert.equal((await call(path, cap, setup)).status, 202);
-  assert.deepEqual(await built.gmailWatches.list(owner), []);
+  assert.deepEqual(await built.watchers.list(owner), []);
   await built.keychain!.setConnectorToken("gmail.googleapis.com", owner, { accessToken: "test" }, "default");
   const original = fetch;
   t.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) => {
     const url = new URL(String(input));
     if (url.hostname !== "gmail.googleapis.com") return original(input, init);
     assert.equal(init?.method, "GET");
-    if (url.pathname.endsWith("/profile")) return Response.json({ emailAddress: setup.email, historyId: "10" });
+    if (url.pathname.endsWith("/profile")) return Response.json({ emailAddress: source.email, historyId: "10" });
     assert.equal(url.searchParams.get("startHistoryId"), "10");
     const message = { id: "m1", threadId: "t1", labelIds: ["INBOX"] };
     return Response.json({
@@ -94,25 +171,26 @@ test("a private inbox wake needs approval, not a Loop, and only queues new inbou
       ],
     });
   });
-  const approved = await sendApproved(built.inProcessApi, cap, request, sign.approve(identity, request));
+  const approved = await approve(setup);
   assert.equal(approved.status, 201);
-  const [watch] = await built.gmailWatches.list(owner);
+  const watches = built.watchers;
+  const [watch] = await watches.list(owner);
   assert.ok(watch);
   assert.equal(watch.expiresAt, undefined);
-  assert.equal(await built.gmailWatches.disable(testTenant, "bob", watch.id), null);
+  assert.equal(await watches.disable(testTenant, "bob", watch.id), null);
   const envelope = (historyId: unknown) =>
     JSON.stringify({
-      message: { data: Buffer.from(JSON.stringify({ emailAddress: setup.email, historyId })).toString("base64") },
+      message: { data: Buffer.from(JSON.stringify({ emailAddress: source.email, historyId })).toString("base64") },
     });
   assert.throws(() => gmailNotification(envelope("1e3")));
-  const event = gmailNotification(envelope(12));
-  await built.gmailWatches.receive(event);
-  await built.gmailWatches.disable(testTenant, owner, watch.id);
-  const [stored] = await built.gmailWatches.list(owner);
-  assert.equal(stored?.historyId, "12", stored?.lastError);
+  const event = mailboxNotice(gmailNotification(envelope(12)));
+  await watches.notify(event);
+  await watches.disable(testTenant, owner, watch.id);
+  const [stored] = await watches.list(owner);
+  assert.equal(stored?.cursor, "12", stored?.lastError);
   assert.ok(stored?.lastReceivedAt);
-  assert.equal((await built.gmailWatches.create(testTenant, owner, setup))?.historyId, "12");
-  await built.gmailWatches.receive(event);
+  assert.equal((await watches.create(testTenant, owner, setup))?.cursor, "12");
+  await watches.notify(event);
   const fires = (await built.runs.list({ limit: 10 })).filter((r) => r.request.surface === "webhook");
   assert.equal(fires.length, 1);
   assert.equal(fires[0]?.request.actor.id, owner);
@@ -125,7 +203,7 @@ test("renewal, recovery and a changed profile cannot skip the saved history", as
   const b = buildApp(testConfig({ gmailPubSub }));
   await b.keychain!.setConnectorToken("gmail.googleapis.com", owner, { accessToken: "test" }, "default");
   let registrations = 0;
-  let email = setup.email;
+  let email = source.email;
   t.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) => {
     const url = new URL(String(input));
     if (url.pathname.endsWith("profile")) return Response.json({ emailAddress: email, historyId: "30" });
@@ -140,32 +218,32 @@ test("renewal, recovery and a changed profile cannot skip the saved history", as
     assert.equal(url.searchParams.get("startHistoryId"), "10");
     return Response.json({ historyId: "30" });
   });
-  const watches = b.gmailWatches;
-  const w = await watches.create(testTenant, owner, { ...setup, topic: gmailPubSub.topic });
+  const watches = b.watchers;
+  const w = await watches.create(testTenant, owner, managed);
   assert.ok(w);
   await watches.maintain();
   assert.equal(registrations, 2);
   const [renewed] = await watches.list(owner);
-  assert.equal(renewed?.historyId, "30", renewed?.lastError);
+  assert.equal(renewed?.cursor, "30", renewed?.lastError);
   assert.equal(renewed?.lastReceivedAt, undefined);
   await assert.rejects(watches.create(testTenant, owner, setup), /Disable/);
   const tasks = [...setup.tasks, "Review invoices"];
-  const updated = await watches.create(testTenant, owner, { ...setup, topic: gmailPubSub.topic, tasks });
+  const updated = await watches.create(testTenant, owner, { ...managed, tasks });
   assert.deepEqual(updated?.tasks, tasks);
-  assert.equal(updated?.historyId, renewed?.historyId);
+  assert.equal(updated?.cursor, renewed?.cursor);
   assert.equal(updated?.expiresAt, renewed?.expiresAt);
   await watches.disable(testTenant, owner, w.id);
   email = "other@example.test";
   await assert.rejects(watches.create(testTenant, owner, setup), /mailbox changed/);
   assert.equal(registrations, 2);
   assert.equal((await watches.get(owner, w.id))?.enabled, false);
-  email = setup.email;
+  email = source.email;
   const switched = await watches.create(testTenant, owner, setup);
   assert.ok(switched);
   assert.equal(switched.id, w.id);
-  assert.equal(switched.historyId, "30");
+  assert.equal(switched.cursor, "30");
   assert.equal(switched.expiresAt, undefined);
-  assert.equal(switched.topic, undefined);
+  assert.deepEqual(switched.source, source);
   assert.equal(registrations, 2);
 });
 
@@ -179,7 +257,7 @@ test("an empty intermediate page cannot advance past undelivered history during 
   t.mock.method(globalThis, "fetch", async (input: string) => {
     const url = new URL(String(input));
     if (url.pathname.endsWith("profile"))
-      return Response.json({ emailAddress: setup.email, historyId: expired ? "30" : "10" });
+      return Response.json({ emailAddress: source.email, historyId: expired ? "30" : "10" });
     if (url.pathname.endsWith("messages")) {
       assert.ok(url.searchParams.get("q")?.startsWith("after:"));
       return Response.json({ messages: [first, missed] });
@@ -210,22 +288,22 @@ test("an empty intermediate page cannot advance past undelivered history during 
       ],
     });
   });
-  const watches = b.gmailWatches;
+  const watches = b.watchers;
   const w = await watches.create(testTenant, owner, setup);
   assert.ok(w);
-  const event = { email: setup.email, historyId: "20" };
-  await Promise.all([watches.receive(event), watches.receive(event)]);
+  const notice = mailboxNotice({ email: source.email, historyId: "20" });
+  await Promise.all([watches.notify(notice), watches.notify(notice)]);
   await watches.disable(testTenant, owner, w.id);
   assert.equal(attempts, 1);
   const stalled = await watches.get(owner, w.id);
-  assert.equal(stalled?.historyId, "11");
+  assert.equal(stalled?.cursor, "11");
   assert.match(stalled?.lastError ?? "", /503.*upstream unavailable/);
   assert.equal((await b.runs.list({ limit: 10 })).length, 1);
   expired = true;
   await watches.create(testTenant, owner, setup);
   await watches.maintain();
   const saved = await watches.get(owner, w.id);
-  assert.equal(saved?.historyId, "30", saved?.lastError);
+  assert.equal(saved?.cursor, "30", saved?.lastError);
   assert.equal(saved?.lastError, undefined);
   await b.errors.flush();
   const failures = await b.errors.list(testTenant, { scopeId: personalScope(owner) });
@@ -236,6 +314,6 @@ test("an empty intermediate page cannot advance past undelivered history during 
   assert.ok(!detail.includes("test-private-value"));
   assert.deepEqual(
     (await b.runs.list({ limit: 10 })).map((r) => r.dedupKey).sort(),
-    ["m1", "m2"].map((id) => `webhook:gmail-${w.id}:${id}`),
+    ["m1", "m2"].map((id) => `webhook:watch-${w.id}:${id}`),
   );
 });

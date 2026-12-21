@@ -1,0 +1,124 @@
+import { z } from "zod";
+import type { IngestEvent } from "../surface-cache/types.ts";
+import type { Tenant } from "../tenants/context.ts";
+import type { DirectoryStore } from "../directory/directory-store.ts";
+import { ACCOUNT_ID } from "./composio.ts";
+import type { gmailAccounts } from "./gmail-accounts.ts";
+import { GmailApiError } from "./gmail-api.ts";
+import {
+  gmailHistory,
+  gmailInbox,
+  historyCursor,
+  registerGmailWatch,
+  type GmailPushConfig,
+  type Message,
+} from "./gmail-push.ts";
+
+export const watchSource = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("gmail"),
+    accountId: z.union([z.enum(["personal", "default"]), z.string().regex(ACCOUNT_ID)]),
+    email: z.email().toLowerCase(),
+    topic: z.string().min(1).optional(),
+  }),
+  z.strictObject({ kind: z.literal("slack"), teamId: z.string().min(1), channelId: z.string().min(1) }),
+]);
+
+export type WatchSource = z.infer<typeof watchSource>;
+export interface WatchEvent {
+  id: string;
+  at?: number;
+  refs: Record<string, string | null | undefined>;
+}
+
+export class WatchAccessDenied extends Error {}
+
+const mailboxRoute = (email: string) => `gmail:${email}`;
+export function mailboxNotice({ email, historyId }: { email: string; historyId: string }) {
+  return {
+    route: mailboxRoute(email),
+    cursor: historyId,
+    newerThan: (cursor: string) => BigInt(historyId) > BigInt(cursor),
+  };
+}
+
+export function watchRoute(source: WatchSource) {
+  return source.kind === "gmail" ? mailboxRoute(source.email) : `slack:${source.teamId}:${source.channelId}`;
+}
+
+export function slackWatchEvent(event: IngestEvent) {
+  if (
+    event.kind !== "channel" ||
+    !event.source ||
+    !event.authorId ||
+    event.deleted ||
+    event.editedAt ||
+    event.bot ||
+    event.self ||
+    event.handled
+  )
+    return;
+  const at = Number(event.ts) * 1000;
+  if (!Number.isFinite(at)) return;
+  const route = watchRoute({ kind: "slack", teamId: event.source.workspace, channelId: event.container });
+  return { route, event: { id: event.ts, at, refs: { ts: event.ts, threadTs: event.sub, authorId: event.authorId } } };
+}
+
+type Checkpoint = { cursor: string; expiresAt?: number };
+
+export function watchConnections(
+  directory: Pick<DirectoryStore, "channelMembership">,
+  accounts: ReturnType<typeof gmailAccounts>,
+  config?: GmailPushConfig,
+) {
+  return async (tenant: Tenant, owner: string, source: WatchSource) => {
+    if (source.kind === "slack") {
+      if ((await directory.channelMembership(source.channelId, owner)) !== true)
+        throw new WatchAccessDenied("Channel membership not verified. Both you and the app must be in the channel.");
+      return;
+    }
+    if (!config || (source.topic && source.topic !== config.topic))
+      throw new Error("Gmail push is not configured for this feed.");
+    const { request, profile } = await accounts.open(tenant, owner, source);
+    const { topic } = source;
+    return {
+      async start(cursor?: string): Promise<Checkpoint> {
+        const registration = topic ? await registerGmailWatch(request, topic) : undefined;
+        return {
+          cursor: cursor ?? registration?.historyId ?? historyCursor(profile.historyId),
+          expiresAt: registration?.expiresAt,
+        };
+      },
+      async sync(
+        state: Checkpoint,
+        since: number,
+        emit: (event: WatchEvent) => Promise<void>,
+        save: (patch: Partial<Checkpoint>) => Promise<unknown>,
+      ) {
+        if (topic && (state.expiresAt ?? 0) <= Date.now() + 86_400_000) {
+          const { expiresAt } = await registerGmailWatch(request, topic);
+          await save({ expiresAt });
+        }
+        async function deliver(message: Message) {
+          if (!message.labelIds || !message.threadId) {
+            try {
+              message = await request(`messages/${encodeURIComponent(message.id)}?format=minimal`);
+            } catch (error) {
+              if (error instanceof GmailApiError && error.status === 404) return;
+              throw error;
+            }
+          }
+          if (!message.labelIds?.includes("INBOX") || message.labelIds.includes("SENT")) return;
+          if (!message.id || !message.threadId) throw new Error("Missing Gmail message or thread ID");
+          await emit({ id: message.id, refs: { messageId: message.id, threadId: message.threadId } });
+        }
+        const latest = await gmailHistory(request, state.cursor, deliver, {
+          historyType: "messageAdded",
+          checkpoint: (cursor) => save({ cursor }),
+        });
+        if (latest === null) await gmailInbox(request, deliver, since);
+        return latest ?? historyCursor(profile.historyId);
+      },
+    };
+  };
+}

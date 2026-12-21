@@ -1,5 +1,5 @@
 import type { CapabilityClaims } from "../auth/capability-token.ts";
-import { canManageGmail, selfReadAudience } from "../auth/self-read-audience.ts";
+import { canManageWatchers, selfReadAudience } from "../auth/self-read-audience.ts";
 import { carriesPersonAuthority } from "./artifact-share.ts";
 import { matchesSearchTerms, searchTerms } from "../sessions/entry-search.ts";
 
@@ -42,24 +42,25 @@ const GRANT_ROUTES: AgentApiRoute[] = [
 
 const FAMILIES: AgentApiFamily[] = [
   {
-    when: ({ claims }) => canManageGmail(claims),
+    when: ({ claims }) => canManageWatchers(claims),
     routes: [
       {
         method: "GET",
-        path: "/v1/gmail/watches",
+        path: "/v1/watchers",
         summary:
-          "Gmail push configuration, topic and your private watches, status, cursor and errors. Add ?accounts=1 to check existing mailbox connections.",
+          "Your private Gmail and Slack watches, tasks and health. Use ?accounts=gmail for connected inboxes or ?accounts=slack for the installed workspace.",
       },
       {
         method: "POST",
-        path: "/v1/gmail/watches",
+        path: "/v1/watchers",
         summary:
-          "Start or resume a private watch or replace its complete task list. {accountId,email,tasks:string[],topic?}. Omit topic for an existing feed, pass the configured topic for registration and renewal. Requires approval. See google-workspace.",
+          'Start, resume or replace all tasks for a resource. {source,tasks:string[]} where source is {kind:"slack",teamId,channelId} (new messages in a channel you and QM belong to) or {kind:"gmail",accountId,email,topic?} (see google-workspace). Preserve unrelated tasks. Requires approval.',
       },
       {
         method: "POST",
-        path: "/v1/gmail/watches/:id/disable",
-        summary: "Disable a Gmail watch. Requires approval. Keeps its cursor and never stops an upstream feed.",
+        path: "/v1/watchers/:id/disable",
+        summary:
+          "Disable a Slack or Gmail watch. Requires approval. Keeps its cursor and never stops an upstream feed.",
       },
     ],
   },

@@ -49,6 +49,7 @@ async function pollDeliveries(deliveries: { pending(type: string): Promise<unkno
 
 function slackMirror(built: ReturnType<typeof freshApp>, ownTeamId?: string) {
   return createMirror({
+    tenant: testTenant,
     account: "default",
     core: {
       ingestSurfaceEvents: async (events, self) => {
