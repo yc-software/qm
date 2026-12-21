@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { harness } from "./deep-link-boot-fixture.ts";
+import { until } from "./until.ts";
 
 test("Slack onboarding launches directly and verifies connection on return", async () => {
   const h = await harness({ path: "/", welcome: true });
@@ -14,9 +15,11 @@ test("Slack onboarding launches directly and verifies connection on return", asy
     releaseStatus = resolve;
   });
   const launches: RequestInit[] = [];
+  let answered = 0;
   globalThis.fetch = async (input, init) => {
     if (String(input) === "/api/admin/slack-installation") {
       await initialStatus;
+      answered++;
       return Response.json(status, { status: statusCode });
     }
     if (String(input) === "/api/admin/slack-installation/start") {
@@ -30,20 +33,25 @@ test("Slack onboarding launches directly and verifies connection on return", asy
   const element = document.createElement("qm-onboarding-slack");
   let installed = 0;
   element.addEventListener("slack-installed", () => installed++);
-  const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
+  const text = () => element.textContent ?? "";
+  const refocus = async () => {
+    const seen = answered;
+    window.dispatchEvent(new window.Event("focus"));
+    await until(() => answered > seen);
+  };
   try {
     h.releaseSessions();
     await h.boot();
     document.body.append(element);
-    await settle();
+    await until(() => element.querySelector("button")?.disabled === true);
     assert.equal(element.querySelector<HTMLButtonElement>("button")!.disabled, true);
     element.querySelector<HTMLButtonElement>("button")!.click();
     assert.equal(launches.length, 0);
     releaseStatus();
-    await settle();
-    assert.match(element.textContent ?? "", /Add to Slack/);
-    assert.match(element.textContent ?? "", /Choose your company’s own workspace, not a shared community one\./);
-    assert.doesNotMatch(element.textContent ?? "", /QM added to Slack/);
+    await until(() => element.querySelector("button")?.disabled === false);
+    assert.match(text(), /Add to Slack/);
+    assert.match(text(), /Choose your company’s own workspace, not a shared community one\./);
+    assert.doesNotMatch(text(), /QM added to Slack/);
     const browserUrls: string[] = [];
     Object.assign(window, {
       qmDesktop: {
@@ -53,7 +61,7 @@ test("Slack onboarding launches directly and verifies connection on return", asy
       },
     });
     element.querySelector<HTMLButtonElement>("button")!.click();
-    await settle();
+    await until(() => browserUrls.length > 0);
     assert.deepEqual(browserUrls, ["/settings/slack-settings?slack=install"]);
     assert.equal(launches.length, 0);
     Reflect.deleteProperty(window, "qmDesktop");
@@ -79,71 +87,62 @@ test("Slack onboarding launches directly and verifies connection on return", asy
     };
     window.open = () => popup as unknown as Window;
     element.querySelector<HTMLButtonElement>("button")!.click();
-    await settle();
+    await until(() => submitted !== undefined);
     assert.equal(launches.length, 1);
     assert.equal(launches[0].method, "POST");
     assert.deepEqual(JSON.parse(launches[0].body as string), { step: "install" });
     assert.equal(submitted?.method, "post");
     assert.equal(submitted?.action, "https://slack-service.example/install/launch?ticket=test");
     assert.equal(popup.opener, null);
-    assert.doesNotMatch(element.textContent ?? "", /QM added to Slack/);
+    assert.doesNotMatch(text(), /QM added to Slack/);
     status = { configured: true, setup: { connected: true } };
-    window.dispatchEvent(new window.Event("focus"));
-    await settle();
-    assert.match(element.textContent ?? "", /QM added to Slack/);
+    await refocus();
+    assert.match(text(), /QM added to Slack/);
     assert.equal(element.querySelector("button"), null);
     assert.ok(element.querySelector(".welcome-slack.slack-installed"));
     assert.equal(installed, 1);
-    window.dispatchEvent(new window.Event("focus"));
-    await settle();
+    await refocus();
     assert.equal(installed, 1);
     for (const next of [
       { configured: true, setup: { connected: false } },
       { configured: true, setupUnavailable: true },
     ]) {
       status = { ...next, installAvailable: true };
-      window.dispatchEvent(new window.Event("focus"));
-      await settle();
-      assert.doesNotMatch(element.textContent ?? "", /QM added to Slack/);
+      await refocus();
+      assert.doesNotMatch(text(), /QM added to Slack/);
     }
     statusCode = 503;
-    window.dispatchEvent(new window.Event("focus"));
-    await settle();
-    assert.doesNotMatch(element.textContent ?? "", /Could not|Check again/);
+    await refocus();
+    assert.doesNotMatch(text(), /Could not|Check again/);
     assert.equal(element.querySelector('[role="status"]'), null, "a failed status check shows no error text");
     window.open = () => null;
     element.querySelector<HTMLButtonElement>(".welcome-slack")!.click();
-    await settle();
-    assert.match(element.textContent ?? "", /Allow a new tab/);
+    await until(() => /Allow a new tab/.test(text()));
     window.open = () => popup as unknown as Window;
     launchCode = 502;
     element.querySelector<HTMLButtonElement>(".welcome-slack")!.click();
-    await settle();
+    await until(() => /Could not start Slack installation/.test(text()));
     assert.equal(closed, true);
-    assert.match(element.textContent ?? "", /Could not start Slack installation/);
     assert.equal(element.querySelector<HTMLButtonElement>(".welcome-slack")!.disabled, false);
     launchMessage = "Slack installation isn't enabled for this workspace yet.";
     element.querySelector<HTMLButtonElement>(".welcome-slack")!.click();
-    await settle();
-    assert.match(element.textContent ?? "", /isn't enabled for this workspace yet/);
+    await until(() => /isn't enabled for this workspace yet/.test(text()));
     launchMessage = undefined;
     statusCode = 200;
     status = { configured: false, setupUnavailable: true, installAvailable: false };
-    window.dispatchEvent(new window.Event("focus"));
-    await settle();
+    await refocus();
+    assert.doesNotMatch(text(), /isn't enabled/);
     launchMessage = "Slack installation isn't enabled for this workspace yet.";
     element.querySelector<HTMLButtonElement>(".welcome-slack")!.click();
-    await settle();
-    assert.match(element.textContent ?? "", /isn't enabled for this workspace yet/);
+    await until(() => /isn't enabled for this workspace yet/.test(text()));
     launchMessage = undefined;
     status = { configured: false };
-    window.dispatchEvent(new window.Event("focus"));
-    await settle();
+    await refocus();
     const fallback = { opener: window, location: { href: "" } };
     window.open = () => fallback as unknown as Window;
     const count = launches.length;
     element.querySelector<HTMLButtonElement>(".welcome-slack")!.click();
-    await settle();
+    await until(() => fallback.location.href !== "");
     assert.equal(fallback.location.href, "/settings/slack-settings?setup=slack");
     assert.equal(launches.length, count);
   } finally {

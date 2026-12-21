@@ -44,10 +44,8 @@ final class QueuedSteerProtocol: URLProtocol, @unchecked Sendable {
   override class func canInit(with request: URLRequest) -> Bool { true }
   override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
   override func startLoading() {
-    let rejected = request.url!.host!.hasPrefix("rejected-")
-    let replayed = request.url!.host!.hasPrefix("replayed-")
-    let lost = request.url!.host!.hasPrefix("lost-")
-    let started = request.url!.host!.hasPrefix("started-")
+    let host = request.url!.host!
+    let outcome = String(host.prefix { $0 != "-" })
     var status = 200
     var body = "{}"
     if request.url!.path == "/api/runs/active/signal" {
@@ -60,28 +58,25 @@ final class QueuedSteerProtocol: URLProtocol, @unchecked Sendable {
           "kind": "steer", "text": "Queued instruction", "queuedRunId": "queued",
           "threadRef": "web:test:chat", "scopeId": "group:test",
         ])
-      if lost {
+      if outcome == "lost" {
         client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
         return
       }
-      status = rejected || replayed || started ? 409 : 200
-      body =
-        rejected
-        ? #"{"accepted":false,"reason":"queued_changed"}"#
-        : replayed
-          ? #"{"accepted":false,"reason":"terminal","replayed":true}"#
-          : started
-            ? #"{"accepted":false,"reason":"queued_started"}"#
-            : #"{"accepted":true}"#
+      let refusal = [
+        "rejected": #"{"accepted":false,"reason":"queued_changed"}"#,
+        "replayed": #"{"accepted":false,"reason":"terminal","replayed":true}"#,
+        "started": #"{"accepted":false,"reason":"queued_started"}"#,
+      ][outcome]
+      status = refusal == nil ? 200 : 409
+      body = refusal ?? #"{"accepted":true}"#
     } else if request.url!.path == "/api/runs/active" {
-      let host = request.url!.host!
       let count = Self.activeRequests.withLock { requests in
         requests[host, default: 0] += 1
         return requests[host]!
       }
-      if host.hasPrefix("flaky-"), count == 1 { status = 503 }
+      if outcome == "flaky", count == 1 { status = 503 }
       body =
-        rejected || lost
+        outcome == "rejected" || outcome == "lost"
         ? #"{"runId":"active","queued":[{"runId":"queued","text":"Queued instruction"}]}"#
         : #"{"runId":"active","queued":[]}"#
     } else {
@@ -128,20 +123,12 @@ final class QueuedSteerTests: XCTestCase {
     model.retryRefresh()
     XCTAssertTrue(model.retrying)
     model.retryRefresh()
-    for _ in 0..<100 {
-      if ForegroundSyncProtocol.counts.withLock({ $0[key] == 1 }) { break }
-      try await Task.sleep(for: .milliseconds(10))
-    }
-    XCTAssertEqual(ForegroundSyncProtocol.counts.withLock { $0[key] }, 1)
+    try await eventually { ForegroundSyncProtocol.counts.withLock { $0[key] == 1 } }
     XCTAssertTrue(model.retrying)
     model.stop()
     XCTAssertFalse(model.retrying)
     model.retryRefresh()
-    for _ in 0..<100 {
-      if !model.retrying { break }
-      try await Task.sleep(for: .milliseconds(10))
-    }
-    XCTAssertFalse(model.retrying)
+    try await eventually { !model.retrying }
     XCTAssertNil(model.error)
     XCTAssertEqual(ForegroundSyncProtocol.counts.withLock { $0[key] }, 2)
   }
@@ -162,14 +149,6 @@ final class QueuedSteerTests: XCTestCase {
     return model
   }
 
-  func settle(_ model: QueuedInputsModel) async throws {
-    for _ in 0..<100 {
-      if !model.mutating && model.inputs.isEmpty { return }
-      try await Task.sleep(for: .milliseconds(10))
-    }
-    XCTAssertFalse(model.mutating)
-  }
-
   func testRecoveredQueueRefreshClearsOnlyTheTransientConnectionError() async throws {
     let model = try model(outcome: "flaky")
     await model.refresh()
@@ -186,8 +165,7 @@ final class QueuedSteerTests: XCTestCase {
     model.edit = QueuedInputEdit(input)
     model.edit?.text = "Keep my unsaved edit"
     model.steer(input)
-    try await settle(model)
-    XCTAssertTrue(model.inputs.isEmpty)
+    try await eventually { model.inputs.isEmpty }
     XCTAssertNil(model.error)
     XCTAssertEqual(model.edit?.text, "Keep my unsaved edit")
     XCTAssertEqual(model.steering, [input])
@@ -196,7 +174,7 @@ final class QueuedSteerTests: XCTestCase {
   func testSteeringMessageClearsWhenItsRunEndsWithoutRecordingIt() async throws {
     let model = try model()
     model.steer(model.inputs[0])
-    try await settle(model)
+    try await eventually { model.inputs.isEmpty }
     XCTAssertEqual(model.steering.count, 1)
     model.apply(.init(runId: "active", queued: []))
     XCTAssertEqual(model.steering.count, 1)
@@ -207,7 +185,7 @@ final class QueuedSteerTests: XCTestCase {
   func testUnconfirmedSteerKeepsQueueAndReportsUncertainty() async throws {
     let model = try model(outcome: "rejected")
     model.steer(model.inputs[0])
-    try await settle(model)
+    try await eventually { !model.mutating }
     XCTAssertEqual(model.inputs.count, 1)
     XCTAssertTrue(model.error?.contains("Steering was not confirmed") == true)
   }
@@ -215,8 +193,7 @@ final class QueuedSteerTests: XCTestCase {
   func testTerminalReplayIsConfirmedAndQueueReconciles() async throws {
     let model = try model(outcome: "replayed")
     model.steer(model.inputs[0])
-    try await settle(model)
-    XCTAssertTrue(model.inputs.isEmpty)
+    try await eventually { model.inputs.isEmpty }
     XCTAssertNil(model.error)
     XCTAssertTrue(model.steering.isEmpty)
   }
@@ -224,15 +201,14 @@ final class QueuedSteerTests: XCTestCase {
   func testStartedQueuedMessageIsConfirmedAndQueueReconciles() async throws {
     let model = try model(outcome: "started")
     model.steer(model.inputs[0])
-    try await settle(model)
-    XCTAssertTrue(model.inputs.isEmpty)
+    try await eventually { model.inputs.isEmpty }
     XCTAssertNil(model.error)
   }
 
   func testLostAcknowledgmentPreservesQueueForReconciliation() async throws {
     let model = try model(outcome: "lost")
     model.steer(model.inputs[0])
-    try await settle(model)
+    try await eventually { !model.mutating }
     XCTAssertEqual(model.inputs.first?.runId, "queued")
     XCTAssertTrue(model.error?.contains("Steering was not confirmed") == true)
   }

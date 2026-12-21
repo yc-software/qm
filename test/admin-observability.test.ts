@@ -346,6 +346,13 @@ test("recipient delivery rows expose origin provenance and gated origin context"
     assert.equal(event.llmRequests[0].turnSeq, sourceUser.seq);
     assert.deepEqual(event.llmRequests[0].promptEnvelope.messages, [{ role: "user", content: "post the digest" }]);
     assert.equal(event.llmRequests[1].turnSeq, sourceResume.seq);
+    const transcript = await get(
+      s.base,
+      `/v1/admin/sessions/${encodeURIComponent(recipient!.id)}?scope=org:default-org&view=transcript`,
+    );
+    const { llmRequests, sourceSession, ...visible } = event;
+    assert.ok(llmRequests && sourceSession);
+    assert.deepEqual(((await transcript.json()) as any).deliveryEvents, [visible]);
 
     const scopedRead = await get(
       s.base,

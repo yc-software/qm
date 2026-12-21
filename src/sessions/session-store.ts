@@ -486,7 +486,7 @@ export interface SessionStore {
   get(sessionId: string): Promise<Session | null>;
   getMany(refs: { ids: readonly string[]; threadRefs: readonly string[] }): Promise<Session[]>;
   userItemSeqs(
-    ranges: readonly { sessionId: string; sinceSeq: number }[],
+    ranges: readonly { sessionId: string; sinceSeq: number; throughSeq?: number }[],
   ): Promise<Array<{ sessionId: string; seq: number }>>;
 
   updateTitle(sessionId: string, title: string): Promise<void>;

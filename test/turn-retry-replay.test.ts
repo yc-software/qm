@@ -34,7 +34,6 @@ import { createPostgresRunStore } from "../src/runs/postgres-run-store.ts";
 const ORG = "default-org";
 const actor: Principal = { id: "U1", type: "internal" };
 const conversation: Conversation = { kind: "dm", threadRef: "web:U1:retry", audience: [actor] };
-scopeId("personal", "U1");
 
 const ASK = "where is that running?";
 

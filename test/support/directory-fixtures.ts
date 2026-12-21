@@ -1,6 +1,7 @@
 import type { DirectoryStore } from "../../src/directory/directory-store.ts";
 import assert from "node:assert/strict";
 import type { App } from "../../src/api/app-types.ts";
+import type { SlackCoreClient } from "../../src/api/slack-core-client.ts";
 export const testMember = (principalId: string, displayName = principalId) => ({
   principalId,
   displayName,
@@ -34,4 +35,28 @@ export async function storeChannels(target: DirectoryStore, ...args: Parameters<
 
 export async function storeGroups(target: DirectoryStore, ...args: Parameters<DirectoryStore["replaceGroups"]>) {
   assert.equal(await target.replaceGroups(...args), true);
+}
+
+export async function pushIntoStore(store: DirectoryStore, body: Parameters<SlackCoreClient["pushDirectory"]>[0]) {
+  const members = body.members ? await store.replace(body.members, body.membersSyncedAt) : true;
+  const channels = body.channels
+    ? await store.replaceChannels(
+        body.channels,
+        body.channelMembers,
+        body.channelsSyncedAt,
+        body.channelRosterIds,
+        body.channelRevocations,
+        body.partialChannels,
+      )
+    : true;
+  const groups = body.groupMembers
+    ? await store.replaceGroups(
+        body.groupMembers,
+        body.groupsSyncedAt,
+        body.groupIds,
+        body.groupRosterIds,
+        body.groupObservedIds,
+      )
+    : true;
+  return members && channels && groups;
 }

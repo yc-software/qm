@@ -166,39 +166,23 @@ for (const [label, destination, method, error] of [
   ["unpin", { pin: { messageTs: "100.200", remove: true } }, "pins.remove", "not_pinned"],
   ["delete", { delete: { messageTs: "100.500" } }, "chat.delete", "message_not_found"],
 ] as const) {
-  test(`a recovered ${label} row acts without probing and acks when Slack answers ${error}`, async () => {
-    const errors: string[] = [];
-    const original = console.error;
-    console.error = (...args: unknown[]) => {
-      errors.push(args.join(" "));
-    };
-    try {
-      const h = agent({ errors: { [method]: error } });
-      await h.deliver({ destination, ageMs: RECOVERED_AGE_MS });
-      assert.deepEqual(h.methods(), [method]);
-      assert.deepEqual(h.acknowledgements, ["D1"]);
-      assert.deepEqual(errors, []);
-    } finally {
-      console.error = original;
-    }
+  test(`a recovered ${label} row acts without probing and acks when Slack answers ${error}`, async (t) => {
+    const logged = t.mock.method(console, "error", () => {});
+    const h = agent({ errors: { [method]: error } });
+    await h.deliver({ destination, ageMs: RECOVERED_AGE_MS });
+    assert.deepEqual(h.methods(), [method]);
+    assert.deepEqual(h.acknowledgements, ["D1"]);
+    assert.equal(logged.mock.callCount(), 0);
   });
 }
 
-test("a delete refused for a reason other than a missing message still acks but is logged", async () => {
-  const errors: string[] = [];
-  const original = console.error;
-  console.error = (...args: unknown[]) => {
-    errors.push(args.join(" "));
-  };
-  try {
-    const h = agent({ errors: { "chat.delete": "cant_delete_message" } });
-    await h.deliver({ destination: { delete: { messageTs: "100.500" } }, ageMs: RECOVERED_AGE_MS });
-    assert.deepEqual(h.acknowledgements, ["D1"]);
-    assert.equal(errors.length, 1);
-    assert.match(errors[0]!, /cant_delete_message/);
-  } finally {
-    console.error = original;
-  }
+test("a delete refused for a reason other than a missing message still acks but is logged", async (t) => {
+  const logged = t.mock.method(console, "error", () => {});
+  const h = agent({ errors: { "chat.delete": "cant_delete_message" } });
+  await h.deliver({ destination: { delete: { messageTs: "100.500" } }, ageMs: RECOVERED_AGE_MS });
+  assert.deepEqual(h.acknowledgements, ["D1"]);
+  assert.equal(logged.mock.callCount(), 1);
+  assert.match(logged.mock.calls[0]!.arguments.join(" "), /cant_delete_message/);
 });
 
 test("fresh and recovered reaction, pin and delete rows act directly", async () => {
