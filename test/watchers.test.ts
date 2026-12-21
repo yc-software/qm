@@ -10,6 +10,7 @@ import { createPgPool } from "../src/persistence/pg-pool.ts";
 import { buildApp } from "./support/build-app.ts";
 import { composioCap } from "./support/composio-fixture.ts";
 import { liveRunStore } from "./support/live-run.ts";
+import { storeMembers } from "./support/directory-fixtures.ts";
 import { settle } from "./support/settle.ts";
 import { sendApproved, signOffs } from "./support/signed-off-action.ts";
 import { testConfig, TEST_CAPABILITY_SECRET } from "./support/test-config.ts";
@@ -41,25 +42,24 @@ async function client(t: TestContext) {
     runId: "live:alice",
   };
   const mint = (overrides = {}) => mintCapabilityToken({ ...claims, ...overrides }, TEST_CAPABILITY_SECRET);
-  const cap = await mint();
   const call = async (body?: unknown, extra = {}, url = path) =>
     fetch(base + url, {
       method: body ? "POST" : "GET",
       headers: { "x-agent-capability": await mint(extra), "content-type": "application/json" },
       body: JSON.stringify(body),
     });
-  const approve = async (body: unknown) => {
-    assert.equal((await call(body)).status, 202);
+  const approve = async (body: unknown, extra = {}, status = 201) => {
+    assert.equal((await call(body, extra)).status, 202);
     const action = { method: "POST", path, body };
-    const result = await sendApproved(b.inProcessApi, cap, action, sign.approve(claims, action));
-    assert.equal(result.status, 201, await result.text());
+    const result = await sendApproved(b.inProcessApi, await mint(extra), action, sign.approve(claims, action));
+    assert.equal(result.status, status, await result.text());
   };
   const fires = () => b.runs.list({ limit: 10 });
   return { b, config, call, approve, fires, current: async () => (await b.watchers.list(owner))[0] };
 }
 
 test("a private watch follows current channel membership and wakes once per post", async (t) => {
-  const { b, call, approve, current, fires } = await client(t);
+  const { b, call, approve, current, fires, config } = await client(t);
   const channelId = "C123",
     teamId = "T123";
   const channel = { kind: "slack" as const, channelId, teamId };
@@ -79,6 +79,10 @@ test("a private watch follows current channel membership and wakes once per post
     );
   await roster(owner);
   await approve(body);
+  await b.featureFlags.setEnabled("watch_without_approval", composioCap.scopeId, true, "admin");
+  const runtime = { modelId: "claude-sonnet-5-5", effortLevel: "low", fastMode: false };
+  assert.equal((await call({ ...body, runtime })).status, 201);
+  assert.equal((await call({ ...body, runtime: { ...runtime, effortLevel: "auto" } })).status, 400);
   assert.deepEqual(await b.watchers.list("bob"), []);
   const bob = () => b.watchers.save(testTenant, "bob", body);
   await assert.rejects(bob(), /membership/);
@@ -115,17 +119,30 @@ test("a private watch follows current channel membership and wakes once per post
   const [run] = await fires();
   assert.equal(run?.request.actor.id, owner);
   assert.equal(run.request.conversation.kind, "dm");
+  assert.equal(run.request.model, runtime.modelId);
+  assert.equal(run.request.thinkingLevel, runtime.effortLevel);
+  assert.equal(run.request.fastMode, false);
   for (const ref of [event.ts, event.sub, channelId, body.instruction]) assert.ok(run.request.text.includes(ref));
   assert.ok(!run.request.text.includes(event.text));
   await roster();
   await send({ ts: timestamp(2) });
   assert.match((await current())?.lastError ?? "", /membership/);
   await roster(owner, "bob");
+  const pool = createPgPool(config.databaseUrl!);
+  await pool.q(`UPDATE watchers SET json=jsonb_set(json,'{runtime,modelId}','"retired"')`).finally(() => pool.close());
   await bob();
   const check = t.mock.method(directory, "channelRosters");
-  await send({ ts: timestamp(3) });
+  const timestamp3 = timestamp(3);
+  await send({ ts: timestamp3 });
   assert.equal(check.mock.callCount(), 1);
-  await approve({ source: channel, instruction: null });
+  const fallback = (await fires()).find((r) => r.request.actor.id === owner && r.request.text.includes(timestamp3));
+  assert.ok(fallback);
+  assert.equal(fallback.request.model, undefined);
+  assert.ok(fallback.request.text.includes("retired"));
+  assert.equal((await current())?.runtime?.modelId, "retired");
+  assert.equal((await call({ ...body, runtime: null })).status, 201);
+  assert.equal((await current())?.runtime, undefined);
+  assert.equal((await call({ source: channel, instruction: null })).status, 201);
   await send({ ts: timestamp(4) });
   assert.deepEqual((await fires()).map((r) => r.request.actor.id).sort(), [owner, owner, "bob", "bob"]);
 });
@@ -190,6 +207,10 @@ test("only the owner can approve a feed, replay is safe and pausing retains its 
   assert.equal(runs[0]?.request.actor.id, owner);
   assert.equal(runs[0]?.request.conversation.kind, "dm");
   assert.match(runs[0].request.text, /m1/);
+  await b.featureFlags.setEnabled("watch_without_approval", composioCap.scopeId, true, "admin");
+  for (const patch of [{ topic: gmailPubSub.topic }, { accountId: "personal" }])
+    assert.equal((await call({ ...setup, source: { ...source, ...patch } })).status, 202);
+  assert.deepEqual((await current())?.source, source);
 });
 
 test("sync renews without skipping pages, recovers expired history and rejects account changes", async (t) => {
@@ -255,10 +276,13 @@ test("sync renews without skipping pages, recovers expired history and rejects a
   const wakes = await b.runs.list({ limit: 10 });
   assert.equal(wakes.length, 2);
   for (const { request } of wakes) assert.ok(!request.text.includes(gmailPubSub.topic));
-  await assert.rejects(save(testTenant, owner, setup), /Disable/);
+  const replacement = await save(testTenant, owner, setup);
+  assert.equal(replacement?.cursor, ok.cursor);
+  assert.equal(replacement?.expiresAt, undefined);
+  const restored = await save(testTenant, owner, managed);
   const edit = await save(testTenant, owner, { ...managed, instruction: "Flag invoices and drafts" });
   assert.equal(edit?.cursor, ok.cursor);
-  assert.equal(edit.expiresAt, ok.expiresAt);
+  assert.equal(edit.expiresAt, restored?.expiresAt);
   await save(testTenant, owner, { source: managed.source, instruction: null });
   emailAddress = "other@example.test";
   await assert.rejects(save(testTenant, owner, setup), /mailbox changed/);
@@ -267,7 +291,83 @@ test("sync renews without skipping pages, recovers expired history and rejects a
   const switched = await save(testTenant, owner, setup);
   assert.equal(switched?.cursor, "30");
   assert.equal(switched.expiresAt, undefined);
-  assert.equal(registrations, 2);
+  assert.equal(registrations, 3);
+});
+
+test("a standing grant wakes its delegate in that group only and stops on revocation", async (t) => {
+  const { b, call, approve, fires } = await client(t);
+  const scopeId = "group:G1";
+  const group = { scopeId, audienceScopeId: scopeId, ownerConnections: false };
+  const host = "gmail.googleapis.com";
+  const members = [owner, "bob"];
+  await storeMembers(
+    b.directory,
+    members.map((principalId) => ({ principalId, displayName: principalId, type: "internal", slackId: principalId })),
+  );
+  await b.directory.upsertGroup(testTenant, "G1", members, "slack");
+  await b.featureFlags.setEnabled("watch_without_approval", composioCap.scopeId, true, "admin");
+  const kc = b.keychain!;
+  await kc.setConnectorToken(host, "bob", { accessToken: "delegated" });
+  const grant = await kc.grantConnectorToScope({
+    host,
+    principalId: "bob",
+    audienceScopeId: scopeId,
+    purpose: "Invoices",
+  });
+  assert.ok(grant);
+  const body = {
+    source: { kind: "gmail", email: "bob@example.test", grantId: grant.id },
+    instruction: "Flag invoices",
+  };
+  const once = await kc.createGrant({
+    credentialId: grant.credentialId,
+    ownerId: "bob",
+    audienceScopeId: scopeId,
+    mode: "once",
+    purpose: "Read once",
+  });
+  await approve({ ...body, source: { ...body.source, grantId: once.id } }, group, 400);
+  assert.equal((await kc.getGrant(once.id))?.status, "active");
+  assert.equal((await call(body)).status, 403);
+  assert.equal((await call(setup, group)).status, 403);
+  let historyId = "1";
+  const original = fetch;
+  const api = t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+    const url = new URL(String(input));
+    if (url.hostname !== host) return original(input, init);
+    assert.equal(new Headers(init.headers).get("authorization"), "Bearer delegated");
+    if (url.pathname.endsWith("profile")) return Response.json({ emailAddress: body.source.email, historyId });
+    return Response.json({
+      historyId,
+      history: [{ messagesAdded: [{ message: { id: historyId, threadId: "t", labelIds: ["INBOX"] } }] }],
+    });
+  });
+  await b.directory.upsertGroup(testTenant, "G2", members, "slack");
+  await approve(body, { ...group, scopeId: "group:G2", audienceScopeId: "group:G2" }, 400);
+  await approve(body, group);
+  const currentGroup = async () => (await b.watchers.list(owner, scopeId))[0]!;
+  const watch = await currentGroup();
+  assert.deepEqual(await (await call(undefined, group)).json(), { gmail: { configured: true }, watches: [watch] });
+  assert.equal(watch.ownerScopeId, scopeId);
+  assert.deepEqual(await b.watchers.list(owner), []);
+  const row = { tenantId: testTenant.id, id: watch.id };
+  historyId = "2";
+  await b.watchers.run(row);
+  const [run] = await fires();
+  assert.equal(run?.request.actor.id, owner);
+  assert.equal(run.request.conversation.channelRef, "G1");
+  assert.ok(run.request.text.includes(grant.credentialId));
+  historyId = "3";
+  const count = api.mock.callCount();
+  await b.directory.upsertGroup(testTenant, "G1", ["bob"], "slack");
+  await b.watchers.run(row);
+  assert.equal(api.mock.callCount(), count);
+  await b.directory.upsertGroup(testTenant, "G1", members, "slack");
+  await kc.revokeGrant("bob", grant.id);
+  await b.watchers.run(row);
+  assert.equal(api.mock.callCount(), count);
+  assert.equal((await fires()).length, 1);
+  assert.equal((await currentGroup()).enabled, false);
 });
 
 test("mail cursors preserve exact integers", () => {

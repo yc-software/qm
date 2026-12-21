@@ -17,12 +17,11 @@ function internalDeliveryAudience(capability: CapabilityClaims): boolean {
 }
 
 export function canManageWatchers(capability: CapabilityClaims): boolean {
+  if (!capability.personAuthority || capability.botActor || capability.deployment) return false;
+  const { inOwnPrivate, internalRoom } = selfReadAudience(capability, capability.actorId);
   return (
-    capability.personAuthority === true &&
-    capability.ownerConnections === true &&
-    !capability.botActor &&
-    !capability.deployment &&
-    selfReadAudience(capability, capability.actorId).inOwnPrivate
+    (inOwnPrivate && capability.ownerConnections === true) ||
+    (internalRoom && parseScopeId(capability.scopeId).kind === "group")
   );
 }
 

@@ -1948,6 +1948,26 @@ export async function turnScopeGrants(
   return rows.filter((row, i) => rows.findIndex((r) => r.credential.id === row.credential.id) === i);
 }
 
+export async function standingConnectorGrant(
+  keychain: Pick<Keychain, "grantsForScope">,
+  scope: ScopeId,
+  host: string,
+  grantId?: string,
+) {
+  const [match] = await turnScopeGrants(
+    keychain,
+    scope,
+    undefined,
+    false,
+    ({ grant, credential }) =>
+      grant.mode === "standing" &&
+      credential.managed === "connector" &&
+      credential.host === host &&
+      (grantId === undefined || grant.id === grantId),
+  );
+  return match;
+}
+
 export const mayListUnshared = (turn: { botActor?: boolean; internalAudience?: boolean }): boolean =>
   !turn.botActor && turn.internalAudience === true;
 

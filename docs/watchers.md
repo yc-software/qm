@@ -1,6 +1,10 @@
-# Private connector watches
+# Connector watches
 
-Ask in a private chat: “Flag release blockers in #releases.” QM attaches one approved instruction to the channel or inbox. A new message queues a private turn with the message reference. The agent reads it on the specified connection. No Loop or send permission is involved.
+Ask in a private chat: “Flag release blockers in #releases.” Each new message queues a turn with the message reference. The agent reads it on the specified connection. A watch doesn't require a Loop or grant permission to send.
+
+In an internal group DM, the mailbox owner can approve a standing Gmail grant through Keychain. Another member can then watch that inbox in the same group. This uses an existing feed and a direct connection, never a one-time grant or another person's private app connection. The watch runs as its creator with the group's access. The creator manages the instruction. QM checks group membership and the exact grant again at delivery. Revocation or expiry disables the watch on the next check.
+
+Admin → Customize → Feature flags → Allow private watches without an approval card (`watch_without_approval`) is off by default. An org admin can enable it for individual people or everyone. It skips the extra card for private watches on existing feeds. Shared watches, registration and changing the connection or feed still require sign-off. Strict posture still blocks writes.
 
 Slack uses the installed receiver for human posts and replies in internal channels. Both the owner and QM must belong to the channel. QM checks membership against the synchronized roster at setup and delivery. Edits, bots, DMs and history imports don't trigger a watch.
 
@@ -15,6 +19,10 @@ Push requests a history check. Several requests can share a check, but each new 
 
 ## Agent API
 
-`GET /v1/watchers` returns `{gmail:{configured,topic?},watches}`. Use `?accounts=slack` for the workspace ID. `POST /v1/watchers` takes `{source,instruction}` and returns `{watch}` after approval. Use `{kind:"slack",teamId,channelId}` or `{kind:"gmail",accountId,email,topic?}`. Use the exact source and `instruction:null` to pause. A new instruction replaces the existing one and resumes from the saved mail cursor. Pause before changing connections or feeds. Queued turns may finish.
+`GET /v1/watchers` returns `{gmail:{configured,topic?},watches}` for the caller in this scope. In private, use `?accounts=slack` for the workspace ID. `POST /v1/watchers` takes `{source,instruction,runtime?}` and returns `{watch}` or 202 for approval. Use `{kind:"slack",teamId,channelId}` or `{kind:"gmail",accountId,email,topic?}` in private. In a group DM use `{kind:"gmail",grantId,email}` with the exact ID from `GET /v1/keychain/grants`.
+
+Use the exact source and `instruction:null` to pause. Queued turns may finish. One instruction per creator, scope and resource. Replacing a private connection keeps the verified mailbox checkpoint. A different grant starts at the current position. Set `runtime:{modelId,effortLevel?,fastMode?}` to pin a model. Omit it to keep the pin or pass `null` to clear it. If the model becomes unavailable the turn gets the default model and a note. The pin stays in place.
+
+To add a source, declare its schema and routing key in `connectors/watch-sources.ts`. A receiver can deliver a `WatchEvent` with message references and a batched membership check. A feed can instead open a `Subscription` with `start` and `sync` for registration, renewal and checkpointing. The watcher owns locking and turn delivery.
 
 `lastReceivedAt` indicates push processing. `lastCheckedAt` also includes scheduled checks. Inspect `lastError` and the owner's error log for failures. Apply the migration and deploy core, workers and portal before routing push. Existing Loop endpoints don't change.

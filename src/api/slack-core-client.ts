@@ -50,6 +50,7 @@ import type { ConversationEvent } from "../loops/sources/adapter.ts";
 import { slackConversationRef } from "../loops/sources/slack.ts";
 import { ambientTenant, type Tenant } from "../tenants/context.ts";
 import type { createWatchers } from "../triggers/watchers.ts";
+import { channelEvent } from "../connectors/watch-sources.ts";
 import type { DeliveryLane, SlackDeliveryJobs } from "../slack/delivery-jobs.ts";
 
 export interface StoredApprovalView extends Omit<PendingApproval, "reason"> {
@@ -292,7 +293,7 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
     async ingestSurfaceEvents(events, { tenant, partial, ...self }) {
       if (!events.length) return;
       await deps.app.ingestSurfaceEvents(events, "slack", self);
-      if (!partial) for (const message of events) await deps.watchers?.deliver(tenant, message);
+      if (!partial) for (const message of events) await deps.watchers?.deliver(tenant, channelEvent(message));
     },
 
     async privateContinuationSource(runId) {

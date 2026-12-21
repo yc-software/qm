@@ -1,4 +1,5 @@
 import { INBOX_PUSH } from "../../chassis/src/inbox-push.ts";
+import { findRoute } from "../../chassis/src/router.ts";
 import { FORWARD_OAUTH_HEADERS, FORWARD_WEBHOOK_HEADERS } from "./proxy.ts";
 
 export interface PublicPassthroughMatch {
@@ -28,8 +29,8 @@ const EXPORT_HEADERS = ["authorization", "accept"] as const;
 const WEBHOOK_HEADERS = [...FORWARD_WEBHOOK_HEADERS, "authorization"] as const;
 
 export function matchPublicPassthrough(method: string, pathname: string): PublicPassthroughMatch | null {
-  if (method === INBOX_PUSH.method && pathname === INBOX_PUSH.path)
-    return { headers: WEBHOOK_HEADERS, forwardSearch: false };
+  const push = findRoute([INBOX_PUSH], method, pathname);
+  if (push) return push.route.passthrough;
   if (
     (pathname === "/v1/slack/managed/installation" && (method === "POST" || method === "DELETE")) ||
     (pathname === "/v1/slack/managed/events" && method === "POST")

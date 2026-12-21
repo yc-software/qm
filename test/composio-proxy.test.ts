@@ -7,7 +7,7 @@ import { composioUserId } from "../src/api/routes/composio.ts";
 import { composioProxyRoutes } from "../src/api/routes/composio-proxy.ts";
 import { orgId } from "../src/config.ts";
 import type { ServerDeps } from "../src/api/deps.ts";
-import { inboxConnection } from "../src/connectors/watch-sources.ts";
+import { inboxConnection } from "../src/connectors/gmail-watch.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { composioFixture, type ComposioCallOptions } from "./support/composio-fixture.ts";
 

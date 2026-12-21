@@ -47,13 +47,14 @@ const FAMILIES: AgentApiFamily[] = [
       {
         method: "GET",
         path: "/v1/watchers",
-        summary: "Your private Gmail and Slack watches and health. Use ?accounts=slack for the installed workspace ID.",
+        summary:
+          "Your Gmail and Slack watches in this chat and their health. In private use ?accounts=slack for the workspace ID.",
       },
       {
         method: "POST",
         path: "/v1/watchers",
         summary:
-          'One private wake per new message. {source,instruction:string|null} replaces the standing order (null pauses). Preserve other requests. Requires approval. source: {kind:"slack",teamId,channelId} for an internal channel you and QM belong to, or {kind:"gmail",accountId,email,topic?} (see google-workspace).',
+          'One wake per message. {source,instruction:string|null,runtime?:{modelId,effortLevel?,fastMode?}|null}. Replace the instruction (null pauses), preserve other requests. Omit runtime to keep it, null resets. Private: {kind:"slack",teamId,channelId} for an internal channel you and QM belong to, or {kind:"gmail",accountId,email,topic?}. Group DM: {kind:"gmail",grantId,email} with a standing grant here. See google-workspace.',
       },
     ],
   },

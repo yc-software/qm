@@ -1,0 +1,117 @@
+import { z } from "zod";
+import type { Tenant } from "../tenants/context.ts";
+import { personalScope, type ScopeId } from "../types.ts";
+import { credentialHandle, KeychainError, standingConnectorGrant } from "../credentials/keychain.ts";
+import { activePrincipal } from "../api/routes/shared.ts";
+import { appConnection, isProxyAccount } from "../api/routes/composio-proxy.ts";
+import type { ConnectionContext } from "../api/routes/composio.ts";
+import { gmailApi, gmailProfile, gmailMessage, type GmailMessage } from "./gmail-api.ts";
+import { gmailHistory, gmailInbox, historyCursor, registerGmailWatch, type GmailPushConfig } from "./gmail-push.ts";
+import type { Subscription } from "./watch-sources.ts";
+
+const address = { kind: z.literal("gmail"), email: z.email().toLowerCase() };
+export const mailbox = z.union([
+  z.strictObject({
+    ...address,
+    accountId: z.union([z.enum(["default", "personal"]), z.string().refine(isProxyAccount)]),
+    topic: z.string().min(1).optional(),
+  }),
+  z.strictObject({ ...address, grantId: z.string().min(1) }),
+]);
+export const checkMinutes = 10;
+const renewAhead = 86_400_000;
+const host = "gmail.googleapis.com";
+
+export const feedAvailable = (config: GmailPushConfig | undefined, topic?: string) =>
+  Boolean(config && (!topic || config.topic === topic));
+
+async function grantedInbox(
+  deps: ConnectionContext["deps"],
+  tenant: Tenant,
+  owner: string,
+  scope: ScopeId,
+  grantId: string,
+) {
+  const kc = deps.keychain;
+  const match = kc && (await standingConnectorGrant(kc, scope, host, grantId));
+  if (!kc || !match || match.grant.botActor || !(await activePrincipal(deps, match.credential.ownerId)))
+    throw new KeychainError(410, "An active standing Gmail grant in this group is required.");
+  const { credential, grant } = match;
+  const { materialized, commit } = await kc.prepareMaterialize(grant.id, scope, owner);
+  if (materialized.kind !== "env" || !materialized.env[0]?.value) throw new Error("Missing granted connector token");
+  await commit();
+  deps.auditLog.record(tenant, {
+    at: Date.now(),
+    principalId: owner,
+    action: "watch.grant",
+    resource: grant.id,
+    scopeLabel: scope,
+  });
+  return { access: materialized.env[0].value, credential: credentialHandle(credential), commit };
+}
+
+export function inboxConnection(deps: ConnectionContext["deps"], config?: GmailPushConfig) {
+  return async (
+    tenant: Tenant,
+    owner: string,
+    source: z.infer<typeof mailbox>,
+    scope = personalScope(owner),
+  ): Promise<Subscription> => {
+    const { email, kind } = source;
+    const topic = "topic" in source ? source.topic : undefined;
+    if (!feedAvailable(config, topic)) throw new Error("Gmail push is not configured for this feed.");
+    const grant = "grantId" in source ? await grantedInbox(deps, tenant, owner, scope, source.grantId) : undefined;
+    const accountId = "accountId" in source ? source.accountId : undefined;
+    let access: Parameters<typeof gmailApi>[0] | null | undefined = grant?.access;
+    if (accountId)
+      access = isProxyAccount(accountId)
+        ? await appConnection(deps, tenant, owner, accountId, "gmail")
+        : await deps.keychain?.connectorAccessToken(host, owner, accountId);
+    if (!access) throw new Error("Reconnect the Gmail account used by this watch.");
+    const request = gmailApi(access);
+    const profile = await gmailProfile(request, email);
+    return {
+      async start(cursor) {
+        const watch = topic ? await registerGmailWatch(request, topic) : undefined;
+        return {
+          cursor: cursor ?? watch?.historyId ?? historyCursor(profile.historyId),
+          expiresAt: watch?.expiresAt,
+          nextCheckAt: 0,
+        };
+      },
+      async sync(state, emit, save) {
+        const now = Date.now();
+        let { cursor, expiresAt } = state;
+        if (!cursor) throw new Error("Missing inbox checkpoint");
+        if (topic && (expiresAt ?? 0) <= now + renewAhead) {
+          ({ expiresAt } = await registerGmailWatch(request, topic));
+          await save({ expiresAt });
+        }
+        async function deliver(ref: GmailMessage) {
+          const message = ref.labelIds && ref.threadId ? ref : await gmailMessage(request, ref.id, "minimal");
+          if (!message?.labelIds?.includes("INBOX") || message.labelIds.includes("SENT")) return;
+          if (!message.id || !message.threadId) throw new Error("Missing Gmail message or thread ID");
+          await grant?.commit();
+          await emit(message.id, {
+            kind,
+            email,
+            accountId,
+            credential: grant?.credential,
+            messageId: message.id,
+            threadId: message.threadId,
+          });
+        }
+        if (cursor !== profile.historyId) {
+          const latest = await gmailHistory(request, cursor, deliver, {
+            historyType: "messageAdded",
+            checkpoint: (cursor) => save({ cursor }),
+          });
+          if (latest === null) await gmailInbox(request, deliver, state.lastCheckedAt ?? state.createdAt);
+          cursor = latest ?? historyCursor(profile.historyId);
+        }
+        const repairAt = (Math.floor(now / 60_000) + checkMinutes) * 60_000;
+        return { cursor, nextCheckAt: Math.min(repairAt, (expiresAt ?? Infinity) - renewAhead) };
+      },
+    };
+  };
+}

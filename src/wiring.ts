@@ -54,7 +54,8 @@ import type { TaskAckState } from "./slack/task-ack.ts";
 import { createLoopIngress, type LoopIngressService, type LoopIngress, type IngressDelivery } from "./loops/ingress.ts";
 import { createGmailPushClient } from "./loops/gmail-push.ts";
 import { createWatchers, type Watcher } from "./triggers/watchers.ts";
-import { channelMembers, checkMinutes, inboxConnection } from "./connectors/watch-sources.ts";
+import { watchConnectors } from "./connectors/watch-sources.ts";
+import { checkMinutes } from "./connectors/gmail-watch.ts";
 import { activePrincipal } from "./api/routes/shared.ts";
 import { createGatewayCatalog } from "./model/gateway-catalog.ts";
 import { createSuggestedActivityService, type SuggestedActivityProfile } from "./suggestions/activities.ts";
@@ -1937,6 +1938,7 @@ export function buildApp(
     canManageScope,
   );
   const currentScopeMembers = createCurrentScopeMembers({ managedGroups, directory, identity });
+  const completeMembers = createCurrentScopeMembers({ managedGroups, directory, identity }, true);
   const isCurrentSharedScopeMember = Object.assign(
     createIsCurrentSharedScopeMember({ managedGroups, directory, identity }),
     { many: currentSharedScopes },
@@ -2360,7 +2362,7 @@ export function buildApp(
     resolveSessionRuntime,
     directory,
     isCurrentSharedScopeMember,
-    currentScopeMembers: createCurrentScopeMembers({ managedGroups, directory, identity }, true),
+    currentScopeMembers: completeMembers,
     managedGroups,
     personas,
     ...(config.surfaceDebugFooter ? { surfaceDebugFooter: true } : {}),
@@ -2604,8 +2606,9 @@ export function buildApp(
       claimRows(pgArtifactMap.pool, "claim_watchers", [route, after?.tenantId, after?.id, config.workers]),
     enqueue: jobQueue.enqueueCheck,
     errors,
-    members: channelMembers(directory),
-    inbox: inboxConnection({ keychain, identity, acl, serviceCreds, auditLog }, config.gmailPubSub),
+    completeMembers,
+    runtimeError: (scope, runtime) => availableRuntimeError({ deps: runtimeDeps }, scope, runtime),
+    connector: watchConnectors({ directory, keychain, identity, acl, serviceCreds, auditLog }, config.gmailPubSub),
     active: (owner) => activePrincipal({ identity }, owner),
     lock: advisoryLock,
     app,

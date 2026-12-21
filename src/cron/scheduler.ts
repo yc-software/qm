@@ -1,9 +1,9 @@
 import { cronTriggerAuthority } from "./authority.ts";
+import { runtimeForFire, type RuntimeCheck } from "./runtime.ts";
 import { WorkAdmissionClosed, type AdmittedWork } from "../util/admitted-work.ts";
 import { randomUUID } from "node:crypto";
-import { wornOn, type ScopeId, type TurnRequest, type TurnResult } from "../types.ts";
+import { wornOn, type TurnRequest, type TurnResult } from "../types.ts";
 import type { Cron, CronFireLogEntry, CronFireNote, CronOrigin, CronScript } from "../triggers/types.ts";
-import type { RuntimeChoice } from "../agent/agent.ts";
 import type { IdentityService } from "../identity/identity-service.ts";
 import { fireReporting, isBangCommand, watchInstructions, watchSession } from "./watch.ts";
 import { cronEnabled, isDeferred, type CronStore } from "./cron-store.ts";
@@ -103,7 +103,7 @@ export interface SchedulerDeps {
     cronId: string,
     onClaimed?: () => Promise<void>,
   ) => Promise<{ status?: TurnResult["status"]; note?: string; inFlight?: boolean; duplicate?: boolean }>;
-  runtimeError?: (scope: ScopeId, runtime: RuntimeChoice) => Promise<string | null>;
+  runtimeError?: RuntimeCheck;
 }
 
 function truncate(s: string, maxChars: number): string {
@@ -310,7 +310,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     const failingAlready = previous?.status === "failed" || previous?.status === "refused";
     let outcome: Awaited<ReturnType<typeof runTrigger>>;
     try {
-      const runtimeProblem = cron.runtime ? await deps.runtimeError?.(cron.ownerScopeId, cron.runtime) : null;
+      const { runtime, runtimeProblem } = await runtimeForFire(cron, deps.runtimeError);
       const { personaId, persona } = (await deps.cronOrigin?.(cron)) ?? {};
       const destination = cron.destination && persona ? wornOn(cron.destination, persona) : cron.destination;
       const refusedDelivery =
@@ -341,7 +341,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
           sourceId: cron.id,
           redrivesHandOff: true,
           ...(firesAtMostDaily(cron.schedule, scheduledAt ?? t) ? { infrequentCron: true } : {}),
-          ...(cron.runtime && !runtimeProblem ? { runtime: cron.runtime } : {}),
+          ...(runtime ? { runtime } : {}),
           ...(cron.title ? { title: cron.title } : {}),
           ...(personaId ? { personaId } : {}),
           ...(cron.script ? { cronScript: cron.script } : {}),
