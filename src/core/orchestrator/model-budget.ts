@@ -74,7 +74,7 @@ export async function handleModelBudgetCap(
       const key = personKey(grant.principalId);
       if (seen.has(key)) continue;
       seen.add(key);
-      if (isAdmin && samePerson(grant.principalId, actor.id)) continue;
+      if (isAdmin && !cause.hostChat && samePerson(grant.principalId, actor.id)) continue;
       targets.push({ id: grant.principalId, key });
     }
     await Promise.all(

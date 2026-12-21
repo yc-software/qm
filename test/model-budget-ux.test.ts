@@ -86,16 +86,24 @@ test("cap hit after the workspace's own key also failed names the provider and w
     );
   }));
 
-test("a cap hit in a host app's chat, where people sign in through the host, links nowhere", () =>
+test("a cap hit in a host app's chat links nowhere, and the admin who hit it still gets the own-key details by DM", () =>
   withTenant(TEST_TENANT, async (tenant) => {
+    const deliveries = createMemoryDeliveryStore();
     const deps = {
       admin: fakeAdmin,
-      deliveries: createDeliveryStore(),
+      deliveries,
       chatWebUrl: URL,
       userModelCredentials: userCreds,
+      ownModelProviders: async () => new Set(["openai"]),
+    };
+    const cause = {
+      hostChat: true,
+      ownKeyFailure: { provider: "openai", code: "account" as const, message: "You exceeded your current quota." },
     };
     for (const who of [admin1, member]) {
-      const reply = await handleModelBudgetCap(deps, tenant, { kind: "dm" }, who, false, undefined, { hostChat: true });
+      const reply = await handleModelBudgetCap(deps, tenant, { kind: "dm" }, who, false, undefined, cause);
       assert.equal(reply, "I've reached the usage limit for your team, so I can't reply right now.");
+      const dms = await deliveries.claimPending("principal", 60_000);
+      if (who === admin1) assert.match(dms.find((d) => d.destination.target === admin1.id)!.text, /OpenAI said/);
     }
   }));
