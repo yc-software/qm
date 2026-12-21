@@ -49,6 +49,10 @@ function searchLimit(limit: number | undefined): number {
   if (limit === undefined || !Number.isFinite(limit)) return SEARCH_DEFAULT_LIMIT;
   return Math.max(1, Math.min(SEARCH_MAX_LIMIT, Math.floor(limit)));
 }
+export function searchFailure(failedBackends: readonly string[]): string | undefined {
+  if (!failedBackends.length) return undefined;
+  return `search failed in: ${failedBackends.join(", ")}. Matches from there are missing, so fewer or zero hits is not evidence that nothing exists; retry before concluding.`;
+}
 export function createCoreSearch(
   backends: readonly SearchBackend[],
   opts: { onBackendError?: (backend: string, error: unknown) => void } = {},
