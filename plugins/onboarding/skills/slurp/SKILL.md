@@ -83,20 +83,20 @@ files):
 - **Skills**: run `sh "$TMPDIR/slurp-detect.sh" skills '<id>' '<id>'` with this group's
   checked `skill:` ids. It prints one line per skill, name and the SKILL.md to read, once per
   skill however many tools hold it. Save them as below.
-- **Skill packs**: each checked `pack:` id comes over as one QM skill pack. Run
-  `sh "$TMPDIR/slurp-detect.sh" pack '<id>' '<id>'`. A pack that is itself a pushed checkout
-  prints `pack`, id, `git`, its https remote and commit: register it with
+- **Skill packs**: when the person is an org admin, each checked `pack:` id comes over as one
+  QM skill pack; otherwise save its members one by one from `skills '<id>'` as below. Run
+  `sh "$TMPDIR/slurp-detect.sh" pack '<id>' '<id>'`. A pack that is a pushed checkout prints
+  `pack`, id, `git`, its https remote and commit: register it with
   `POST /v1/admin/skill-packs {url, ref: <commit>}`. Any other pack prints `pack`, id,
-  `upload`, then a tar of its tracked files or of its own skill folders, its size and
-  checksums, and names on stderr any file left out for its name: upload that tar exactly as
-  Files below, then register it with `POST /v1/admin/skill-packs {kind: "upload", url: <file id>}`,
-  which lands it in their own scope. Import it with
-  `POST /v1/admin/skill-packs/:id/import {selected: [<member names>], scopeIds: ["personal:<createdBy>"]}`,
-  taking the member names from `skills '<id>'`, and report what its `skipped` and `counts`
-  show. When a git pack comes back with `lastImport.status` `error`, quote that error in the
-  wrap-up, `DELETE` the pack and run `bundle '<id>'` for its upload line. When a pack prints
-  no row (over the pack size limit, named on stderr) or registering answers 403 (only an admin
-  adds packs), save its members one by one from `skills '<id>'` as below.
+  `upload`, then a tar of the checkout's tracked files or of the pack's own skill folders,
+  its size and checksums: upload that tar exactly as Files below, then register it with
+  `POST /v1/admin/skill-packs {kind: "upload", url: <file id>}`. Import either with
+  `POST /v1/admin/skill-packs/:id/import {selected: "all", scopeIds: ["personal:<createdBy>"]}`.
+  In the wrap-up, name the files the script left out (stderr) and the skills the import
+  response did not import. When a git pack's `lastImport.status` is `error`, quote the error;
+  if it is about reaching the remote, `DELETE` the pack and run `bundle '<id>'` for its upload
+  line, otherwise save the members one by one. A pack that prints no row (stderr says why, for
+  example over the pack size limit) is also saved member by member.
 - **Commands, prompts, subagents and those skills**: save each as a QM skill (the `skills` tool's
   save), keeping its name and instructions. Skip any that only make sense on their Mac, and
   save one that sits in several tools once.

@@ -1,9 +1,9 @@
 import { LitElement, html, nothing, type TemplateResult } from "lit";
 import {
-  Blocks,
+  Box,
   Check,
   Download,
-  FileText,
+  Files,
   FolderGit2,
   KeyRound,
   Laptop,
@@ -30,7 +30,7 @@ const GROUPS: Record<Group, { title: string; glyph: IconNode; does: string }> = 
   },
   skills: {
     title: "Skills",
-    glyph: Blocks,
+    glyph: Box,
     does: "Saved as your skills. A pack's skills come over together, and a skill in several tools comes over once.",
   },
   repos: {
@@ -46,7 +46,7 @@ const GROUPS: Record<Group, { title: string; glyph: IconNode; does: string }> = 
   },
   files: {
     title: "Files",
-    glyph: FileText,
+    glyph: Files,
     does: "Uploads a copy to your Files. Anything named like a key or password is left out.",
   },
   apps: { title: "App sign-ins", glyph: LogIn, does: "Opens each sign-in page. You sign in; no password is read." },

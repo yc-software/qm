@@ -193,7 +193,10 @@ test("a pack is its pushed checkout's remote, or else one tar of its checkout or
   for (const file of [
     "kit/SKILL.md",
     "kit/ship/SKILL.md",
-    "kit/api_key.txt",
+    "kit/.env",
+    "kit/src/tokens.ts",
+    ".claude/skills/gs/SKILL.md",
+    ".claude/skills/gs/tools/a/SKILL.md",
     "mono/src/app.ts",
     "mono/tools/x/SKILL.md",
   ]) {
@@ -204,9 +207,10 @@ test("a pack is its pushed checkout's remote, or else one tar of its checkout or
   symlinkSync(path.join(other, "kit"), path.join(other, ".claude/skills/kit"));
   symlinkSync(path.join(other, "kit/ship"), path.join(other, ".claude/skills/ship"));
   symlinkSync(path.join(other, "mono/tools/x"), path.join(other, ".claude/skills/x"));
-  for (const repo of ["kit", "mono"]) {
+  symlinkSync(path.join(other, ".claude/skills/gs/tools/a"), path.join(other, ".claude/skills/a"));
+  for (const repo of ["kit", "mono", ".claude/skills/gs"]) {
     git(repo, "init", "-q");
-    git(repo, "remote", "add", "origin", `git@github.com:acme/${repo}.git`);
+    git(repo, "remote", "add", "origin", `git@github.com:acme/${path.basename(repo)}.git`);
     git(repo, "add", "-A");
     git(repo, "commit", "-qm", repo);
     git(repo, "update-ref", "refs/remotes/origin/main", "HEAD");
@@ -217,12 +221,24 @@ test("a pack is its pushed checkout's remote, or else one tar of its checkout or
     run(other, ["pack", "pack:kit"]).stdout,
     `pack\tpack:kit\tgit\thttps://github.com/acme/kit.git\t${head}\n`,
   );
-  assert.equal(run(other, ["bundle", "pack:kit"]).stdout.split("\t")[2], "upload");
-  assert.deepEqual(listed("kit"), ["./SKILL.md", "./ship/SKILL.md"]);
+  const kitTar = run(other, ["bundle", "pack:kit"]);
+  assert.equal(kitTar.stdout.split("\t")[2], "upload");
+  assert.deepEqual(listed("kit"), ["./SKILL.md", "./ship/SKILL.md", "./src/tokens.ts"]);
+  assert.match(kitTar.stderr, /pack:kit: left out \.env, named like an env file/);
+  assert.equal(
+    run(other, ["pack", "pack:gs"]).stdout.split("\t").slice(2, 4).join(" "),
+    "git https://github.com/acme/gs.git",
+  );
   assert.equal(run(other, ["pack", "pack:mono"]).stdout.split("\t")[2], "upload");
   assert.deepEqual(listed("mono"), ["./x/SKILL.md"]);
   git("kit", "commit", "--allow-empty", "-qm", "local");
   const local = run(other, ["pack", "pack:kit"]);
   assert.equal(local.stdout.split("\t")[2], "upload");
   assert.match(local.stderr, /pack:kit: kit has commits not on its remote, so it is uploaded/);
+  const big = path.join(other, "mono/tools/x/data");
+  mkdirSync(big);
+  for (let i = 0; i < 5001; i++) writeFileSync(path.join(big, `${i}.md`), "");
+  const over = run(other, ["pack", "pack:mono"]);
+  assert.equal(over.stdout, "");
+  assert.match(over.stderr, /pack:mono: 5002 files in 1 bytes, over the skill pack limit of 5000 files and 32 MiB/);
 });

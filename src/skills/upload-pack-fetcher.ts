@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import type { Readable } from "node:stream";
+import { collectBytes } from "../util/bytes.ts";
 import type { FileArtifact } from "../files/file-artifact-store.ts";
 import { parseTar } from "../sandbox/tar.ts";
 import { PACK_LIMITS, type SkillPackFetcher } from "./pack-fetcher.ts";
@@ -23,7 +25,10 @@ function packPath(name: string): string | null {
 }
 
 const version = (artifact: Pick<FileArtifact, "id" | "sha256" | "blobKey">): string =>
-  artifact.sha256 ?? artifact.blobKey ?? artifact.id;
+  createHash("sha256")
+    .update(artifact.sha256 ?? artifact.blobKey ?? artifact.id)
+    .digest("hex")
+    .slice(0, 40);
 
 export function createUploadPackFetcher(opts: {
   get: (fileId: string) => Promise<FileArtifact | null>;
@@ -38,20 +43,14 @@ export function createUploadPackFetcher(opts: {
     async fetch(pack): Promise<FetchedRepo> {
       const opened = await opts.open(pack.url);
       if (!opened) throw new Error(`skill pack ${pack.id} upload ${pack.url} is gone`);
-      const chunks: Buffer[] = [];
-      let total = 0;
-      for await (const chunk of opened.stream) {
-        total += (chunk as Buffer).length;
-        if (total > TAR_BYTES_CAP) {
-          opened.stream.destroy();
-          throw new Error(`pack exceeds max bytes (${PACK_LIMITS.maxTotalBytes})`);
-        }
-        chunks.push(chunk as Buffer);
-      }
+      const tar = await collectBytes(opened.stream, {
+        maxBytes: TAR_BYTES_CAP,
+        tooLarge: () => new Error(`pack exceeds max bytes (${PACK_LIMITS.maxTotalBytes})`),
+      });
       const files: RepoFile[] = [];
       const seen = new Set<string>();
       let totalBytes = 0;
-      for (const entry of await parseTar(Buffer.concat(chunks))) {
+      for (const entry of await parseTar(tar.data)) {
         const path = packPath(entry.path);
         if (!path || seen.has(path)) continue;
         if (files.length >= PACK_LIMITS.maxFiles) throw new Error(`pack exceeds max files (${PACK_LIMITS.maxFiles})`);

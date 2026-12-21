@@ -31,11 +31,15 @@ keyrules='
     }
     return 0
   }
-  function holds_key(file,   lower, tail, i) {
+  function env_named(file,   lower) {
     lower = tolower(file)
     if (suffix(file) == "example" || suffix(file) == "sample" || suffix(file) == "template") return 0
-    if (index(lower, ".env") == 1 || index(lower, ".env.") || suffix(file) == "env") return 1
-    if (envish(lower)) return 1
+    return index(lower, ".env") == 1 || index(lower, ".env.") || suffix(file) == "env" || envish(lower)
+  }
+  function holds_key(file,   lower, tail, i) {
+    if (suffix(file) == "example" || suffix(file) == "sample" || suffix(file) == "template") return 0
+    if (env_named(file)) return 1
+    lower = tolower(file)
     tail = suffix(file) == "" ? "_" : "_" suffix(file) "_"
     lower = "_" lower "_"
     gsub(/[-. ]/, "_", lower)
@@ -102,7 +106,10 @@ pack() {
 checkout() {
   while IFS="$tab" read -r name file; do
     root=$(real "${file%/SKILL.md}")
-    [ -e "$root/.git" ] && [ "$root" != "$base" ] && echo "$root" && return
+    while [ -n "$root" ] && [ "$root" != / ] && [ ! -e "$root/.git" ]; do root=${root%/*}; done
+    [ -e "$root/.git" ] && [ "$root" != "$base" ] || continue
+    for top in $tops; do [ "${root%/*}" = "$top" ] && echo "$root" && return; done
+    [ "$root" = "$(real "${file%/SKILL.md}")" ] && echo "$root" && return
   done <"$work/members"
 }
 
@@ -111,28 +118,63 @@ pushed() {
   case $remote in
     https://*@*) remote="" ;;
     https://*) ;;
-    ssh://git@*) remote=${remote#ssh://git@} && remote=https://$remote ;;
+    ssh://git@*)
+      remote=${remote#ssh://git@}
+      host=${remote%%/*}
+      remote=https://${host%:*}/${remote#*/}
+      ;;
     git@*:*) remote=${remote#git@} && remote=https://${remote%%:*}/${remote#*:} ;;
     *) remote="" ;;
   esac
   [ -n "$remote" ] || { echo "$2: ${1##*/} has no https or ssh origin QM can read, so it is uploaded" >&2 && return 1; }
-  head=$(git -C "$1" rev-parse HEAD 2>/dev/null) || return 1
-  [ -n "$(git -C "$1" branch -r --contains "$head" 2>/dev/null)" ] || {
-    echo "$2: ${1##*/} has commits not on its remote, so it is uploaded" >&2 && return 1
-  }
+  head=$(git -C "$1" rev-parse HEAD 2>&1) || { echo "$2: git could not read ${1##*/}: $head" >&2 && return 1; }
+  on=$(git -C "$1" branch -r --contains "$head" 2>&1) || { echo "$2: git could not check ${1##*/}: $on" >&2 && return 1; }
+  [ -n "$on" ] || { echo "$2: ${1##*/} has commits not on its remote, so it is uploaded" >&2 && return 1; }
   printf 'pack\t%s\tgit\t%s\t%s\n' "$2" "$remote" "$head"
 }
 
 keep() {
-  awk -v id="$1" -v under="$2" "$keyrules"'
+  awk -v id="$1" -v under="$2" -v rule="$3" "$keyrules"'
+    BEGIN { split(".git node_modules vendor target venv __pycache__", skip, " ") }
     {
       if (substr($0, 1, 2) != "./") $0 = "./" $0
       n = split($0, parts, "/")
-      if (parts[2] == ".git" || index($0, "/node_modules/")) next
-      if (holds_key(parts[n])) print id ": left out " under substr($0, 3) ", named like a key or password" > "/dev/stderr"
+      for (i = 2; i < n; i++) for (j in skip) if (parts[i] == skip[j]) next
+      if (rule == "env" ? env_named(parts[n]) : holds_key(parts[n])) print id ": left out " under substr($0, 3) ", named like " (rule == "env" ? "an env file" : "a key or password") > "/dev/stderr"
       else print
     }
   '
+}
+
+measure() {
+  tr '\n' '\0' <"$1" | xargs -0 wc -c 2>/dev/null | awk -v files="$(wc -l <"$1")" '
+    $2 != "total" { bytes += $1 }
+    END { print files + 0, bytes + 0 }
+  '
+}
+
+listing() {
+  : >"$work/sizes"
+  if [ -n "$2" ]; then
+    (cd "$2" && git -c core.quotePath=false ls-files >"$work/all") || { echo "$1: git could not list ${2##*/}" >&2 && return 1; }
+    keep "$1" "" env <"$work/all" >"$work/list"
+    (cd "$2" && measure "$work/list") >>"$work/sizes"
+  else
+    while IFS="$tab" read -r name file; do
+      dir=$(real "${file%/SKILL.md}")
+      (cd "$dir" && find . -type f >"$work/all") || { echo "$1: could not list $dir" >&2 && return 1; }
+      keep "$1" "$name/" key <"$work/all" >"$work/list.$name"
+      (cd "$dir" && measure "$work/list.$name") >>"$work/sizes"
+    done <"$work/members"
+  fi
+  awk -v id="$1" '
+    { files += $1; bytes += $2 }
+    END {
+      if (files <= 5000 && bytes <= 33554432) exit 0
+      print id ": " files " files in " bytes " bytes, over the skill pack limit of 5000 files and 32 MiB" > "/dev/stderr"
+      exit 1
+    }
+  ' "$work/sizes"
 }
 
 bundle() {
@@ -141,23 +183,15 @@ bundle() {
   export COPYFILE_DISABLE
   rm -rf "$work/stage" "$out" && mkdir "$work/stage"
   if [ -n "$2" ]; then
-    (cd "$2" && git -c core.quotePath=false ls-files | keep "$1" >"$work/list" && tar -cf "$out" --no-recursion -T "$work/list") ||
-      { echo "$1: could not read ${2##*/}" >&2 && return 1; }
+    (cd "$2" && tar -cf "$out" --no-recursion -T "$work/list") || { echo "$1: could not tar ${2##*/}" >&2 && return 1; }
   else
     while IFS="$tab" read -r name file; do
       dir=$(real "${file%/SKILL.md}")
       mkdir "$work/stage/$name"
-      (cd "$dir" && find . -type f | keep "$1" "$name/" >"$work/list" && tar -cf "$work/part.tar" --no-recursion -T "$work/list") &&
-        (cd "$work/stage/$name" && tar -xf "$work/part.tar") || { echo "$1: could not read $dir" >&2 && return 1; }
+      (cd "$dir" && tar -cf "$work/part.tar" --no-recursion -T "$work/list.$name") &&
+        (cd "$work/stage/$name" && tar -xf "$work/part.tar") || { echo "$1: could not tar $dir" >&2 && return 1; }
     done <"$work/members"
     (cd "$work/stage" && tar -cf "$out" ./*) || { echo "$1: could not write $out" >&2 && return 1; }
-  fi
-  files=$(tar -tf "$out" | grep -cv '/$')
-  bytes=$(wc -c <"$out" | tr -d ' ')
-  if [ "$files" -gt 5000 ] || [ "$bytes" -gt 33554432 ]; then
-    rm -f "$out"
-    echo "$1: $files files in $bytes bytes, over the skill pack limit of 5000 files and 32 MiB" >&2
-    return 1
   fi
   printf 'pack\t%s\tupload\t' "$1"
   printf '%s\n' "$out" | sized
@@ -499,12 +533,12 @@ case $1 in
   pack | bundle)
     mode=$1
     shift
-    deadline=$(($(date +%s) + 3600))
     for id in "$@"; do
       case $id in pack:?*) ;; *) echo "$id: not a pack row" >&2 && continue ;; esac
       census "$tab$id$tab" >"$work/members"
       [ -s "$work/members" ] || { echo "$id: no skills in this pack" >&2 && continue; }
       root=$(checkout)
+      listing "$id" "$root" || continue
       [ "$mode" = pack ] && [ -n "$root" ] && pushed "$root" "$id" && continue
       bundle "$id" "$root"
     done

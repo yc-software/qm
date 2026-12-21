@@ -172,14 +172,12 @@ async function patchPack(ctx: ApiCtx): Promise<void> {
     patch.ref = b.ref.trim();
   }
   if (typeof b.url === "string" && b.url.trim()) {
-    if (
-      kind === "upload" &&
-      !(await ctx.app.fileForViewer(tenantOf(ctx), b.url.trim(), actor.id, false, ctx.capability))
-    )
-      return sendJson(ctx.res, 400, { error: "bad_request", message: "url must be the id of a file you can read" });
+    if (kind === "upload" && (await unreadableUpload(ctx, actor.id, b.url.trim()))) return;
     patch.url = b.url.trim();
   }
   if (b.trustTier === "internal" || b.trustTier === "third-party") patch.trustTier = b.trustTier;
+  if (b.syncMode === "tracked" && kind === "upload")
+    return sendJson(ctx.res, 400, { error: "bad_request", message: "an upload pack has nothing to sync" });
   if (b.syncMode === "pinned" || b.syncMode === "tracked") patch.syncMode = b.syncMode;
   if (b.subset !== undefined) {
     const subset = asSubset(b.subset);
