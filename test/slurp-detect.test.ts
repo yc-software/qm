@@ -289,4 +289,10 @@ test("a pack is its pushed checkout's remote, or else one tar of its checkout or
   const huge = run(home, ["archive", ".claude/projects"]);
   assert.equal(huge.stdout, "");
   assert.match(huge.stderr, /3\.0 GB in these rows, more than one desktop call can copy/);
+  const scanned = run(home, []);
+  assert.doesNotMatch(scanned.stdout, /Claude Code past sessions/);
+  assert.match(
+    scanned.stderr,
+    /Claude Code past sessions: 3\.0 GB, more than one desktop call can copy, so it is not offered/,
+  );
 });

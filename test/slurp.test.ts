@@ -20,6 +20,13 @@ test("the slurp card carries the found items and refuses an empty or ambiguous l
   assert.ok("error" in (await checkCard(noApi, "slurp", undefined, [{ ...items[0]!, label: "a\nb" }])));
 });
 
+test("without file storage the card refuses rows that would need it and takes the rest", async () => {
+  const noStorage = async () => ({ status: 501, body: { error: "not_configured" } });
+  const refused = await checkCard(noStorage, "slurp", undefined, items);
+  assert.ok("error" in refused && refused.error.includes("no file storage"));
+  assert.ok("card" in (await checkCard(noStorage, "slurp", undefined, items.slice(1))));
+});
+
 test("a confirm message round-trips to the ids that were kept", () => {
   for (const checked of [["code/app", "GitHub"], [], items.map((item) => item.id)])
     assert.deepEqual(slurpConfirmedIds(slurpConfirmMessage(items, checked), items), checked);

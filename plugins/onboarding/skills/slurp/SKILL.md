@@ -39,7 +39,8 @@ later steps reuse that file. After `for`, pass the company names you found; with
 group, id, label, detail, and `off` as a fifth field when the row starts unchecked.
 
 - `agents`: coding-agent memory, commands, rules and past sessions, by name and count, unopened.
-  Past sessions carry their size and are `off`.
+  Past sessions carry their size and are `off`; a set too large to copy in one call is not
+  offered, and stderr names it.
 - `skills`: a skill in several tools is one row, and a pack of skills (linked from one
   checkout, or five or more sharing a name prefix) is one `pack:` row.
 - `repos`: one row per project, copies and worktrees counted, with the first prose line of
@@ -67,10 +68,6 @@ after that app and keep its reason. Add one row for the account they signed in t
 (Google, for example) when its provider is configured and not yet connected, with a detail
 that says so.
 
-Check `GET /v1/files/uploads` once. When it answers `not_configured`, this deployment cannot
-hold their files: leave every `files` and `agents` row off the card and say in your reply
-that documents and AI tool history stay on their Mac.
-
 Only when your instructions name a program that collects past coding sessions and say where
 they go, add one row in group `share` with `off: true`: its label names the program and its
 detail says in one sentence what is sent and to whom. Add no other row of your own.
@@ -79,8 +76,9 @@ detail says in one sentence what is sent and to whom. Add no other row of your o
 
 Call `card` with kind `slurp` and one item per row, exactly as printed: the same id, group,
 label and detail, in the same order, with `off: true` where the row says `off`. Leave out a
-row only when its id repeats. Never merge, rename or summarize rows: setting up looks each
-id up on their Mac. Reply with one short line and nothing more: the card walks them through
+row only when its id repeats, or when `card` says this deployment cannot keep it. Never
+merge, rename or summarize rows: setting up looks each id up on their Mac. Reply with one
+short line and nothing more: the card walks them through
 each group, says what was found, what keeping it does and what never happens, and saves
 nothing until they confirm on its last step. If nothing turned up, say so and offer the
 regular onboarding instead.
@@ -125,8 +123,7 @@ makes sense with the secret, drop the passage.
   `Reference archive from <their Mac's name> — files from their coding agents, copied on <date>; not QM work || <the file's id>, what it holds, and that anything taken from it is cited as coming from their Mac`.
   To search it later, fetch the file to your computer, untar it and grep. When stderr says
   the rows are more than one call can copy, archive fewer rows at a time, uploading each tar
-  before the next and naming it for its rows; a row that is too large alone stays on their
-  Mac, and you say so.
+  before the next and naming it for its rows.
 - **Skills**: run `sh "$TMPDIR/slurp-detect.sh" skills '<id>' '<id>'` with this group's
   kept `skill:` ids. It prints one line per skill, name and the SKILL.md to read, once per
   skill however many tools hold it. Save each as a QM skill (the `skills` tool's save),

@@ -92,14 +92,18 @@ Library/Application Support/Cursor/User/workspaceStorage${tab}Cursor past chats$
 
 behind() {
   case $1 in
-    .claude/CLAUDE.md | .codex/AGENTS.md) [ -f "$1" ] && echo "$1" ;;
-    .claude/projects/memory) find .claude/projects -mindepth 3 -maxdepth 3 -path '*/memory/*.md' ;;
-    .claude/projects) find "$1" -mindepth 2 -maxdepth 2 -name '*.jsonl' ;;
-    .codex/sessions) find "$1" -name '*.jsonl' ;;
-    .cursor/rules) find "$1" -name '*.md*' ;;
-    */workspaceStorage) find "$1" -mindepth 2 -maxdepth 2 -name state.vscdb ;;
-    *) find "$1" -name '*.md' ;;
-  esac 2>/dev/null
+    .claude/CLAUDE.md | .codex/AGENTS.md)
+      [ ! -f "$1" ] || echo "$1"
+      return 0
+      ;;
+    .claude/projects/memory) set -- .claude/projects -mindepth 3 -maxdepth 3 -path '*/memory/*.md' ;;
+    .claude/projects) set -- "$1" -mindepth 2 -maxdepth 2 -name '*.jsonl' ;;
+    .codex/sessions) set -- "$1" -name '*.jsonl' ;;
+    .cursor/rules) set -- "$1" -name '*.md*' ;;
+    */workspaceStorage) set -- "$1" -mindepth 2 -maxdepth 2 -name state.vscdb ;;
+    *) set -- "$1" -name '*.md' ;;
+  esac
+  [ ! -e "$1" ] || find "$@"
 }
 
 row() {
@@ -194,14 +198,14 @@ keep() {
 measure() {
   tr '\n' '\0' <"$1" | xargs -0 wc -c 2>/dev/null | awk -v files="$(wc -l <"$1")" '
     $2 != "total" { bytes += $1 }
-    END { print files + 0, bytes + 0 }
+    END { printf "%d %.0f\n", files, bytes }
   '
 }
 
 weight() {
-  measure "$1" | awk '{
-    if ($2 >= 1073741824) printf "%.1f GB\n", $2 / 1073741824
-    else if ($2 >= 1048576) printf "%d MB\n", $2 / 1048576
+  awk -v bytes="$1" 'BEGIN {
+    if (bytes >= 1073741824) printf "%.1f GB\n", bytes / 1073741824
+    else if (bytes >= 1048576) printf "%d MB\n", bytes / 1048576
     else print "under 1 MB"
   }'
 }
@@ -282,7 +286,7 @@ archive() {
   done
   [ -s "$work/list" ] || return 0
   set -- $(measure "$work/list")
-  [ "$2" -le "$once" ] || { echo "$(weight "$work/list") in these rows, more than one desktop call can copy: archive fewer rows at a time, and leave a row that is too large alone on its own" >&2 && return 1; }
+  [ "$2" -le "$once" ] || { echo "$(weight "$2") in these rows, more than one desktop call can copy: archive fewer rows at a time" >&2 && return 1; }
   for top in $(cut -d / -f 2 "$work/list" | sort -u); do ln -s "$(pwd -P)/$top" "$stage/$top"; done
   {
     echo "# From this Mac"
@@ -839,7 +843,12 @@ printf '%s\n' "$agents" | while IFS="$tab" read -r id label unit heavy; do
   if [ "$unit" = - ]; then
     row agents "$id" "$label" "~/$id"
   elif [ -n "$heavy" ]; then
-    printf 'agents\t%s\t%s\t%s · %s\toff\n' "$id" "$label" "$n $unit" "$(weight "$work/behind")"
+    set -- $(measure "$work/behind")
+    if [ "$2" -gt "$once" ]; then
+      echo "$label: $(weight "$2"), more than one desktop call can copy, so it is not offered" >&2
+    else
+      printf 'agents\t%s\t%s\t%s · %s\toff\n' "$id" "$label" "$n $unit" "$(weight "$2")"
+    fi
   else
     row agents "$id" "$label" "$n $unit"
   fi

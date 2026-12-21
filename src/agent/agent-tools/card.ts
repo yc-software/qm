@@ -32,6 +32,12 @@ export async function checkCard(
       return { error: "Every slurp item needs its own id." };
     if (items.some((item) => `${item.id}${item.label}`.includes("\n")))
       return { error: "Slurp ids and labels are one line each." };
+    const stored = items.some((item) => item.group === "files" || item.group === "agents");
+    if (stored && (await get("/v1/files/uploads")).status === 501)
+      return {
+        error:
+          "This deployment has no file storage, so it cannot keep their documents or AI tool history. Call card again without the files and agents rows, and tell them those stay on their Mac and that no memories will be suggested from them.",
+      };
     return {
       card: { kind, items },
       note: "The card is shown with your reply and walks them through each group. Wait for their confirmation message; it names what they kept.",
