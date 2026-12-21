@@ -18,6 +18,7 @@ test("publisher resumes an existing transfer after new uploads are disabled", as
   let complete = false;
   let begins = 0;
   let puts = 0;
+  let partPath = "/part\n";
   let origin = "";
   const server = createServer(async (request, response) => {
     for await (const _ of request) void _;
@@ -33,12 +34,14 @@ test("publisher resumes an existing transfer after new uploads are disabled", as
       response.end(JSON.stringify({ upload: { state: "pending", expiresAt: Date.now() + 60_000 } }));
     } else if (request.method === "PUT") {
       puts++;
+      assert.equal(request.headers["x-agent-capability"], undefined);
       response.end();
     } else if (url.endsWith("/parts/1")) {
-      response.end(JSON.stringify({ url: origin + "/part", headers: {} }));
+      response.end(JSON.stringify({ url: origin + partPath, headers: {} }));
     } else if (url.endsWith("/complete")) {
       complete = true;
-      response.end(JSON.stringify({ file: { id: "published" }, contentUrl: "/file" }));
+      const file = { id: url.split("/").at(-2), name: "empty.txt" };
+      response.end(JSON.stringify({ file, contentUrl: "/file" }));
     } else {
       if (!initiated) {
         response.writeHead(404).end("{}");
@@ -83,7 +86,16 @@ test("publisher resumes an existing transfer after new uploads are disabled", as
       child.on("exit", (code) => (code === 0 ? resolve(output) : reject(new Error(errors))));
     });
   try {
-    assert.equal(JSON.parse(await run()).file.id, "published");
+    const validToken = token;
+    token += "\r\n";
+    await assert.rejects(run(), /invalid curl argument/);
+    assert.equal(begins, 0);
+    token = validToken;
+    await assert.rejects(run(), /invalid curl argument/);
+    assert.equal(puts, 0);
+    partPath = "/part";
+    const published = JSON.parse(await run()).file;
+    assert.equal(published.name, "empty.txt");
     token = await mintSignedPayload(
       {
         encoding: "deflate-raw",
@@ -95,7 +107,7 @@ test("publisher resumes an existing transfer after new uploads are disabled", as
     );
     enabled = false;
     complete = false;
-    assert.equal(JSON.parse(await run()).file.id, "published");
+    assert.deepEqual(JSON.parse(await run()).file, published);
     assert.equal(begins, 1);
     assert.equal(puts, 1);
     token = await mintSignedPayload(
@@ -153,7 +165,12 @@ test("publisher cancels an unfinished upload when the file changed", async () =>
     join(directory, `.qm-upload-${createHash("sha256").update(name).digest("hex")}.json`),
     JSON.stringify({
       id: "a".repeat(32),
-      manifest: { name, mimetype: "text/markdown", sizeBytes: 3, checksums: ["old"] },
+      manifest: {
+        name,
+        mimetype: "text/markdown",
+        sizeBytes: 3,
+        checksums: [createHash("sha256").update("old").digest("base64")],
+      },
       destination: { origin, actor: "user", scope: personalScope("user") },
       next: 1,
     }),
@@ -283,6 +300,30 @@ test("publisher shows what holds a full quota and can list and abort those uploa
       child.on("exit", (code) => resolve({ code, out }));
     });
   try {
+    const statePath = join(directory, "state.json");
+    const manifest = {
+      name: "next.txt",
+      mimetype: "text/plain",
+      sizeBytes: 3,
+      checksums: [createHash("sha256").update("abc").digest("base64")],
+    };
+    const destination = { origin, actor: "user", scope: personalScope("user") };
+    for (const patch of [
+      { id: stuck.toUpperCase() },
+      { id: `${stuck}/`, manifest: { ...manifest, name: "old.txt" } },
+      { id: `${stuck}\n` },
+      { next: true },
+      { next: 3 },
+      { manifest: { ...manifest, checksums: [null] } },
+      { manifest: { ...manifest, checksums: ["bad"] } },
+      { file: false },
+      { file: { id: "d".repeat(32) } },
+    ]) {
+      await writeFile(statePath, JSON.stringify({ id: stuck, manifest, destination, next: 1, ...patch }));
+      assert.match((await run(source, "--state", statePath)).out, /invalid upload state/);
+    }
+    assert.match((await run("--abort", stuck, "..")).out, /invalid upload id/);
+    assert.equal(requests.length, 0);
     const refused = await run(source);
     assert.equal(refused.code, 1);
     assert.match(refused.out, /quota is full/);

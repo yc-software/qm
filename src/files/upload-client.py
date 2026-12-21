@@ -21,8 +21,52 @@ class RequestError(RuntimeError):
         self.content = content
 
 
+def valid_id(value):
+    return isinstance(value, str) and len(value) == 32 and all(c in "0123456789abcdef" for c in value)
+
+
+def valid_checksum(value):
+    if not isinstance(value, str):
+        return False
+    try:
+        digest = base64.b64decode(value, validate=True)
+    except ValueError:
+        return False
+    return len(digest) == hashlib.sha256().digest_size and base64.b64encode(digest).decode() == value
+
+
+def load_state(path):
+    try:
+        state = json.loads(path.read_text())
+    except FileNotFoundError:
+        return None
+    if not isinstance(state, dict) or not valid_id(state.get("id")):
+        raise ValueError("invalid upload state: expected a 32-character lowercase hex id")
+    manifest = state.get("manifest")
+    destination = state.get("destination")
+    if not (
+        state.keys() <= {"id", "manifest", "destination", "next", "file"}
+        and isinstance(destination, dict) and destination.keys() == {"origin", "actor", "scope"}
+        and all(isinstance(v, str) for v in destination.values())
+        and isinstance(manifest, dict)
+        and manifest.keys() <= {"name", "mimetype", "sizeBytes", "checksums", "scopeId"}
+        and isinstance(manifest.get("name"), str) and isinstance(manifest.get("mimetype"), str)
+        and ("scopeId" not in manifest or manifest["scopeId"] == destination["scope"])
+        and type(manifest.get("sizeBytes")) is int and manifest["sizeBytes"] >= 0
+        and isinstance(manifest.get("checksums"), list)
+        and len(manifest["checksums"]) == max(1, (manifest["sizeBytes"] + PART_SIZE - 1) // PART_SIZE)
+        and all(map(valid_checksum, manifest["checksums"]))
+        and type(state.get("next")) is int and 1 <= state["next"] <= len(manifest["checksums"]) + 1
+        and ("file" not in state or (isinstance(state["file"], dict) and state["file"].get("id") == state["id"]))
+    ):
+        raise ValueError(f"invalid upload state in {path!r}; use another --state path for a new upload")
+    return state
+
+
 def quote(value):
-    return '"' + str(value).replace("\\", "\\\\").replace('"', '\\"') + '"'
+    if not isinstance(value, str) or not value.isprintable():
+        raise ValueError("invalid curl argument: expected printable text")
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
 def error_code(content):
@@ -44,7 +88,7 @@ def request(method, url, data=None, headers=None):
             pipe.write("\n".join(config) + "\n")
         with os.fdopen(read_end) as pipe:
             try:
-                result = subprocess.run(["curl", "-K", f"/dev/fd/{pipe.fileno()}"], input=data or b"", capture_output=True, pass_fds=(pipe.fileno(),))
+                result = subprocess.run(["curl", "-q", "--globoff", "--proto", "=http,https", "-K", f"/dev/fd/{pipe.fileno()}"], input=data or b"", capture_output=True, pass_fds=(pipe.fileno(),))
             except FileNotFoundError:
                 raise RuntimeError("curl is required; install it and rerun") from None
         content, _, status = result.stdout.rpartition(b"\n")
@@ -99,6 +143,8 @@ def main():
     parser.add_argument("--list", action="store_true", help="list your unfinished uploads")
     parser.add_argument("--abort", nargs="+", metavar="ID", help="abort unfinished uploads by id")
     args = parser.parse_args()
+    if args.abort and not all(map(valid_id, args.abort)):
+        parser.error("invalid upload id: expected 32 lowercase hex characters")
     if args.list:
         print(describe(api("GET", "/v1/files/uploads")))
         return
@@ -132,7 +178,7 @@ def main():
     manifest = {"name": args.name or args.file.name, "mimetype": mimetypes.guess_type(args.file.name)[0] or "application/octet-stream", "sizeBytes": size, "checksums": checksums}
     if args.scope:
         manifest["scopeId"] = args.scope
-    state = json.loads(state_path.read_text()) if state_path.exists() else None
+    state = load_state(state_path)
     if state and state.get("destination") != destination:
         raise RuntimeError("destination changed; use another --state path for a new upload")
     if state and state["manifest"] != manifest:
