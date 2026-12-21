@@ -282,7 +282,18 @@ describe("unified slackInstallationStore provisioning", () => {
     withTenant("00000000-0000-0000-0000-000000000001", async (tenant) => {
       const workspace = { tenant, envBotToken: "xoxb-base" };
       let baseLookups = 0;
-      const store = createSlackInstallationStore("org-1", tenantMap<StoredSlackInstallation>(), "test-key", {
+      const map = tenantMap<StoredSlackInstallation>();
+      const { get, getMany } = map;
+      let baseReads = 0;
+      map.get = (id) => {
+        if (id === "org-1") baseReads++;
+        return get(id);
+      };
+      map.getMany = (ids) => {
+        if (ids.includes("org-1")) baseReads++;
+        return getMany(ids);
+      };
+      const store = createSlackInstallationStore("org-1", map, "test-key", {
         publicUrl: "https://qm.example.com",
         fetchImpl: async (_, init) => {
           const token = new Headers(init?.headers).get("authorization");
@@ -301,7 +312,9 @@ describe("unified slackInstallationStore provisioning", () => {
       const statusFor = () => store.appStatus(manual.personaId, undefined, workspace);
       assert.equal((await store.appStatus(manual.personaId)).workspaceRequired, true);
       await assert.rejects(statusFor(), /unavailable/);
-      const statuses = await Promise.all([statusFor(), statusFor(), statusFor()]);
+      baseReads = 0;
+      const statuses = await Promise.all([statusFor(), statusFor(), store.appStatus("p-3", undefined, workspace)]);
+      assert.equal(baseReads, 3);
       assert.ok(statuses.every((s) => !s.workspaceRequired));
       assert.equal(baseLookups, 2);
       await store.attachHttpApp({ ...manual, workspace });

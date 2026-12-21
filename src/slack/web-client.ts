@@ -72,20 +72,21 @@ export function slackWorkspaceSource(
   };
 }
 
-export function selectWorkspaceToken(managed: boolean, botToken?: string, envToken?: string): string {
-  return (managed ? botToken : envToken) ?? "";
+export function workspaceFallbackToken(managed: boolean, envToken?: string): string {
+  return managed ? "" : (envToken ?? "");
 }
 
 export async function workspaceSlackBotToken(deps: WorkspaceSlackDeps, tenant?: Tenant | string): Promise<string> {
   const installation = await deps.slackInstallation.get();
   const envToken = envSlackEligible(deps, tenant) ? deps.slackEnvBotToken : undefined;
-  const managed = Boolean(installation?.botToken) || !envToken || (await deps.slackInstallation.status()).managed;
-  return selectWorkspaceToken(managed, installation?.botToken, envToken);
+  if (installation?.botToken || !envToken) return installation?.botToken ?? "";
+  return workspaceFallbackToken((await deps.slackInstallation.status()).managed, envToken);
 }
 
 export async function workspaceSlackConfigured(deps: WorkspaceSlackDeps, tenant?: Tenant | string): Promise<boolean> {
   const status = await deps.slackInstallation.status();
-  if (status.configured) return true;
-  if (status.managed) return false;
-  return Boolean(deps.slackEnvBotToken && envSlackEligible(deps, tenant));
+  return (
+    status.configured ||
+    Boolean(workspaceFallbackToken(status.managed, deps.slackEnvBotToken) && envSlackEligible(deps, tenant))
+  );
 }

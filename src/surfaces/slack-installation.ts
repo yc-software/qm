@@ -336,7 +336,7 @@ export function createSlackInstallationStore(
     return data;
   };
 
-  const { approvedWorkspace, requireWorkspace, personaRecord, eligiblePersonas } = createWorkspacePolicy(
+  const { requireWorkspace, personaRecord, eligiblePersonas } = createWorkspacePolicy(
     map,
     keyFor,
     (key) => secrets.get(key),
@@ -777,13 +777,13 @@ export function createSlackInstallationStore(
 
     async appStatus(personaId, displayName, source) {
       if (!personaId) return toProvisionStatus(await map.get(orgId), displayName);
-      const { record, inactive } = await personaRecord(personaId, source);
+      const { record, inactive, workspace } = await personaRecord(personaId, source, true);
       const status = await toProvisionStatus(record, displayName);
       if (record) return status;
       return {
         ...status,
         ...(inactive ? { inactive: true as const } : {}),
-        ...((await approvedWorkspace(source)) ? {} : { workspaceRequired: true as const }),
+        ...(workspace ? {} : { workspaceRequired: true as const }),
       };
     },
 
