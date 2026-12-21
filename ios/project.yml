@@ -87,6 +87,21 @@ targets:
     sources: [QMTests]
     dependencies:
       - target: QM
+  VoiceQAUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [VoiceQAUITests]
+    info:
+      path: VoiceQAUITests/Info.plist
+      properties:
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+    dependencies:
+      - target: QM
+    settings:
+      base:
+        TEST_TARGET_NAME: QM
+        GENERATE_INFOPLIST_FILE: YES
 schemes:
   QM:
     build:
@@ -94,3 +109,10 @@ schemes:
         QM: all
     test:
       targets: [QMTests]
+  VoiceQA:
+    build:
+      targets:
+        QM: all
+        VoiceQAUITests: [test]
+    test:
+      targets: [VoiceQAUITests]

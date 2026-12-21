@@ -1,0 +1,60 @@
+name: iOS voice QA (scratch)
+
+on:
+  push:
+    branches: [regan/yl-1225-ios-voice-scratch]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  voice:
+    name: Talk to QM call, ${{ matrix.app }} app, ${{ matrix.fixture }} events
+    runs-on: macos-26
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - app: pr
+            fixture: recorded
+          - app: main
+            fixture: recorded
+          - app: pr
+            fixture: silent-edited
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+      - name: Tree before the run
+        run: |
+          mkdir -p "$RUNNER_TEMP/qa"
+          { echo "HEAD $(git rev-parse HEAD)"; echo "status:"; git status --short; echo "end status"; } | tee "$RUNNER_TEMP/qa/tree-before-run.txt"
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version-file: .node-version
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+      - run: brew install xcodegen ffmpeg
+      - run: python -m venv "$RUNNER_TEMP/venv" && "$RUNNER_TEMP/venv/bin/pip" install -q aiortc aiohttp cryptography
+      - name: Voice call against a local QM server
+        env:
+          QA_PYTHON: ${{ runner.temp }}/venv/bin/python
+        run: |
+          xcodebuild -version
+          python3 .github/ios-voice-qa/run.py "$RUNNER_TEMP/qa" "${{ matrix.app }}" "${{ matrix.fixture }}" || true
+          cat "$RUNNER_TEMP/qa/run.log" || true
+          cat "$RUNNER_TEMP/qa/checks.json" || true
+          cat "$RUNNER_TEMP/qa/api-turn-requests.json" || true
+          cat "$RUNNER_TEMP/qa/db.txt" || true
+          grep -hE "error:|Test Case .*(passed|failed)|\*\* TEST" "$RUNNER_TEMP"/qa/uitest.log | head -40 || true
+          grep -hE "error:" "$RUNNER_TEMP"/qa/build.log | head -40 || true
+          ls -la "$RUNNER_TEMP/qa" "$RUNNER_TEMP/qa/shots" || true
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: voice-qa-${{ matrix.app }}-${{ matrix.fixture }}
+          path: ${{ runner.temp }}/qa
+          retention-days: 3

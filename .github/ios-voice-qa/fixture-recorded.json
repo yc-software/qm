@@ -1,0 +1,651 @@
+[
+  {
+    "at_ms": 0,
+    "dir": "in",
+    "event": {
+      "event_id": "event_ExUiSWAQ1CA1XNahw6txl",
+      "type": "session.started"
+    }
+  },
+  {
+    "at_ms": 1,
+    "dir": "out",
+    "event": {
+      "type": "session.commentary.append",
+      "event_id": "qm_da49ab9e_1",
+      "delegation_id": null,
+      "content": "Greet the user briefly and ask what they want to work on."
+    }
+  },
+  {
+    "at_ms": 477,
+    "dir": "in",
+    "event": {
+      "type": "session.output_transcript.delta",
+      "start_ms": 0,
+      "end_ms": 200,
+      "delta": "Hey!",
+      "event_id": "event_ExUiTyrlnElMHhX01aZ89"
+    }
+  },
+  {
+    "at_ms": 669,
+    "dir": "in",
+    "event": {
+      "type": "session.output_transcript.delta",
+      "start_ms": 200,
+      "end_ms": 400,
+      "delta": " What",
+      "event_id": "event_ExUiTxF3QBNlAYSgmvZjW"
+    }
+  },
+  {
+    "at_ms": 898,
+    "dir": "in",
+    "event": {
+      "type": "session.output_transcript.delta",
+      "start_ms": 400,
+      "end_ms": 600,
+      "delta": " do you",
+      "event_id": "event_ExUiT8bKbZ59JyODGuE8T"
+    }
+  },
+  {
+    "at_ms": 1092,
+    "dir": "in",
+    "event": {
+      "type": "session.output_transcript.delta",
+      "start_ms": 600,
+      "end_ms": 800,
+      "delta": " want to",
+      "event_id": "event_ExUiT2X7IliMTv6V1N8tw"
+    }
+  },
+  {
+    "at_ms": 1092,
+    "dir": "in",
+    "event": {
+      "type": "session.commentary.appended",
+      "start_ms": 600,
+      "end_ms": 800,
+      "event_id": "event_ExUiT1T4FJQ4f37udQQJ7",
+      "client_event_id": "qm_da49ab9e_1"
+    }
+  },
+  {
+    "at_ms": 1260,
+    "dir": "in",
+    "event": {
+      "type": "session.output_transcript.delta",
+      "start_ms": 800,
+      "end_ms": 1000,
+      "delta": " work on",
+      "event_id": "event_ExUiTfUHnSzcMLGZk2PkB"
+    }
+  },
+  {
+    "at_ms": 1456,
+    "dir": "in",
+    "event": {
+      "type": "session.output_transcript.delta",
+      "start_ms": 1000,
+      "end_ms": 1200,
+      "delta": "?",
+      "event_id": "event_ExUiU1fKOLZBaAWxnHmWJ"
+    }
+  },
+  {
+    "at_ms": 10558,
+    "dir": "in",
+    "event": {
+      "type": "session.input_transcript.delta",
+      "start_ms": 10200,
+      "end_ms": 10400,
+      "delta": " What's the",
+      "event_id": "event_ExUidXjp6BKX0uTdmaqSY"
+    }
+  },
+  {
+    "at_ms": 10995,
+    "dir": "in",
+    "event": {
+      "type": "session.input_transcript.delta",
+      "start_ms": 10600,
+      "end_ms": 10800,
+      "delta": " capital",
+      "event_id": "event_ExUiduLNgz4S0iq0ctJss"
+    }
+  },
+  {
+    "at_ms": 11162,
+    "dir": "in",
+    "event": {
+      "type": "session.input_transcript.delta",
+      "start_ms": 10800,
+      "end_ms": 11000,
+      "delta": " of",
+      "event_id": "event_ExUid3cLQ0ecZPO7o7b2o"
+    }
+  },
+  {
+    "at_ms": 12070,
+    "dir": "in",
+    "event": {
+      "type": "session.input_transcript.delta",
+      "start_ms": 11600,
+      "end_ms": 11800,
+      "delta": " Australia",
+      "event_id": "event_ExUieMgWv6NqqxeIjczAU"
+    }
+  },
+  {
+    "at_ms": 12071,
+    "dir": "in",
+    "event": {
+      "type": "session.output_transcript.delta",
+      "start_ms": 11600,
+      "end_ms": 11800,
+      "delta": " Canberra.",
+      "event_id": "event_ExUiexIEGWLvKJ6lVOa3i"
+    }
+  },
+  {
+    "at_ms": 12258,
+    "dir": "in",
+    "event": {
+      "type": "session.input_transcript.delta",
+      "start_ms": 11800,
+      "end_ms": 12000,
+      "delta": "?",
+      "event_id": "event_ExUieTchplbMpxuDmY7vz"
+    }
+  },
+  {
+    "at_ms": 14604,
+    "dir": "in",
+    "event": {
+      "event_id": "event_ExUiheqQbBnxLleWnnqmy",
+      "type": "session.usage.updated",
+      "context_window": {
+        "usage_ratio": 0.0110703125
+      },
+      "usage": {
+        "active_seconds": 15,
+        "paused_seconds": 0,
+        "seconds": 15
+      }
+    }
+  },
+  {
+    "at_ms": 20333,
+    "dir": "in",
+    "event": {
+      "type": "session.input_transcript.delta",
+      "start_ms": 20000,
+      "end_ms": 20200,
+      "delta": " Thanks",
+      "event_id": "event_ExUimHZxVCG70p74P8kep"
+    }
+  },
+  {
+    "at_ms": 20750,
+    "dir": "in",
+    "event": {
+      "type": "session.input_transcript.delta",
+      "start_ms": 20400,
+      "end_ms": 20600,
+      "delta": ". Now",
+      "event_id": "event_ExUinm5bBusqcogQtPbGu"
+    }
+  },
+  {
+    "at_ms": 21170,
+    "dir": "in",
+    "event": {
+      "type": "session.input_transcript.delta",
+      "start_ms": 20800,
+      "end_ms": 21000,
+      "delta": " ask",
+      "event_id": "event_ExUinQBKvd61lWUGbJTNp"
+    }
+  },
+  {
+    "at_ms": 21573,
+    "dir": "in",
+    "event": {
+      "type": "session.input_transcript.delta",
+      "start_ms": 21200,
+      "end_ms": 21400,
+      "delta": " QM to",
+      "event_id": "event_ExUioOlKXZIvSRKbsoN2r"
+    }
+  },
+  {
+    "at_ms": 21956,
+    "dir": "in",
+    "event": {
+      "type": "session.input_transcript.delta",
+      "start_ms": 21600,
+      "end_ms": 21800,
+      "delta": " draft a",
+      "event_id": "event_ExUioMQL5IUMZiKGHROdp"
+    }
+  },
+  {
+    "at_ms": 22417,
+    "dir": "in",
+    "event": {
+      "type": "session.input_transcript.delta",
+      "start_ms": 22000,
+      "end_ms": 22200,
+      "delta": " fun",
+      "event_id": "event_ExUipWOoJyDXBqFTh9au1"
+    }
+  },
+  {
+    "at_ms": 22654,
+    "dir": "in",
+    "event": {
+      "type": "session.input_transcript.delta",
+      "start_ms": 22200,
+      "end_ms": 22400,
+      "delta": " fact",
+      "event_id": "event_ExUipUZh4jEBgEYz32WST"
+    }
+  },
+  {
+    "at_ms": 22772,
+    "dir": "in",
+    "event": {
+      "type": "session.input_transcript.delta",
+      "start_ms": 22400,
+      "end_ms": 22600,
+      "delta": " about",
+      "event_id": "event_ExUipfA1XXUcyt6xedxXd"
+    }
+  },
+  {
+    "at_ms": 23359,
+    "dir": "in",
+    "event": {
+      "type": "session.input_transcript.delta",
+      "start_ms": 23000,
+      "end_ms": 23200,
+      "delta": " Canberra",
+      "event_id": "event_ExUipeKPQbwM95yJ2R5dK"
+    }
+  },
+  {
+    "at_ms": 24161,
+    "dir": "in",
+    "event": {
+      "type": "session.delegation.created",
+      "offset_ms": 23800,
+      "delegation": {
+        "id": "item_ExUiqlSOLE6Z038uoYp9X",
+        "type": "delegation",
+        "target": "client"
+      },
+      "event_id": "event_ExUiqPF4wYTwJCz5PnRw7"
+    }
+  },
+  {
+    "at_ms": 24161,
+    "dir": "out",
+    "event": {
+      "type": "session.thinking.append",
+      "event_id": "qm_da49ab9e_2",
+      "delegation_id": "item_ExUiqlSOLE6Z038uoYp9X",
+      "content": ""
+    }
+  },
+  {
+    "at_ms": 24726,
+    "dir": "out",
+    "event": {
+      "type": "session.commentary.append",
+      "event_id": "qm_da49ab9e_3",
+      "delegation_id": "item_ExUiqlSOLE6Z038uoYp9X",
+      "content": "I'm on it."
+    }
+  },
+  {
+    "at_ms": 24754,
+    "dir": "in",
+    "event": {
+      "type": "session.thinking.appended",
+      "start_ms": 24400,
+      "end_ms": 24600,
+      "event_id": "event_ExUirpMy25l5CXDBIAbN7",
+      "client_event_id": "qm_da49ab9e_2"
+    }
+  },
+  {
+    "at_ms": 25285,
+    "dir": "in",
+    "event": {
+      "type": "session.output_transcript.delta",
+      "start_ms": 24800,
+      "end_ms": 25000,
+      "delta": " I'm",
+      "event_id": "event_ExUir1yEQ326GMWbZmpuP"
+    }
+  },
+  {
+    "at_ms": 25484,
+    "dir": "in",
+    "event": {
+      "type": "session.output_transcript.delta",
+      "start_ms": 25000,
+      "end_ms": 25200,
+      "delta": " on",
+      "event_id": "event_ExUisZ7t3WJXaMzHwOXpJ"
+    }
+  },
+  {
+    "at_ms": 25484,
+    "dir": "in",
+    "event": {
+      "type": "session.commentary.appended",
+      "start_ms": 25000,
+      "end_ms": 25200,
+      "event_id": "event_ExUis3qn7QlJEVYAF4iR7",
+      "client_event_id": "qm_da49ab9e_3"
+    }
+  },
+  {
+    "at_ms": 25648,
+    "dir": "in",
+    "event": {
+      "type": "session.output_transcript.delta",
+      "start_ms": 25200,
+      "end_ms": 25400,
+      "delta": " it.",
+      "event_id": "event_ExUiseV305b6YJLMsKzcy"
+    }
+  },
+  {
+    "at_ms": 29412,
+    "dir": "out",
+    "event": {
+      "type": "session.commentary.append",
+      "event_id": "qm_da49ab9e_4",
+      "delegation_id": "item_ExUiqlSOLE6Z038uoYp9X",
+      "content": "The capital of Australia is Canberra. Here's a fun fact: Canberra was built because Sydney and Melbourne couldn't agree on which of them should be the capital, so a brand-new city was designed in between. It was planned by the American architects Walter Burley Griffin and Marion Mahony Griffin after they won an international design competition."
+    }
+  },
+  {
+    "at_ms": 29605,
+    "dir": "in",
+    "event": {
+      "event_id": "event_ExUiwiKqflc63e94JOKrg",
+      "type": "session.usage.updated",
+      "context_window": {
+        "usage_ratio": 0.0139453125
+      },
+      "usage": {
+        "active_seconds": 29,
+        "paused_seconds": 0,
+        "seconds": 29
+      }
+    }
+  },
+  {
+    "at_ms": 30086,
+    "dir": "in",
+    "event": {
+      "type": "session.output_transcript.delta",
+      "start_ms": 29600,
+      "end_ms": 29800,
+      "delta": " Here's",
+      "event_id": "event_ExUiwy6KueV8MOGNX9k39"
+    }
+  },
+  {
+    "at_ms": 30086,
+    "dir": "in",
+    "event": {
+      "type": "session.commentary.appended",
+      "start_ms": 29600,
+      "end_ms": 29800,
+      "event_id": "event_ExUiwYdNhQUDEOg396GJE",
+      "client_event_id": "qm_da49ab9e_4"
+    }
+  },
+  {
+    "at_ms": 30250,
+    "dir": "in",
+    "event": {
+      "type": "session.output_transcript.delta",
+      "start_ms": 29800,
+      "end_ms": 30000,
+      "delta": " one:",
+      "event_id": "event_ExUiwZRiqdz3Y6KiB6xdZ"
+    }
+  },
+  {
+    "at_ms": 30660,
+    "dir": "in",
+    "event": {
+      "type": "session.output_transcript.delta",
+      "start_ms": 30200,
+      "end_ms": 30400,
+      "delta": " Canberra",
+      "event_id": "event_ExUixbVcFulfa8ODzqHtt"
+    }
+  },
+  {
+    "at_ms": 31250,
+    "dir": "in",
+    "event": {
+      "type": "session.output_transcript.delta",
+      "start_ms": 30800,
+      "end_ms": 31000,
+      "delta": " was chosen",
+      "event_id": "event_ExUix1W79DeXfvSo4zPrJ"
+    }
+  },
+  {
+    "at_ms": 31738,
+    "dir": "in",
+    "event": {
+      "type": "session.output_transcript.delta",
+      "start_ms": 31200,
+      "end_ms": 31400,
+      "delta": " as",
+      "event_id": "event_ExUiyncuhLDtMolQChlHd"
+    }
+  },
+  {
+    "at_ms": 31907,
+    "dir": "in",
+    "event": {
+      "type": "session.output_transcript.delta",
+      "start_ms": 31400,
+      "end_ms": 31600,
+      "delta": " a compromise",
+      "event_id": "event_ExUiyQZZRlMs2I930sX8J"
+    }
+  },
+  {
+    "at_ms": 32657,
+    "dir": "in",
+    "event": {
+      "type": "session.output_transcript.delta",
+      "start_ms": 32200,
+      "end_ms": 32400,
+      "delta": " between",
+      "event_id": "event_ExUizFDZ8t1G1fALd2bYA"
+    }
+  },
+  {
+    "at_ms": 33072,
+    "dir": "in",
+    "event": {
+      "type": "session.output_transcript.delta",
+      "start_ms": 32600,
+      "end_ms": 32800,
+      "delta": " Sydney",
+      "event_id": "event_ExUizpENKUPSe8X9GQYRd"
+    }
+  },
+  {
+    "at_ms": 33478,
+    "dir": "in",
+    "event": {
+      "type": "session.output_transcript.delta",
+      "start_ms": 33000,
+      "end_ms": 33200,
+      "delta": " and",
+      "event_id": "event_ExUj0svy3kfvO9ahhqYB6"
+    }
+  },
+  {
+    "at_ms": 33669,
+    "dir": "in",
+    "event": {
+      "type": "session.output_transcript.delta",
+      "start_ms": 33200,
+      "end_ms": 33400,
+      "delta": " Melbourne,",
+      "event_id": "event_ExUj0el0ud1z2qXuRy65Y"
+    }
+  },
+  {
+    "at_ms": 34471,
+    "dir": "in",
+    "event": {
+      "type": "session.output_transcript.delta",
+      "start_ms": 34000,
+      "end_ms": 34200,
+      "delta": " and",
+      "event_id": "event_ExUj12QYLqrBqnxlMsy8Y"
+    }
+  },
+  {
+    "at_ms": 34680,
+    "dir": "in",
+    "event": {
+      "type": "session.output_transcript.delta",
+      "start_ms": 34200,
+      "end_ms": 34400,
+      "delta": " it",
+      "event_id": "event_ExUj1DC3b1VW9rmTIvB2y"
+    }
+  },
+  {
+    "at_ms": 34881,
+    "dir": "in",
+    "event": {
+      "type": "session.output_transcript.delta",
+      "start_ms": 34400,
+      "end_ms": 34600,
+      "delta": " was",
+      "event_id": "event_ExUj1qnJgpfwfDNaLp73i"
+    }
+  },
+  {
+    "at_ms": 35088,
+    "dir": "in",
+    "event": {
+      "type": "session.output_transcript.delta",
+      "start_ms": 34600,
+      "end_ms": 34800,
+      "delta": " planned",
+      "event_id": "event_ExUj1OROxQlN8oH0mg1ln"
+    }
+  },
+  {
+    "at_ms": 35284,
+    "dir": "in",
+    "event": {
+      "type": "session.output_transcript.delta",
+      "start_ms": 34800,
+      "end_ms": 35000,
+      "delta": " by",
+      "event_id": "event_ExUj1UbBpwDs8gH5WzarZ"
+    }
+  },
+  {
+    "at_ms": 35476,
+    "dir": "in",
+    "event": {
+      "type": "session.output_transcript.delta",
+      "start_ms": 35000,
+      "end_ms": 35200,
+      "delta": " American",
+      "event_id": "event_ExUj2EjBzEWLxQqiYsnFG"
+    }
+  },
+  {
+    "at_ms": 35863,
+    "dir": "in",
+    "event": {
+      "type": "session.output_transcript.delta",
+      "start_ms": 35400,
+      "end_ms": 35600,
+      "delta": " architects",
+      "event_id": "event_ExUj2fsX9aznRnq85L2fK"
+    }
+  },
+  {
+    "at_ms": 36464,
+    "dir": "in",
+    "event": {
+      "type": "session.output_transcript.delta",
+      "start_ms": 36000,
+      "end_ms": 36200,
+      "delta": " who",
+      "event_id": "event_ExUj3GgOZr1RQaniAezyh"
+    }
+  },
+  {
+    "at_ms": 36676,
+    "dir": "in",
+    "event": {
+      "type": "session.output_transcript.delta",
+      "start_ms": 36200,
+      "end_ms": 36400,
+      "delta": " won",
+      "event_id": "event_ExUj3ydmuZCM4PIIVhkm3"
+    }
+  },
+  {
+    "at_ms": 36870,
+    "dir": "in",
+    "event": {
+      "type": "session.output_transcript.delta",
+      "start_ms": 36400,
+      "end_ms": 36600,
+      "delta": " a design",
+      "event_id": "event_ExUj38zHRkOvYsCj23w23"
+    }
+  },
+  {
+    "at_ms": 37241,
+    "dir": "in",
+    "event": {
+      "type": "session.output_transcript.delta",
+      "start_ms": 36800,
+      "end_ms": 37000,
+      "delta": " competition.",
+      "event_id": "event_ExUj3SVsV1Ha5KOCTeZ1M"
+    }
+  },
+  {
+    "at_ms": 44605,
+    "dir": "in",
+    "event": {
+      "event_id": "event_ExUjBiyWcW5cbUAdBSZo5",
+      "type": "session.usage.updated",
+      "context_window": {
+        "usage_ratio": 0.0187265625
+      },
+      "usage": {
+        "active_seconds": 44,
+        "paused_seconds": 0,
+        "seconds": 44
+      }
+    }
+  }
+]

@@ -1,0 +1,313 @@
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess as sp
+import sys
+import threading
+import time
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+W = Path(sys.argv[1])
+APP = sys.argv[2]
+FIXTURE = sys.argv[3]
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent.parent
+IOS = REPO / "ios"
+BASE = "890591e97c7564264141ec3bb39be29434a03f59"
+BUNDLE = "org.qm.ios.voiceqa"
+FRONT = 8123
+PUBLIC = 8124
+CORE = 8091
+MODEL = 8951
+STUB_STATUS = 8960
+CONTROL = 8942
+PG = "postgres://qa@127.0.0.1:5432/qmqa"
+VENV_PY = os.environ.get("QA_PYTHON", sys.executable)
+os.environ["PATH"] = "/opt/homebrew/opt/postgresql@16/bin:/opt/homebrew/bin:" + os.environ.get("PATH", "")
+W.mkdir(parents=True, exist_ok=True)
+(W / "shots").mkdir(exist_ok=True)
+LOG = open(W / "run.log", "a", buffering=1)
+U = ""
+PROCS = []
+
+
+def say(*parts):
+    LOG.write(time.strftime("%H:%M:%S ") + " ".join(str(p) for p in parts) + "\n")
+
+
+def run(cmd, cwd=None, log=None, timeout=2400, env=None):
+    say("$", " ".join(cmd) if isinstance(cmd, list) else cmd)
+    out = open(log, "a") if log else LOG
+    try:
+        code = sp.run(cmd, cwd=cwd, stdout=out, stderr=sp.STDOUT, timeout=timeout, env=env,
+                      shell=isinstance(cmd, str)).returncode
+    except sp.TimeoutExpired:
+        code = 124
+    say("exit", code)
+    return code
+
+
+def capture(cmd, cwd=None):
+    return sp.run(cmd, capture_output=True, text=True, cwd=cwd).stdout
+
+
+def put(name, value):
+    (W / name).write_text(json.dumps(value, indent=1))
+
+
+def spawn(cmd, log, env=None):
+    p = sp.Popen(cmd, stdout=open(log, "a"), stderr=sp.STDOUT, env=env)
+    PROCS.append(p)
+    return p
+
+
+def psql(query):
+    return capture(["psql", "-h", "127.0.0.1", "-U", "qa", "qmqa", "-At", "-c", query])
+
+
+def fixture():
+    events = json.load(open(HERE / "fixture-recorded.json"))
+    note = {"kind": FIXTURE, "source": "fixture-recorded.json", "events": len(events)}
+    if FIXTURE == "silent-edited":
+        first_input = min(e["at_ms"] for e in events if e["event"].get("type") == "session.input_transcript.delta")
+        handoff = min(e["at_ms"] for e in events if e["event"].get("type") == "session.delegation.created")
+        removed = [e for e in events if e["dir"] == "in" and e["event"].get("type") == "session.output_transcript.delta"
+                   and first_input <= e["at_ms"] < handoff]
+        events = [e for e in events if e not in removed]
+        note.update(edited=True, removed=[[e["at_ms"], e["event"]["delta"]] for e in removed], events=len(events),
+                    description="EDITED, not recorded: the voice's output-transcript deltas between the person's first word and the hand-off are removed")
+    path = W / "fixture-used.json"
+    path.write_text(json.dumps(events, indent=1))
+    put("fixture-note.json", note)
+    return path
+
+
+def backend(fixture_path):
+    run(["brew", "install", "postgresql@16"], log=W / "brew.log")
+    pg = W / "pg"
+    run(["initdb", "-D", str(pg), "-U", "qa", "--auth=trust"], log=W / "pg.log")
+    run(["pg_ctl", "-D", str(pg), "-l", str(W / "pg.log"), "-o", "-p 5432 -k /tmp -c max_connections=300", "start"])
+    time.sleep(3)
+    run(["createdb", "-h", "127.0.0.1", "-U", "qa", "qmqa"])
+    if run(["npm", "ci", "--no-audit", "--no-fund"], cwd=REPO, log=W / "npm.log") != 0:
+        raise RuntimeError("npm ci failed")
+    run(["npm", "run", "build:connector-sdk"], cwd=REPO, log=W / "npm.log")
+    tls = W / "tls"
+    run([VENV_PY, str(HERE / "make_cert.py"), str(tls)])
+    run("printf '127.0.0.1 api.openai.com\\n::1 api.openai.com\\n' | sudo tee -a /etc/hosts && sudo dscacheutil -flushcache && sudo killall -HUP mDNSResponder")
+    spawn([VENV_PY, str(HERE / "voice_stub.py"), str(fixture_path), str(tls / "leaf.pem"), str(tls / "leaf.key"),
+           str(W / "voice-stub.jsonl"), str(STUB_STATUS)], W / "voice-stub.out")
+    time.sleep(3)
+    stub_log = W / "voice-stub.jsonl"
+    if not stub_log.exists() or "listening" not in stub_log.read_text(errors="ignore"):
+        say("voice stub did not bind 443 as the runner user; retrying with sudo")
+        PROCS[-1].kill()
+        spawn(["sudo", VENV_PY, str(HERE / "voice_stub.py"), str(fixture_path), str(tls / "leaf.pem"), str(tls / "leaf.key"),
+               str(W / "voice-stub.jsonl"), str(STUB_STATUS)], W / "voice-stub.out")
+        time.sleep(4)
+    run(["curl", "-sS", "--cacert", str(tls / "ca.pem"), "https://api.openai.com/v1/hosts-check"])
+    spawn(["node", str(HERE / "stub-model.mjs")], W / "stub-model.out",
+          env=dict(os.environ, STUB_PORT=str(MODEL), STUB_LOG=str(W / "stub-model.log")))
+    spawn([VENV_PY, str(HERE / "proxy.py"), str(FRONT), str(PUBLIC), str(W / "wire.jsonl")], W / "proxy.out")
+    if run(["bash", str(HERE / "start-core.sh"), str(REPO), PG, str(CORE), str(PUBLIC), "http://localhost:%d" % FRONT,
+            str(MODEL), str(tls / "ca.pem"), str(W / "core.log")]) != 0:
+        raise RuntimeError("core did not start")
+
+
+def control():
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def reply(self, text):
+            data = text.encode()
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            parts = self.path.strip("/").split("/")
+            if parts[0] == "shot":
+                name = re.sub(r"[^A-Za-z0-9_.-]", "_", parts[1])
+                sp.run(["xcrun", "simctl", "io", U, "screenshot", str(W / "shots" / (name + ".png"))], capture_output=True)
+                say("shot", name)
+                return self.reply("{}")
+            if parts[0] == "status":
+                try:
+                    with urllib.request.urlopen("http://127.0.0.1:%d/status" % STUB_STATUS, timeout=5) as r:
+                        state = json.loads(r.read())
+                except Exception as e:
+                    state = {"error": repr(e)}
+                done = psql("select count(*) from runs where status = 'done'").strip()
+                state["runs_done"] = int(done) if done.isdigit() else 0
+                return self.reply(json.dumps(state))
+            return self.reply("{}")
+
+    server = ThreadingHTTPServer(("127.0.0.1", CONTROL), H)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+
+def device():
+    types = json.loads(capture(["xcrun", "simctl", "list", "devicetypes", "-j"]))["devicetypes"]
+    rts = [r for r in json.loads(capture(["xcrun", "simctl", "list", "runtimes", "-j"]))["runtimes"]
+           if r.get("isAvailable") and r.get("name", "").startswith("iOS")]
+    rts.sort(key=lambda r: [int(x) for x in re.findall(r"\d+", r.get("version", "0"))])
+    rt = rts[-1]
+    sup = {e.get("identifier") for e in rt.get("supportedDeviceTypes", [])}
+    usable = [k for k in types if not sup or k["identifier"] in sup]
+    pick = None
+    for name in ["iPhone 17 Pro", "iPhone 16 Pro", "iPhone 18 Pro"]:
+        pick = pick or next((k for k in usable if k["name"] == name), None)
+    pick = pick or next(k for k in usable if k["name"].startswith("iPhone"))
+    udid = capture(["xcrun", "simctl", "create", "VOICEQA", pick["identifier"], rt["identifier"]]).strip()
+    say("device", pick["name"], rt["name"], udid)
+    put("device.json", dict(device=pick["name"], runtime=rt["name"], xcode=capture(["xcodebuild", "-version"]).strip()))
+    return udid
+
+
+def xcb(actions, log, nosign=False, timeout=2400):
+    cmd = ["xcodebuild", "-project", "QM.xcodeproj", "-scheme", "VoiceQA", "-destination", "id=" + U,
+           "-derivedDataPath", str(W / "dd"), "QM_BUNDLE_ID=" + BUNDLE]
+    if nosign:
+        cmd.append("CODE_SIGNING_ALLOWED=NO")
+    return run(cmd + actions, cwd=IOS, log=log, timeout=timeout)
+
+
+def tree_state(label):
+    put("tree-%s.json" % label, dict(head=capture(["git", "rev-parse", "HEAD"], cwd=REPO).strip(),
+                                     status=capture(["git", "status", "--short"], cwd=REPO).splitlines(),
+                                     app_sources_vs_pr_head=capture(["git", "diff", "--stat", "e29cbd8852b5c1f8fda1d9d34bc98f661152f6ac", "--", "ios/QM", "plugins", "src"], cwd=REPO).splitlines(),
+                                     voice_js_sha=capture(["shasum", "-a", "256", "ios/QM/Resources/voice.js"], cwd=REPO).strip()))
+
+
+def client():
+    if APP == "main":
+        run(["git", "fetch", "-q", "--depth", "1", "origin", BASE], cwd=REPO)
+        run(["git", "checkout", BASE, "--", "ios/QM"], cwd=REPO)
+    tree_state("app-build")
+    (IOS / "Local.xcconfig").write_text("QM_BASE_URL = http:/$()/localhost:%d\nQM_BUNDLE_ID = %s\n" % (FRONT, BUNDLE))
+    run(["xcodegen", "generate"], cwd=IOS, log=W / "build.log")
+
+
+def evidence():
+    turns = []
+    wire = W / "wire.jsonl"
+    for line in wire.read_text().splitlines() if wire.exists() else []:
+        entry = json.loads(line)
+        if entry.get("path", "").startswith("/api/turn"):
+            turns.append(entry)
+    put("api-turn-requests.json", turns)
+    db = []
+    for q in [
+        "select session_id, seq, kind, author, to_json(text) as text, created_at from items where kind = 'UserMessage' order by created_at",
+        "select session_id, status, to_json(request::jsonb->>'text') as request_text, left(coalesce(result, ''), 300) as result from runs order by created_at",
+    ]:
+        db.append("$ " + q + "\n" + psql(q))
+    (W / "db.txt").write_text("\n".join(db))
+    core = W / "core.log"
+    if core.exists():
+        noisy = re.compile(r"(?i)error|warn|fail|refused|unavailable|missing|not found|extension")
+        secret = re.compile(r"(?i)secret|token|password|authorization|cookie|key=")
+        lines = [l for l in core.read_text(errors="ignore").splitlines() if noisy.search(l) and not secret.search(l)]
+        (W / "core-warnings.log").write_text("\n".join(lines))
+        reqs = [l for l in core.read_text(errors="ignore").splitlines() if "/api/turn" in l or "voice" in l.lower()]
+        (W / "core-voice-lines.log").write_text("\n".join(l for l in reqs if not secret.search(l)))
+
+
+def frames(started):
+    text = "".join(p.read_text(errors="ignore") for p in W.glob("uitest*.log"))
+    marks = re.findall(r"VOICE_QA_T ([0-9.]+) (.*)", text)
+    put("steps.json", [[round(float(t) - started, 1), m] for t, m in marks] if started else marks)
+    put("checks.json", re.findall(r"VOICE_QA_CHECK (PASS|FAIL) (.*)", text))
+    label = re.findall(r"VOICE_QA_BUBBLE_LABEL_BEGIN\n(.*?)\nVOICE_QA_BUBBLE_LABEL_END", text, re.S)
+    put("bubble-label.json", label)
+    for name, tree in re.findall(r"VOICE_QA_TREE_BEGIN (\S+)\n(.*?)\nVOICE_QA_TREE_END", text, re.S):
+        (W / "shots" / (name + ".tree.txt")).write_text(tree)
+
+
+def recorder():
+    raw = W / "call.mov"
+    err = W / "recorder.log"
+    rec = sp.Popen(["xcrun", "simctl", "io", U, "recordVideo", "--codec=h264", "--force", str(raw)],
+                   stdout=sp.DEVNULL, stderr=open(err, "w"))
+    deadline = time.time() + 60
+    while time.time() < deadline and "Recording started" not in err.read_text(errors="ignore"):
+        time.sleep(0.5)
+    return rec, raw, time.time()
+
+
+def main():
+    global U
+    t0 = time.time()
+    put("status.json", dict(phase="start", app=APP, fixture=FIXTURE))
+    path = fixture()
+    err = {}
+
+    def bg():
+        try:
+            backend(path)
+        except Exception as e:
+            err["backend"] = repr(e)
+
+    th = threading.Thread(target=bg)
+    th.start()
+    client()
+    U = device()
+    build = 1
+    for nosign in (False, True):
+        if xcb(["-quiet", "build-for-testing"], W / "build.log", nosign) == 0:
+            build = 0
+            say("built", "nosign" if nosign else "signed")
+            break
+    th.join()
+    put("status.json", dict(phase="built", build=build, backend=err.get("backend", "ok"), secs=int(time.time() - t0)))
+    if build != 0 or err:
+        say("abort", build, err)
+        return
+    run(["xcrun", "simctl", "boot", U])
+    run(["xcrun", "simctl", "bootstatus", U, "-b"], timeout=600)
+    run(["xcrun", "simctl", "ui", U, "appearance", "light"])
+    run(["xcrun", "simctl", "privacy", U, "grant", "microphone", BUNDLE])
+    control()
+    rec, raw, started = recorder()
+    xcb(["test-without-building", "-only-testing:VoiceQAUITests"], W / "uitest.log", timeout=1500)
+    rec.send_signal(signal.SIGINT)
+    try:
+        rec.wait(timeout=60)
+    except sp.TimeoutExpired:
+        rec.kill()
+    if raw.exists():
+        run(["ffmpeg", "-loglevel", "error", "-y", "-i", str(raw), "-vf", "scale=600:-2", "-c:v", "libx264", "-crf", "26",
+             "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(W / "call.mp4")])
+        raw.unlink()
+    frames(started)
+    run("xcrun simctl spawn %s log show --last 15m --style compact --predicate 'process == \"QM\"' > %s" % (U, W / "app-oslog.txt"), timeout=300)
+    evidence()
+    put("status.json", dict(phase="done", secs=int(time.time() - t0)))
+
+
+try:
+    main()
+except Exception as e:
+    say("fatal", repr(e))
+    put("fatal.json", dict(error=repr(e)))
+finally:
+    try:
+        evidence()
+    except Exception as e:
+        say("evidence failed", repr(e))
+    for p in PROCS:
+        p.terminate()
+    run("sudo pkill -f voice_stub.py || true")
+    if U:
+        run(["xcrun", "simctl", "shutdown", U])
+    for name in ["dd", "pg", "tls"]:
+        shutil.rmtree(W / name, ignore_errors=True)
+    for name in ["npm.log", "brew.log", "core.log.pid", "core.log"]:
+        (W / name).unlink(missing_ok=True)
