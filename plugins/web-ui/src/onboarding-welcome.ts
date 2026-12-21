@@ -92,11 +92,12 @@ export class OnboardingWelcome extends LitElement {
   private slackLinked = false;
   private workspaceRetry: ReturnType<typeof setTimeout> | undefined;
   private realReturn: ConnectionAttempt | null = null;
-  private retryReplacement: ConnectionAttempt | "restart" | null = null;
-  private recheckConnections = () => {
-    if (this.retryReplacement && this.retryReplacement !== "restart") this.realReturn = this.retryReplacement;
+  private pendingSwitches = new Map<string, { attempt: ConnectionAttempt; reconnect: boolean }>();
+  private recheckSwitch(attempt: ConnectionAttempt): void {
+    this.realReturn = attempt;
+    this.returnAccount = attempt.accountId;
     void this.loadConnections();
-  };
+  }
   private connectionsController?: AbortController;
   private restoreScrollTop: number | null = null;
   private returnError = "";
@@ -296,7 +297,6 @@ export class OnboardingWelcome extends LitElement {
     name: string,
     replacementId?: string,
   ): Promise<boolean | "unverified" | "restart"> {
-    this.retryReplacement = null;
     this.disconnecting = account.id;
     this.connectionError = "";
     this.requestUpdate();
@@ -323,6 +323,8 @@ export class OnboardingWelcome extends LitElement {
         throw new Error(`Could not disconnect ${name}. Please try again.`);
       }
       this.connections = this.connections.filter((candidate) => candidate.id !== account.id);
+      for (const [original, pending] of this.pendingSwitches)
+        if (original === account.id || pending.attempt.accountId === account.id) this.pendingSwitches.delete(original);
       return true;
     } catch (error) {
       if (replacementId && account.toolkit === "gmail") {
@@ -352,7 +354,10 @@ export class OnboardingWelcome extends LitElement {
           description: "",
           popularity: 0,
         };
+        const pending = this.pendingSwitches.get(account.id);
         const stale = Boolean(account.missingScopes?.length);
+        const state = stale ? "Needs new permissions" : "Connected";
+        const busy = Boolean(this.authorizing || this.disconnecting);
         return html`<li class=${stale ? "stale" : ""}>
           ${connectorLogo(service.id, service.logoUrl)}
           <span class="connection-connected-name"
@@ -360,17 +365,15 @@ export class OnboardingWelcome extends LitElement {
             >${account.displayName ? html`<small>${account.displayName}</small>` : nothing}</span
           >
           <span class="connection-connected-state"
-            >${icon(stale ? TriangleAlert : Check, 13)}${stale ? "Needs new permissions" : "Connected"}</span
+            >${icon(pending || stale ? TriangleAlert : Check, 13)}${pending ? "Verification pending" : state}</span
           >
           ${
             account.id
               ? html`<span class="connection-connected-actions"
-                  >${connectionActions(
+                  >${pending && !pending.reconnect ? html`<button class="kc-text-action" type="button" aria-label=${`Check ${service.name} again`} ?disabled=${busy} @click=${() => this.recheckSwitch(pending.attempt)}>Check again</button>` : nothing}${connectionActions(
                     service.name,
-                    Boolean(this.authorizing || this.disconnecting),
-                    stale || (this.retryReplacement === "restart" && account.id === this.retryService?.replaces)
-                      ? () => void this.authorize(service, account.id)
-                      : undefined,
+                    busy,
+                    (pending?.reconnect ?? stale) ? () => void this.authorize(service, account.id) : undefined,
                     () => this.confirmDisconnect(account, service.name),
                   )}</span
                 >`
@@ -408,9 +411,8 @@ export class OnboardingWelcome extends LitElement {
       disconnect: sole && (() => this.confirmDisconnect(sole, service.name)),
       add: removable.length ? () => void this.authorize(service) : undefined,
       recheck:
-        (problem && (!checked || (this.retryReplacement && this.retryReplacement !== "restart"))) ||
-        (!this.preview && this.connectionOutcome === "failed")
-          ? this.recheckConnections
+        (!checked && problem) || (!this.preview && this.connectionOutcome === "failed")
+          ? () => void this.loadConnections()
           : undefined,
     })}${removable.length > 1 && !this.disconnecting ? this.accountRows(removable) : nothing}`;
   }
@@ -453,7 +455,7 @@ export class OnboardingWelcome extends LitElement {
           );
           const removed = !replaced || (await this.disconnect(replaced, attempt.service.name, attempt.accountId));
           if (removed === "unverified" || removed === "restart") {
-            this.retryReplacement = removed === "restart" ? "restart" : attempt;
+            this.pendingSwitches.set(replaced!.id, { attempt, reconnect: removed === "restart" });
             this.connectionOutcome = "";
           } else {
             completeConnectionReturn(this.previewUser(), attempt.state);
@@ -768,7 +770,7 @@ export class OnboardingWelcome extends LitElement {
                     </div>`
                   : nothing
               }
-              ${this.connectionError && !this.error && !this.loading ? html`<div class="welcome-connection-status" role="status">${this.connectionError} ${this.retryReplacement === "restart" ? nothing : html`<button class="btn" @click=${this.recheckConnections}>Check again</button>`}</div>` : nothing}
+              ${this.connectionError && !this.error && !this.loading ? html`<div class="welcome-connection-status" role="status">${this.connectionError} ${this.pendingSwitches.size ? nothing : html`<button class="btn" @click=${() => void this.loadConnections()}>Check again</button>`}</div>` : nothing}
               ${!this.preview && this.connectionOutcome === "failed" ? html`<button class="btn" @click=${() => void this.loadConnections()}>Check again</button>` : nothing}
               ${connectedAccounts.length ? this.accountRows(connectedAccounts) : nothing}
               <div class="welcome-picker" ?inert=${Boolean(this.authorizing)}></div>

@@ -51,7 +51,8 @@ test("a verified reconnect removes the replaced connection, and lists both when 
     assert.ok(status()?.includes("Could not confirm"));
     widget.querySelector<HTMLButtonElement>('[aria-label="Check Gmail again"]')!.click();
     await settle(() => status()?.includes("Try again.") === true);
-    assert.match(rows()[0]!.textContent ?? "", /Gmail\s*Needs new permissions/);
+    assert.match(rows()[0]!.textContent ?? "", /Verification pending/);
+    assert.doesNotMatch(rows()[0]!.textContent ?? "", /Reconnect/);
     assert.equal(widget.querySelector(".connection-card > .connection-card-actions .kc-text-action"), null);
     items[0]!.missingScopes = [];
     widget.querySelector<HTMLButtonElement>('[aria-label="Check Gmail again"]')!.click();

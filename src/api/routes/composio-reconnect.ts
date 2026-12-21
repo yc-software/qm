@@ -74,13 +74,14 @@ export async function gmailReplacementFailure(
     "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=1&q=in%3Ainbox&fields=resultSizeEstimate",
   );
   if (inbox.status !== 200) {
+    let message = "Could not check the new Gmail inbox. Both connections were kept. Try again.";
+    if (inbox.insufficient) message = "Both connections were kept. Reconnect and allow Gmail inbox access.";
+    else if (inbox.status === 401) message = "Both connections were kept. Reconnect to sign in to Gmail again.";
     return {
       reason: "inbox_unavailable",
       status: Number(inbox.status),
-      reconnect: inbox.insufficient,
-      message: inbox.insufficient
-        ? "Both connections were kept. Reconnect and allow Gmail inbox access."
-        : "Could not check the new Gmail inbox. Both connections were kept. Try again.",
+      reconnect: inbox.insufficient || inbox.status === 401,
+      message,
     };
   }
   const count = inbox.data?.resultSizeEstimate;

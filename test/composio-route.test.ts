@@ -1764,6 +1764,8 @@ test("Gmail reconnects verify identity and inbox access before approval and remo
   assert.equal(denied.data.reason, "inbox_unavailable");
   assert.equal(denied.data.status, 403);
   assert.equal(denied.data.reconnect, false);
+  f.replies.push(old, current, identity, identity, { status: 401 });
+  assert.equal((await f.invoke(path, retire)).data.reconnect, true);
   assert.ok(denied.data.message.includes("Try again"));
   f.replies.push(old, current, identity, identity, insufficientScope);
   const insufficient = await f.invoke(path, retire);
