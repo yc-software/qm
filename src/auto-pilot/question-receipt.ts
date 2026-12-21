@@ -1,3 +1,4 @@
+import { USER_KINDS } from "../sessions/items.ts";
 import { rejectedBeforeSend } from "../agent/agent-tools/surface-validation.ts";
 import { batchPostMessageArgs } from "../slack/delivery.ts";
 import { slackPostText } from "../slack/messaging.ts";
@@ -15,6 +16,11 @@ export function singleSlackPost(raw: string) {
 
 const card = (row: "x" | "d") =>
   `(${row}.destination ?| ARRAY['keychainAskId','commandApprovalId','deploymentAccess'])`;
+const distinctRecipient = `EXISTS (
+  SELECT 1 FROM user_links recipient JOIN user_links owner ON owner.tenant_id=recipient.tenant_id
+  WHERE recipient.tenant_id=$1 AND recipient.alias_id=x.destination->>'target'
+    AND owner.alias_id=q.json->>'actorId' AND recipient.user_id<>owner.user_id
+)`;
 const channelRoute = "^[CDG][A-Z0-9]+(:[0-9]+[.][0-9]+)?$";
 const dmRoute = "^dm:D[A-Z0-9]+(:[0-9]+[.][0-9]+)?$";
 const acknowledged = (row: "x" | "d") => `(${row}.delivered_at BETWEEN ${row}.created_at AND b.replied
@@ -30,7 +36,7 @@ export const questionReceipt = `(
   WITH transcript AS (
     SELECT i.seq,i.turn_id,i.kind,i.call_id,i.created_at,i.body,i.text,i.variant,i.is_error
     FROM items i WHERE i.tenant_id=$1 AND i.session_id=b.session
-      AND i.kind IN ('UserMessage','SteeringMessage','Retraction','ToolCall','ToolResult','AgentMessage','Error')
+      AND (i.kind IN ${USER_KINDS} OR i.kind IN ('Retraction','ToolCall','ToolResult','AgentMessage','Error'))
       AND i.seq>(q.json->'boundary'->>'seq')::bigint AND i.seq<b.reply_seq
   ), posts AS (
     SELECT i.seq, i.turn_id, i.kind, i.call_id, i.created_at,i.body,
@@ -76,7 +82,7 @@ export const questionReceipt = `(
   FROM posts p JOIN runs r ON r.tenant_id=$1 AND r.id=p.turn_id::text
   LEFT JOIN confirmed d ON d.seq=p.seq
   WHERE q.json->'boundary'->>'session'=b.session
-    AND NOT EXISTS (SELECT 1 FROM transcript WHERE kind IN ('UserMessage','SteeringMessage','Retraction','Error') OR variant='files_delivered')
+    AND NOT EXISTS (SELECT 1 FROM transcript WHERE kind IN ${USER_KINDS} OR kind IN ('Retraction','Error') OR variant='files_delivered')
     AND NOT EXISTS (
       SELECT 1 FROM transcript t WHERE t.kind='ToolResult'
         AND (t.body->>'action' IN ('post','reach','edit','delete') OR t.body ? 'deliveryId')
@@ -102,11 +108,7 @@ export const questionReceipt = `(
         AND x.idempotency_key IS DISTINCT FROM 'ask:'||(x.destination->>'keychainAskId')||':resolved'
         AND LEAST(x.created_at,x.delivered_at)<=b.replied
         AND (x.delivered_at IS NULL OR x.delivered_at>=(q.json->>'at')::bigint)
-        AND ((x.destination->>'type'='principal' AND NOT EXISTS (
-          SELECT 1 FROM user_links recipient JOIN user_links owner ON owner.tenant_id=recipient.tenant_id
-          WHERE recipient.tenant_id=$1 AND recipient.alias_id=x.destination->>'target'
-            AND owner.alias_id=q.json->>'actorId' AND recipient.user_id<>owner.user_id
-        )) OR x.recipient_thread_ref=r.session_id
+        AND ((x.destination->>'type'='principal' AND NOT ${distinctRecipient}) OR x.recipient_thread_ref=r.session_id
           OR x.destination->>'target'=r.session_id OR x.provenance->>'sourceSessionId'=b.session)
     )
     AND q.id='chat-pr-question:'||r.id AND r.session_id=q.json->>'threadRef' AND r.status='done'
@@ -171,7 +173,7 @@ export const questionReceipt = `(
               AND d.message_ts IN (x.message_ts,x.destination->'edit'->>'messageTs',x.destination->'delete'->>'messageTs',x.destination->>'editRef'))
             OR (x.destination->>'type'='principal' AND r.request::jsonb->'conversation'->>'kind'='dm'
               AND (x.destination->'delete'->>'messageTs'=d.message_ts OR
-                ((NOT ${card("x")} AND ${acknowledged("x")} AND x.recipient_thread_ref ~ '${dmRoute}'
+                (NOT (${card("x")} AND ${distinctRecipient}) AND (NOT ${card("x")} AND ${acknowledged("x")} AND x.recipient_thread_ref ~ '${dmRoute}'
                     AND ${separateRoute("substr(x.recipient_thread_ref,4)")}) IS NOT TRUE
                   AND LEAST(x.created_at,x.delivered_at)<=b.replied
                   AND (x.destination ? 'keychainAskId' OR NULLIF(x.destination->'delete'->>'messageTs','') IS NULL)

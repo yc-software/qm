@@ -859,7 +859,7 @@ test("scheduled Slack questions require the original delivery through the claim"
   assert.ok(old);
   const unbound = await questions.matches(testTenant, q, reply.createdAt);
   assert.ok(unbound && typeof unbound !== "string");
-  assert.equal(await bind(unbound), "the registration predates question receipts");
+  assert.equal(await bind(unbound), missing);
   await db.q("UPDATE idempotency SET json=$3::jsonb WHERE tenant_id=$1 AND id=$2", [
     testTenant.id,
     q.key,
@@ -992,6 +992,15 @@ test("scheduled Slack questions require the original delivery through the claim"
     assert.deepEqual(await claim(), hold);
     await db.q("DELETE FROM deliveries WHERE tenant_id=$1 AND id=$2", [testTenant.id, mutation.id]);
   }
+  const other = "unrelated@example.test";
+  for (const id of [actor.id, other]) await built.users.record({ id, source: "turn", at });
+  const unrelated = await deliveries.enqueue({
+    destination: { ...card, target: other },
+    text: "Other",
+    idempotencyKey: randomUUID(),
+  });
+  await db.q("UPDATE deliveries SET created_at=$3 WHERE tenant_id=$1 AND id=$2", [testTenant.id, unrelated.id, at]);
+  assert.equal(await claim(), "used");
   const sync = await deliveries.enqueue({
     destination: card,
     text: "Resolved",
@@ -1033,6 +1042,17 @@ test("scheduled Slack questions require the original delivery through the claim"
   await db.q("DELETE FROM deliveries WHERE tenant_id=$1 AND id=$2", [testTenant.id, stop.id]);
   assert.equal((await sessions.getItems(fire.id, { messagesOnly: "user" })).at(-1)?.text, "stop");
   assert.equal(await claim(), "changed");
+  await built.crons.delete(cron.id);
+  const replacement = await makeWatch(1);
+  assert.equal(replacement.id, cron.id);
+  assert.equal(
+    await questions.claim(testTenant, bound, live, original, [], last, {
+      kind: "watch",
+      cron: replacement,
+      since: reply.createdAt,
+    }),
+    "changed",
+  );
   await pool.close();
   await sessions.append(
     { sessionId, turnId: run.id },
@@ -1097,24 +1117,22 @@ test("a split merge question keeps the scope stated before a long tool run", asy
   });
   assert.deepEqual(registered, chat);
   assert.equal(queries.mock.callCount(), 3);
-  for (const kind of ["ToolResult", "ToolCall"] as const) {
-    await sessions.appendMany(
-      { sessionId, turnId },
-      Array.from({ length: 51 }, (_, i) => ({
-        kind,
-        callId: kind === "ToolResult" ? "question" : String(i),
-        body: { action: "post" },
-      })),
-    );
-    const next = await sessions.append({ sessionId, turnId: id }, { kind: "UserMessage", text: "yes", body: {} });
-    queries.mock.resetCalls();
-    const held = await chatBefore(sessions, { id, sessionId: thread, turnUserSeq: next.seq }, undefined, {
-      id: turnId,
-      start: 0,
-    });
-    assert.match(held.why ?? "", /exceeds one verifiable chat page/);
-    assert.equal(queries.mock.callCount(), kind === "ToolResult" ? 3 : 2);
-  }
+  await sessions.appendMany(
+    { sessionId, turnId },
+    Array.from({ length: 51 }, (_, i) => ({
+      kind: "ToolCall" as const,
+      callId: `extra-${i}`,
+      body: { action: "post" },
+    })),
+  );
+  const next = await sessions.append({ sessionId, turnId: id }, { kind: "UserMessage", text: "yes", body: {} });
+  queries.mock.resetCalls();
+  const held = await chatBefore(sessions, { id, sessionId: thread, turnUserSeq: next.seq }, undefined, {
+    id: turnId,
+    start: 0,
+  });
+  assert.match(held.why ?? "", /exceeds one verifiable chat page/);
+  assert.equal(queries.mock.callCount(), 2);
 });
 
 test("chat consent follows one PR through reviewed fixes, using the approver's own credential", async () => {

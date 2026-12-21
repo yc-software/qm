@@ -100,7 +100,6 @@ export function createMergeQuestionStore(pg: PgPool) {
       saved AS (UPDATE idempotency q SET json=q.json || jsonb_build_object('receipt',verified.receipt) FROM verified
         WHERE q.tenant_id=$1 AND q.id=$2 AND q.json=$3::jsonb AND NOT (q.json ? 'receipt') RETURNING verified.receipt)
         SELECT COALESCE((SELECT receipt FROM saved),(SELECT receipt FROM verified WHERE receipt=$3::jsonb->'receipt')) AS receipt, $3::jsonb->'boundary'->'seq' AS boundary, CASE
-          WHEN NOT ($3::jsonb ? 'boundary') THEN 'the registration predates question receipts'
           WHEN NOT EXISTS (SELECT 1 FROM proof) THEN 'the question registration changed'
           WHEN (SELECT receipt FROM proof) IS NULL THEN 'there is no unique verified delivery for this question'
           WHEN (SELECT receipt->>'digest' FROM proof)<>ALL($7::text[]) THEN 'the question text differs from the delivered post'

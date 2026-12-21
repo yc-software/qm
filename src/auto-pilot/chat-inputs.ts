@@ -1,12 +1,14 @@
+import { USER_KINDS } from "../sessions/items.ts";
 import { jsonbStringify } from "../util/text.ts";
 import type { ChatInputSelector } from "../runs/run-signal-store.ts";
 
 export function chatInputs(selector: ChatInputSelector) {
   const watch = selector.kind === "watch";
   const since = `($4::jsonb->>'since')::bigint`;
-  const threads = watch
-    ? `($3::text[] || ARRAY(SELECT thread_ref FROM cron_fires WHERE tenant_id=$1 AND cron_id=($4::jsonb->>'cronId') AND fired_at>=${since}))`
-    : `$3::text[]`;
+  const fireThreads = watch
+    ? `fire_threads AS MATERIALIZED (SELECT thread_ref FROM cron_fires WHERE tenant_id=$1 AND cron_id=($4::jsonb->>'cronId') AND fired_at>=${since}),`
+    : "";
+  const threads = watch ? `($3::text[] || ARRAY(SELECT thread_ref FROM fire_threads))` : `$3::text[]`;
   const interruption = `AND NOT COALESCE(
                request::jsonb @> '{"surface":"cron","origin":{"kind":"automation","fire":true}}'
                AND NOT (request::jsonb ? 'approval') AND NOT (request::jsonb->'origin' ? 'mixedAmbientBatch'),false)`;
@@ -23,7 +25,7 @@ export function chatInputs(selector: ChatInputSelector) {
     : `SELECT id, seq, status, request::jsonb, created_at FROM runs
            JOIN jsonb_each_text($4::jsonb) t ON id=t.key AND turn_user_seq=t.value::bigint
            WHERE tenant_id=$1 AND session_id=($3::text[])[1] AND status='done' AND NOT (id=ANY($2::text[]))`;
-  const sql = `WITH active AS (
+  const sql = `WITH ${fireThreads} active AS (
            SELECT id, seq, status, request::jsonb AS req, created_at
            FROM runs r WHERE tenant_id=$1 AND session_id=ANY(${threads}) AND status IN ('pending','running')
              AND NOT (id=ANY($2::text[])) ${watch ? interruption : ""}
@@ -39,7 +41,7 @@ export function chatInputs(selector: ChatInputSelector) {
              UNION ALL SELECT i.session_id,i.seq,'done',NULL::jsonb,floor(extract(epoch FROM i.created_at)*1000)::bigint
              FROM sessions s JOIN items i ON i.tenant_id=s.tenant_id AND i.session_id=s.id
              WHERE s.tenant_id=$1 AND s.thread_ref=ANY(${threads}) AND s.thread_ref<>($3::text[])[1]
-               AND i.kind IN ('UserMessage','SteeringMessage') AND i.created_at>=to_timestamp(${since}/1000.0)
+               AND i.kind IN ${USER_KINDS} AND i.created_at>=to_timestamp(${since}/1000.0)
                AND (i.body->>'speakerId' IS NOT NULL OR i.body @> '{"slackReplyReceipt":true}'
                  OR (i.kind='SteeringMessage' AND i.author IS NOT NULL))`
                : ""

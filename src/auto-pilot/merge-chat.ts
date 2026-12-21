@@ -138,8 +138,9 @@ export async function followUps(
       sinceSeq: reply.seq,
       ...(beforeSeq === undefined ? {} : { beforeSeq }),
       messagesOnly: "user",
-      limit: CHAT_PAGE,
+      limit: watch ? 1 : CHAT_PAGE,
     });
+    if (watch && page.at(-1)?.seq !== reply.seq) return { why: "the original reply has follow-ups" };
     const first = page[0]?.seq;
     if (first === undefined || (beforeSeq !== undefined && first >= beforeSeq))
       return { why: "Incomplete follow-up evidence" };
@@ -164,7 +165,6 @@ export async function followUps(
   const runIds = [replied.id, run.id],
     threadRefs = [replied.sessionId, run.sessionId];
   if (watch) {
-    if (later.length || lastUserItem?.seq !== original.seq) return { why: "the original reply has follow-ups" };
     const selector = { ...watch, since: Math.min(watch.since, replied.createdAt) };
     const inputs = phase === "claim" ? [] : await signals.chatSignals(tenant, runIds, threadRefs, selector);
     const interruption = inputs[0];
