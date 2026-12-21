@@ -2601,7 +2601,7 @@ export function buildApp(
   });
   const watchers = createWatchers({
     workers: config.workers,
-    store: artifactMap<Watcher>("watchers"),
+    store: createPostgresMap<Watcher>(pgArtifactMap.pool, "watchers", [], { versioned: false }),
     pg: pgArtifactMap.pool,
     enqueue: jobQueue.enqueueCheck,
     errors,
