@@ -1,6 +1,7 @@
 import { tenantTest as test } from "./support/tenant-test.ts";
 import assert from "node:assert/strict";
 import { createMcpServerStore, type McpServer } from "../src/mcp/mcp-server-store.ts";
+import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
 import { createMcpToolService, mcpPublicOAuthClients } from "../src/mcp/mcp-tool-service.ts";
 import {
   authorizeUrl,
@@ -12,6 +13,8 @@ import {
 } from "../src/connectors/oauth.ts";
 import { loopbackFetch, startMcpTestServer } from "./support/mcp-test-server.ts";
 import { testMap } from "./support/test-database.ts";
+
+const mcpKey = deriveConnectorKey("mcp-test-encryption-key");
 
 const HOST = "mcp.example.com";
 
@@ -86,7 +89,7 @@ test("oauth-user servers register a PKCE public client that exchanges and refres
 });
 
 test("oauth-user tools offer a sign-in link until the caller connects, then use only their token", async (t) => {
-  const store = createMcpServerStore(testMap<McpServer>());
+  const store = createMcpServerStore(testMap<McpServer>(), mcpKey);
   const tokens = new Map<string, string>();
   const tools = [{ name: "search", description: "Search", inputSchema: { type: "object" as const } }];
   let adminDisables = false;
@@ -180,7 +183,7 @@ test("oauth-user tools offer a sign-in link until the caller connects, then use 
 });
 
 test("a catalog the caller has not connected answers with its sign-in link, not an approval error", async (t) => {
-  const store = createMcpServerStore(testMap<McpServer>());
+  const store = createMcpServerStore(testMap<McpServer>(), mcpKey);
   const userTokens = {
     connectorAccessToken: async () => null,
     connectorTokenStatus: async () => ({ connected: false }),
@@ -195,7 +198,7 @@ test("a catalog the caller has not connected answers with its sign-in link, not 
 });
 
 test("stored oauth-user tools survive a restart but stay hidden from callers whose connection needs repair", async (t) => {
-  const store = createMcpServerStore(testMap<McpServer>());
+  const store = createMcpServerStore(testMap<McpServer>(), mcpKey);
   await store.put(oauthServer({ tools: [{ name: "search", description: "Search", inputSchema: { type: "object" } }] }));
   const statuses: Record<string, { connected: boolean; needsReconnect?: boolean }> = {
     "internal:alice": { connected: true },
