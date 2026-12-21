@@ -187,6 +187,7 @@ test("a private watch batches new posts per owner and rechecks channel membershi
 test("only the owner can approve a feed, replay is safe and pausing retains its checkpoint", async (t) => {
   const { b, call, approve, start, current, fires } = await client(t);
   await b.featureFlags.setEnabled("inbox_loops", composioCap.scopeId, false, "test");
+  assert.deepEqual(await (await call()).json(), { gmail: { configured: true, topic: gmailPubSub.topic }, watches: [] });
   assert.equal((await call({}, {}, "/v1/gmail/push")).status, 401);
   assert.equal((await call({}, {}, "/v1/composio/push")).status, 401);
   for (const extra of [
@@ -426,6 +427,8 @@ test("a standing grant wakes its delegate in that group only and stops on revoca
 
 test("a signed app delivery triggers a history batch on the approved account without direct push", async (t) => {
   const { b, base, start, call, approve, fires, current } = await client(t, true);
+  assert.deepEqual(await (await call()).json(), { gmail: { configured: false, webhook: true }, watches: [] });
+  assert.equal((await call(setup)).status, 409);
   await start();
   await b.featureFlags.setEnabled("watch_without_approval", composioCap.scopeId, true, "admin");
   await b.keychain!.save({
@@ -557,6 +560,9 @@ test("a signed app delivery triggers a history batch on the approved account wit
   const requests = (await fires()).map((r) => r.request.text);
   for (const id of ["msg1", "msg2", "msg3", "msg4"])
     assert.equal(requests.filter((text) => text.includes(id)).length, 1);
+  await approve({ source: body.source, instruction: null });
+  assert.equal((await current())?.enabled, false);
+  assert.equal(registrations, 2);
 });
 
 test("mail cursors preserve exact integers", () => {

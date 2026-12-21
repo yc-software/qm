@@ -26,16 +26,16 @@ export const checkMinutes = 10;
 const renewAhead = 86_400_000;
 const host = "gmail.googleapis.com";
 
-type PushConfig = Pick<Config, "gmailPubSub" | "composioWebhookSecret" | "publicUrl" | "workers">;
-export const feedAvailable = (
-  config: Pick<PushConfig, "gmailPubSub" | "composioWebhookSecret">,
-  source: z.infer<typeof mailbox>,
-) =>
-  "webhook" in source && source.webhook
-    ? Boolean(config.composioWebhookSecret)
-    : Boolean(
-        config.gmailPubSub && (!("topic" in source) || !source.topic || config.gmailPubSub.topic === source.topic),
-      );
+type FeedConfig = Pick<Config, "gmailPubSub" | "composioWebhookSecret">;
+type PushConfig = FeedConfig & Pick<Config, "publicUrl" | "workers">;
+export const mailboxRoute = (email: string) => `gmail:${email}`;
+export function gmailOptions({ gmailPubSub, composioWebhookSecret }: FeedConfig, group = false) {
+  return {
+    configured: Boolean(gmailPubSub),
+    topic: group ? undefined : gmailPubSub?.topic,
+    ...(!group && composioWebhookSecret && { webhook: true }),
+  };
+}
 
 async function grantedInbox(
   deps: ConnectionContext["deps"],
@@ -62,6 +62,21 @@ async function grantedInbox(
   return { access: materialized.env[0].value, credential: credentialHandle(credential), commit };
 }
 
+export function gmailSetup(config: FeedConfig, source: z.infer<typeof mailbox>) {
+  const topic = "topic" in source ? source.topic : undefined;
+  const webhookAccount = "webhook" in source && source.webhook ? source.accountId : undefined;
+  const feed = gmailOptions(config);
+  const available = webhookAccount ? feed.webhook : feed.configured && (!topic || feed.topic === topic);
+  let registration;
+  if (webhookAccount)
+    registration = {
+      start: "Enable the app’s inbox trigger (may deliver full emails to this server even while paused) for",
+      pause: "Pause local checks only (the app trigger stays active) for",
+    };
+  else if (topic) registration = { start: "Allow registration and renewal (may replace an existing feed) for" };
+  return { topic, webhookAccount, registration, error: available ? undefined : "gmail_push_unavailable" };
+}
+
 export function inboxConnection(deps: ConnectionContext["deps"], config: PushConfig) {
   return async (
     tenant: Tenant,
@@ -70,8 +85,8 @@ export function inboxConnection(deps: ConnectionContext["deps"], config: PushCon
     scope = personalScope(owner),
   ): Promise<Subscription> => {
     const { email, kind } = source;
-    const topic = "topic" in source ? source.topic : undefined;
-    if (!feedAvailable(config, source)) throw new Error("Gmail push is not configured for this feed.");
+    const { topic, webhookAccount, error } = gmailSetup(config, source);
+    if (error) throw new Error("Gmail push is not configured for this feed.");
     const grant = "grantId" in source ? await grantedInbox(deps, tenant, owner, scope, source.grantId) : undefined;
     const accountId = "accountId" in source ? source.accountId : undefined;
     const app = isProxyAccount(accountId) ? await appConnection(deps, tenant, owner, accountId, "gmail") : null;
@@ -86,10 +101,10 @@ export function inboxConnection(deps: ConnectionContext["deps"], config: PushCon
       async start(cursor) {
         const watch = topic ? await registerGmailWatch(request, topic) : undefined;
         let route;
-        if ("webhook" in source && source.webhook) {
+        if (webhookAccount) {
           if (!app || !config.publicUrl || !config.composioWebhookSecret)
             throw new Error("Public URL and signing secret required for app triggers");
-          route = await subscribeInbox(app, source.accountId, config.composioWebhookSecret, config.publicUrl);
+          route = await subscribeInbox(app, webhookAccount, config.composioWebhookSecret, config.publicUrl);
         }
         return {
           ...(route && { route }),

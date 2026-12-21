@@ -5,13 +5,26 @@ import type { IngestEvent } from "../surface-cache/types.ts";
 import { shouldProcessMessage } from "../slack/message-gating.ts";
 import type { ScopeId } from "../types.ts";
 import type { ConnectionContext } from "../api/routes/composio.ts";
-import { mailbox, inboxConnection } from "./gmail-watch.ts";
+import type { ApiCtx } from "../api/routes/route.ts";
+import { workspaceTeamId } from "../api/routes/slack-native.ts";
+import { gmailOptions, gmailSetup, inboxConnection, mailbox, mailboxRoute } from "./gmail-watch.ts";
 import type { Config } from "../config.ts";
 
 const channel = z.strictObject({ kind: z.literal("slack"), teamId: z.string().min(1), channelId: z.string().min(1) });
 export const watchSource = z.union([mailbox, channel]);
 export type WatchSource = z.infer<typeof watchSource>;
-export const mailboxRoute = (email: string) => `gmail:${email}`;
+
+export async function watchAccounts(ctx: ApiCtx) {
+  if (ctx.url.searchParams.get("accounts") === "slack") return { teamId: (await workspaceTeamId(ctx)) ?? null };
+}
+export const watchOptions = (deps: ApiCtx["deps"], group: boolean) => ({ gmail: gmailOptions(deps, group) });
+
+export async function watchSetup(ctx: ApiCtx, source: WatchSource, enabling: boolean) {
+  if (source.kind === "gmail") return gmailSetup(ctx.deps, source);
+  const wrongTeam = enabling && source.teamId !== (await workspaceTeamId(ctx));
+  return { registration: undefined, error: wrongTeam ? "wrong_workspace" : undefined };
+}
+
 const channelRoute = (team: string, channel: string) => `slack:${team}:${channel}`;
 export const watchRoute = (source: WatchSource) =>
   source.kind === "gmail" ? mailboxRoute(source.email) : channelRoute(source.teamId, source.channelId);

@@ -7,7 +7,8 @@ import { composioAuthorizeRoutes } from "./composio-authorize.ts";
 import { composioCallbackRoutes } from "./composio-callback.ts";
 import { composioTwitterMediaRoutes } from "./composio-twitter-media.ts";
 import { composioProxyRoutes } from "./composio-proxy.ts";
-import { appPushRoute, gmailPushRoute, watcherRoutes } from "./watchers.ts";
+import { watcherRoutes } from "./watchers.ts";
+import { gmailPushRoutes } from "./gmail-push.ts";
 import { loopIngressRoutes, loopIngressRawRoutes } from "./loop-ingress.ts";
 import { sendJson } from "../http.ts";
 import { type ApiCtx, type BaseCtx, type Route } from "./route.ts";
@@ -108,8 +109,7 @@ export const rawRoutes: ReadonlyArray<Route<BaseCtx>> = [
   { match: (_m, p) => p.startsWith(GIT_HTTP_BROKER_PREFIX), auth: { aud: "credential-broker" }, handle: brokerGitHttp },
   ...appRawRoutes,
   ...blobRoutes,
-  gmailPushRoute,
-  appPushRoute,
+  ...gmailPushRoutes,
   ...webhookRawRoutes,
   ...loopIngressRawRoutes,
 ];
