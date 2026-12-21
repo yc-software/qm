@@ -59,9 +59,13 @@ export function latestSeq(page: TranscriptPage): number | null {
 
 export function withNewerItems(loaded: TranscriptPage, newer: TranscriptPage): TranscriptPage {
   const latest = latestSeq(loaded) ?? -1;
+  const replaced = new Set(newer.items.map((item) => item.replacesSeq));
   return {
     ...newer,
-    items: [...loaded.items, ...newer.items.filter((item) => item.seq > latest)],
+    items: [
+      ...loaded.items.filter((item) => !replaced.has(item.seq)),
+      ...newer.items.filter((item) => item.seq > latest),
+    ],
     earlierItems: loaded.earlierItems,
   };
 }

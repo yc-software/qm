@@ -15,9 +15,10 @@ import type {
   Conversation,
   Principal,
   PendingApprovalRecord,
-  TurnRequest,
+  TurnRequestFields,
   TurnResult,
 } from "../../types.ts";
+import type { SurfaceClient } from "../../../plugins/chassis/src/client-surface.ts";
 import type { SurfaceContextQuery, SurfaceContextResult } from "../../reach/reach.ts";
 import type { TurnOrigin } from "../turn-origin.ts";
 import type { IdentityService } from "../../identity/identity-service.ts";
@@ -72,16 +73,15 @@ import type { ChannelPolicyStore } from "../../surface-cache/channel-policy-stor
 import type { SurfaceCache } from "../../surface-cache/types.ts";
 import type { SurfaceRegistry } from "../../surfaces/registry.ts";
 import type { Tenant } from "../../tenants/context.ts";
+import type { InProcessApi } from "../../tools/self-api.ts";
 
-export interface OrchestratorInput extends Omit<
-  TurnRequest,
-  "surface" | "actor" | "conversation" | "spawned" | "async" | "modelAccount"
+export type OrchestratorInput = OrchestratorInputFields & SurfaceClient;
+
+interface OrchestratorInputFields extends Omit<
+  TurnRequestFields,
+  "actor" | "conversation" | "spawned" | "async" | "modelAccount" | "midTurn" | "surfaceBriefing"
 > {
   modelAccount?: ModelAccount;
-  surface?: string;
-  privateSessionMessage?: true;
-  delegatingRunId?: string;
-  sessionMessageDepth?: number;
   actor: Principal;
   conversation: Conversation;
   origin: TurnOrigin;
@@ -96,30 +96,30 @@ export interface OrchestratorInput extends Omit<
   shutdown?: AbortSignal;
   park?: TurnPark;
   sessionParticipantIds?: readonly string[];
-  scopeVersion?: string;
   swarm?: SwarmTurn;
   swarmGoal?: GoalCreateInput & { assignedAt: number };
   trace?: TraceCarrier;
 }
 
 export interface OrchestratorDeps {
-  admittedWork?: AdmittedWork;
+  admittedWork: AdmittedWork;
   externalSlackPolicies?: ExternalSlackPolicies;
   swarms?: SwarmService;
-  refreshModels?: () => Promise<void>;
+  refreshModels: () => Promise<void>;
   identity: IdentityService;
   users: Pick<UserStore, "record" | "markApps">;
   resolution: ResolutionService;
   config: ScopedConfigStore;
   defaultTurnWallClockMs: number;
   userModelCredentials?: UserModelCredentialStore;
+  ownModelProviders?: () => Promise<ReadonlySet<string>>;
   brandingDefault?: OrgBranding;
   surfaces: SurfaceRegistry;
-  resolveSessionRuntime?: (route: SessionRoute) => Promise<RuntimeChoice>;
+  resolveSessionRuntime: (route: SessionRoute) => Promise<RuntimeChoice>;
   sessions: SessionStore;
-  sessionStateBus?: SessionStateBus;
-  uiState?: UiStateStore;
-  sessionSyscalls?: SessionSyscallsFactory;
+  sessionStateBus: SessionStateBus;
+  uiState: UiStateStore;
+  sessionSyscalls: SessionSyscallsFactory;
   files: FileArtifactStore;
   toolOutput: ToolOutputStore;
   autoPilot?: Pick<AutoPilotTurn, "store" | "ask">;
@@ -130,7 +130,7 @@ export interface OrchestratorDeps {
   budget?: BudgetTracker;
   execTimeoutMs: number;
   execTimeoutCeilingMs: number;
-  approvalSummaryTimeoutMs?: number;
+  approvalSummaryTimeoutMs: number;
   securityScreenTimeoutMs?: number;
   securityScreener?: SecurityScreener;
   backgroundJobTtlMs: number;
@@ -141,6 +141,7 @@ export interface OrchestratorDeps {
   capabilitySecret?: string;
   capabilityTokenCompression?: boolean;
   apiBaseUrl?: string;
+  inProcessApi?: InProcessApi;
   publicWebUrl?: string;
   chatWebUrl?: string;
   webhookPublicUrl?: string;
@@ -154,14 +155,16 @@ export interface OrchestratorDeps {
   skills?: SkillStore;
   skillBundles?: SkillBundleStore;
   skillsReady?: () => Promise<void>;
-  approvals: DurableMap<PendingApprovalRecord>;
+  approvals: DurableMap<PendingApprovalRecord> & {
+    putTurn(records: Map<string, PendingApprovalRecord>): Promise<void>;
+  };
   approvalGrants: DurableMap<CommandApprovalGrant>;
   promptSnapshots: DurableMap<PromptSnapshot>;
   errors: ErrorLog;
   signals: RunSignalStore;
   turnStream: TurnStream;
-  runActivity?: RunActivityStore;
-  runs?: RunStore;
+  runActivity: RunActivityStore;
+  runs: RunStore;
   blobTransfer: BlobTransferStore;
   processes?: ProcessRegistry;
   monitors?: MonitorStore;

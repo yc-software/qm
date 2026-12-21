@@ -1,3 +1,4 @@
+import { storeMembers, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { test } from "node:test";
@@ -8,6 +9,7 @@ import { mkdtempSync } from "node:fs";
 import { createHmac } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Check } from "typebox/value";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createPgPool } from "../src/persistence/pg-pool.ts";
 import type { IngestEvent } from "../src/surface-cache/types.ts";
@@ -36,6 +38,8 @@ import { runResultDelivery, wireRunResultDeliveries } from "../src/delivery/run-
 import type { Run } from "../src/runs/run-store.ts";
 import { withTenant } from "../src/tenants/context.ts";
 import { ownerUrl, TEST_TENANT } from "./support/test-tenant.ts";
+import { createAgentTools } from "../src/agent/agent-tools.ts";
+import { call as callTool, textOut } from "./support/agent-tools-fixtures.ts";
 import { mockHeldTurns } from "./support/mock-agent.ts";
 import { configurePublicFetch } from "../src/util/network.ts";
 import { startMcpTestServer } from "./support/mcp-test-server.ts";
@@ -214,6 +218,24 @@ function onBothProtocols(name: string, run: (version: { protocol?: 2 }) => Promi
   test(`${name}, on protocol 2 as well`, () => run({ protocol: 2 }));
 }
 
+onBothProtocols("a direct chat runs with the model picked for that message", async (version) => {
+  const { built, genericChat, deliver } = await genericChatApp();
+  try {
+    const ask = event({ body: "!hold picked", ...version });
+    ask.chat.kind = "dm";
+    ask.chat.members = [ask.message.user];
+    await built.userModelCredentials.setApiKey("ada@example.com", "anthropic", "personal-anthropic");
+    await built.config.setPersonalModelAuth("ada@example.com", true, "anthropic");
+    await deliver({ ...ask, message: { ...ask.message, model: "claude-sonnet-5" } });
+    await settle(async () => !!mockHeldTurns.get("picked"));
+    assert.equal(mockHeldTurns.get("picked")?.runtime?.modelId, "claude-sonnet-5");
+  } finally {
+    mockHeldTurns.release("picked");
+    await settle(async () => genericChat.shown().some((m) => m.body === "released picked"));
+    await genericChat.close();
+  }
+});
+
 const MENTIONED =
   "an @-mention, or any message in an always-participating chat, starts a turn whose reply lands in the chat once, even when the event is redelivered";
 onBothProtocols(MENTIONED, async (version) => {
@@ -334,6 +356,13 @@ test("a guest chat message the host scopes to a connector gets only that connect
     await deliver({ ...ask, message: { ...ask.message, scoped_connector: "records" } });
     await settle(async () => mockHeldTurns.get("scoped") !== undefined);
     const { tools } = mockHeldTurns.get("scoped")!;
+    const execute = createAgentTools({ current: tools }).find((tool) => tool.name === "execute")!;
+    const command = { command: "printf ready", purpose: "Check output" };
+    assert.equal(Check(execute.parameters, { ...command, scope: "scratch" }), false);
+    assert.equal(textOut(await callTool(execute, { ...command, scope: "scoped" })), "ready\n[exit 0]");
+    await assert.rejects(tools.execute(command.command, { scratch: true }), /guests/);
+    const ephemeral = createAgentTools({ current: tools }, { ephemeral: true });
+    assert.ok(!ephemeral.some((tool) => tool.name === "execute"));
     const listed = async () => (await tools.mcpTools())?.map((tool) => tool.name);
     assert.deepEqual(await listed(), []);
     for (const id of ["records", "other"]) await built.mcpServers.merge(id, { attestAudience: "guests" });
@@ -355,7 +384,10 @@ test("a guest joining a previously internal group invalidates directory_groups a
     const scope = scopeId("group", CONTAINER);
     const ada = "ada@example.com";
     const members = [ada, "grace@example.com"].map((id) => ({ id, type: "internal" as const }));
-    await built.directory.replace(members.map((m) => ({ principalId: m.id, displayName: m.id, type: "internal" })));
+    await storeMembers(
+      built.directory,
+      members.map((m) => testMember(m.id, m.id)),
+    );
     const cap = { actorId: ada, scopeId: scope, audienceScopeId: scope, internalAudience: true, members, exp: 9e15 };
     const guest = { id: "77", email: "eve@elsewhere.test", name: "Eve Guest" };
     const check = async (want: boolean) =>
@@ -548,9 +580,12 @@ test("generic-chat deliveries are signed posts mirrored as the agent's own", asy
   const genericChat = await fakeGenericChat();
   const { deliveries, mirrored, settled } = outboundFor(`${genericChat.url}/`);
   try {
-    const surface = createGenericChatSurface({ deliveries, surfaceCache: { readMessages: async () => [] } });
+    const surface = createGenericChatSurface({
+      kind: "partner-chat",
+      deliveries,
+      surfaceCache: { readMessages: async () => [] },
+    });
     assert.ok(surface.promptHints.linkSyntax.includes(NON_WEB_PATHS));
-    assert.match(surface.promptHints.linkSyntax, /tables break/);
     await surface.post(
       { surface: "partner-chat", account: "7001", kind: "group", container: "88", thread: "1009" },
       { text: "scheduled hello", provenance: PROVENANCE },
@@ -620,22 +655,23 @@ test("generic-chat rejections fail the delivery with the chat's reason while aut
 });
 
 test("generic-chat principals are internal only when vouched for, otherwise external guests", async () => {
-  assert.deepEqual(genericChatPrincipal({ id: "5", email: " Ada@Example.com ", name: "Ada" }, true), {
+  assert.deepEqual(genericChatPrincipal("partner-chat", { id: "5", email: " Ada@Example.com ", name: "Ada" }, true), {
     externalId: "ada@example.com",
     displayName: "Ada",
   });
-  assert.deepEqual(genericChatPrincipal({ id: "5", email: "ada@startup.dev", name: "Ada" }, false), {
+  assert.deepEqual(genericChatPrincipal("partner-chat", { id: "5", email: "ada@startup.dev", name: "Ada" }, false), {
     externalId: "ada@startup.dev",
     isExternalGuest: true,
     displayName: "Ada",
   });
-  assert.deepEqual(genericChatPrincipal({ id: "6", name: "Guest" }, true), {
+  assert.deepEqual(genericChatPrincipal("partner-chat", { id: "6", name: "Guest" }, true), {
     externalId: "partner-chat:6",
     isExternalGuest: true,
     displayName: "Guest",
   });
   const reply = "1793649600.00000000000000001003";
   const surface = createGenericChatSurface({
+    kind: "partner-chat",
     deliveries: createDeliveryStore(),
     surfaceCache: {
       readMessages: async (container, opts) =>
@@ -644,7 +680,7 @@ test("generic-chat principals are internal only when vouched for, otherwise exte
           : [],
     },
   });
-  const principal = genericChatPrincipal({ id: "5", name: "Ada Lovelace" }, false);
+  const principal = genericChatPrincipal("partner-chat", { id: "5", name: "Ada Lovelace" }, false);
   assert.equal(surface.mention({ surface: "partner-chat", account: "7001", id: "5", principal }), "@Ada Lovelace");
   assert.equal(
     await surface.threadTarget?.("partner-chat:7001:group:42", "1793649600.00000000000000001001"),
@@ -1302,12 +1338,40 @@ test("a card names no allowed clicker when the owner's chat identity is unknown 
     const keychainApprovals = { card: async () => ({ ask, service: "github", conversation: "c" }) as never };
     const destination = { type: "partner-chat", target: `${CONTAINER}:1002`, keychainAskId: "a" };
     return genericChatCard(
+      "partner-chat",
       { app: { getApproval: async () => null }, keychainApprovals },
       { destination, idempotencyKey: "k" },
     );
   };
   for (const owner of [undefined, { surface: "partner-chat", account: "7002", id: "5" }])
     assert.ok((await card(owner))!.actions.every((a) => !a.userIds));
+});
+
+test("a tool call's card lists every argument from the stored call when the command text is cut", async () => {
+  const input = { body: "long ".repeat(200).trim(), to: "team@example.com" };
+  const record = {
+    command: `send_email ${JSON.stringify(input).slice(0, 500)}`,
+    summary: "send_email",
+    reason: "asks each time",
+    createdAt: 1,
+    call: { tool: "send_email", input },
+  };
+  const card = await genericChatCard(
+    "partner-chat",
+    { app: { getApproval: async () => record as never } },
+    {
+      destination: { type: "partner-chat", target: `${CONTAINER}:1002`, commandApprovalId: "r1" },
+      idempotencyKey: "command-approval:r1:1",
+    },
+  );
+  assert.equal(
+    card!.body,
+    [
+      "🔒 **Approval needed:** `send_email`",
+      `body: \`${input.body}\`\nto: \`team@example.com\``,
+      "**Flagged as:** asks each time",
+    ].join("\n\n"),
+  );
 });
 
 test("a status post becomes the final reply in place, and the agent can revise or delete what it posted", async () => {
@@ -1318,7 +1382,7 @@ test("a status post becomes the final reply in place, and the agent can revise o
     app: built.app,
   };
   const send = genericChatSender({ ...ops, app: built.app, accountTenant, blobs: NO_BLOBS });
-  const thread = { account: "7001", kind: "group" as const, chat: "88", thread: "1009" };
+  const thread = { surface: "partner-chat", account: "7001", kind: "group" as const, chat: "88", thread: "1009" };
   const status = () =>
     withTenant(TEST_TENANT, () => postGenericChatMessage(ops, thread, { text: "On it", idempotencyKey: "status:r1" }));
   const deliver = async (destination: Record<string, unknown>, text: string, idempotencyKey: string) => {

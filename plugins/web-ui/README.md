@@ -253,7 +253,8 @@ the CSS media queries, the composer, and the split canvas.
   - **Connectors** — per-provider OAuth status with Connect / Reconnect / Disconnect. The server
     proxies `GET /api/connectors` → core `/v1/connectors/oauth/status`, `POST /api/connectors/:p/start`
     → core `/v1/connectors/oauth/:p/start` (redirect URI = the portal's
-    `/v1/connectors/oauth/:p/callback`, passed straight to core), and `POST /api/connectors/revoke` → core
+    `/v1/connectors/oauth/:p/callback`, forwarded to core only for the signed-in person who started the
+    flow), and `POST /api/connectors/revoke` → core
     `/v1/connectors/oauth/revoke`. The callback exchanges the code server-side (tokens never reach
     the browser) and bounces back into the SPA via a base-relative redirect.
   - **Apps** — `GET /api/apps` → core `/v1/apps`, grouped into manageable,
@@ -366,6 +367,13 @@ Disconnecting the account in use falls back to company access, or to the other c
 account when the organization requires a personal one. The choice is durable per person and
 applies to their human chat turns on the web and in Slack; background tasks retain company
 access.
+
+When a turn that a personal account could have run fails because the workspace's included
+model budget is spent, the web chat shows the Claude and ChatGPT / Codex rows in place of the
+error text. Connecting or choosing an account there selects it and continues the chat.
+Administrators also get a link to add an organization API key. An organization's branding
+help link (`supportSlackUrl`, an https URL) adds a "Message us on Slack" link. Only the latest such failure
+shows the rows; earlier ones show a one-line note. Slack and iOS show the text explanation.
 
 A submitted turn keeps its account choice, so switching affects new turns. Personal
 access failures do not retry on company credentials. Messages using a different

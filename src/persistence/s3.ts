@@ -9,18 +9,16 @@ export interface S3ClientOptions {
   endpoint?: string;
   forcePathStyle?: boolean;
   maxAttempts?: number;
+  requestChecksumCalculation?: "WHEN_REQUIRED";
+  profile?: string;
 }
 
 export function s3Client(region?: string, options: S3ClientOptions = {}): S3Client {
   return new S3Client({
     ...(region ? { region } : {}),
-    ...(options.endpoint
-      ? {
-          endpoint: options.endpoint,
-          forcePathStyle: options.forcePathStyle ?? true,
-          requestChecksumCalculation: "WHEN_REQUIRED",
-        }
-      : {}),
+    ...(options.profile ? { profile: options.profile } : {}),
+    ...(options.endpoint ? { endpoint: options.endpoint, forcePathStyle: options.forcePathStyle ?? true } : {}),
+    ...(options.endpoint || options.requestChecksumCalculation ? { requestChecksumCalculation: "WHEN_REQUIRED" } : {}),
     ...(options.maxAttempts ? { maxAttempts: options.maxAttempts } : {}),
   });
 }

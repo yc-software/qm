@@ -538,8 +538,7 @@ struct NativeSkillSuggestions: View {
             }
           }
           .frame(maxHeight: 180)
-          .background(QMTheme.surface, in: RoundedRectangle(cornerRadius: 16))
-          .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(QMTheme.border))
+          .composerStripChrome()
           .padding(.bottom, 10)
 
         }

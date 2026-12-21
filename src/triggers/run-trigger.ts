@@ -8,6 +8,7 @@ import type {
   TurnResult,
 } from "../types.ts";
 import type { CronScript } from "./types.ts";
+import type { RunStore } from "../runs/run-store.ts";
 import { actingScope, actsAsScope, isSystemActor, parseScopeId, wornOn } from "../types.ts";
 import type { IdentityService } from "../identity/identity-service.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
@@ -27,7 +28,7 @@ import {
   type ManagedGroupDirectory,
 } from "../resolution/scope-membership.ts";
 import { isWebThread, type SessionStore } from "../sessions/session-store.ts";
-import { GENERIC_CHAT, chatContainer, parseGenericChatRef } from "../surfaces/generic-chat/protocol.ts";
+import { chatContainer, parseGenericChatRef } from "../surfaces/generic-chat/protocol.ts";
 import { reportFailureAs, swallowAs } from "../util/errors.ts";
 
 const MEMBERSHIP_SKIP_NOTE = "the acting person is no longer a member of this trigger's home scope — run skipped";
@@ -39,7 +40,7 @@ export interface TriggerDeps {
   deliveries: DeliveryStore;
   idempotency: IdempotencyStore;
   identity: IdentityService;
-  run: (req: TurnRequest) => Promise<TurnResult>;
+  run: (req: TurnRequest, queue?: RunStore["enqueue"]) => Promise<TurnResult>;
   currentScopeMembers?: CurrentScopeMembers;
   managedGroups?: Pick<ManagedGroupDirectory, "recognizes" | "members">;
   personas?: Pick<PersonaService, "role">;
@@ -88,7 +89,8 @@ export interface TriggerSpec extends Pick<
   thinkingLevel?: string;
   readOnly?: boolean;
   turnWallClockMs?: number;
-  errorNotice?: (noteOrStatus: string) => string;
+  errorNotice?: (noteOrStatus: string, terminal: boolean) => string | undefined;
+  requiresReport?: () => Promise<boolean>;
   redrivesHandOff?: boolean;
   onClaimed?: () => Promise<void>;
 }
@@ -105,16 +107,6 @@ export interface TriggerOutcome {
   reply?: string;
   sessionId?: string;
   heldForApproval?: true;
-}
-
-function isTriggerFailure(outcome: TriggerOutcome): boolean {
-  return (
-    outcome.ran &&
-    outcome.status !== undefined &&
-    outcome.status !== "ok" &&
-    outcome.status !== "silent" &&
-    outcome.status !== "pending_approval"
-  );
 }
 
 const POLL_SURFACES = new Set(["cron", "webhook", "monitor"]);
@@ -189,13 +181,10 @@ function destinationRoom(destination: Destination): DestinationRoom | null {
   if (destination.type === "group") return { kind: "group", ref: id };
   if (destination.type === "web")
     return isWebThread(destination.target) ? { kind: "group", ref: destination.target } : null;
-  if (destination.type === GENERIC_CHAT) {
-    const ref = parseGenericChatRef(destination.target);
-    if (!ref) return null;
-    if (ref.kind === "group") return { kind: "group", ref: chatContainer(ref) };
-    return audience?.kind === "personal" ? { kind: "dm", ownerId: audience.ref } : null;
-  }
-  return null;
+  const ref = parseGenericChatRef(destination.type, destination.target);
+  if (!ref) return null;
+  if (ref.kind === "group") return { kind: "group", ref: chatContainer(ref) };
+  return audience?.kind === "personal" ? { kind: "dm", ownerId: audience.ref } : null;
 }
 
 async function principalDestinationVisible(
@@ -451,17 +440,19 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
   let sessionId: string | undefined;
   let heldForApproval = false;
   let scriptVerdict: string | undefined;
-  const sendErrorNotice = async (reason: string): Promise<void> => {
+  const sendErrorNotice = async (reason: string, terminal = false): Promise<void> => {
     if (!spec.errorNotice || !spec.destination || !deliverable) return;
+    const text = spec.errorNotice(reason, terminal);
+    if (!text) return;
     await deps.deliveries.enqueue({
       destination: spec.destination,
-      text: spec.errorNotice(reason),
+      text,
       idempotencyKey: `${spec.fireKey}:err`,
       provenance: deliveryProvenance(spec, threadRef),
       ...(spec.shadow ? { shadow: true } : {}),
     });
   };
-  const ran = await deps.idempotency.once(spec.fireKey, async () => {
+  const runOnce = async () => {
     await spec.onClaimed?.();
     if (runsAsScope && !homeAccess.ok) {
       status = "refused";
@@ -489,6 +480,7 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
       return;
     }
     if (!homeAccess.ok) {
+      if (spec.requiresReport) status = "refused";
       note = homeAccess.note ?? MEMBERSHIP_SKIP_NOTE;
       return;
     }
@@ -537,6 +529,14 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
     sessionId = res.sessionId;
     heldForApproval = res.pendingApprovals?.some((approval) => !releasesQuarantinedContent(approval)) === true;
     scriptVerdict = res.scriptVerdict;
+    if (
+      (res.status === "silent" || (res.status === "ok" && !res.reply && !res.attachments?.length)) &&
+      (await spec.requiresReport?.())
+    ) {
+      note = "The check returned no result.";
+      await sendErrorNotice(note, true);
+      return;
+    }
     if (res.status === "silent") return;
     if (res.status === "pending_approval") {
       const reasons = (res.pendingApprovals ?? []).map((approval) => approval.reason).join("; ");
@@ -568,6 +568,15 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
       note = res.reason ? `${res.status}: ${res.reason}` : res.status;
       userNote = userFacingFailureClause(res);
     }
+  };
+  let deferredNotice: string | undefined;
+  const ran = await deps.idempotency.once(spec.fireKey, async () => {
+    await runOnce();
+    if (status && status !== "ok" && status !== "silent" && status !== "pending_approval") {
+      const reason = userNote ?? note ?? status;
+      if (await spec.requiresReport?.()) await sendErrorNotice(reason, true);
+      else deferredNotice = reason;
+    }
   });
 
   if (!ran) {
@@ -575,8 +584,9 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
     return { authzFailed: false, ran: false, ...(inFlight ? { inFlight: true as const } : {}) };
   }
 
+  if (deferredNotice) await sendErrorNotice(deferredNotice);
   const loggedNote = scriptVerdict && note ? `${scriptVerdict}; ${note}` : (scriptVerdict ?? note);
-  const outcome: TriggerOutcome = {
+  return {
     authzFailed: false,
     ran,
     ...(status ? { status } : {}),
@@ -587,8 +597,4 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
     ...(sessionId ? { sessionId } : {}),
     ...(heldForApproval ? { heldForApproval: true as const } : {}),
   };
-
-  if (isTriggerFailure(outcome)) await sendErrorNotice(userNote ?? note ?? status!);
-
-  return outcome;
 }

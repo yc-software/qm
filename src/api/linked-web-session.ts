@@ -9,7 +9,7 @@ export const LINKED_CHAT_QUEUE_ONLY = {
 };
 
 export function linkedDirectChatRef(threadRef: string) {
-  const target = parseGenericChatRef(threadRef);
+  const target = parseGenericChatRef(GENERIC_CHAT, threadRef);
   return target?.kind === "dm" && !target.thread ? target : null;
 }
 

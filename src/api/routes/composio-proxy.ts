@@ -1,10 +1,12 @@
 import {
   ACCOUNT_ID,
+  accountLabel,
   type ComposioAccountRecord,
   EXECUTE_TIMEOUT_MS,
   composioUserIds,
   credential,
   activeOwnedAccount,
+  type OwnedAccount,
   request,
   sendExecutionFailure,
   usableAccount,
@@ -124,7 +126,7 @@ async function pickAccount(
   access: { key: string; principal: string },
   input: ProxyInput,
   toolkits: string[],
-): Promise<string | null> {
+) {
   if (input.accountId) {
     const owned = await activeOwnedAccount(ctx, access, input.accountId);
     if (!owned) {
@@ -138,7 +140,7 @@ async function pickAccount(
       });
       return null;
     }
-    return input.accountId;
+    return owned.account;
   }
   const userIds = composioUserIds(access.principal);
   const query = new URLSearchParams({
@@ -152,7 +154,7 @@ async function pickAccount(
   const accounts = (data.items as Array<ComposioAccountRecord | null>)
     .filter((item) => usableAccount(item, userIds))
     .filter((item) => toolkits.includes(item.toolkit.slug));
-  if (accounts.length === 1) return accounts[0]!.id;
+  if (accounts.length === 1) return accounts[0]!;
   if (accounts.length === 0)
     sendJson(ctx.res, 409, {
       error: "not_connected",
@@ -162,8 +164,9 @@ async function pickAccount(
   else
     sendJson(ctx.res, 409, {
       error: "choose_account",
-      accounts: accounts.map((item) => ({ id: item.id, toolkit: item.toolkit.slug })),
-      message: "Several connections match. Ask which account to use and pass its accountId.",
+      accounts: accounts.map((item) => ({ id: item.id, toolkit: item.toolkit.slug, ...accountLabel(item) })),
+      message:
+        "Several connected accounts match; pass one as accountId. A read can go to each in turn. For a write, use the account the person means and ask if that's unclear.",
     });
   return null;
 }
@@ -229,7 +232,7 @@ async function proxy(ctx: ApiCtx): Promise<void> {
     });
   const mask = createExactSecretValueMasker([access.key]);
   const resource = `${input.method} ${input.url.hostname}${input.url.pathname}`;
-  let account: string | null = null;
+  let account: OwnedAccount | null = null;
   try {
     account = await pickAccount(ctx, access, input, toolkits);
     if (!account) return;
@@ -244,7 +247,7 @@ async function proxy(ctx: ApiCtx): Promise<void> {
     audit(ctx, {
       principalId: access.principal,
       action: "composio.proxy.started",
-      resource: `${account}/${resource}`,
+      resource: `${account.id}/${resource}`,
       scopeLabel: ctx.capability.scopeId,
     });
     const result = await request(
@@ -252,7 +255,8 @@ async function proxy(ctx: ApiCtx): Promise<void> {
       access.key,
       "/tools/execute/proxy",
       {
-        connected_account_id: account,
+        connected_account_id: account.id,
+        user_id: account.user_id,
         endpoint: input.url.href,
         method: input.method,
         ...(input.headers.length
@@ -262,11 +266,11 @@ async function proxy(ctx: ApiCtx): Promise<void> {
       },
       EXECUTE_TIMEOUT_MS,
     );
-    await relay(ctx, account, result);
+    await relay(ctx, account.id, result);
     audit(ctx, {
       principalId: access.principal,
       action: "composio.proxy.completed",
-      resource: `${account}/${resource}`,
+      resource: `${account.id}/${resource}`,
       scopeLabel: ctx.capability.scopeId,
     });
   } catch (error) {
@@ -274,7 +278,7 @@ async function proxy(ctx: ApiCtx): Promise<void> {
       audit(ctx, {
         principalId: access.principal,
         action: "composio.proxy.failed",
-        resource: `${account}/${resource}`,
+        resource: `${account.id}/${resource}`,
         scopeLabel: ctx.capability.scopeId,
       });
     reportFailure("composio: proxy", new Error(mask(redactSecrets(errMessage(error)))), resource);

@@ -1,3 +1,4 @@
+import { storeMembers } from "./support/directory-fixtures.ts";
 import { Readable } from "node:stream";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
 import type { CapabilityClaims } from "../src/auth/capability-token.ts";
@@ -5,8 +6,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { ServerResponse } from "node:http";
 import { composioRoutes, composioUserId } from "../src/api/routes/composio.ts";
+import { composioProxyRoutes } from "../src/api/routes/composio-proxy.ts";
 import { composioAuthorizeRoutes } from "../src/api/routes/composio-authorize.ts";
 import { composioCallbackRoutes } from "../src/api/routes/composio-callback.ts";
+import { connectorRoutes } from "../src/api/routes/connectors.ts";
 import type { ApiCtx } from "../src/api/routes/route.ts";
 import type { ServerDeps } from "../src/api/deps.ts";
 import { createKeychain } from "../src/credentials/keychain.ts";
@@ -19,10 +22,10 @@ import { createPostgresDirectoryStore } from "../src/directory/postgres-director
 import { testAdvisoryLock, testDatabaseUrl, testMap, testUserStore } from "./support/test-database.ts";
 import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
-import { signOffs } from "./support/signed-off-action.ts";
+import { approvedRequest, signOffs } from "./support/signed-off-action.ts";
 import { liveRun } from "./support/live-run.ts";
 import type { PendingApprovalRecord } from "../src/types.ts";
-import { createSecretClientResolver } from "../src/connectors/oauth.ts";
+import { createSecretClientResolver, sealOAuthState } from "../src/connectors/oauth.ts";
 import { createEnvSecretSource } from "../src/credentials/secret-source.ts";
 import { testCore } from "./support/build-app.ts";
 
@@ -50,6 +53,7 @@ function fixture() {
     acl,
     config: { resolveSharingPostureDurable: async () => undefined } as unknown as ServerDeps["config"],
     composioReturns: testMap(),
+    connectionWake: () => {},
     portalUrl: "https://qm.example",
     auditLog: {
       record: (_t: unknown, e: { action: string; resource?: string }) => audits.push(e),
@@ -78,7 +82,7 @@ function fixture() {
     actor: string | null = "alice",
     capability?: CapabilityClaims,
     impersonating = false,
-    requestHeaders: Record<string, string> = {},
+    approvedId?: string,
   ) {
     let status = 0;
     let text = "";
@@ -99,7 +103,7 @@ function fixture() {
       },
     } as unknown as ServerResponse;
     const ctx = {
-      req: { headers: requestHeaders },
+      req: approvedRequest(approvedId),
       method: "POST",
       deps,
       signingKeys: deps.signingSecret ? [deps.signingSecret] : undefined,
@@ -111,9 +115,12 @@ function fixture() {
       capability,
       actor: actor ? { p: actor, exp: Date.now() + 60_000, ...(impersonating ? { imp: "admin" } : {}) } : null,
     } as ApiCtx;
-    const route = [...composioRoutes, ...composioAuthorizeRoutes, ...composioCallbackRoutes].find(
-      (r) => "path" in r && r.path === url.pathname,
-    )!;
+    const route = [
+      ...composioRoutes,
+      ...composioProxyRoutes,
+      ...composioAuthorizeRoutes,
+      ...composioCallbackRoutes,
+    ].find((r) => "path" in r && r.path === url.pathname)!;
     await route.handle(ctx);
     return { status, data: text ? JSON.parse(text) : null, text, location, headers };
   }
@@ -190,7 +197,7 @@ test("the deployment Composio key serves a granted org with no key, and the org'
     });
   const keyUsed = async () => {
     f.replies.push({ items: [], next_cursor: null });
-    assert.equal((await f.invoke("/v1/composio/toolkits")).status, 200);
+    assert.equal((await f.invoke(`/v1/composio/toolkits?cursor=${f.calls.length}`)).status, 200);
     return new Headers(f.calls.at(-1)!.init?.headers).get("x-api-key");
   };
   assert.equal(await keyUsed(), "deployment-key");
@@ -224,6 +231,8 @@ test("catalog preserves provider usage order, pagination, and strips raw fields"
   const url = new URL(f.calls[0]!.url);
   assert.equal(url.searchParams.get("sort_by"), "usage");
   assert.equal(url.searchParams.get("cursor"), "page+1");
+  assert.equal((await f.invoke("/v1/composio/toolkits?cursor=page%2B1")).text, r.text);
+  assert.equal(f.calls.length, 1, "the same page is served without asking Composio again");
 });
 
 test("the catalog can be asked for one app, which costs one small request", async () => {
@@ -351,6 +360,7 @@ test("connections return only this actor's active accounts and strip credentials
     status: "ACTIVE",
     toolkit: { slug: "gmail" },
     data: { token: "secret-token" },
+    state: { val: { displayName: "alice@example.test", access_token: "secret-token" } },
   };
   f.replies.push({
     items: [
@@ -364,7 +374,15 @@ test("connections return only this actor's active accounts and strip credentials
   const r = await f.invoke("/v1/composio/connections?user_ids=bob&cursor=page-1");
   assert.equal(r.status, 200);
   assert.deepEqual(r.data, {
-    items: [{ id: "ca_gmail", toolkit: "gmail", userId: composioUserId(orgId(), "alice"), missingScopes: [] }],
+    items: [
+      {
+        id: "ca_gmail",
+        toolkit: "gmail",
+        userId: composioUserId(orgId(), "alice"),
+        displayName: "alice@example.test",
+        missingScopes: [],
+      },
+    ],
     nextCursor: "next-page",
   });
   const q = new URL(f.calls[0]!.url).searchParams;
@@ -440,9 +458,13 @@ test("people can disconnect only their own connections, and an agent's disconnec
     status: "EXPIRED",
     toolkit: { slug: "twitter" },
   };
+  f.deps.slackAccounts = testMap();
+  const link = { principalId: "alice", memberId: "alice", userId: "U1", teamId: "T1", user: "A", workspace: "W" };
+  await f.deps.slackAccounts.put("alice", { ...link, accountId: "ca_mine" });
   f.replies.push(mine, {});
   const r = await f.invoke("/v1/composio/disconnect", { accountId: "ca_mine" });
   assert.deepEqual([r.status, r.data], [200, { disconnected: "ca_mine", toolkit: "twitter" }]);
+  assert.equal(await f.deps.slackAccounts.get("alice"), null);
   assert.deepEqual(
     f.calls.map((call) => [call.init?.method, new URL(call.url).pathname]),
     [
@@ -522,12 +544,12 @@ test("Slack connection links verified workspace identity to the web owner and pe
   f.deps.slackAccounts = testMap();
   f.deps.signingSecret = "qa-slack-link-secret";
   f.deps.directory = createPostgresDirectoryStore(testDatabaseUrl());
-  await f.deps.directory.replace([
+  await storeMembers(f.deps.directory, [
     { principalId: "work@example.test", slackId: "U123", displayName: "Alice", type: "internal" },
   ]);
   f.deps.slackEnvBotToken = "bot-test";
   f.deps.slackEnvTenant = tenant.id;
-  f.deps.slackInstallationFetch = (async () => Response.json({ ok: true, team_id: "T123" })) as typeof fetch;
+  f.deps.slackWebClient = () => ({ apiCall: async () => ({ ok: true, team_id: "T123" }) });
   const wakes: unknown[] = [];
   f.deps.connectionWake = (connection) => wakes.push(connection);
   try {
@@ -546,6 +568,7 @@ test("Slack connection links verified workspace identity to the web owner and pe
     f.replies.push({ items: [] });
     const linked = await f.invoke("/v1/composio/slack/complete", { ticket: started.data.ticket });
     assert.equal(linked.status, 200);
+    assert.equal(JSON.parse(String(f.calls[3]!.init?.body)).user_id, account.user_id);
     assert.equal(canonicalPerson("work@example.test"), "alice");
     assert.equal((await f.deps.slackAccounts.get("alice"))?.accountId, "ca_test");
     assert.deepEqual(wakes, [{ principal: "alice", connector: "slack", linkId: "composio:ca_test", sessionId: null }]);
@@ -606,12 +629,12 @@ test("Slack link rejects changed browser accounts, wrong owner, bots, other work
     f.deps.principalLinks = createPrincipalLinkService(testUserStore(), testAdvisoryLock());
     f.deps.slackAccounts = testMap();
     f.deps.directory = createPostgresDirectoryStore(testDatabaseUrl());
-    await f.deps.directory.replace([
+    await storeMembers(f.deps.directory, [
       { principalId: "work@example.test", slackId: "U123", displayName: "Alice", type: "internal" },
     ]);
     f.deps.slackEnvBotToken = "bot-test";
     f.deps.slackEnvTenant = tenant.id;
-    f.deps.slackInstallationFetch = (async () => Response.json({ ok: true, team_id: "T123" })) as typeof fetch;
+    f.deps.slackWebClient = () => ({ apiCall: async () => ({ ok: true, team_id: "T123" }) });
     const ticket = await mintSignedPayload(
       {
         purpose: "slack-account-link",
@@ -771,7 +794,7 @@ test("unknown tools and connections are caller errors answered without reporting
   const notFound = () => new Response("{}", { status: 404 });
   const f = fixture();
   await f.own();
-  f.replies.push(aliceAccount, notFound(), notFound());
+  f.replies.push(aliceAccount, notFound(), notFound(), gmailTool);
   const tool = await f.invoke("/v1/composio/execute", { ...execution, tool: "GMAIL_AUTH_TEST" }, null, privateCap);
   const account = await f.invoke("/v1/composio/execute", execution, null, privateCap);
   assert.deepEqual(
@@ -824,7 +847,7 @@ test("callback completion is browser-only and preserves the durable return URL",
   f.replies.push({ connected_account_id: "ca_test", toolkit_slug: "gmail" });
   const verified = await f.invoke("/v1/composio/callback?session_uri=opaque&user_id=bob");
   assert.deepEqual([verified.status, verified.location], [303, url]);
-  assert.deepEqual(JSON.parse(f.calls[3]!.init!.body as string), {
+  assert.deepEqual(JSON.parse(f.calls[2]!.init!.body as string), {
     session_uri: "opaque",
     user_id: composioUserId(orgId(), "alice"),
   });
@@ -947,14 +970,20 @@ test("linked aliases can execute their existing accounts until the identity link
         arguments: execution.arguments,
       });
     }
+    const url = "https://gmail.googleapis.com/gmail/v1/users/me/profile";
+    for (const accountId of [account.id, undefined]) {
+      f.replies.push(accountId ? account : { items: [account] }, { status: 200, data: {} });
+      assert.equal((await f.invoke("/v1/composio/proxy", { url, accountId }, null, privateCap)).status, 200);
+      assert.equal(JSON.parse(String(f.calls.at(-1)!.init?.body)).user_id, aliasUserId);
+    }
     await links.unlink(aliasId);
     const before = f.calls.length;
-    f.replies.push(account);
+    f.replies.push(account, gmailTool);
     const revoked = await f.invoke("/v1/composio/execute", execution, null, privateCap);
     assert.equal(revoked.status, 403);
     assert.equal(revoked.data.error, "connection_not_authorized");
-    assert.equal(f.calls.length, before + 1);
-    assert.equal(f.calls.at(-1)!.init?.method, "GET");
+    assert.equal(f.calls.length, before + 2);
+    assert.ok(f.calls.slice(before).every((call) => call.init?.method === "GET"));
   } finally {
     installPrincipalLinks(null);
   }
@@ -1218,6 +1247,7 @@ test("Slack replies use only the viewer's verified user connection and server-si
   });
   const request = JSON.parse(String(f.calls.at(-1)!.init!.body));
   assert.equal(request.connected_account_id, "ca_alice");
+  assert.equal(request.user_id, f.account.user_id);
   assert.equal(request.endpoint, "https://slack.com/api/chat.postMessage");
   assert.deepEqual(request.body, {
     channel: "C123",
@@ -1254,6 +1284,18 @@ test("Slack replies require a linked user account and never fall back to the bot
   assert.equal((await f.invoke("/v1/composio/slack/reply-status", f.message)).data.connected, false);
   assert.equal((await f.invoke("/v1/composio/slack/reply", f.message)).status, 409);
   assert.equal(f.calls.length, 0);
+});
+
+test("Slack replies treat a link whose Composio account is gone as unlinked", async () => {
+  const f = await slackReplyFixture();
+  const gone = () => new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+  f.replies.push(gone(), gone());
+  const status = await f.invoke("/v1/composio/slack/reply-status", f.message);
+  assert.equal(status.status, 200);
+  assert.equal(status.data.error, "slack_link_required");
+  const reply = await f.invoke("/v1/composio/slack/reply", f.message);
+  assert.equal(reply.status, 409);
+  assert.equal(reply.data.error, "slack_link_required");
 });
 
 for (const [label, accountPatch, identityPatch] of [
@@ -1311,7 +1353,9 @@ async function nativeSlackFixture(linked = true) {
     createEnvSecretSource({ SLACK_OAUTH_CLIENT_ID: "native-client", SLACK_OAUTH_CLIENT_SECRET: "native-secret" }),
   );
   f.deps.directory = createPostgresDirectoryStore(testDatabaseUrl());
-  await f.deps.directory.replace([{ principalId: "alice", slackId: "U123", displayName: "Alice", type: "internal" }]);
+  await storeMembers(f.deps.directory, [
+    { principalId: "alice", slackId: "U123", displayName: "Alice", type: "internal" },
+  ]);
   f.deps.slackEnvBotToken = "workspace-bot";
   f.deps.slackEnvTenant = tenant.id;
   if (linked) await f.deps.connectorTokens!.setConnectorToken("slack.com", "alice", { accessToken: "alice-user" });
@@ -1394,6 +1438,78 @@ test("native Slack connection status and linking work without a Composio credent
   assert.equal((await f.invoke("/v1/composio/slack")).data.connected, true);
 });
 
+test("native Slack OAuth links a Slack identity with a different email, and reports why it could not", async () => {
+  const { createPrincipalLinkService } = await import("../src/identity/principal-links.ts");
+  const { installPrincipalLinks, canonicalPerson } = await import("../src/directory/person.ts");
+  const callback = connectorRoutes.find((r) => "path" in r && r.path === "/v1/connectors/oauth/:provider/callback")!;
+  for (const [scenario, expected] of [
+    ["linked", "connected"],
+    ["wrong-workspace", "connected&slackLink=wrong_workspace"],
+    ["bot", "connected&slackLink=not_user"],
+    ["existing-key", "connected&slackLink=established_account"],
+    ["slack-down", "connected&slackLink=link_unavailable"],
+  ] as const) {
+    const f = await nativeSlackFixture(false);
+    f.deps.signingSecret = "native-slack-test";
+    f.deps.replayDedupe = { claim: async () => true } as unknown as ServerDeps["replayDedupe"];
+    f.deps.oauthFetch = async () =>
+      ({
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, authed_user: { access_token: "alice-user" } }),
+      }) as never;
+    f.deps.principalLinks = createPrincipalLinkService(testUserStore(), testAdvisoryLock());
+    installPrincipalLinks(f.deps.principalLinks);
+    await storeMembers(f.deps.directory!, [
+      { principalId: "work@example.test", slackId: "U123", displayName: "Alice", type: "internal" },
+    ]);
+    if (scenario === "existing-key") await f.own("work@example.test");
+    const state = await sealOAuthState(
+      {
+        provider: "slack",
+        principalId: "alice",
+        redirectUri: "https://qm.example/cb",
+        returnTo: "/settings/connections",
+      },
+      { secret: "native-slack-test" },
+    );
+    if (scenario === "slack-down") f.nativeReplies.push(new Error("slack unavailable"));
+    f.nativeReplies.push({
+      ...f.nativeIdentity,
+      ...(scenario === "wrong-workspace" ? { team_id: "T999" } : {}),
+      ...(scenario === "bot" ? { bot_id: "B1" } : {}),
+    });
+    let location: string | undefined;
+    const res = {
+      setHeader() {},
+      getHeader() {},
+      writeHead: (_: number, h?: { location?: string }) => (location = h?.location),
+      end() {},
+    };
+    try {
+      await callback.handle({
+        ...({
+          deps: f.deps,
+          signingKeys: ["native-slack-test"],
+          tenant,
+          res,
+          params: { provider: "slack" },
+        } as unknown as ApiCtx),
+        url: new URL(`http://localhost/cb?code=c&state=${encodeURIComponent(state)}`),
+        actor: { p: "alice", exp: Date.now() + 60_000 },
+      });
+      assert.equal(location, `/settings/connections?connector=slack&status=${expected}`, scenario);
+      assert.equal(canonicalPerson("work@example.test"), scenario === "linked" ? "alice" : "work@example.test");
+      if (scenario === "linked") {
+        f.nativeReplies.push(f.nativeIdentity);
+        assert.equal((await f.invoke("/v1/composio/slack")).data.connected, true);
+      }
+    } finally {
+      installPrincipalLinks(null);
+    }
+  }
+});
+
 test("native Slack status answers only capabilities that may use the person's own connections", async () => {
   const f = await nativeSlackFixture();
   for (const capability of [
@@ -1449,6 +1565,7 @@ test("a confirmed Slack send is distinguished from a failed transcript write", a
   const result = await f.invoke("/v1/composio/slack/reply", f.message);
   assert.equal(result.status, 502);
   assert.equal(result.data.error, "transcript_unavailable");
+  assert.deepEqual([result.data.sent, result.data.ts], [undefined, "123.789"]);
   assert.match(result.data.message, /Slack sent your message.*Do not resend/);
 });
 
@@ -1515,7 +1632,9 @@ test("apps a connector serves elsewhere link to their own connect page and repor
   assert.equal(bare.calls.length, 0);
 });
 
-test("native Slack replies upload attachments into the thread as the user", async () => {
+test("native Slack replies upload attachments into the thread as the user", async (t) => {
+  const logged: string[] = [];
+  t.mock.method(console, "error", (...args: unknown[]) => logged.push(args.map(String).join(" ")));
   const f = await nativeSlackFixture();
   const blobId = "a".repeat(32);
   f.deps.blobTransfer = {
@@ -1528,23 +1647,25 @@ test("native Slack replies upload attachments into the thread as the user", asyn
     uploaded.push(String(url));
     return new Response("OK");
   }) as typeof fetch;
+  const slotUrl = "https://files.slack.com/upload/1";
   try {
-    f.nativeReplies.push(
-      f.nativeIdentity,
-      { ok: true },
-      { ok: true, upload_url: "https://files.slack.com/upload/1", file_id: "F1" },
-      { ok: true },
-      { ok: true, file: { shares: { public: { C123: [{ ts: "123.999" }] } } } },
-    );
-    const result = await f.invoke("/v1/composio/slack/reply", {
-      ...f.message,
-      attachments: [{ name: "shot.png", blobId }],
-    });
-    assert.equal(result.data.ts, "123.999");
+    const slot = { ok: true, upload_url: slotUrl, file_id: "F1" };
+    const earlier = { ok: true, messages: [{ ts: "123.456" }], response_metadata: { next_cursor: "more" } };
+    const shared = { ok: true, messages: [{ ts: "123.999", files: [{ id: "F1" }] }] };
+    const reply = { ...f.message, attachments: [{ name: "shot.png", blobId }] };
+    f.nativeReplies.push(f.nativeIdentity, { ok: true }, slot, { ok: true }, earlier, shared);
+    assert.equal((await f.invoke("/v1/composio/slack/reply", reply)).data.ts, "123.999");
+    f.nativeReplies.push(f.nativeIdentity, { ok: true }, slot, { ok: true }, { ok: false, error: "missing_scope" });
+    const unseen = await f.invoke("/v1/composio/slack/reply", reply);
+    assert.deepEqual([unseen.status, unseen.data.error], [502, "slack_unavailable"]);
+    assert.match(logged.join("\n"), /file share lookup: missing_scope/);
   } finally {
     globalThis.fetch = realFetch;
   }
-  assert.deepEqual(uploaded, ["https://files.slack.com/upload/1"]);
+  assert.deepEqual(uploaded, [slotUrl, slotUrl]);
+  const [lookup, nextPage] = f.nativeCalls.filter((c) => c.method === "conversations.replies");
+  assert.partialDeepStrictEqual(lookup!.payload, { channel: "C123", ts: "123.456" });
+  assert.equal((nextPage!.payload as { cursor?: string }).cursor, "more");
   const complete = f.nativeCalls.find((c) => c.method === "files.completeUploadExternal")!;
   assert.equal(complete.token, "alice-user");
   assert.deepEqual(complete.payload, {
@@ -1571,27 +1692,31 @@ test("native Slack links without files:write are asked to reconnect", async () =
   );
 });
 
-test("a first link wakes the conversation it started from once; relinks and repeat checks do not", async () => {
+test("each added account wakes the conversation it started from once; reconnects and repeat checks do not", async () => {
   const f = fixture();
   await f.own();
   const wakes: unknown[] = [];
   f.deps.connectionWake = (connection) => wakes.push(connection);
   const user = composioUserId(orgId(), "alice");
   const active = (id: string) => ({ items: [{ id, user_id: user, status: "ACTIVE", toolkit: { slug: "gmail" } }] });
-  const connect = async (account: string, earlier: unknown[]) => {
+  const connect = async (account: string, replaces?: string) => {
     f.link(account);
-    f.replies.push({ items: earlier });
-    assert.equal(
-      (await f.invoke("/v1/composio/authorize", { toolkit: "gmail", returnTo: "/s/chat", state: STATE })).status,
-      200,
-    );
+    const body = { toolkit: "gmail", returnTo: "/s/chat", state: STATE, ...(replaces ? { replaces } : {}) };
+    assert.equal((await f.invoke("/v1/composio/authorize", body)).status, 200);
     f.replies.push(active(account), active(account));
     await f.invoke("/v1/composio/connections");
     await f.invoke("/v1/composio/connections");
   };
-  await connect("ca_first", []);
-  const history = new URL(f.calls[2]!.url).searchParams;
-  assert.deepEqual([history.get("toolkit_slugs"), history.get("statuses")], ["gmail", "ACTIVE"]);
-  await connect("ca_again", [{ id: "ca_first" }]);
-  assert.deepEqual(wakes, [{ principal: "alice", connector: "gmail", linkId: "composio:ca_first", sessionId: "chat" }]);
+  await connect("ca_first");
+  await connect("ca_second");
+  await connect("ca_again", "ca_first");
+  assert.deepEqual(
+    wakes,
+    ["ca_first", "ca_second"].map((id) => ({
+      principal: "alice",
+      connector: "gmail",
+      linkId: `composio:${id}`,
+      sessionId: "chat",
+    })),
+  );
 });

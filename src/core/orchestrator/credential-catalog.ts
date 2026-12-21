@@ -7,6 +7,8 @@ import {
   connectorLine,
   credentialHandle,
   credentialLineText,
+  grantable,
+  liveConnector,
   isBackendCredential,
   type KeychainManifestInput,
   type CredentialFile,
@@ -48,6 +50,8 @@ export interface CredentialCatalogTurn {
   grantedServiceCredSlugs: (records: readonly PublicServiceCredential[]) => Promise<ServiceCredGrants>;
   orgWideAudience: boolean;
   reviewGate: boolean;
+  approvalMemory?: CapabilityClaims["memory"];
+  chatReplyRunId: string | undefined;
 }
 
 type ServiceCredGrants = Map<string, ScopeId | undefined>;
@@ -222,7 +226,7 @@ export async function registerKeychainCredentials(
   const own = ownCredentialsAllowed ? await keychain.listByOwner(actor.id) : [];
   const ownIds = new Set(own.map((credential) => credential.id));
   for (const { grant, credential, grantScope } of await scopeKeychainGrants()) {
-    if (credential.kind === "broker" || isBackendCredential(credential)) continue;
+    if (!grantable(credential)) continue;
     if (grantScope === scopeId && ownIds.has(credential.id)) continue;
     addCredential(
       {
@@ -246,7 +250,7 @@ export async function registerKeychainCredentials(
     );
   }
   for (const credential of own) {
-    if (credential.kind === "broker" || isBackendCredential(credential)) continue;
+    if (!grantable(credential)) continue;
     const gitBroker = personalGitRemote(credential) ? brokerToken : undefined;
     addCredential(
       {
@@ -290,7 +294,7 @@ export async function registerConnectorCredentials(
                 credential.host === host && (credential.accountType ?? "default") === (accountType ?? "default"),
             )
           : await tokens.connectorTokenStatus(host, actor.id, accountType);
-        const healthy = status?.connected && !status.needsReconnect;
+        const healthy = liveConnector(status);
         const operatorFallback =
           accountType === undefined &&
           tokens.operatorFallbackHosts?.some((allowed) => host === allowed || host.endsWith(`.${allowed}`));
@@ -340,6 +344,7 @@ export async function registerServiceCredentials(
     ownCredentialsAllowed,
     authorizeOwnerCredentials,
     reviewGate,
+    chatReplyRunId,
   } = catalog;
   const { scopeAttestation, sandboxTokenExpiry } = capability;
   if (strictReadOnly || !deps.serviceCreds) return undefined;
@@ -380,7 +385,16 @@ export async function registerServiceCredentials(
         {
           ...scopeAttestation,
           aud: CREDENTIAL_BROKER_AUD,
-          ...(reviewGate ? { autoPilot: true as const } : {}),
+          ...(reviewGate
+            ? {
+                autoPilot: true as const,
+                ...(catalog.approvalMemory ? { memory: catalog.approvalMemory } : {}),
+                threadRef: conversation.threadRef,
+                runId: input.runId,
+                runLeaseToken: input.runLeaseToken,
+                ...(scopeAttestation.personAuthority && !external && chatReplyRunId ? { chatReplyRunId } : {}),
+              }
+            : {}),
           ...(external
             ? {
                 runId: input.runId,

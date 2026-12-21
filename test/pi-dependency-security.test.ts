@@ -90,6 +90,7 @@ const advisoryFixes = {
   glob: "14.0.6",
   minimatch: "11.0.1",
   "proxy-addr": "2.0.8",
+  semver: "7.8.6",
   "smol-toml": "1.9.0",
 };
 

@@ -352,16 +352,16 @@ export function controlPlaneTools(kit: ToolKit) {
   };
   function sharingTool(type: "file" | "skill" | "deploy" | "cron"): ToolDefinition {
     const tool = { file: "files", skill: "skills", deploy: "apps", cron: "cron" }[type];
-    let description = "Grant access to an artifact you own; grantees cannot reshare.";
+    let description = "Grant access to an artifact you manage; view-only grantees cannot reshare.";
     if (type === "cron")
       description =
-        "Share a cron you own or manage via its persona. Unless it posts to a channel or group, a teammate (name or personal:<id>) gets a paused linked copy that runs as them, posts to their DM and keeps its persona until they turn it on (accept) or delete it (decline). Later edits update every unedited copy and pause it until its owner turns it back on. Channel/group crons, permission=write, or other scopes grant access to this cron itself.";
+        "Share a cron you own or manage. Unless it posts to a channel or group, a teammate (name or personal:<id>) gets a paused linked copy that runs as them, posts to their DM and keeps its persona until they turn it on (accept) or delete it (decline). Later edits update every unedited copy and pause it until its owner turns it back on. Channel/group crons, permission=write, or other scopes grant access to this cron itself.";
     if (type === "file")
       description =
         "Share a Files record by ID (upload a sandbox path with the helper from GET /v1/files/upload-client first).";
     if (type === "deploy")
       description =
-        "Change access to an app you own: `public`, or toScope/email for signed-in access (external emails view-only).";
+        "Change access to an app you manage: `public` (owner only), or toScope/email for signed-in access (external emails view-only).";
     return defineTool({
       name: "share",
       label: "share",

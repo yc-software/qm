@@ -1,3 +1,5 @@
+import { storeMembers, testMember } from "./support/directory-fixtures.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import "./support/auto-fake-sprites.ts";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
@@ -50,29 +52,40 @@ async function me(cookie: string, at = base): Promise<Record<string, unknown>> {
 }
 
 test("/me describes the signed-in person, the company and the web app's settings, in the relay's shape", async () => {
-  await built.app.setDirectoryWorkspace({
+  await built.app.setDirectoryWorkspace(testTenant, {
     workspaceUrl: "https://acme.slack.com",
     appIconUrl: "https://avatars.slack-edge.com/app_72.png",
   });
-  await built.config.setBranding(orgScope() as ScopeId, { orgName: " Acme " });
+  await built.config.setBranding(orgScope() as ScopeId, {
+    orgName: " Acme ",
+    markUrl: "https://acme.example/logo",
+    supportSlackUrl: " https://acme.slack.com/archives/C1 ",
+  });
   const body = await me(browserSessionCookie("bob@example.com", { name: " Bob " }));
   assert.deepEqual(body, {
     user: "bob@example.com",
     personalScope: personalScope("bob@example.com"),
     org: orgId(),
     companyName: "Acme",
+    companyLogoUrl: "https://acme.example/logo",
     workspace: null,
     analytics: { module: "https://cdn.example.com/analytics.js", options: { key: "public" } },
     browserErrors: { dsn: "https://public@sentry.example.com/1", release: "release-1" },
     mode: "portal",
     slackWorkspaceUrl: "https://acme.slack.com",
     slackAppIconUrl: "https://avatars.slack-edge.com/app_72.png",
-    chatSurfaces: [{ kind: "slack", label: "Slack" }],
+    chatSurfaces: [
+      { kind: "slack", label: "Slack" },
+      { kind: "discord", label: "Discord" },
+      { kind: "ando", label: "Ando" },
+      { kind: "teams", label: "Microsoft Teams" },
+    ],
     individualModelAuth: false,
     modelAuthConnected: false,
     impersonatedBy: null,
     displayName: "Bob",
     hasSentWebMessage: false,
+    supportSlackUrl: "https://acme.slack.com/archives/C1",
     suggestedActivities: activities,
     permissions: [],
   });
@@ -109,6 +122,20 @@ test("loops and inbox permissions follow the person's inbox_loops flag", async (
   assert.deepEqual((await me(browserSessionCookie("alice@example.com"))).permissions, ["loops", "inbox"]);
   assert.deepEqual((await me(browserSessionCookie("bob@example.com"))).permissions, []);
   await flag("alice@example.com", false);
+});
+
+test("the bot-first sidebar is off by default and follows the selected person", async () => {
+  const dana = browserSessionCookie("dana@example.com");
+  const scope = personalScope("dana@example.com");
+  assert.deepEqual((await me(dana)).permissions, []);
+  await built.featureFlags.setEnabled("bot-first", scope, true, "test");
+  try {
+    assert.deepEqual((await me(dana)).permissions, ["bot-first"]);
+    assert.deepEqual((await me(browserSessionCookie("bob@example.com"))).permissions, []);
+  } finally {
+    await built.featureFlags.setEnabled("bot-first", scope, false, "test");
+  }
+  assert.deepEqual((await me(dana)).permissions, []);
 });
 
 test("the voice permission needs the person's web_voice flag, the instance's OpenAI key and no impersonation", async () => {
@@ -165,19 +192,19 @@ test("/me carries the activity seeds set on the organization, and a rejected wri
 
 test("/me names another person in the directory as the teammate, skipping the asker, bots and guests", async () => {
   const cookie = browserSessionCookie("bob@example.com", { name: "Bob" });
-  await built.directory.replace([
-    { principalId: "bob@example.com", displayName: "Bob", type: "internal" },
+  await storeMembers(built.directory, [
+    testMember("bob@example.com", "Bob"),
     { principalId: "BOT", displayName: "Abe Bot", type: "internal", isBot: true },
     { principalId: "guest@example.com", displayName: "Ada Guest", type: "guest" },
   ]);
   assert.equal((await me(cookie)).teammate, undefined);
-  await built.directory.replace([
-    { principalId: "bob@example.com", displayName: "Bob", type: "internal" },
-    { principalId: "zoe@example.com", displayName: "Zoe Park", type: "internal" },
-    { principalId: "cy@example.com", displayName: " Cy Lin ", type: "internal" },
+  await storeMembers(built.directory, [
+    testMember("bob@example.com", "Bob"),
+    testMember("zoe@example.com", "Zoe Park"),
+    testMember("cy@example.com", " Cy Lin "),
   ]);
   assert.equal((await me(cookie)).teammate, "Cy Lin");
-  await built.directory.replace([]);
+  await storeMembers(built.directory, []);
 });
 
 test("/me says whether the person ever typed in a web chat, not on other chat hosts or in prompts QM wrote", async () => {
@@ -185,6 +212,7 @@ test("/me says whether the person ever typed in a web chat, not on other chat ho
   const sent = async () => (await me(browserSessionCookie(user))).hasSentWebMessage;
   const say = async (threadRef: string, surface: string, item: Partial<NewItem> = {}) => {
     const session = await built.sessions.getOrCreateByThread(threadRef, "dm", personalScope(user), undefined, surface);
+    await built.sessions.addParticipant(session.id, user);
     await built.sessions.append({ sessionId: session.id }, {
       kind: "UserMessage",
       text: "hi",
@@ -226,4 +254,14 @@ test("/me sets slackConnected only when a Slack workspace bot token is configure
     slackEnvTenant: "00000000-0000-4000-8000-0000000000bb",
   });
   assert.equal((await me(cookie, otherTenantSlack)).slackConnected, undefined);
+});
+
+test("/me sets appConnections only when the organization has a usable Composio key", async () => {
+  const cookie = browserSessionCookie("bob@example.com");
+  assert.equal((await me(cookie)).appConnections, undefined);
+  const key = { slug: "composio", enabled: true, hasSecret: true, delivery: "env", envKey: "COMPOSIO_API_KEY" };
+  const withKey = (record: object) =>
+    serve({ serviceCreds: { ...built.serviceCreds, listServiceCredentials: async () => [record] } as never });
+  assert.equal((await me(cookie, await withKey(key))).appConnections, true);
+  assert.equal((await me(cookie, await withKey({ ...key, enabled: false }))).appConnections, undefined);
 });

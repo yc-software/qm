@@ -1,7 +1,7 @@
 import { assignedGoal, type GoalRecord, openGoal } from "../../agent/goal.ts";
 import type { MemoryProviderOutcome } from "../../memory/memory-service.ts";
 import { fitCards, memoryRecallDelta } from "../../memory/recall-delta.ts";
-import { renderCards, renderRecall, type BrainCard } from "../../memory/cross-scope.ts";
+import { renderRecall, type BrainCard } from "../../memory/cross-scope.ts";
 import { goalView } from "../../runs/turn-stream.ts";
 import type { SessionWriter } from "../../sessions/session-store.ts";
 import { createSwarmGoalInbox, type openSwarmMailbox } from "../../swarms/swarm-goal-inbox.ts";
@@ -64,15 +64,11 @@ export function segmentEnvironment(segment: {
     promptDelta,
     clientSurfaceNote,
   } = segment;
-  const shared = [
-    renderRecall(
-      recalled.filter((fact) => fact.source?.turnLocal),
-      context.memoryLabels,
-    ),
-    renderCards(fitCards(cards.filter((card) => card.turnLocal))),
-  ]
-    .filter(Boolean)
-    .join("\n\n");
+  const shared = renderRecall(
+    recalled.filter((fact) => fact.source?.turnLocal),
+    context.memoryLabels,
+    fitCards(cards.filter((card) => card.turnLocal)),
+  );
   const recall = memoryRecallDelta(
     recalled.filter((fact) => !fact.source?.turnLocal),
     continuation?.history ?? history,

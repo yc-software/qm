@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
+import type { MessageSource } from "../../plugins/chassis/src/client-surface.ts";
 import type { TenantLookup } from "../tenants/lookup.ts";
 import type { Tenant } from "../tenants/context.ts";
+import type { PoolClient } from "../persistence/pg-pool.ts";
 import type { ScopeId, Session, SessionType, SpawnMeta } from "../types.ts";
 import type { GoalRecord } from "../agent/goal.ts";
-import type { Meeting, NewMeeting } from "./session-meetings.ts";
+import type { FoundMeeting, Meeting, MeetingSearch, NewMeeting } from "./session-meetings.ts";
 import { isUserItem, placedSeq, ROOM_SOURCES_FIELD, type Item, type NewItem } from "./items.ts";
 import { plainMentions } from "./mention-text.ts";
 
@@ -65,9 +67,11 @@ export interface SessionPin extends NewSessionPin {
 export const isWebThread = (threadRef: string): boolean => threadRef.startsWith("web:");
 
 export interface GetItemsOptions {
+  sinceClear?: boolean;
   seqs?: readonly number[];
   targetSeqs?: readonly number[];
-  messagesOnly?: boolean;
+  messagesOnly?: boolean | "user" | "chat";
+  resultsFor?: readonly string[];
   transcript?: boolean;
   turnId?: string;
   sinceSeq?: number;
@@ -203,10 +207,12 @@ export interface ParticipantPageQuery {
   before?: { activity: number; id: string };
   archived?: boolean;
   pinned?: boolean;
+  meeting?: boolean;
   surface?: string;
   scopeId?: ScopeId;
   titleQuery?: string;
   sessionIds?: readonly string[];
+  bot?: string;
 }
 
 export interface ParticipantPage {
@@ -224,6 +230,7 @@ export interface SessionDescendant {
   id: string;
   rootId: string;
   threadRef: string;
+  parentId: string;
 }
 
 export interface ParticipantScope {
@@ -254,6 +261,7 @@ export interface SessionSummary {
   origin: SessionOrigin;
   scopeId: ScopeId;
   threadRef: string;
+  source?: MessageSource;
   turns: number;
   messages: number;
   lastActivity: number;
@@ -277,7 +285,7 @@ export function userMessagePreview(text: string, maxLen = 160): string {
 export const ENTRY_STRING_BUDGET = 2_000;
 export const ENTRY_CHAR_BUDGET = 16_000;
 
-export type TranscriptItem = Item & { truncated?: true };
+export type TranscriptItem = Item & { truncated?: true; replacesSeq?: number };
 
 const MESSAGE_MODEL_CONTEXT: ReadonlySet<string> = new Set([
   "environment",
@@ -454,13 +462,13 @@ interface SessionFacts {
 export interface SessionStore {
   tenantLookup: TenantLookup;
   openMeeting(tenant: Tenant, meeting: NewMeeting): Promise<Meeting>;
-  addMeetingAttendees(tenant: Tenant, sessionId: string, principalIds: readonly string[]): Promise<void>;
   getMeeting(tenant: Tenant, id: string): Promise<Meeting | null>;
   meetingRan(tenant: Tenant, id: string, step: "start" | "stop", runId: string): Promise<void>;
   meetingSeen(tenant: Tenant, id: string, at: number): Promise<boolean>;
   claimCheckIn(tenant: Tenant, id: string, slot: number): Promise<boolean>;
   endMeeting(tenant: Tenant, id: string, endedAt: number): Promise<number>;
   saveMeetingNotes(tenant: Tenant, id: string, person: string, notes: string): Promise<void>;
+  searchMeetings(tenant: Tenant, person: string | null, search: MeetingSearch): Promise<FoundMeeting[]>;
   getOrCreateByThread(
     threadRef: string,
     type: SessionType,
@@ -499,7 +507,7 @@ export interface SessionStore {
     },
   ): Promise<void>;
 
-  append(writer: SessionWriter, item: NewItem): Promise<Item>;
+  append(writer: SessionWriter, item: NewItem, client?: PoolClient): Promise<Item>;
   appendMany(writer: SessionWriter, items: readonly NewItem[]): Promise<Item[]>;
   appendEdit(writer: SessionWriter, edit: NewItem<"Retraction">, replaces: number): Promise<Item | null>;
   appendCopies(writer: SessionWriter, items: readonly Item[]): Promise<Item[]>;
@@ -512,6 +520,11 @@ export interface SessionStore {
   screeningState(tenant: Tenant, sessionId: string, includeSpeakers: boolean): Promise<SessionScreeningState>;
   getItem(sessionId: string, seq: number): Promise<Item | undefined>;
   latestItemSeq(sessionId: string): Promise<number>;
+  appendClear(
+    tenant: Tenant,
+    writer: SessionWriter,
+    clear: { text: string; busy: () => Promise<boolean>; carry: () => Promise<Record<string, unknown>> },
+  ): Promise<"cleared" | "busy">;
   latestToolSteps(turnIds: readonly string[]): Promise<Map<string, ToolStep>>;
   goals(sessionIds: readonly string[]): Promise<Map<string, GoalRecord>>;
   setGoal(writer: SessionWriter, goal: GoalRecord, notices?: readonly NewItem[]): Promise<void>;
@@ -531,9 +544,10 @@ export interface SessionStore {
   ): Promise<Session[]>;
   participantScopes(principalId: string): Promise<ParticipantScope[]>;
   listParticipantPage(principalId: string, query: ParticipantPageQuery): Promise<ParticipantPage>;
+  botOverviewIds(tenant: Tenant, principalId: string, query: { surface?: string }): Promise<string[]>;
   descendantsOf(rootIds: readonly string[]): Promise<SessionDescendant[]>;
   inheritedOrigin(session: Pick<Session, "id" | "parentSessionId">): Promise<SessionOrigin>;
-  listDescendantsForParticipant(rootId: string, principalId: string, limit: number): Promise<Session[]>;
+  listDescendantsForParticipant(principalId: string, ids: readonly string[]): Promise<Session[]>;
   getForParticipant(sessionId: string, principalId: string, opts?: { shared?: boolean }): Promise<Session | null>;
   getForParticipants(pairs: readonly { principalId: string; sessionId: string }[]): Promise<Array<Session | null>>;
   sameScopeAncestors(threadRefs: readonly string[]): Promise<Session[]>;

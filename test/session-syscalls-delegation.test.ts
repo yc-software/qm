@@ -1,10 +1,13 @@
 import { wireRunResultDeliveries, runResultDelivery } from "../src/delivery/run-result-delivery.ts";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { createControlService } from "../src/api/control-service.ts";
 import { deliveryCandidatesFor } from "../src/core/orchestrator/turn-helpers.ts";
 import { jsonbStringify } from "../src/util/text.ts";
 import { createSessionMailbox, type SessionMessage } from "../src/sessions/session-mailbox.ts";
 import { test } from "node:test";
+import { createAgentTools } from "../src/agent/agent-tools.ts";
+import { call, fakeToolContext } from "./support/agent-tools-fixtures.ts";
 import assert from "node:assert/strict";
 import {
   requiresDelegation,
@@ -24,6 +27,7 @@ import { testAdvisoryLock, testDatabaseUrl, testMap } from "./support/test-datab
 import { createPostgresRunStore } from "../src/runs/postgres-run-store.ts";
 import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
 import { actor, scope, conversation, rig, freshSession, testSessionSyscalls } from "./support/session-syscalls.ts";
+import type { InputExtra } from "./support/turn-extra.ts";
 
 const unexpectedSteer: SessionSyscallDeps["steerRun"] = async () => {
   throw new Error("unexpected steer");
@@ -234,15 +238,15 @@ test("coordinator delegation follows the surface and excludes external actors", 
   assert.equal(requiresDelegation({ ...request, swarm: { swarmId: "s1", messageId: "m1", recipientId: "w1" } }), false);
 });
 
-async function webChildRig() {
+async function webChildRig(audience: Principal[] = [actor]) {
   const r = await rig();
-  const webConversation: Conversation = { kind: "dm", threadRef: "web:alex:1", audience: [actor] };
+  const webConversation: Conversation = { kind: "dm", threadRef: "web:alex:1", audience };
   const room = await r.sessions.getOrCreateByThread(webConversation.threadRef, "dm", scope, undefined, "web");
   await r.sessions.addParticipant(room.id, actor.id);
   const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
     session: room,
     scopeId: scope,
-    request: { surface: "web", conversation: webConversation, actor },
+    request: { surface: "web", conversation: webConversation, actor, origin: { kind: "human" } },
   });
   const opened = await api.open({ task: "inspect logs" });
   assert.ok(opened.ok);
@@ -256,14 +260,53 @@ async function webChildRig() {
 
 test("a finished child wakes an idle web parent without spine tools once", async () => {
   const r = await webChildRig();
+  const current = fakeToolContext();
+  const waits: number[] = [];
+  current.sessionSyscalls = {
+    ...r.api,
+    receive: async (ms = 0) => {
+      waits.push(ms);
+      return [];
+    },
+  };
+  const tools = createAgentTools({ current });
+  assert.ok(tools.some((tool) => tool.name === "execute"));
+  await call(
+    tools.find((tool) => tool.name === "subagents")!,
+    { action: "wait", timeoutMs: 60000 },
+  );
+  assert.ok(waits.length && waits.every((ms) => ms === 0));
   assert.equal(await r.deliver(), false);
   assert.equal(await r.deliver(), false);
   const wakes = await r.runs.inFlightForThread(r.room.threadRef);
   assert.equal(wakes.length, 1);
   assert.equal(wakes[0]!.dedupKey, r.wakeKey);
   assert.equal(wakes[0]!.request.surfaceTools, undefined);
+  const factory = testSessionSyscalls({ ...r, maxAttempts: 3 });
+  const binding = { session: r.room, scopeId: scope, request: wakes[0]!.request };
+  assert.equal(factory.forTurn(binding).backgroundSubagents, true);
+  for (const kind of ["direct", "automation", "ambient"] as const) {
+    const request = { ...binding.request, origin: { kind } };
+    assert.equal(factory.forTurn({ ...binding, request }).backgroundSubagents, kind === "direct");
+  }
   assert.equal(wakes[0]!.request.actor.id, actor.id);
   assert.equal((await r.mailbox.pending(r.room.id)).length, 1);
+});
+
+test("a parent whose room has a guest still collects its own children's results in one sender read", async () => {
+  const r = await webChildRig([actor, { id: "G1", type: "guest", displayName: "Guest" }]);
+  await r.deliver();
+  const second = await r.api.open({ task: "second" });
+  assert.ok(second.ok);
+  const run = (await r.runs.inFlightForThread((await freshSession(r.sessions, second.sessionId)).threadRef))[0]!;
+  const lease = (await r.runs.claimById(run.id, "w2", 60000))!.leaseToken!;
+  await r.runs.complete(run.id, lease, { status: "ok", reply: "two" });
+  await deliverSubagentMail({ ...r, maxAttempts: 3 }, (await r.runs.get(run.id))!);
+  const read = r.sessions.getForParticipants;
+  let reads = 0;
+  r.sessions.getForParticipants = (pairs) => ((reads += 1), read(pairs));
+  assert.equal((await r.api.receive!(0)).length, 2);
+  assert.equal(reads, 1);
 });
 
 test("a busy parent collects completion mail at its next tool boundary without an extra wake", async () => {
@@ -296,7 +339,7 @@ test("no wake once the parent already consumed the completion", async () => {
   assert.equal((await r.runs.inFlightForThread(r.room.threadRef)).length, 0);
 });
 
-async function delegatedHumanRig(context: Partial<OrchestratorInput> = {}) {
+async function delegatedHumanRig(context: InputExtra = {}) {
   const r = await rig();
   const parent = await r.runs.enqueue({
     sessionId: r.room.threadRef,
@@ -352,7 +395,11 @@ test("completion wakes run Slack parents as coordinators unless the author is ex
 test("delegated human origin keeps its identity boundaries", async () => {
   const r = await delegatedHumanRig();
   assert.equal(r.run.request.origin.kind, "human");
-  assert.equal((await delegatedAuthorization(r.run.request, r))?.origin.kind, "human");
+  assert.deepEqual(await delegatedAuthorization(r.run.request, r), {
+    origin: { kind: "human" },
+    readOnly: false,
+    chatReplyRunId: r.parent.id,
+  });
   const parentClaim = await r.runs.claimById(r.parent.id, "parent", 60_000);
   await r.runs.complete(r.parent.id, parentClaim!.leaseToken!, { status: "ok", reply: "done" });
   assert.equal((await delegatedAuthorization(r.run.request, r))?.origin.kind, "human");
@@ -370,6 +417,7 @@ test("delegated human origin keeps its identity boundaries", async () => {
   assert.deepEqual(await delegatedAuthorization({ ...r.run.request, readOnly: true }, r), {
     origin: r.parent.request.origin,
     readOnly: true,
+    chatReplyRunId: r.parent.id,
   });
   await r.sessions.setParentSession(r.child.id, null);
   assert.equal(await delegatedAuthorization(r.run.request, r), undefined);
@@ -653,7 +701,7 @@ for (const addressed of [true, false]) {
       skipMemory: true,
       turnWallClockMs: 120000,
     };
-    const transient: Partial<OrchestratorInput> = {
+    const transient: InputExtra = {
       runId: "old-run",
       attempt: 3,
       runLeaseToken: "old-lease",
@@ -717,6 +765,7 @@ test("nested delegated work retains the reminder destination without exposing su
     createCron: async (input: unknown) => ({ id: "reminder", ...(input as object) }),
   } as never);
   const reminder = await control.createCron(
+    testTenant,
     { schedule: { firstFireAt: Date.now() + 60_000 }, text: "the result" },
     {
       actorId: actor.id,

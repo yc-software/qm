@@ -1,7 +1,8 @@
 import { html, render } from "lit";
-import { fieldSelect, relTime } from "../ui.ts";
+import { relTime } from "../ui.ts";
 import { bareCard, load, pageHeader, pager, skeletonTable, stacked, table } from "./shared.ts";
 import type { AdminPage } from "./sections.ts";
+import { scopePicker } from "./scope-picker.ts";
 
 type Row = Record<string, any>;
 let directory: Promise<Row[]> | null = null;
@@ -21,19 +22,12 @@ export const scopeName = (id: string) => (id?.startsWith("org:") ? "org" : label
 
 export const orgWide = (page: AdminPage) => page.scope.startsWith("org:");
 
-export function scopeSelect(page: AdminPage, rows: Row[]) {
-  const choices = rows.filter((s) => !s.scopeId.startsWith("org:"));
-  if (!orgWide(page) && !choices.some((s) => s.scopeId === page.scope)) choices.unshift({ scopeId: page.scope });
-  return fieldSelect({
-    ariaLabel: "Filter by scope",
-    value: page.scope,
-    onChange: (value) => page.go(page.href(page.view, { scope: value })),
-    options: html`<option value=${page.orgScope} ?selected=${orgWide(page)}>All scopes</option>
-      ${choices.map(
-        (s) => html`<option value=${s.scopeId} ?selected=${s.scopeId === page.scope}>${scopeName(s.scopeId)}</option>`,
-      )}`,
+export const scopeSelect = (page: AdminPage) =>
+  scopePicker(page, {
+    label: scopeName(page.scope),
+    nameOf: scopeName,
+    go: (scope) => page.go(page.href(page.view, { scope })),
   });
-}
 
 export const when = (ts: number) =>
   html`<span title=${ts ? new Date(ts).toLocaleString() : ""}>${ts ? relTime(ts) : "—"}</span>`;
@@ -58,9 +52,9 @@ export async function mount(page: AdminPage) {
       ? `/api/errors?${scope}&limit=${ERRORS_PAGE}&offset=${offset}`
       : `/api/${page.view}?${scope}`;
   const request = page.api("GET", path);
-  const rows = await scopeRows(page);
+  await scopeRows(page);
   if (!page.current()) return;
-  const header = { actions: scopeSelect(page, rows) };
+  const header = { actions: scopeSelect(page) };
   const all = orgWide(page);
   const wrapClass = page.view === "errors" ? errorsWrap(all) : undefined;
   const data = await load(page, request, header, bareCard(skeletonTable(HEADERS[page.view]!(all), 12, { wrapClass })));

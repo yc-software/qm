@@ -1,5 +1,5 @@
 import { continueInPrivate } from "./private-continuation.ts";
-import { withTenant } from "../tenants/context.ts";
+import { type Tenant, withTenant } from "../tenants/context.ts";
 import { perTenant } from "../tenants/cache.ts";
 import { externalSlackNamespace, type ExternalSlackAccess } from "./external-access.ts";
 import { registerKeychainApprovalActions } from "./keychain-approvals.ts";
@@ -41,6 +41,7 @@ import type { SlackCoreClient, SurfaceContextRequest } from "../api/slack-core-c
 import type { AuthTestResponse } from "@slack/web-api";
 import type { SlackStatusCard } from "./session-status.ts";
 import { trimTrailingSlashes } from "../util/text.ts";
+import { parseScopeId } from "../types.ts";
 const { App } = bolt;
 
 export type { SlackCoreClient };
@@ -68,7 +69,7 @@ const slackAccountClients = perTenant(
 export async function startSlackPlugin(
   cfg: SlackPluginConfig,
   core: SlackCoreClient,
-  tenant: string,
+  tenant: Tenant,
 ): Promise<{ stop(): Promise<void> }> {
   const accounts = slackAccountClients();
   const EVENTS_MODE = cfg.eventsMode ?? "socket";
@@ -196,7 +197,7 @@ export async function startSlackPlugin(
     logLevel: parseLogLevel(cfg.logLevel),
     clientOptions: { ...CLIENT_OPTIONS },
   });
-  app.use(({ next }) => withTenant(tenant, next));
+  app.use(({ next }) => withTenant(tenant.id, next));
   if (cfg.externalAccess)
     app.use(async ({ body, next }) => {
       const envelope = body as unknown as { team_id?: string; team?: { id?: string } };
@@ -233,6 +234,7 @@ export async function startSlackPlugin(
   const flow = createTurnFlow(core, "slack");
   const ackEmoji = createAckEmojiPicker(core, { candidatesOverride: ackEmojiOverride });
   const directory = createDirectory({
+    tenant,
     ...(cfg.externalAccess ? { externalAccess: cfg.externalAccess } : {}),
     core,
     ids,
@@ -242,9 +244,11 @@ export async function startSlackPlugin(
     ...(cfg.maxPrivateChannels ? { maxPrivateChannels: cfg.maxPrivateChannels } : {}),
     ...(cfg.userCacheTtlMs ? { userCacheTtlMs: cfg.userCacheTtlMs } : {}),
   });
-  const siblings = (): BotIdentity[] =>
+  const siblings = () =>
     [...accounts.values()].flatMap((a) =>
-      a.ids && a.ids !== ids && a.teamId === ids.ownTeamId && (a.personaId || cfg.personaId) ? [a.ids] : [],
+      a.ids && a.ids !== ids && a.teamId === ids.ownTeamId && (a.personaId || cfg.personaId)
+        ? [{ ...a.ids, client: a.deliveryClient }]
+        : [],
     );
   const mirror = cfg.externalAccess
     ? { mirrorMessageEvent: async () => {}, mirrorDeletionEvent: async () => {}, present: async () => {} }
@@ -259,7 +263,7 @@ export async function startSlackPlugin(
   const historyRateLimitOptions = {
     managed: Boolean(cfg.installationId && cfg.sharedServiceUrl?.trim()),
     ...(cfg.webUiPublicUrl
-      ? { setupUrl: `${cfg.webUiPublicUrl.replace(/\/$/, "")}/settings/slack-settings?setup=slack` }
+      ? { setupUrl: `${trimTrailingSlashes(cfg.webUiPublicUrl)}/settings/slack-settings?setup=slack` }
       : {}),
   };
   const rateLimitNotice = createSlackRateLimitNotice({
@@ -315,25 +319,25 @@ export async function startSlackPlugin(
   registerDeployAccessActions(app, { core, directory });
   const ensureHeader = createSurfaceHeaderEnsurer({
     appPersonaId: cfg.personaId,
-    headerFacts: (scope) => core.surfaceHeaderFacts(scope as Parameters<typeof core.surfaceHeaderFacts>[0]),
-    channelPinEnabled: (scope) =>
-      core.channelHeaderPinEnabled(scope as Parameters<typeof core.channelHeaderPinEnabled>[0]),
+    headerFacts: (scope) => core.surfaceHeaderFacts(scope),
+    channelPinEnabled: (scope) => core.channelHeaderPinEnabled(scope),
     chatWebUrl: cfg.chatWebUrl,
     ids,
   });
+  const headerClient = app.client as unknown as SurfaceHeaderClient;
   if (CORE_SINGLETON)
     core.onScopeModelChanged((scope) => {
-      const channel = scope.startsWith("channel:") ? scope.slice("channel:".length) : "";
-      if (channel) ensureHeader(app.client as unknown as SurfaceHeaderClient, channel, scope, "channel");
+      const { kind, ref } = parseScopeId(scope);
+      if (kind === "channel" && ref) ensureHeader(headerClient, ref, scope, "channel");
     });
   if (CORE_SINGLETON)
     core.onChannelHeaderPinChanged((scope) => {
-      const channel = scope.startsWith("channel:") ? scope.slice("channel:".length) : "";
-      if (channel) {
-        ensureHeader(app.client as unknown as SurfaceHeaderClient, channel, scope, "channel", { pinNew: true });
+      const { kind, ref } = parseScopeId(scope);
+      if (kind === "channel" && ref) {
+        ensureHeader(headerClient, ref, scope, "channel", { pinNew: true });
         return;
       }
-      if (!scope.startsWith("org:")) return;
+      if (kind !== "org") return;
       void (async () => {
         try {
           for await (const res of app.client.paginate("conversations.list", {
@@ -343,9 +347,7 @@ export async function startSlackPlugin(
           })) {
             for (const c of parseChannelPage(res)) {
               if (!c?.id || !c.is_member) continue;
-              ensureHeader(app.client as unknown as SurfaceHeaderClient, c.id, `channel:${c.id}`, "channel", {
-                pinNew: true,
-              });
+              ensureHeader(headerClient, c.id, `channel:${c.id}`, "channel", { pinNew: true });
             }
           }
         } catch (err) {
@@ -502,7 +504,6 @@ export async function startSlackPlugin(
     flow,
     threads,
     clientForIdentity,
-    webUiPublicUrl: cfg.webUiPublicUrl,
     chatWebUrl: cfg.chatWebUrl,
     card: statusCard,
   });
@@ -585,7 +586,7 @@ export async function startSlackPlugin(
   statusSweep.start();
   const stopServingDeliveries =
     CORE_SINGLETON || cfg.externalAccess
-      ? core.serveDeliveries(tenant, (d) => deliveries.deliver(deliveryClient, d))
+      ? core.serveDeliveries(tenant.id, (d) => deliveries.deliver(deliveryClient, d))
       : () => {};
 
   const contextRequestsInFlight = new Set<string>();

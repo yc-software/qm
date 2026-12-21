@@ -1,3 +1,4 @@
+import { canReconfigureCron } from "../../plugins/chassis/src/cron.ts";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { App, AppDeps, CronCopy, VisibleCron } from "./app-types.ts";
@@ -195,6 +196,8 @@ export function createCronShareMethods(
     async shareCron(id, recipient, by) {
       const source = await deps.crons.get(id);
       if (!source) throw new Error(`no cron ${id}`);
+      if (!canReconfigureCron(source))
+        throw new Error("a watch belongs to its originating session and can't be shared");
       if (source.script)
         throw new Error("a cron with a script can't be shared with a person: its script runs with the owner's access");
       const linkedTo = source.sharedFrom && !source.forkedAt ? source.sharedFrom : id;

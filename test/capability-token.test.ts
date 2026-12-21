@@ -46,12 +46,7 @@ test("large room capabilities fit an 8 KiB header without losing authorization c
   assert.deepEqual(await verifyCapabilityToken(token, SECRET), value);
   assert.deepEqual(await verifyCapabilityToken(legacy, SECRET), value);
   assert.deepEqual(await verifyCapabilityToken(token, ["rotated-secret", SECRET]), value);
-  assert.equal(await verifyCapabilityToken(token, "wrong-secret"), null);
   assert.equal(await verifyCapabilityToken(token, SECRET, c.exp), null);
-  const [header, payload, signature] = token.split(".");
-  const altered = Buffer.from(signature!, "base64url");
-  altered[0] = altered[0]! ^ 1;
-  assert.equal(await verifyCapabilityToken(`${header}.${payload}.${altered.toString("base64url")}`, SECRET), null);
 });
 
 test("compressed capability envelopes reject malformed and oversized claims", async () => {
@@ -127,21 +122,17 @@ test("a non-string audience scope fails verification", async () => {
   );
 });
 
-test("a tampered payload fails verification", async () => {
-  const token = await mintCapabilityToken(claims(), SECRET);
-  const [header, payload, sig] = token.split(".");
-  const forged = Buffer.from(JSON.stringify(claims({ actorId: "U2" })), "utf8").toString("base64url");
-  assert.equal(await verifyCapabilityToken(`${header}.${forged}.${sig}`, SECRET), null);
-  const tamperedSignature = Buffer.from(sig!, "base64url");
-  tamperedSignature[0] = tamperedSignature[0]! ^ 1;
-  assert.equal(
-    await verifyCapabilityToken(`${header}.${payload}.${tamperedSignature.toString("base64url")}`, SECRET),
-    null,
-  );
-});
-
-test("the wrong secret fails verification", async () => {
-  assert.equal(await verifyCapabilityToken(await mintCapabilityToken(claims(), SECRET), "other-secret"), null);
+test("a tampered payload or signature, or the wrong secret, fails verification for plain and compressed tokens", async () => {
+  for (const compress of [false, true]) {
+    const token = await mintCapabilityToken(claims(), SECRET, compress);
+    const [header, payload, sig] = token.split(".");
+    const forged = Buffer.from(JSON.stringify(claims({ actorId: "U2" })), "utf8").toString("base64url");
+    assert.equal(await verifyCapabilityToken(`${header}.${forged}.${sig}`, SECRET), null);
+    const tampered = Buffer.from(sig!, "base64url");
+    tampered[0] = tampered[0]! ^ 1;
+    assert.equal(await verifyCapabilityToken(`${header}.${payload}.${tampered.toString("base64url")}`, SECRET), null);
+    assert.equal(await verifyCapabilityToken(token, "other-secret"), null);
+  }
 });
 
 test("an expired token fails closed", async () => {

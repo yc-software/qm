@@ -4,7 +4,7 @@ import type { DocumentInput } from "../core/documents.ts";
 import type { TurnHandoff } from "./runtime-types.ts";
 import { type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { type Config } from "../config.ts";
-import type { ApprovedToolCallSpec, ClientToolDeclaration, ScopeId } from "../types.ts";
+import type { ApprovalGrantOffer, ApprovedToolCallSpec, ClientToolDeclaration, ScopeId } from "../types.ts";
 import type { Item, NewItem } from "../sessions/items.ts";
 import type { ToolContext } from "../tools/primitives.ts";
 import { type Phase } from "../../plugins/chassis/src/error-reporting.ts";
@@ -56,6 +56,7 @@ export interface ToolContextRef {
     summary?: string;
     grantModes?: { session: boolean; always: boolean };
     call?: ApprovedToolCallSpec;
+    grant?: ApprovalGrantOffer;
   }>;
   pausedOnApproval?: boolean;
   approvalUnavailable?: string;
@@ -91,7 +92,7 @@ export interface ToolContextRef {
   governGoal?: GoalGovernor;
   goalRecentWork?: () => string;
   screenToolResult?: (input: ToolResultScreenInput) => Promise<ToolResultScreen>;
-  toolApprovalGate?: (tool: string, callKey?: string) => boolean;
+  toolApprovalGate?: (tool: string, callKey?: string, grant?: ApprovalGrantOffer) => boolean;
   approvedToolCalls?: Map<string, string>;
   stoppedCalls?: Set<string>;
   repoGuidesShown?: Set<string>;
@@ -111,7 +112,6 @@ export interface AgentToolsOptions {
   sandboxCapabilityTtlMs?: number;
   mcpTools?: McpToolDescriptor[];
   controlTools?: boolean;
-  sandboxResources?: boolean;
   memorySizedBackends?: string[];
   sandboxImages?: string[];
   readOnly?: boolean;
@@ -140,7 +140,6 @@ export type CoreToolOptions = Omit<
 
 export function coreToolOptions(config: Config): CoreToolOptions {
   return {
-    sandboxResources: true,
     controlTools: Boolean(config.signingSecret && config.apiBaseUrl),
     execTimeoutMs: config.execTimeoutDefaultMs,
     execTimeoutCeilingMs: config.execTimeoutMaxMs,
@@ -202,7 +201,7 @@ export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions):
   const autoPilot = autoPilotTools(kit);
 
   const tools = [
-    ...(!delegateWork ? [{ ...execute, handlesAbort: true }] : []),
+    ...(!delegateWork && execute ? [{ ...execute, handlesAbort: true }] : []),
     resourceTool("skills", {
       list: discoverSkills(false),
       search: discoverSkills(true),
@@ -224,7 +223,7 @@ export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions):
     ...(ref.current?.autoPilot
       ? [
           {
-            ...resourceTool("auto_pilot", { review: autoPilot.review, waive: autoPilot.waive }),
+            ...resourceTool("auto_pilot", autoPilot),
             needsApproval: (params: unknown) => isObj(params) && params.action === "waive",
             approvalReason: "only the person can waive a finding of QM's review",
           },

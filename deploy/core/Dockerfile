@@ -1,15 +1,15 @@
-FROM node:24.23.0-alpine3.24@sha256:da569d43a16b0fb87cfd57abdbf55e8bf7175a19683ebca4328bbddb68061a4c AS wireproxy-build
+FROM node:24.24.0-alpine3.24@sha256:0a86784c21bbebb1d901d01fcfb06659da580c0d7e81a712d93e4fa2fb3a89f0 AS wireproxy-build
 
 RUN apk add --no-cache go \
   && CGO_ENABLED=0 GOBIN=/out go install github.com/windtf/wireproxy/cmd/wireproxy@v1.1.2
 
-FROM node:24.23.0-alpine3.24@sha256:da569d43a16b0fb87cfd57abdbf55e8bf7175a19683ebca4328bbddb68061a4c AS connector-sdk-build
+FROM node:24.24.0-alpine3.24@sha256:0a86784c21bbebb1d901d01fcfb06659da580c0d7e81a712d93e4fa2fb3a89f0 AS connector-sdk-build
 WORKDIR /app
 COPY deploy/connector-sdk ./deploy/connector-sdk
 RUN npm ci --prefix deploy/connector-sdk --ignore-scripts --no-audit --no-fund \
   && node deploy/connector-sdk/build.mjs
 
-FROM node:24.23.0-alpine3.24@sha256:da569d43a16b0fb87cfd57abdbf55e8bf7175a19683ebca4328bbddb68061a4c AS web-ui-build
+FROM node:24.24.0-alpine3.24@sha256:0a86784c21bbebb1d901d01fcfb06659da580c0d7e81a712d93e4fa2fb3a89f0 AS web-ui-build
 WORKDIR /app/plugins/web-ui
 ARG WEB_UI_BASE=/
 ENV WEB_UI_BASE=$WEB_UI_BASE
@@ -25,7 +25,7 @@ RUN npm run build
 
 FROM scratch AS sandbox-providers
 
-FROM node:24.23.0-alpine3.24@sha256:da569d43a16b0fb87cfd57abdbf55e8bf7175a19683ebca4328bbddb68061a4c
+FROM node:24.24.0-alpine3.24@sha256:0a86784c21bbebb1d901d01fcfb06659da580c0d7e81a712d93e4fa2fb3a89f0
 
 RUN apk add --no-cache ca-certificates curl git git-daemon docker-cli \
   imagemagick imagemagick-jpeg imagemagick-webp
@@ -47,7 +47,7 @@ RUN npm ci --omit=dev --ignore-scripts && npm run audit:prod \
 COPY --from=connector-sdk-build /app/.generated/connector-sdk ./.generated/connector-sdk
 COPY src ./src
 COPY db ./db
-COPY cli/src/canonical-json.ts cli/src/credential-paths.ts cli/src/frontmatter.ts cli/src/render-job-command.ts cli/src/render-source.ts cli/src/sandbox-providers.ts cli/src/scope-storage-key.ts cli/src/tool-descriptor.ts cli/src/web-release.ts ./cli/src/
+COPY cli/src/canonical-json.ts cli/src/credential-paths.ts cli/src/deployment-files.ts cli/src/frontmatter.ts cli/src/log.ts cli/src/render-job-command.ts cli/src/render-source.ts cli/src/sandbox-providers.ts cli/src/scope-storage-key.ts cli/src/tool-descriptor.ts cli/src/web-release.ts ./cli/src/
 COPY cli/templates/slack-manifest.json ./cli/templates/slack-manifest.json
 COPY skills-seed ./skills-seed
 COPY apps-seed ./apps-seed

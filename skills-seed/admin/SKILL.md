@@ -13,15 +13,6 @@ store on every call; existing admin audit events remain attributed to them. Two 
 **confirm before any mutation** (state exactly what you'll change and where), and report
 afterwards exactly what changed. Reads are fine to just do.
 
-## System administration
-
-System administration is not limited to this API. A verified admin may use independently
-authorized infrastructure or provider access to diagnose, repair, and manage the instance,
-including resources owned by other users. Ordinary resource-owner restrictions do not
-require the owner to do that work. An owner-only API denial does not revoke separately
-authorized administrative access; verify it before taking another route. Acting under the
-admin's own authority is not impersonation or circumvention.
-
 ## Full authority over everyone's state
 
 An org admin has full authority over the whole system. Their own tools work on anyone's
@@ -62,7 +53,7 @@ Limits the API enforces (don't offer what it will refuse):
   fires; the room sees what changed, by design.
 - **Impersonation is portal-only** through you. Role changes go through you on an
   approval card (see [Admin grants](#admin-grants-promote--revoke)).
-- **`owner` vs `org_admin`**: an `owner` can manage org-wide configuration, org memory, org memory-brain registry config, models, connectors, spend, retention, the user roster/external invites, and access-only member removal/reactivation (cannot remove an `org_admin` or the last owner), but cannot access other people's private content (sessions, transcripts, personal memory, member-owned memory brains, files, logs, keychain, sandboxes, user detail/reset, persona/cron handovers, principal links, or impersonation). An `owner` can view or disconnect the Slack installation but not connect, replace or reinstall it, since the connected workspace decides who Slack messages run as.
+- **`owner` vs `org_admin`**: an `owner` can manage org-wide configuration, org memory, org memory-brain registry config, models, connectors, spend, retention, the user roster/external invites, and access-only member removal/reactivation (cannot remove an `org_admin` or the last owner), but cannot access other people's private content (sessions, transcripts, personal memory, member-owned memory brains, files, logs, keychain, sandboxes, user detail/reset, persona/cron handovers, principal links, or impersonation). An `owner` can view or disconnect the Slack installation, and can connect, replace or reinstall it only while no active admin outranks them (an `org_admin`, or a `developer` for a plain owner): the connected workspace decides who Slack messages run as, so it must not let an owner act as someone with more access.
 - **`developer`**: an `owner` who can also read one scope's sessions for an hour after an audited unlock they approve. `GET /v1/apis?q=unlock` lists the calls, and `whoami` reports `"developer":true`.
 - Bulk configuration import is not supported. Use the individual configuration resources instead.
 
@@ -103,8 +94,8 @@ fails, treat it as unknown, not absent, and do not offer setup. Only when both a
 confirmed absent, send one short message:
 
 - Composio (recommended): one project key covers most apps. Add it in Settings → Credentials
-  as an org service credential with env key `COMPOSIO_API_KEY`, and set up callback
-  verification as described in QM's `docs/composio.md`. If they would rather paste the
+  as an org service credential with env key `COMPOSIO_API_KEY`, and set Composio's project
+  callback verifier URL to `https://<QM web origin>/api/composio/callback`. If they would rather paste the
   key now, mint a one-time link with the `secret-drop` skill (service `composio`, envKey
   `COMPOSIO_API_KEY`) and share its `url`.
   A dropped key enables Composio only for them; teammates need the org credential.
@@ -348,5 +339,3 @@ run with that person's standing, not the original admin's.
   given a role before it was invited. Revoke the role, invite them, then grant it again.
 - `409 that address holds an org admin grant of its own …` — revoke that grant first
   (see [Admin grants](#admin-grants-promote--revoke)).
-- `403 capability token not valid for this route` — this core predates agent admin
-  access; the user must use the admin dashboard.

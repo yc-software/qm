@@ -1,3 +1,4 @@
+import { storeMembers } from "./support/directory-fixtures.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -47,7 +48,8 @@ async function fixture(t: { after(fn: () => void): void }) {
   const deliveries = createDeliveryStore();
   const identity = createIdentityService(testMap(), { externalMembers: testMap() });
   const directory = createPostgresDirectoryStore(testDatabaseUrl());
-  await directory.replace(
+  await storeMembers(
+    directory,
     [owner, requester, "carol@example.com"].map((principalId) => ({
       principalId,
       displayName: principalId,
@@ -57,6 +59,7 @@ async function fixture(t: { after(fn: () => void): void }) {
   const deploy = createDeployService({
     ...singleProcessDeps(),
     canManageEmail: async (email) => (await directory.get(email))?.type === "internal",
+    managesArtifactHome: (home, createdBy, principalId) => app.canManageArtifactHome(home, createdBy, principalId),
     deliveries,
     deployAppsDomain: "apps.example.com",
     deployStore: createDeployStore(testDeployBackings()),
@@ -146,7 +149,7 @@ companyTest("approve is audited and idempotent, preserves manage access, and res
   assert.ok((await f.auditLog.events(tenant)).some((e) => e.action === "grant"));
   await f.share(null);
   assert.deepEqual(await f.grants(), []);
-  await assert.rejects(f.decide(requester), /owner/);
+  await assert.rejects(f.decide(requester), /manages the app/);
   await f.decide();
   assert.equal((await f.grants()).length, 1);
   assert.equal((await f.notices()).length, 1);
@@ -155,19 +158,19 @@ companyTest("approve is audited and idempotent, preserves manage access, and res
   assert.deepEqual(await f.grants(), [{ scope: person(requester), permission: "write" }]);
   assert.equal((await f.notices()).length, 2);
   await f.app.moveArtifactHome(tenant, "deploy", f.d.id, person(requester), owner);
-  await assert.rejects(f.decide(), /owner/);
-  await assert.rejects(f.decide(owner, false), /owner/);
+  assert.match(await f.decide(owner, false), /^Declined\./, "the previous owner keeps manage access");
+  await assert.rejects(f.decide("carol@example.com", false), /manages the app/);
 });
 
 test("requester, stranger, guest and deactivated owner cannot approve or decline", async (t) => {
   const f = await fixture(t);
   for (const approve of [true, false]) {
-    for (const id of [requester, "carol@example.com"]) await assert.rejects(f.decide(id, approve), /owner/);
-    await assert.rejects(f.decide(owner, approve, { isExternalGuest: true }), /owner/);
+    for (const id of [requester, "carol@example.com"]) await assert.rejects(f.decide(id, approve), /manages the app/);
+    await assert.rejects(f.decide(owner, approve, { isExternalGuest: true }), /manages the app/);
   }
   await f.identity.deactivate(owner);
-  await assert.rejects(f.decide(), /owner/);
-  await assert.rejects(f.decide(owner, false), /owner/);
+  await assert.rejects(f.decide(), /manages the app/);
+  await assert.rejects(f.decide(owner, false), /manages the app/);
   assert.deepEqual(await f.grants(), []);
   assert.deepEqual(await f.notices(), []);
 });
@@ -177,7 +180,10 @@ test("tampering the app ID cannot authorize another owner's app", async (t) => {
   const other = await f.app.deploy(publishInput(requester, "other"));
   const value = JSON.stringify({ ...request, deploymentId: other.id });
   for (const approve of [true, false])
-    await assert.rejects(decideAppAccess(tenant, f.app, f.identity, value, { externalId: owner }, approve), /owner/);
+    await assert.rejects(
+      decideAppAccess(tenant, f.app, f.identity, value, { externalId: owner }, approve),
+      /manages the app/,
+    );
 });
 
 test("decline only notifies and leaves access unchanged; duplicate clicks dedupe", async (t) => {
@@ -317,9 +323,9 @@ test("button dispatch classifies the clicker, settles the card, and keeps failed
 
 test("shared-home members can approve and decline, outsiders cannot", async (t) => {
   const f = await fixture(t);
-  await f.directory.upsertGroup("G1", [owner, "carol@example.com"], "slack");
+  await f.directory.upsertGroup(tenant, "G1", [owner, "carol@example.com"], "slack");
   await f.app.moveArtifactHome(tenant, "deploy", f.d.id, scopeId("group", "G1"), owner);
   assert.match(await f.decide("carol@example.com", false), /^Declined\./);
   assert.match(await f.decide("carol@example.com"), /^Approved\./);
-  await assert.rejects(f.decide(requester, false), /owner/);
+  await assert.rejects(f.decide(requester, false), /manages the app/);
 });

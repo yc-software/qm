@@ -1,5 +1,6 @@
 import { isAgentReply, type Item, proseText } from "./items.ts";
-import { isSessionTurn, sessionTurnOrigin } from "../core/turn-origin.ts";
+import { answersPersonInChat, isPersonAuthored, isSessionTurn, sessionTurnOrigin } from "../core/turn-origin.ts";
+import type { FeatureFlagStore } from "../feature-flags.ts";
 import type { ScopePinResult } from "../api/app-types.ts";
 import type { SessionMailbox, SessionMessage } from "./session-mailbox.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
@@ -83,7 +84,7 @@ export function isPersonFire(request: Pick<OrchestratorInput, "origin" | "botAct
 export async function delegatedAuthorization(
   request: OrchestratorInput,
   deps: { runs: Pick<RunStore, "get">; sessions: Pick<SessionStore, "get" | "getByThread"> },
-): Promise<{ origin: OrchestratorInput["origin"]; readOnly: boolean } | undefined> {
+): Promise<{ origin: OrchestratorInput["origin"]; readOnly: boolean; chatReplyRunId?: string } | undefined> {
   const seen = new Set<string>();
   let readOnly = false;
   let current = request;
@@ -142,7 +143,11 @@ export async function delegatedAuthorization(
         isPersonFire(parent) ||
         (parent.origin.kind === "ambient" && parent.origin.live === true && parent.conversation.kind !== "dm"))
     )
-      return { origin: parent.origin, readOnly };
+      return {
+        origin: parent.origin,
+        readOnly,
+        ...(answersPersonInChat(parent, parent.conversation.kind) ? { chatReplyRunId: source.id } : {}),
+      };
     current = parent;
   }
 }
@@ -198,6 +203,28 @@ export function storedContext(session: Session): SpawnMeta | undefined {
   );
 }
 
+const CARRIED_TURN_FIELDS = [
+  "liveReplies",
+  "deliveryCandidates",
+  "scopeVersion",
+  "sessionParticipantIds",
+  "deliveryTarget",
+  "timezone",
+  "readOnly",
+  "memoryNotebookOnly",
+  "botActor",
+  "model",
+  "thinkingLevel",
+  "personaId",
+] as const;
+type CarriedTurnFields = Pick<SpawnMeta, (typeof CARRIED_TURN_FIELDS)[number] | "fastMode">;
+
+function carriedTurnFields(from: CarriedTurnFields): CarriedTurnFields {
+  const out: CarriedTurnFields = from.fastMode === undefined ? {} : { fastMode: from.fastMode };
+  for (const key of CARRIED_TURN_FIELDS) if (from[key]) Object.assign(out, { [key]: from[key] });
+  return out;
+}
+
 export function sessionContextOf(input: OrchestratorInput): SpawnMeta {
   const origin: TurnOrigin =
     input.origin.kind === "automation"
@@ -206,35 +233,23 @@ export function sessionContextOf(input: OrchestratorInput): SpawnMeta {
   return {
     origin,
     ...(input.surfaceTools ? { surfaceTools: true } : {}),
-    ...(input.liveReplies ? { liveReplies: true } : {}),
     ...(input.gatewayContext ? { gatewayContext: input.gatewayContext } : {}),
-    ...(input.deliveryCandidates ? { deliveryCandidates: input.deliveryCandidates } : {}),
     ...(input.surfaceOrigin?.audience === "external" ? { surfaceOrigin: input.surfaceOrigin } : {}),
-    ...(input.scopeVersion ? { scopeVersion: input.scopeVersion } : {}),
-    ...(input.sessionParticipantIds ? { sessionParticipantIds: input.sessionParticipantIds } : {}),
     surface: input.surface ?? "web",
     conversation: input.conversation,
     actor: input.actor,
-    ...(input.deliveryTarget ? { deliveryTarget: input.deliveryTarget } : {}),
-    ...(input.timezone ? { timezone: input.timezone } : {}),
-    ...(input.readOnly ? { readOnly: true } : {}),
-    ...(input.memoryNotebookOnly ? { memoryNotebookOnly: true } : {}),
-    ...(input.botActor ? { botActor: true } : {}),
-    ...(input.model ? { model: input.model } : {}),
-    ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
-    ...(input.fastMode !== undefined ? { fastMode: input.fastMode } : {}),
-    ...(input.personaId ? { personaId: input.personaId } : {}),
+    ...carriedTurnFields(input),
   };
 }
 
-const SESSION_MESSAGE_DEPTH_CAP = 8;
+export const SESSION_MESSAGE_DEPTH_CAP = 8;
 const READ_DEFAULT_LIMIT = 30;
 const SESSION_LIST_LIMIT = 50;
 const HIDDEN_PARENT =
   "your parent conversation is hidden from bot work, so you can't read it; you can still write to it.";
 const READ_DEFAULT_MAX_CHARS = 4_000;
 const READ_MAX_CHARS_CEILING = 20_000;
-const LAST_SAID_SCAN = 40;
+export const LAST_SAID_SCAN = 40;
 
 export interface SessionOpenInput {
   persona?: string;
@@ -304,7 +319,7 @@ interface SessionSummary {
   pinned?: boolean;
 }
 
-type SessionListResult = { ok: true; sessions: SessionSummary[] } | { ok: false; message: string };
+type SessionListResult = { ok: true; sessions: SessionSummary[]; omitted?: number } | { ok: false; message: string };
 
 type SessionPinActionResult =
   { ok: true; scopeId: ScopeId; sessionId: string; pinned: boolean } | { ok: false; message: string };
@@ -323,6 +338,7 @@ type SessionReadResult =
   | { ok: false; message: string };
 
 export interface SessionSyscallBinding {
+  mainChat?: boolean;
   tenant?: Tenant;
   session: Session;
   scopeId: ScopeId;
@@ -359,6 +375,7 @@ export interface SessionSyscallBinding {
 }
 
 export interface SessionSyscalls {
+  backgroundSubagents?: boolean;
   receive?(timeoutMs?: number, signal?: AbortSignal): Promise<SessionMessage[]>;
   acknowledge?(ids: string[]): Promise<void>;
   open(input: SessionOpenInput): Promise<SessionOpenResult>;
@@ -379,6 +396,7 @@ export interface SessionSyscallsFactory {
 
 export interface SessionSyscallDeps {
   mailbox: SessionMailbox;
+  featureFlags?: Pick<FeatureFlagStore, "enabled">;
   enabled?: (actorId: string) => Promise<boolean>;
   sessions: Pick<
     SessionStore,
@@ -395,6 +413,7 @@ export interface SessionSyscallDeps {
     | "participantsOf"
     | "participantsOfMany"
     | "getForParticipant"
+    | "getForParticipants"
     | "descendantsOf"
   > &
     SubagentActivityDeps["sessions"];
@@ -422,10 +441,12 @@ export interface SessionSyscallDeps {
         scopeId: ScopeId;
         forkOf?: string;
         text?: string;
+        displayText?: string;
         title?: string;
         origin?: OrchestratorInput["origin"];
         sessionSenderId?: string;
         delegatingRunId?: string;
+        personaId?: string;
       },
     ): Promise<{ session: Session; refused?: string } | { error: string }>;
     listPins?(
@@ -468,17 +489,17 @@ function lastAssistantText(items: readonly Item[]): string | undefined {
 
 function renderSubagentTask(input: { title: string; parentTitle: string; task: string }): string {
   return [
-    `<subagent-task session="${xmlAttrEscape(input.title)}">`,
-    `You are the subagent session "${input.title}", spawned from the conversation "${input.parentTitle}". To message your parent use subagents send_message with target="parent"; use an exact sibling title or sessionId for peers, never filesystem paths. When your turn ends, your final message is delivered to your current parent session — make it the result, stated plainly. Your parent can change while you work; detached sessions have no automatic return. Use your judgment on details within the task's real limits; if an instruction seems to work against the goal, follow the goal and say so. Do not contact people, post to conversations, or change standing configuration unless the task says to. If you are blocked, end your turn saying exactly what you need.`,
-    "",
+    "<subagent-task>",
     "<task>",
     input.task.trim(),
     "</task>",
+    "",
+    `You are the subagent session "${input.title}", spawned from the conversation "${input.parentTitle}". To message your parent use subagents send_message with target="parent"; use an exact sibling title or sessionId for peers, never filesystem paths. When your turn ends, your final message is delivered to your current parent session — make it the result, stated plainly. Your parent can change while you work; detached sessions have no automatic return. Use your judgment on details within the task's real limits; if an instruction seems to work against the goal, follow the goal and say so. Do not contact people, post to conversations, or change standing configuration unless the task says to. If you are blocked, end your turn saying exactly what you need.`,
     "</subagent-task>",
   ].join("\n");
 }
 
-function renderSubagentMessage(sender: { title: string; sessionId: string }, text: string): string {
+export function renderSubagentMessage(sender: { title: string; sessionId: string }, text: string): string {
   return [
     `<subagent-message from="${xmlAttrEscape(sender.title)}" fromSessionId="${sender.sessionId}">`,
     xmlEscape(text.trim()),
@@ -488,27 +509,15 @@ function renderSubagentMessage(sender: { title: string; sessionId: string }, tex
 
 function childRunRequest(child: Session, meta: SpawnMeta, text: string, displayText: string): OrchestratorInput {
   return {
-    ...(meta.scopeVersion ? { scopeVersion: meta.scopeVersion } : {}),
-    ...(meta.sessionParticipantIds ? { sessionParticipantIds: meta.sessionParticipantIds } : {}),
     surface: meta.surface,
-    ...(meta.liveReplies ? { liveReplies: true } : {}),
     ...(meta.surfaceOrigin ? { surfaceOrigin: meta.surfaceOrigin } : {}),
-    ...(meta.deliveryTarget ? { deliveryTarget: meta.deliveryTarget } : {}),
-    ...(meta.deliveryCandidates ? { deliveryCandidates: meta.deliveryCandidates } : {}),
     actor: meta.actor,
     conversation: { ...meta.conversation, threadRef: child.threadRef },
     origin: sessionTurnOrigin(meta.origin, text),
     text,
     displayText,
     envelopeWrapped: true,
-    ...(meta.readOnly ? { readOnly: true } : {}),
-    ...(meta.memoryNotebookOnly ? { memoryNotebookOnly: true } : {}),
-    ...(meta.botActor ? { botActor: true } : {}),
-    ...(meta.model ? { model: meta.model } : {}),
-    ...(meta.thinkingLevel ? { thinkingLevel: meta.thinkingLevel } : {}),
-    ...(meta.fastMode !== undefined ? { fastMode: meta.fastMode } : {}),
-    ...(meta.timezone ? { timezone: meta.timezone } : {}),
-    ...(meta.personaId ? { personaId: meta.personaId } : {}),
+    ...carriedTurnFields(meta),
   };
 }
 
@@ -659,6 +668,7 @@ export async function stopSessionRuns(
       kind: "abort",
       ...(stop.reason ? { reason: stop.reason } : {}),
       ...(stop.scope ? { scope: stop.scope } : {}),
+      ...(stop.botRunsOnly ? { botRunsOnly: true } : {}),
     });
     const withdrawn =
       run.status === "pending" && (await deps.runs.withdraw(run.id, { unstartedOnly: sparesDescendants(stop.scope) }));
@@ -922,6 +932,10 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
         );
       }
 
+      function workedWithOutsiders(session: Session): boolean {
+        return storedContext(session)?.conversation.audience.some((person) => person.type !== "internal") === true;
+      }
+
       async function unsolicitedAmbientOwnTree(current: Session, target: Session): Promise<boolean> {
         return (
           isUnsolicitedAmbient() &&
@@ -970,6 +984,11 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
       const currentCaller = async (): Promise<OrchestratorInput> => (await resolveCaller()).request;
 
       return {
+        backgroundSubagents:
+          binding.request.surface === "web" &&
+          !!binding.request.origin &&
+          isPersonAuthored(binding.request.origin.kind) &&
+          isSidebarSession(binding.session),
         async receive(timeoutMs = 0, signal) {
           const deadline = Date.now() + Math.min(60_000, Math.max(0, timeoutMs));
           do {
@@ -980,64 +999,69 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
             const audience = await liveAudience();
             const unsolicited = isUnsolicitedAmbient();
             const visible: SessionMessage[] = [];
-            if (audience || unsolicited) {
-              const senderIds = [...new Set(messages.map((message) => message.senderId))];
-              const bySender = audience ? await deps.sessions.participantsOfMany(senderIds) : undefined;
-              const memberIds = audience?.members.map((person) => person.id) ?? [];
-              const senderAllowed = new Map<string, boolean>();
-              const fetched = new Map<string, Promise<Session | null>>();
-              const cachedSessions = {
-                get(id: string) {
-                  let pending = fetched.get(id);
-                  if (!pending) {
-                    pending = deps.sessions.get(id);
-                    fetched.set(id, pending);
-                  }
-                  return pending;
-                },
-              };
-              let callerRoot: Promise<Session> | undefined;
-              const getCallerRoot = () => (callerRoot ??= sessionTreeRoot(cachedSessions, current));
-              for (const message of messages) {
-                let ok = senderAllowed.get(message.senderId);
-                if (ok === undefined) {
-                  ok = false;
-                  const sender = await deps.sessions.getForParticipant(message.senderId, caller.actor.id);
-                  if (
-                    sender &&
-                    sender.scopeId === binding.scopeId &&
-                    (!deps.authorize || (await deps.authorize(sender, caller)))
-                  ) {
-                    if (audience?.inOwnPrivate) {
-                      ok = await canAccessCrossTree(
-                        sender,
-                        audience,
-                        hasAllPeople(bySender?.get(sender.id) ?? [], memberIds),
-                      );
-                    } else {
-                      const inSameTree = await sameTree(current, sender, cachedSessions, getCallerRoot);
-                      if (
-                        unsolicited &&
-                        inSameTree &&
-                        (!deps.reaches || (await deps.reaches(sender, binding.request, binding.session)))
-                      )
-                        ok = true;
-                      else if (audience)
-                        ok =
-                          inSameTree ||
-                          (await canAccessCrossTree(
-                            sender,
-                            audience,
-                            hasAllPeople(bySender?.get(sender.id) ?? [], memberIds),
-                          ));
-                    }
-                  }
-                  senderAllowed.set(message.senderId, ok);
+            const senderIds = [...new Set(messages.map((message) => message.senderId))];
+            const [senders, bySender] = await Promise.all([
+              deps.sessions.getForParticipants(
+                senderIds.map((sessionId) => ({ sessionId, principalId: caller.actor.id })),
+              ),
+              audience ? deps.sessions.participantsOfMany(senderIds) : undefined,
+            ]);
+            const senderById = new Map(senderIds.map((id, i) => [id, senders[i]]));
+            const memberIds = audience?.members.map((person) => person.id) ?? [];
+            const senderAllowed = new Map<string, boolean>();
+            const fetched = new Map<string, Promise<Session | null>>();
+            const cachedSessions = {
+              get(id: string) {
+                let pending = fetched.get(id);
+                if (!pending) {
+                  pending = deps.sessions.get(id);
+                  fetched.set(id, pending);
                 }
-                if (!ok) continue;
-                visible.push(message);
-                if (visible.length >= 4) break;
+                return pending;
+              },
+            };
+            let callerRoot: Promise<Session> | undefined;
+            const getCallerRoot = () => (callerRoot ??= sessionTreeRoot(cachedSessions, current));
+            for (const message of messages) {
+              let ok = senderAllowed.get(message.senderId);
+              if (ok === undefined) {
+                ok = false;
+                const sender = senderById.get(message.senderId);
+                if (
+                  sender &&
+                  sender.scopeId === binding.scopeId &&
+                  (audience || unsolicited || workedWithOutsiders(sender)) &&
+                  (!deps.authorize || (await deps.authorize(sender, caller)))
+                ) {
+                  if (audience?.inOwnPrivate) {
+                    ok = await canAccessCrossTree(
+                      sender,
+                      audience,
+                      hasAllPeople(bySender?.get(sender.id) ?? [], memberIds),
+                    );
+                  } else {
+                    const inSameTree = await sameTree(current, sender, cachedSessions, getCallerRoot);
+                    if (
+                      (unsolicited || !audience) &&
+                      inSameTree &&
+                      (!deps.reaches || (await deps.reaches(sender, binding.request, binding.session)))
+                    )
+                      ok = true;
+                    else if (audience)
+                      ok =
+                        inSameTree ||
+                        (await canAccessCrossTree(
+                          sender,
+                          audience,
+                          hasAllPeople(bySender?.get(sender.id) ?? [], memberIds),
+                        ));
+                  }
+                }
+                senderAllowed.set(message.senderId, ok);
               }
+              if (!ok) continue;
+              visible.push(message);
+              if (visible.length >= 4) break;
             }
             if (visible.length || Date.now() >= deadline || signal?.aborted) return visible;
             await sleep(Math.min(250, deadline - Date.now()));
@@ -1551,7 +1575,11 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           ]);
           const pinnedIds = new Set(pinViews.flatMap((view) => view?.sessions.map((s) => s.id) ?? []));
           const candidates = allListed.filter(
-            (s) => s.scopeId === binding.scopeId && isSidebarSession(s) && !s.archived,
+            (s) =>
+              s.scopeId === binding.scopeId &&
+              isSidebarSession(s) &&
+              !s.archived &&
+              (!binding.mainChat || s.personaId === binding.request.personaId),
           );
           const visible = await filterByParticipants(candidates, audience.members);
           const recent = visible
@@ -1565,7 +1593,8 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
             current: session.id === binding.session.id,
             ...(pinnedIds.has(session.id) ? { pinned: true } : {}),
           }));
-          return { ok: true, sessions };
+          const omitted = visible.length - recent.length;
+          return { ok: true, sessions, ...(omitted > 0 ? { omitted } : {}) };
         },
         async pin(input) {
           return mutatePin("pin", input);
@@ -1590,6 +1619,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           if (!input.fork && !text)
             return { ok: false, message: "new requires `text`: the new session's first message." };
           if (text && text.length > 16_000) return { ok: false, message: "text exceeds 16000 characters" };
+          const coordinated = binding.mainChat === true && !input.fork;
           const out = await conversations
             .start(binding.request.actor.id, {
               scopeId: binding.scopeId,
@@ -1598,7 +1628,9 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
               ...(binding.request.runId ? { delegatingRunId: binding.request.runId } : {}),
               ...(input.fork ? { forkOf: binding.session.id } : {}),
               ...(text ? { text } : {}),
+              ...(coordinated ? { reportTo: binding.session.id } : {}),
               ...(input.title?.trim() ? { title: input.title.trim() } : {}),
+              ...(coordinated && binding.request.personaId ? { personaId: binding.request.personaId } : {}),
             })
             .catch((error: unknown) => ({ error: errMessage(error) }));
           if ("error" in out) return { ok: false, message: out.error };

@@ -57,6 +57,7 @@ const { vite, close } = await browserEnv({
       });
     }
     if (path === "/api/contexts") return Promise.resolve(Response.json({ contexts: [] }));
+    if (path.startsWith("/api/runtime-config")) return Promise.resolve(Response.json(null));
     if (path === "/api/crons") return Promise.resolve(Response.json({ crons }));
     if (path.startsWith("/api/scope-labels")) {
       scopeLabelPaths.push(path);
@@ -88,22 +89,7 @@ const { vite, close } = await browserEnv({
 });
 after(close);
 
-test("an untitled cron is listed by its clipped task text, a titled one by its title", async () => {
-  document.body.innerHTML = '<div id="app"></div><main></main>';
-  const main = document.querySelector("main")!;
-  const { appState } = await vite.ssrLoadModule("/src/shell.ts");
-  const { renderCronsPage } = await vite.ssrLoadModule("/src/crons.ts");
-  appState.currentView = "crons";
-  appState.mainEl = main;
-  appState.me = { user: "tester", personalScope: "personal:tester", org: "test" };
-  await renderCronsPage();
-  assert.deepEqual(
-    [...main.querySelectorAll(".cron-title-line")].map((row) => row.textContent?.trim()),
-    ["Please summarize the open PRs in qm: list each one with…", "Gmail digest", "(untitled cron)"],
-  );
-});
-
-test("the schedule picker saves a weekday preset as a calendar schedule in the cron's timezone", async () => {
+async function openCronsPage(cronId?: string): Promise<HTMLElement> {
   document.body.innerHTML = '<div id="app"></div><main></main>';
   const main = document.querySelector("main")!;
   const { appState } = await vite.ssrLoadModule("/src/shell.ts");
@@ -111,8 +97,21 @@ test("the schedule picker saves a weekday preset as a calendar schedule in the c
   appState.currentView = "crons";
   appState.mainEl = main;
   appState.me = { user: "tester", personalScope: "personal:tester", org: "test" };
-  openCronById("c1");
+  if (cronId) openCronById(cronId);
   await renderCronsPage();
+  return main;
+}
+
+test("an untitled cron is listed by its clipped task text, a titled one by its title", async () => {
+  const main = await openCronsPage();
+  assert.deepEqual(
+    [...main.querySelectorAll(".cron-title-line")].map((row) => row.textContent?.trim()),
+    ["Please summarize the open PRs in qm: list each one with…", "Gmail digest", "(untitled cron)"],
+  );
+});
+
+test("the schedule picker saves a weekday preset as a calendar schedule in the cron's timezone", async () => {
+  const main = await openCronsPage("c1");
   assert.equal(main.querySelector(".cron-when-main")?.textContent?.trim(), "Every day at 9:00 AM");
   main.querySelector<HTMLButtonElement>(".cron-when .btn")!.click();
   [...main.querySelectorAll<HTMLButtonElement>(".cron-segments button")]
@@ -121,6 +120,19 @@ test("the schedule picker saves a weekday preset as a calendar schedule in the c
   main.querySelector<HTMLFormElement>(".cron-schedule-form")!.requestSubmit();
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual(patches.at(-1), { schedule: { cron: "0 9 * * 1-5", timezone: "America/Los_Angeles" } });
+});
+
+test("a one-time cron's schedule card offers Change with QM instead of the calendar picker", async () => {
+  crons.push({ ...crons[1], id: "once", schedule: { firstFireAt: Date.UTC(2027, 0, 2, 18) } });
+  const main = await openCronsPage("once");
+  crons.pop();
+  const sent = patches.length;
+  const change = main.querySelector<HTMLButtonElement>(".cron-when .btn")!;
+  change.click();
+  main.querySelector<HTMLFormElement>(".cron-schedule-form")?.requestSubmit();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const chat = location.pathname === "/" && main.textContent?.includes("Gmail digest");
+  assert.deepEqual([change.textContent?.trim(), chat, patches.length - sent], ["Change with QM…", true, 0]);
 });
 
 test("cron detail menu, delete dialog Escape/reset, failed notice, unsaved edit, and list disable", async () => {

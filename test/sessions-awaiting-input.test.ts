@@ -49,7 +49,10 @@ test("the awaitingInput flag clears once the pending approval is resolved", asyn
   const requestId = paused.pendingApprovals?.[0]?.requestId;
   assert.ok(requestId);
 
-  assert.equal((await app.listSessions({ actorId: "U1" })).find((s) => s.id === sid)?.awaitingInput, true);
+  const row = async () => (await app.listSessions({ actorId: "U1" })).find((s) => s.id === sid);
+  const asked = await row();
+  assert.equal(asked?.awaitingInput, true);
+  assert.equal(asked?.approvals?.pending, 1, "the row says how many approvals wait in the session");
 
   await app.turn({
     surface: "test",
@@ -59,8 +62,7 @@ test("the awaitingInput flag clears once the pending approval is resolved", asyn
     approval: { requestId: requestId!, approved: false },
   });
 
-  assert.ok(
-    !(await app.listSessions({ actorId: "U1" })).find((s) => s.id === sid)?.awaitingInput,
-    "the flag clears after the approval is denied",
-  );
+  const settled = await row();
+  assert.ok(!settled?.awaitingInput, "the flag clears after the approval is denied");
+  assert.equal(settled?.approvals, undefined);
 });

@@ -1,3 +1,4 @@
+import { seedMembers, storeMembers, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import { testTenant } from "./support/test-tenant.ts";
 
@@ -13,7 +14,6 @@ import { gatewayActorId } from "../src/model/provider-endpoints.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
 import { computeUsers } from "../src/admin/users.ts";
 import type { UserRecord } from "../src/identity/user-store.ts";
-import { createPgPool } from "../src/persistence/pg-pool.ts";
 import { testMigratedDatabaseUrl } from "./support/test-database.ts";
 import type { TurnRequest } from "../src/types.ts";
 import { testConfig } from "./support/test-config.ts";
@@ -59,24 +59,23 @@ test("computeUsers lists exactly the roster with each user's activity and admin 
 });
 
 function start(extra: Partial<ServerDeps> = {}) {
-  const databaseUrl = testMigratedDatabaseUrl();
-  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "admin-users-")), databaseUrl }));
+  const built = buildApp(
+    testConfig({ dataDir: mkdtempSync(join(tmpdir(), "admin-users-")), databaseUrl: testMigratedDatabaseUrl() }),
+  );
   const server = createInsecureTestServer(built.app, { ...testCore(built), ...extra });
   server.listen(0);
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
-  return { base, built, databaseUrl, close: () => new Promise<void>((r) => server.close(() => r())) };
+  return { base, built, close: () => new Promise<void>((r) => server.close(() => r())) };
 }
 
 test("/v1/admin/users: org_admin sees the roster + grants; a non-admin is denied; audited", async () => {
   const s = start();
   try {
-    const pg = createPgPool(s.databaseUrl);
-    await pg.query(
-      `INSERT INTO directory_members(org_id, principal_id, display_name, display_name_lc, type, slack_id)
-       VALUES ('default-org', 'Uno@Example.com', 'Uno', 'uno', 'internal', 'U1'),
-              ('default-org', 'Seven@Example.com', 'Seven', 'seven', 'internal', 'U7'),
-              ('default-org', 'U-bot', 'Some App', 'some app', 'internal', NULL)`,
-    );
+    const members = [
+      { principalId: "Uno@Example.com", displayName: "Uno", type: "internal" as const, slackId: "U1" },
+      { principalId: "Seven@Example.com", displayName: "Seven", type: "internal" as const, slackId: "U7" },
+    ];
+    await seedMembers(s.built.app, [...members, testMember("U-bot", "Some App")], Date.now() - 1000);
     const dm: TurnRequest = {
       surface: "test",
       actor: { externalId: "U1" },
@@ -114,17 +113,14 @@ test("/v1/admin/users: org_admin sees the roster + grants; a non-admin is denied
       actor: { externalId: "U-app2" },
       conversation: { kind: "dm", threadRef: "dm:U-app2:t1" },
     });
-    assert.equal(
-      await s.built.app.upsertDirectory(
-        [
-          { principalId: "Uno@Example.com", displayName: "Uno", type: "internal", slackId: "U1" },
-          { principalId: "Seven@Example.com", displayName: "Seven", type: "internal", slackId: "U7" },
-          { principalId: "U-bot", displayName: "Some App", type: "internal", isBot: true },
-          { principalId: "U-app2", displayName: "Other App", type: "internal", isBot: true },
-        ],
-        Date.now(),
-      ),
-      true,
+    await seedMembers(
+      s.built.app,
+      [
+        ...members,
+        { principalId: "U-bot", displayName: "Some App", type: "internal", isBot: true },
+        { principalId: "U-app2", displayName: "Other App", type: "internal", isBot: true },
+      ],
+      Date.now(),
     );
     const r = await fetch(`${s.base}/v1/admin/users`, { headers: { "x-admin-actor": "admin-alice@default-org" } });
     assert.equal(r.status, 200);
@@ -368,9 +364,9 @@ test("/v1/admin/directory: org_admin resolves a name or id to candidates; empty 
   server.listen(0);
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
   try {
-    await built.directory.replace([
-      { principalId: "dana@example.com", displayName: "Dana Example", type: "internal" },
-      { principalId: "jane@example.com", displayName: "Jane Doe", type: "internal" },
+    await storeMembers(built.directory, [
+      testMember("dana@example.com", "Dana Example"),
+      testMember("jane@example.com", "Jane Doe"),
     ]);
 
     const r = await fetch(`${base}/v1/admin/directory?q=${encodeURIComponent("dana")}`, {
@@ -456,7 +452,7 @@ for (const canonicalPrincipal of ["alice@example.com", "Alice@example.com"]) {
     const s = start();
     try {
       if (canonicalPrincipal === "Alice@example.com")
-        await s.built.directory.replace([{ principalId: canonicalPrincipal, displayName: "Alice", type: "internal" }]);
+        await storeMembers(s.built.directory, [testMember(canonicalPrincipal, "Alice")]);
       const scope = personalScope(canonicalPrincipal);
       const session = await s.built.sessions.getOrCreateByThread("dm:case-test", "dm", scope);
       await s.built.sessions.addParticipant(session.id, canonicalPrincipal);

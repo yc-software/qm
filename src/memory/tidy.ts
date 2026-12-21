@@ -1,6 +1,6 @@
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { CronStore } from "../cron/cron-store.ts";
-import { claimManagedCron, nightlyAt, type ManagedCronClaim } from "../cron/managed.ts";
+import { claimManagedCron, managedProfile, nightlyAt, type ManagedCronClaim } from "../cron/managed.ts";
 import type { Scheduler } from "../cron/scheduler.ts";
 import { DEFAULT_CRON_TIMEZONE } from "../cron/schedule.ts";
 import { reportFailure } from "../util/errors.ts";
@@ -26,8 +26,8 @@ export function createMemoryTidyService(deps: {
   crons: CronStore;
   scheduler: Pick<Scheduler, "notifyChanged">;
 }) {
-  const manages = async (cron: Pick<Cron, "id" | "ownerScopeId">): Promise<boolean> =>
-    (await deps.store.get(cron.ownerScopeId))?.cronId === cron.id;
+  const manages = async (cron: Pick<Cron, "id" | "ownerScopeId" | "watchKey">): Promise<boolean> =>
+    !!(await managedProfile(deps.store, cron, cron.ownerScopeId));
   const managesThread = async (threadRef: string): Promise<boolean> => {
     const cronId = cronIdOf(threadRef);
     const cron = cronId ? await deps.crons.get(cronId) : null;

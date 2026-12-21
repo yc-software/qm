@@ -1,3 +1,12 @@
+import {
+  channelPair,
+  groupPair,
+  privateRoom,
+  publicRoom,
+  storeChannels,
+  storeGroups,
+  storeMembers,
+} from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import { testTenant } from "./support/test-tenant.ts";
 
@@ -10,22 +19,21 @@ import { buildApp, takeSignals } from "./support/build-app.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
 import { settle } from "./support/settle.ts";
 import { testConfig } from "./support/test-config.ts";
+import type { Config } from "../src/config.ts";
 import { amazonQAlarm } from "./support/slack-amazon-q-alarm.ts";
 import { createMirror } from "../src/slack/mirror.ts";
 import { toEvent } from "../src/api/routes/surface-cache.ts";
 import type { SlackCoreClient } from "../src/api/slack-core-client.ts";
 import type { BotIdentity, Directory } from "../src/slack/directory.ts";
 
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
-
 async function listFull(store: any, opts?: any): Promise<any[]> {
   const rows = await store.list(opts);
   return Promise.all(rows.map((r: any) => store.get(r.id)));
 }
 
-function freshApp(overrides?: Parameters<typeof buildApp>[1]) {
+function freshApp(config: Partial<Config> = {}, overrides?: Parameters<typeof buildApp>[1]) {
   const dataDir = mkdtempSync(join(tmpdir(), "ap-surfcache-"));
-  return buildApp(testConfig({ dataDir }), overrides);
+  return buildApp(testConfig({ dataDir, ...config }), overrides);
 }
 
 async function judged(store: any, container: string, ready: (rows: any[]) => boolean = (rows) => rows.length > 0) {
@@ -33,17 +41,24 @@ async function judged(store: any, container: string, ready: (rows: any[]) => boo
   return listFull(store, { container });
 }
 
-async function pollDeliveries(
-  deliveries: { pending(type: string): Promise<unknown[]> },
-  deadlineMs = 5_000,
-): Promise<any[]> {
-  const deadline = Date.now() + deadlineMs;
-  while (Date.now() < deadline) {
-    const pending = (await deliveries.pending("slack")) as any[];
-    if (pending.length) return pending;
-    await sleep(50);
-  }
-  return [];
+async function pollDeliveries(deliveries: { pending(type: string): Promise<unknown[]> }): Promise<any[]> {
+  let pending: any[] = [];
+  await settle(async () => (pending = (await deliveries.pending("slack")) as any[]).length > 0);
+  return pending;
+}
+
+function slackMirror(built: ReturnType<typeof freshApp>, ownTeamId?: string) {
+  return createMirror({
+    account: "default",
+    core: {
+      ingestSurfaceEvents: async (events, self) => {
+        await built.app.ingestSurfaceEvents(events, "slack", self);
+      },
+    } as SlackCoreClient,
+    ids: { botUserId: "UBOT", ownBotId: "BBOT", botHandle: "qm", ...(ownTeamId ? { ownTeamId } : {}) } as BotIdentity,
+    directory: {} as Directory,
+    externalParticipantsEnabled: async () => true,
+  });
 }
 
 test("ingest → ambient judge engages → spawns a smart-model worker that posts to the container", async () => {
@@ -137,8 +152,6 @@ test("a short instruction after channel history too long to screen still stops t
     await settle(flagged);
     assert.equal((await built.deliveries.pending("slack")).length, 0);
     assert.ok(await flagged());
-    const wakes = (await built.runs.list()).map((run) => run.request.text);
-    assert.ok(wakes.some((text) => text.includes("oldest of the recent messages are left out")));
   } finally {
     await built.runtime.stop();
   }
@@ -180,7 +193,10 @@ test("unaddressed chatter with no standing orders stays silent (silence is the d
     ]);
     const decision = await built.app.judgeAmbientContainer("slack", "C-quiet");
     assert.equal(decision.act, false);
-    await sleep(200);
+    assert.deepEqual(
+      (await judged(built.ambientJudgments!, "C-quiet")).map((r) => r.decision),
+      ["ignore"],
+    );
     const pending = (await built.deliveries.pending("slack")) as any[];
     assert.equal(pending.length, 0, "idle chatter produces no proactive post");
   } finally {
@@ -199,7 +215,7 @@ test("ambientEnabled=false gates the judge: engage-orders channel stays silent u
     ]);
     const decision = await built.app.judgeAmbientContainer("slack", container);
     assert.equal(decision.act, false, "the judge never runs in a switched-off channel");
-    await sleep(200);
+    assert.match((await judged(built.ambientJudgments!, container))[0]!.reason, /switched off for this channel/);
     assert.equal(((await built.deliveries.pending("slack")) as any[]).length, 0, "no proactive post");
     await built.app.setChannelPolicy(container, "!engage !post ambient reply", "U-admin", undefined, undefined, true);
     const replay = await built.app.judgeAmbientContainer("slack", container);
@@ -291,7 +307,7 @@ test("org-wide ambient switch off silences every channel regardless of per-chann
     ]);
     const decision = await built.app.judgeAmbientContainer("slack", container);
     assert.equal(decision.act, false, "the org switch wins over an explicit per-channel on");
-    await sleep(200);
+    assert.match((await judged(built.ambientJudgments!, container))[0]!.reason, /switched off org-wide/);
     assert.equal(((await built.deliveries.pending("slack")) as any[]).length, 0);
     await built.config.setOrgAmbient(true);
     await built.app.ingestSurfaceEvents([{ container, ts: "2.0", authorId: "U1", text: "any update?", createdAt: 2 }]);
@@ -334,6 +350,7 @@ test("a formal @mention WITH content is left to the mention turn path (excluded 
   built.runtime.start();
   try {
     const container = "C-dedup";
+    await built.app.setChannelPolicy(container, "!engage !post hi", "U-admin");
     await built.app.ingestSurfaceEvents(
       [
         {
@@ -348,7 +365,10 @@ test("a formal @mention WITH content is left to the mention turn path (excluded 
       "slack",
       { name: "bot", mentionId: "UBOT" },
     );
-    await sleep(300);
+    assert.deepEqual(
+      (await judged(built.ambientJudgments!, container)).map((r) => r.decision),
+      ["fastlane"],
+    );
     const pending = (await built.deliveries.pending("slack")) as any[];
     assert.equal(pending.length, 0, "no second, top-level ambient reply for a formal mention+content");
   } finally {
@@ -367,7 +387,10 @@ test("a BARE @mention is ALSO owned by the direct dispatch path, so the ambient 
       "slack",
       { name: "bot", mentionId: "UBOT" },
     );
-    await sleep(300);
+    assert.deepEqual(
+      (await judged(built.ambientJudgments!, container)).map((r) => r.decision),
+      ["fastlane"],
+    );
     const pending = (await built.deliveries.pending("slack")) as any[];
     assert.equal(pending.length, 0, "the direct path owns the mention; the ambient judge does not double-reply");
   } finally {
@@ -386,15 +409,17 @@ test("a message the direct path owns (ingested handled) is excluded from the amb
       { container, ts: "1.0", authorId: "U1", text: "following up on the thread", handled: true, createdAt: 1 },
       { container, ts: "1.5", authorId: "U1", text: "followed thread aside", ambientClaimed: true, createdAt: 1 },
     ]);
-    await sleep(300);
-    const pending = (await built.deliveries.pending("slack")) as any[];
-    assert.equal(pending.length, 0, "a born-handled message is owned by the direct path, never the judge");
-
     await built.app.ingestSurfaceEvents([
       { container, ts: "2.0", authorId: "U1", text: "following up on the thread", createdAt: 2 },
     ]);
-    const pending2 = await pollDeliveries(built.deliveries);
-    assert.equal(pending2.length, 1, "an un-owned message still engages the judge");
+    const pending = await pollDeliveries(built.deliveries);
+    assert.equal(pending.length, 1, "an un-owned message still engages the judge");
+    const rows = await judged(built.ambientJudgments!, container);
+    assert.deepEqual(
+      rows.map((r) => [r.decision, r.tsFrom, r.tsTo]),
+      [["act", "2.0", "2.0"]],
+      "a born-handled message is owned by the direct path, never the judge",
+    );
   } finally {
     await built.runtime.stop();
   }
@@ -482,8 +507,7 @@ test("mirror read interface: ingest is queryable by search + readMessages + acti
 });
 
 test("dev debug footer: a surfaceTools reply carries an admin session deep-link (SURFACE_DEBUG_FOOTER)", async () => {
-  const dataDir = mkdtempSync(join(tmpdir(), "ap-footer-"));
-  const built = buildApp(testConfig({ dataDir, surfaceDebugFooter: true, publicWebUrl: "https://portal.test" }));
+  const built = freshApp({ surfaceDebugFooter: true, publicWebUrl: "https://portal.test" });
   built.runtime.start();
   try {
     const container = "C-footer";
@@ -503,8 +527,7 @@ test("dev debug footer: a surfaceTools reply carries an admin session deep-link 
 });
 
 test("no debug footer when SURFACE_DEBUG_FOOTER is off (prod default)", async () => {
-  const dataDir = mkdtempSync(join(tmpdir(), "ap-nofooter-"));
-  const built = buildApp(testConfig({ dataDir, publicWebUrl: "https://portal.test" }));
+  const built = freshApp({ publicWebUrl: "https://portal.test" });
   built.runtime.start();
   try {
     await built.app.setChannelPolicy("C-nf", "", "U-admin", undefined, undefined, true);
@@ -537,7 +560,7 @@ test("the worker DECIDES where to post: a thread_ts roots the reply under the me
   }
 });
 
-test("the ambient wake prompt is structured XML (<wake>/<message trigger>), untrusted body escaped", async () => {
+test("the ambient wake prompt marks the trigger message and escapes its untrusted body", async () => {
   const built = freshApp();
   built.runtime.start();
   try {
@@ -552,7 +575,6 @@ test("the ambient wake prompt is structured XML (<wake>/<message trigger>), untr
     const entries = await built.sessions.getItems(sub!.id);
     const wake = entries.find((e) => e.kind === "UserMessage" && e.text !== null)?.text as string;
     assert.ok(wake, "the worker's wake prompt was recorded");
-    assert.match(wake, /^<wake reason="ambient" surface="slack" channel="C-xml"/);
     assert.match(wake, /<message [^>]*id="300\.1"[^>]*trigger="true"[^>]*>/);
     assert.match(wake, /check &lt;https:\/\/x\.com\/foo&gt;/);
   } finally {
@@ -701,7 +723,7 @@ for (const late of ["2.0", "0.5"])
         prompt.includes('trigger="true">!engage') ? { act: true, reason: "!post hi" } : { act: false },
       );
     };
-    const built = freshApp({ agent: { ...createMockAgent(), judge } });
+    const built = freshApp({}, { agent: { ...createMockAgent(), judge } });
     built.runtime.start();
     try {
       const container = "C-inflight";
@@ -740,8 +762,7 @@ test("a judged batch records a durable judgment row: prompt, decision, model, ts
 });
 
 test("the ambient judge model is independent of the detect model (PI_JUDGE_MODEL)", async () => {
-  const dataDir = mkdtempSync(join(tmpdir(), "ap-surfcache-"));
-  const built = buildApp(testConfig({ dataDir, judgeModelId: "claude-sonnet-5" }));
+  const built = freshApp({ judgeModelId: "claude-sonnet-5" });
   built.runtime.start();
   try {
     const container = "C-judgemodel";
@@ -757,8 +778,7 @@ test("the ambient judge model is independent of the detect model (PI_JUDGE_MODEL
 });
 
 test("an OpenAI-only deployment judges with an OpenAI auxiliary model, not Haiku", async () => {
-  const dataDir = mkdtempSync(join(tmpdir(), "ap-surfcache-"));
-  const built = buildApp(testConfig({ dataDir, modelId: "gpt-5.6-sol", openaiApiKey: "sk-openai-test" }));
+  const built = freshApp({ modelId: "gpt-5.6-sol", openaiApiKey: "sk-openai-test" });
   built.runtime.start();
   try {
     const container = "C-openai-judge";
@@ -774,8 +794,7 @@ test("an OpenAI-only deployment judges with an OpenAI auxiliary model, not Haiku
 });
 
 test("an admin-set org base model drives the auxiliary, not just the PI_MODEL env", async () => {
-  const dataDir = mkdtempSync(join(tmpdir(), "ap-surfcache-"));
-  const built = buildApp(testConfig({ dataDir, openaiApiKey: "sk-openai-test" }));
+  const built = freshApp({ openaiApiKey: "sk-openai-test" });
   await built.config.setBaseModel("org:default-org", "gpt-5.6-sol");
   built.runtime.start();
   try {
@@ -847,10 +866,6 @@ test("the worker's wake shows the same recent messages the judge saw (§2.4)", a
     assert.ok(block(wake).includes(`id="401.0"`), "the window reaches back past the old three-message seed");
     const screen = (await built.sessions.listLlmRequests(sub!.id)).find((rec) => rec.model === "mock-security");
     assert.match(JSON.stringify(screen?.promptEnvelope), /msg 1(?!\d)/, "the screen reads every shown message");
-    assert.ok(
-      wake.includes("read_thread") && wake.includes("search"),
-      "the instructions point at read_thread/search for more context",
-    );
   } finally {
     await built.runtime.stop();
   }
@@ -873,7 +888,8 @@ test("an unlisted bot's posts never wake the judge on their own and record no ro
         createdAt: 1,
       },
     ]);
-    await sleep(300);
+    const decision = await built.app.judgeAmbientContainer("slack", container);
+    assert.equal(decision.act, false, "a bot-only delta is never judged into acting");
     assert.equal(
       ((await built.deliveries.pending("slack")) as any[]).length,
       0,
@@ -925,16 +941,15 @@ test("a trigger bot's post is tagged as a trigger by its Slack ID; an unlisted b
       return true;
     });
     const act = (await listFull(built.ambientJudgments!, { container: "C-botact" }))[0]!;
-    assert.ok(
-      act.prompt!.includes('Posts from bot "DeployBot (renamed)" are triggers you should act on.'),
+    assert.match(
+      act.prompt!,
+      /from="bot" author="DeployBot \(renamed\)"[^>]*trigger[^>]*>deploy finished</,
       "the bot matches by ID whatever name it posts under",
     );
-    assert.match(act.prompt!, /from="bot" author="DeployBot \(renamed\)"[^>]*trigger[^>]*>deploy finished</);
     const ctx = (await listFull(built.ambientJudgments!, { container: "C-botctx" }))[0]!;
     assert.match(ctx.prompt!, /from="bot" author="RandomBot"[^>]*>beep boop</, "the unlisted bot's post is shown");
     assert.doesNotMatch(ctx.prompt!, /author="RandomBot"[^>]*trigger/, "but not as a trigger");
     assert.match(ctx.prompt!, /author="Alice"[^>]*trigger[^>]*>what was that\?</);
-    assert.ok(!ctx.prompt!.includes("are triggers you should act on"));
   } finally {
     await built.runtime.stop();
   }
@@ -969,12 +984,13 @@ test("a solicited ambient wake runs as the asking person, not the system actor",
   built.runtime.start();
   try {
     const container = "C-solicited";
-    await built.directory.replace([
+    await storeMembers(built.directory, [
       { principalId: "alice@acme.com", displayName: "Alice", type: "internal", slackId: "U1" },
     ]);
-    await built.directory.replaceChannels(
-      [{ channelId: container, name: "solicited-chan", isPrivate: false }],
-      [{ channelId: container, principalId: "alice@acme.com" }],
+    await storeChannels(
+      built.directory,
+      [publicRoom(container, "solicited-chan")],
+      [channelPair(container, "alice@acme.com")],
     );
     await built.app.setChannelPolicy(container, "!engage-asked", "U-admin");
     await built.app.ingestSurfaceEvents([
@@ -1001,16 +1017,14 @@ test("a solicited ambient wake carries the complete channel roster", async () =>
   built.runtime.start();
   try {
     const container = "C-solicited-roster";
-    await built.directory.replace([
+    await storeMembers(built.directory, [
       { principalId: "alice@acme.com", displayName: "Alice", type: "internal", slackId: "U1" },
       { principalId: "bob@acme.com", displayName: "Bob", type: "internal", slackId: "U2" },
     ]);
-    await built.directory.replaceChannels(
-      [{ channelId: container, name: "solicited-roster", isPrivate: false }],
-      [
-        { channelId: container, principalId: "alice@acme.com" },
-        { channelId: container, principalId: "bob@acme.com" },
-      ],
+    await storeChannels(
+      built.directory,
+      [publicRoom(container, "solicited-roster")],
+      [channelPair(container, "alice@acme.com"), channelPair(container, "bob@acme.com")],
     );
     await built.app.setChannelPolicy(container, "!engage-asked", "U-admin");
     await built.app.ingestSurfaceEvents([
@@ -1059,10 +1073,10 @@ test("a solicited ask in a group DM runs as the asking person via group-membersh
   built.runtime.start();
   try {
     const container = "C-mpim-solicited";
-    await built.directory.replace([
+    await storeMembers(built.directory, [
       { principalId: "alice@acme.com", displayName: "Alice", type: "internal", slackId: "U1" },
     ]);
-    await built.directory.replaceGroups([{ groupId: container, principalId: "alice@acme.com" }]);
+    await storeGroups(built.directory, [groupPair(container, "alice@acme.com")]);
     await built.app.setChannelPolicy(container, "!engage-asked", "U-admin");
     await built.app.ingestSurfaceEvents([
       {
@@ -1093,7 +1107,7 @@ test("a solicited ask in a group DM whose author is NOT a pushed member degrades
   built.runtime.start();
   try {
     const container = "C-mpim-nonmember";
-    await built.directory.replace([
+    await storeMembers(built.directory, [
       { principalId: "mallory@acme.com", displayName: "Mallory", type: "internal", slackId: "U9" },
     ]);
     await built.app.setChannelPolicy(container, "!engage-asked !post proactive fallback", "U-admin");
@@ -1124,11 +1138,11 @@ test("a solicited verdict for a message that isn't the newest speaker's degrades
   built.runtime.start();
   try {
     const container = "C-disarmed";
-    await built.directory.replace([
+    await storeMembers(built.directory, [
       { principalId: "alice@acme.com", displayName: "Alice", type: "internal", slackId: "U1" },
       { principalId: "mallory@acme.com", displayName: "Mallory", type: "internal", slackId: "U2" },
     ]);
-    await built.directory.replaceChannels([{ channelId: container, name: "disarmed-chan", isPrivate: false }]);
+    await storeChannels(built.directory, [publicRoom(container, "disarmed-chan")]);
     await built.app.setChannelPolicy(container, "!engage-asked !post disarmed reply", "U-admin");
     await built.app.ingestSurfaceEvents([
       {
@@ -1158,12 +1172,13 @@ test("a solicited wake in a private channel requires the asker in the pre-pushed
   built.runtime.start();
   try {
     const container = "C-private";
-    await built.directory.replace([
+    await storeMembers(built.directory, [
       { principalId: "alice@acme.com", displayName: "Alice", type: "internal", slackId: "U1" },
     ]);
-    await built.directory.replaceChannels(
-      [{ channelId: container, name: "private-chan", isPrivate: true }],
-      [{ channelId: container, principalId: "alice@acme.com" }],
+    await storeChannels(
+      built.directory,
+      [privateRoom(container, "private-chan")],
+      [channelPair(container, "alice@acme.com")],
     );
     await built.app.setChannelPolicy(container, "!engage-asked", "U-admin");
     await built.app.ingestSurfaceEvents([
@@ -1280,13 +1295,10 @@ test("a Slack bot cannot be the asker of a solicited ambient wake, and its wake 
   built.runtime.start();
   try {
     const container = "C-bot-asks";
-    await built.directory.replace([
+    await storeMembers(built.directory, [
       { principalId: "U-deploybot", displayName: "DeployBot", type: "internal", slackId: "U-deploybot", isBot: true },
     ]);
-    await built.directory.replaceChannels(
-      [{ channelId: container, name: "bot-asks", isPrivate: false }],
-      [{ channelId: container, principalId: "U-deploybot" }],
-    );
+    await storeChannels(built.directory, [publicRoom(container, "bot-asks")], [channelPair(container, "U-deploybot")]);
     await built.app.setChannelPolicy(container, "watch the deploys", "U-admin", { "U-deploybot": {} });
     await built.app.ingestSurfaceEvents([
       {
@@ -1315,18 +1327,7 @@ test("a Slack bot's legacy bot_message post marks its ambient wake as a bot's th
   try {
     const container = "C-bot-legacy";
     await built.app.setChannelPolicy(container, "watch the deploys", "U-admin", { B01DEPLOY: {} });
-    const mirror = createMirror({
-      account: "default",
-      core: {
-        ingestSurfaceEvents: async (events, self) => {
-          await built.app.ingestSurfaceEvents(events, "slack", self);
-        },
-      } as SlackCoreClient,
-      ids: { botUserId: "UBOT", ownBotId: "BBOT", botHandle: "qm" } as BotIdentity,
-      directory: {} as Directory,
-      externalParticipantsEnabled: async () => true,
-    });
-    await mirror.mirrorMessageEvent(
+    await slackMirror(built).mirrorMessageEvent(
       {
         channel: container,
         channel_type: "channel",
@@ -1352,11 +1353,10 @@ type WakeEvent = Parameters<SlackCoreClient["ingestSurfaceEvents"]>[0][number];
 async function wakeBesideLiveWorker(policy: string, first: WakeEvent, second: WakeEvent[], who?: string) {
   const built = freshApp();
   if (who) {
-    await built.directory.replace([{ principalId: who, displayName: "A", type: "internal", slackId: first.authorId! }]);
-    await built.directory.replaceChannels(
-      [{ channelId: first.container, name: "asker", isPrivate: false }],
-      [{ channelId: first.container, principalId: who }],
-    );
+    await storeMembers(built.directory, [
+      { principalId: who, displayName: "A", type: "internal", slackId: first.authorId! },
+    ]);
+    await storeChannels(built.directory, [publicRoom(first.container, "asker")], [channelPair(first.container, who)]);
   }
   const triggers = Object.fromEntries([first, ...second].filter((m) => m.bot).map((m) => [m.authorId!, {}]));
   await built.app.setChannelPolicy(first.container, policy, "U-admin", triggers);
@@ -1409,6 +1409,8 @@ test("a person's ask that degrades to proactive beside a Slack bot's worker runs
   assert.deepEqual(alone.signals, [], "the person's ask left the bot's worker alone");
   assert.ok(alone.next && !alone.next.request.botActor, "the person's ask runs as its own unmarked worker");
   const deploy = { container, ts: "730.3", authorId: "U-deploybot", bot: true, text: "deploy queued", createdAt: 3 };
+  const together = await wakeBesideLiveWorker("!engage", first, [ask, deploy, plusOne]);
+  assert.equal(together.signals[0].request.origin.mixedAmbientBatch, true);
   const mixed = await wakeBesideLiveWorker("!engage-asked", first, [ask, deploy, plusOne]);
   await settle(async () => {
     mixed.signals.push(...(await takeSignals(mixed.built.signals, mixed.live.id)));
@@ -1416,6 +1418,7 @@ test("a person's ask that degrades to proactive beside a Slack bot's worker runs
     return mixed.signals.length > 0 && Boolean(mixed.next);
   });
   assert.equal(mixed.signals.map((s) => s.kind).join(), "steer", "the bot's post joins the bot's worker");
+  assert.equal(mixed.signals[0].request.origin.mixedAmbientBatch, undefined);
   assert.ok(!mixed.next.request.botActor, "the person's ask runs as its own unmarked worker");
   assert.ok(!mixed.next.request.text.includes("deploy queued"), "the bot's post doesn't reach the person's worker");
 });
@@ -1445,25 +1448,17 @@ test("a bot post whose content lives only in attachment blocks reaches the ambie
     await built.app.setChannelPolicy(container, "!engage RCA every CloudWatch alarm", "U-admin", {
       BAMAZONQ: { name: "Amazon Q Developer" },
     });
-    const mirror = createMirror({
-      account: "default",
-      core: {
-        ingestSurfaceEvents: async (events, self) => {
-          await built.app.ingestSurfaceEvents(events, "slack", self);
-        },
-      } as SlackCoreClient,
-      ids: { botUserId: "UBOT", ownBotId: "BBOT", botHandle: "qm" } as BotIdentity,
-      directory: {} as Directory,
-      externalParticipantsEnabled: async () => true,
-    });
-    await mirror.mirrorMessageEvent({ ...amazonQAlarm, channel: container, channel_type: "channel", files: [] }, {});
+    await slackMirror(built).mirrorMessageEvent(
+      { ...amazonQAlarm, channel: container, channel_type: "channel", files: [] },
+      {},
+    );
 
     const rows = await judged(built.ambientJudgments!, container);
     assert.equal(rows.length, 1);
     assert.equal(rows[0]!.decision, "act");
     assert.match(
       rows[0]!.prompt!,
-      /from="bot" author="Amazon Q Developer"[^>]*>\*&lt;https:[^\n]*CloudWatch Alarm \| qm-fleet-http-error-rate/,
+      /from="bot" author="Amazon Q Developer"[^>]*>\*&lt;https:[^\n]*CloudWatch Alarm \| app-http-error-rate/,
     );
     assert.match(rows[0]!.prompt!, /Threshold Crossed: 2 out of the last 3 datapoints/);
     assert.doesNotMatch(rows[0]!.prompt!, /List dashboards|cloudwatch list-dashboards/);
@@ -1497,24 +1492,9 @@ const partnerSlackPolicies = {
   partner: { companyDomains: ["acme.com"], companyTeamIds: ["TINTERNAL"], serviceCredentials: [] },
 };
 
-function isolatedApp() {
-  const dataDir = mkdtempSync(join(tmpdir(), "ap-surfcache-"));
-  return buildApp(testConfig({ dataDir, externalSlackPolicies: partnerSlackPolicies }));
-}
+const isolatedApp = () => freshApp({ externalSlackPolicies: partnerSlackPolicies });
 
-function internalMirror(built: ReturnType<typeof isolatedApp>) {
-  return createMirror({
-    account: "default",
-    core: {
-      ingestSurfaceEvents: async (events, self) => {
-        await built.app.ingestSurfaceEvents(events, "slack", self);
-      },
-    } as SlackCoreClient,
-    ids: { botUserId: "UBOT", ownBotId: "BBOT", botHandle: "qm", ownTeamId: "TINTERNAL" } as BotIdentity,
-    directory: {} as Directory,
-    externalParticipantsEnabled: async () => true,
-  });
-}
+const internalMirror = (built: ReturnType<typeof freshApp>) => slackMirror(built, "TINTERNAL");
 
 test("with an external Slack account configured, an internal channel's proactive ambient wake still starts a worker", async () => {
   const built = isolatedApp();
@@ -1555,12 +1535,13 @@ test("with an external Slack account configured, an internal channel's solicited
   built.runtime.start();
   try {
     const container = "C-internal-solicited";
-    await built.directory.replace([
+    await storeMembers(built.directory, [
       { principalId: "alice@acme.com", displayName: "Alice", type: "internal", slackId: "U1" },
     ]);
-    await built.directory.replaceChannels(
-      [{ channelId: container, name: "internal-solicited", isPrivate: false }],
-      [{ channelId: container, principalId: "alice@acme.com" }],
+    await storeChannels(
+      built.directory,
+      [publicRoom(container, "internal-solicited")],
+      [channelPair(container, "alice@acme.com")],
     );
     await built.app.setChannelPolicy(container, "!engage-asked", "U-admin");
     await internalMirror(built).mirrorMessageEvent(

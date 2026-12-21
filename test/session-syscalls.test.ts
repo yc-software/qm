@@ -1,4 +1,5 @@
 import { takeSignals } from "./support/build-app.ts";
+import { piGoalWork } from "../src/agent/pi-messages.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -63,7 +64,8 @@ test("open creates a child session with parent pointer, spawn meta, and a queued
   assert.equal(request.deliveryTarget, "D1");
   assert.equal(request.liveReplies, true);
   assert.match(request.text, /subagent-task/);
-  assert.match(request.text, /build a personal website/);
+  const steeringInput = piGoalWork([{ role: "user", content: request.text }]);
+  assert.ok(steeringInput.includes("build a personal website for alex"));
 });
 
 for (const explicit of [

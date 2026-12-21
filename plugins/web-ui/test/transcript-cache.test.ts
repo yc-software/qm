@@ -236,7 +236,7 @@ test("a refresh fetches only entries after the loaded window and keeps that wind
   );
   await sessions.openSession(session("a"));
   await settle();
-  transcripts.get("a")!.push(entry(8, "late reply"));
+  transcripts.get("a")!.push({ ...entry(8, "late reply"), replacesSeq: 7 });
   requests.length = 0;
   const conv = conversations.allConversations().find((c: any) => c.state.host?.isConnected);
   conv.onDelivery(conv.state.threadRef);
@@ -246,5 +246,6 @@ test("a refresh fetches only entries after the loaded window and keeps that wind
     ["/api/sessions/a?sinceSeq=8"],
   );
   assert.match(mounted(), /message 2[\s\S]*late reply/);
+  assert.equal(mounted().includes("message 7"), false);
   assert.equal(conv.state.transcriptAnchorSeq, 2);
 });

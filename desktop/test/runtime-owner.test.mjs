@@ -31,7 +31,7 @@ mock.module("../desk.mjs", { namedExports: { desk: { stop() {}, request: async (
 const runShell = async (...a) => ran.push(`${a[3]} ${a[0]}`);
 mock.module("../shell.mjs", { namedExports: { stopShell() {}, runShell } });
 const { callComputer, registerComputerRuntime, stopComputer } = await import("../runtime.mjs");
-registerComputerRuntime();
+registerComputerRuntime((reply) => reply);
 const run = async (code, client, extra) => (await callComputer({ code, ...extra }, client, Date.now() + 3e4)).content;
 
 test("the next turn takes over the computer right after the last one, with fresh state", async () => {

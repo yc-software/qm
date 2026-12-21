@@ -5,7 +5,7 @@ import type { SecurityScreenClassification, SecurityScreenHook } from "../../sec
 import { UNSCREENED_REASON, type SecurityScreenVerdict } from "../../security/security-posture.ts";
 import { estimateCostUsd } from "../../ratelimit/budget.ts";
 import type { TurnLlmRequestRecord } from "../../agent/agent.ts";
-import { swallowAs } from "../../util/errors.ts";
+import { errMessage, swallow, swallowAs } from "../../util/errors.ts";
 import { sleep } from "../../util/async.ts";
 import { headSlice } from "../../util/text.ts";
 import { SECURITY_FLAGGED, type AuditEvent } from "../../audit/audit-log.ts";
@@ -34,6 +34,7 @@ import type { resolveTurnContext } from "../../resolution/turn-context.ts";
 import { securityScreenChunks } from "../../security/security-posture.ts";
 import type { SkillResolution } from "../../skills/skill-store.ts";
 import { hashId } from "../../util/crypto.ts";
+import { flaggedInputGrant } from "../approval-id.ts";
 import { filterAvailableSkills, loadActiveBundles } from "./turn-helpers.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
 import type { Session } from "../../types.ts";
@@ -131,7 +132,7 @@ export function createSecurityClassifier(deps: OrchestratorDeps): SecurityClassi
       };
     }
 
-    const audit = (status: ScreenStatus, requestId: string, attempts: number, result?: Screened): void => {
+    const audit = (status: ScreenStatus, requestId: string, attempts: number, result?: Screened, error?: string) => {
       deps.auditLog.record(tenant, {
         at: Date.now(),
         principalId: actorId,
@@ -152,6 +153,7 @@ export function createSecurityClassifier(deps: OrchestratorDeps): SecurityClassi
           attempts,
           ...(result?.score !== undefined ? { score: result.score, threshold: result.threshold } : {}),
           ...(result?.outcome ? { outcome: result.outcome } : {}),
+          ...(error ? { error } : {}),
         }),
       });
     };
@@ -181,7 +183,7 @@ export function createSecurityClassifier(deps: OrchestratorDeps): SecurityClassi
       return verdict ? { verdict } : undefined;
     };
 
-    const attempt = async (): Promise<{ requestId: string; result: Screened | undefined }> => {
+    const attempt = async (): Promise<{ requestId: string; result: Screened | undefined; error?: string }> => {
       const requestId = context.requestId ?? randomUUID();
       const abort = new AbortController();
       const timer = setTimeout(() => abort.abort(), timeoutMs);
@@ -189,23 +191,30 @@ export function createSecurityClassifier(deps: OrchestratorDeps): SecurityClassi
       const timedOut = new Promise<undefined>((resolve) =>
         abort.signal.addEventListener("abort", () => resolve(undefined), { once: true }),
       );
+      let error: string | undefined;
       try {
-        const result = await Promise.race([screenOnce(requestId, abort.signal), timedOut]).catch(
-          swallowAs("orchestrator: security screen", undefined),
-        );
-        return { requestId, result };
+        const result = await Promise.race([screenOnce(requestId, abort.signal), timedOut]).catch((e: unknown) => {
+          swallow("orchestrator: security screen", e);
+          error = errMessage(e);
+          return undefined;
+        });
+        return {
+          requestId,
+          result,
+          error: error ?? (abort.signal.aborted ? `timed out after ${timeoutMs}ms` : undefined),
+        };
       } finally {
         clearTimeout(timer);
         abort.abort();
       }
     };
-    const settle = ({ requestId, result }: Awaited<ReturnType<typeof attempt>>, attempts: number) => {
+    const settle = ({ requestId, result, error }: Awaited<ReturnType<typeof attempt>>, attempts: number) => {
       let status: ScreenStatus = "error";
       if (result && !result.verdict.unscreened) {
         if (result.verdict.decision === "strict") status = observe ? "would_block" : "block";
         else status = "allow";
       }
-      audit(status, requestId, attempts, result);
+      audit(status, requestId, attempts, result, error);
       return result?.verdict;
     };
 
@@ -267,7 +276,7 @@ export interface InboundScreenTurn {
   classifyAs: ClassifyAs;
   recordScreenRequest: (rec: TurnLlmRequestRecord) => Promise<void>;
   audit: (event: Omit<AuditEvent, "at" | "principalId" | "scopeLabel">) => void;
-  approvalGrantsFor: (actorId: string) => Promise<CommandApprovalGrant[]>;
+  approvalGrantsFor: (actorId: string, session: Session | null) => Promise<CommandApprovalGrant[]>;
 }
 
 export function screenedFields(
@@ -309,7 +318,9 @@ async function buildInboundScreen(turn: InboundScreenTurn) {
   let overheard: OverheardEntryPayload[] = [];
   if (screenInbound) {
     const existingSession = await deps.sessions.getByThread(conversation.threadRef);
-    const recorded = recordedMessageTimestamps(existingSession ? await deps.sessions.getItems(existingSession.id) : []);
+    const recorded = recordedMessageTimestamps(
+      existingSession ? await deps.sessions.getItems(existingSession.id, { messagesOnly: true }) : [],
+    );
     overheard = conversation.kind === "dm" ? [] : selectOverheardToImport(screened.overheard, recorded);
   }
   let hasUnscreenableAttachment = false;
@@ -490,11 +501,10 @@ async function runSecurityScreen(
   }
   if (flaggedScreenedInput && !flaggedScreenedInput.onceOnly) {
     const existing = await turn.deps.sessions.getByThread(turn.conversation.threadRef);
-    const flagGrantKey = `security-screen:${turn.input.surface ?? "unknown"}`;
-    for (const grant of await turn.approvalGrantsFor(turn.actor.id)) {
+    const flagGrant = flaggedInputGrant(existing, turn.input.surface);
+    for (const grant of await turn.approvalGrantsFor(turn.actor.id, existing)) {
       if (!turn.resolution.approvalGrantModes[grant.scope]) continue;
-      if (grant.scope === "session" && grant.sessionId !== existing?.id) continue;
-      if ((grant.approvalKey ?? grant.command) !== flagGrantKey && grant.command !== "security-screen") continue;
+      if (grant.approvalKey !== flagGrant.key) continue;
       turn.audit({
         action: "security_posture.flag_allowed_by_grant",
         resource: turn.input.surface ?? "unknown",
@@ -834,8 +844,9 @@ export function createDocumentScreen(turn: {
         let extracted: ExtractedDocumentText;
         try {
           extracted = await documentText(document, turnAbort.signal);
-        } catch {
+        } catch (error) {
           turnAbort.signal.throwIfAborted();
+          swallow("orchestrator: inbound document text", error);
           documentsUnscreened = true;
           continue;
         }

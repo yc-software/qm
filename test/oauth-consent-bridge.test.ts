@@ -1,3 +1,4 @@
+import { channelPair, publicRoom, storeChannels } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { test } from "node:test";
@@ -7,16 +8,15 @@ import { createServer } from "../src/api/server.ts";
 import { type Core } from "../src/wiring.ts";
 import { buildApp } from "./support/build-app.ts";
 import { PROVIDERS, type FetchLike } from "../src/connectors/oauth.ts";
-import { signRequest } from "../src/auth/source-auth.ts";
-import { mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../src/auth/portal-identity.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS, OAUTH_CONSENT_AUD } from "../src/auth/capability-token.ts";
-import type { TurnRequest } from "../src/types.ts";
 import { testConfig } from "./support/test-config.ts";
 import { selectDefaultSandbox } from "./support/default-sandbox.ts";
-import { signOffs } from "./support/signed-off-action.ts";
+import { sendApproved, signOffs } from "./support/signed-off-action.ts";
 import { liveRunClaims, liveRunStore } from "./support/live-run.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { personalScope } from "../src/types.ts";
+import type { TurnExtra } from "./support/turn-extra.ts";
+import { signedPortalHeaders } from "./support/browser-session.ts";
 
 const SECRET = "consent-bridge-secret".repeat(3);
 
@@ -40,15 +40,10 @@ async function start(
   });
   const built = buildApp(config);
   await built.config.setConnectorClient("org:default-org", "google", { clientId: "gid", clientSecret: "gsecret" });
-  await built.directory.replaceChannels(
-    [
-      { channelId: "C1", name: "consent", isPrivate: false },
-      { channelId: "C9", name: "connectors", isPrivate: false },
-    ],
-    [
-      { channelId: "C1", principalId: "U1" },
-      { channelId: "C9", principalId: "U1" },
-    ],
+  await storeChannels(
+    built.directory,
+    [publicRoom("C1", "consent"), publicRoom("C9", "connectors")],
+    [channelPair("C1", "U1"), channelPair("C9", "U1")],
   );
   const runs = liveRunStore(built.runs);
   const signOff = signOffs(built.sessions);
@@ -79,16 +74,8 @@ const consentTok = async (actorId: string, opts: { scopeId?: string } = {}) => {
 const coreRedeemPath = (connectPath: string): string =>
   connectPath.replace(/^\/connect\/redeem\//, "/v1/connectors/oauth/consent/redeem/");
 
-async function redeem(base: string, path: string, clicker?: string): Promise<Response> {
-  const ts = Math.floor(Date.now() / 1000);
-  const headers: Record<string, string> = {
-    "x-timestamp": String(ts),
-    "x-signature": signRequest(SECRET, ts, `GET\n${path}\n`),
-    ...(clicker
-      ? { [PORTAL_IDENTITY_HEADER]: await mintPortalIdentity({ p: clicker, exp: Date.now() + 60_000 }, SECRET) }
-      : {}),
-  };
-  return fetch(`${base}${path}`, { headers });
+function redeem(base: string, path: string, clicker?: string): Promise<Response> {
+  return fetch(`${base}${path}`, { headers: signedPortalHeaders(SECRET, path, clicker), redirect: "manual" });
 }
 
 async function mint(base: string, cap: string, body: Record<string, unknown>): Promise<Response> {
@@ -135,7 +122,7 @@ test("mint → intended teammate redeems → callback connects them; the link is
     );
 
     const cb = `/v1/connectors/oauth/google/callback?code=code-1&state=${encodeURIComponent(consent.searchParams.get("state") ?? "")}`;
-    const cbRes = await fetch(`${srv.base}${cb}`, { redirect: "manual" });
+    const cbRes = await redeem(srv.base, cb, "U1");
     assert.equal(cbRes.status, 302);
     assert.match(cbRes.headers.get("location") ?? "", /^\/keychain\/google\?connector=google&status=connected/);
     assert.equal(exchanged, 1);
@@ -221,7 +208,7 @@ test("connecting from a channel never re-grants a previously private connector",
     assert.equal(decision.status, "authorize");
     const state = new URL(decision.authorizeUrl).searchParams.get("state") ?? "";
     const cb = `/v1/connectors/oauth/google/callback?code=code-1&state=${encodeURIComponent(state)}`;
-    assert.equal((await fetch(`${srv.base}${cb}`, { redirect: "manual" })).status, 302);
+    assert.equal((await redeem(srv.base, cb, "U1")).status, 302);
     assert.equal(await srv.built.connectorTokens.connectorAccessToken("gmail.googleapis.com", "U1"), "at-google");
     assert.equal((await srv.built.keychain!.materializeStanding("channel:C9")).length, 0);
   } finally {
@@ -261,7 +248,7 @@ test("on an API-only host (no PUBLIC_WEB_URL) the callback does NOT default to t
     };
     const consent = new URL(decision.authorizeUrl);
     const cb = `/v1/connectors/oauth/google/callback?code=code-1&state=${encodeURIComponent(consent.searchParams.get("state") ?? "")}`;
-    const cbRes = await fetch(`${srv.base}${cb}`, { redirect: "manual" });
+    const cbRes = await redeem(srv.base, cb, "U1");
     assert.equal(cbRes.status, 200);
     const body = (await cbRes.json()) as { ok: boolean; provider: string };
     assert.equal(body.ok, true);
@@ -289,7 +276,7 @@ test("the consent-mint route takes only an oauth-consent token carrying a person
       return provision(owner, options);
     };
     const members = [{ externalId: "U1" }];
-    const turns: Partial<TurnRequest>[] = [
+    const turns: TurnExtra[] = [
       {},
       {
         origin: { kind: "ambient", live: true },
@@ -353,14 +340,15 @@ test("removing a connection, a saved login or a persona needs a person's authori
         { ...run, actorId: "U1", scopeId: personalScope("U1"), audienceScopeId: personalScope("U1"), exp, ...claims },
         SECRET,
       );
-      const approval = signed
-        ? srv.signOff.approve({ actorId: "U1", ...run }, { method, path, body: body(method, principalId) ?? {} })
-        : {};
-      const res = await fetch(`${srv.base}${path}`, {
-        method,
-        headers: { "content-type": "application/json", "x-agent-capability": cap, ...approval },
-        body: method === "DELETE" ? null : JSON.stringify(body(method, principalId)),
-      });
+      const action = { method, path, body: body(method, principalId) };
+      const approved = () => srv.signOff.approve({ actorId: "U1", ...run }, { ...action, body: action.body ?? {} });
+      const res = signed
+        ? await sendApproved(srv.built.inProcessApi, cap, action, approved())
+        : await fetch(`${srv.base}${path}`, {
+            method,
+            headers: { "content-type": "application/json", "x-agent-capability": cap },
+            body: method === "DELETE" ? null : JSON.stringify(action.body),
+          });
       const json = (await res.json()) as { error?: string; principalId?: string; deleted?: boolean; access?: [] };
       return `${res.status} ${json.error ?? json.principalId ?? json.deleted ?? json.access?.length}`;
     };

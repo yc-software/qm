@@ -1,3 +1,4 @@
+import { channelPair, storeChannels, storeMembers, testChannel, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -258,7 +259,7 @@ test("Composio backend access is announced without delivering the project key", 
   assert.match(brokerDelivery, /Composio is configured in the backend/);
   assert.doesNotMatch(brokerDelivery, /`composio`|Shared org credentials available to you/);
   serviceCreds.listServiceCredentials = listServiceCredentials;
-  await acl.revoke(tenant, org, encodeRef(serviceCredRef("composio")), org, "admin@default-org");
+  await acl.revoke(tenant, org, encodeRef(serviceCredRef("composio")), org);
   assert.doesNotMatch(await prompt("revoked"), /COMPOSIO_API_KEY/);
   await grantCred(acl, org, "composio");
   await serviceCreds.setServiceCredential(org, {
@@ -474,24 +475,22 @@ test("a channel cron receives env credentials only when the directory proves an 
     return realProvision(owner, opts);
   };
   const directory = createPostgresDirectoryStore(testDatabaseUrl());
-  await directory.replace([
-    { principalId: "U1", displayName: "One", type: "internal" },
-    { principalId: "U2", displayName: "Two", type: "internal" },
-  ]);
-  await directory.replaceChannels(
+  await storeMembers(directory, [testMember("U1", "One"), testMember("U2", "Two")]);
+  await storeChannels(
+    directory,
     [
-      { channelId: "C-internal", name: "internal" },
-      { channelId: "C-unsynced", name: "unsynced" },
+      testChannel("C-internal", "internal"),
+      testChannel("C-unsynced", "unsynced"),
       { channelId: "C-shared", name: "shared", isExternal: true },
-      { channelId: "C-guest", name: "guest" },
+      testChannel("C-guest", "guest"),
     ],
     [
-      { channelId: "C-internal", principalId: "U1" },
-      { channelId: "C-internal", principalId: "U2" },
-      { channelId: "C-shared", principalId: "U1" },
-      { channelId: "C-shared", principalId: "U2" },
-      { channelId: "C-guest", principalId: "U1" },
-      { channelId: "C-guest", principalId: "visitor" },
+      channelPair("C-internal", "U1"),
+      channelPair("C-internal", "U2"),
+      channelPair("C-shared", "U1"),
+      channelPair("C-shared", "U2"),
+      channelPair("C-guest", "U1"),
+      channelPair("C-guest", "visitor"),
     ],
     undefined,
     ["C-internal", "C-shared", "C-guest"],

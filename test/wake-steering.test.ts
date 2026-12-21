@@ -1,3 +1,4 @@
+import { testTenant } from "./support/test-tenant.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { test } from "node:test";
@@ -867,7 +868,7 @@ test("signalRun: a web steer that races the run's end is replayed and reports th
   const liveRunId = first.runId!;
   completeOnSend(built);
 
-  const raced = await built.app.signalRun(liveRunId, { kind: "steer", text: "did this make it?" });
+  const raced = await built.app.signalRun(testTenant, liveRunId, { kind: "steer", text: "did this make it?" });
   assert.equal(raced.accepted, false);
   assert.equal(raced.reason, "terminal");
   assert.equal(raced.replayed, true, "the caller is told the text now rides a fresh run");
@@ -886,7 +887,7 @@ test("signalRun: a steer already terminal at send is refused up front", async ()
   const claimed = (await built.runs.claim("w1", 30_000))[0] ?? null;
   await built.runs.complete(liveRunId, claimed!.leaseToken!, { status: "ok", reply: "done" });
 
-  const refused = await built.app.signalRun(liveRunId, { kind: "steer", text: "too late" });
+  const refused = await built.app.signalRun(testTenant, liveRunId, { kind: "steer", text: "too late" });
   assert.equal(refused.accepted, false);
   assert.equal(refused.reason, "terminal");
   assert.equal((await built.signals.pending(liveRunId)).length, 0, "nothing left rotting in the queue");
@@ -910,7 +911,7 @@ test("signalRun: a steer whose run goes terminal mid-send is REFUSED, never a fa
   const liveRunId = first.runId!;
   completeOnSend(built);
 
-  const raced = await built.app.signalRun(liveRunId, { kind: "steer", text: "did this make it?" });
+  const raced = await built.app.signalRun(testTenant, liveRunId, { kind: "steer", text: "did this make it?" });
   assert.equal(raced.accepted, false, "a signal that raced the run's completion must not report success");
   assert.equal(raced.reason, "terminal");
   assert.equal((await built.signals.pending(liveRunId)).length, 0, "nothing left rotting in the queue");
@@ -1091,7 +1092,7 @@ test("signalRun: a person's Steer on web reaches a live automation turn, such as
   const threadRef = "web:U1:peer-wake";
   const { run } = await automationWakeRun(built, threadRef);
   const steer = { kind: "steer" as const, text: "also check the logs", ts: "t-1", request: web("draft", threadRef) };
-  const outcome = await built.app.signalRun(run.id, steer, "U1");
+  const outcome = await built.app.signalRun(testTenant, run.id, steer, "U1");
   assert.deepEqual(outcome, { accepted: true }, "steered into the live turn, not queued as its own");
   const signals = await takeSignals(built.signals, run.id);
   assert.deepEqual(
@@ -1121,11 +1122,11 @@ test("signalRun: a steer the live turn can't take runs as its own turn instead o
   const threadRef = "web:U1:other-account";
   const { run } = await automationWakeRun(built, threadRef, "openai");
   const steer = { kind: "steer" as const, text: "also this", ts: "t-1", request: web("stale draft", threadRef) };
-  const outcome = await built.app.signalRun(run.id, steer, "U1");
+  const outcome = await built.app.signalRun(testTenant, run.id, steer, "U1");
   assert.equal(outcome.accepted, true);
   assert.equal((await built.runs.get(outcome.queuedRunId!))?.request.text, "also this", "the routed text runs");
   assert.equal(
-    (await built.app.signalRun(run.id, steer, "U1")).queuedRunId,
+    (await built.app.signalRun(testTenant, run.id, steer, "U1")).queuedRunId,
     outcome.queuedRunId,
     "a retry is one turn",
   );
@@ -1137,12 +1138,15 @@ test("a person's Steer into a bot's hand-off stops the bot's turn and runs their
   const { run } = await automationWakeRun(built, "web:U1:bot", "openai", true);
   assert.ok(await built.runs.claimById(run.id, "worker", 30_000));
   const typed = (await built.app.turn(web("set Beta as the default", "web:U1:bot", "steer"))).runId!;
-  assert.equal((await built.app.signalRun(run.id, { kind: "steer", text: "x" })).reason, "not_steerable");
+  assert.equal((await built.app.signalRun(testTenant, run.id, { kind: "steer", text: "x" })).reason, "not_steerable");
   const steer = { kind: "steer" as const, queuedRunId: typed, request: web("", "web:U1:bot") };
-  assert.deepEqual(await built.app.signalRun(run.id, steer, "U1"), { accepted: false, reason: "queued_started" });
+  assert.deepEqual(await built.app.signalRun(testTenant, run.id, steer, "U1"), {
+    accepted: false,
+    reason: "queued_started",
+  });
   const direct = { kind: "steer" as const, text: "and the notes", request: web("and the notes", "web:U1:bot") };
   assert.ok(
-    (await built.app.signalRun(run.id, direct, "U1")).queuedRunId,
+    (await built.app.signalRun(testTenant, run.id, direct, "U1")).queuedRunId,
     "a Steer from the canvas runs as their own turn",
   );
   assert.equal((await takeSignals(built.signals, run.id)).map((s) => s.kind).join(), "abort,abort,abort");
@@ -1159,9 +1163,15 @@ test("a refused Steer or a voice remark leaves a bot's turn running", async () =
     { ...web("x", threadRef), conversation: { kind: "channel" as const, threadRef, audience: [actor] } },
   ];
   for (const request of refused)
-    assert.equal((await built.app.signalRun(run.id, { kind: "steer", text: "x", request }, "U1")).accepted, false);
+    assert.equal(
+      (await built.app.signalRun(testTenant, run.id, { kind: "steer", text: "x", request }, "U1")).accepted,
+      false,
+    );
   const remark = { kind: "steer" as const, text: "noted", request: web("noted", threadRef), remark: true };
-  assert.ok((await built.app.signalRun(run.id, remark, "U1")).queuedRunId, "a remark queues as the person's own turn");
+  assert.ok(
+    (await built.app.signalRun(testTenant, run.id, remark, "U1")).queuedRunId,
+    "a remark queues as the person's own turn",
+  );
   assert.deepEqual(await built.signals.pending(run.id), [], "nothing stopped the bot's turn");
 });
 
@@ -1192,6 +1202,7 @@ test("signalRun: sending a queued bare stop now stops the live run and spends th
     },
   });
   const outcome = await built.app.signalRun(
+    testTenant,
     first.runId!,
     { kind: "steer", queuedRunId: queued.id, request: web("stop", threadRef) },
     "U1",

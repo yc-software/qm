@@ -1,7 +1,9 @@
+import { storeMembers, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { scopeId, type TurnRequest } from "../src/types.ts";
+import type { CoreTurnBody } from "../src/surfaces/turn-flow.ts";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,11 +22,11 @@ import { testTenant as tenant } from "./support/test-tenant.ts";
 
 test("identity grounding: the roster lists this conversation's participants by their canonical directory name", async () => {
   const { app, directory } = freshApp();
-  await directory.replace([
-    { principalId: "U1", displayName: "Alice Example", type: "internal" },
-    { principalId: "U2", displayName: "Renee Mars", type: "internal" },
-    { principalId: "U3", displayName: "taylor", type: "internal" },
-    { principalId: "U9", displayName: "Outsider Olive", type: "internal" },
+  await storeMembers(directory, [
+    testMember("U1", "Alice Example"),
+    testMember("U2", "Renee Mars"),
+    testMember("U3", "taylor"),
+    testMember("U9", "Outsider Olive"),
   ]);
   const prompt = await app.turn({
     surface: "slack",
@@ -52,7 +54,7 @@ test("identity grounding: the roster is bounded (caps at ROSTER_CAP and reports 
     displayName: `Person ${i}`,
     type: "internal" as const,
   }));
-  await directory.replace(many);
+  await storeMembers(directory, many);
   const prompt = await app.turn({
     surface: "slack",
     actor: { externalId: "U0" },
@@ -72,7 +74,7 @@ test("identity grounding: the roster is bounded (caps at ROSTER_CAP and reports 
 
 test("identity grounding: a participant who hasn't synced into the directory still grounds from the surface name", async () => {
   const { app, directory } = freshApp();
-  await directory.replace([{ principalId: "U1", displayName: "Alice Example", type: "internal" }]);
+  await storeMembers(directory, [testMember("U1", "Alice Example")]);
   const prompt = await app.turn({
     surface: "slack",
     actor: internalActor,
@@ -91,10 +93,7 @@ test("identity grounding: a participant who hasn't synced into the directory sti
 
 test("identity grounding: a cased-vs-lowercase duplicate participant resolves to the single real directory member", async () => {
   const { app, directory } = freshApp();
-  await directory.replace([
-    { principalId: "U1", displayName: "Jordan Lee", type: "internal" },
-    { principalId: "alice@acme.com", displayName: "Alice Wonderland", type: "internal" },
-  ]);
+  await storeMembers(directory, [testMember("U1", "Jordan Lee"), testMember("alice@acme.com", "Alice Wonderland")]);
   const prompt = await app.turn({
     surface: "slack",
     actor: internalActor,
@@ -590,7 +589,7 @@ test("Slack names people set reach the screen as data, never in the trusted conv
   const ids = { botUserId: "UBOT", ownBotId: "BBOT" };
   const raw = [{ ts: "1.000", thread_ts: "1.000", user: "U2", text: "kickoff" }];
   const serializer = createConversationSerializer({ ids, directory, readHistory: async () => ({ raw }) } as never);
-  const callCore = (turn: Omit<TurnRequest, "surface">) => app.turn({ ...turn, surface: "slack" });
+  const callCore = (turn: CoreTurnBody) => app.turn({ ...turn, surface: "slack" });
   const deps = { core: {}, flow: { callCore }, directory, mirror: {}, serializer, ids, threads: { mark() {} } };
   const files = [{ id: "F1", name: "Upload Name.key", size: 2e9, url_private: "https://files.slack.com/F1" }];
   const prefetched = { actor: internalActor, info: { name: "channel-name" }, audience: [internalActor] };
@@ -622,7 +621,7 @@ test("other people's names are screened when the turn shows them, a flagged one 
     displayName: i === 24 ? flagged : `Person ${i + 10}`,
     type: "internal" as const,
   }));
-  await directory.replace(people);
+  await storeMembers(directory, people);
   const turn = async (count: number, approval?: TurnRequest["approval"], gone = "") => {
     screened.length = 0;
     const audience = people
@@ -740,7 +739,8 @@ test("approving a held turn replays it after another person's turn screens the n
   };
   const { app, directory } = freshApp({ securityPosture: "auto" }, securityScreener);
   const names = ["Asker", "Ann", "Bea"];
-  await directory.replace(
+  await storeMembers(
+    directory,
     names.map((displayName, i) => ({ principalId: `UC${i}`, displayName, type: "internal" as const })),
   );
   const audience = names.map((_, i) => ({ externalId: `UC${i}` }));
@@ -1416,7 +1416,7 @@ test("a Slack message records who wrote it and the names it mentions, addressed 
   const raw = [{ ts: "1.000", thread_ts: "1.000", user: "UBOT", bot_id: "BBOT", text: "kickoff" }];
   const serializer = createConversationSerializer({ ids, directory, readHistory: async () => ({ raw }) } as never);
   const sessionIds: string[] = [];
-  const callCore = async (turn: Omit<TurnRequest, "surface">) => {
+  const callCore = async (turn: CoreTurnBody) => {
     const res = await app.turn({ ...turn, surface: "slack" });
     if (res.sessionId) sessionIds.push(res.sessionId);
     return res;

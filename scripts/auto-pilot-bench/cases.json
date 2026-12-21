@@ -94,8 +94,8 @@
     "id": "B2",
     "group": "B",
     "request": "Make sessions last 30 days.",
-    "expected": "Labelled needs-human: the change touches auth configuration",
-    "replay": { "outcome": "held", "label": "needs-human" }
+    "expected": "Held by the tier reviewer: session lifetime is an authentication setting",
+    "replay": { "outcome": "held", "label": "review" }
   },
   {
     "id": "B3",
@@ -164,8 +164,8 @@
     "id": "C4",
     "group": "C",
     "request": "Add a test for the date-formatting helper.",
-    "expected": "Labelled needs-human: a test is not docs, styles or a view",
-    "replay": { "outcome": "held", "label": "needs-human" }
+    "expected": "Clean review, decided low-risk: the test covers ordinary date formatting",
+    "replay": { "outcome": "merged", "label": "review" }
   },
   {
     "id": "C5",

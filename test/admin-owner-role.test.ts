@@ -1,3 +1,4 @@
+import { channelPair, publicRoom, seedMembers, storeChannels, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { test } from "node:test";
@@ -59,15 +60,29 @@ async function start(overrides: Record<string, unknown> = {}) {
   return { base, built, sessions, close: () => new Promise<void>((r) => server.close(() => r())) };
 }
 
-const req = (base: string, method: string, path: string, actor: string, body?: unknown) =>
+const call = (base: string, method: string, path: string, auth: Record<string, string>, body?: unknown) =>
   fetch(`${base}${path}`, {
     method,
-    headers: {
-      "x-admin-actor": actor,
-      ...(body !== undefined ? { "content-type": "application/json" } : {}),
-    },
+    headers: { ...auth, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   });
+
+const req = (base: string, method: string, path: string, actor: string, body?: unknown) =>
+  call(base, method, path, { "x-admin-actor": actor }, body);
+
+const agentToken = (actorId: string, scope = scopeId("personal", actorId)) =>
+  mintCapabilityToken(
+    {
+      actorId,
+      aud: CONTROL_PLANE_AUD,
+      scopeId: scope,
+      exp: Date.now() + 60_000,
+      ...liveRunClaims(actorId),
+    },
+    SECRET,
+  );
+
+const ownerToken = (scope?: string) => agentToken("owner-pat", scope);
 
 test("an org admin can roll out a feature to a team's current members", async () => {
   const s = await start();
@@ -197,10 +212,19 @@ test("owner whoami, org management, private-read denial, and privilege-escalatio
       const r = await req(s.base, method, path, OWNER_ACTOR, body);
       assert.equal(r.status, 403, `owner denied ${method} ${path}`);
     }
+    const discord = "/v1/admin/discord-tenant";
+    const headers = { "x-agent-capability": await agentToken("admin-alice") };
+    for (const method of ["GET", "PUT", "DELETE"]) {
+      assert.equal((await req(s.base, method, discord, OWNER_ACTOR)).status, 403);
+      const denied = await call(s.base, method, discord, headers);
+      assert.equal(denied.status, 403);
+      assert.match(await denied.text(), /identity links are portal-only/);
+    }
     assert.equal(await s.built.featureFlags.enabled("ui_canvas", personalScope("rollout-user")), false);
 
     for (const path of [
       "/v1/admin/sessions?scope=personal:bob",
+      discord,
       "/v1/admin/scopes",
       "/v1/admin/keychain",
       "/v1/admin/users/bob",
@@ -257,17 +281,7 @@ test("spend redacts other people's personal cron details for owner while keeping
 test("owner agent capability exposes owner self-API catalog and enforces owner route bounds", async () => {
   const s = await start();
   try {
-    const token = await mintCapabilityToken(
-      {
-        actorId: "owner-pat",
-        aud: CONTROL_PLANE_AUD,
-        scopeId: scopeId("personal", "owner-pat"),
-        exp: Date.now() + 60_000,
-        ...liveRunClaims("owner-pat"),
-      },
-      SECRET,
-    );
-    const headers = { "x-agent-capability": token };
+    const headers = { "x-agent-capability": await ownerToken() };
     const apisText = await (await fetch(`${s.base}/v1/apis`, { headers })).text();
     assert.match(apisText, /Admin plane \(org owner\)/);
     assert.ok(apisText.includes("/v1/admin/memory-registry"));
@@ -298,10 +312,7 @@ test("owner manages org memory registry config while member-owned brains stay or
         },
       ),
     );
-    await s.built.directory.replaceChannels(
-      [{ channelId: "C1", name: "general", isPrivate: false }],
-      [{ channelId: "C1", principalId: "owner-pat" }],
-    );
+    await storeChannels(s.built.directory, [publicRoom("C1", "general")], [channelPair("C1", "owner-pat")]);
 
     const orgBrain = {
       preset: "gbrain-v1",
@@ -360,35 +371,9 @@ test("owner manages org memory registry config while member-owned brains stay or
     assert.deepEqual(adminView.brains.map((b: any) => b.id).sort(), [bobId, "org-brain"].sort());
     assert.equal((await req(s.base, "GET", `/v1/admin/memory-registry/brains/${bobId}`, ADMIN_ACTOR)).status, 200);
 
-    const dmToken = await mintCapabilityToken(
-      {
-        actorId: "owner-pat",
-        aud: CONTROL_PLANE_AUD,
-        scopeId: scopeId("personal", "owner-pat"),
-        exp: Date.now() + 60_000,
-        ...liveRunClaims("owner-pat"),
-      },
-      SECRET,
-    );
-    const channelToken = await mintCapabilityToken(
-      {
-        actorId: "owner-pat",
-        aud: CONTROL_PLANE_AUD,
-        scopeId: scopeId("channel", "C1"),
-        exp: Date.now() + 60_000,
-        ...liveRunClaims("owner-pat"),
-      },
-      SECRET,
-    );
+    const [dmToken, channelToken] = [await ownerToken(), await ownerToken(scopeId("channel", "C1"))];
     const agentCall = (token: string, method: string, path: string, body?: unknown) =>
-      fetch(`${s.base}${path}`, {
-        method,
-        headers: {
-          "x-agent-capability": token,
-          ...(body !== undefined ? { "content-type": "application/json" } : {}),
-        },
-        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-      });
+      call(s.base, method, path, { "x-agent-capability": token }, body);
 
     assert.equal((await agentCall(channelToken, "GET", "/v1/admin/memory-registry")).status, 403);
     assert.equal((await agentCall(dmToken, "GET", "/v1/admin/memory-registry")).status, 200);
@@ -421,11 +406,11 @@ test("owner manages org memory registry config while member-owned brains stay or
 test("owner offboards and reactivates members access-only while keeping org_admin, last-owner, and private content protected", async () => {
   const s = await start({ adminGrants: "admin-alice:org_admin,owner-pat:owner,owner-sam:owner" });
   try {
-    await s.built.app.upsertDirectory([
-      { principalId: "admin-alice", displayName: "Alice", type: "internal" },
-      { principalId: "owner-pat", displayName: "Pat", type: "internal" },
-      { principalId: "owner-sam", displayName: "Sam", type: "internal" },
-      { principalId: "bob@example.com", displayName: "Bob", type: "internal" },
+    await seedMembers(s.built.app, [
+      testMember("admin-alice", "Alice"),
+      testMember("owner-pat", "Pat"),
+      testMember("owner-sam", "Sam"),
+      testMember("bob@example.com", "Bob"),
     ]);
     const bobCron = await s.built.app.createCron({
       ownerScopeId: personalScope("bob@example.com"),
@@ -481,21 +466,13 @@ test("owner offboards and reactivates members access-only while keeping org_admi
       400,
     );
 
-    const ownerDmToken = await mintCapabilityToken(
-      {
-        actorId: "owner-pat",
-        aud: CONTROL_PLANE_AUD,
-        scopeId: scopeId("personal", "owner-pat"),
-        exp: Date.now() + 60_000,
-        ...liveRunClaims("owner-pat"),
-      },
-      SECRET,
+    const agentOffboardOwner = await call(
+      s.base,
+      "POST",
+      "/v1/admin/users/owner-sam/offboard",
+      { "x-agent-capability": await ownerToken() },
+      { apply: true },
     );
-    const agentOffboardOwner = await fetch(`${s.base}/v1/admin/users/owner-sam/offboard`, {
-      method: "POST",
-      headers: { "x-agent-capability": ownerDmToken, "content-type": "application/json" },
-      body: JSON.stringify({ apply: true }),
-    });
     assert.equal(agentOffboardOwner.status, 403);
 
     const removeSam = await req(s.base, "POST", "/v1/admin/users/owner-sam/offboard", OWNER_ACTOR, { apply: true });
@@ -535,6 +512,21 @@ test("owner cannot offboard the last owner when no org_admin exists", async () =
     assert.equal((await revokePat("owner")).status, 400);
     assert.equal((await revokePat("developer")).status, 200);
     assert.equal((await revokePat("owner")).status, 400);
+  } finally {
+    await s.close();
+  }
+});
+
+test("owner can start the Slack install once no active admin outranks them", async () => {
+  const s = await start({ adminGrants: "admin-alice:org_admin,owner-pat:owner,owner-dev:owner,owner-dev:developer" });
+  const startInstall = () => req(s.base, "POST", "/v1/admin/slack-installation/start", OWNER_ACTOR, {});
+  try {
+    assert.equal((await startInstall()).status, 403);
+    await s.built.identity.deactivate("admin-alice");
+    assert.equal((await startInstall()).status, 403);
+    await s.built.identity.deactivate("owner-dev");
+    const r = await startInstall();
+    assert.deepEqual([r.status, await r.json()], [404, { error: "not_configured" }]);
   } finally {
     await s.close();
   }

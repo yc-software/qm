@@ -1,3 +1,4 @@
+import { channelPair, privateRoom, storeChannels } from "./support/directory-fixtures.ts";
 import type { Agent, AgentTurnInput } from "../src/agent/agent.ts";
 import { postTurn } from "../src/api/routes/turns.ts";
 import type { ApiCtx } from "../src/api/routes/route.ts";
@@ -37,9 +38,10 @@ import { createPostgresCronFireStore } from "../src/cron/fire-store.ts";
 import { USER_ITEM_KINDS } from "../src/sessions/items.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
 import { ORG, actor, fakeSandbox, readSandbox, buildOrchestrator, dm } from "./support/system-prompt-order.ts";
+import { withoutClient, type InputExtra } from "./support/turn-extra.ts";
 
-const slackDm = (thread: string, text: string, extra: Partial<OrchestratorInput> = {}): OrchestratorInput => ({
-  ...dm(thread, text, extra),
+const slackDm = (thread: string, text: string, extra: InputExtra = {}): OrchestratorInput => ({
+  ...withoutClient(dm(thread, text, extra)),
   surface: "slack",
 });
 
@@ -269,10 +271,7 @@ test("Open keeps unclassified personal memory out of rooms, loads room memory in
   });
   const setMember = async (present: boolean) => {
     member = present;
-    await directory.replaceChannels(
-      [{ channelId: "C1", name: "room", isPrivate: true }],
-      present ? [{ channelId: "C1", principalId: actor.id }] : [],
-    );
+    await storeChannels(directory, [privateRoom("C1", "room")], present ? [channelPair("C1", actor.id)] : []);
   };
   await setMember(true);
   const personal = scopeId("personal", actor.id);
@@ -704,7 +703,7 @@ test("a shared thread keeps one byte-identical system prompt until compaction or
   const turn = async (
     speaker: Principal,
     origin: OrchestratorInput["origin"] = { kind: "human" },
-    extra: Partial<OrchestratorInput> = {},
+    extra: InputExtra = {},
   ) => {
     const result = await orchestrator.handleTurn({
       surface: "test",
@@ -914,7 +913,7 @@ test("consecutive automated resumes keep stored surface, gateway context, and cr
     { target: "C_R4:1", label: "this thread" },
     { target: "C_R4", label: "#ops (the whole channel)" },
   ];
-  const run = async (overrides: Partial<OrchestratorInput>) => {
+  const run = async (overrides: InputExtra) => {
     const res = await orchestrator.handleTurn({
       surface: "slack",
       actor,
@@ -944,9 +943,6 @@ test("consecutive automated resumes keep stored surface, gateway context, and cr
     deps: { signingSecret: "s", apiBaseUrl: "https://api.test" },
     input: {
       surface: "slack",
-      actor,
-      conversation,
-      text: "ping",
       origin: { kind: "automation", fire: true, destination: explicitDest },
       surfaceTools: true,
       deliveryTarget: "C_R4:1",
@@ -1029,7 +1025,7 @@ test("prompt snapshots handle deeply nested/setext/HTML Markdown, preserve keepF
   const conv = { kind: "channel" as const, threadRef: "C_EVICT:1", channelRef: "C_EVICT", audience: [actor] };
   const turn = async (text: string, clientSurface?: "desktop" | "browser") => {
     const res = await orchestrator.handleTurn({
-      surface: "slack",
+      surface: "web",
       actor,
       conversation: conv,
       text,

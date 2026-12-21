@@ -10,16 +10,22 @@ mock.module("../permissions.mjs", {
     registerComputerPermissions() {},
     async showComputerPermissions() {},
     focusComputerPermissions: () => false,
+    requestPermission: async () => "unknown",
+    permissionNames: {},
   },
 });
 
 let recording = false;
+let provider = "local";
 mock.module("../meetings.mjs", {
   namedExports: {
     configureMeetings() {},
     refreshMeetings: async () => {},
     meetingMenu: () => [],
-    meetingState() {},
+    meetingState: () => ({ recording, provider }),
+    setTranscriptionProvider: async (choice) => {
+      provider = choice;
+    },
     startMeeting() {},
     stopRecording() {},
     isRecording: () => recording,
@@ -41,6 +47,7 @@ test(
       quit() {},
       whenReady: async () => {},
       getPath: () => directory,
+      getAppPath: () => directory,
       setAsDefaultProtocolClient() {},
     });
     let prepareUpdate;
@@ -132,6 +139,7 @@ test(
             Object.assign(template, {
               popup: ({ window }) => (contextMenu = { template, window }),
             }),
+          getApplicationMenu: () => ({ getMenuItemById: (id) => menu[0].submenu.find((item) => item.id === id) }),
           setApplicationMenu: (template) => {
             menu = template;
           },
@@ -143,6 +151,7 @@ test(
           },
         },
         session: { fromPartition: () => session },
+        safeStorage: {},
         systemPreferences: { getMediaAccessStatus: () => "denied", askForMediaAccess: async () => false },
         screen: {},
         dialog: { showErrorBox: (...args) => errors.push(args), showMessageBox: async (...args) => errors.push(args) },
@@ -244,6 +253,16 @@ test(
       const frame = { url: "https://old.example/", origin: "https://old.example" };
       windows[0].webContents.mainFrame = frame;
       const browserEvent = { sender: windows[0].webContents, senderFrame: frame };
+      const getProvider = handlers.get("qm:meeting-state");
+      const setProvider = handlers.get("qm:meeting-set-transcription-provider");
+      assert.throws(() => getProvider({ ...browserEvent, senderFrame: { ...frame } }), /Untrusted workspace request/);
+      assert.throws(
+        () => setProvider({ ...browserEvent, senderFrame: { ...frame } }, "openai"),
+        /Untrusted workspace request/,
+      );
+      assert.equal(getProvider(browserEvent).provider, "local");
+      await setProvider(browserEvent, "openai");
+      assert.equal(getProvider(browserEvent).provider, "openai");
       await assert.rejects(handlers.get("qm:open-browser")(browserEvent, "https://evil.example/"));
       await assert.rejects(
         handlers.get("qm:open-browser")({ ...browserEvent, senderFrame: { url: frame.url } }, "/settings"),

@@ -1,10 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { type OrchestratorInput, type OrchestratorDeps } from "../src/core/orchestrator.ts";
+import { type OrchestratorInput } from "../src/core/orchestrator.ts";
 import { scopeId, type Conversation } from "../src/types.ts";
-import { FEATURE_NAMES } from "../src/feature-flags.ts";
+import { createFeatureFlagStore } from "../src/feature-flags.ts";
+import { loadProtocolFile } from "../src/resolution/prompt-vars.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
-import { testConfigStore, testDatabaseUrl } from "./support/test-database.ts";
+import { testConfigStore, testDatabaseUrl, testMap } from "./support/test-database.ts";
 import {
   ORG,
   actor,
@@ -136,7 +137,6 @@ test("shared-core platform guidance reaches both the DM and the spine prompt", a
     assert.match(prompt, /## Auth/);
     assert.match(prompt, /## Crons/);
     assert.match(prompt, /use `history` for this conversation/);
-    assert.doesNotMatch(prompt, /`sessions` search for other accessible conversations/);
     assert.doesNotMatch(prompt, /## Scheduling & self-configuration/);
   }
 });
@@ -147,9 +147,7 @@ test("session search guidance follows the callable surface", async () => {
       undefined,
       { type: "principal" as const, target: "U1", audienceScopeId: scopeId("personal", "U1"), onBehalfOf: "U1" },
     ]) {
-      const orchestrator = await buildOrchestrator({
-        sessionSyscalls: { forTurn: () => ({}) } as unknown as OrchestratorDeps["sessionSyscalls"],
-      });
+      const orchestrator = await buildOrchestrator();
       const prompt = await sysprompt(
         orchestrator,
         slackDm("", {
@@ -201,10 +199,8 @@ for (const surface of ["web", "slack"]) {
       if (surface === "web") {
         assert.match(prompt, /Use Markdown/);
         assert.match(prompt, /\[label\]\(url\)/);
-        assert.doesNotMatch(prompt, /Slack-style links/);
       } else {
-        assert.match(prompt, /Use Markdown text; Slack-style links are also supported/);
-        assert.match(prompt, /<https:\/\/example.com\|label>/);
+        assert.match(prompt, /Use Markdown text, with Markdown links/);
       }
       assert.equal(countOccurrences(prompt, "Use Markdown"), 1);
       const stablePrompt = prompt.split("\n\n<environment>")[0]!.trim();
@@ -245,12 +241,25 @@ test("a guidance change from another session is announced on this session's next
   assert.doesNotMatch(await sysprompt(orch, slackDm("")), /updated their standing guidance/);
 });
 
+test("Auto-pilot delivery follows the current writable turn, not cached session settings", async () => {
+  const featureFlags = createFeatureFlagStore(testMap());
+  const orch = await buildOrchestrator({ featureFlags });
+  for (const mode of ["off", "on", "read-only", "off"]) {
+    await featureFlags.setEnabled("auto_pilot", scopeId("personal", actor.id), mode !== "off", "test");
+    const prompt = await sysprompt(orch, slackDm("", { readOnly: mode === "read-only" }));
+    assert.equal(prompt.includes(loadProtocolFile("auto-pilot")), mode === "on");
+  }
+});
+
 test("the live-subagents note rides wake turns and the first turn after a compaction, never an ordinary turn", async () => {
   const conversation: Conversation = { kind: "dm", threadRef: "dm:U1:roster", audience: [actor] };
   let roster = "Subagents opened from this conversation that are still working or blocked:\n- builder (s1) — running";
   const sessions = createPostgresSessionStore(testDatabaseUrl());
+  const featureFlags = createFeatureFlagStore(testMap());
+  await featureFlags.setEnabled("auto_pilot", scopeId("personal", actor.id), true, "test");
   const orchestrator = await buildOrchestrator({
     sessions,
+    featureFlags,
     sessionSyscalls: {
       forTurn: () => ({
         open: async () => ({ ok: false, message: "unused" }),
@@ -258,15 +267,6 @@ test("the live-subagents note rides wake turns and the first turn after a compac
         read: async () => ({ ok: true, mode: "children", children: [] }),
         liveSubagents: async () => roster,
       }),
-    },
-    featureFlags: {
-      list: async () => [],
-      get: async () => null,
-      enabled: async () => true,
-      enabledFor: async () => new Set(FEATURE_NAMES),
-      setEnabled: async () => {
-        throw new Error("unused");
-      },
     },
   });
   const destination = {
@@ -280,7 +280,9 @@ test("the live-subagents note rides wake turns and the first turn after a compac
   const noted = (prompt: string) => /<environment>[\s\S]*- builder \(s1\) — running[\s\S]*<\/environment>/.test(prompt);
 
   assert.equal(noted(await sysprompt(orchestrator, ordinary)), false, "an ordinary turn carries no roster");
-  assert.equal(noted(await sysprompt(orchestrator, wake)), true, "a wake turn carries the roster");
+  const resumed = await sysprompt(orchestrator, wake);
+  assert.equal(noted(resumed), true, "a wake turn carries the roster");
+  assert.ok(resumed.includes(loadProtocolFile("auto-pilot")));
   const session = await sessions.getByThread(conversation.threadRef);
   assert.ok(session);
   const throughSeq = (await sessions.latestItemSeq(session.id)) - 1;

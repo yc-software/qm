@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -59,86 +59,64 @@ if (args[0] === "apps" && args[1] === "create") {
   return binPath;
 }
 
-test("fly up emits phase timings and appends a GitHub step summary", () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-fly-timing-"));
-  const summaryPath = join(dir, "summary.md");
-  const stdout = execFileSync(
-    process.execPath,
-    [
-      bin,
-      "up",
-      "--config",
-      join(repoRoot, "deploy", "stacks", "acme", "qm.config.jsonc"),
-      "--only",
-      "core",
-      "--image-from",
-      "source",
-    ],
-    {
-      encoding: "utf8",
-      cwd: repoRoot,
-      env: {
-        ...process.env,
-        FLY_BIN: fakeFlyBin(dir),
-        FLY_API_TOKEN: "",
-        GITHUB_STEP_SUMMARY: summaryPath,
-      },
-      stdio: ["ignore", "pipe", "pipe"],
+const acmeStack = join(repoRoot, "deploy", "stacks", "acme", "qm.config.jsonc");
+
+function up(args: string[], env: Record<string, string> = {}, config = acmeStack) {
+  const dir = mkdtempSync(join(tmpdir(), "qm-fly-up-"));
+  const log = join(dir, "fly.log");
+  const summary = join(dir, "summary.md");
+  const result = spawnSync(process.execPath, [bin, "up", "--config", config, "--only", "core", ...args], {
+    encoding: "utf8",
+    cwd: repoRoot,
+    env: {
+      ...process.env,
+      FLY_BIN: fakeFlyBin(dir),
+      FLY_API_TOKEN: "",
+      FAKE_FLY_LOG: log,
+      GITHUB_STEP_SUMMARY: summary,
+      ...env,
     },
-  );
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const commands = existsSync(log)
+    ? readFileSync(log, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as string[])
+    : [];
+  return { ...result, commands, summary: existsSync(summary) ? readFileSync(summary, "utf8") : "" };
+}
 
-  assert.match(stdout, /timing qm\/core: app ensure \d+(?:ms|\.\d+s)/);
-  assert.match(stdout, /timing qm\/core: secret checks \d+(?:ms|\.\d+s)/);
-  assert.match(stdout, /timing qm\/core: Postgres ensure \d+(?:ms|\.\d+s)/);
-  assert.match(stdout, /timing qm\/core: current image lookup \d+(?:ms|\.\d+s)/);
-  assert.match(stdout, /timing qm\/core: fly deploy \d+(?:ms|\.\d+s)/);
+function upOk(args: string[], env: Record<string, string> = {}, config = acmeStack) {
+  const result = up(args, env, config);
+  assert.equal(result.status, 0, result.stderr);
+  return result;
+}
 
-  const summary = readFileSync(summaryPath, "utf8");
-  assert.match(summary, /### Fly deploy timings \(qm\)/);
-  assert.match(summary, /\| Stack \| Service \| Phase \| Duration \|/);
-  assert.match(summary, /\| qm \| core \| app ensure \| \d+(?:ms|\.\d+s) \|/);
-  assert.match(summary, /\| qm \| core \| secret checks \| \d+(?:ms|\.\d+s) \|/);
-  assert.match(summary, /\| qm \| core \| Postgres ensure \| \d+(?:ms|\.\d+s) \|/);
-  assert.match(summary, /\| qm \| core \| current image lookup \| \d+(?:ms|\.\d+s) \|/);
-  assert.match(summary, /\| qm \| core \| fly deploy \| \d+(?:ms|\.\d+s) \|/);
+test("fly up emits phase timings and appends a GitHub step summary", () => {
+  const { stdout, summary } = upOk(["--image-from", "source"]);
+  const phases = stdout
+    .split("\n")
+    .filter((line) => line.includes("timing qm/core: "))
+    .map((line) => line.slice(line.indexOf("timing qm/core: ") + 16, line.lastIndexOf(" ")));
+  for (const phase of ["app ensure", "secret checks", "Postgres ensure", "current image lookup", "fly deploy"]) {
+    assert.ok(phases.includes(phase), `${phase} missing from: ${stdout}`);
+  }
+  const rows = summary
+    .split("\n")
+    .filter((line) => line.startsWith("| qm | core | "))
+    .map((line) => line.split("|")[3]!.trim());
+  assert.deepEqual(rows, phases);
 });
 
 test("fly up can deploy a tagged image without consulting the source stack's running image", () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-fly-tagged-"));
-  const logPath = join(dir, "fly.log");
-  const stdout = execFileSync(
-    process.execPath,
-    [
-      bin,
-      "up",
-      "--config",
-      join(repoRoot, "cli", "test", "fixtures", "imagefrom-stack.json"),
-      "--only",
-      "core",
-      "--image-label",
-      "sha123",
-      "--image-repo-prefix",
-      "qm",
-    ],
-    {
-      encoding: "utf8",
-      cwd: repoRoot,
-      env: {
-        ...process.env,
-        FLY_BIN: fakeFlyBin(dir),
-        FLY_API_TOKEN: "",
-        FAKE_FLY_LOG: logPath,
-      },
-      stdio: ["ignore", "pipe", "pipe"],
-    },
+  const { stdout, commands } = upOk(
+    ["--image-label", "sha123", "--image-repo-prefix", "qm"],
+    {},
+    join(repoRoot, "cli", "test", "fixtures", "imagefrom-stack.json"),
   );
-
   assert.match(stdout, /--image registry\.fly\.io\/qm-core:sha123/);
   assert.doesNotMatch(stdout, /current image lookup/);
-  const commands = readFileSync(logPath, "utf8")
-    .trim()
-    .split("\n")
-    .map((line) => JSON.parse(line) as string[]);
   assert.equal(
     commands.some((args) => args[0] === "status" && args.includes("qm-core")),
     false,
@@ -152,108 +130,21 @@ test("fly up can deploy a tagged image without consulting the source stack's run
 });
 
 test("fly image-from fails closed when Fly cannot resolve the running tag to a digest", () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-fly-no-digest-"));
-  const result = spawnSync(
-    process.execPath,
-    [
-      bin,
-      "up",
-      "--config",
-      join(repoRoot, "deploy", "stacks", "acme", "qm.config.jsonc"),
-      "--only",
-      "core",
-      "--image-from",
-      "source",
-    ],
-    {
-      encoding: "utf8",
-      cwd: repoRoot,
-      env: {
-        ...process.env,
-        FLY_BIN: fakeFlyBin(dir),
-        FLY_API_TOKEN: "",
-        FAKE_FLY_NO_IMAGE_DIGEST: "1",
-      },
-      stdio: ["ignore", "pipe", "pipe"],
-    },
-  );
-
+  const result = up(["--image-from", "source"], { FAKE_FLY_NO_IMAGE_DIGEST: "1" });
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /source-core did not report an immutable image digest/);
   assert.doesNotMatch(result.stdout, /fly deploy/);
 });
 
 test("fly image-from resolves by machine id during a mixed rollout", () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-fly-mixed-images-"));
-  const logPath = join(dir, "fly.log");
-  execFileSync(
-    process.execPath,
-    [
-      bin,
-      "up",
-      "--config",
-      join(repoRoot, "deploy", "stacks", "acme", "qm.config.jsonc"),
-      "--only",
-      "core",
-      "--image-from",
-      "source",
-    ],
-    {
-      encoding: "utf8",
-      cwd: repoRoot,
-      env: {
-        ...process.env,
-        FLY_BIN: fakeFlyBin(dir),
-        FLY_API_TOKEN: "",
-        FAKE_FLY_LOG: logPath,
-        FAKE_FLY_MIXED_IMAGES: "1",
-      },
-      stdio: ["ignore", "pipe", "pipe"],
-    },
-  );
-
-  const commands = readFileSync(logPath, "utf8")
-    .trim()
-    .split("\n")
-    .map((line) => JSON.parse(line) as string[]);
+  const { commands } = upOk(["--image-from", "source"], { FAKE_FLY_MIXED_IMAGES: "1" });
   const deploy = commands.find((args) => args[0] === "deploy");
   assert.ok(deploy?.includes(`registry.fly.io/source-core@sha256:${"a".repeat(64)}`));
   assert.equal(deploy?.includes(`registry.fly.io/source-core@sha256:${"b".repeat(64)}`), false);
 });
 
 test("a fresh Fly deploy stages the direct Managed Postgres URL without attaching the pooled URL", () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-fly-fresh-pg-"));
-  const logPath = join(dir, "fly.log");
-  execFileSync(
-    process.execPath,
-    [
-      bin,
-      "up",
-      "--config",
-      join(repoRoot, "deploy", "stacks", "acme", "qm.config.jsonc"),
-      "--only",
-      "core",
-      "--image-from",
-      "source",
-    ],
-    {
-      encoding: "utf8",
-      cwd: repoRoot,
-      env: {
-        ...process.env,
-        FLY_BIN: fakeFlyBin(dir),
-        FLY_API_TOKEN: "",
-        FAKE_FLY_LOG: logPath,
-        FAKE_FLY_FRESH_PG: "1",
-      },
-      stdio: ["ignore", "pipe", "pipe"],
-    },
-  );
-
-  const commands = readFileSync(logPath, "utf8")
-    .trim()
-    .split("\n")
-    .map((line) => JSON.parse(line) as string[]);
+  const { commands } = upOk(["--image-from", "source"], { FAKE_FLY_FRESH_PG: "1" });
   const directSecret = commands.findIndex(
     (args) => args[0] === "secrets" && args[1] === "set" && args.includes("DATABASE_URL=-"),
   );
@@ -267,37 +158,7 @@ test("a fresh Fly deploy stages the direct Managed Postgres URL without attachin
 });
 
 test("Fly preserves an existing DATABASE_URL even when a same-name Managed Postgres cluster exists", () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-fly-existing-db-"));
-  const logPath = join(dir, "fly.log");
-  execFileSync(
-    process.execPath,
-    [
-      bin,
-      "up",
-      "--config",
-      join(repoRoot, "deploy", "stacks", "acme", "qm.config.jsonc"),
-      "--only",
-      "core",
-      "--image-from",
-      "source",
-    ],
-    {
-      encoding: "utf8",
-      cwd: repoRoot,
-      env: {
-        ...process.env,
-        FLY_BIN: fakeFlyBin(dir),
-        FLY_API_TOKEN: "",
-        FAKE_FLY_LOG: logPath,
-      },
-      stdio: ["ignore", "pipe", "pipe"],
-    },
-  );
-
-  const commands = readFileSync(logPath, "utf8")
-    .trim()
-    .split("\n")
-    .map((line) => JSON.parse(line) as string[]);
+  const { commands } = upOk(["--image-from", "source"]);
   assert.equal(
     commands.some((args) => args[0] === "mpg"),
     false,
@@ -309,73 +170,16 @@ test("Fly preserves an existing DATABASE_URL even when a same-name Managed Postg
 });
 
 test("Fly redacts credential-bearing Managed Postgres status failures", () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-fly-pg-error-"));
-  const result = spawnSync(
-    process.execPath,
-    [
-      bin,
-      "up",
-      "--config",
-      join(repoRoot, "deploy", "stacks", "acme", "qm.config.jsonc"),
-      "--only",
-      "core",
-      "--image-from",
-      "source",
-    ],
-    {
-      encoding: "utf8",
-      cwd: repoRoot,
-      env: {
-        ...process.env,
-        FLY_BIN: fakeFlyBin(dir),
-        FLY_API_TOKEN: "",
-        FAKE_FLY_FRESH_PG: "1",
-        FAKE_FLY_STATUS_FAIL: "1",
-      },
-      stdio: ["ignore", "pipe", "pipe"],
-    },
-  );
-
+  const result = up(["--image-from", "source"], { FAKE_FLY_FRESH_PG: "1", FAKE_FLY_STATUS_FAIL: "1" });
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /failed to read Managed Postgres connection details/);
   assert.doesNotMatch(`${result.stdout}\n${result.stderr}`, /fly-user|secret@|flympg\.net/);
 });
 
 test("fly up build-only pushes a tagged image without checking runtime deploy secrets", () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-fly-build-only-"));
-  const logPath = join(dir, "fly.log");
-  const stdout = execFileSync(
-    process.execPath,
-    [
-      bin,
-      "up",
-      "--config",
-      join(repoRoot, "deploy", "stacks", "acme", "qm.config.jsonc"),
-      "--only",
-      "core",
-      "--build-only",
-      "--image-label",
-      "sha123",
-    ],
-    {
-      encoding: "utf8",
-      cwd: repoRoot,
-      env: {
-        ...process.env,
-        FLY_BIN: fakeFlyBin(dir),
-        FLY_API_TOKEN: "",
-        FAKE_FLY_LOG: logPath,
-      },
-      stdio: ["ignore", "pipe", "pipe"],
-    },
-  );
-
+  const { stdout, commands } = upOk(["--build-only", "--image-label", "sha123"]);
   assert.match(stdout, /--build-only --push --image-label sha123/);
   assert.match(stdout, /image: qm-core -> registry\.fly\.io\/qm-core:sha123/);
-  const commands = readFileSync(logPath, "utf8")
-    .trim()
-    .split("\n")
-    .map((line) => JSON.parse(line) as string[]);
   assert.equal(
     commands.some((args) => args[0] === "secrets" && args[1] === "list"),
     false,
@@ -398,35 +202,7 @@ test("fly up build-only pushes a tagged image without checking runtime deploy se
 });
 
 test("fly up build-only dry-run plans without pushing an image", () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-fly-build-only-dry-run-"));
-  const logPath = join(dir, "fly.log");
-  const stdout = execFileSync(
-    process.execPath,
-    [
-      bin,
-      "up",
-      "--config",
-      join(repoRoot, "deploy", "stacks", "acme", "qm.config.jsonc"),
-      "--only",
-      "core",
-      "--build-only",
-      "--image-label",
-      "sha123",
-      "--dry-run",
-    ],
-    {
-      encoding: "utf8",
-      cwd: repoRoot,
-      env: {
-        ...process.env,
-        FLY_BIN: fakeFlyBin(dir),
-        FLY_API_TOKEN: "",
-        FAKE_FLY_LOG: logPath,
-      },
-      stdio: ["ignore", "pipe", "pipe"],
-    },
-  );
-
-  assert.match(stdout, /Plan only\. Re-run without --dry-run to build images\./);
-  assert.equal(existsSync(logPath), false);
+  const { stdout, commands } = upOk(["--build-only", "--image-label", "sha123", "--dry-run"]);
+  assert.match(stdout, /Plan only\. To build images, run `qm up` \(or `npm run deploy --`\) with the original options/);
+  assert.deepEqual(commands, []);
 });

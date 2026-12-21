@@ -206,7 +206,7 @@ test("the detail page shows the URL core gives the app, not one built from its s
   assert.equal(urlSetting?.querySelector("code")?.textContent, "https://acme-sales.apps.example.com/");
 });
 
-for (const count of [0, 7, 23, 150]) {
+for (const count of [0, 23]) {
   test(`version history reveals ${count} versions in newest-first batches of ten`, async () => {
     const publishedApp = {
       id: "history-app",

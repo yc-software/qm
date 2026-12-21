@@ -195,9 +195,21 @@ function builtinModel(id: string): PiModel | undefined {
   for (const provider of MODEL_PROVIDERS) {
     const m = getModel(provider, id);
     if (!m) continue;
-    return m;
+    return withoutNegativeRates(m);
   }
   return undefined;
+}
+
+const NEGATIVE_RATE_WARNED = new Set<string>();
+
+function withoutNegativeRates(model: PiModel): PiModel {
+  const negative = Object.entries(model.cost).filter(([, rate]) => typeof rate === "number" && rate < 0);
+  if (!negative.length) return model;
+  if (!NEGATIVE_RATE_WARNED.has(model.id)) {
+    NEGATIVE_RATE_WARNED.add(model.id);
+    console.warn(`[model] ${model.id}: catalog rates ${JSON.stringify(Object.fromEntries(negative))} priced as 0`);
+  }
+  return { ...model, cost: { ...model.cost, ...Object.fromEntries(negative.map(([key]) => [key, 0])) } };
 }
 
 function cloneModel(model: PiModel, id: string, name: string, overrides: Partial<PiModel> = {}): PiModel {
@@ -259,7 +271,7 @@ export function resolveBuiltinModel(id: string): PiModel | undefined {
     const providerId = codexProviderModelId(id);
     if (modelRequestOverrides(providerId)) return undefined;
     const m = getModel(CODEX_SUBSCRIPTION_PROVIDER, providerId);
-    if (m) return { ...m, id };
+    if (m) return withoutNegativeRates({ ...m, id });
     const entry = REGISTRY_BY_ID.get(providerId);
     const template = entry?.clone ? getModel(CODEX_SUBSCRIPTION_PROVIDER, entry.clone.template) : undefined;
     const native = entry?.clone ? resolveBuiltinModel(providerId) : undefined;

@@ -2,7 +2,16 @@ import { extractPrivateContinuation } from "./external-access.ts";
 import { deployAccessMessage } from "./deploy-access.ts";
 import { approvalDeliveryKey } from "../surfaces/approval-cards.ts";
 import { samePerson } from "../directory/person.ts";
-import { approvalDeliveryRecipient, approvalMessage, type ApprovalRequester } from "./approval-cards.ts";
+import {
+  approvalAskedIn,
+  approvalDeliveryRecipient,
+  approvalMessage,
+  approvalOriginBlock,
+  approvalOriginUrl,
+  storedApprovalCalls,
+  withOrigin,
+  type ApprovalRequester,
+} from "./approval-cards.ts";
 import { deliverKeychainCard } from "./keychain-approvals.ts";
 import { errMessage, errText, swallow, swallowAs } from "../util/errors.ts";
 import { performance } from "node:perf_hooks";
@@ -37,7 +46,6 @@ import { liveRunHoldsDelivery, runDeliveryId, type TurnFlow } from "../surfaces/
 import { cleanAgentReplyForSlack, stripSlackDirectives } from "./messaging.ts";
 import { cronIdOf } from "../sessions/session-store.ts";
 import { slackErrorCode } from "./payloads.ts";
-import { trimTrailingSlashes } from "../util/text.ts";
 import { SLACK_DELIVERY_CLAIM_MS } from "./delivery-jobs.ts";
 import { slackRetryAfterMs, slackUserIdFor } from "./delivery.ts";
 import type { SlackStatusCard } from "./session-status.ts";
@@ -106,7 +114,6 @@ export function createSlackDeliverer(deps: {
   externalNamespace?: (accountId: string) => string | undefined;
   continuePrivate?: (runId: string, task: string) => Promise<void>;
   core: SlackCoreClient;
-  webUiPublicUrl?: string;
   chatWebUrl?: string;
   flow: TurnFlow;
   threads: ReturnType<typeof createThreadTracker>;
@@ -429,18 +436,15 @@ export function createSlackDeliverer(deps: {
           if (requester && ![d.destination.target, recipient].some((id) => samePerson(requester, id))) return undefined;
           let card: { text: string; blocks: Array<Record<string, unknown>> } | null = null;
           if (d.destination.deploymentAccess) card = deployAccessMessage(d.destination.deploymentAccess, d.text);
-          if (commandApproval)
-            card = approvalMessage([
-              {
-                ...commandApproval,
-                reason: commandApproval.reason ?? "Approval required",
-                ...(deps.webUiPublicUrl && commandApproval.sessionId
-                  ? {
-                      originUrl: `${trimTrailingSlashes(deps.webUiPublicUrl.trim())}/s/${encodeURIComponent(commandApproval.sessionId)}`,
-                    }
-                  : {}),
-              },
-            ]);
+          if (commandApproval) {
+            card = approvalMessage(storedApprovalCalls(commandApproval), commandApproval.requestId);
+            const asked = approvalAskedIn(commandApproval.request);
+            if (asked) {
+              const origin = { ...asked, sessionId: commandApproval.sessionId };
+              const url = await approvalOriginUrl(origin, client, deps.chatWebUrl);
+              card.blocks = withOrigin(card.blocks, [approvalOriginBlock(asked, url)]);
+            }
+          }
           let text = card?.text ?? toSlackMrkdwn(stripReactionDirectives(d.text));
           if (!text.trim() && !d.attachments?.length) return undefined;
           const channel = await openConversationFor(client, [recipient]);
@@ -456,7 +460,7 @@ export function createSlackDeliverer(deps: {
               client,
               {
                 ...slackReplyArgs(channel, text, threadTs, {
-                  unfurlLinks: d.destination.unfurlLinks,
+                  unfurlLinks: commandApproval ? false : d.destination.unfurlLinks,
                   ...(card ? {} : { persona: d.destination.persona }),
                   appPersonaId: appPersonaOf(d),
                 }),

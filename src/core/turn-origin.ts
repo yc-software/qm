@@ -41,6 +41,23 @@ export function personSpokeTurn(
   return !isSessionTurn(input) && (origin.kind === "human" || heardLive);
 }
 
+export function answersPersonInChat(
+  input: { origin: TurnOrigin; surface?: string } & Pick<
+    TurnRequest,
+    "sessionSenderId" | "delegatingRunId" | "botActor" | "approval" | "proactiveOpener" | "envelopeWrapped"
+  >,
+  conversationKind: Conversation["kind"],
+): boolean {
+  return (
+    (input.surface === "web" || input.surface === "slack") &&
+    personSpokeTurn(input, conversationKind) &&
+    !input.botActor &&
+    !input.approval &&
+    !input.proactiveOpener &&
+    !input.envelopeWrapped
+  );
+}
+
 export function isSessionTurn(input: Pick<TurnRequest, "sessionSenderId" | "delegatingRunId">): boolean {
   return !!input.sessionSenderId || !!input.delegatingRunId;
 }

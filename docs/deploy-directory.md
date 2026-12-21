@@ -106,7 +106,7 @@ Only `id` is required. The remaining fields buy these runtime guarantees:
 | `install.binary`            | Must be present in the layer, declared under `install.files`, or installed by its Dockerfile; the image build checks PATH.                                                                                                                                                                                                     |
 | `install.files`             | UTF-8 text files beside `tool.json` with an absolute destination under `/usr/local/bin/` or `/usr/local/lib/` and an octal mode (default `0755` under bin, `0644` under lib). They ride the layer bundle and every sandbox backend converges them on each provision by content hash, so a tool reaches imageless machines too. |
 
-Raw approval patterns must start with the canonical `\b<install.binary-or-id>\b` boundary and cannot use a top-level alternative, so every match begins with their own tool; nested alternatives after that prefix remain available. A `command` rule is safely anchored to that same effective binary by the CLI. Duplicate tool ids fail. Skills require `name` and `description` frontmatter.
+Raw approval patterns must start with the canonical `\b<install.binary-or-id>\b` boundary and cannot use a top-level alternative, so every match begins with their own tool; nested alternatives after that prefix remain available. A `command` rule is safely anchored to that same effective binary by the CLI. Duplicate tool ids and duplicate skill names fail. Skills require `name` and `description` frontmatter.
 
 Deployment-specific safety belongs here too. For example, an ambiently authenticated CLI declares a deny `approvals` rule for its login command, a `hints` entry telling the model not to log in, and its `auth.credentialPaths`; generic core carries no vendor-specific command exception or credential path.
 
@@ -151,22 +151,21 @@ Built-in targets live in one registry that owns discovery, initialization files 
 
 ## Clause status
 
-| Clause                            | Status         | Verifier                                                                         |
-| --------------------------------- | -------------- | -------------------------------------------------------------------------------- |
-| `config.v1`                       | ENFORCED       | `loadConfigAt`, `qm check`                                                       |
-| `config.no-secret-values`         | ENFORCED       | `qm check`                                                                       |
-| `secrets.computed-set`            | ENFORCED       | typed schema, `qm check`                                                         |
-| `sandbox.descriptors`             | ENFORCED       | `validateSandboxLayer`, core PUT validation                                      |
-| `sandbox.approvals-tighten`       | ENFORCED       | descriptor parsers, command-policy composition                                   |
-| `runtime.layer-resolved`          | ENFORCED       | deployment-layer store/API and core PUT validation, `qm conformance` cross-check |
-| `aws.rendered-task`               | ENFORCED       | `renderTaskDefinition`, AWS `plan`/`up`, digest and task-diff tests              |
-| `aws.live-drift`                  | ENFORCED       | `qm check --live`, bidirectional task/environment/secret/release checks          |
-| `sandbox.egress`                  | VALIDATED-ONLY | wildcard/host warnings in `qm check`; no runtime enforcement claimed             |
-| `sandbox.aws-substrate`           | ENFORCED       | Lambda MicroVM image/version validation and live drift                           |
-| `target.provider-registry`        | ENFORCED       | provider registry and packed-artifact tests                                      |
-| `extension.deployment-data-proxy` | RESERVED       | optional env-gated org adapter; not part of contract v1                          |
+| Clause                      | Status         | Verifier                                                                         |
+| --------------------------- | -------------- | -------------------------------------------------------------------------------- |
+| `config.v1`                 | ENFORCED       | `loadConfigAt`, `qm check`                                                       |
+| `config.no-secret-values`   | ENFORCED       | `qm check`                                                                       |
+| `secrets.computed-set`      | ENFORCED       | typed schema, `qm check`                                                         |
+| `sandbox.descriptors`       | ENFORCED       | `validateSandboxLayer`, core PUT validation                                      |
+| `sandbox.approvals-tighten` | ENFORCED       | descriptor parsers, command-policy composition                                   |
+| `runtime.layer-resolved`    | ENFORCED       | deployment-layer store/API and core PUT validation, `qm conformance` cross-check |
+| `aws.rendered-task`         | ENFORCED       | `renderTaskDefinition`, AWS `plan`/`up`, digest and task-diff tests              |
+| `aws.live-drift`            | ENFORCED       | `qm check --live`, bidirectional task/environment/secret/release checks          |
+| `sandbox.egress`            | VALIDATED-ONLY | wildcard/host warnings in `qm check`; no runtime enforcement claimed             |
+| `sandbox.aws-substrate`     | ENFORCED       | Lambda MicroVM image/version validation and live drift                           |
+| `target.provider-registry`  | ENFORCED       | provider registry and packed-artifact tests                                      |
 
-ENFORCED means code rejects or tests the clause today. VALIDATED-ONLY means the directory is checked but runtime enforcement is explicitly absent. RESERVED names a compatibility slot without claiming implementation.
+ENFORCED means code rejects or tests the clause today. VALIDATED-ONLY means the directory is checked but runtime enforcement is explicitly absent.
 
 ## Published-app credential calls
 
@@ -216,6 +215,10 @@ and the app lists no connectors. While the app borrows
 connectors, only the publisher can share it with anyone else. The token comes from the
 publisher's personal connection, else their default, else their company one.
 
+Without a loan, a non-public app uses any connected app standing-granted to its home, as a
+turn there would (a room's grants for a channel or group app). The grant is checked on every
+call and the audit row names it. An org admin may move an app into a room they are not in.
+
 The app's server sends the broker `connector` (the host) instead of `credential`, with
 the same `url`, `method`, `headers` and `body`. The broker pins the URL to that exact host
 over standard HTTPS, injects the token and returns only the response; the app never sees
@@ -232,7 +235,8 @@ app, method, path and outcome; each loan change as `deploy_connectors`.
 
 Plugins stay private by default. An AWS plugin workload can declare
 `publicPaths: ["/hooks/*"]` under `aws.services.hooks` to expose its own
-namespace. Each of the one to five unique patterns must start with the plugin
+namespace. Each of the one to five unique patterns (one ALB listener rule
+holds at most five path conditions) must start with the plugin
 name and end in `/*`; broader catch-all paths and paths outside that namespace
 are rejected. The plugin must authenticate its requests.
 

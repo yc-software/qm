@@ -6,13 +6,14 @@ import { errMessage, swallow } from "../../chassis/src/errors";
 import { reportHandledError } from "./browser-errors";
 import { ApiError, webFetch } from "./core-fetch";
 import { fileKind, type FileKind, type PreviewFile } from "./file-open";
-import { parseTable } from "./file-peek";
+import { parseTable, readPrefix } from "./file-peek";
 import { baseMime } from "./media-layout";
 import { icon } from "./icons";
 import { installMarkdownSanitizer } from "./markdown-sanitize";
 import { audioPlayer } from "./media";
 import { markdown } from "./message-markdown";
 import { tip } from "./tooltip";
+import { formatBytes } from "./ui";
 import { leaveViewer, mountViewer, reducedMotion, VIEWER_EASE, viewerBar, viewerNav } from "./viewer-shell";
 
 const PREVIEW_LIMIT = 2 * 1024 * 1024;
@@ -33,6 +34,7 @@ interface Reading {
   changed: boolean;
   saving: boolean;
   stale: boolean;
+  partial: boolean;
   notice: string;
   error: string;
   copied: boolean;
@@ -49,6 +51,7 @@ const unread = (): Reading => ({
   changed: false,
   saving: false,
   stale: false,
+  partial: false,
   notice: "",
   error: "",
   copied: false,
@@ -141,11 +144,34 @@ function utf8Response(contentType: string | null): boolean {
   return value === "utf-8" || value === "utf8";
 }
 
-async function readBody(file: PreviewFile, kind: ViewerKind, signal: AbortSignal): Promise<Partial<Reading>> {
+async function readBody(
+  file: PreviewFile,
+  kind: ViewerKind,
+  signal: AbortSignal,
+  full: boolean,
+): Promise<Partial<Reading>> {
   const { save } = file;
-  const response = await webFetch(file.href, { signal, ...(save ? { headers: { "x-file-editable": "?" } } : {}) });
+  const response = await webFetch(file.href, {
+    signal,
+    cache: full ? "default" : "no-store",
+    headers: {
+      ...(full ? {} : { range: `bytes=0-${PREVIEW_LIMIT - 1}` }),
+      ...(save ? { "x-file-editable": "?" } : {}),
+    },
+  });
   if (!response.ok) throw new Error(`Couldn't load this file (${response.status}).`);
-  const bytes = new Uint8Array(await response.arrayBuffer());
+  const { bytes, whole } = full
+    ? { bytes: new Uint8Array(await response.arrayBuffer()), whole: true }
+    : await readPrefix(response, PREVIEW_LIMIT);
+  if (!whole) {
+    const text = new TextDecoder().decode(bytes, { stream: true });
+    return {
+      text,
+      partial: true,
+      notice: "Preview only: showing the first 2 MB. Download for the full file.",
+      body: html`<pre class="file-viewer-text">${text}</pre>`,
+    };
+  }
   const etag = response.headers.get("etag");
   const exact =
     save && etag && response.headers.get("x-file-editable") && utf8Response(response.headers.get("content-type"))
@@ -179,6 +205,7 @@ interface ViewerView {
   content: HTMLElement;
   copy: () => void;
   edit: (editing: boolean) => void;
+  full: () => void;
   save: () => void;
   close: () => void;
   index: number;
@@ -239,7 +266,16 @@ function viewerTpl(view: ViewerView): TemplateResult {
       <article class="file-viewer-sheet ${kind === "audio" ? "card audio" : ""}">
         ${
           reading.notice && reading.draft === null
-            ? html`<p class="file-viewer-notice" role="status">${reading.notice}</p>`
+            ? html`<p class="file-viewer-notice" role="status">
+                ${reading.notice}
+                ${
+                  reading.partial
+                    ? html`<button type="button" class="link-button" @click=${view.full}>
+                        Load full file${file.size === undefined ? "" : ` (${formatBytes(file.size)})`}
+                      </button>`
+                    : nothing
+                }
+              </p>`
             : nothing
         }
         ${reading.error ? html`<p class="file-viewer-notice" role="alert">${reading.error}</p>` : nothing}
@@ -357,6 +393,7 @@ export function openFileViewer(files: readonly PreviewFile[], start = 0, options
             },
           );
         },
+        full: () => reload(true),
         save: () => void save(),
         close,
         index,
@@ -444,7 +481,7 @@ export function openFileViewer(files: readonly PreviewFile[], start = 0, options
     leave?.();
   };
 
-  const load = async (): Promise<void> => {
+  const load = async (full: boolean): Promise<void> => {
     const file = files[index]!;
     const kind = viewerKind(file);
     const live = request.signal;
@@ -454,7 +491,7 @@ export function openFileViewer(files: readonly PreviewFile[], start = 0, options
     draw();
     if (still) return;
     try {
-      Object.assign(reading, await readBody(file, kind, live));
+      Object.assign(reading, await readBody(file, kind, live, full));
       if (live.aborted) return;
       await present();
     } catch (err) {
@@ -465,13 +502,13 @@ export function openFileViewer(files: readonly PreviewFile[], start = 0, options
     if (!live.aborted) draw();
   };
 
-  const reload = (): void => {
+  const reload = (full = false): void => {
     request.abort();
     stopEditor?.();
     stopEditor = undefined;
     request = new AbortController();
     reading = unread();
-    void load();
+    void load(full);
   };
 
   const show = (next: number): void => {
@@ -483,7 +520,7 @@ export function openFileViewer(files: readonly PreviewFile[], start = 0, options
   };
 
   installMarkdownSanitizer();
-  void load();
+  void load(false);
   mountViewer(dialog, files.length, close, (by) => show(index + by));
   window.addEventListener("beforeunload", onBeforeUnload);
   dialog.addEventListener("keydown", (event) => {

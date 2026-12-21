@@ -33,7 +33,7 @@ import { isHostDenied } from "../../../resolution/egress-policy.ts";
 import { discoverScopes } from "./common.ts";
 import { actionApproved } from "../../action-approval.ts";
 import { scopeActivity } from "./scope-activity.ts";
-import { reportFailure } from "../../../util/errors.ts";
+import { reportFailure, swallowAs } from "../../../util/errors.ts";
 
 export async function putScopeConfig(ctx: ApiCtx): Promise<void> {
   const { res, deps, params, body } = ctx;
@@ -85,7 +85,10 @@ export async function putScopeConfig(ctx: ApiCtx): Promise<void> {
   if (!desc) return sendJson(res, 404, { error: "not_found", message: `unknown admin resource: ${resource}` });
   if (desc.authz === "org-admin" && actor.role !== "org_admin")
     return sendJson(res, 403, { error: "forbidden", message: "org admin access required" });
-  if (!(await actionApproved(ctx, { summary: `Change ${resource} for ${targetScope}` }))) return;
+  const said = ctx.capability
+    ? await desc.signOffSummary?.(ctx).catch(swallowAs(`admin: ${resource} sign-off summary`, undefined))
+    : undefined;
+  if (!(await actionApproved(ctx, { summary: said ?? `Change ${resource} for ${targetScope}` }))) return;
   if (desc.refreshesModels) await deps.refreshModels();
   const lockScope = resource === "teams" ? orgScope(deps) : targetScope;
   return deps.advisoryLock.withLock(`admin-governance:${lockScope}`, async () => {
@@ -144,7 +147,9 @@ export async function listAdminScopes(ctx: ApiCtx): Promise<void> {
   const actor = await authorizeAdmin(ctx, scope);
   if (!actor) return;
   audit(ctx, { principalId: actor.id, action: "scopes.read", resource: "scopes", scopeLabel: scope });
-  const flagTargets = ctx.url.searchParams.get("view") === "flag-targets";
+  const view = ctx.url.searchParams.get("view");
+  if (view === "picker") return pickScopes(ctx);
+  const flagTargets = view === "flag-targets";
   const [crons, publishedApps, skills, environmentRows, environmentScopes] = await Promise.all([
     app.listCrons(),
     app.listApps(),
@@ -218,6 +223,34 @@ export async function listAdminScopes(ctx: ApiCtx): Promise<void> {
     scopes,
     environments,
     ...(activity ? { activityAsOf: activity.asOf } : {}),
+  });
+}
+
+const PICKER_MATCHES = 25;
+
+async function pickScopes(ctx: ApiCtx): Promise<void> {
+  const { res, app, deps, url } = ctx;
+  const ids = url.searchParams.getAll("scope");
+  const labels = await discoverScopes(app, deps, tenantOf(ctx), ids);
+  const known = Object.fromEntries(ids.flatMap((id) => (labels.get(id) ? [[id, labels.get(id)!]] : [])));
+  const query = url.searchParams.get("q");
+  if (query === null) return sendJson(res, 200, { labels: known });
+  const needle = query.trim().toLowerCase();
+  const activity = scopeActivity(deps.sessions)?.byScope;
+  const runsOnly = (id: string) => parseScopeId(id).kind === "group" && activity?.get(id)?.conversations === 0;
+  const lastActivity = (id: string) => activity?.get(id)?.lastActivity ?? 0;
+  const found = [...labels]
+    .filter(
+      ([id, label]) =>
+        parseScopeId(id).kind !== "org" &&
+        !runsOnly(id) &&
+        (id.toLowerCase().includes(needle) || label.toLowerCase().includes(needle)),
+    )
+    .sort(([a], [b]) => lastActivity(b) - lastActivity(a) || a.localeCompare(b));
+  return sendJson(res, 200, {
+    labels: known,
+    matches: found.slice(0, PICKER_MATCHES).map(([scopeId, label]) => ({ scopeId, label })),
+    more: found.length > PICKER_MATCHES,
   });
 }
 

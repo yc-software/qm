@@ -118,8 +118,6 @@ test(
     }
     const acl = createAclStore(createPostgresGrantStore(URL!), { resolveFiles: (refs) => files.resolveByIds(refs) });
 
-    await assert.rejects(acl.grant(tenant, grant({ ref: "owner-only", grantedBy: "U2" })), /only a manager/);
-
     await acl.grant(tenant, grant({ ref: "owner-only" }));
     await acl.grant(tenant, grant({ ref: "owner-only" }));
     assert.equal((await acl.grantsFor(tenant, owner, "owner-only")).length, 1);
@@ -145,7 +143,7 @@ test(
 
     await acl.grant(tenant, grant({ ref: "owner-only", permission: "write" }));
     assert.equal((await acl.grantsFor(tenant, owner, "owner-only")).length, 1);
-    await acl.revoke(tenant, owner, "owner-only", carol, "U1");
+    await acl.revoke(tenant, owner, "owner-only", carol);
     assert.equal((await acl.grantsFor(tenant, owner, "owner-only")).length, 0);
   },
 );

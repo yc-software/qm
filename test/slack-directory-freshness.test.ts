@@ -1,3 +1,4 @@
+import { testTenant } from "./support/test-tenant.ts";
 import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
 import { test, type TestContext } from "node:test";
@@ -59,13 +60,14 @@ function fixture(t: TestContext) {
       bots: { info: async () => ({ bot: { icons: { image_72: "https://avatars.slack-edge.com/app_72.png" } } }) },
     };
     const directory = createDirectory({
+      tenant: testTenant,
       core: {
         invitedExternal: (email: string) => state.inviteGuest && email === "guest@example.test",
-        registerGroupRoster: (id: string, ids: readonly string[] | undefined, at: number) =>
-          store.upsertGroup(id, ids, "slack", at),
+        registerGroupRoster: (tenant, id, ids, at) => store.upsertGroup(tenant, id, ids, "slack", at),
         holdDirectorySync: async (_team: string, fn: (lost: Promise<void>) => Promise<boolean>) =>
           fn(new Promise(() => {})),
-        pushDirectory: async (body: Parameters<SlackCoreClient["pushDirectory"]>[0]) => {
+        pushDirectory: async (body, tenant) => {
+          assert.equal(tenant, testTenant);
           if (state.rejectPush) {
             pushes.push(body);
             return false;

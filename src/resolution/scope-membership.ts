@@ -214,7 +214,9 @@ export async function currentSharedScopesOf(
 }
 
 export type CanReadScope = (principalId: string, targetScope: ScopeId) => Promise<boolean>;
-export type IsCurrentSharedScopeMember = (principalId: string, scope: ScopeId) => Promise<boolean>;
+export type IsCurrentSharedScopeMember = ((principalId: string, scope: ScopeId) => Promise<boolean>) & {
+  many?: (principalId: string, scopes: readonly ScopeId[]) => Promise<readonly ScopeId[]>;
+};
 
 export function createIsCurrentSharedScopeMember(deps: ScopeMembershipDeps): IsCurrentSharedScopeMember {
   return async function isCurrentSharedScopeMember(principalId, scope) {
@@ -228,9 +230,17 @@ export function withSpeakerMembership(
   stored: IsCurrentSharedScopeMember | undefined,
   turn: { actorId: string; scopeId: ScopeId; verified: boolean },
 ): IsCurrentSharedScopeMember {
-  return async (principalId, scope) =>
-    (turn.verified && scope === turn.scopeId && samePerson(principalId, turn.actorId)) ||
-    (await stored?.(principalId, scope)) === true;
+  const speaks = (principalId: string, scope: ScopeId) =>
+    turn.verified && scope === turn.scopeId && samePerson(principalId, turn.actorId);
+  const check: IsCurrentSharedScopeMember = async (principalId, scope) =>
+    speaks(principalId, scope) || (await stored?.(principalId, scope)) === true;
+  const many = stored?.many;
+  if (many)
+    check.many = async (principalId, scopes) => {
+      const held = new Set(await many(principalId, scopes));
+      return scopes.filter((scope) => held.has(scope) || speaks(principalId, scope));
+    };
+  return check;
 }
 
 export type CurrentScopeMembers = (scope: ScopeId) => Promise<Principal[] | undefined>;
@@ -293,6 +303,20 @@ export function createCanWriteScope(deps: ScopeMembershipDeps) {
     if (kind === "team") return teamMember(deps, principalId, ref);
     if (kind === "persona") return personaRoleAtLeast(deps, principalId, ref, "write");
     if (kind === "channel" || kind === "group") return currentSharedScopeMember(deps, kind, ref, principalId);
+    return false;
+  };
+}
+
+export function createCanWriteAnyScope(sources: Omit<ScopeMembershipSources, "teams"> & ScopeMembershipDeps) {
+  const single = createCanWriteScope(sources);
+  const batch = {
+    ...sources,
+    teams: { memberTeams: (id: string, ids: readonly string[]) => currentTeamMemberships(sources, id, ids) },
+  };
+  return async (principalId: string, scopes: ScopeId[]) => {
+    if (scopes.length === 1) return single(principalId, scopes[0]!);
+    const canWrite = createCanWriteScope(await scopeMembershipSnapshot(batch, principalId, scopes));
+    for (const scope of scopes) if (await canWrite(principalId, scope)) return true;
     return false;
   };
 }

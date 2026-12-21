@@ -337,12 +337,7 @@ final class NativeLoopsTests: XCTestCase {
     let held = hold("GET /api/loops/l1")
     async let loading: Void = model.load()
     await fulfillment(of: [held], timeout: 2)
-    let deadline = ContinuousClock.now + .seconds(2)
-    while LoopsFixture.seen("GET", "/api/loops/l1/ingestion").isEmpty,
-      ContinuousClock.now < deadline
-    {
-      try await Task.sleep(for: .milliseconds(10))
-    }
+    try await eventually { !LoopsFixture.seen("GET", "/api/loops/l1/ingestion").isEmpty }
     XCTAssertEqual(LoopsFixture.seen("GET", "/api/loops/l1/ingestion").count, 1)
     XCTAssertNil(model.detail)
     LoopsFixture.release()

@@ -23,6 +23,7 @@ test("Slack conversations show directory Slack photos on messages and in the hea
     listSessions: [session],
     api: (path) => {
       const url = new URL(path, "http://localhost");
+      if (url.pathname.endsWith("/slack/reply-status")) return Response.json({ connected: true, user: "Tester" });
       if (url.pathname !== "/api/directory/resolve") return undefined;
       const id = url.searchParams.get("q")!;
       lookups.push(id);
@@ -54,7 +55,7 @@ test("Slack conversations show directory Slack photos on messages and in the hea
     );
     assert.equal(document.querySelector(".chat-participant-names")?.textContent, "Eve, Regan");
     assert.equal(document.querySelector(".chat-subtitle"), null);
-    assert.deepEqual(lookups.sort(), ["eve@example.com", "regan@example.com", "tester"], "one lookup per person");
+    assert.deepEqual(lookups.sort(), ["eve@example.com", "regan@example.com"], "one lookup per person");
   } finally {
     await h.close();
   }

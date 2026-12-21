@@ -1,3 +1,4 @@
+import { channelPair, publicRoom, storeChannels } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -32,6 +33,7 @@ import { installPrincipalLinks } from "../src/directory/person.ts";
 import { parseMemoryProviderConfig } from "../src/memory/provider-config.ts";
 import { startMcpTestServer } from "./support/mcp-test-server.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
+import type { TurnExtra } from "./support/turn-extra.ts";
 
 test("a guest actor is refused (internal-only, input side)", async () => {
   const { app } = freshApp();
@@ -363,10 +365,7 @@ test("a connector set to attest in any audience serves every person's channel tu
   }
   await built.mcpToolService.refresh();
   assert.equal((await built.app.turn(channel("hello"))).status, "ok");
-  await built.directory.replaceChannels(
-    [{ channelId: "C1", name: "c1", isPrivate: false }],
-    [{ channelId: "C1", principalId: "U1" }],
-  );
+  await storeChannels(built.directory, [publicRoom("C1", "c1")], [channelPair("C1", "U1")]);
   const cron = await built.app.createCron({
     schedule: { firstFireAt: Date.now() + 3600_000 },
     action: "check records",
@@ -491,7 +490,7 @@ test("an admin owner's cron fire carries the owner's authority, including org-no
   const { app, sandbox } = buildApp(config);
   const captured = captureProvision(sandbox);
   const alice = { externalId: "admin-alice" };
-  const fire = (extra: Partial<TurnRequest> = {}): TurnRequest => ({
+  const fire = (extra: TurnExtra = {}): TurnRequest => ({
     surface: "cron",
     actor: alice,
     conversation: { kind: "dm", threadRef: "dm:admin-alice:owner-fire" },
@@ -521,7 +520,7 @@ test("an org admin's turn carries org-notebook write (token claim + prompt hint)
   const { app, sandbox } = buildApp(config);
   const captured = captureProvision(sandbox);
 
-  const adminTurn = (extra: Partial<TurnRequest> = {}): TurnRequest => ({
+  const adminTurn = (extra: TurnExtra = {}): TurnRequest => ({
     surface: "test",
     actor: { externalId: "admin-alice" },
     conversation: { kind: "dm", threadRef: "dm:admin-alice:t1" },

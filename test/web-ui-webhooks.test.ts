@@ -1,3 +1,4 @@
+import { seedMembers, testMember } from "./support/directory-fixtures.ts";
 import "./support/auto-fake-sprites.ts";
 
 import { test, after } from "node:test";
@@ -102,10 +103,10 @@ test("create scopes the webhook to the user; list, disable, and re-enable are ow
 });
 
 test("removed shared-chat members cannot list or disable their former shared-chat webhook", async () => {
-  await built.app.upsertDirectory([
-    { principalId: "chat-owner", displayName: "Chat Owner", type: "internal" },
-    { principalId: "hook-owner", displayName: "Hook Owner", type: "internal" },
-    { principalId: "chat-teammate", displayName: "Chat Teammate", type: "internal" },
+  await seedMembers(built.app, [
+    testMember("chat-owner", "Chat Owner"),
+    testMember("hook-owner", "Hook Owner"),
+    testMember("chat-teammate", "Chat Teammate"),
   ]);
   const chat = (await built.app.spawnSession("chat-owner", { scopeId: personalScope("chat-owner") }))!.session;
   assert.equal(

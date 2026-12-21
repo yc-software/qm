@@ -1,7 +1,7 @@
 import { swarmFixture } from "./swarm-fixture.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createOrchestrator, type OrchestratorInput } from "../../src/core/orchestrator.ts";
+import { createOrchestrator } from "../../src/core/orchestrator.ts";
 import { createIdentityService } from "../../src/identity/identity-service.ts";
 import { createAclStore } from "../../src/acl/acl-store.ts";
 import { createResolutionService } from "../../src/resolution/resolution-service.ts";
@@ -26,6 +26,7 @@ import { createPostgresMemoryService } from "../../src/memory/postgres-memory-se
 import { createPostgresSessionStore } from "../../src/sessions/postgres-session-store.ts";
 import { testConfigStore, testDatabaseUrl, testDeployBackings, testMap } from "./test-database.ts";
 import { createPostgresGrantStore } from "../../src/acl/postgres-grant-store.ts";
+import type { NonWebInput } from "./turn-extra.ts";
 
 const ORG = "default-org";
 
@@ -60,10 +61,17 @@ export function fakeSandbox(): Sandbox {
 export function buildOrchestrator(
   agent: Agent,
   maxContextTokens?: number,
-  defaultTurnWallClockMs?: number,
-  swarm?: Awaited<ReturnType<typeof swarmFixture>>,
-  teams?: TeamStore,
-  runs?: RunStore,
+  {
+    defaultTurnWallClockMs,
+    swarm,
+    teams,
+    runs,
+  }: {
+    defaultTurnWallClockMs?: number;
+    swarm?: Awaited<ReturnType<typeof swarmFixture>>;
+    teams?: TeamStore;
+    runs?: RunStore;
+  } = {},
 ) {
   if (maxContextTokens !== undefined) agent.contextTokenBudget = () => maxContextTokens;
   const config = testConfigStore(ORG);
@@ -114,7 +122,7 @@ export async function seed(sessions: SessionStore, items: NewItem[]): Promise<st
   return session.id;
 }
 
-export const turn = (text: string): OrchestratorInput => ({
+export const turn = (text: string): NonWebInput => ({
   surface: "test",
   actor,
   conversation: conv,

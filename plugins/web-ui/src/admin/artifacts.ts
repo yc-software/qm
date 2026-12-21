@@ -46,9 +46,9 @@ export async function mount(page: AdminPage) {
   const id = page.view === "crons" ? page.params.get("cron") : null;
   if (id) return cronDetail(page, id);
   const request = page.api("GET", scoped(page, page.view));
-  const rows = await scopeRows(page);
+  await scopeRows(page);
   if (!page.current()) return;
-  const header: Header = { actions: scopeSelect(page, rows) };
+  const header: Header = { actions: scopeSelect(page) };
   const data = await load(page, request, header, bareCard(skeletonList(12)));
   if (!data) return;
   (({ files, apps, crons }) as Record<string, typeof files>)[page.view]!(page, data, header);
