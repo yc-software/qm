@@ -188,22 +188,21 @@ test("computer status exposes paused lifecycle and recovery deadlines without cl
     assert.ok(output.includes(expected), expected);
 });
 
-test("an exec under io pressure or an OOM kill carries a warning; a calm one doesn't", async () => {
+test("an exec under io pressure carries a [pressure] warning; a calm one doesn't", async () => {
   const pressured = {
     ...fakeToolContext(),
     execute: async () => ({
       stdout: "ok",
       stderr: "",
-      code: 137,
+      code: 0,
       timedOut: false,
-      load: { ...guestLoad(62.4, 12), oomKills: 1 },
+      load: guestLoad(62.4, 12),
     }),
   };
   const ref: ToolContextRef = { current: pressured, emit: async () => undefined, scopeLabel: personalScope("U1") };
   const [execute] = createAgentTools(ref);
   const hot = (await call(execute, { command: "echo ok", purpose: "p" })) as { content: Array<{ text?: string }> };
   assert.match(hot.content[0]!.text!, /\[pressure\] .*io 62\.4%/);
-  assert.match(hot.content[0]!.text!, /\[out of memory\]/);
 
   ref.current = {
     ...pressured,
@@ -216,7 +215,7 @@ test("an exec under io pressure or an OOM kill carries a warning; a calm one doe
     }),
   };
   const calm = (await call(execute, { command: "echo ok", purpose: "p" })) as { content: Array<{ text?: string }> };
-  assert.doesNotMatch(calm.content[0]!.text!, /\[pressure\]|\[out of memory\]/);
+  assert.doesNotMatch(calm.content[0]!.text!, /\[pressure\]/);
 });
 
 test("sandbox offers memory_gib and cpus only when a configured provider sizes them, and names those providers", async () => {

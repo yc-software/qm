@@ -121,10 +121,6 @@ export function computerTools(kit: ToolKit) {
         localExec && r.load && (r.load.ioFull60 ?? 0) >= IO_SATURATED_FULL60
           ? `\n[pressure] this computer's disk is saturated (io ${r.load.ioFull60}%, load ${r.load.load1}) — sequence heavy work, ${scratchAvailable ? 'move self-contained runs to scope:"scratch", or ' : ""}check sandbox action=status`
           : "";
-      const oomNote =
-        localExec && r.load?.oomKills
-          ? `\n[out of memory] this computer ran out of memory and the kernel killed ${r.load.oomKills === 1 ? "a process" : `${r.load.oomKills} processes`} during this command${sizedBackends.length ? "; give it more memory_gib (sandbox restart where the provider resizes on restart, otherwise create a bigger computer)" : ""}`
-          : "";
       const skill = await kit.codingSkill();
       return recordResult(
         callId,
@@ -133,7 +129,7 @@ export function computerTools(kit: ToolKit) {
           content: [
             {
               type: "text" as const,
-              text: `${placePrefix}${parts}\n[exit ${r.code}${r.timedOut ? " timed-out" : ""}${r.timedOut && cappedTimeout ? `: capped to ${timeoutSeconds}s, leaving ${EMPTY_ENDING_MIN_BUDGET_MS / 1000}s of this turn to answer` : ""}]${oomNote}${pressureNote}${skill.text}`,
+              text: `${placePrefix}${parts}\n[exit ${r.code}${r.timedOut ? " timed-out" : ""}${r.timedOut && cappedTimeout ? `: capped to ${timeoutSeconds}s, leaving ${EMPTY_ENDING_MIN_BUDGET_MS / 1000}s of this turn to answer` : ""}]${pressureNote}${skill.text}`,
             },
           ],
           details: { ...r, ...skill.record },
