@@ -27,6 +27,7 @@ test("Render deploys published apps in sandboxes with shared /data filesystems a
   let ingressWakes = true;
   let missProbe = false;
   let ingressDown = false;
+  let loseReloadReply: false | "before" | "after" | "unconfirmed" = false;
   let interruptCreate: false | "afterOnCreated" | "beforeOnCreated" = "afterOnCreated";
   const startupLog = `first startup line\n${"x".repeat(4500)}\nfailed candidate: source-token\n`;
   let onStart = async () => {};
@@ -88,8 +89,10 @@ test("Render deploys published apps in sandboxes with shared /data filesystems a
         return { exitCode: 0, stdout: "", stderr: "" };
       }
       const host = `${id}--80.example`;
-      if (command.startsWith("curl "))
-        return { exitCode: live.has(host) ? 0 : 7, stdout: live.get(host)?.nonce ?? "", stderr: "" };
+      if (command.includes("curl "))
+        return loseReloadReply === "unconfirmed"
+          ? { exitCode: 7, stdout: "", stderr: "" }
+          : { exitCode: live.has(host) ? 0 : 7, stdout: live.get(host)?.nonce ?? "", stderr: "" };
       if (command.includes("start.mjs reload")) {
         await onStart();
         if (gatewayUnavailable) return { exitCode: 75, stdout: "", stderr: "connect ENOENT control.sock\n" };
@@ -103,7 +106,9 @@ test("Render deploys published apps in sandboxes with shared /data filesystems a
             stderr: "",
           };
         const candidate = staged.get(host);
+        if (loseReloadReply === "before") throw new Error("exec stream reset");
         if (candidate) live.set(host, candidate);
+        if (loseReloadReply) throw new Error("exec stream reset");
         return { exitCode: 0, stdout: "", stderr: "" };
       }
       if (command.includes("start.mjs launch")) {
@@ -263,6 +268,17 @@ test("Render deploys published apps in sandboxes with shared /data filesystems a
   assert.deepEqual(wakes, [id]);
   ingressWakes = true;
   onStart = async () => {};
+  loseReloadReply = "after";
+  assert.equal((await provider.apply(app, { ...v2, env: { ...v2.env, RELOAD: "1" } })).host, updated.host);
+  assert.equal((await store.get(app.id))!.runtime!.nonce, live.get(updated.host)!.nonce);
+  loseReloadReply = "before";
+  const beforeLostRequest = await store.get(app.id);
+  await assert.rejects(provider.apply(app, { ...v2, env: { ...v2.env, RELOAD: "2" } }), /exec stream reset/);
+  assert.deepEqual(await store.get(app.id), beforeLostRequest);
+  loseReloadReply = "unconfirmed";
+  await provider.apply(app, { ...v2, env: { ...v2.env, RELOAD: "3" } });
+  assert.equal((await fake.client.get(id))?.status, "terminated");
+  loseReloadReply = false;
   const v3 = { ...v2, version: 3, commit: "c".repeat(40) };
   app.versions.push(v3);
   app.currentVersion = 3;

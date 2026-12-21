@@ -276,6 +276,30 @@ export function createRenderDeployProvider(opts: RenderDeployProviderOptions): D
     }
   }
 
+  async function reloadedRevision(sandboxId: string, deadline: number): Promise<string | undefined> {
+    let failure: unknown;
+    for (let waitMs = pause; ; waitMs = nextDelay(waitMs)) {
+      const result = await client
+        .execCommand(
+          sandboxId,
+          `rm -f ${RENDER_RUNNER_ROOT}/next.json && curl -sS --fail --unix-socket ${RENDER_RUNNER_ROOT}/control.sock http://localhost/reload`,
+          remainingSignal(deadline),
+        )
+        .catch((error: unknown) => {
+          if (missing(error)) return null;
+          failure = error;
+          return undefined;
+        });
+      if (result === null || (result && result.exitCode !== 0)) return undefined;
+      if (result && result.stdout.trim() !== "reloading") return result.stdout.trim();
+      if (Date.now() >= deadline) {
+        if (failure) reportFailure("Check Render app reload", failure, sandboxId);
+        return undefined;
+      }
+      await sleep(Math.min(waitMs, Math.max(1, deadline - Date.now())));
+    }
+  }
+
   function inactiveRecord(appId: string, previous: StoredRenderDeploy | null, suspended = true): StoredRenderDeploy {
     return {
       deploymentId: appId,
@@ -339,6 +363,15 @@ export function createRenderDeployProvider(opts: RenderDeployProviderOptions): D
     let activating = false;
     let booting = false;
     let reloadExcerpt: string | undefined;
+    const activeRecord = (id: string | undefined, host: string): StoredRenderDeploy => ({
+      deploymentId: record.deploymentId,
+      sandboxId: id,
+      host,
+      token: record.token,
+      liveVersion: version.version,
+      suspended: false,
+      runtime: { digest, envDigest, nonce },
+    });
 
     try {
       let address: DeployEndpoint | undefined;
@@ -347,6 +380,7 @@ export function createRenderDeployProvider(opts: RenderDeployProviderOptions): D
         if (await ensureRunning(record.sandboxId, deadline)) {
           const existingId = record.sandboxId;
           const existingAddress = renderAppEndpoint(record.host, record.token);
+          let reloaded = false;
           try {
             const archive = await makeTar([{ path: "next.json", mode: 0o600, data: manifest }]);
             await client.writeTarBytes(existingId, RENDER_RUNNER_ROOT, archive, remainingSignal(deadline));
@@ -355,27 +389,33 @@ export function createRenderDeployProvider(opts: RenderDeployProviderOptions): D
               `node ${RENDER_RUNNER_ROOT}/start.mjs reload ${RENDER_RUNNER_ROOT}/next.json ${RENDER_RUNNER_ROOT}`,
               remainingSignal(deadline),
             );
-            if (result.exitCode === 0) {
-              await waitReady(existingAddress, nonce, deadline);
-              sandboxId = existingId;
-              address = existingAddress;
-            } else if (result.exitCode === GATEWAY_UNAVAILABLE_EXIT) {
+            reloaded = result.exitCode === 0;
+            if (result.exitCode === GATEWAY_UNAVAILABLE_EXIT) {
               reportFailure(
                 "Replace Render app with stopped gateway",
                 new Error(result.stderr.trim() || "Render app gateway is not running"),
                 existingId,
               );
-            } else {
+            } else if (!reloaded) {
               const failure = parseReloadFailure(result.stdout, result.stderr, result.exitCode);
               reloadExcerpt = failure.logExcerpt;
               throw new Error(failure.error);
             }
           } catch (error) {
-            if (reloadExcerpt === undefined && (await isSandboxGone(existingId, error))) {
-              reportFailure("Replace missing Render app", error, existingId);
-            } else {
-              throw error;
-            }
+            if (reloadExcerpt !== undefined) throw error;
+            const revision = (await isSandboxGone(existingId, error))
+              ? undefined
+              : await reloadedRevision(existingId, Math.max(deadline, Date.now() + CLEANUP_TIMEOUT_MS));
+            reloaded = revision === nonce;
+            if (revision === previous.nonce) throw error;
+            if (!reloaded) reportFailure("Replace Render app after an unconfirmed reload", error, existingId);
+          }
+          if (reloaded) {
+            sandboxId = existingId;
+            address = existingAddress;
+            record = activeRecord(sandboxId, address.host);
+            await save(record);
+            await waitReady(address, nonce, Math.max(deadline, Date.now() + CLEANUP_TIMEOUT_MS));
           }
         }
       }
@@ -411,15 +451,7 @@ export function createRenderDeployProvider(opts: RenderDeployProviderOptions): D
         );
         await waitReady(address, nonce, deadline);
       }
-      const active: StoredRenderDeploy = {
-        deploymentId: record.deploymentId,
-        sandboxId,
-        host: address.host,
-        token: record.token,
-        liveVersion: version.version,
-        suspended: false,
-        runtime: { digest, envDigest, nonce },
-      };
+      const active = activeRecord(sandboxId, address.host);
       activating = true;
       await save(active);
       await terminateAppSandboxes(app.id, active, sandboxId).catch(

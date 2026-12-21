@@ -347,6 +347,10 @@ export async function runRenderApp({
         res.end(isReady() ? active.readinessNonce : "unready");
         return;
       }
+      if (req.method === "GET" && req.url === "/reload") {
+        res.end(reloading ? "reloading" : active.readinessNonce);
+        return;
+      }
       if (req.method !== "POST" || req.url !== "/reload") {
         res.writeHead(404).end();
         return;

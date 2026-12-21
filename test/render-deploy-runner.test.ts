@@ -515,7 +515,21 @@ require("node:http").createServer((_req, res) => res.end("v2:" + process.env.POR
         startupTimeoutMs: 5000,
       }),
     );
-    const unhealthy = await runCmd(["reload", m3, linkedRoot]);
+    const reloadState = async () =>
+      (
+        await promisify(execFile)("curl", [
+          "-sS",
+          "--unix-socket",
+          join(linkedRoot, "control.sock"),
+          "http://localhost/reload",
+        ])
+      ).stdout;
+    assert.equal(await reloadState(), "2".repeat(43));
+    const unhealthyRun = runCmd(["reload", m3, linkedRoot]);
+    for (const until = Date.now() + 4000; (await reloadState()) !== "reloading"; await delay(20))
+      assert.ok(Date.now() < until);
+    const unhealthy = await unhealthyRun;
+    assert.equal(await reloadState(), "2".repeat(43));
     assert.equal(unhealthy.code, 1);
     assert.match(unhealthy.stdout, /HTTP 500/);
     assert.equal(
