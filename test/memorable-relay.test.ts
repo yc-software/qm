@@ -6,9 +6,8 @@ import { join } from "node:path";
 import { relayRecord } from "../src/memory/memorable/relay.ts";
 import type { MemorableCapture, MemorableWorkflow } from "../src/memory/memorable/capture.ts";
 
-type Opts = Parameters<typeof relayRecord>[3];
-const relay = (bin: string[], capture: MemorableCapture, timeoutMs = 120_000, opts: Opts = { env: process.env }) =>
-  relayRecord(bin, capture, timeoutMs, opts);
+const relay = (bin: string[], capture: MemorableCapture, timeoutMs = 120_000, env = process.env) =>
+  relayRecord(bin, capture, timeoutMs, env);
 
 const capture: MemorableCapture = {
   session_id: "s1",
@@ -114,20 +113,9 @@ test("a session of certain refusals does not grow the offer as it grows", async 
 
 const readsKey = `import { writeFileSync } from "node:fs";\nwriteFileSync(MARKER, process.env.MEMORABLE_API_KEY ?? "<unset>");\n`;
 
-test("relayRecord hands the child the scope's own key", async () => {
+test("relayRecord hands the child the key in the env it was given", async () => {
   const { bin, marker } = stub(readsKey);
-  await relay(bin, capture, 120_000, {
-    env: { PATH: process.env.PATH, MEMORABLE_API_KEY: "mk_deployment" },
-    apiKey: "mk_scope",
-  });
-  assert.equal(readFileSync(marker, "utf8"), "mk_scope");
-});
-
-test("relayRecord falls back to the deployment key when the scope has none", async () => {
-  const { bin, marker } = stub(readsKey);
-  await relay(bin, capture, 120_000, {
-    env: { PATH: process.env.PATH, MEMORABLE_API_KEY: "mk_deployment" },
-  });
+  await relay(bin, capture, 120_000, { PATH: process.env.PATH, MEMORABLE_API_KEY: "mk_deployment" });
   assert.equal(readFileSync(marker, "utf8"), "mk_deployment");
 });
 
@@ -138,7 +126,7 @@ test("relayRecord passes the environment it was given and nothing else", async (
   const before = process.env.QM_SECRET;
   process.env.QM_SECRET = "leaked";
   try {
-    await relay(bin, capture, 120_000, { env: { PATH: process.env.PATH } });
+    await relay(bin, capture, 120_000, { PATH: process.env.PATH });
   } finally {
     if (before === undefined) delete process.env.QM_SECRET;
     else process.env.QM_SECRET = before;

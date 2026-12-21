@@ -12,7 +12,7 @@ import type { HeardLine, Meeting } from "../../sessions/session-meetings.ts";
 import { isTerminal, type Run } from "../../runs/run-store.ts";
 import { ACTIVITY_FIELDS } from "../../suggestions/activities.ts";
 import { personalScope, scopeId, type TurnRequest, type TurnRequestFields } from "../../types.ts";
-import { uuidSchema } from "../../util/ids.ts";
+import { isUuid } from "../../../plugins/chassis/src/uuid.ts";
 import { readRawBody, sendJson } from "../http.ts";
 import {
   calendarAgenda,
@@ -77,8 +77,7 @@ async function recordingPerson(ctx: ApiCtx, id: unknown): Promise<{ user: string
     sendJson(ctx.res, 404, { error: "meetings_disabled", message: MEETINGS_DISABLED });
     return undefined;
   }
-  const parsed = uuidSchema.safeParse(id);
-  if (parsed.success) return { user, id: parsed.data.toLowerCase() };
+  if (typeof id === "string" && isUuid(id)) return { user, id: id.toLowerCase() };
   sendJson(ctx.res, 400, { error: "bad_request", message: "The meeting id must be a UUID." });
   return undefined;
 }
@@ -522,8 +521,7 @@ async function searchMeetings(ctx: ApiCtx): Promise<void> {
   const from = instant(params.get("from"));
   const to = instant(params.get("to"));
   const [startedAt, id] = params.get("before")?.split(".") ?? [];
-  const before =
-    id && positiveInt(startedAt) && uuidSchema.safeParse(id).success ? { startedAt: Number(startedAt), id } : null;
+  const before = id && positiveInt(startedAt) && isUuid(id) ? { startedAt: Number(startedAt), id } : null;
   const q = params.get("q")?.trim();
   if (q && !searchTerms(q).length)
     return sendJson(ctx.res, 400, { error: "bad_request", message: "q has no words to search for." });

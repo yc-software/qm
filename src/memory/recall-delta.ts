@@ -1,10 +1,11 @@
 import { retainedSnapshot } from "../agent/context-snapshot.ts";
 import type { Item } from "../sessions/items.ts";
 import { recallLabel, renderRecall, type BrainCard, type RecalledFact } from "./cross-scope.ts";
-import { factHash, renderFacts, type MemoryFact } from "./facts.ts";
+import { renderFacts, type MemoryFact } from "./facts.ts";
 import type { MemoryProviderOutcome } from "./memory-service.ts";
 import { DENIED_CODES } from "./provider-outcome.ts";
 import { scopeLabel } from "../types.ts";
+import { hashId } from "../util/crypto.ts";
 
 interface Shown {
   scope: string;
@@ -25,8 +26,6 @@ interface RecallRecord {
   anchorSeq?: number;
 }
 
-const recordHash = (text: string) => factHash(text).slice(0, 16);
-
 const isMessage = (shown: Pick<Shown, "container" | "ts">): shown is { container: string; ts: string } =>
   shown.container !== undefined && shown.ts !== undefined;
 
@@ -35,7 +34,7 @@ const shownOf = ({ scope, id, text, source, container, ts }: RecalledFact): Show
   ...(id !== undefined ? { id } : {}),
   ...(source ? { provider: source.provider } : {}),
   ...(container !== undefined && ts !== undefined ? { container, ts } : {}),
-  hash: recordHash(text),
+  hash: hashId([text]),
 });
 
 const cardOf = ({ scope, provider, endpoint, ref }: BrainCard): Card => ({ scope, provider, endpoint, ref });
@@ -54,10 +53,10 @@ export const previouslyShown = (history: readonly Item[]): readonly Shown[] =>
 export const shownFacts = (facts: readonly MemoryFact[]) => new Map(facts.map((fact) => [fact.id, fact]));
 
 const stillHeld = (fact: MemoryFact | undefined, shown: Shown) =>
-  !!fact && recordHash(renderFacts([fact])) === shown.hash;
+  !!fact && hashId([renderFacts([fact])]) === shown.hash;
 
 const stillHeldMessage = (text: string | undefined, shown: Shown) =>
-  text !== undefined && recordHash(text) === shown.hash;
+  text !== undefined && hashId([text]) === shown.hash;
 
 export const messageKey = (container: string, ts: string) => JSON.stringify([container, ts]);
 

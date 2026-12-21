@@ -109,7 +109,7 @@ export async function cronOrigins(app: App, refs: readonly (string | undefined)[
   return new Map((await app.listCrons(ids)).map((cron) => [cron.id, cron]));
 }
 
-export function sessionOrigin(
+export function adminSessionOrigin(
   session: Pick<Session, "threadRef" | "scopeId">,
   requestedScope: string,
   cronLookup: Map<string, Cron>,

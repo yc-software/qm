@@ -15,6 +15,7 @@ import { failUpgrade, isWebSocketUpgrade, responseOnSocket } from "../../plugins
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest, type HTTPMethods } from "fastify";
 import type { App } from "./app.ts";
 import type { ServerDeps } from "./deps.ts";
+import { activePrincipal } from "./routes/shared.ts";
 import { createControlService } from "./control-service.ts";
 import {
   createSourceAuth,
@@ -166,12 +167,9 @@ async function verifyCapability(
     sendJson(res, 403, { error: "forbidden", message: "This operation requires a private conversation." });
     return null;
   }
-  if (deps.identity) {
-    await deps.identity.refresh();
-    if (deps.identity.classify(capability.actorId).type !== "internal") {
-      sendJson(res, 401, { error: "unauthorized", message: "principal is no longer active" });
-      return null;
-    }
+  if (!(await activePrincipal(deps, capability.actorId))) {
+    sendJson(res, 401, { error: "unauthorized", message: "principal is no longer active" });
+    return null;
   }
   if (capability.deployment !== undefined) {
     const publishedApp = await app.getApp(capability.deployment);

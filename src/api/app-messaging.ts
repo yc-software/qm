@@ -6,7 +6,7 @@ import { parseScopeId, scopeId, scopeOwnerFilter, slackAppOf, wornOn } from "../
 import { personIds, personKey, personKeys, samePersonInDirectory, samePersonMatcher } from "../directory/person.ts";
 import type { DirectoryMember } from "../directory/directory-store.ts";
 import type { Destination } from "../types.ts";
-import type { SurfaceContextRequest, SurfaceContextResult } from "../reach/reach.ts";
+import type { SurfaceContextRequest } from "../reach/reach.ts";
 import { reportFailureAs } from "../util/errors.ts";
 import { declineUnreachableApproval } from "../core/approval-requester.ts";
 import { tenantListeners } from "../tenants/cache.ts";
@@ -26,7 +26,6 @@ import {
 } from "../reach/reach.ts";
 import { signInMembers } from "../directory/sign-in-members.ts";
 import { hasRevisionEvents, recordMessageRevisions } from "../slack/message-revisions.ts";
-import { answerWebContextRequest } from "./web-context.ts";
 import { availableRuntimeError, validateRuntimeChoice } from "./runtime-config.ts";
 import { assertWatch, verifiedWatchSession } from "../cron/watch.ts";
 import { delegatedChatRun, liveBrokerRun } from "../auto-pilot/broker-chat-run.ts";
@@ -445,19 +444,6 @@ export function createMessagingMethods(
       };
       await contextRequests.put(request.id, request);
       if (viewerToken) contextRequestTokens.set(request.id, viewerToken);
-      if (source === "web") {
-        const outcome: { result?: SurfaceContextResult; error?: string } = await answerWebContextRequest(
-          deps.sessions,
-          query,
-        ).catch(reportFailureAs("context request: web read", { error: "the web conversation couldn't be read" }));
-        await contextRequests.merge(
-          request.id,
-          outcome.error !== undefined
-            ? { status: "failed", error: outcome.error }
-            : { status: "done", result: outcome.result ?? { messages: [] } },
-        );
-        return request;
-      }
       contextRequestListeners.emit(viewerToken ? { ...request, query } : request);
       return request;
     },
