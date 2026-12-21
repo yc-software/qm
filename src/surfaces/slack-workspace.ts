@@ -1,5 +1,6 @@
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { StoredSlackInstallation } from "./slack-installation.ts";
+import { swallowAs } from "../util/errors.ts";
 import { tenantKeyed } from "../tenants/cache.ts";
 import { workspaceFallbackToken, type SlackWorkspaceSource } from "../slack/web-client.ts";
 
@@ -75,7 +76,7 @@ export function createWorkspacePolicy(
     source?: SlackWorkspaceSource,
     snapshot?: StoredSlackInstallation | null,
     cachedOnly = false,
-  ) => {
+  ): Promise<SlackWorkspace | undefined> => {
     const stored = snapshot === undefined ? await map.get(keyFor()) : snapshot;
     const base = isActiveConnected(stored) ? stored : null;
     const fallback = workspaceFallbackToken(!!stored, source?.envBotToken);
@@ -83,7 +84,11 @@ export function createWorkspacePolicy(
     if (!source) return cachedOnly ? undefined : resolve(base, fallback);
     const cache = cached(source.tenant);
     const version = base?.version ?? "environment";
-    if (cachedOnly) return cache.version === version ? cache.ready : undefined;
+    if (cachedOnly) {
+      if (cache.version === version && cache.ready) return cache.ready;
+      void approvedWorkspace(source, stored).catch(swallowAs("slack: verify workspace after rotation", undefined));
+      return undefined;
+    }
     if (cache.version === version && cache.result) return cache.result;
     const result = resolve(base, fallback);
     cache.version = version;
@@ -114,7 +119,13 @@ export function createWorkspacePolicy(
         purpose === "status" || app?.personaWorkspace
           ? await approvedWorkspace(source, base ?? null, purpose === "event")
           : undefined;
-      const reason = app && personaBindingError(app, workspace);
+      const reason =
+        purpose === "event" &&
+        app?.personaWorkspace &&
+        !workspace &&
+        (isActiveConnected(base) || workspaceFallbackToken(!!base, source?.envBotToken))
+          ? "workspace_unverified"
+          : app && personaBindingError(app, workspace);
       return { record: reason ? null : app, reason, inactive: Boolean(reason), workspace };
     },
     async eligiblePersonas(source?: SlackWorkspaceSource) {

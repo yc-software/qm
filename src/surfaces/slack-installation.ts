@@ -1080,7 +1080,8 @@ export function createSlackInstallationStore(
           return sendJson(res, status, { error });
         };
         const { record, reason } = await personaRecord(target, source, "event");
-        if (!isActiveConnected(record)) return reject(reason ?? "unbound_persona");
+        if (!isActiveConnected(record))
+          return reject(reason ?? "unbound_persona", reason === "workspace_unverified" ? 503 : 403);
         const error = workspaceEventError(record, active.version, payload);
         if (error) return reject(error, error === "stale_receiver" ? 503 : 403);
         delete active.lastRejection;

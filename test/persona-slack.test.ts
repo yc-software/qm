@@ -233,9 +233,9 @@ describe("unified slackInstallationStore provisioning", () => {
         return result.status;
       };
       const before = calls.length;
-      assert.equal(await send(eventBody), 403);
-      assert.equal(calls.length, before);
+      assert.equal(await send(eventBody), 503);
       await store.listPersonaApps({ tenant });
+      assert.equal(calls.length, before + 1);
       assert.equal(await send(eventBody.replace("T0TEAM", "T2")), 403);
       assert.equal(receivedEvent, undefined);
       const badRes = mockRes();
@@ -263,6 +263,11 @@ describe("unified slackInstallationStore provisioning", () => {
       assert.equal(await send("command=%2Ftest&team_id=T0TEAM", form), 200);
       assert.equal(await send("command=%2Ftest&team_id=T0TEAM&enterprise_id=E1", form), 403);
       assert.equal(await send("command=%2Ftest", form), 403);
+      const rotated = createSlackInstallationStore("org-1", map, "test-key", { fetchImpl });
+      await rotated.set({ botToken: "xoxb-rotated", teamId: "T0TEAM", updatedBy: "admin-1" });
+      assert.equal(await send(eventBody), 503);
+      await store.listPersonaApps({ tenant });
+      assert.equal(await send(eventBody), 200);
       receivedEvent = undefined;
       const legacy = await map.get(key);
       assert.ok(legacy && legacy.kind !== "config-token" && !legacy.disabled);
