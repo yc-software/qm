@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import type { SlackCoreClient } from "../src/slack/index.ts";
+import type { Run } from "../src/runs/run-store.ts";
+import type { DeliveryLane } from "../src/slack/delivery-jobs.ts";
+import { runResultDelivery } from "../src/delivery/run-result-delivery.ts";
 import type { TurnResult } from "../src/types.ts";
 import { withTenant } from "../src/tenants/context.ts";
 import { personalScope } from "../src/types.ts";
@@ -223,6 +226,9 @@ mock.module("@slack/web-api", {
   namedExports: {
     ErrorCode: {},
     WebClient: class {
+      get chat() {
+        return FakeApp.instances.at(-1)!.client.chat;
+      }
       get conversations() {
         return FakeApp.instances.at(-1)!.client.conversations;
       }
@@ -318,6 +324,9 @@ class FakeCore implements SlackCoreClient {
     if (this.engageRun) hooks?.onReplying?.();
     if (this.firstBlock) hooks?.onFirstBlock?.(this.firstBlock.text, this.firstBlock.persona);
     if (this.runGate) await this.runGate;
+    const request = { ...this.turns[0], surface: "slack" };
+    const job = runResultDelivery({ id: runId, status: "done", sessionId: "s1", request, result: this.result } as Run);
+    if (job) await this.lane!({ ...job, id: "job", createdAt: Date.now(), deliveredAt: null });
     return this.result;
   }
   holdRun(runId: string): void {
@@ -353,7 +362,9 @@ class FakeCore implements SlackCoreClient {
   async ackDelivery(): Promise<void> {}
   async failDelivery(): Promise<void> {}
   deliverySubscriptions = 0;
-  serveDeliveries(): () => void {
+  lane?: DeliveryLane;
+  serveDeliveries(_: string, lane: DeliveryLane): () => void {
+    this.lane = lane;
     this.deliverySubscriptions++;
     return () => {};
   }
@@ -609,6 +620,22 @@ test("a stop with no reply text tells only the person who stopped it, in the thr
   }
 });
 
+test("only the claimed delivery posts and acknowledges a queued reply, even while the handler is live", async (t) => {
+  const f = await fixture();
+  t.after(f.stop);
+  f.core.result = { status: "ok", reply: "Done" };
+  f.core.queuedRunId = "R1";
+  const ack = t.mock.method(f.core, "ackDelivery");
+  const live = t.mock.method(f.core, "ackRunDelivery");
+  await f.app.emitMessage({ channel: "D1", channel_type: "im", user: "U1", text: "ask", ts: "500.1" });
+  assert.deepEqual(
+    f.client.posts.map((p) => p.text),
+    ["Done"],
+  );
+  assert.equal(ack.mock.callCount(), 1);
+  assert.equal(live.mock.callCount(), 0);
+});
+
 test("a queued run's ok reply carries the recovery delivery's marker, so a replay reuses it", async () => {
   const f = await fixture();
   try {
@@ -631,7 +658,7 @@ test("a queued run's ok reply carries the recovery delivery's marker, so a repla
       verifyFirst: true,
       verifyOldest: "0",
     });
-    assert.equal(replayed.ts, "posted-1", "the recovery probe finds the live handler's reply");
+    assert.equal(replayed.ts, "posted-1", "the recovery probe finds the queued reply");
     assert.equal(f.client.posts.length, postsBefore, "an already-posted reply is never re-posted");
   } finally {
     await f.stop();
@@ -1661,11 +1688,11 @@ test("an allowFrom account drops unlisted members before any core work", async (
   }
 });
 
-test("a non-singleton account still serves turns but runs no core-singleton subsystems", async () => {
+test("a non-singleton account serves replies without running directory or context sync", async () => {
   const f = await fixture({ coreSingleton: false });
   try {
     assert.deepEqual(f.core.directories, []);
-    assert.equal(f.core.deliverySubscriptions, 0);
+    assert.equal(f.core.deliverySubscriptions, 1);
     assert.equal(f.core.contextSubscriptions, 0);
     assert.equal(f.core.modelChangeListeners.length, 0);
     assert.equal(f.core.headerPinChangeListeners.length, 0);

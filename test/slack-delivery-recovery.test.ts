@@ -65,10 +65,12 @@ function agent(opts: { thread?: Array<Record<string, unknown>>; errors?: Record<
       idempotencyKey?: string;
       text?: string;
       ageMs?: number;
+      firstClaim?: boolean;
       run?: string;
     }) => {
       await deliverer.deliver(client, {
         id: "D1",
+        firstClaim: row.firstClaim,
         idempotencyKey: row.idempotencyKey ?? "post:k1",
         text: row.text ?? "",
         destination: { type: "slack", target: "C1:100.200", ...row.destination },
@@ -124,6 +126,17 @@ test("a recovered empty run reply deletes the orphaned placeholder it finds by m
   await h.deliver({ destination: {}, idempotencyKey: "run:r1", text: "", ageMs: RECOVERED_AGE_MS });
   assert.deepEqual(h.methods(), ["conversations.replies", "chat.delete"]);
   assert.equal(h.calls[1]!.args.ts, "100.300");
+});
+
+test("queued replies leave progress intact and check for a previous post only on retry", async () => {
+  const row = { destination: { outboxOnly: true, editRef: "100.300" }, idempotencyKey: "run:r1", text: "Done" };
+  const fresh = agent({});
+  await fresh.deliver({ ...row, firstClaim: true });
+  assert.deepEqual(fresh.methods(), ["chat.postMessage"]);
+  const retry = agent({ thread: [{ ts: "900.100", metadata: fresh.calls[0]!.args.metadata }] });
+  await retry.deliver({ ...row, firstClaim: false });
+  assert.deepEqual(retry.methods(), ["conversations.replies"]);
+  assert.deepEqual(retry.acknowledgements, ["D1"]);
 });
 
 test("a recorded editRef skips the placeholder probe", async () => {

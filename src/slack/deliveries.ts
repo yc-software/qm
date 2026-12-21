@@ -42,6 +42,7 @@ import {
 } from "./lib.ts";
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
 import type { Delivery } from "../types.ts";
+import type { DeliveryHead } from "../delivery/delivery-store.ts";
 import { liveRunHoldsDelivery, runDeliveryId, type TurnFlow } from "../surfaces/turn-flow.ts";
 import { cleanAgentReplyForSlack, stripSlackDirectives } from "./messaging.ts";
 import { cronIdOf } from "../sessions/session-store.ts";
@@ -105,6 +106,7 @@ export function createSlackDeliverer(deps: {
   clientForAccount?: (accountId: string, teamId?: string) => any;
   forAccount?: (accountId: string) =>
     | {
+        clientForIdentity?(identity: string): any;
         inFlightRuns?: Pick<TurnFlow["inFlightRuns"], "has">;
         threads?: ReturnType<typeof createThreadTracker>;
         card?: (channel: string, threadTs: string) => SlackStatusCard | undefined;
@@ -119,7 +121,7 @@ export function createSlackDeliverer(deps: {
   threads: ReturnType<typeof createThreadTracker>;
   clientForIdentity(identity: string): any;
   card?: (channel: string, threadTs: string) => SlackStatusCard | undefined;
-}): { deliver(client: any, d: Delivery): Promise<void> } {
+}): { deliver(client: any, d: DeliveryHead): Promise<void> } {
   const { core, flow, clientForIdentity } = deps;
   const recoveredRow = (d: Delivery): boolean =>
     typeof d.createdAt === "number" && Date.now() - d.createdAt > SLACK_DELIVERY_CLAIM_MS;
@@ -188,7 +190,7 @@ export function createSlackDeliverer(deps: {
     return account ? undefined : defaultClient;
   }
 
-  async function deliverToConversation(defaultClient: any, d: Delivery): Promise<void> {
+  async function deliverToConversation(defaultClient: any, d: DeliveryHead): Promise<void> {
     const destinationClient = deliveryClient(defaultClient, d.destination);
     if (!destinationClient) return;
     const client = destinationClient;
@@ -207,7 +209,7 @@ export function createSlackDeliverer(deps: {
     const posting = deps.forAccount?.(account?.id ?? "default");
     const threads = posting?.threads ?? deps.threads;
     const card = posting?.card ?? deps.card;
-    if (liveRunHoldsDelivery(posting?.inFlightRuns ?? inFlightRuns, d)) return;
+    if (!d.destination.outboxOnly && liveRunHoldsDelivery(posting?.inFlightRuns ?? inFlightRuns, d)) return;
     let slackApiMs: number | undefined;
     await deliverWithRetry({
       tracker: deliveryTracker,
@@ -225,7 +227,9 @@ export function createSlackDeliverer(deps: {
             await deps.continuePrivate(runId, continuation.task);
             return undefined;
           }
-          const postClient = d.destination.identity ? clientForIdentity(d.destination.identity) : client;
+          const postClient = d.destination.identity
+            ? (posting?.clientForIdentity ?? clientForIdentity)(d.destination.identity)
+            : client;
           const { channel, threadTs } = parseDeliveryTarget(d.destination.target);
           if (d.destination.keychainAskId) {
             await deliverKeychainCard(core, client, d, channel, threadTs, appPersonaOf(d), deps.chatWebUrl);
@@ -287,8 +291,8 @@ export function createSlackDeliverer(deps: {
               });
             return { messageTs: d.destination.edit.messageTs };
           }
-          let editRef = d.destination.editRef;
-          if (!editRef && runId) {
+          let editRef = d.destination.outboxOnly ? undefined : d.destination.editRef;
+          if (!editRef && runId && !d.destination.outboxOnly) {
             const placeholder = await findPostedByKey(
               client,
               { channel, ...(threadTs ? { thread_ts: threadTs } : {}) },
@@ -376,7 +380,9 @@ export function createSlackDeliverer(deps: {
               ...(footerBlocks ? { blocks: footerBlocks } : {}),
             },
             d.idempotencyKey ?? d.id,
-            runId || recoveredRow(d) ? { verifyFirst: true, ...(verifyOldest ? { verifyOldest } : {}) } : undefined,
+            (runId && !(d.destination.outboxOnly && d.firstClaim)) || recoveredRow(d)
+              ? { verifyFirst: true, ...(verifyOldest ? { verifyOldest } : {}) }
+              : undefined,
           );
           const root = threadTs ?? (res?.ts ? String(res.ts) : undefined);
           if (root) threads.mark(channel, root, true);
