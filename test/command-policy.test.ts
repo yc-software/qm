@@ -11,6 +11,14 @@ import {
 import type { CommandPolicy, CommandRule } from "../src/types.ts";
 import { OPERATOR_COMMAND_RULES } from "./support/command-rules.ts";
 
+test("the scan budget applies across sibling scripts before any allow rule", () => {
+  const allow = { pattern: "sh", decision: "allow" } as const;
+  const command = Array.from({ length: 65 }, (_, i) => `sh -c 'echo ${i}'`).join("; ");
+  assert.equal(evaluateCommand(command, { mode: "allowlist", rules: [allow] }).decision, "deny");
+  assert.equal(evaluateCommandWithLayer(command, defaultOrgPolicy(), [allow]).decision, "deny");
+  assert.equal(scannableCommand("sh -c 'echo ok'; sh -c 'echo ok'"), "sh -c ''; sh -c ''\necho ok\necho ok");
+});
+
 function operatorPolicy(): CommandPolicy {
   const parsed = parseCommandPolicy({ mode: "denylist", rules: OPERATOR_COMMAND_RULES });
   assert.ok("policy" in parsed);
