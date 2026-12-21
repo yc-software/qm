@@ -359,6 +359,30 @@ final class NativeConnectedAppsTests: XCTestCase {
     XCTAssertEqual(model.accounts.map(\.id), ["ca_3"])
   }
 
+  func testUnconfirmedGmailSwitchRetainsBothAccountsAndThePairForRetry() async throws {
+    let model = model()
+    try model.client.saveSession("token")
+    defer { model.client.signOut() }
+    ConnectedAppsFixture.state.withLock {
+      $0.accounts = [
+        #"{"id":"ca_1","toolkit":"gmail","missingScopes":["gmail.readonly"]}"#,
+        #"{"id":"ca_2","toolkit":"gmail","missingScopes":[]}"#,
+      ]
+      $0.disconnectStatus = 503
+    }
+    await model.search()
+    let original = try XCTUnwrap(model.accounts.first)
+    await model.disconnect(original, replacementId: "ca_2")
+    XCTAssertEqual(model.accounts.count, 2)
+    let retry = try XCTUnwrap(model.retrySwitch)
+    XCTAssertEqual(retry.original, original.id)
+    XCTAssertEqual(retry.replacement, "ca_2")
+    ConnectedAppsFixture.state.withLock { $0.disconnectStatus = 200 }
+    await model.disconnect(original, replacementId: retry.replacement)
+    XCTAssertNil(model.retrySwitch)
+    XCTAssertEqual(model.accounts.map(\.id), ["ca_2"])
+  }
+
   func testAuthorizationTheProviderRefusedShowsItsReasonAndConnectsNothing() async throws {
     let model = model()
     try model.client.saveSession("token")

@@ -1,4 +1,4 @@
-import { gmailReplacementFailure, reconnectKey } from "./composio-reconnect.ts";
+import { gmailReplacementFailure } from "./composio-reconnect.ts";
 import { LRUCache } from "lru-cache";
 import { hasSlackAccount } from "./slack-composio.ts";
 import { actionApproved } from "../action-approval.ts";
@@ -496,10 +496,6 @@ async function disconnect(ctx: ApiCtx): Promise<void> {
         : `Disconnect ${toolkit} account ${accountId}`;
     if (!(await actionApproved(ctx, { summary }))) return;
     await request(ctx, access.key, `/connected_accounts/${encodeURIComponent(accountId)}`, undefined, 20_000, "DELETE");
-    if (toolkit === "gmail")
-      await ctx.deps.composioReturns
-        .delete(reconnectKey(owned.account))
-        .catch(reportFailureAs("composio: reconnect cleanup", undefined));
     for (const id of personIds(access.principal))
       if ((await ctx.deps.slackAccounts.get(id))?.accountId === accountId) await ctx.deps.slackAccounts.delete(id);
     audit(ctx, {
@@ -641,15 +637,13 @@ async function execute(ctx: ApiCtx): Promise<void> {
   }
 }
 
-export type ComposioReturn =
-  | {
-      url: string | null;
-      toolkit: string;
-      expiresAt: number;
-      replacementId?: never;
-      wake?: { principal: string; accountId: string; sessionId: string | null };
-    }
-  | { toolkit: string; url: null; replacementId: string; expiresAt?: never; wake?: never };
+export interface ComposioReturn {
+  url: string | null;
+  toolkit: string;
+  expiresAt: number;
+  replacementId?: string;
+  wake?: { principal: string; accountId: string; sessionId: string | null };
+}
 
 export function wakeComposioLink(ctx: ApiCtx, saved: ComposioReturn | null): void {
   if (saved?.wake)

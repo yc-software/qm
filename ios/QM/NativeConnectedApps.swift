@@ -48,6 +48,7 @@ final class ConnectedAppsModel {
   var loading = false
   var connecting = false
   var disconnecting: String?
+  var retrySwitch: (original: String, replacement: String)?
   var busy: Bool { loading || connecting || disconnecting != nil }
   var loadingMore: Bool { loading && loadingCursor != nil }
   var loaded = false
@@ -174,8 +175,28 @@ final class ConnectedAppsModel {
       let body: [String: Any] = [
         "accountId": account.id, "replacementId": replacementId as Any? ?? NSNull(),
       ]
-      let _: MutationReceipt = try await client.fetch(
-        "api/composio/disconnect", body: body, accepting: [404])
+      if account.toolkit == "gmail", let replacementId {
+        struct SwitchResult: Decodable {
+          let disconnected: String?
+          let error: String?
+          let message: String?
+          let reconnect: Bool?
+        }
+        retrySwitch = (account.id, replacementId)
+        let result: SwitchResult = try await client.fetch(
+          "api/composio/disconnect", body: body, accepting: [404, 409])
+        guard result.disconnected == account.id || result.error == "connection_not_found" else {
+          if result.reconnect == true { retrySwitch = nil }
+          throw QMError.message(
+            result.message ?? "Could not verify Gmail. Both connections were kept.")
+        }
+      } else {
+        let _: MutationReceipt = try await client.fetch(
+          "api/composio/disconnect", body: body, accepting: [404])
+      }
+      if retrySwitch?.original == account.id || retrySwitch?.replacement == account.id {
+        retrySwitch = nil
+      }
       accounts.removeAll { $0.id == account.id }
     } catch {
       if !Task.isCancelled { self.error = error.localizedDescription }
@@ -271,7 +292,11 @@ struct NativeConnectedApps: View {
               detail: account.needsReconnect ? "Reconnect to grant access" : "Connected",
               needsAttention: account.needsReconnect
             ) {
-              if account.needsReconnect {
+              if let retry = model.retrySwitch, retry.original == account.id {
+                Button("Check again") {
+                  Task { await model.disconnect(account, replacementId: retry.replacement) }
+                }.primaryConnectionAction()
+              } else if account.needsReconnect {
                 Button("Reconnect") { Task { await model.reconnect(account) } }
                   .primaryConnectionAction()
               }

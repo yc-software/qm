@@ -1,3 +1,4 @@
+import { approvedReplays } from "../contract.ts";
 import { isAccountId, activeOwnedAccount, request } from "./composio.ts";
 import type { ApiCtx } from "./route.ts";
 
@@ -14,7 +15,8 @@ export async function gmailReplacementFailure(
   if (!isAccountId(replacementId) || replacementId === original.id)
     return { reason: "replacement_id_required", message: "Refresh the app before disconnecting Gmail." };
   const pending = await ctx.deps.composioReturns.get(reconnectKey(original));
-  if (pending?.replacementId !== replacementId)
+  const current = pending && pending.expiresAt > Date.now() ? pending.replacementId : undefined;
+  if (current !== replacementId && (current || !approvedReplays.has(ctx.req)))
     return {
       reason: "replacement_not_pending",
       reconnect: true,
@@ -41,16 +43,21 @@ export async function gmailReplacementFailure(
   const originalId = before.data?.id;
   const newId = after.data?.id;
   const originalKnown = before.status === 200 && typeof originalId === "string" && originalId.trim();
-  if (!originalKnown || after.status !== 200 || typeof newId !== "string" || !newId.trim())
+  if (!originalKnown || after.status !== 200 || typeof newId !== "string" || !newId.trim()) {
+    const reconnect = Boolean(originalKnown) && (after.status === 401 || after.status === 403);
+    let message = "Could not verify the new Google account. Both connections were kept. Try again.";
+    if (!originalKnown)
+      message =
+        "Could not verify the original Google account. Both connections were kept. You can disconnect the original manually.";
+    else if (reconnect) message = "Could not verify the new Google account. Reconnect and try again.";
     return {
       reason: "identity_unavailable",
-      reconnect: Boolean(originalKnown),
+      reconnect,
       originalStatus: Number(before.status),
       replacementStatus: Number(after.status),
-      message: !originalKnown
-        ? "Could not verify the original Google account. Both connections were kept. You can disconnect the original manually."
-        : "Could not verify the new Google account. Reconnect and try again.",
+      message,
     };
+  }
   if (originalId !== newId)
     return {
       reason: "identity_mismatch",

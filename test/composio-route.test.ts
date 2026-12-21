@@ -1732,7 +1732,9 @@ test("Gmail reconnects verify identity and inbox access before approval and remo
   f.replies.push(old, current, identity, { status: 200, data: {} });
   const unavailable = await disconnect(retire);
   assert.equal(unavailable.data.reason, "identity_unavailable");
-  assert.equal(unavailable.data.reconnect, true);
+  assert.equal(unavailable.data.reconnect, false);
+  f.replies.push(old, current, identity, { status: 403 });
+  assert.equal((await disconnect(retire)).data.reconnect, true);
   f.replies.push(old, current, identity, identity, { status: 403 });
   assert.equal((await disconnect(retire)).status, 409);
   f.replies.push(old, current, identity, identity, read);
@@ -1767,6 +1769,7 @@ test("Gmail reconnects verify identity and inbox access before approval and remo
   f.replies.push(old);
   assert.equal((await disconnect({ accountId: old.id, replacementId: null })).status, 202);
   f.replies.push(old, current, identity, identity, read, {});
+  await f.deps.composioReturns!.deleteBefore("expiresAt", Date.now() + 7200000);
   assert.equal((await disconnect(retire, approved)).status, 200);
   assert.equal(f.calls.at(-1)?.init?.method, "DELETE");
   assert.equal((await f.deps.composioReturns!.entries()).length, 0);
