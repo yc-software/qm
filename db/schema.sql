@@ -71,17 +71,19 @@ CREATE FUNCTION public.adjust_session_count() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
 DECLARE
-  tenant uuid;
-  remaining bigint;
+  total session_counts%ROWTYPE;
 BEGIN
-  IF TG_OP = 'INSERT' THEN tenant := NEW.tenant_id; ELSE tenant := OLD.tenant_id; END IF;
-  INSERT INTO session_counts (tenant_id, sessions)
-  VALUES (tenant, CASE WHEN TG_OP = 'INSERT' THEN 1 ELSE -1 END)
-  ON CONFLICT (tenant_id) DO UPDATE SET sessions = session_counts.sessions + EXCLUDED.sessions
-  RETURNING sessions INTO remaining;
-  IF remaining = 0 THEN
-    DELETE FROM session_counts WHERE tenant_id = tenant;
-  END IF;
+  FOR total IN
+    INSERT INTO session_counts (tenant_id, sessions)
+    SELECT tenant_id, CASE WHEN TG_OP = 'INSERT' THEN COUNT(*) ELSE -COUNT(*) END
+      FROM changed GROUP BY tenant_id ORDER BY tenant_id
+    ON CONFLICT (tenant_id) DO UPDATE SET sessions = session_counts.sessions + EXCLUDED.sessions
+    RETURNING *
+  LOOP
+    IF total.sessions = 0 THEN
+      DELETE FROM session_counts WHERE tenant_id = total.tenant_id;
+    END IF;
+  END LOOP;
   RETURN NULL;
 END $$;
 
@@ -4761,7 +4763,9 @@ CREATE TRIGGER projects_read_only BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE 
 
 CREATE TRIGGER session_llm_requests_spend_dirty AFTER INSERT OR DELETE OR UPDATE OF created_at, session_id, model, usage_json ON public.session_llm_requests FOR EACH ROW EXECUTE FUNCTION public.invalidate_request_spend();
 
-CREATE CONSTRAINT TRIGGER sessions_count AFTER INSERT OR DELETE ON public.sessions DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.adjust_session_count();
+CREATE TRIGGER sessions_count AFTER INSERT ON public.sessions REFERENCING NEW TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION public.adjust_session_count();
+
+CREATE TRIGGER sessions_remove_count AFTER DELETE ON public.sessions REFERENCING OLD TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION public.adjust_session_count();
 
 CREATE TRIGGER sessions_spend_dirty AFTER INSERT OR DELETE OR UPDATE OF id, scope_id, origin, thread_ref, parent_session_id ON public.sessions FOR EACH ROW EXECUTE FUNCTION public.invalidate_session_spend();
 
@@ -6056,5 +6060,5 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0064-f
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0065-daily-user-turns', 'a4c44c79b3271cb79b8484360b2f289b23c5868f3f84525b2f02595daf4190d6');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0066-backfill-daily-user-turns', 'f9b1eaadd5c5e873afb6420d6a85c4bdee128aa9ff2c5f69d0c70855a5622621');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0067-participants-tenant-principal', 'b5e93bdf96326931ea29a2fa203a824f51baf11276e3eb44601b101444177bfa');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0068-session-counts', '5dfde0eb5455c6072dce9e3397d128e587119f4446b0c609435a176b7a5f110d');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0068-session-counts', '26f8b75e1792e2a6e0505e6d88492f2b250a115fd2f95d4a62a7d7d8e9b4cbcd');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0069-backfill-session-counts', 'c3f7a184315d39ffe29a8a7913685735cd66815739052c4c2a93666aca2d0329');
