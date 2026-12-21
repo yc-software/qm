@@ -16,7 +16,7 @@ import { deleteApprovalCards } from "../surfaces/approval-store.ts";
 import type { ExpiredApprovalWake } from "../triggers/approval-continuation.ts";
 import { reportFailure, swallowAs } from "../util/errors.ts";
 import { redactCommand } from "../sandbox/exec-process-session.ts";
-import { isSensitiveKey, redactSecrets } from "../../plugins/chassis/src/redact-secrets.ts";
+import { isSensitiveKey, maskSecretLiterals } from "../../plugins/chassis/src/redact-secrets.ts";
 
 export const BOT_REQUESTER_APPROVAL_NOTE =
   "This request came from a bot or app, not a person. Only the person who asked can approve a step that needs approval, so no approval was requested and the step did not run. Continue without it, and tell the thread that a person has to ask for this step themselves.";
@@ -60,8 +60,10 @@ export const expiredApprovalNote = (): string =>
 const stepOf = (record: PendingApprovalRecord): string =>
   record.screenedOutput ? record.command : (record.summary ?? record.command);
 
+export const visibleText = (value: string): string => redactCommand(maskSecretLiterals(value));
+
 function redactedValue(value: unknown): unknown {
-  if (typeof value === "string") return redactCommand(redactSecrets(value));
+  if (typeof value === "string") return visibleText(value);
   if (Array.isArray(value)) return value.map(redactedValue);
   if (value && typeof value === "object")
     return Object.fromEntries(
@@ -70,16 +72,30 @@ function redactedValue(value: unknown): unknown {
   return value;
 }
 
-export function visibleCall(record: Pick<PendingApprovalRecord, "call">): Pick<PendingApproval, "call"> {
+function visibleCall(record: Pick<PendingApprovalRecord, "call">): Pick<PendingApproval, "call"> {
   if (!record.call) return {};
   return { call: { tool: record.call.tool, input: redactedValue(record.call.input) as Record<string, unknown> } };
 }
 
-export const approvalStepBody = (record: PendingApprovalRecord): Record<string, unknown> => ({
-  command: record.command,
-  ...(record.purpose ? { purpose: record.purpose } : {}),
-  ...(record.call ? { ...visibleCall(record), ...(record.summary ? { summary: record.summary } : {}) } : {}),
-});
+export function visibleApproval(
+  record: Pick<PendingApprovalRecord, "command" | "matched" | "summary" | "call">,
+): Pick<PendingApproval, "command" | "matched" | "summary" | "call"> {
+  return {
+    command: visibleText(record.command),
+    ...(record.matched ? { matched: visibleText(record.matched) } : {}),
+    ...(record.summary ? { summary: visibleText(record.summary) } : {}),
+    ...visibleCall(record),
+  };
+}
+
+export const approvalStepBody = (record: PendingApprovalRecord): Record<string, unknown> => {
+  const { command, summary, call } = visibleApproval(record);
+  return {
+    command,
+    ...(record.purpose ? { purpose: record.purpose } : {}),
+    ...(call ? { call, ...(summary ? { summary } : {}) } : {}),
+  };
+};
 
 async function appendDeclinedResponse(
   sessions: Pick<SessionStore, "append">,

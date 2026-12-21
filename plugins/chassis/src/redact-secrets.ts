@@ -36,7 +36,9 @@ function redactStructuredDiagnostics(value: string): string {
   }
 }
 
-export function redactSecrets(value: string): string {
+export const GITHUB_TOKEN_PREFIXES = ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"];
+
+export function maskSecretLiterals(value: string): string {
   return redactStructuredDiagnostics(value)
     .replace(
       /(["']?(?:access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|apikey|client[_-]?secret|credential|credentials|password|passphrase|secret|token|authorization|proxy-authorization|cookie|set-cookie)["']?\s*[:=]\s*)\[[\s\S]*?(?:\]|$)/gi,
@@ -51,12 +53,15 @@ export function redactSecrets(value: string): string {
       "$1$2[redacted]$2",
     )
     .replace(
-      /(["']?(?:access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|apikey|client[_-]?secret|credential|credentials|password|passphrase|secret|token|authorization|proxy-authorization|cookie|set-cookie)["']?\s*[:=]\s*)(?!(?:["']|\[))[^,\r\n}\]]+/gi,
+      /(["']?(?:access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|apikey|client[_-]?secret|credential|credentials|password|passphrase|secret|token|authorization|proxy-authorization|cookie|set-cookie)["']?\s*[:=]\s*)(?!(?:["'$]|\[))[^,\r\n}\]]+/gi,
       "$1[redacted]",
     )
-    .replace(/\b(?:Basic|Digest)\s+\S+/gi, "[redacted]")
-    .replace(/\bBearer\s+\S+/gi, "Bearer [redacted]")
-    .replace(/\bsk-[A-Za-z0-9._-]{8,}/g, "[redacted]")
-    .replace(/\b[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, "[redacted]")
-    .replace(/\b(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{32,}\b/g, "[redacted]");
+    .replace(/\b(?:Basic|Digest)\s+(?!\$)\S+/gi, "[redacted]")
+    .replace(/\bBearer\s+(?!\$)\S+/gi, "Bearer [redacted]")
+    .replace(/\b(?:ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|xox[a-z]-|sk-|AKIA)[\w.-]{8,}/g, "[redacted]")
+    .replace(/\b[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, "[redacted]");
+}
+
+export function redactSecrets(value: string): string {
+  return maskSecretLiterals(value).replace(/\b(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{32,}\b/g, "[redacted]");
 }
