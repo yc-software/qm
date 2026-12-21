@@ -891,7 +891,9 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
         if (hosts.length && needsPublisherVersion(d))
           throw new DeployAccessError(
             "forbidden",
-            "the publisher must publish a new version before lending connectors",
+            currentVersionOf(d)?.botActor
+              ? "the publisher must publish a new version before lending connectors"
+              : "wait until the publisher's version is running before lending connectors",
           );
         if (hosts.length && d.public)
           throw new DeployAccessError("forbidden", "a public app cannot borrow connectors; make it restricted first");
@@ -997,21 +999,16 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
         const { result, ok } = await runReceivePack();
         if (!ok) return result;
         try {
-          const botActor = await prepareVersion(before, actor, change);
           const pushed = await deps.deployStore.refOf(id, deployCurrentGitRef);
-          if (!pushed) return result;
+          if (!pushed || pushed === (await liveEdits.savedHeadOf(before))?.commit) return result;
+          const botActor = await prepareVersion(before, actor, change);
           const tree = await deps.deployStore.commitTreeOf(id, pushed);
           assertAppSize(
             tree.map((f) => f.size),
             deps.provider.profile.maxAppBytes,
           );
           if (await liveEdits.save(before, actor ?? before.createdBy, { commit: pushed }, botActor)) return result;
-          await publishCommit(
-            before,
-            pushed,
-            { principalId: actor ?? before.createdBy, action: "deploy_git_push" },
-            botActor,
-          );
+          await publishCommit(before, pushed, { principalId: before.createdBy, action: "deploy_git_push" }, botActor);
         } catch (e) {
           reportFailure("deploy: register pushed version", e, `deployment=${id}`);
           recordAudit({

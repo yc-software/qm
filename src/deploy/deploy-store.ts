@@ -380,7 +380,7 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
         const version = d.versions.length + 1;
         v = {
           version,
-          ...(botActor || current?.botActor ? { botActor: true } : {}),
+          ...((botActor ?? current?.botActor) ? { botActor: true } : {}),
           createdAt: Date.now(),
           entrypoint: current?.entrypoint ?? "",
           snapshotDir: current?.snapshotDir ?? "/unused",

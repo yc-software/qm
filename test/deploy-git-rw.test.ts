@@ -498,6 +498,8 @@ test("room/shared-chat Git URLs enforce live roomAudience, shared-chat scopeVers
     ).body.url;
     assert.equal((await verifyDeployGitAccess(SECRET, new URL(chatUrl).password))?.scopeVersion, v1);
     await f.deploy.setAppConnectors(d1.id, ["slack.com"], { createdBy: "U1", signOff: async () => true });
+    await f.app.runAppGitPush(d1.id, "U1", async () => ({ result: "unchanged", ok: true }));
+    assert.deepEqual((await f.app.getApp(d1.id))?.connectors, ["slack.com"]);
     const work = mkdtempSync(join(tmpdir(), "git-chat-push-"));
     await execFileP("git", ["clone", "--quiet", chatUrl, work], { env: GIT_ENV });
     await writeFile(join(work, "server.js"), "v2");

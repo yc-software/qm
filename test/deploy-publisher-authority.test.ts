@@ -14,6 +14,11 @@ const publisher = { createdBy: actor, signOff: async () => true };
 test("only the publisher's private person-authority turn retains a loan through rollback", async () => {
   const { deploy, deployStore } = testDeployService();
   const { id } = await deployStore.create(app);
+  assert.equal(
+    await deploy.canManageApp(id, { actorId: actor, botActor: true }),
+    false,
+    "unmarked apps do not establish bot ownership",
+  );
   const dm = {
     actorId: actor,
     scopeId: home,
