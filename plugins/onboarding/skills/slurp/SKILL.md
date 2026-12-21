@@ -98,7 +98,8 @@ files):
   `sh "$TMPDIR/slurp-detect.sh" envs '<id>' '<id>'` with this group's checked ids: it prints
   each env file's variable names, never a value, and refuses a file that is not an env file.
   A row such as `code/.env` stands for that repo's env files, at its root and two folders
-  down. From a file it refuses, take the file name and nothing else. Record which services a
+  down; when it says other checkouts have them too, that repo's names stand for theirs. From
+  a file it refuses, take the file name and nothing else. Record which services a
   project uses.
 - **Files**: run `sh "$TMPDIR/slurp-detect.sh" documents '<id>' '<id>'` once with the
   checked Files ids. It prints one line per document: path, size in bytes, and the base64

@@ -13,6 +13,7 @@ const home = mkdtempSync(path.join(tmpdir(), "slurp-home-"));
 for (const file of [
   "code/.git/HEAD",
   "copy/.git/HEAD",
+  "copy/.env",
   "code-wt/.git",
   "gstack/.git/HEAD",
   "gstack/SKILL.md",
@@ -99,7 +100,7 @@ test("the scan lists a dev home by name, stops at repos and keeps key files out 
     "Documents/ssh key.txt": "~/Documents",
     "cloudflare_worker.env": "~",
     "Desktop/railwayenv.txt": "~/Desktop",
-    "code/.env": "~/code · 2 files",
+    "code/.env": "~/code · 2 files · 2 checkouts have them",
   });
   assert.deepEqual(group("files"), {
     "Documents/Applications": "~/Documents/Applications · 1 document",

@@ -79,7 +79,11 @@ census() {
   done | awk -v want="$1" '
     BEGIN { FS = OFS = "\t" }
     !($1 in where) { names[++n] = $1; where[$1] = $4; packed[$1] = $2 }
-    !(($1, $3) in seen) { seen[$1, $3] = 1; tools[$1] = tools[$1] (tools[$1] == "" ? "" : ", ") $3 }
+    !(($1, $3) in seen) {
+      if ($1 in tools) also[$1] = also[$1] (also[$1] == "" ? "" : ", ") $3
+      seen[$1, $3] = 1
+      tools[$1] = tools[$1] (tools[$1] == "" ? "" : ", ") $3
+    }
     END {
       for (i = 1; i <= n; i++) {
         name = names[i]
@@ -97,9 +101,7 @@ census() {
           continue
         }
         if (packed[name] == "") {
-          also = tools[name]
-          sub(/^[^,]*(, )?/, "", also)
-          own[++o] = "skills" OFS id OFS name OFS "~/" where[name] (also == "" ? "" : " · also " also)
+          own[++o] = "skills" OFS id OFS name OFS "~/" where[name] (also[name] == "" ? "" : " · also " also[name])
           continue
         }
         p = packed[name]
@@ -283,11 +285,19 @@ look() {
       if (url != "") return tolower(url)
       return substr(main, 1, 1) == "/" ? main : base "/" main
     }
+    function envish(lower,   tokens, n, i, next_char) {
+      n = split(lower, tokens, /[^a-z0-9]+/)
+      for (i = 1; i <= n; i++) {
+        next_char = substr(tokens[i], 4, 1)
+        if (ends(tokens[i], "env") || (index(tokens[i], "env") == 1 && next_char != "" && index("0123456789", next_char))) return 1
+      }
+      return 0
+    }
     function holds_key(file,   lower, tail, i) {
       lower = tolower(file)
       if (suffix(file) == "example" || suffix(file) == "sample" || suffix(file) == "template") return 0
       if (index(lower, ".env") == 1 || index(lower, ".env.") || suffix(file) == "env") return 1
-      if (match(" " lower " ", /[^a-z0-9]env|env[^a-z]/)) return 1
+      if (envish(lower)) return 1
       tail = suffix(file) == "" ? "_" : "_" suffix(file) "_"
       lower = "_" lower "_"
       gsub(/[-. ]/, "_", lower)
@@ -318,6 +328,7 @@ look() {
         lead[key] = leads
       }
       copies[key]++
+      group[$2] = key
     }
     $1 == "env" && holds_key(name($3)) {
       if (list == "envs") print $3
@@ -357,8 +368,17 @@ look() {
         print "repos", id, name(id), detail[id] (copies[same[i]] > 1 ? " · " copies[same[i]] " checkouts" : "")
       }
       for (i = 1; i <= k; i++) print "env", keys[i], name(keys[i]), home(parent(keys[i]))
-      for (i = 1; i <= r; i++)
-        if (repos[i] in envs) print "env", repos[i] "/.env", name(repos[i]) " env files", home(repos[i]) " · " some(envs[repos[i]], "file")
+      for (i = 1; i <= r; i++) {
+        key = group[repos[i]]
+        if (!(repos[i] in envs)) continue
+        holders[key]++
+        if (!(key in sample) || repos[i] == first[key]) sample[key] = repos[i]
+      }
+      for (i = 1; i <= g; i++) {
+        if (!((key = same[i]) in sample)) continue
+        id = sample[key]
+        print "env", id "/.env", name(id) " env files", home(id) " · " some(envs[id], "file") (holders[key] > 1 ? " · " holders[key] " checkouts have them" : "")
+      }
       for (i = 1; i <= e; i++) {
         entry = entries[i]
         if (nested[entry]) print "files", entry, name(entry), home(entry) " · " some(documents[entry], "document")
