@@ -28,6 +28,7 @@ import {
 import type { BlobTransferStore } from "../persistence/blob-transfer.ts";
 import { runAbortable } from "./exec-kill.ts";
 import { visibleNotInstalled, visibleTools } from "./sandbox.ts";
+import { createScratchLeases } from "./scratch-leases.ts";
 import type {
   AgentComputerProfile,
   ComputerStatus,
@@ -96,8 +97,7 @@ export function createPorterSandbox(opts: PorterSandboxOptions): Sandbox {
 
   const bodies = new Map<string, BodyEntry>();
   const scopeByBody = new Map<string, string>();
-  const scratchSlugByName = new Map<string, string>();
-  const activeScratch = new Map<string, number>();
+  const scratchLeases = createScratchLeases(provisionQueue, "porter-sandbox: scratch terminate");
 
   async function liveBody(slug: string): Promise<BodyEntry | null> {
     const cached = bodies.get(slug);
@@ -202,14 +202,10 @@ export function createPorterSandbox(opts: PorterSandboxOptions): Sandbox {
     );
   }
 
-  async function ensureScratch(
-    key: string,
-    egressMode: "proxy" | "open",
-  ): Promise<{ name: string; coldStart: boolean }> {
+  function ensureScratch(key: string, egressMode: "proxy" | "open"): Promise<{ name: string; coldStart: boolean }> {
     const slug = porterScopeSlug(`${prefix}-scratch-${egressMode}`, key);
-    return provisionQueue(`scratch:${slug}`, async () => {
-      const active = activeScratch.get(slug) ?? 0;
-      if (active === 0) {
+    return scratchLeases.acquire(slug, async (first) => {
+      if (first) {
         const stale = await liveBody(slug);
         bodies.delete(slug);
         if (stale) await retirePorterBody(stale.sb, false);
@@ -217,9 +213,7 @@ export function createPorterSandbox(opts: PorterSandboxOptions): Sandbox {
       }
       const ref = bodies.get(slug);
       if (!ref) throw new Error(`porter scratch ${slug} vanished during provision`);
-      scratchSlugByName.set(ref.name, slug);
-      activeScratch.set(slug, active + 1);
-      return { name: ref.name, coldStart: active === 0 };
+      return ref.name;
     });
   }
 
@@ -401,14 +395,8 @@ export function createPorterSandbox(opts: PorterSandboxOptions): Sandbox {
 
     async teardown(handle, tdOpts?: TeardownOptions): Promise<void> {
       if (handle.scratch) {
-        const slug = scratchSlugByName.get(handle.id) ?? handle.id;
-        return provisionQueue(`scratch:${slug}`, async () => {
-          const remaining = (activeScratch.get(slug) ?? 1) - 1;
-          if (remaining > 0) {
-            activeScratch.set(slug, remaining);
-            return;
-          }
-          activeScratch.delete(slug);
+        const slug = scratchLeases.keyOf(handle.id) ?? handle.id;
+        return scratchLeases.release(handle, tdOpts, async (settle) => {
           const ref = bodies.get(slug);
           bodies.delete(slug);
           const target =
@@ -417,13 +405,7 @@ export function createPorterSandbox(opts: PorterSandboxOptions): Sandbox {
               if (e instanceof NotFoundError) return null;
               throw e;
             }));
-          if (!target) {
-            scratchSlugByName.delete(handle.id);
-            return;
-          }
-          if (tdOpts?.destroy) await retirePorterBody(target, false);
-          else await retirePorterBody(target, false).catch(swallowAs("porter-sandbox: scratch terminate", undefined));
-          scratchSlugByName.delete(handle.id);
+          if (target) await settle(retirePorterBody(target, false));
         });
       }
       if (!tdOpts?.destroy) return;

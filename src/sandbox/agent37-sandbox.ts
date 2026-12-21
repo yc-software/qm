@@ -25,6 +25,7 @@ import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { runAbortable } from "./exec-kill.ts";
 import { visibleNotInstalled, visibleTools } from "./sandbox.ts";
 import { sandboxScopeName } from "./exec-sandbox-base.ts";
+import { createScratchLeases } from "./scratch-leases.ts";
 import type {
   AgentComputerProfile,
   ExecOptions,
@@ -140,8 +141,7 @@ export function createAgent37Sandbox(opts: Agent37SandboxOptions): Sandbox {
 
   const idByName = new Map<string, string>();
   const scopeByName = new Map<string, string>();
-  const scratchKeyByName = new Map<string, string>();
-  const activeScratch = new Map<string, number>();
+  const scratchLeases = createScratchLeases(provisionQueue, "agent37-sandbox: scratch delete");
 
   function send(
     method: string,
@@ -370,18 +370,15 @@ export function createAgent37Sandbox(opts: Agent37SandboxOptions): Sandbox {
     );
   }
 
-  async function ensureScratch(key: string): Promise<{ name: string; coldStart: boolean }> {
+  function ensureScratch(key: string): Promise<{ name: string; coldStart: boolean }> {
     const name = sandboxScopeName(`${prefix}-scratch`, key);
-    return provisionQueue(`scratch:${key}`, async () => {
-      scratchKeyByName.set(name, key);
-      const active = activeScratch.get(name) ?? 0;
-      if (active === 0 && !idByName.has(name)) {
+    return scratchLeases.acquire(key, async (first) => {
+      if (first && !idByName.has(name)) {
         await deleteInstance(name).catch(swallowAs("agent37-sandbox: stale scratch delete", undefined));
         const info = await createInstance(name);
         idByName.set(name, info.id);
       }
-      activeScratch.set(name, active + 1);
-      return { name, coldStart: active === 0 };
+      return name;
     });
   }
 
@@ -514,20 +511,7 @@ export function createAgent37Sandbox(opts: Agent37SandboxOptions): Sandbox {
     },
 
     async teardown(handle, tdOpts?: TeardownOptions): Promise<void> {
-      if (handle.scratch) {
-        const key = scratchKeyByName.get(handle.id);
-        return provisionQueue(key ? `scratch:${key}` : handle.id, async () => {
-          const remaining = (activeScratch.get(handle.id) ?? 1) - 1;
-          if (remaining > 0) {
-            activeScratch.set(handle.id, remaining);
-            return;
-          }
-          activeScratch.delete(handle.id);
-          if (tdOpts?.destroy) await deleteInstance(handle.id);
-          else await deleteInstance(handle.id).catch(swallowAs("agent37-sandbox: scratch delete", undefined));
-          scratchKeyByName.delete(handle.id);
-        });
-      }
+      if (handle.scratch) return scratchLeases.release(handle, tdOpts, (settle) => settle(deleteInstance(handle.id)));
       if (!tdOpts?.destroy) return;
       await deleteInstance(handle.id).catch((e) => {
         const scope = scopeByName.get(handle.id);

@@ -31,6 +31,7 @@ import {
 import { runAbortable } from "./exec-kill.ts";
 import { visibleNotInstalled, visibleTools } from "./sandbox.ts";
 import { sandboxScopeName } from "./exec-sandbox-base.ts";
+import { createScratchLeases } from "./scratch-leases.ts";
 import {
   SuperserveSandboxGoneError,
   type SuperserveClient,
@@ -158,8 +159,7 @@ export function createSuperserveSandbox(opts: SuperserveSandboxOptions): Sandbox
 
   const liveByName = new Map<string, Live>();
   const scopeByName = new Map<string, string>();
-  const scratchKeyByName = new Map<string, string>();
-  const activeScratch = new Map<string, number>();
+  const scratchLeases = createScratchLeases(provisionQueue, "superserve-sandbox: scratch kill");
 
   const reportError = (category: string, code: string, message: string, scopeLabel?: string): void => {
     opts.onError?.({ category, code, message, ...(scopeLabel ? { scopeLabel } : {}) });
@@ -375,29 +375,30 @@ export function createSuperserveSandbox(opts: SuperserveSandboxOptions): Sandbox
 
   async function ensureScratch(key: string): Promise<{ name: string; coldStart: boolean }> {
     const name = sandboxScopeName(`${prefix}-scratch`, key);
-    scratchKeyByName.set(name, key);
-    const active = activeScratch.get(name) ?? 0;
-    const cached = liveByName.get(name);
-    if (cached) {
-      try {
-        const info = await client.info(cached.session.id, scopeFilter(name));
-        if (normalizedNetwork(info.network) !== appliedNetwork) {
-          await client.kill(cached.session.id);
+    let coldStart = false;
+    await scratchLeases.enter(key, async () => {
+      const cached = liveByName.get(name);
+      if (cached) {
+        try {
+          const info = await client.info(cached.session.id, scopeFilter(name));
+          if (normalizedNetwork(info.network) !== appliedNetwork) {
+            await client.kill(cached.session.id);
+            dropLive(name, cached.session.id);
+            reportError(
+              "sandbox_egress",
+              "policy_changed",
+              `scratch sandbox ${cached.session.id} no longer carried the configured egress policy; it was destroyed and replaced`,
+            );
+          }
+        } catch (err) {
+          if (!(err instanceof SuperserveSandboxGoneError)) throw err;
           dropLive(name, cached.session.id);
-          reportError(
-            "sandbox_egress",
-            "policy_changed",
-            `scratch sandbox ${cached.session.id} no longer carried the configured egress policy; it was destroyed and replaced`,
-          );
         }
-      } catch (err) {
-        if (!(err instanceof SuperserveSandboxGoneError)) throw err;
-        dropLive(name, cached.session.id);
       }
-    }
-    const coldStart = !liveByName.has(name);
-    if (coldStart) await createScratch(name);
-    activeScratch.set(name, active + 1);
+      coldStart = !liveByName.has(name);
+      if (coldStart) await createScratch(name);
+      return name;
+    });
     return { name, coldStart };
   }
 
@@ -694,30 +695,13 @@ export function createSuperserveSandbox(opts: SuperserveSandboxOptions): Sandbox
     },
 
     async teardown(handle, tdOpts?: TeardownOptions): Promise<void> {
-      if (handle.scratch) {
-        const key = scratchKeyByName.get(handle.id);
-        return provisionQueue(key ? `scratch:${key}` : handle.id, async () => {
-          const remaining = (activeScratch.get(handle.id) ?? 1) - 1;
-          if (remaining > 0) {
-            activeScratch.set(handle.id, remaining);
-            return;
-          }
-          activeScratch.delete(handle.id);
+      if (handle.scratch)
+        return scratchLeases.release(handle, tdOpts, async (settle) => {
           const live = liveByName.get(handle.id);
-          if (!live) {
-            scratchKeyByName.delete(handle.id);
-            return;
-          }
-          try {
-            await live.session.kill();
-          } catch (err) {
-            if (tdOpts?.destroy) throw err;
-            swallowAs("superserve-sandbox: scratch kill", undefined)(err);
-          }
+          if (!live) return;
+          await settle(live.session.kill());
           dropLive(handle.id, live.session.id);
-          scratchKeyByName.delete(handle.id);
         });
-      }
       if (tdOpts?.destroy && !scopeByName.has(handle.id)) return;
       const scope = scopeByName.get(handle.id) ?? "default";
       return provisionQueue(scope, async () => {
