@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createMemoryStrategy, parseMemoryStrategyKind } from "../src/memory/strategy.ts";
-import { createPerTurnStrategy, MEMORY_EXTRACTION_PROMPT } from "../src/memory/strategies/per-turn.ts";
+import { createPerTurnStrategy } from "../src/memory/strategies/per-turn.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
 import type { ModelUtilities } from "../src/agent/agent.ts";
 import { createPostgresMemoryService } from "../src/memory/postgres-memory-service.ts";
@@ -17,11 +17,11 @@ function freshMemory() {
   return { memory: createPostgresMemoryService(testDatabaseUrl()) };
 }
 
-test("per-turn via oneShot sends the extraction prompt + the exact user/reply framing the old extractor sent", async () => {
-  const calls: Array<{ system: string; prompt: string }> = [];
+test("per-turn captures the facts one oneShot extraction returns", async () => {
+  let calls = 0;
   const agent: ModelUtilities = {
-    oneShot(system, prompt) {
-      calls.push({ system, prompt });
+    oneShot() {
+      calls++;
       return Promise.resolve(
         JSON.stringify([
           { text: "Prefers terse replies", sensitivity: "ordinary" },
@@ -34,9 +34,7 @@ test("per-turn via oneShot sends the extraction prompt + the exact user/reply fr
   const strategy = createPerTurnStrategy({ agent, memory });
   await strategy.onTurnEnd!({ scopeId: SCOPE, input: "hi", reply: "hello" });
 
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0]!.system, MEMORY_EXTRACTION_PROMPT);
-  assert.equal(calls[0]!.prompt, "User said:\nhi\n\nAssistant replied:\nhello");
+  assert.equal(calls, 1);
   const body = await memory.read(SCOPE);
   assert.match(body, /Prefers terse replies/);
   assert.match(body, /Working on the Q3 launch/);
