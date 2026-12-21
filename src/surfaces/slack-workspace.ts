@@ -1,5 +1,6 @@
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { StoredSlackInstallation } from "./slack-installation.ts";
+import { isObj } from "../util/objects.ts";
 import { swallowAs } from "../util/errors.ts";
 import { tenantKeyed } from "../tenants/cache.ts";
 import { workspaceFallbackToken, type SlackWorkspaceSource } from "../slack/web-client.ts";
@@ -36,9 +37,24 @@ export function workspaceEventError(
   payload: Record<string, unknown>,
 ) {
   if (record.version !== version) return "stale_receiver";
-  const envelope = payload as { team?: { id?: string }; enterprise?: { id?: string } };
-  const team = payload.team_id ?? envelope.team?.id;
-  const enterprise = payload.enterprise_id ?? envelope.enterprise?.id;
+  const nestedTeam = isObj(payload.team) ? payload.team : undefined;
+  const team = payload.team_id ?? nestedTeam?.id;
+  if (nestedTeam?.id != null && nestedTeam.id !== team) return "invalid_workspace";
+  if (payload.type === "view_submission" || payload.type === "view_closed") {
+    const installed = isObj(payload.view) ? payload.view.app_installed_team_id : undefined;
+    if (installed != null && installed !== team) return "invalid_workspace";
+  }
+  const nestedEnterprise = isObj(payload.enterprise) ? payload.enterprise.id : undefined;
+  let enterprise: unknown = payload.enterprise_id ?? nestedEnterprise ?? nestedTeam?.enterprise_id;
+  if (nestedEnterprise != null && nestedEnterprise !== enterprise) return "invalid_workspace";
+  if (nestedTeam?.enterprise_id != null && nestedTeam.enterprise_id !== enterprise) return "invalid_workspace";
+  if (payload.type === "event_callback" && payload.authorizations !== undefined) {
+    const authorization: unknown = Array.isArray(payload.authorizations) ? payload.authorizations[0] : undefined;
+    if (!isObj(authorization) || (authorization.team_id !== null && authorization.team_id !== team))
+      return "invalid_workspace";
+    if (enterprise != null && authorization.enterprise_id !== enterprise) return "invalid_workspace";
+    enterprise = authorization.enterprise_id;
+  }
   if (!matchesWorkspace(record.personaWorkspace, team, enterprise)) return "invalid_workspace";
 }
 

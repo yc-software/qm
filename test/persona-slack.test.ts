@@ -148,7 +148,12 @@ describe("unified slackInstallationStore provisioning", () => {
             },
           });
         }
-        if (url.endsWith("/auth.test")) return Response.json({ ok: true, team_id: "T0TEAM" });
+        if (url.endsWith("/auth.test"))
+          return Response.json({
+            ok: true,
+            team_id: "T0TEAM",
+            enterprise_id: new Headers(init?.headers).get("authorization") === "Bearer xoxb-grid" ? "E1" : undefined,
+          });
         if (url.endsWith("/oauth.v2.access")) {
           return Response.json({
             ok: true,
@@ -268,9 +273,35 @@ describe("unified slackInstallationStore provisioning", () => {
       assert.equal(await send(eventBody), 503);
       await store.listPersonaApps({ tenant });
       assert.equal(await send(eventBody), 200);
-      receivedEvent = undefined;
       const legacy = await map.get(key);
       assert.ok(legacy && legacy.kind !== "config-token" && !legacy.disabled);
+      await rotated.set({ botToken: "xoxb-grid", teamId: "T0TEAM", updatedBy: "admin-1" });
+      await map.put(key, { ...legacy, personaWorkspace: { teamId: "T0TEAM", enterpriseId: "E1" } });
+      await store.listPersonaApps({ tenant });
+      const grid = (team: string, id: string, top?: string) =>
+        JSON.stringify({
+          ...JSON.parse(eventBody),
+          enterprise_id: top,
+          authorizations: [{ team_id: team, enterprise_id: id }],
+        });
+      assert.equal(await send(grid("T0TEAM", "E1")), 200);
+      for (const type of ["view_submission", "view_closed"]) {
+        const view = (installed: string) =>
+          JSON.stringify({
+            type,
+            team: { id: "T0TEAM", enterprise_id: "E1" },
+            view: { app_installed_team_id: installed },
+          });
+        assert.equal(await send(view("T0TEAM")), 200);
+        assert.equal(await send(view("T2")), 403);
+      }
+      receivedEvent = undefined;
+      assert.equal(await send(grid("T2", "E1")), 403);
+      assert.equal(await send(grid("T0TEAM", "E2")), 403);
+      assert.equal(await send(grid("T0TEAM", "E1", "E2")), 403);
+      assert.equal(await send(grid("T0TEAM", "E2", "E1")), 403);
+      assert.equal(await send(eventBody), 403);
+      assert.equal(receivedEvent, undefined);
       delete legacy.personaWorkspace;
       await map.put(key, legacy);
       assert.deepEqual(await store.listPersonaApps(), []);
