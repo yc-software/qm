@@ -173,7 +173,8 @@ export async function putMcpServer(ctx: ApiCtx): Promise<void> {
   }
   let oauthAuthorizeUrl = httpsUrl(b.oauthAuthorizeUrl);
   let oauthTokenUrl = httpsUrl(b.oauthTokenUrl);
-  const credentialAccountType = b.credentialAccountType ?? "default";
+  const currentAccountType = existing?.credentialAccountType ?? "default";
+  const credentialAccountType = b.credentialAccountType ?? currentAccountType;
   if (!isAccountType(credentialAccountType)) {
     return sendJson(ctx.res, 400, {
       error: "bad_request",
@@ -202,15 +203,17 @@ export async function putMcpServer(ctx: ApiCtx): Promise<void> {
   if (
     (moved && credentialScope === "per-user") ||
     (existing?.credentialScope === "per-user" &&
-      (moved ||
+      (credentialScope !== "per-user" ||
+        moved ||
         credentialHost !== existing.credentialHost ||
-        b.credentialAccountType !== existing.credentialAccountType ||
+        credentialAccountType !== currentAccountType ||
         oauthAuthorizeUrl !== existing.oauthAuthorizeUrl ||
         oauthTokenUrl !== existing.oauthTokenUrl))
   ) {
     return sendJson(ctx.res, 400, {
       error: "bad_request",
-      message: "Per-user MCP destinations are fixed. Register a new server with a separate connector instead.",
+      message:
+        "Per-user MCP scope and destinations are fixed. Register a new server with a separate connector instead.",
     });
   }
   const credentials = moved ? body : b;
