@@ -1,6 +1,6 @@
 export const SLURP_START_PROMPT = "Set up everything for me.";
 
-export const SLURP_GROUPS = ["agents", "repos", "shell", "env", "files", "apps"] as const;
+export const SLURP_GROUPS = ["agents", "skills", "repos", "shell", "env", "files", "apps"] as const;
 
 export interface SlurpItem {
   id: string;

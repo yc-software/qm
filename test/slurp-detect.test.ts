@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -12,6 +12,19 @@ const env =
 const home = mkdtempSync(path.join(tmpdir(), "slurp-home-"));
 for (const file of [
   "code/.git/HEAD",
+  "copy/.git/HEAD",
+  "code-wt/.git",
+  "gstack/.git/HEAD",
+  "gstack/SKILL.md",
+  "gstack/review/SKILL.md",
+  ".claude/skills/mine/SKILL.md",
+  ".claude/skills/review/x",
+  ".codex/skills/.system/builtin/SKILL.md",
+  ...["a", "b", "c", "d", "e"].flatMap((n) => [
+    `.claude/skills/tool-${n}/SKILL.md`,
+    `.cursor/skills/tool-${n}/SKILL.md`,
+  ]),
+  "Desktop/railwayenv.txt",
   "code/CLAUDE.md",
   "code/.env",
   "code/.env.example",
@@ -36,6 +49,15 @@ for (const file of [
   mkdirSync(path.join(home, path.dirname(file)), { recursive: true });
   writeFileSync(path.join(home, file), file.endsWith(".env") ? env : "x");
 }
+writeFileSync(
+  path.join(home, "code/.git/config"),
+  '[remote "origin"]\n\turl = https://bob:s3cret@GitHub.com/acme/code.git\n',
+);
+writeFileSync(path.join(home, "copy/.git/config"), '[remote "origin"]\n  url = git@github.com:acme/code\n');
+writeFileSync(path.join(home, "code-wt/.git"), `gitdir: ${home}/code/.git/worktrees/code-wt\n`);
+symlinkSync(path.join(home, "gstack"), path.join(home, ".claude/skills/gstack"));
+symlinkSync("../gstack/review/SKILL.md", path.join(home, ".claude/skills/review/SKILL.md"));
+symlinkSync("../../.claude/skills/mine", path.join(home, ".codex/skills/mine"));
 chmodSync(path.join(home, "Documents/Locked"), 0);
 const locked = process.getuid?.() === 0 ? "" : "~/Documents/Locked: could not be read\n";
 
@@ -53,10 +75,21 @@ function detect(args: string[] = [], bin = "") {
 }
 
 test("the scan lists a dev home by name, stops at repos and keeps key files out of Files", () => {
-  const { group, stderr } = detect();
+  const { group, lines, stderr } = detect();
+  assert.ok(!lines.join("\n").includes("s3cret"));
   assert.equal(stderr, `${locked}env files: looked at each repo root and two folders below it\n`);
+  assert.deepEqual(group("skills"), {
+    "skill:mine": "~/.claude/skills/mine · also Codex",
+    "pack:gstack": "2 skills · Claude Code",
+    "pack:tool": "5 skills · Claude Code, Cursor",
+  });
+  assert.deepEqual(detect(["skills", "pack:gstack"]).lines, [
+    "gstack\t.claude/skills/gstack/SKILL.md",
+    "review\t.claude/skills/review/SKILL.md",
+  ]);
   assert.deepEqual(group("repos"), {
-    code: "~/code · CLAUDE.md",
+    code: "~/code · CLAUDE.md · 3 checkouts",
+    gstack: "~/gstack",
     "Desktop/site": "~/Desktop/site",
     "trees/a": "~/trees/a",
     "one/two/three/four/five": "~/one/two/three/four/five",
@@ -65,6 +98,7 @@ test("the scan lists a dev home by name, stops at repos and keeps key files out 
     "Documents/openai_api_key.txt": "~/Documents",
     "Documents/ssh key.txt": "~/Documents",
     "cloudflare_worker.env": "~",
+    "Desktop/railwayenv.txt": "~/Desktop",
     "code/.env": "~/code · 2 files",
   });
   assert.deepEqual(group("files"), {

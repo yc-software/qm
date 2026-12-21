@@ -19,9 +19,12 @@ the whole conversation; the later sign-in and upload steps then need no more car
 Save `detect.sh` from this skill's directory on their Mac once and run it from there
 (`computer.run("cat > \"$TMPDIR/slurp-detect.sh\" <<'SLURP'\n" + script + "\nSLURP\nsh \"$TMPDIR/slurp-detect.sh\"")`);
 later steps reuse that file. It prints one tab-separated row per thing found: group, id,
-label, detail. It goes by names and counts only: agent setups, repos, documents in Documents
-and Desktop, and files named like a key or password, which land in `env` and never in
-`files`. Read nothing else yet, not even a file's first line.
+label, detail. It goes by names and counts only: agent setups, skills, repos, documents in
+Documents and Desktop, and files named like a key, a password or an env file, which land in
+`env` and never in `files`. A skill in several tools is one row, and a pack of skills (linked
+from one checkout, or five or more sharing a name prefix) is one `pack:` row. Copies and
+worktrees of one repo are one row with a count. Read nothing else yet, not even a file's
+first line.
 
 A `desktop` call ends after 60 seconds and its commands get about 45 of them, so the script
 works outward from the home folder, nearest folders first, and stops itself after 30
@@ -77,13 +80,17 @@ files):
   one memory topic per subject with `memory` add, written as
   `Name — one-line description || body`. Skip what memory already holds. Hundreds of notes
   are still a few subjects: sort them by name and first line before reading any in full.
-- **Skills, commands, prompts, subagents**: save each as a QM skill (the `skills` tool's
+- **Skills**: run `sh "$TMPDIR/slurp-detect.sh" skills '<id>' '<id>'` with this group's
+  checked ids. It prints one line per skill, name and the SKILL.md to read, once per skill
+  however many tools hold it; a `pack:` id lists every skill in the pack. Save them as below.
+- **Commands, prompts, subagents and those skills**: save each as a QM skill (the `skills` tool's
   save), keeping its name and instructions. Skip any that only make sense on their Mac, and
   save one that sits in several tools once.
 - **Past sessions**: read the most recent ones' opening requests and distill topics about what
   they work on and how; never save a transcript.
 - **Repos**: one topic for all of them: each repo's purpose (from its README), remote and
-  rules files. Copies and worktrees that share a remote are one repo; read one of them.
+  rules files. A row with a checkout count stands for copies and worktrees of one repo;
+  read only the row's own folder.
 - **Shell history**: never read it whole. Count it on their Mac
   (`awk '{print $1}' | sort | uniq -c | sort -rn | head -50`, after stripping zsh's `: time;`
   prefix) and distill the tools and workflows into one topic; never save a command line.

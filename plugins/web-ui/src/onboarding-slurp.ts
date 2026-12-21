@@ -1,5 +1,6 @@
 import { LitElement, html, nothing, type TemplateResult } from "lit";
 import {
+  Blocks,
   Check,
   Download,
   FileText,
@@ -26,6 +27,11 @@ const GROUPS: Record<Group, { title: string; glyph: IconNode; does: string }> = 
     title: "AI tools",
     glyph: Sparkles,
     does: "Saved as memory and skills. Past sessions are summarized, never copied.",
+  },
+  skills: {
+    title: "Skills",
+    glyph: Blocks,
+    does: "Saved as your skills. A pack comes over whole, and a skill in several tools comes over once.",
   },
   repos: {
     title: "Repos",

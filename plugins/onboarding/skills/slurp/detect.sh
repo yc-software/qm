@@ -25,6 +25,39 @@ built() {
   return 1
 }
 
+origin() {
+  git=$1/.git
+  main=$1
+  lead=1
+  if [ -f "$git" ]; then
+    lead=0
+    dir=$(sed -n 's/^gitdir: *//p' "$git" | head -n 1)
+    case $dir in /*) ;; *) dir=$1/$dir ;; esac
+    case $dir in */.git/worktrees/*) main=${dir%%/.git/worktrees/*} && git=$main/.git ;; esac
+  fi
+  main=$(cd -P "$main" 2>/dev/null && pwd -P) || main=$1
+  url=""
+  [ -f "$git/config" ] && url=$(awk '
+    /^[ \t]*\[/ { inside = $0 ~ /^[ \t]*\[remote "origin"\]/; next }
+    inside && /^[ \t]*url[ \t]*=/ {
+      u = $0
+      sub(/^[^=]*=[ \t]*/, "", u)
+      sub(/[ \t\r]+$/, "", u)
+      sub(/^[A-Za-z+]+:\/\//, "", u)
+      s = index(u, "/")
+      host = s ? substr(u, 1, s - 1) : u
+      n = split(host, at, "@")
+      u = at[n] (s ? substr(u, s) : "")
+      if (match(u, /^[^\/]*:/)) u = substr(u, 1, RLENGTH - 1) "/" substr(u, RLENGTH + 1)
+      sub(/\/+$/, "", u)
+      sub(/\.git$/, "", u)
+      print tolower(u)
+      exit
+    }
+  ' "$git/config")
+  printf '%s\t%s\n' "${url:-$main}" "$lead"
+}
+
 repo() {
   printf 'open\t%s\n' "$1"
   for file in "$1"/.env*; do [ -f "$file" ] && printf 'env\t%s\t%s\n' "$1" "$file"; done
@@ -34,7 +67,85 @@ repo() {
   done
   rules=""
   for file in CLAUDE.md AGENTS.md .cursorrules .cursor/rules; do [ -e "$1/$file" ] && rules="$rules $file"; done
-  printf 'repo\t%s\t%s\n' "$1" "$rules"
+  printf 'repo\t%s\t%s\t%s\n' "$1" "$rules" "$(origin "$1")"
+}
+
+real() {
+  file=$1/SKILL.md
+  hops=0
+  while [ -L "$file" ] && [ "$hops" -lt 20 ]; do
+    link=$(readlink "$file") || break
+    case $link in /*) file=$link ;; *) file=${file%/*}/$link ;; esac
+    hops=$((hops + 1))
+  done
+  (cd -P "${file%/*}" 2>/dev/null && pwd -P)
+}
+
+pack() {
+  for top in $tops; do
+    case $1 in "$top"/*/*) rest=${1#"$top"/} && echo "${rest%%/*}" && return ;; "$top"/*) return ;; esac
+  done
+  dir=$1
+  while [ "$dir" != "$base" ] && [ -n "$dir" ] && [ "$dir" != / ]; do
+    [ -e "$dir/.git" ] && echo "${dir##*/}" && return
+    dir=${dir%/*}
+  done
+  case $1 in "$base"/*) rest=${1#"$base"/} && rest=${rest%%/*} && echo "${rest#.}" ;; *) dir=${1%/*} && echo "${dir##*/}" ;; esac
+}
+
+census() {
+  base=$(pwd -P)
+  places="Claude_Code:.claude/skills Codex:.codex/skills Codex:.agents/skills Cursor:.cursor/skills"
+  tops=""
+  for place in $places; do
+    top=$(cd -P "${place#*:}" 2>/dev/null && pwd -P) && tops="$tops $top"
+  done
+  for place in $places; do
+    tool=$(echo "${place%%:*}" | tr _ ' ')
+    for entry in "${place#*:}"/*/; do
+      entry=${entry%/}
+      [ -e "$entry/SKILL.md" ] || continue
+      printf '%s\t%s\t%s\t%s\n' "${entry##*/}" "$(pack "$(real "$entry")")" "$tool" "$entry"
+    done
+  done | awk -v want="$1" '
+    BEGIN { FS = OFS = "\t" }
+    !($1 in where) { names[++n] = $1; where[$1] = $4; packed[$1] = $2 }
+    !(($1, $3) in seen) { seen[$1, $3] = 1; tools[$1] = tools[$1] (tools[$1] == "" ? "" : ", ") $3 }
+    END {
+      for (i = 1; i <= n; i++) {
+        name = names[i]
+        if (packed[name] != "" || !index(name, "-")) continue
+        prefix = substr(name, 1, index(name, "-") - 1)
+        if (++share[prefix] == 5) shared[prefix] = 1
+      }
+      for (i = 1; i <= n; i++) {
+        name = names[i]
+        if (packed[name] == "" && index(name, "-") && (substr(name, 1, index(name, "-") - 1) in shared))
+          packed[name] = substr(name, 1, index(name, "-") - 1)
+        id = packed[name] == "" ? "skill:" name : "pack:" packed[name]
+        if (want != "") {
+          if (index(want, "\t" id "\t")) print name, where[name] "/SKILL.md"
+          continue
+        }
+        if (packed[name] == "") {
+          also = tools[name]
+          sub(/^[^,]*(, )?/, "", also)
+          own[++o] = "skills" OFS id OFS name OFS "~/" where[name] (also == "" ? "" : " · also " also)
+          continue
+        }
+        p = packed[name]
+        if (!(p in size)) packs[++k] = p
+        size[p]++
+        m = split(tools[name], list, ", ")
+        for (j = 1; j <= m; j++) if (!((p, list[j]) in in_pack)) {
+          in_pack[p, list[j]] = 1
+          used[p] = used[p] (used[p] == "" ? "" : ", ") list[j]
+        }
+      }
+      for (i = 1; i <= o; i++) print own[i]
+      for (i = 1; i <= k; i++) print "skills", "pack:" packs[i], packs[i], size[packs[i]] " skills · " used[packs[i]]
+    }
+  '
 }
 
 search() {
@@ -179,6 +290,7 @@ look() {
       lower = tolower(file)
       if (suffix(file) == "example" || suffix(file) == "sample" || suffix(file) == "template") return 0
       if (index(lower, ".env") == 1 || index(lower, ".env.") || suffix(file) == "env") return 1
+      if (match(" " lower " ", /[^a-z0-9]env|env[^a-z]/)) return 1
       tail = suffix(file) == "" ? "_" : "_" suffix(file) "_"
       lower = "_" lower "_"
       gsub(/[-. ]/, "_", lower)
@@ -198,6 +310,12 @@ look() {
     $1 == "repo" {
       repos[++r] = $2
       detail[$2] = home($2) ($3 == "" ? "" : " ·" $3)
+      if (!($4 in first)) {
+        same[++g] = $4
+        first[$4] = $2
+      } else if ($5 > lead[$4] || ($5 == lead[$4] && length($2) < length(first[$4]))) first[$4] = $2
+      if ($5 > lead[$4]) lead[$4] = $5
+      copies[$4]++
     }
     $1 == "env" && holds_key(name($3)) {
       if (list == "envs") print $3
@@ -232,7 +350,10 @@ look() {
       if (t) print "not reached: " folders > "/dev/stderr"
       if (list) exit
       if (r) print "env files: looked at each repo root and two folders below it" > "/dev/stderr"
-      for (i = 1; i <= r; i++) print "repos", repos[i], name(repos[i]), detail[repos[i]]
+      for (i = 1; i <= g; i++) {
+        id = first[same[i]]
+        print "repos", id, name(id), detail[id] (copies[same[i]] > 1 ? " · " copies[same[i]] " checkouts" : "")
+      }
       for (i = 1; i <= k; i++) print "env", keys[i], name(keys[i]), home(parent(keys[i]))
       for (i = 1; i <= r; i++)
         if (repos[i] in envs) print "env", repos[i] "/.env", name(repos[i]) " env files", home(repos[i]) " · " some(envs[repos[i]], "file")
@@ -267,6 +388,11 @@ case $1 in
     look documents search | sized
     exit 0
     ;;
+  skills)
+    shift
+    census "$(printf '\t%s' "$@")$tab"
+    exit 0
+    ;;
   envs)
     shift
     for id in "$@"; do
@@ -299,17 +425,15 @@ esac
 
 [ -f .claude/CLAUDE.md ] && row agents .claude/CLAUDE.md "Claude Code memory" "~/.claude/CLAUDE.md"
 found .claude/projects/memory "$(count .claude/projects -mindepth 3 -maxdepth 3 -path '*/memory/*.md')" "Claude Code auto memory" "notes"
-found .claude/skills "$(count .claude/skills -mindepth 2 -maxdepth 2 -name SKILL.md)" "Claude Code skills" "skills"
 found .claude/commands "$(count .claude/commands -name '*.md')" "Claude Code commands" "commands"
 found .claude/agents "$(count .claude/agents -name '*.md')" "Claude Code subagents" "subagents"
 found .claude/projects "$(count .claude/projects -mindepth 2 -maxdepth 2 -name '*.jsonl')" "Claude Code past sessions" "sessions"
 [ -f .codex/AGENTS.md ] && row agents .codex/AGENTS.md "Codex memory" "~/.codex/AGENTS.md"
-found .codex/skills "$(count .codex/skills -mindepth 2 -maxdepth 2 -name SKILL.md)" "Codex skills" "skills"
 found .codex/prompts "$(count .codex/prompts -name '*.md')" "Codex prompts" "prompts"
 found .codex/sessions "$(count .codex/sessions -name '*.jsonl')" "Codex past sessions" "sessions"
 found .cursor/rules "$(count .cursor/rules -name '*.md*')" "Cursor rules" "rules"
-found .cursor/skills "$(count .cursor/skills -mindepth 2 -maxdepth 2 -name SKILL.md)" "Cursor skills" "skills"
 found "Library/Application Support/Cursor/User/workspaceStorage" "$(count "Library/Application Support/Cursor/User/workspaceStorage" -mindepth 2 -maxdepth 2 -name state.vscdb)" "Cursor past chats" "workspaces"
+census ""
 
 for folder in Documents Desktop; do
   [ -d "$folder" ] && ls "$folder" >/dev/null
