@@ -24,6 +24,8 @@ import { approvalGrantId, replayableRequest } from "./turn-helpers.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
 import { approvalCardId, approvedCallId, isToolGrantKey } from "../approval-id.ts";
 import { approvalStepBody, visibleCall } from "../approval-requester.ts";
+import { APPROVAL_SURFACE } from "../../surfaces/approval-cards.ts";
+import { buildEventWakeEnvelope } from "../../wake/wake-envelope.ts";
 import { canonicalJson } from "../../../cli/src/canonical-json.ts";
 import { SCREEN_RELEASE_PREFIX, screenReleaseKey } from "../../security/security-posture.ts";
 
@@ -89,13 +91,87 @@ export function approvalView(requestId: string, record: PendingApprovalRecord): 
   };
 }
 
-const APPROVED_CALL_RAN_NOTE =
-  "The requesting human approved the pending call, and QM has already attempted it exactly as approved; its result, or the error that stopped it, is recorded just before this message. Do not call it again. Continue the original task from that result. All other permission and screening checks remain in force.";
+const approverName = (actor: { displayName?: string }): string => actor.displayName?.trim() || "The requesting human";
 
-const approvedCallsRanNote = (count: number): string =>
-  count < 2
-    ? APPROVED_CALL_RAN_NOTE
-    : `The requesting human approved ${count} pending calls together, and QM has already attempted each one exactly as approved; each result, or the error that stopped it, is recorded just before this message. Do not make any of those calls again. Continue the original task from those results. All other permission and screening checks remain in force.`;
+const ACT_ON_CONVERSATION_NOW =
+  "Act on the conversation as it stands now: if anyone has since told you to stop, hold or change course, follow that.";
+
+function ranCallsSaid(
+  calls: readonly ApprovedToolCall[],
+  approver: string,
+): { why: string; dont: string; from: string } {
+  const tools = [...new Set(calls.map((call) => `\`${call.tool}\` `))].join("and ");
+  return calls.length < 2
+    ? {
+        why: `${approver} approved the pending call. QM then made that call itself, exactly as approved: the ${tools}tool call and its result (or the error that stopped it) recorded just before this message are QM's doing on that approval, not a call you made, and nothing was bypassed.`,
+        dont: "Do not make that call again.",
+        from: "carry on from that result",
+      }
+    : {
+        why: `${approver} approved ${calls.length} pending calls together. QM then made each one itself, exactly as approved: the ${tools}tool calls and their results (or the errors that stopped them) recorded just before this message are QM's doing on that approval, not calls you made, and nothing was bypassed.`,
+        dont: "Do not make any of those calls again.",
+        from: "carry on from those results",
+      };
+}
+
+function allowedSaid(operations: readonly string[], approver: string): { why: string; make: string } {
+  const one = operations.length < 2;
+  return {
+    why: `${approver} approved ${one ? "the pending operation" : `${operations.length} pending operations`}, which ${one ? "has" : "have"} not run: ${operations.map((op) => headSlice(op, 2_000)).join("; ")}\nThe approval covers making ${one ? "it" : "them"} now.`,
+    make: `make ${one ? "it" : "them"} now, exactly as approved, without asking for the same approval again`,
+  };
+}
+
+function approvedWake(calls: readonly ApprovedToolCall[], operations: readonly string[], approver: string): string {
+  const ran = calls.length || !operations.length ? ranCallsSaid(calls, approver) : undefined;
+  const allowed = operations.length ? allowedSaid(operations, ran ? `${approver} also` : approver) : undefined;
+  const otherwise = [ran?.from, allowed?.make].filter(Boolean).join(", and ");
+  return buildEventWakeEnvelope({
+    reason: "approval",
+    surface: APPROVAL_SURFACE,
+    attrs: { status: "approved" },
+    at: new Date(),
+    why: [ran?.why, allowed?.why].filter(Boolean).join(" "),
+    instructions: [
+      allowed
+        ? "This is a notification, not an order to redo the earlier request."
+        : "This is a notification, not an order to resume or repeat anything.",
+      ran?.dont,
+      ACT_ON_CONVERSATION_NOW,
+      `Otherwise ${otherwise}. All other permission and screening checks remain in force.`,
+    ]
+      .filter(Boolean)
+      .join(" "),
+  });
+}
+
+const declinedNote = (operation: string): string =>
+  `The requesting human declined this pending operation, so it did not run: ${operation}\nDo not retry it unless they ask again.`;
+
+const heldCallSummary = (record: Pick<PendingApprovalRecord, "call" | "summary">): string | undefined =>
+  record.call && record.summary ? record.summary : undefined;
+
+export function declineWakesSubagent(
+  approval: OrchestratorInput["approval"],
+  session: Pick<Session, "parentSessionId"> | null | undefined,
+  personSpoke: boolean,
+  record: PendingApprovalRecord | null | undefined,
+  earlier: EarlierApprovals | null,
+): boolean {
+  if (approval?.approved !== false || session?.parentSessionId == null || personSpoke) return false;
+  return record ? heldCallSummary(record) !== undefined : earlier?.declined.has(approval.requestId) === true;
+}
+
+function declinedApprovalWake(operations: readonly string[]): string {
+  return buildEventWakeEnvelope({
+    reason: "approval",
+    surface: APPROVAL_SURFACE,
+    attrs: { status: "declined" },
+    at: new Date(),
+    why: declinedNote(operations.join("; ")),
+    instructions: `${ACT_ON_CONVERSATION_NOW} Otherwise carry on with what does not need it, or finish and say what was declined.`,
+  });
+}
 
 export const APPROVAL_DECISION_SIGNAL_TEXT = "[approval decision]";
 
@@ -176,7 +252,7 @@ export async function resolveLiveApproval(
     });
     return { kind: "ignored" };
   }
-  const approver = request.actor.displayName?.trim() || "The requesting human";
+  const approver = approverName(request.actor);
   const summary = record.summary ?? record.command;
   if (!decision.approved) {
     ctx.audit({
@@ -248,6 +324,7 @@ export async function supersedeEarlierApprovals(
 export interface EarlierApprovals {
   decided: Set<string>;
   unstarted: Array<{ call: ApprovedToolCall; approvalKey: string }>;
+  declined: Map<string, string>;
 }
 
 function approvedRequestsStarted(items: readonly Item[]): Set<string> {
@@ -280,6 +357,16 @@ export function approvedCallsOnEarlierAttempt(items: readonly Item[], actorId: s
   return {
     decided: new Set(decisions.keys()),
     unstarted: [...decisions.values()].filter(({ call }) => !started.has(call.requestId)),
+    declined: new Map(
+      items.flatMap((item) =>
+        item.kind === "ElicitationResponse" &&
+        item.approved === false &&
+        typeof item.body.summary === "string" &&
+        samePerson(item.author ?? undefined, actorId)
+          ? [[item.elicitId, item.body.summary] as const]
+          : [],
+      ),
+    ),
   };
 }
 
@@ -418,6 +505,8 @@ export interface ApprovalDecisionTurn {
   standingUnits: Set<string>;
   approvedCalls: ApprovedToolCall[];
   turnEvents: string[];
+  earlier: EarlierApprovals | null;
+  declineWakes: boolean;
   setReleasedToolOutput: (output: PendingApprovalRecord["screenedOutput"]) => void;
 }
 
@@ -506,13 +595,9 @@ export function createApprovalDecisions(turn: ApprovalDecisionTurn) {
 export async function applyTurnApprovals(
   turn: ApprovalDecisionTurn,
   decisions: ApprovalDecisions,
-): Promise<TurnResult | undefined> {
-  const { deps, input, actor, session, audit, approvedCalls, turnEvents } = turn;
+): Promise<{ refusal?: TurnResult; decisionWake?: string }> {
+  const { deps, input, actor, session, audit, approvedCalls, turnEvents, earlier } = turn;
   const { grantOnce } = decisions;
-  const earlier =
-    input.runId && (input.attempt ?? 1) > 1
-      ? approvedCallsOnEarlierAttempt(await deps.sessions.getItems(session.id, { turnId: input.runId }), actor.id)
-      : null;
   const startedElsewhere = earlier?.unstarted.length
     ? approvedRequestsStarted(await deps.sessions.getItems(session.id))
     : new Set<string>();
@@ -528,19 +613,27 @@ export async function applyTurnApprovals(
     });
   }
   const asked = input.approval ? [input.approval.requestId, ...(input.approval.also ?? [])] : [];
-  const undecided = asked.filter((requestId) => !earlier?.decided.has(requestId));
-  let proceeds = undecided.length < asked.length;
+  const declined = turn.declineWakes ? asked.flatMap((requestId) => earlier?.declined.get(requestId) ?? []) : undefined;
+  const undecided = asked.filter(
+    (requestId) => !earlier?.decided.has(requestId) && !(declined && earlier?.declined.has(requestId)),
+  );
+  const settled: string[] = [];
+  const allowed = new Map<string, string>();
   let refusal: TurnResult | undefined;
   for (const requestId of undecided) {
-    const outcome = await decideApproval(turn, decisions, { ...input.approval!, requestId });
+    const outcome = await decideApproval(turn, decisions, { ...input.approval!, requestId }, { declined, allowed });
     if (outcome) refusal ??= outcome;
-    else proceeds = true;
+    else settled.push(requestId);
   }
-  if (refusal && !proceeds) return refusal;
-  if (approvedCalls.length || undecided.length < asked.length)
-    turnEvents.push(approvedCallsRanNote(approvedCalls.length));
+  if (refusal && !settled.length && undecided.length === asked.length) return { refusal };
   if (input.declinePendingApprovals && !input.approval) await declinePendingOnReply(turn, decisions);
-  return undefined;
+  if (declined?.length) return { decisionWake: declinedApprovalWake(declined) };
+  if (!approvedCalls.length && !allowed.size && undecided.length === asked.length) return {};
+  const wake = approvedWake(approvedCalls, [...allowed.values()], approverName(actor));
+  const woken = new Set([...approvedCalls.map((call) => call.requestId), ...allowed.keys()]);
+  if (input.approval && settled.every((requestId) => woken.has(requestId))) return { decisionWake: wake };
+  turnEvents.push(wake);
+  return {};
 }
 
 async function declinePendingOnReply(turn: ApprovalDecisionTurn, decisions: ApprovalDecisions): Promise<void> {
@@ -556,8 +649,10 @@ async function decideApproval(
   turn: ApprovalDecisionTurn,
   decisions: ApprovalDecisions,
   approval: NonNullable<OrchestratorInput["approval"]>,
+  told?: { declined?: string[]; allowed: Map<string, string> },
 ): Promise<TurnResult | undefined> {
   const { deps, actor, session, writer, audit, withManagedRosterVersion } = turn;
+  const declined = told?.declined;
   const { recordApprovalDecision, alreadyDecided } = decisions;
   const pending = deps.approvals;
   const p = await pending.get(approval.requestId);
@@ -597,12 +692,14 @@ async function decideApproval(
       await deps.sessionSyscalls.rejectMessage?.(session.id, p.approvalKey.slice(messagePrefix.length));
     if (!(await recordApprovalDecision(approval.requestId, p, { approved: false }, actor.id)))
       return alreadyDecided(approval.requestId);
-    if (p.kind !== "input" && !p.screenedOutput)
+    const wakeSays = declined && heldCallSummary(p);
+    if (wakeSays) declined.push(wakeSays);
+    else if (p.kind !== "input" && !p.screenedOutput)
       await withManagedRosterVersion(() =>
         deps.sessions.append(writer, {
           kind: "UserMessage",
           hidden: true,
-          text: `The requesting human declined this pending operation, so it did not run: ${headSlice(p.summary ?? p.command, 2_000)}\nDo not retry it unless they ask again.`,
+          text: declinedNote(headSlice(p.summary ?? p.command, 2_000)),
         }),
       );
     audit({
@@ -611,6 +708,7 @@ async function decideApproval(
       status: "refused",
       detail: JSON.stringify({ approvalOutcome: "denied" }),
     });
+    if (wakeSays) return undefined;
     return {
       status: "refused",
       sessionId: session.id,
@@ -618,7 +716,7 @@ async function decideApproval(
       refusalKind: "approval_denied",
     };
   }
-  return approveDecision(turn, decisions, approval, p);
+  return approveDecision(turn, decisions, approval, p, told?.allowed);
 }
 
 async function approveDecision(
@@ -626,6 +724,7 @@ async function approveDecision(
   decisions: ApprovalDecisions,
   approval: NonNullable<OrchestratorInput["approval"]>,
   p: PendingApprovalRecord,
+  allowed?: Map<string, string>,
 ): Promise<TurnResult | undefined> {
   const { deps, input, actor, conversation, session, scopeId, resolution, writer, audit, withManagedRosterVersion } =
     turn;
@@ -726,6 +825,7 @@ async function approveDecision(
     status: "ok",
   });
   if (call) approvedCalls.push(call);
+  else if (allowed && !quarantineRelease && p.kind !== "input") allowed.set(approval.requestId, p.command);
   else
     turnEvents.push(
       releasesQuarantinedContent(p)

@@ -2,7 +2,11 @@ import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createAgent } from "../src/agent/agent-run.ts";
-import { approvedCallsOnEarlierAttempt, withdrawCallApprovals } from "../src/core/orchestrator/approvals.ts";
+import {
+  approvedCallsOnEarlierAttempt,
+  declineWakesSubagent,
+  withdrawCallApprovals,
+} from "../src/core/orchestrator/approvals.ts";
 import { createPostgresMap } from "../src/persistence/durable-map.ts";
 import { createPgPool } from "../src/persistence/pg-pool.ts";
 import type { PendingApprovalRecord } from "../src/types.ts";
@@ -233,6 +237,13 @@ test("a retried turn only finishes approved calls the same person decided", () =
   } as unknown as Item;
   assert.equal(approvedCallsOnEarlierAttempt([decided], "U2").unstarted.length, 0);
   assert.deepEqual(approvedCallsOnEarlierAttempt([decided], "U1").unstarted, [{ call, approvalKey: "tool-call:abc" }]);
+  const declined = { ...decided, approved: false, body: { command: "history", summary: "noon" } } as unknown as Item;
+  const earlier = approvedCallsOnEarlierAttempt([declined], "U1");
+  assert.deepEqual([...earlier.declined], [["req3", "noon"]]);
+  assert.equal(approvedCallsOnEarlierAttempt([declined], "U2").declined.size, 0);
+  const wakes = (parentSessionId: string | undefined, typed: boolean) =>
+    declineWakesSubagent({ requestId: "req3", approved: false }, { parentSessionId }, typed, null, earlier);
+  assert.deepEqual([wakes("parent", false), wakes("parent", true), wakes(undefined, false)], [true, false, false]);
 });
 
 test("withdrawing a card that a concurrent click already decided reports and audits nothing", async () => {

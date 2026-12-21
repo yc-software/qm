@@ -55,7 +55,7 @@ import { reportFailureAs, swallowAs } from "../util/errors.ts";
 import { APPROVAL_DECISION_SIGNAL_TEXT, executesOnApprove } from "../core/orchestrator/approvals.ts";
 import { visibleCall } from "../core/approval-requester.ts";
 import { sleep } from "../util/async.ts";
-import { APPROVAL_SURFACE } from "../triggers/approval-continuation.ts";
+import { APPROVAL_SURFACE } from "../surfaces/approval-cards.ts";
 
 import type { App, AppDeps } from "./app-types.ts";
 import { STALE_LEASE_GRACE_MS } from "./app-types.ts";

@@ -72,7 +72,7 @@ export async function actionApproved(ctx: ApiCtx, card: { summary: string; shown
     error: "approval_required",
     card: approvalCardId(approvalKey),
     message:
-      "This step needs the person's sign-off, so an approval card for this exact request was sent to them. Approving it runs this request as-is and continues the task; don't retry it.",
+      "This step needs the person's sign-off, so an approval card for this exact request was sent to them. Approving it runs this request as-is and wakes you with the result; don't retry it.",
   });
   return false;
 }
