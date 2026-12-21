@@ -1,5 +1,7 @@
-import { CHAT_INPUTS } from "../runs/postgres-run-signal-store.ts";
-import type { ChatInput } from "../runs/run-signal-store.ts";
+import { chatInputs } from "./chat-inputs.ts";
+import { questionReceipt, singleSlackPost } from "./question-receipt.ts";
+import { completedWatchReply, watchDeadline } from "./watch-submission.ts";
+import type { ChatInput, ChatInputSelector } from "../runs/run-signal-store.ts";
 import type { Run } from "../runs/run-store.ts";
 import { USER_KINDS, type Item } from "../sessions/items.ts";
 import type { PgPool } from "../persistence/pg-pool.ts";
@@ -56,6 +58,69 @@ export function createMergeQuestionStore(pg: PgPool) {
   }
   return {
     matches,
+    async registeredTurn(tenant: Tenant, session: string, replySeq: number) {
+      const [row] = await pg.forTenant(tenant).q(
+        `SELECT i.turn_id, (SELECT min(first.seq)::float8 FROM items first WHERE first.tenant_id=$1 AND first.session_id=$2 AND first.turn_id=i.turn_id) AS start FROM items i
+        JOIN idempotency q ON q.tenant_id=i.tenant_id AND q.id='chat-pr-question:'||i.turn_id::text
+        WHERE i.tenant_id=$1 AND i.session_id=$2 AND i.seq<$3
+          AND i.seq>COALESCE((SELECT MAX(seq) FROM items WHERE tenant_id=$1 AND session_id=$2 AND seq<$3 AND kind IN ${USER_KINDS}),-1)
+          AND ((i.kind='AgentMessage' AND i.variant IS NULL) OR (i.kind='ToolCall' AND i.body->>'action'='post'))
+        ORDER BY i.seq DESC LIMIT 1`,
+        [tenant.id, session, replySeq],
+      );
+      return typeof row?.turn_id === "string" && typeof row.start === "number" && Number.isSafeInteger(row.start)
+        ? { id: row.turn_id, start: row.start }
+        : undefined;
+    },
+    async consumed(tenant: Tenant, replyId: string, question: MergeQuestion) {
+      const rows = await pg
+        .forTenant(tenant)
+        .q("SELECT 1 FROM idempotency WHERE tenant_id=$1 AND id=$2", [tenant.id, mergeClaimKey(replyId, question)]);
+      return rows.length !== 0;
+    },
+    async bindPost(
+      tenant: Tenant,
+      question: MergeQuestion & { at: number },
+      session: string,
+      reply: Run,
+      posts: string[],
+    ) {
+      const slack = reply.request.surface === "slack";
+      if (!slack && reply.request.surface !== "web") return "the reply is not from web or Slack";
+      const eligible = slack ? posts.filter(singleSlackPost) : posts;
+      if (!eligible.length) return "the Slack question cannot be verified as a single post";
+      const digests = eligible.map((text) => createHash("sha256").update(text).digest("hex"));
+      const [bound] = await pg.forTenant(tenant).q(
+        `WITH proof AS MATERIALIZED (
+        SELECT ${questionReceipt} AS receipt FROM idempotency q,
+          (SELECT $4::text AS session,$5::bigint AS reply_seq,$6::bigint AS replied) b
+        WHERE q.tenant_id=$1 AND q.id=$2 AND q.json=$3::jsonb
+      ), verified AS (SELECT receipt FROM proof WHERE receipt->>'digest'=ANY($7::text[])
+          AND (receipt->>'delivery' IS NOT NULL)=$8::boolean),
+      saved AS (UPDATE idempotency q SET json=q.json || jsonb_build_object('receipt',verified.receipt) FROM verified
+        WHERE q.tenant_id=$1 AND q.id=$2 AND q.json=$3::jsonb AND NOT (q.json ? 'receipt') RETURNING verified.receipt)
+        SELECT COALESCE((SELECT receipt FROM saved),(SELECT receipt FROM verified WHERE receipt=$3::jsonb->'receipt')) AS receipt, $3::jsonb->'boundary'->'seq' AS boundary, CASE
+          WHEN NOT EXISTS (SELECT 1 FROM proof) THEN 'the question registration changed'
+          WHEN (SELECT receipt FROM proof) IS NULL THEN 'there is no unique verified delivery for this question'
+          WHEN (SELECT receipt->>'digest' FROM proof)<>ALL($7::text[]) THEN 'the question text differs from the delivered post'
+          ELSE 'the original delivery identity changed' END AS reason`,
+        [
+          tenant.id,
+          question.key,
+          jsonbStringify(question),
+          session,
+          reply.turnUserSeq,
+          reply.createdAt,
+          digests,
+          slack,
+        ],
+      );
+      const receipt = bound?.receipt as { digest: string; seq: number } | undefined;
+      const text = eligible[digests.indexOf(receipt?.digest ?? "")];
+      return receipt && text && typeof bound?.boundary === "number"
+        ? { question: { ...question, receipt }, text, seq: receipt.seq, boundary: bound.boundary }
+        : String(bound?.reason ?? "the delivered question is unavailable");
+    },
     async scope(
       tenant: Tenant,
       reply: Run,
@@ -112,11 +177,13 @@ export function createMergeQuestionStore(pg: PgPool) {
       reply: Run,
       inputs: ChatInput[],
       lastUserItem: Pick<Item, "sessionId" | "seq">,
-      completed: Record<string, number> = {},
+      selector: ChatInputSelector = { kind: "live", completed: {} },
     ) {
       const key = mergeClaimKey(reply.id, question);
+      const { sql, parameter } = chatInputs(selector);
+      const watch = selector.kind === "watch" ? selector.cron : null;
       const [row] = await pg.forTenant(tenant).q(
-        `WITH current_inputs AS (${CHAT_INPUTS}),
+        `WITH current_inputs AS (${sql}),
          clock AS (SELECT floor(extract(epoch FROM statement_timestamp())*1000)::bigint AS ms),
          checked AS (
            SELECT COALESCE(jsonb_agg(i),'[]'::jsonb) = $14::jsonb AND
@@ -124,20 +191,33 @@ export function createMergeQuestionStore(pg: PgPool) {
               AND kind IN ${USER_KINDS} AND variant IS NULL) = $13 AS unchanged FROM current_inputs i
          ),
          eligible AS (
-           SELECT ms FROM clock, runs r, idempotency q
-           WHERE r.tenant_id=$1 AND q.tenant_id=$1 AND r.id=$7 AND r.status='running'
-             AND r.lease_token=$8 AND r.lease_expires_at>ms AND q.id=$9 AND NOT (q.json ? 'ambiguous')
-             AND q.json = $10::jsonb AND $11::bigint <= $6::bigint AND $6::bigint <= ms
+           SELECT ms, CASE
+             WHEN (r.status='running' AND r.lease_token=$8 AND r.lease_expires_at>ms) IS NOT TRUE THEN 'the submitting lease changed'
+             WHEN (q.json=$10::jsonb AND NOT (q.json ? 'ambiguous') AND $11::bigint <= $6::bigint AND $6::bigint <= ms) IS NOT TRUE THEN 'the registered question changed'
+             WHEN $15::bigint IS NULL THEN NULL
+             WHEN ms >= $15::bigint THEN 'the watch or retention window expired'
+             WHEN NOT EXISTS (SELECT 1 FROM crons c WHERE c.tenant_id=$1 AND c.id=$16 AND c.json=$17::jsonb FOR SHARE) THEN 'the watch changed or stopped'
+             WHEN NOT EXISTS (
+               SELECT 1 FROM runs original WHERE original.tenant_id=$1 AND original.id=$18
+                 AND original.status='done' AND original.last_stop IS NULL AND original.result::jsonb=$19::jsonb
+                 AND original.session_id=q.json->>'threadRef' AND original.turn_user_seq=$13
+                 AND original.request::jsonb->'actor'->>'id'=$17::jsonb->>'owner'
+                 AND original.created_at=$6 AND NOT original.bot_limited FOR SHARE
+             ) THEN 'the original reply changed or did not finish normally'
+             WHEN (q.json->'receipt'=${questionReceipt}) IS NOT TRUE THEN 'the delivered question changed or is no longer verifiable'
+           END AS hold FROM clock CROSS JOIN (SELECT $12::text AS session,$13::bigint AS reply_seq,$6::bigint AS replied) b
+           LEFT JOIN runs r ON r.tenant_id=$1 AND r.id=$7
+           LEFT JOIN idempotency q ON q.tenant_id=$1 AND q.id=$9
          ), claimed AS (
            INSERT INTO idempotency(tenant_id,id,json)
-           SELECT $1,$5,jsonb_build_object('key',$5::text,'at',ms) FROM checked,eligible WHERE unchanged
+           SELECT $1,$5,jsonb_build_object('key',$5::text,'at',ms) FROM checked,eligible WHERE unchanged AND hold IS NULL
            ON CONFLICT (tenant_id,id) DO NOTHING RETURNING id
-         ) SELECT unchanged, EXISTS(SELECT 1 FROM eligible) AS valid, EXISTS(SELECT 1 FROM claimed) AS claimed FROM checked`,
+         ) SELECT unchanged, hold, EXISTS(SELECT 1 FROM claimed) AS claimed FROM checked,eligible`,
         [
           tenant.id,
           [reply.id, live.id],
           [reply.sessionId, live.sessionId],
-          jsonbStringify(completed),
+          parameter,
           key,
           reply.createdAt,
           live.id,
@@ -148,20 +228,28 @@ export function createMergeQuestionStore(pg: PgPool) {
           lastUserItem.sessionId,
           lastUserItem.seq,
           jsonbStringify(inputs),
+          selector.kind === "watch" ? watchDeadline(selector.cron, selector.since) : null,
+          watch?.id ?? null,
+          watch ? jsonbStringify(watch) : null,
+          reply.id,
+          watch && completedWatchReply(reply) ? jsonbStringify(reply.result) : null,
         ],
       );
       if (row!.claimed === true) return "claimed";
-      if (row!.valid !== true) return "expired";
+      if (row?.hold !== null) return watch && typeof row?.hold === "string" ? { hold: row.hold } : "expired";
       if (row!.unchanged == null) return "expired";
       return row!.unchanged === true ? "used" : "changed";
     },
     async record(tenant: Tenant, question: MergeQuestion): Promise<boolean> {
       const at = Date.now();
       const [row] = await pg.forTenant(tenant).q(
-        `INSERT INTO idempotency (tenant_id, id, json) VALUES ($1, $2, $3)
+        `INSERT INTO idempotency (tenant_id, id, json)
+         SELECT $1,$2,$3::jsonb || COALESCE((SELECT jsonb_build_object('boundary',jsonb_build_object(
+           'session',s.id,'seq',COALESCE((SELECT MAX(seq) FROM items WHERE tenant_id=$1 AND session_id=s.id),-1)))
+           FROM sessions s WHERE s.tenant_id=$1 AND s.thread_ref=$3::jsonb->>'threadRef' AND $2 LIKE 'chat-pr-question:%'),'{}'::jsonb)
          ON CONFLICT (tenant_id, id) DO UPDATE SET json = idempotency.json || '{"ambiguous":true}'::jsonb
          WHERE idempotency.tenant_id = $1 AND NOT (idempotency.json ? 'ambiguous')
-           AND NOT (idempotency.json @> (EXCLUDED.json - 'at' - 'sha' - 'from'))
+           AND NOT (idempotency.json @> (EXCLUDED.json - 'at' - 'sha' - 'from' - 'boundary'))
          RETURNING NOT (json ? 'ambiguous') AS valid`,
         [tenant.id, question.key, jsonbStringify({ ...question, at })],
       );

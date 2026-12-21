@@ -83,7 +83,7 @@ async function watchScope(
   const timeout = AbortSignal.timeout(remaining);
   const signal = disconnect ? AbortSignal.any([disconnect, timeout]) : timeout;
   const { repo, policy: rules, holds, guidance } = policy;
-  const snapshot = () => followUps(tenant, deps, { sessionId, reply }, live, run, signal);
+  const snapshot = () => followUps(tenant, deps, { sessionId, reply }, live, run, { signal });
   const prior = await snapshot();
   if ("why" in prior) {
     if (prior.stopped) return stopped(prior.why);

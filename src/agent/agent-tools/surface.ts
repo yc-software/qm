@@ -2,6 +2,7 @@ import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { text, outboundFilesSchema, outboundSandboxSchema, type ToolKit } from "./kit.ts";
 import { capResultText } from "./record.ts";
+import { missingSurfaceField, postAddressError, reachTargetError } from "./surface-validation.ts";
 
 export function surfaceTool(kit: ToolKit) {
   const { ref, opts, recordCall, recordResult, recordExternalResult } = kit;
@@ -126,7 +127,7 @@ export function surfaceTool(kit: ToolKit) {
       const missing = (field: string) =>
         recordResult(
           callId,
-          { tool: surfaceName, action: params.action, error: `missing_${field}` },
+          { tool: surfaceName, ...missingSurfaceField(params.action, field) },
           text(`[error] the "${params.action}" action requires \`${field}\`.`),
           true,
         );
@@ -140,7 +141,7 @@ export function surfaceTool(kit: ToolKit) {
           if (params.channel !== undefined || params.recipient !== undefined || params.participants !== undefined) {
             return recordResult(
               callId,
-              { tool: surfaceName, action: "post", error: "post_cannot_address" },
+              { tool: surfaceName, ...postAddressError },
               text(
                 '[not sent] `post` only replies in this conversation. To send to another channel, a teammate DM, or a group, use `action: "reach"` with `channel`/`recipient`/`participants`.',
               ),
@@ -187,7 +188,7 @@ export function surfaceTool(kit: ToolKit) {
           if (selectors !== 1) {
             return recordResult(
               callId,
-              { tool: surfaceName, action: "reach", error: "reach_target" },
+              { tool: surfaceName, ...reachTargetError },
               text(
                 "[not sent] `reach` needs exactly one destination: a `channel`, a `recipient` (teammate DM), or `participants` (group DM).",
               ),

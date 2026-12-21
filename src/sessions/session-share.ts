@@ -27,6 +27,7 @@ export interface SessionShare {
 export type SessionShareStore = DurableMap<SessionShare>;
 
 interface ProjectedMessage {
+  seq: number;
   turnId?: string;
   createdAt: number;
   role: "user" | "assistant";
@@ -43,7 +44,7 @@ export function attachmentIds(value: unknown): string[] {
 
 export function sharedMessages(items: Item[], deliveredAttachments?: ReadonlyMap<number, string[]>) {
   return visibleMessages(items, deliveredAttachments).map(
-    ({ turnId: _turnId, createdAt: _createdAt, ...message }) => message,
+    ({ seq: _seq, turnId: _turnId, createdAt: _createdAt, ...message }) => message,
   );
 }
 
@@ -52,18 +53,20 @@ export function visibleMessages(
   deliveredAttachments: ReadonlyMap<number, string[]> = new Map(),
 ): ProjectedMessage[] {
   const messages: ProjectedMessage[] = [];
-  const posts = new Map<string, { text: string; createdAt: number }>();
+  const posts = new Map<string, { text: string; createdAt: number; seq: number }>();
   let posted = false;
   const emit = (
     role: "user" | "assistant",
     text: string,
     files: string[],
     createdAt: number,
+    seq: number,
     turnId?: string | null,
   ) => {
     if (!text.trim() && !files.length) return;
     messages.push({
       role,
+      seq,
       text,
       createdAt,
       ...(turnId ? { turnId } : {}),
@@ -77,17 +80,21 @@ export function visibleMessages(
       posts.clear();
       if (isHidden(item) || isOverheard(item)) continue;
       const text = typeof body.display === "string" && body.display.trim() ? body.display : (item.text ?? "");
-      emit("user", text, attachmentIds(body.attachments), item.createdAt);
+      emit("user", text, attachmentIds(body.attachments), item.createdAt, item.seq);
     } else if (item.kind === "ToolCall" && body.action === "post") {
       if (item.callId)
-        posts.set(item.callId, { text: typeof body.text === "string" ? body.text : "", createdAt: item.createdAt });
+        posts.set(item.callId, {
+          seq: item.seq,
+          text: typeof body.text === "string" ? body.text : "",
+          createdAt: item.createdAt,
+        });
     } else if (item.kind === "ToolResult") {
       const callId = item.callId ?? "";
       const post = posts.get(callId);
       posts.delete(callId);
       if (item.isError === true || body.ok === false) continue;
       if (post) {
-        emit("assistant", post.text, attachmentIds(body.files), post.createdAt, item.turnId);
+        emit("assistant", post.text, attachmentIds(body.files), post.createdAt, post.seq, item.turnId);
         posted = true;
       }
     } else if (isAgentReply(item)) {
@@ -96,6 +103,7 @@ export function visibleMessages(
         posted ? "" : (item.text ?? ""),
         deliveredAttachments.get(item.seq) ?? [],
         item.createdAt,
+        item.seq,
         item.turnId,
       );
       posted = false;
@@ -105,7 +113,7 @@ export function visibleMessages(
       const last = messages.at(-1);
       if (ids.length && last?.role === "assistant")
         last.attachmentIds = [...new Set([...(last.attachmentIds ?? []), ...ids])];
-      else emit("assistant", "", ids, item.createdAt);
+      else emit("assistant", "", ids, item.createdAt, item.seq);
     }
   }
   return messages;

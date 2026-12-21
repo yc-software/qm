@@ -71,12 +71,15 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       orgScopeId: orgScope,
       reader,
       appBorrows: appBorrows(ctx),
-      scheduledSubmission: async (id, target, mode) => {
-        const watch = await deps.crons.get(id);
-        const decision = await watchSubmissionHold(watch, deps.sessions, capability!, target);
-        if (decision !== true) return decision;
+      scheduledOrigin: async (id, target) =>
+        watchSubmissionHold(tenantOf(ctx), await deps.crons.get(id), deps, capability!, target, true),
+      scheduledSubmission: async (id, target, mode, origin) => {
+        const watch = origin?.cron ?? (await deps.crons.get(id));
+        const decision = await watchSubmissionHold(tenantOf(ctx), watch, deps, capability!, target);
+        if (typeof decision === "string") return decision;
+        if (!watch || decision !== true) return "Cannot verify this watch.";
         return (
-          (await deps.crons.admitWatchWrite(watch!, mode)) ||
+          (await deps.crons.admitWatchWrite(watch, mode)) ||
           "Watch changed, already attempted, or lacks queue follow-up. Check status; do not retry."
         );
       },
@@ -116,12 +119,14 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       signals: deps.signals,
       changesAt: result.changesAt,
       questionOnly: !!result.mergeQuestion,
+      ...(result.watchOrigin ? { watchOrigin: result.watchOrigin } : {}),
       ...(deps.autoPilotAsk ? { ask: deps.autoPilotAsk } : {}),
     },
     capability,
     target,
   );
-  if ("refusal" in decision) return sendJson(res, 403, decision.refusal);
+  if ("refusal" in decision)
+    return sendJson(res, decision.refusal.error === "consent_used" ? 409 : 403, decision.refusal);
   if (!result.mergeConsent) return sendJson(res, result.status, result.json);
   const personal = personalScope(capability.actorId);
   if (

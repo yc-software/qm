@@ -4619,6 +4619,8 @@ CREATE INDEX pinned_sessions_by_session ON public.pinned_sessions USING btree (t
 
 CREATE UNIQUE INDEX run_signals_by_dedupe_key ON public.run_signals USING btree (tenant_id, dedupe_key) WHERE (dedupe_key IS NOT NULL);
 
+CREATE INDEX run_signals_interruptions ON public.run_signals USING btree (tenant_id, created_at, run_id) WHERE (kind <> 'client_result'::text);
+
 CREATE INDEX secret_drops_inbound_id ON public.secret_drops USING btree (id);
 
 CREATE INDEX session_llm_requests_by_session ON public.session_llm_requests USING btree (session_id, created_at, step);
@@ -6062,3 +6064,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0066-b
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0067-participants-tenant-principal', 'b5e93bdf96326931ea29a2fa203a824f51baf11276e3eb44601b101444177bfa');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0068-session-counts', '26f8b75e1792e2a6e0505e6d88492f2b250a115fd2f95d4a62a7d7d8e9b4cbcd');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0069-backfill-session-counts', 'c3f7a184315d39ffe29a8a7913685735cd66815739052c4c2a93666aca2d0329');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0070-run-signal-interruptions', 'efd37c0d4999226a42f73b00ad52234117cf5e3d029bfdc8fde45134d03c14d7');
