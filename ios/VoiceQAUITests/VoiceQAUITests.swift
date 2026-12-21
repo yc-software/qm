@@ -68,8 +68,10 @@ final class VoiceQAUITests: XCTestCase {
       mark("tapped sign in \(attempt)")
       let proceed = springboard.buttons["Continue"]
       if proceed.waitForExistence(timeout: 15) { proceed.tap() }
-      let open = labelled("Open QM", in: safari)
-      let inApp = labelled("Open QM")
+      let openButton = NSPredicate(
+        format: "label BEGINSWITH 'Open QM' AND NOT (label CONTAINS '·')")
+      let open = safari.buttons.matching(openButton).firstMatch
+      let inApp = app.buttons.matching(openButton).firstMatch
       let deadline = Date().addingTimeInterval(40)
       while Date() < deadline {
         if open.exists && open.isHittable {
