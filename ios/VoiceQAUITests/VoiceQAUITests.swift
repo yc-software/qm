@@ -60,6 +60,16 @@ final class VoiceQAUITests: XCTestCase {
     let talk = app.buttons["Talk to QM"].firstMatch
     for attempt in 1...3 {
       if talk.waitForExistence(timeout: 8) { return true }
+      let pending = safari.buttons.matching(
+        NSPredicate(format: "label BEGINSWITH 'Open QM' AND NOT (label CONTAINS '·')")
+      ).firstMatch
+      if attempt > 1 && pending.exists {
+        mark("sign-in page still up on attempt \(attempt); tapping Open QM again")
+        pending.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        if talk.waitForExistence(timeout: 40) { return true }
+        shot("signin-retap-\(attempt)", tree: true)
+        continue
+      }
       let button = labelled("Sign in to QM")
       guard tapWhenReady(button, 30) else {
         shot("signin-missing-\(attempt)", tree: true)
@@ -305,7 +315,10 @@ final class VoiceQAUITests: XCTestCase {
     result.bubbleColor = bubble
     result.pageColor = page
     result.gapColors = colors.count > 90 ? Array(colors.prefix(90)) : colors
-    if distance(page, bubble) < 6 {
+    let onScreen = [first, second].allSatisfy { $0.x >= 0 && $0.x + $0.width <= width }
+    if !onScreen || page.contains(-1) || bubble.contains(-1) || colors.contains([-1, -1, -1]) {
+      result.shape = "two elements, not fully on screen"
+    } else if distance(page, bubble) < 6 {
       result.shape = "two elements, bubble and page colours too close to tell"
     } else if Double(longest) / scale >= 3 {
       result.shape = "two bubbles"
