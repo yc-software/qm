@@ -40,7 +40,7 @@ const kinds = (name: string): Record<Group, Kind> => ({
     title: "AI tools",
     glyph: Sparkles,
     found: "Memory, commands and past sessions from your coding agents, by name and count. None of it has been opened.",
-    keep: `Copied as written into one archive in your Files, marked “From this Mac, not ${name}”. ${name} can search and cite it, and will suggest a few memories from it for you to approve.`,
+    keep: `Copied as written, including anything pasted into a past session, into one archive in your Files marked “From this Mac, not ${name}”. ${name} can search and cite it, and will suggest a few memories from it for you to approve.`,
     never: `It does not become ${name} memory or ${name} sessions, and no one else can see it.`,
     next: `kept as a reference archive, not as ${name} memory`,
   },
@@ -49,7 +49,7 @@ const kinds = (name: string): Record<Group, Kind> => ({
     glyph: Box,
     found: "Skills from your coding agents, by name. A pack of skills is one row.",
     keep: `Saved as your skills in ${name}. A pack comes over together, and a skill that sits in several tools comes over once.`,
-    never: "Passwords and keys inside a skill are not saved.",
+    never: "Files named like a key or password are left behind.",
     next: "saved as your skills",
   },
   repos: {
@@ -201,7 +201,8 @@ export class OnboardingSlurpOffer extends LitElement {
         </ol>
         <p class="slurp-never">
           ${icon(ShieldCheck, 15)}<span
-            >It never reads a password or a key, never copies code, and never shares anything with anyone else.</span
+            >It never uploads a file named like a key or password, never copies code, and never shares anything with
+            anyone else.</span
           >
         </p>
         <footer class="slurp-foot">${this.action(here)}</footer>

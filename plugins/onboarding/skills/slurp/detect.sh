@@ -736,7 +736,7 @@ look() {
         if (env_named(name(keys[i]))) names(keys[i], name(keys[i]))
         else uses(snake(name(keys[i])), name(keys[i]))
       }
-      if (r || k) print "env files: looked at each repo root and two folders below it; " misses + 0 " variable names matched no known service" > "/dev/stderr"
+      if (r || k) print "env files: looked at each repo root and two folders below it; " some(misses + 0, "variable name") " matched no known service" > "/dev/stderr"
       for (i = 1; i <= v; i++) {
         s = services[i]
         print "env", "service:" squash(s), s, prefix[s] " in " where[s] (places[s] > 3 ? " +" places[s] - 3 " more" : "")
@@ -821,6 +821,7 @@ esac
 printf '%s\n' "$agents" | while IFS="$tab" read -r id label unit; do
   n=$(behind "$id" | wc -l | tr -d ' ')
   [ "$n" -gt 0 ] || continue
+  [ "$n" = 1 ] && unit=${unit%s}
   if [ "$unit" = - ]; then row agents "$id" "$label" "~/$id"; else row agents "$id" "$label" "$n $unit"; fi
 done
 census ""

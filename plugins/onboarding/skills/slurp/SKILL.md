@@ -17,8 +17,9 @@ what it is about to do, and do no more than that line said.
 
 Make one `desktop` call with `unsandboxed: true` and say in one line that it lists what is on
 their Mac by name and works out three summaries there (the tools they run most, a line on
-each project, the services their projects use), and that nothing is saved yet. When the
-approval card offers it, they can allow it for the whole conversation; the later sign-in and
+each project, the services their projects use), and that nothing is saved yet. Put the same
+in the call's `purpose`, as a question, because that is what its approval card shows. When
+the card offers it, they can allow it for the whole conversation; the later sign-in and
 upload steps then need no more cards.
 
 Save `detect.sh` from this skill's directory on their Mac once and run it from there
