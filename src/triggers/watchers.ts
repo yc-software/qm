@@ -40,7 +40,7 @@ const notMember = "Channel membership not verified.";
 
 export function createWatchers(deps: {
   store: DurableMap<Watcher>;
-  pg: Pick<PgPool, "q">;
+  pg: Pick<PgPool, "q" | "forTenant">;
   enqueue: (row: ClaimedRow) => Promise<void>;
   errors: Pick<ErrorLog, "record">;
   connector: (source: WatchSource) => WatchConnector;
@@ -183,10 +183,12 @@ export function createWatchers(deps: {
   async function deliver(tenant: Tenant, event?: WatchEvent) {
     if (!event) return;
     const { route } = event;
-    const candidates = await deps.pg.q(
-      `SELECT id FROM watchers WHERE tenant_id = $1 AND json->>'route' = $2 AND json->>'enabled' = 'true'`,
-      [tenant.id, route],
-    );
+    const candidates = await deps.pg
+      .forTenant(tenant)
+      .q(`SELECT id FROM watchers WHERE tenant_id = $1 AND json->>'route' = $2 AND json->>'enabled' = 'true'`, [
+        tenant.id,
+        route,
+      ]);
     const ids = candidates.map((w) => String(w.id));
     if (!ids.length) return;
     await lock.withSharedLock(key(tenant, route), async () => {
