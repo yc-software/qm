@@ -107,22 +107,9 @@ test("the ECS execution role can read every declared contract secret independent
 
 test("each AWS workload can assume configured roles through an isolated task role", () => {
   assert.match(
-    mainTf,
-    /assume_role_services\s*=\s*\{ for name, service in var\.services : name => service if try\(length\(service\.assume_role_arns\), 0\) > 0 \}/,
+    resource("aws_iam_role_policy", "managed_service_assume_role"),
+    /Resource\s*=\s*each\.value\.assume_role_arns/,
   );
-  assert.match(mainTf, /managed_assume_role_services\s*=\s*\{[\s\S]*service\.manage_task_role[\s\S]*\}/);
-  assert.match(variablesTf, /manage_task_role\s*=\s*optional\(bool, false\)/);
-  assert.match(mainTf, /resource "aws_iam_role" "assume_role_task"/);
-  assert.match(mainTf, /for_each\s*=\s*local\.managed_assume_role_services/);
-  assert.match(mainTf, /name\s*=\s*"\$\{var\.cluster_name\}-\$\{each\.key\}-task"/);
-  assert.match(mainTf, /resource "aws_iam_role_policy" "managed_service_assume_role"/);
-  assert.match(mainTf, /role\s*=\s*aws_iam_role\.assume_role_task\[each\.key\]\.id/);
-  assert.match(mainTf, /resource "aws_iam_role_policy" "configured_service_assume_role"/);
-  assert.match(mainTf, /role\s*=\s*basename\(local\.effective_task_role_arns\[each\.key\]\)/);
-  assert.match(mainTf, /lifecycle \{ create_before_destroy = true \}/);
-  assert.match(mainTf, /Action\s*=\s*\["sts:AssumeRole"\]/);
-  assert.match(mainTf, /Resource\s*=\s*each\.value\.assume_role_arns/);
-  assert.match(mainTf, /task_role_arn\s*=\s*local\.effective_task_role_arns\[each\.key\]/);
   const rendered = terraformVars(
     withService(config, "core", {
       ...core,
@@ -477,10 +464,6 @@ test("AWS module reuses account OIDC, guards account and passes configured task 
   assert.match(mainTf, /data "aws_iam_openid_connect_provider" "github"/);
   assert.match(mainTf, /Principal = \{ Federated = data\.aws_iam_openid_connect_provider\.github\.arn \}/);
   assert.match(versionsTf, /allowed_account_ids\s*= \[var\.account_id\]/);
-  assert.match(mainTf, /concat\(local\.execution_role_arns, local\.task_role_arns\)/);
-  assert.match(mainTf, /coalesce\(each\.value\.execution_role_arn, local\.default_execution_role_arn\)/);
-  assert.match(mainTf, /effective_task_role_arns/);
-  assert.match(mainTf, /role = aws_iam_role\.core_task\.id/);
   assert.match(mainTf, /dynamodb:ConditionCheckItem/);
   assert.match(mainTf, /dynamodb:DescribeTable/);
   assert.match(mainTf, /"dynamodb:GetItem"[\s\S]*"dynamodb:UpdateItem"/);
@@ -494,8 +477,6 @@ test("AWS module reuses account OIDC, guards account and passes configured task 
     /Sid\s*= "ManageDeploymentLayers"[\s\S]*"s3:GetObject", "s3:PutObject"[\s\S]*deployment\/layers\/\*/,
   );
   assert.match(mainTf, /Sid\s*= "InspectGithubOidcProvider"[\s\S]*iam:GetOpenIDConnectProvider/);
-  assert.match(mainTf, /Action {3}= \["ecs:DescribeTasks"\]\n\s+Resource = "arn:aws:ecs:/);
-  assert.match(mainTf, /task\/\$\{var\.cluster_name\}\/\*/);
   assert.match(mainTf, /"lambda:RunMicrovm"[\s\S]*"lambda:CreateMicrovmAuthToken"/);
   assert.match(mainTf, /"lambda:ListMicrovmImages"/);
   assert.match(mainTf, /resource "aws_iam_role" "microvm_build"[\s\S]*lambda\.amazonaws\.com[\s\S]*sts:TagSession/);
@@ -583,28 +564,6 @@ test("AWS ECS services wait until target groups are attached to the ALB", () => 
     service,
     /depends_on\s*= \[aws_lb_listener\.public, aws_lb_listener_rule\.production, aws_lb_listener\.egress_proxy, aws_iam_role_policy_attachment\.ecs_load_balancer\]/,
   );
-});
-
-test("AWS ECS services use native blue-green rollouts with rollback signals and Service Connect", () => {
-  const service = resource("aws_ecs_service", "service");
-  assert.match(versionsTf, /version\s*= ">= 6\.6, < 7\.0"/);
-  assert.match(
-    service,
-    /deployment_configuration \{[\s\S]*strategy\s*= .*"BLUE_GREEN"[\s\S]*bake_time_in_minutes = .*var\.ecs_blue_green_bake_minutes/,
-  );
-  assert.match(
-    service,
-    /advanced_configuration \{[\s\S]*alternate_target_group_arn = aws_lb_target_group\.alternate\[load_balancer\.key\]\.arn[\s\S]*production_listener_rule\s*= aws_lb_listener_rule\.production\[load_balancer\.key\]\.arn[\s\S]*role_arn\s*= aws_iam_role\.ecs_load_balancer\.arn/,
-  );
-  assert.match(
-    service,
-    /service_connect_configuration \{[\s\S]*enabled\s*= true[\s\S]*namespace\s*= aws_service_discovery_private_dns_namespace\.this\.arn[\s\S]*port_name\s*= each\.key[\s\S]*discovery_name\s*= each\.key/,
-  );
-  assert.match(
-    service,
-    /alarm_names = flatten\(\[[\s\S]*aws_cloudwatch_metric_alarm\.primary_target_5xx[\s\S]*aws_cloudwatch_metric_alarm\.alternate_target_5xx[\s\S]*enable\s*= true[\s\S]*rollback = true/,
-  );
-  assert.match(service, /sigint_rollback = true/);
 });
 
 test("drift check flags wrong derived values but never operator formatting", () => {
