@@ -462,7 +462,7 @@ test("webui-models is an org-wide string-list read back via admin GET and surfac
     ]);
 
     const before = await fetch(`${srv.base}/v1/surface-config`);
-    assert.equal(((await before.json()) as { baseModel: string }).baseModel, "claude-opus-5");
+    assert.equal(((await before.json()) as { baseModel: string }).baseModel, "claude-opus-latest");
     assert.equal((await srv.put(ORG, "base-model", { modelId: "claude-sonnet-4-6" })).status, 200);
     const after = await fetch(`${srv.base}/v1/surface-config`);
     assert.equal(((await after.json()) as { baseModel: string }).baseModel, "claude-sonnet-4-6");

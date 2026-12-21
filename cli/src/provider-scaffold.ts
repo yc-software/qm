@@ -67,7 +67,7 @@ function renderConfig(orgId: string, values: ConfigValues): string {
   // settings after deploy instead.
   "modelProvider": ${JSON.stringify(values.modelProvider)},
 
-  // Optional base model id (e.g. "claude-opus-4-6").
+  // Optional base model id or class (e.g. "claude-opus-latest").
   // Omit it and the deployment uses the default model for the provider above.
   // It must be a model that provider can bill.
   // "model": "",

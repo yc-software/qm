@@ -62,7 +62,7 @@ docker run -d --name "$container" --network "$network" --group-add "$socket_grou
   -e "EXPECTED_SOURCE_SHA=$source_sha" -e "QM_CORE_CONTAINER=$container" \
   -e "DATABASE_URL=postgres://postgres:$database_password@$database:5432/qm" -e "CONNECTOR_SECRET_KEY=$connector_secret_key" \
   -e "LOCAL_SANDBOX_IMAGE=$local_image" -e LOCAL_SANDBOX_CPUS=2 \
-  -e PI_MODEL=claude-haiku-4-5 \
+  -e PI_MODEL=claude-haiku-latest \
   "$core_image" node test/live-slack/local-provider.ts >/dev/null
 followed=0
 timeout 8m docker logs -f "$container" || followed=$?

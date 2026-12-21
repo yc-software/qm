@@ -49,14 +49,14 @@ test("app edit chats default to Sol Ultrafast, the org setting replaces it, and 
   const srv = start({ openaiApiKey: "deployment-openai-key", anthropicApiKey: "deployment-anthropic-key" });
   try {
     const before = await runtimeConfig(srv.base);
-    assert.deepEqual(before.appEditRuntime, { modelId: "gpt-6.1-sol-ultrafast" });
-    assert.notEqual(before.effective.modelId, "gpt-6.1-sol-ultrafast");
+    assert.deepEqual(before.appEditRuntime, { modelId: "gpt-sol-ultrafast-latest" });
+    assert.notEqual(before.effective.modelId, "gpt-sol-ultrafast-latest");
     assert.equal(await setAppEditRuntime(srv.base, { modelId: "gpt-6.1-sol", effortLevel: "high" }), 200);
     const set = await runtimeConfig(srv.base);
     assert.deepEqual(set.appEditRuntime, { modelId: "gpt-6.1-sol", effortLevel: "high" });
     assert.deepEqual(set.effective, before.effective);
     assert.equal(await setAppEditRuntime(srv.base, { inherit: true }), 200);
-    assert.deepEqual((await runtimeConfig(srv.base)).appEditRuntime, { modelId: "gpt-6.1-sol-ultrafast" });
+    assert.deepEqual((await runtimeConfig(srv.base)).appEditRuntime, { modelId: "gpt-sol-ultrafast-latest" });
   } finally {
     await srv.close();
   }
@@ -71,7 +71,7 @@ test("a deployment that does not offer Sol Ultrafast falls back to the conversat
     assert.ok(body.effective.modelId.startsWith("claude-"));
     const logged = warn.mock.calls.find((call) => String(call.arguments[0]).includes("app edit runtime unavailable"));
     assert.deepEqual(logged?.arguments[1], {
-      modelId: "gpt-6.1-sol-ultrafast",
+      modelId: "gpt-sol-ultrafast-latest",
       reason: "not offered to this person on this deployment",
     });
   } finally {

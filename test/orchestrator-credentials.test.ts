@@ -594,7 +594,7 @@ test("admin-configured browse step limit rides provision env (BROWSE_LAB_MAX_STE
   );
   assert.equal(
     captured.opts?.env?.BROWSE_LAB_MODEL,
-    "claude-opus-5",
+    "claude-opus-latest",
     "with no override the browse model follows the deployment base model",
   );
   assert.equal(captured.opts?.env?.BROWSE_LAB_MODEL_PROVIDER, "managed", "the runner uses core model routing");
@@ -613,7 +613,7 @@ test("browse follows a live org base model change, not the process-start default
 
   let res = await app.turn(dm("!run echo keys", { conversation: { kind: "dm", threadRef: "dm:U1:live1" } }));
   assert.equal(res.status, "ok");
-  assert.equal(captured.opts?.env?.BROWSE_LAB_MODEL, "claude-opus-5", "starts on the deployment default");
+  assert.equal(captured.opts?.env?.BROWSE_LAB_MODEL, "claude-opus-latest", "starts on the deployment default");
 
   await built.config.setBaseModel("org:default-org", "gpt-5.6-sol");
   res = await app.turn(dm("!run echo keys", { conversation: { kind: "dm", threadRef: "dm:U1:live2" } }));

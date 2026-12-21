@@ -72,7 +72,7 @@ import {
   wakeForUnreadMail,
 } from "./sessions/subagent-mail.ts";
 import { createMemoryEmbedder, type MemoryEmbedder } from "./model/embeddings.ts";
-import { configRouteOptions, createModelRoutes, type ModelRoutes } from "./model/model-route.ts";
+import { configRouteOptions, createModelRoutes, gatewayMember, type ModelRoutes } from "./model/model-route.ts";
 import { createPassiveChannelCapture } from "./memory/passive-channel-capture.ts";
 import { createSemanticMemory } from "./memory/semantic-memory.ts";
 import { createPostgresBrokerSessions, type BrokerSessionStore } from "./auth/broker-sessions.ts";
@@ -1556,7 +1556,7 @@ export function buildApp(
   const decide = createDecisionHooks(decisions, decisionBackend, auditLog, (tenant, actorId, scope) =>
     personas.summaries(tenant, actorId, scope),
   );
-  const utilityModelId = (): string => modelRoutes.utilityModelId();
+  const utilityModelId = (): string => gatewayMember(modelRoutes.gateway, modelRoutes.utilityModelId());
   const hydrateModelCatalog = async (): Promise<unknown> => {
     await refreshModels();
     if (!(await modelCredentials.availability()).openrouter) return undefined;
@@ -2364,7 +2364,7 @@ export function buildApp(
           replyCheck: createReplyCheck(decisions, decide),
           decide,
           steer: createSteering(decisions, decisionBackend, auditLog, () => {
-            const model = modelRoutes.gateway?.models[modelRoutes.utilityModelId()];
+            const model = modelRoutes.gateway?.models[utilityModelId()];
             return model ? builtInSteerRule(model) : undefined;
           }),
         }

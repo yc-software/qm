@@ -23,17 +23,32 @@ import {
   type ModelOverlay,
 } from "./model-overlay.ts";
 import { MODEL_REGISTRY, type ModelEntry } from "./model-registry.ts";
+import {
+  CODEX_SUBSCRIPTION_PREFIX,
+  MODEL_CLASSES,
+  modelClassMembers,
+  modelClassName,
+  modelClassOf,
+} from "./model-classes.ts";
 import { MODEL_PROVIDERS, providerBaseUrl, type ModelProvider } from "./provider-endpoints.ts";
 import { type CustomRuntimeModel, isCustomModelId, resolveCustomModel } from "./custom-providers.ts";
 import type { ProviderKeys } from "./model-runtime.ts";
 
 const getModel = getBuiltinModel as unknown as (provider: string, id: string) => Model<Api> | undefined;
 
-export const DEFAULT_AGENT_MODEL_ID = "claude-opus-5";
-export const DEFAULT_CODEX_MODEL_ID = "gpt-6.1-sol";
-const PROVIDER_DEFAULT_MODEL_IDS = [DEFAULT_AGENT_MODEL_ID, DEFAULT_CODEX_MODEL_ID, "openrouter/auto"];
 export const CODEX_SUBSCRIPTION_PROVIDER = "openai-codex";
-const CODEX_SUBSCRIPTION_PREFIX = "codex/";
+export const DEFAULT_AGENT_MODEL_ID = "claude-opus-latest";
+export const DEFAULT_CODEX_MODEL_ID = "gpt-sol-latest";
+const PROVIDER_DEFAULT_MODEL_IDS = [DEFAULT_AGENT_MODEL_ID, DEFAULT_CODEX_MODEL_ID, "openrouter/auto"];
+
+export function classMember(id: string, usable: (member: string) => boolean): string {
+  const members = modelClassMembers(id)?.filter((member) => resolveBaseModel(member));
+  return members?.find(usable) ?? members?.[0] ?? id;
+}
+
+function newestClassMember(id: string): string {
+  return classMember(id, () => true);
+}
 
 export function codexSubscriptionModelId(id: string): string {
   return id.startsWith(CODEX_SUBSCRIPTION_PREFIX) ? id : CODEX_SUBSCRIPTION_PREFIX + id;
@@ -134,7 +149,9 @@ export function modelUnavailableReason(id: string): string | undefined {
 }
 
 export function catalogModelIdTaken(id: string): boolean {
-  return REGISTRY_BY_ID.has(id) || Boolean(builtinModel(id)) || OPENROUTER_CATALOG_MODELS.has(id);
+  return (
+    MODEL_CLASSES.has(id) || REGISTRY_BY_ID.has(id) || Boolean(builtinModel(id)) || OPENROUTER_CATALOG_MODELS.has(id)
+  );
 }
 
 export function modelIdReserved(id: string): boolean {
@@ -168,9 +185,10 @@ export function overlayModelCatalog(): Array<{ id: string; name: string; provide
 }
 
 export function fastModeModelIds(): readonly string[] {
+  const builtIn = [...MODEL_CLASSES.keys(), ...FAST_MODE_MODEL_IDS];
   return [
-    ...FAST_MODE_MODEL_IDS.filter(modelSupportsFastMode),
-    ...FAST_MODE_MODEL_IDS.map(codexSubscriptionModelId).filter(modelSupportsFastMode),
+    ...builtIn.filter(modelSupportsFastMode),
+    ...builtIn.map(codexSubscriptionModelId).filter(modelSupportsFastMode),
     ...chatOverlays()
       .filter((m) => modelSupportsFastMode(m.id))
       .map((m) => m.id),
@@ -184,12 +202,19 @@ const REGISTRY_BY_ID = new Map(MODEL_REGISTRY.map((m) => [m.id, m]));
 const OPENROUTER_CATALOG_MODELS = new Map<string, PiModel>();
 
 export function modelDisplayName(id: string): string {
-  return overlayModel(id)?.name ?? REGISTRY_BY_ID.get(id)?.name ?? OPENROUTER_CATALOG_MODELS.get(id)?.name ?? id;
+  return (
+    modelClassName(id) ??
+    overlayModel(id)?.name ??
+    REGISTRY_BY_ID.get(id)?.name ??
+    OPENROUTER_CATALOG_MODELS.get(id)?.name ??
+    id
+  );
 }
 
-export const SELECTABLE_BASE_MODELS: ReadonlyArray<{ id: string; name: string }> = MODEL_REGISTRY.filter(
-  (m) => m.base,
-).map((m) => ({ id: m.id, name: m.name }));
+export const SELECTABLE_BASE_MODELS: ReadonlyArray<{ id: string; name: string }> = [
+  ...[...MODEL_CLASSES.keys()].map((id) => ({ id, name: modelDisplayName(id) })),
+  ...MODEL_REGISTRY.filter((m) => m.base).map((m) => ({ id: m.id, name: m.name })),
+];
 
 function builtinModel(id: string): PiModel | undefined {
   for (const provider of MODEL_PROVIDERS) {
@@ -262,7 +287,7 @@ export function registerOpenRouterCatalogModel(definition: OpenRouterCatalogMode
 }
 
 export function modelRequestOverrides(id: string): ModelEntry["request"] {
-  const request = REGISTRY_BY_ID.get(id)?.request;
+  const request = REGISTRY_BY_ID.get(newestClassMember(id))?.request;
   return request ? { ...request } : undefined;
 }
 
@@ -357,16 +382,17 @@ export function modelFromOverlay(spec: ModelOverlay, useOrgEndpoints = true): Pi
 }
 
 export function resolveModel(id: string, useOrgEndpoints = true): PiModel | undefined {
-  const model = resolveBaseModel(id);
+  const model = resolveBaseModel(newestClassMember(id));
   if (!model || !useOrgEndpoints) return model;
   const override = providerBaseUrl(String(model.provider));
   return override ? { ...model, baseUrl: override } : model;
 }
 
 export function auxiliaryModelForProvider(provider: string): string | undefined {
-  return [...MODEL_REGISTRY, ...overlayModels()].find(
+  const model = [...MODEL_REGISTRY, ...overlayModels()].find(
     (m) => !isEmbeddingModel(m) && m.auxiliary && resolveModel(m.id)?.provider === provider,
-  )?.id;
+  );
+  return model && modelClassOf(model.id);
 }
 
 export function auxiliaryModelFor(baseModelId: string): string {
@@ -423,6 +449,11 @@ export interface ModelProviderAvailability {
 }
 
 export function modelServiceable(id: string, providers: ModelProviderAvailability): boolean {
+  if (modelClassMembers(id))
+    return modelServiceable(
+      classMember(id, (m) => modelServiceable(m, providers)),
+      providers,
+    );
   if (isGatewayModelId(id)) return Boolean(resolveGatewayModel(id) && providers.modelIds?.has(id));
   const provider = resolveModel(id)?.provider;
   if (!provider) return false;
@@ -467,8 +498,9 @@ export function getRequiredModel(id: string, useOrgEndpoints = true): PiModel {
   return model;
 }
 
-export function modelSupportsFastMode(modelId: string | undefined): boolean {
-  if (!modelId) return false;
+export function modelSupportsFastMode(classOrModelId: string | undefined): boolean {
+  if (!classOrModelId) return false;
+  const modelId = newestClassMember(classOrModelId);
   if (modelId.startsWith(CODEX_SUBSCRIPTION_PREFIX))
     return !!resolveBuiltinModel(modelId) && modelSupportsFastMode(codexProviderModelId(modelId));
   if (overlayUnavailableReason(modelId) !== undefined) return false;
@@ -495,10 +527,11 @@ export function safeModelMetadata(id: string) {
   if (!model) return undefined;
   const entry = REGISTRY_BY_ID.get(id);
   const name = modelDisplayName(id) === id ? model.name : modelDisplayName(id);
-  const label = entry ? name.replace(/^Claude /, "") : name;
-  const buttonLabel = entry?.buttonLabel ?? label;
+  const label = entry || modelClassMembers(id) ? name.replace(/^Claude /, "") : name;
+  const buttonLabel = entry?.buttonLabel ?? modelClassName(id, "buttonLabel") ?? label;
   return {
     id,
+    ...(modelClassMembers(id) ? { modelClass: true } : {}),
     name,
     label,
     buttonLabel,

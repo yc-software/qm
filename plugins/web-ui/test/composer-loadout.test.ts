@@ -209,7 +209,7 @@ for (const modelId of ["gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-ast
   });
 }
 
-test("picker models group by provider label, branded providers first and the rest A-Z, each family's newest version first inside groups", () => {
+test("picker models group by provider label, branded providers first and the rest A-Z, each family's class or newest version first inside groups", () => {
   const as = (id: string, groupLabel: string, provider: string, displayProvider?: string): ModelOption => {
     const base = option(id);
     return { ...base, groupLabel, model: { ...base.model, provider }, ...(displayProvider ? { displayProvider } : {}) };
@@ -224,6 +224,7 @@ test("picker models group by provider label, branded providers first and the res
     as("gpt-6.3-astra", "OpenAI", "openai"),
     as("gpt-6.2-astra", "OpenAI", "openai"),
     as("gpt-6-luna", "OpenAI", "openai"),
+    { ...as("gpt-sol", "OpenAI", "openai"), modelClass: true },
     as("gateway/claude-opus", "Anthropic", "qm:gateway", "anthropic"),
     as("gateway/bedrock/glm", "Gateway", "qm:gateway"),
     as("gateway/wafer/glm-5.3", "Gateway", "qm:gateway"),
@@ -232,7 +233,7 @@ test("picker models group by provider label, branded providers first and the res
     groups.map(({ label, options, latest }) => [label, options.map(({ value }) => value), latest]),
     [
       ["Anthropic", ["sonnet", "gateway/claude-opus"], 2],
-      ["OpenAI", ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna", "gpt-6.2-astra", "gpt-5.6-sol"], 3],
+      ["OpenAI", ["gpt-sol", "gpt-6.3-astra", "gpt-6-luna", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-5.6-sol"], 3],
       ["Google", ["gateway/router/gemini-flash"], 1],
       ["Abliteration", ["custom"], 1],
       ["Gateway", ["gateway/wafer/glm-5.3", "gateway/router/grok", "gateway/bedrock/glm"], 2],

@@ -65,8 +65,8 @@ test("ChatGPT OAuth stays separate from OpenAI API-key availability", () => {
 
 test("a deployment that declares a provider runs that provider's base model", async () => {
   for (const [modelProvider, key, expected] of [
-    ["anthropic", "anthropicApiKey", "claude-opus-5"],
-    ["openai", "openaiApiKey", "gpt-6.1-sol"],
+    ["anthropic", "anthropicApiKey", "claude-opus-latest"],
+    ["openai", "openaiApiKey", "gpt-sol-latest"],
     ["openrouter", "openrouterApiKey", "openrouter/auto"],
   ] as const) {
     const srv = start({ modelProvider, [key]: `deployment-${modelProvider}-key` });
@@ -88,7 +88,7 @@ test("an undeclared deployment keeps the shipped default, whatever keys it holds
     try {
       assert.equal(
         await effectiveModel(srv.base),
-        "claude-opus-5",
+        "claude-opus-latest",
         "upgrading must not move an existing deployment's model or its billing",
       );
     } finally {
@@ -120,8 +120,8 @@ test("company ChatGPT-only deployments offer their plain GPT default through man
       models: string[];
       unavailableReason?: string;
     };
-    assert.equal(body.effective.modelId, "gpt-6.1-sol");
-    assert.ok(body.models.includes("gpt-6.1-sol"));
+    assert.equal(body.effective.modelId, "gpt-sol-latest");
+    assert.ok(body.models.includes("gpt-sol-latest"));
     assert.equal(body.unavailableReason, undefined);
   } finally {
     await srv.close();

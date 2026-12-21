@@ -75,7 +75,7 @@ test("Opus 5.5 is selectable with compatible credentials, without changing defau
   assert.ok(FAST_MODE_MODEL_IDS.includes(id));
   assert.equal(safeModelMetadata(id)?.label, "Opus 5.5");
   assert.equal(modelSupported(id), true);
-  assert.equal(defaultModel(), "claude-opus-5");
+  assert.equal(defaultModel(), "claude-opus-latest");
   assert.match(
     validateWebTurnModelOptions({ model: id }, [id], { anthropic: false, openai: true, openrouter: false }) ?? "",
     /provider isn't configured/,
@@ -96,7 +96,7 @@ test("Sonnet 5.5 never turns thinking off, rejects temperature and fast mode, an
   assert.equal(safeModelMetadata(id)?.label, "Sonnet 5.5");
   assert.ok(!FAST_MODE_MODEL_IDS.includes(id));
   assert.equal(modelSupported(id), true);
-  assert.equal(defaultModel(), "claude-opus-5");
+  assert.equal(defaultModel(), "claude-opus-latest");
 });
 
 test("Haiku 5.5 offers every effort, keeps thinking off available, rejects temperature and fast mode, and leaves defaults alone", () => {
@@ -122,7 +122,7 @@ test("Haiku 5.5 offers every effort, keeps thinking off available, rejects tempe
   ]);
   assert.ok(!FAST_MODE_MODEL_IDS.includes(id));
   assert.equal(modelSupported(id), true);
-  assert.equal(defaultModel(), "claude-opus-5");
+  assert.equal(defaultModel(), "claude-opus-latest");
 });
 
 test("FAST_MODE_MODEL_IDS derives from the registry — the web-ui client reads this, keeps no copy", () => {

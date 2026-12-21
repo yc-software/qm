@@ -84,8 +84,8 @@ test("agentConfigOptions leaves controlTools off unless a self-API (signing secr
 
 test("configRouteOptions carries the deployment provider into Pi auxiliary model selection", () => {
   const opts = configRouteOptions(testConfig({ modelProvider: "openai", openaiApiKey: "sk-openai-test" }));
-  assert.equal(opts.defaultModelId, "gpt-6.1-sol");
-  assert.equal(auxiliaryModelFor(opts.defaultModelId!), "gpt-5.6-luna");
+  assert.equal(opts.defaultModelId, "gpt-sol-latest");
+  assert.equal(auxiliaryModelFor(opts.defaultModelId!), "gpt-luna-latest");
 });
 
 test("Pi title generation returns no title without an auxiliary-model credential", async () => {

@@ -19,7 +19,7 @@ const { values: opts, positionals: wanted } = parseArgs({
   options: {
     "base-url": { type: "string", default: "https://api.openai.com/v1" },
     protocol: { type: "string", default: "decisions" },
-    model: { type: "string", default: "gpt-6-luna" },
+    model: { type: "string", default: "gpt-luna-latest" },
   },
 });
 const protocol = DECISION_PROTOCOLS.find((p) => p === opts.protocol);

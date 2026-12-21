@@ -147,13 +147,13 @@ test("routing: anthropic api key -> a claude model", () => {
 test("routing: anthropic OAuth login -> a claude model", () => {
   const r = resolveIndividualAuthRouting(oauth("anthropic"), null, undefined);
   assert.equal(r?.kind, "oauth");
-  assert.equal(r?.model, "claude-opus-5");
+  assert.equal(r?.model, "claude-opus-latest");
 });
 
 test("routing: openai OAuth login -> the Codex subscription provider", () => {
   const r = resolveIndividualAuthRouting(null, oauth("openai"), undefined);
   assert.equal(r?.kind, "oauth");
-  assert.equal(r?.model, "codex/gpt-6.1-sol");
+  assert.equal(r?.model, "codex/gpt-sol-latest");
 });
 
 test("routing: requested model provider wins when that provider is connected", () => {

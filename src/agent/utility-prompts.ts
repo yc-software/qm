@@ -156,7 +156,7 @@ export const ACK_EMOJI_PROMPT = [
   "Reply with only the emoji's exact name from the list: no colons, quotes or other words.",
 ].join("\n");
 
-export const CRON_EDIT_SUMMARY_MODEL_ID = "claude-sonnet-5-5";
+export const CRON_EDIT_SUMMARY_MODEL_ID = "claude-sonnet-latest";
 
 export const CRON_EDIT_SUMMARY_PROMPT = [
   "Someone edited a scheduled job (a cron) that belongs to another person. You get the cron's definition",
